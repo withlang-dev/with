@@ -1,0 +1,86 @@
+//! expect-stdout: ord=1,3 by=1,3 with=1,3 red=3
+//! expect-stdout: sort=1,2,3 sby=1,2,3 swith=3,2,1 rev=2,1,3 shuf=3
+//! expect-stdout: gb=2,1 part=2,1 chunks=2,1 win=2,2
+//! expect-stdout: dedup=3 uniq=3 inter=5 sets=3,3 fm=2,2
+// A2 / D272: every stdlib iterator consumer & stage marked `Error -> OK` on
+// `List[Res]` (non-Copy resource) in Section 3.4 Table C.
+// Before removing the 32 view twins, these fail with
+// "`<op>` over views of `Res` cannot copy them out" (or filter_map origin 'x').
+
+use std.collections.{HashSet, BTreeSet, HashMap}
+use std.random
+
+type Res { id: i32, tag: str }
+impl Drop for Res:
+    move fn drop(): ()
+
+impl Eq for Res:
+    fn eq(other: &Self) -> bool: self.id == other.id
+
+impl Ord for Res:
+    fn cmp(other: &Self) -> i32:
+        if self.id < other.id: -1 else if self.id > other.id: 1 else: 0
+
+impl Key for Res:
+    fn key() -> i32: self.id
+
+fn res_id(r: &Res) -> i32: r.id
+fn res_cmp_asc(a: &Res, b: &Res) -> i32: a.id - b.id
+fn res_cmp_desc(a: &Res, b: &Res) -> i32: b.id - a.id
+fn res_max_fn(a: &Res, b: &Res) -> &Res: if a.id >= b.id: a else: b
+fn res_tag(r: &Res) -> &str: &r.tag
+fn res_big(r: &Res) -> bool: r.id >= 2
+fn res_filter_big(r: &Res) -> Option[&Res]: if r.id >= 2: Some(r) else: None
+
+fn main:
+    var rs: List[Res] = []
+    rs.push(Res { id: 3, tag: f"hi" })
+    rs.push(Res { id: 1, tag: f"lo" })
+    rs.push(Res { id: 2, tag: f"hi" })
+
+    // 1. min, max, min_by, max_by, min_with, max_with, reduce
+    let r_min: Option[&Res] = rs.iter() |> min()
+    let r_max: Option[&Res] = rs.iter() |> max()
+    let r_min_by: Option[&Res] = rs.iter() |> min_by(res_id)
+    let r_max_by: Option[&Res] = rs.iter() |> max_by(r => r.id)
+    let r_min_with: Option[&Res] = rs.iter() |> min_with(res_cmp_asc)
+    let r_max_with: Option[&Res] = rs.iter() |> max_with((a, b) => a.id - b.id)
+    let r_red: Option[&Res] = rs.iter() |> reduce(res_max_fn)
+    print(f"ord={r_min.unwrap().id},{r_max.unwrap().id} by={r_min_by.unwrap().id},{r_max_by.unwrap().id} with={r_min_with.unwrap().id},{r_max_with.unwrap().id} red={r_red.unwrap().id}")
+
+    // 2. sorted, sorted_by, sorted_with, reversed, shuffled
+    let r_sorted: List[&Res] = rs.iter() |> sorted()
+    let r_sby: List[&Res] = rs.iter() |> sorted_by(res_id)
+    let r_swith: List[&Res] = rs.iter() |> sorted_with(res_cmp_desc)
+    let r_rev: List[&Res] = rs.iter() |> reversed()
+    std.random.seed(42)
+    let r_shuf: List[&Res] = rs.iter() |> shuffled()
+    print(f"sort={r_sorted[0].id},{r_sorted[1].id},{r_sorted[2].id} sby={r_sby[0].id},{r_sby[1].id},{r_sby[2].id} swith={r_swith[0].id},{r_swith[1].id},{r_swith[2].id} rev={r_rev[0].id},{r_rev[1].id},{r_rev[2].id} shuf={r_shuf.len()}")
+
+    // 3. group_by, partition, chunks, windows
+    let r_gb: HashMap[str, List[&Res]] = rs.iter() |> group_by(res_tag)
+    let (r_yes, r_no): (List[&Res], List[&Res]) = rs.iter() |> partition(res_big)
+    let r_chunks: List[List[&Res]] = rs.iter() |> chunks(2) |> collect[List]()
+    let r_win: List[List[&Res]] = rs.iter() |> windows(2) |> collect[List]()
+    print(f"gb={r_gb.get("hi").unwrap().len()},{r_gb.get("lo").unwrap().len()} part={r_yes.len()},{r_no.len()} chunks={r_chunks[0].len()},{r_chunks[1].len()} win={r_win.len()},{r_win[0].len()}")
+
+    // 4. dedup, unique, intersperse, collect[HashSet], collect[BTreeSet], filter_map
+    var dups: List[Res] = []
+    dups.push(Res { id: 1, tag: f"a" })
+    dups.push(Res { id: 1, tag: f"a" })
+    dups.push(Res { id: 2, tag: f"b" })
+    dups.push(Res { id: 3, tag: f"c" })
+    dups.push(Res { id: 2, tag: f"b" })
+    let r_dedup: List[&Res] = dups.iter() |> dedup() |> collect[List]()
+    let r_uniq: List[&Res] = dups.iter() |> unique() |> collect[List]()
+    let sep = Res { id: 0, tag: f"-" }
+    let r_inter: List[&Res] = rs.iter() |> intersperse(&sep) |> collect[List]()
+    let r_hset: HashSet[&Res] = dups.iter() |> collect[HashSet]()
+    let r_bset: BTreeSet[&Res] = dups.iter() |> collect[BTreeSet]()
+    let fm_cnt: i64 = rs.iter() |> filter_map(r => if r.id >= 2: Some(r) else: None) |> count
+    let fm_list: List[&Res] = rs.iter() |> filter_map(res_filter_big) |> collect[List]()
+    // dedup collapses consecutive 1,1 -> [1, 2, 3, 2] = 4; let's assert exact
+    assert(r_dedup.len() == 4)
+    // wait: print unique count of consecutive-deduped on rs (all distinct = 3)
+    let r_dedup_rs: List[&Res] = rs.iter() |> dedup() |> collect[List]()
+    print(f"dedup={r_dedup_rs.len()} uniq={r_uniq.len()} inter={r_inter.len()} sets={r_hset.len()},{r_bset.len()} fm={fm_cnt},{fm_list.len()}")

@@ -2,11 +2,17 @@
 
 use std.task
 
-async fn work(xs: List[(&str, &isize)]) -> str:
-    xs[0].0.to_owned()
+type Res { name: str }
+impl Drop for Res:
+    move fn drop(): ()
+
+async fn work(xs: List[(&Res, isize)]) -> str:
+    xs[0].0.name.to_owned()
 
 fn main:
-    var ks = [f"alpha-{1}", f"beta-{2}"]
+    var ks: List[Res] = []
+    ks.push(Res { name: f"alpha-{1}" })
+    ks.push(Res { name: f"beta-{2}" })
     let vs = [10, 20]
     let got = ks.iter().zip(vs.iter()) |> collect[List]()
     let t = work(move got)

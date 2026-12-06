@@ -10203,7 +10203,7 @@ impl Sema:
         for di in 0..count: view_fact_deps.push(binding_view_dep_at(sym, di))
         view_fact_dep_counts.push(count)
 
-    mut fn add_binding_view_deps(sym: i32, param_mask: i32, deps: &List[i32]):
+    mut fn add_binding_view_deps(sym: i32, param_mask: i32, storage_mask: i32, deps: &List[i32]):
         if sym == 0:
             return
         if param_mask == 0 and deps.len() == 0:
@@ -10215,7 +10215,9 @@ impl Sema:
         for dep in deps:
             merged = push_unique_i32(merged, dep)
         let merged_mask = binding_view_origin_mask(sym) | param_mask
+        let merged_storage = binding_view_storage_mask(sym) | storage_mask
         set_binding_view_deps(sym, merged_mask, merged)
+        set_binding_view_storage_mask(sym, merged_storage)
         note_view_fact(sym, 0, 2)
 
     fn binding_view_origin_mask(sym: i32) -> i32:

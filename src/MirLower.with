@@ -2410,7 +2410,9 @@ impl MirBuilder:
             if tk == TypeKind.TY_TUPLE:
                 let tuple_idx = tuple_index_from_field_token(resolved as i32, field_token)
                 if tuple_idx >= 0:
-                    return body.new_tuple_index_place(base, tuple_idx, field_ty)
+                    let elem_ty = tuple_elem_type(resolved as i32, tuple_idx)
+                    let proj_ty = if elem_ty != 0: elem_ty else: field_ty
+                    return body.new_tuple_index_place(base, tuple_idx, proj_ty)
             // §4.7: a range's `start` and `end` are its fields 0 and 1
             // (lower_range_value_membership reads them the same way); Sema
             // recorded which under the access node (range_bound_fields).
@@ -2854,7 +2856,10 @@ impl MirBuilder:
     // The place a sequence operation reads: the pointee when the place
     // holds a reference, else the place itself.
     mut fn sequence_place_through_reference(place: i32) -> i32:
-        if place_holds_reference(place): new_deref_place(place) else: place
+        var cur = place
+        while place_holds_reference(cur):
+            cur = new_deref_place(cur)
+        cur
 
     // An operand's type as MIR recorded it: a place's recorded type
     // (place_sema_types), a constant's own. What codegen reads.
@@ -6074,35 +6079,50 @@ impl MirBuilder:
         // the GENERIC Deref symbol, whose call then lacks a specialization
         // contract (behav_box_drop: field access through Box[T] hit the
         // generic-contract validator).
+        // When a generic body is specialized at two shapes (e.g. `p: (&A, &B)`
+        // vs `p: &(A, B)` in `iter_collect_hashmap`), `autoderef_step_counts`
+        // is keyed by AST node rather than specialization, so check whether
+        // the physical place in THIS specialization already has `field` or
+        // whether the recorded step is compatible with its physical type.
+        var place = lower_expr_place(base_expr)
+        let probe_ty = place_local_type(place)
         if sema.autoderef_step_counts.contains(base_expr):
-            var rec_place = lower_recorded_autoderef_place(base_expr)
-            // The recorded steps stop where sema's transparent-Box special
-            // case typed the payload field directly (it records no step for
-            // the Box unwrap). A PROJECTED place left Box-typed has no
-            // field-on-box codegen path — spec_ss03_7's `&&Box[T]` field
-            // access reached codegen as `_x.*.*.f` on the Box and collapsed
-            // to `i32 undef`. Mirror the unrecorded walk's payload
-            // projection below: land on the payload, not the Box.
             let rec_start: i32 = sema.autoderef_step_starts.get(base_expr).unwrap()
             let rec_count: i32 = sema.autoderef_step_counts.get(base_expr).unwrap()
-            var rec_ty = expr_type(base_expr)
-            if rec_count > 0:
-                rec_ty = sema.autoderef_step_tys[(rec_start + rec_count - 1)]
-            var rec_depth = 0
-            while rec_ty > 0 and rec_depth < 8:
-                let rec_resolved = sema.resolve_alias(rec_ty as TypeId)
-                if not sema.type_is_std_box_inst(rec_resolved as i32):
-                    break
-                let rec_payload = sema.get_generic_inst_arg(rec_resolved as i32, 0)
-                if sema.autoderef_type_has_field_frozen(sema.resolve_alias(rec_payload as TypeId), field) == false:
-                    break
-                rec_place = body.new_deref_place(rec_place, rec_payload)
-                rec_ty = rec_payload
-                rec_depth = rec_depth + 1
-            return rec_place
-        var place = lower_expr_place(base_expr)
+            var steps_compatible = true
+            if rec_count > 0 and probe_ty > 0 and probe_ty != sema.ty_void as i32:
+                let step_fn0 = sema.autoderef_step_fns[rec_start]
+                let step_ty0 = sema.autoderef_step_tys[rec_start]
+                let probe_res = sema.resolve_alias(probe_ty as TypeId)
+                let probe_tk = sema.get_type_kind(probe_res)
+                if step_fn0 == 0 and probe_tk != TypeKind.TY_REF and probe_tk != TypeKind.TY_PTR and probe_res != sema.resolve_alias(step_ty0 as TypeId):
+                    steps_compatible = false
+            if steps_compatible:
+                var rec_place = lower_recorded_autoderef_on_place(place, base_expr)
+                // The recorded steps stop where sema's transparent-Box special
+                // case typed the payload field directly (it records no step for
+                // the Box unwrap). A PROJECTED place left Box-typed has no
+                // field-on-box codegen path — spec_ss03_7's `&&Box[T]` field
+                // access reached codegen as `_x.*.*.f` on the Box and collapsed
+                // to `i32 undef`. Mirror the unrecorded walk's payload
+                // projection below: land on the payload, not the Box.
+                var rec_ty = expr_type(base_expr)
+                if rec_count > 0:
+                    rec_ty = sema.autoderef_step_tys[(rec_start + rec_count - 1)]
+                var rec_depth = 0
+                while rec_ty > 0 and rec_depth < 8:
+                    let rec_resolved = sema.resolve_alias(rec_ty as TypeId)
+                    if not sema.type_is_std_box_inst(rec_resolved as i32):
+                        break
+                    let rec_payload = sema.get_generic_inst_arg(rec_resolved as i32, 0)
+                    if sema.autoderef_type_has_field_frozen(sema.resolve_alias(rec_payload as TypeId), field) == false:
+                        break
+                    rec_place = body.new_deref_place(rec_place, rec_payload)
+                    rec_ty = rec_payload
+                    rec_depth = rec_depth + 1
+                return rec_place
         var current_ty = expr_type(base_expr)
-        let place_ty = place_local_type(place)
+        let place_ty = probe_ty
         if place_ty != 0 and place_ty != sema.ty_void as i32:
             current_ty = place_ty
         var depth = 0
@@ -6161,7 +6181,10 @@ impl MirBuilder:
         base
 
     mut fn lower_recorded_autoderef_place(expr: i32) -> i32:
-        var place = lower_expr_place(expr)
+        lower_recorded_autoderef_on_place(lower_expr_place(expr), expr)
+
+    mut fn lower_recorded_autoderef_on_place(place0: i32, expr: i32) -> i32:
+        var place = place0
         var current_ty = expr_type(expr)
         if not sema.autoderef_step_counts.contains(expr):
             return place

@@ -1,10 +1,20 @@
 //! expect-error: cannot mutate `ks` while `m` is a live view into it
-// D139 Item 0: mutating `ks` while `zip |> collect[HashMap]()` views are live
-// is rejected statically by the borrow checker.
+// D139 Item 0 / D272: mutating `ks` while `zip |> collect[HashMap]()`
+// resource views are live is rejected statically by the borrow checker.
+
+type Res { n: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+impl Eq for Res:
+    fn eq(other: &Self) -> bool: self.n == other.n
+impl Key for Res:
+    fn key() -> i32: self.n
 
 fn main:
-    var ks: List[str] = ["a", "b"]
-    var vs: List[i32] = [1, 2]
+    var ks: List[Res] = []
+    ks.push(Res { n: 1 })
+    ks.push(Res { n: 2 })
+    let vs: List[i32] = [10, 20]
     let m = ks.iter().zip(vs.iter()) |> collect[HashMap]()
-    ks.push("c")
+    ks.push(Res { n: 3 })
     print(f"{m.len()}")

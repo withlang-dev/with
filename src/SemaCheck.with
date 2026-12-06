@@ -20056,6 +20056,8 @@ impl Sema:
                 return 0
             if fa_ty != 0 and get_type_kind(resolve_alias(fa_ty as TypeId)) != TypeKind.TY_REF and not type_is_ephemeral_value(fa_ty):
                 return 0
+            if fa_ty != 0 and not join_field_view_arms.contains(node) and is_copy(fa_ty as TypeId) != 0 and facade_handle_in(fa_ty, 0) < 0:
+                return 0
             return compute_place_storage_origin_mask(node)
         if kind == NodeKind.NK_INDEX:
             // D27 types `xs[i]` as `&Elem`; it reads a stored view handle only
@@ -21153,7 +21155,9 @@ impl Sema:
                     // storage — `V { origin: self }`, `&self.n`, a facade
                     // child `borrows param 0` — dies with the receiver place.
                     let in_place_recv = is_recv and sig_receiver_mode(sig_idx) != ReceiverMode.Move
-                    if (not in_place_recv or views_storage) and (not arg_has_deps or expr_type_is_value(origin_arg)):
+                    let by_val_ephemeral = not is_in_place_param and param_type_is_by_value(origin_param_ty) and type_is_ephemeral_value(origin_param_ty)
+                    let arg_has_origin = arg_has_deps or compute_expr_view_origin_mask(origin_arg) != 0
+                    if (not in_place_recv or views_storage) and (not by_val_ephemeral or not arg_has_origin) and (not arg_has_deps or expr_type_is_value(origin_arg)):
                         concrete_deps = push_unique_i32(concrete_deps, place_root_sym(origin_arg))
         // D271 (§12.4): a non-escaping adapted local closure variable passed
         // into a call returning an ephemeral value (e.g. `Filtered`) is
@@ -21195,13 +21199,14 @@ impl Sema:
                 let carried_temp = view_into_temporary_type(origin_arg)
                 if carried_temp != 0:
                     expr_view_into_temporary.insert(call_node, carried_temp)
-                union_mask = union_mask | compute_expr_view_origin_mask(origin_arg)
+                let arg_mask = compute_expr_view_origin_mask(origin_arg)
+                union_mask = union_mask | arg_mask
                 storage_mask = storage_mask | (if by_ref: arg_storage_origin_mask(origin_arg, is_recv) else: arg_viewed_storage_origin_mask(origin_arg, is_recv))
                 let arg_deps = collect_expr_view_deps(origin_arg, [])
                 let arg_has_deps = arg_deps.len() > 0
                 for arg_dep in arg_deps:
                     concrete_deps = push_unique_i32(concrete_deps, arg_dep)
-                if by_ref and (not arg_has_deps or expr_type_is_value(origin_arg)):
+                if by_ref and ((not arg_has_deps and arg_mask == 0) or expr_type_is_value(origin_arg)):
                     concrete_deps = push_unique_i32(concrete_deps, place_root_sym(origin_arg))
         // A facade operation (D51 stage 7, ruling §33-§38): its result may
         // borrow from a foreign-state domain, and the call invalidates the
@@ -24046,6 +24051,11 @@ impl Sema:
         let expr = ast.get_data0(node as NodeId)
         let index = ast.get_data1(node as NodeId)
         let index2 = ast.get_data2(node as NodeId)
+        if ast.kind(expr as NodeId) == NodeKind.NK_IDENT and is_materialized_symbol(ast.get_data0(expr as NodeId)):
+            let mat_ty = resolve_type_level_arg_expr(node)
+            if mat_ty != 0:
+                typed_expr_types.insert(node, mat_ty)
+            return mat_ty
         if index2 == 0 and ast.kind(index as NodeId) == NodeKind.NK_IDENT and ceremony_active_index_loops.len() > 0: ceremony_note_index_use(index, node, false)
         let arr_type = check_expr(expr)
 
@@ -24418,8 +24428,8 @@ impl Sema:
 
         var resolved = resolve_alias(arr_type)
         var tk = get_type_kind(resolved)
-        // A range through a reference slices what it names (§3.7).
-        if tk == TypeKind.TY_REF:
+        // A range through a reference slices what it names (§3.7), peeling nested views.
+        while tk == TypeKind.TY_REF:
             resolved = resolve_alias(get_type_d0(resolved) as TypeId)
             tk = get_type_kind(resolved)
         if tk == TypeKind.TY_ARRAY:
@@ -28923,47 +28933,30 @@ impl Sema:
     // check_generic_pipeline_call types `recv |> stage(args)`. The
     // receiver is an ordinary by-value argument (receiver_arg_call_nodes).
     mut fn check_user_iter_method(node: i32, expr: i32, recv_type: i32, field: i32, extra_start: i32, arg_count: i32) -> i32:
-        // D111 (#2271): `collect` over an iterator of views stores the
-        // values (D22 §6.2): a `&T` element with `T: Copy` meets the
-        // List's owned-element store by a copy, which is std's
-        // iter_collect_views — dispatch there, never to an iter_collect
-        // instance building the unspellable `List[&T]`. A view of a
-        // non-Copy value has no implicit copy to store; say so here
-        // instead of inside std's push.
         var fn_name: str =
             if (receiver_is_slice(recv_type) or receiver_is_array(recv_type)) and pool_resolve(field) == "iter": "slice_iter"
             else if receiver_is_range(recv_type) and pool_resolve(field) == "iter":
                 if refuse_unsteppable_range(recv_type, node): return 0
                 range_iter_fn_name(recv_type)
             else: "iter_" ++ pool_resolve(field)
-        // `collect[HashSet]` / `collect[BTreeSet]` name their own builders
-        // (check_pipeline recorded the bracket's target).
+        // `collect[HashSet]` / `collect[BTreeSet]` / etc. name their own
+        // builders (check_pipeline recorded the bracket's target).
         if field == syms.collect:
             if user_collect_target == syms.hashset: fn_name = "iter_collect_hashset"
             else if user_collect_target == syms.btreeset: fn_name = "iter_collect_btreeset"
             else if user_collect_target == syms.hashmap: fn_name = "iter_collect_hashmap"
             else if user_collect_target == syms.btreemap: fn_name = "iter_collect_btreemap"
             else if user_collect_target == pool_lookup_symbol("String"): fn_name = "iter_collect_string"
-        // #2220 step 2: the terminals that build or return values from an
-        // iterator of views dispatch to their `_views` twin, which reads
-        // each Copy element through its view (D22 §6.2, D139).
+        // §13.3: `flatten` dispatches by its element type (dedicated follow-up
+        // brief outside A1+A2, D272): views of Lists read their Copy elements
+        // out, an Iter element yields its own, a collection moves them out.
         let name_text = with_str_clone_ref(pool_resolve(field))
-        let values_from_views = field == syms.collect or name_text == "sum" or name_text == "product" or name_text == "min" or name_text == "max" or name_text == "min_by" or name_text == "max_by" or name_text == "min_with" or name_text == "max_with" or name_text == "reduce" or name_text == "partition" or name_text == "unzip" or name_text == "chunks" or name_text == "windows" or name_text == "dedup" or name_text == "unique" or name_text == "intersperse" or name_text == "sorted" or name_text == "sorted_by" or name_text == "sorted_with" or name_text == "reversed" or name_text == "shuffled" or name_text == "group_by"
-        // §13.3 (#2943): `filter_map` over views of a Copy element hands
-        // `f` the value (iter_filter_map_views), so `Some(x)` is a value,
-        // never a view that outlives the step; `flatten` dispatches by its
-        // element, as flat_map chooses its IntoIter twin: views of Lists
-        // read their Copy elements out, an Iter element yields its own, a
-        // collection moves them out.
-        if name_text == "filter_map" or name_text == "flatten":
+        if name_text == "flatten":
             let el = user_iter_element_type(recv_type)
             let el_resolved = if el != 0: resolve_alias(el as TypeId) else: 0 as TypeId
             let el_is_view = el != 0 and get_type_kind(el_resolved) == TypeKind.TY_REF and get_type_d1(el_resolved) == 0
             let pointee = if el_is_view: get_type_d0(el_resolved) else: 0
-            if name_text == "filter_map":
-                if el_is_view and pointee != 0 and get_type_kind(resolve_alias(pointee as TypeId)) != TypeKind.TY_REF and is_copy(pointee as TypeId) != 0:
-                    fn_name = "iter_filter_map_views"
-            else if el != 0:
+            if el != 0:
                 let iter_sym = pool_lookup_symbol("Iter")
                 let into_sym = pool_lookup_symbol("IntoIter")
                 let pointee_resolved = if pointee != 0: resolve_alias(pointee as TypeId) else: 0 as TypeId
@@ -28980,45 +28973,6 @@ impl Sema:
                 else:
                     emit_error(f"`flatten` over elements of `{type_name(el)}`: an element must be an iterator or a collection (§13.3)", node)
                     return 0
-        if values_from_views:
-            let cv_elem = user_iter_element_type(recv_type)
-            if cv_elem != 0:
-                let cv_resolved = resolve_alias(cv_elem as TypeId)
-                // `(index, &T)` pairs (enumerate over views) collect as
-                // `(index, T)` pairs: the Copy view reads through at the
-                // List's owned store (D22 §6.2), std's iter_collect_pair_views.
-                if field == syms.collect and user_collect_target == syms.list and get_type_kind(cv_resolved) == TypeKind.TY_TUPLE and get_type_d1(cv_resolved) == 2:
-                    let pair_start = get_type_d0(cv_resolved)
-                    let first = resolve_alias(type_extra[pair_start] as TypeId)
-                    let second = resolve_alias(type_extra[(pair_start + 1)] as TypeId)
-                    if get_type_kind(first) != TypeKind.TY_REF and get_type_kind(second) == TypeKind.TY_REF and get_type_d1(second) == 0:
-                        let second_pointee = get_type_d0(second)
-                        if second_pointee != 0 and get_type_kind(resolve_alias(second_pointee as TypeId)) != TypeKind.TY_REF and is_copy(second_pointee as TypeId) != 0:
-                            fn_name = "iter_collect_pair_views"
-                // `unzip` over `(&A, &B)` pairs (a zip of view iterators)
-                // builds Lists of the values, std's iter_unzip_views.
-                if name_text == "unzip" and get_type_kind(cv_resolved) == TypeKind.TY_TUPLE and get_type_d1(cv_resolved) == 2:
-                    let uz_start = get_type_d0(cv_resolved)
-                    let uz_first = resolve_alias(type_extra[uz_start] as TypeId)
-                    let uz_second = resolve_alias(type_extra[(uz_start + 1)] as TypeId)
-                    if get_type_kind(uz_first) == TypeKind.TY_REF and get_type_d1(uz_first) == 0 and get_type_kind(uz_second) == TypeKind.TY_REF and get_type_d1(uz_second) == 0:
-                        let uz_a = get_type_d0(uz_first)
-                        let uz_b = get_type_d0(uz_second)
-                        if is_copy(uz_a as TypeId) != 0 and is_copy(uz_b as TypeId) != 0:
-                            fn_name = "iter_unzip_views"
-                if get_type_kind(cv_resolved) == TypeKind.TY_REF and get_type_d1(cv_resolved) == 0:
-                    let cv_pointee = get_type_d0(cv_resolved)
-                    if cv_pointee != 0 and get_type_kind(resolve_alias(cv_pointee as TypeId)) != TypeKind.TY_REF:
-                        // D142: views of resources stay views; `collect`
-                        // builds the `List[&T]` (plain iter_collect with T =
-                        // &T, §22.1 rule 7). The value-building terminals
-                        // have no view to hand back.
-                        let collects_views = field == syms.collect and user_collect_target == syms.list
-                        if is_copy(cv_pointee as TypeId) == 0 and not collects_views:
-                            emit_error(f"`{name_text}` over views of `{type_name(cv_pointee)}` cannot copy them out (D22 §6.2 copies a Copy view): spell the copy, `map(it.clone())`", node)
-                            return 0
-                        if is_copy(cv_pointee as TypeId) != 0:
-                            fn_name = fn_name ++ "_views"
         var arg_types: List[i32] = []
         let arg_nodes: List[i32] = []
         let deferred: List[i32] = []
@@ -29078,18 +29032,6 @@ impl Sema:
                     fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
                     if fn_node == 0:
                         return 0
-        if (fn_name == "iter_group_by_views" or fn_name == "iter_group_by") and arg_types.len() >= 2:
-            let gb_f = resolve_alias(arg_types[1] as TypeId)
-            if get_type_kind(gb_f) == TypeKind.TY_FN:
-                let gb_ret = get_type_d2(gb_f)
-                let gb_ret_r = if gb_ret != 0: resolve_alias(gb_ret as TypeId) else: 0 as TypeId
-                if gb_ret != 0 and get_type_kind(gb_ret_r) == TypeKind.TY_REF and get_type_d1(gb_ret_r) == 0:
-                    let gb_key = get_type_d0(gb_ret_r)
-                    if gb_key != 0 and is_copy(gb_key as TypeId) != 0:
-                        fn_sym = pool_lookup_symbol(if fn_name == "iter_group_by_views": "iter_group_by_view_keys" else: "iter_group_by_owned_view_keys")
-                        fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
-                        if fn_node == 0:
-                            return 0
         resolved_generic_call_nodes.insert(node, fn_node)
         let ret = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, arg_count + 1, node)
         if ret == 0:
@@ -29314,14 +29256,15 @@ impl Sema:
             return false
         var elem = user_iter_element_type(lhs_ty)
         if elem == 0: return true
-        // The element a view yields is the value it views (D22 §6.2).
+        let elem_mat = eval_materialized_type(elem)
         let elem_resolved = resolve_alias(elem as TypeId)
-        if get_type_kind(elem_resolved) == TypeKind.TY_REF and get_type_d1(elem_resolved) == 0:
-            elem = get_type_d0(elem_resolved)
-        let value = resolve_alias(elem as TypeId)
+        let value = if get_type_kind(elem_resolved) == TypeKind.TY_REF and get_type_d1(elem_resolved) == 0:
+            resolve_alias(get_type_d0(elem_resolved) as TypeId)
+        else:
+            elem_resolved
         let ord_sym = pool_lookup_symbol("Ord")
         if target_sym == syms.btreeset:
-            if ord_sym != 0 and type_implements_trait(elem, ord_sym) == false:
+            if ord_sym != 0 and type_implements_trait(elem_mat, ord_sym) == false:
                 emit_error("collect[BTreeSet[T]] element type must implement Ord", callee)
                 return false
         if target_sym == syms.hashmap or target_sym == syms.btreemap:
@@ -29329,10 +29272,10 @@ impl Sema:
             if get_type_kind(value) != TypeKind.TY_TUPLE or get_type_d1(value) != 2:
                 emit_error(f"collect[{name}[K, V]] requires iterator elements of type (K, V)", callee)
                 return false
-            if target_sym == syms.btreemap and ord_sym != 0 and type_implements_trait(type_extra[get_type_d0(value)], ord_sym) == false:
+            if target_sym == syms.btreemap and ord_sym != 0 and type_implements_trait(eval_materialized_type(type_extra[get_type_d0(value)]), ord_sym) == false:
                 emit_error("collect[BTreeMap[K, V]] key type must implement Ord", callee)
                 return false
-        if target_sym == string_sym and not types_identical(elem, ty_u8 as i32):
+        if target_sym == string_sym and not types_identical(elem_mat, ty_u8 as i32):
             emit_error("collect[String]() currently supports u8 iterator elements", callee)
             return false
         true
@@ -29984,7 +29927,7 @@ impl Sema:
                     let written_deps: List[i32] = []
                     for wi in 0..binding_view_dep_count(name):
                         written_deps.push(binding_view_dep_at(name, wi))
-                    note_view_store_into_root(guard_root, written_deps, binding_view_origin_mask(name), payload_ty, node, "this call")
+                    note_view_store_into_root(guard_root, written_deps, binding_view_origin_mask(name), binding_view_storage_mask(name), payload_ty, node, "this call")
             pop_scope()
             if body_ty != 0 and type_is_ephemeral_value(body_ty as i32):
                 emit_error("guarded with result cannot be ephemeral; clone or copy the value before it leaves the block", body)
@@ -30692,14 +30635,16 @@ impl Sema:
                     let cv_arg: i32 = global_args[cv_ai]
                     if cv_arg <= 0:
                         continue
-                    cv_mask = cv_mask | compute_expr_view_origin_mask(cv_arg)
+                    let cv_by_ref = param_is_by_reference(cv_param_ty)
+                    let cv_arg_mask = compute_expr_view_origin_mask(cv_arg)
+                    cv_mask = cv_mask | cv_arg_mask
                     // Through a reference argument the result views the
                     // pointee (what the argument views); through an
                     // ephemeral value it may view the value's own storage.
                     cv_storage = cv_storage | (if get_type_kind(resolve_alias(cv_param_ty as TypeId)) == TypeKind.TY_REF: arg_viewed_storage_origin_mask(cv_arg, false) else: arg_storage_origin_mask(cv_arg, false))
                     let cv_before = cv_deps.len()
                     cv_deps = collect_expr_view_deps(cv_arg, cv_deps)
-                    if cv_deps.len() == cv_before or expr_type_is_value(cv_arg):
+                    if cv_by_ref and ((cv_deps.len() == cv_before and cv_arg_mask == 0) or expr_type_is_value(cv_arg)):
                         let cv_root = place_root_sym(cv_arg)
                         if cv_root != 0:
                             cv_deps = push_unique_i32(cv_deps, cv_root)
@@ -34798,7 +34743,18 @@ impl Sema:
             let bind_count = if trait_arg_count < impl_arg_count: trait_arg_count else: impl_arg_count as isize
             for tai in 0..bind_count:
                 let impl_trait_arg = ast.get_extra(impl_arg_start + tai)
-                let actual_trait_arg = resolve_impl_trait_arg_for_source(decl, arg_tid, impl_trait_arg, target_match.subst_names, target_match.subst_types)
+                var actual_trait_arg = resolve_impl_trait_arg_for_source(decl, arg_tid, impl_trait_arg, target_match.subst_names, target_match.subst_types)
+                if ast.kind(trait_args[tai] as NodeId) == NodeKind.NK_TYPE_TUPLE and actual_trait_arg != 0:
+                    let ata_res = resolve_alias(actual_trait_arg as TypeId)
+                    if get_type_kind(ata_res) == TypeKind.TY_REF and get_type_d1(ata_res) == 0:
+                        let ata_inner = resolve_alias(get_type_d0(ata_res) as TypeId)
+                        if get_type_kind(ata_inner) == TypeKind.TY_TUPLE:
+                            let te_start = get_type_d0(ata_inner)
+                            let te_count = get_type_d1(ata_inner)
+                            let projected = []
+                            for pei in 0..te_count:
+                                projected.push(ensure_exact_type(TypeKind.TY_REF, type_extra[te_start + pei], 0, 0) as i32)
+                            actual_trait_arg = ensure_tuple_type(projected, te_count) as i32
                 bind_type_params_from_type_expr(trait_args[tai], actual_trait_arg, tp_start, tp_count, err_node, 0)
             return
 
@@ -37771,9 +37727,9 @@ impl Sema:
             if ast.kind(type_node as NodeId) == NodeKind.NK_IDENT or ast.kind(type_node as NodeId) == NodeKind.NK_TYPE_NAMED:
                 let list_copy = collect_copy_target(syms.list, iter_elem_ty, node)
                 if list_copy != 0: return list_copy
-                // #2271 / D142: even undemanded, collecting views of values
-                // stores the values (D22 §6.2, D139), as the user-adapter
-                // dispatch to iter_collect_views does; views of resources
+                // #2271 / D142 / D272: even undemanded, collecting views of
+                // values stores the values (D22 §6.2, D139), matching
+                // `iter_collect -> List[Materialized[T]]`; views of resources
                 // stay views, the result an ephemeral `List[&T]` (§22.1
                 // rule 7).
                 let elem_resolved = resolve_alias(iter_elem_ty as TypeId)
@@ -38284,11 +38240,13 @@ impl Sema:
         // §3.8 auto-referencing: a plain place reaching a `&T` slot
         // (`h.keep(n)`, `h.v.push(n)` into `List[&i32]`) stores `&n`, so the
         // place's storage is an origin, as `&n` spelled out would be.
+        var value_storage_mask = compute_expr_storage_origin_mask(value)
         if not value_carries and slot_ty > 0 and get_type_kind(resolve_alias(slot_ty as TypeId)) == TypeKind.TY_REF:
             let place_root = ref_storage_root_sym(value)
             if place_root != 0:
                 value_deps = push_unique_i32(value_deps, place_root)
-        note_view_store_into_root(root, value_deps, compute_expr_view_origin_mask(value), value_ty, node, how)
+            value_storage_mask = value_storage_mask | compute_place_storage_origin_mask(value)
+        note_view_store_into_root(root, value_deps, compute_expr_view_origin_mask(value), value_storage_mask, value_ty, node, how)
 
     // The store itself: a value with view origins `value_deps` (bindings)
     // and `value_mask` (parameters) put into the storage `root` reaches.
@@ -38308,7 +38266,7 @@ impl Sema:
     //   whose bindings the reference's own deps name.
     // Inside a closure body the parameter frame is the capture frame, so a
     // captured root is storage the body reaches, never a receiver.
-    mut fn note_view_store_into_root(root: i32, value_deps: List[i32], value_mask: i32, value_ty: i32, node: i32, how: &str):
+    mut fn note_view_store_into_root(root: i32, value_deps: List[i32], value_mask: i32, value_storage_mask: i32, value_ty: i32, node: i32, how: &str):
         if value_deps.len() == 0 and value_mask == 0:
             return
         let root_pi = if closure_body_depth == 0: param_index_for_sym(root) else: -1
@@ -38371,7 +38329,7 @@ impl Sema:
             for value_dep in value_deps:
                 if value_dep != storage_item: others.push(value_dep)
             if others.len() > 0 or value_mask != 0:
-                add_binding_view_deps(storage_item, value_mask, others)
+                add_binding_view_deps(storage_item, value_mask, value_storage_mask, others)
                 // #3682: the storage borrows what the stored view views from
                 // here on, as a binding initialized from the view does: the
                 // origin may not be written, grown or replaced while the
@@ -39317,7 +39275,7 @@ impl Sema:
         let kind = ast.kind(expr as NodeId)
         if kind == NodeKind.NK_IDENT:
             let sym = ast.get_data0(expr as NodeId)
-            return scope_lookup(sym) < 0 and (lookup_generic_subst(sym) != 0 or named_types.contains(sym))
+            return scope_lookup(sym) < 0 and (lookup_generic_subst(sym) != 0 or named_types.contains(sym) or is_materialized_symbol(sym))
         if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
             return true
         if kind == NodeKind.NK_INDEX or kind == NodeKind.NK_MULTI_INDEX:
@@ -40950,6 +40908,8 @@ impl Sema:
         if ast.kind(expr as NodeId) == NodeKind.NK_IDENT and scope_lookup(base_sym) != -1:
             return false
         if primitive_type_by_sym(base_sym) != 0:
+            return true
+        if is_materialized_symbol(base_sym):
             return true
         if has_named_type_visible(base_sym):
             return true
