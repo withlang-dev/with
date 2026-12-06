@@ -3454,6 +3454,33 @@ impl Parser:
             pool.add_extra(arg)
         pool.add_node(NodeKind.NK_TYPE_GENERIC, start, prev_end(), type_name, extra_start, args.len() as i32)
 
+    mut fn synthesize_impl_view_owner_sym(target_nd: NodeId) -> i32:
+        var cur = target_nd
+        var prefix = ""
+        while cur != 0 and pool.kind(cur) == NodeKind.NK_TYPE_REF:
+            if pool.get_data1(cur) != 0:
+                emit_error("trait implementations for mutable reference types '&mut T' are not permitted; implement for '&T' or 'T'")
+            prefix = prefix ++ "__ref__"
+            cur = pool.get_data0(cur) as NodeId
+        var base_str = "view"
+        if cur != 0:
+            let ck = pool.kind(cur)
+            if ck == NodeKind.NK_TYPE_NAMED or ck == NodeKind.NK_IDENT or ck == NodeKind.NK_TYPE_GENERIC:
+                let bsym = pool.get_data0(cur)
+                if bsym != 0:
+                    base_str = intern.resolve(bsym as Symbol)
+        intern.intern(prefix ++ base_str) as i32
+
+    mut fn parse_impl_target_after_for() -> (i32, NodeId):
+        if peek() == TokenKind.TK_AMPERSAND:
+            let tn = parse_type_expr()
+            let sym = synthesize_impl_view_owner_sym(tn)
+            return (sym, tn)
+        let name = expect_ident()
+        if name == 0:
+            return (0, 0 as NodeId)
+        (name, parse_optional_impl_target_args(name))
+
     mut fn parse_impl_block(vis: i32):
         // A function attribute above the block belongs to no function: it
         // was dropped without a word (#727).
@@ -3478,70 +3505,81 @@ impl Parser:
             impl_tp_start = pool.extra_len()
             impl_tp_count = parse_type_params()
 
-        let first_name = expect_ident()
-        if first_name == 0:
-            return
-
         var trait_name: i32 = 0
-        var type_name = first_name
+        var type_name: i32 = 0
         var target_type_node = 0 as NodeId
         var trait_arg_extra_start: i32 = 0
         var trait_arg_count: i32 = 0
-        if peek() == TokenKind.TK_L_BRACKET and is_extend != 0:
-            target_type_node = parse_optional_impl_target_args(type_name)
-        else if peek() == TokenKind.TK_L_BRACKET:
-            advance()
-            skip_newlines()
-            // The arguments are parsed first and laid out in `extra` after:
-            // a tuple argument (`Iter[(K, V)]`) pushes its own elements while
-            // it parses, which split the argument run when they were pushed
-            // one by one (#1746 found `impl Iter[(A, B)]` rejected).
-            let trait_args: List[i32] = []
-            while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
-                trait_args.push(parse_type_expr() as i32)
+
+        if peek() == TokenKind.TK_AMPERSAND:
+            let (vname, vnode) = parse_impl_target_after_for()
+            type_name = vname
+            target_type_node = vnode
+            if is_extend == 0:
+                emit_error("inherent impl blocks for view types '&T' are not permitted; declare a non-move 'fn' on 'T' or use 'impl Trait for &T'")
+        else:
+            let first_name = expect_ident()
+            if first_name == 0:
+                return
+            type_name = first_name
+            if peek() == TokenKind.TK_L_BRACKET and is_extend != 0:
+                target_type_node = parse_optional_impl_target_args(type_name)
+            else if peek() == TokenKind.TK_L_BRACKET:
+                advance()
                 skip_newlines()
-                if peek() == TokenKind.TK_COMMA:
-                    advance()
+                // The arguments are parsed first and laid out in `extra` after:
+                // a tuple argument (`Iter[(K, V)]`) pushes its own elements while
+                // it parses, which split the argument run when they were pushed
+                // one by one (#1746 found `impl Iter[(A, B)]` rejected).
+                let trait_args: List[i32] = []
+                while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
+                    trait_args.push(parse_type_expr() as i32)
                     skip_newlines()
-                    if peek() == TokenKind.TK_R_BRACKET:
-                        break
-            skip_newlines()
-            expect(TokenKind.TK_R_BRACKET)
-            trait_arg_extra_start = pool.extra_len()
-            for ta in trait_args:
-                pool.add_extra(ta)
-            trait_arg_count = trait_args.len() as i32
-            if peek() == TokenKind.TK_KW_FOR:
+                    if peek() == TokenKind.TK_COMMA:
+                        advance()
+                        skip_newlines()
+                        if peek() == TokenKind.TK_R_BRACKET:
+                            break
+                skip_newlines()
+                expect(TokenKind.TK_R_BRACKET)
+                trait_arg_extra_start = pool.extra_len()
+                for ta in trait_args:
+                    pool.add_extra(ta)
+                trait_arg_count = trait_args.len() as i32
+                if peek() == TokenKind.TK_KW_FOR:
+                    advance()
+                    trait_name = first_name
+                    let (tname, tnode) = parse_impl_target_after_for()
+                    if tname == 0:
+                        return
+                    type_name = tname
+                    target_type_node = tnode
+                else:
+                    // No `for` → inherent generic impl `impl[..] Name[args]:` — `Name[args]`
+                    // is the TARGET type, not a trait. The bracket args (already in extra at
+                    // trait_arg_extra_start) become the target type's generic arguments.
+                    type_name = first_name
+                    target_type_node = pool.add_node(NodeKind.NK_TYPE_GENERIC, start, prev_end(), first_name, trait_arg_extra_start, trait_arg_count)
+                    trait_arg_extra_start = 0
+                    trait_arg_count = 0
+            else if peek() == TokenKind.TK_KW_FOR:
                 advance()
                 trait_name = first_name
-                type_name = expect_ident()
-                if type_name == 0:
+                let (tname, tnode) = parse_impl_target_after_for()
+                if tname == 0:
                     return
-                target_type_node = parse_optional_impl_target_args(type_name)
-            else:
-                // No `for` → inherent generic impl `impl[..] Name[args]:` — `Name[args]`
-                // is the TARGET type, not a trait. The bracket args (already in extra at
-                // trait_arg_extra_start) become the target type's generic arguments.
-                type_name = first_name
-                target_type_node = pool.add_node(NodeKind.NK_TYPE_GENERIC, start, prev_end(), first_name, trait_arg_extra_start, trait_arg_count)
-                trait_arg_extra_start = 0
-                trait_arg_count = 0
-        else if peek() == TokenKind.TK_KW_FOR:
-            advance()
-            trait_name = first_name
-            type_name = expect_ident()
-            if type_name == 0:
-                return
-            target_type_node = parse_optional_impl_target_args(type_name)
+                type_name = tname
+                target_type_node = tnode
 
-        // Defensive fallback: if `for` was not consumed above, consume it now.
-        if trait_name == 0 and (peek() == TokenKind.TK_KW_FOR or is_ident_named("for")):
-            advance()
-            trait_name = first_name
-            type_name = expect_ident()
-            if type_name == 0:
-                return
-            target_type_node = parse_optional_impl_target_args(type_name)
+            // Defensive fallback: if `for` was not consumed above, consume it now.
+            if trait_name == 0 and (peek() == TokenKind.TK_KW_FOR or is_ident_named("for")):
+                advance()
+                trait_name = first_name
+                let (tname, tnode) = parse_impl_target_after_for()
+                if tname == 0:
+                    return
+                type_name = tname
+                target_type_node = tnode
 
         parse_optional_where_clause()
         let impl_where_start = last_where_start

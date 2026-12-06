@@ -14045,10 +14045,11 @@ impl MirBuilder:
         if place_ty != 0 and place_ty != sema.ty_void as i32:
             current_ty = place_ty
         var depth = 0
+        let target_ty = sema.auto_deref_method_type_frozen(current_ty as TypeId, lookup_method)
         while current_ty > 0 and depth < 32:
             let current = sema.resolve_alias(current_ty as TypeId)
-            if sema.autoderef_type_has_method_frozen(current, lookup_method):
-                let owner_sym = sema.method_owner_symbol_for_type(current as i32)
+            if current == target_ty or sema.autoderef_type_has_method_frozen(current, lookup_method):
+                let owner_sym = sema.method_owner_symbol_for_resolved_receiver(current as i32)
                 if owner_sym != 0 and sema.method_has_move_self_flag(owner_sym, lookup_method) != 0:
                     return body.new_operand(OperandKind.OK_MOVE, place)
                 return body.new_operand(OperandKind.OK_COPY, place)
@@ -14121,7 +14122,7 @@ impl MirBuilder:
         let obj_type = expr_type(self_expr)
         if obj_type != 0 and obj_type != sema.ty_void:
             let resolved = autoderef_result_type_for_method(obj_type, method_sym)
-            let type_name_sym = sema.method_owner_symbol_for_type(resolved as i32)
+            let type_name_sym = sema.method_owner_symbol_for_resolved_receiver(resolved as i32)
             if type_name_sym != 0:
                 if type_name_sym != sema.syms.fixed_string:
                     let method_fn = sema.lookup_method_fn(type_name_sym, sema_method_sym)
@@ -14377,6 +14378,9 @@ impl MirBuilder:
         let lowering = sema.method_lowering_in_body(body.instance_sym, node)
         if lowering == MethodLowering.PtrAsOption:
             return lower_expr(self_expr)
+        if lowering == MethodLowering.ViewClone:
+            let vc_place = lower_expr_place(self_expr)
+            return body.new_operand(OperandKind.OK_COPY, new_deref_place(vc_place))
         // D63: `f.clone()` on a callable value (Sema recorded the node).
         if sema.callable_clone_nodes.contains(node):
             let clone_recv_place = lower_expr_place(self_expr)
@@ -14543,8 +14547,12 @@ impl MirBuilder:
                         if has_contextual_copy_adjustment(self_expr) != 0:
                             lower_contextual_copy_adjustment(self_expr)
                         else if callee_has_move_self(callee_sym):
-                            let gc_recv_place = lower_expr_place(self_expr)
-                            body.new_operand(OperandKind.OK_MOVE, gc_recv_place)
+                            let mv_target_ty = if recv_type != 0: autoderef_result_type_for_method(recv_type, method_sym) else: 0
+                            if mv_target_ty != 0 and sema.resolve_alias(mv_target_ty as TypeId) != sema.resolve_alias(recv_type as TypeId):
+                                lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
+                            else:
+                                let gc_recv_place = lower_expr_place(self_expr)
+                                body.new_operand(OperandKind.OK_MOVE, gc_recv_place)
                         else:
                             lower_generic_receiver_arg(self_expr, method_sym, gc_sig_idx, callee_has_mut_self(callee_sym) or returns_mut_ptr)
                     if callee_has_move_self(callee_sym):

@@ -1,0 +1,32 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin
+// §11.4 / §21.1: ephemeral view-origin propagation from `&local_bag` through
+// `(&local_bag).my_into_iter() -> MyBagIter[i32]` rejects returning the
+// iterator from a function holding local `local_bag`.
+
+trait MyIntoIter[T]:
+    type Iter: Iter[T]
+    move fn my_into_iter() -> Self.Iter
+
+type MyBag[T] { items: List[T] }
+
+type MyBagIter[T] ephemeral { bag: &MyBag[T], idx: isize }
+
+impl[T] Iter[&T] for MyBagIter[T]:
+    mut fn next() -> Option[&T]:
+        if self.idx >= self.bag.items.len():
+            return None
+        let i = self.idx
+        self.idx += 1
+        Some(&self.bag.items[i])
+
+impl[T] MyIntoIter[&T] for &MyBag[T]:
+    type Iter = MyBagIter[T]
+    move fn my_into_iter() -> MyBagIter[T]:
+        MyBagIter { bag: self, idx: 0 }
+
+fn bad_escape() -> MyBagIter[i32]:
+    let local_bag = MyBag { items: [1, 2, 3] }
+    (&local_bag).my_into_iter()
+
+fn main:
+    let _ = bad_escape()

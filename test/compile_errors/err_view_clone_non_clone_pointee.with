@@ -1,0 +1,14 @@
+//! expect-check-fail: unknown method 'clone' for type '&Res'
+// §11.4 (Edit 1): dot-method syntax at Step 2 does NOT reach `&T`'s built-in
+// `Clone` impl by auto-ref; calling `f.clone()` on a concrete `f: &Res` where
+// `Res` is not `Clone` remains a compile error.
+
+resource type Res { id: i32 }
+
+impl Drop for Res:
+    move fn drop(): ()
+
+fn main:
+    let r = Res { id: 1 }
+    let f: &Res = &r
+    let _ = f.clone()

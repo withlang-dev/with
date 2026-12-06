@@ -1,0 +1,12 @@
+//! expect-check-fail: inherent impl blocks for view types
+// §11.4: inherent `impl &T:` blocks are not permitted.
+
+type MyType { x: i32 }
+
+impl &MyType:
+    fn get() -> i32: self.x
+
+fn main:
+    let m = MyType { x: 1 }
+    let r = &m
+    let _ = r.get()

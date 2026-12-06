@@ -150,8 +150,125 @@ possible monomorphizations.
 
 ### 11.4 Coherence (Orphan Rules)
 
-A trait implementation is permitted only if the trait or the type is
-defined in the current package. This ensures global coherence.
+A trait implementation `impl ... Trait for Target` is permitted only if
+`Trait` is defined in the current package or `Target` is local to the current
+package (`E1101`). This ensures global coherence across packages.
+
+**Trait implementations for view types (`&T`):** A trait may be implemented
+for a shared view type `&T` (for example, `impl[T] IntoIter[&T] for &List[T]`
+or `impl[T] IntoIter[&T] for &MyBag[T]`). `impl Drop` for any view type `&T`
+is forbidden (`E1201` — a view owns nothing and is always `Copy`). Inherent
+`impl &T:` blocks are not permitted: non-move `fn` methods declared on `T`
+already take `self: &T`, and view-specific implementations are written as
+`impl Trait for &T` or `extend` blocks.
+
+**Orphan rule for nominal, generic, and view targets (`E1101`):**
+
+- For a nominal or generic-instance target (`Foo`, `Foo[T]`), the target is
+  local iff its outermost nominal type constructor (`Foo`) is defined in the
+  current package. Type arguments do not confer locality (`List[LocalType]`
+  is foreign outside `List`'s package).
+- For a view target (`&T`, including generic views such as `&List[T]` or
+  `&Map[K, V]` and nested views such as `&&T` or `&Option[T]`), peel all
+  leading `&` layers to obtain the viewed type and take its outermost nominal
+  type constructor (the **underlying nominal type**: `List` for `&List[T]`,
+  `Map` for `&Map[K, V]`, `T` for `&&T`, `Option` for `&Option[T]`). The
+  view target is local iff that underlying nominal type is defined in the
+  current package. Thus every library author may implement a foreign trait
+  (such as `IntoIter`) for `&MyType` or `&MyColl[T]` in `MyType`/`MyColl`'s
+  defining package, while `impl ForeignTrait for &Option[MyType]` is rejected
+  (`E1101`) because `Option` is foreign.
+- A blanket implementation whose peeled target is a bare type parameter —
+  whether `impl[T] Trait for T` or a blanket view impl `impl[T] Trait for &T`
+  (or `&&T`) — has no local nominal type and is permitted **only in `Trait`'s
+  defining package** (`E1101` otherwise).
+- Built-in non-nominal types (primitives, tuples, arrays, slices, functions)
+  have no local nominal type outside the standard library.
+
+**Method resolution by `self`-parameter type (including view receivers):**
+For a method call `v.m(...)` whose receiver has type `R`, form the deref
+chain `R_0 = R`, `R_1 = *R_0`, `R_2 = *R_1`, … (§3.7). At each deref step
+`R_k` (starting from `R_0 = R`), method lookup matches candidates by their
+`self`-parameter type in order before advancing to `R_{k+1}`:
+
+1. **Exact `self: R_k`** (zero auto-ref, zero auto-deref): matches any
+   `move fn m()` declared for `R_k` (trait impl or extension on `R_k`) and,
+   when `R_k = &U`, any non-move `fn m()` declared on `U` (whose `self`
+   parameter is `&U = R_k`; similarly `mut fn m()` on `U` for a mutable
+   receiver place). In particular, when `R_k = &&T` (as inside
+   `fn clone_out[V: Clone](value: &V) -> V: value.clone()` instantiated with
+   `V = &File`), `&T`'s built-in `Clone` implementation (`fn clone(self: &&T)
+   -> &T`) has exact `self: &&T` and matches here at Step 1, returning `&T`.
+2. **Auto-ref `self: &R_k`**: matches **only** non-move `fn m()` declared for
+   `R_k`, with two explicit exclusions:
+   - Dot-method syntax at Step 2 does **not** reach `&T`'s built-in `Clone`
+     implementation by auto-ref. Built-in `Clone` on `&T` satisfies generic
+     `V: Clone` bounds (`fn clone_out[V: Clone](value: &V) -> V: value.clone()`
+     works for both `V = List[str]` and `V = &File`), while calling `f.clone()`
+     on a concrete `f: &File` where `File` is not `Clone` remains a compile
+     error — never silently returning another view where the programmer asked
+     for a copy.
+   - A `move fn m()` declared for `&R_k` is **not** reached by auto-ref from an
+     owned receiver `R_k`: calling `bag.into_iter()` on an owned `bag` whose
+     type has only a view impl (`impl IntoIter for &MyBag`) is a compile error
+     naming `(&bag).into_iter()`, never a silent observation.
+3. **Auto-mut-ref `self: &mut R_k`**: matches any `mut fn m()` declared for
+   `R_k` when the receiver is a mutable place.
+
+When multiple candidates match at the same step with the same `self` type
+(for example, a non-move `fn m()` on `T` and a `move fn m()` on `&T`, both
+having exact `self: &T`), they rank by the ordinary precedence rules below:
+an inherent method of `T` wins over any trait impl or extension; a trait impl
+method wins over any external extension; two trait impls of equal rank are a
+**compile-time ambiguity error** disambiguated by `Trait.m(v)` (D169); and
+two extensions follow §18.2 scope-tier precedence. Consequently, on
+`r: &List[str]`, `r.clone()` resolves to `List[str].clone` (`self: &List[str]`,
+Step 1) returning `List[str]`; on `f: &File` (where `File` is not `Clone`),
+`f.clone()` is a compile error (Step 2 excludes built-in `Clone for &T`), while
+`clone_out(&f)` inside `fn clone_out[V: Clone](value: &V) -> V` resolves
+`value.clone()` on `&&File` at Step 1 returning `&File`; on `r: &List[str]`,
+`r.into_iter()` resolves to `(&List[str]).into_iter` (`move fn`,
+`self: &List[str]`, Step 1) returning `ListIter[str]` rather than dereferencing
+to `List[str].into_iter` (`self: List[str]`, `R_1`); and on an owned `bag: MyBag`
+with only `impl IntoIter for &MyBag`, `bag.into_iter()` is a compile error
+naming `(&bag).into_iter()`.
+
+**Built-in forwarded traits for `&T` participate in coherence:** The standard
+observing traits automatically forwarded through shared views `&T` (§11.7) —
+together with `&T`'s built-in `Copy` and `Clone` implementations —
+participate in coherence as blanket implementations belonging to
+`std.traits`. Any explicit `impl` of those traits for any view type `&T`
+(concrete, generic, or blanket, in any package) overlaps the built-in
+implementation and is rejected as a coherence error (`E1201`).
+
+**General overlap checking across packages (`E1201`):** No two
+implementations of the same trait may overlap anywhere in a program. Overlap
+checking runs across all packages in the program (including `std` and the
+built-in forwarded view implementations) and checks **all pairwise
+combinations** of:
+
+1. concrete impls (`impl Trait for Foo`, `impl Trait for List[i32]`),
+2. generic-instance impls (`impl[T] Trait for List[T]`),
+3. view impls (`impl Trait for &Foo`, `impl[T] Trait for &List[T]`,
+   `impl[T] Trait for &&Foo`, `impl[T] Trait for &T`), and
+4. blanket impls (`impl[T: Bound] Trait for T`).
+
+Two implementations of the same trait are disjoint only when their target
+types (and, for parameterized traits, trait arguments) cannot unify — for
+example, `List[T]` and `&List[T]` are disjoint because a nominal type never
+unifies with a view type — or when the target of one is a concrete/nominal
+(or view-of-nominal) type whose closed set of trait implementations under
+the orphan rule provably excludes a required bound of the other (for example,
+`impl[T] IntoIter[&T] for &MyColl[T]` is disjoint from `impl[T, I: Iter[T]]
+IntoIter[T] for I` because `&MyColl[T]` does not implement `Iter`, and no
+downstream package may add `impl Iter for &MyColl[T]`).
+
+**No specialization, no negative trait bounds, no impl priorities.** Any pair
+of implementations that cannot be shown disjoint under the rules above is
+rejected with `E1201`. In particular, two blanket implementations whose
+target types unify (such as `for I` and `for &C`, which unify at `I = &C`)
+overlap and are rejected even when they carry different positive trait
+bounds.
 
 **Extension block coherence:** `extend` blocks (§9.5) follow similar
 rules to prevent method conflicts across packages:
@@ -269,7 +386,7 @@ Supported: generic type parameters, optional bounds, multiple bounds,
 default methods, async methods in traits, `where` clauses (including unary
 `where Materialized[T]: Trait`, checked eagerly at call/instantiation sites),
 constrained trait extensions (`extend[T] Trait[T]:`), blanket impls, associated
-types (with bounds and single-hop projections), sealed traits.
+types (with bounds and single-hop projections), view-type impls, sealed traits.
 
 Not supported in v1.0: multi-hop associated type projections (`T.A.B`),
 associated type equality constraints (`T: Trait[Assoc = U]`), `dyn Trait`
@@ -345,8 +462,9 @@ impl[T: Display] Printable for T:
     fn print(self: &Self): print(self.display())
 ```
 
-The compiler checks for overlaps between blanket and direct impls to prevent
-ambiguity.
+Blanket impls are subject to the orphan rule (`E1101`) and general
+cross-package overlap checking (`E1201`) against all other impls (§11.4),
+with no specialization, negative trait bounds, or priorities.
 
 ### 11.7 Syntax Traits
 
@@ -369,6 +487,14 @@ pointers order by address (§16). The prelude traits `Add`, `Sub`, `Mul`,
 `Div`, `MatMul`, `Neg`, `Eq`, and `Ord` remain available for explicit
 bounds and documentation, but an unbounded generic does not need to name
 them.
+
+**Forwarded observing traits on `&T`:** The five observing traits **`Eq`,
+`Ord`, `Key`, `Display`, and `Debug`** (and no other traits) are
+automatically forwarded through shared views `&T` to the pointee `T` (so `&T`
+satisfies them iff `T` does, preserving value equality, ordering, hashing,
+and formatting). This single list is owned in one place in Sema (Law 3, D65),
+and these five forwarded implementations participate in coherence (§11.4,
+`E1201`).
 
 | Trait | Unlocks | Syntax |
 |-------|---------|--------|

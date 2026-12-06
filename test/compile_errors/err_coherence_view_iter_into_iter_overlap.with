@@ -1,0 +1,27 @@
+//! expect-check-fail: overlapping implementations of 'MyIntoIter'
+//! expect-check-fail: E1201
+// §11.4 (E1201): a package defining BOTH `impl Iter[i32] for &LocalType` and
+// `impl MyIntoIter[i32] for &LocalType` overlaps the blanket
+// `impl[T, I: Iter[T]] MyIntoIter[T] for I` and is rejected.
+
+trait MyIntoIter[T]:
+    type Iter: Iter[T]
+    move fn my_into_iter() -> Self.Iter
+
+impl[T, I: Iter[T]] MyIntoIter[T] for I:
+    type Iter = I
+    move fn my_into_iter() -> I: self
+
+type LocalType { val: i32 }
+
+impl Iter[i32] for &LocalType:
+    mut fn next() -> Option[i32]: None
+
+impl MyIntoIter[i32] for &LocalType:
+    type Iter = &LocalType
+    move fn my_into_iter() -> &LocalType: self
+
+fn main:
+    let x = LocalType { val: 1 }
+    let r: &LocalType = &x
+    let _ = r.my_into_iter()
