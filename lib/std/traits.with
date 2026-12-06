@@ -772,11 +772,10 @@ pub trait IndexPlace[I, V]:
 
 // ── Adapters over any Iter[T] (§13.3, #1746) ──────────────────────────────
 // The §13.3 operations, written once over the trait: `it.zip(other)`,
-// `it.map(f)`, … on a value of any type implementing Iter[T] is Sema's
-// call of the free fn of that name here, the receiver first
-// (check_user_iter_method). The compiler's built-in iterator types keep
-// their intrinsic lowering; these are the one definition for every other
-// implementor, std's Pulled[T] included.
+// §9.5 / §11.4 / §13.3 (#3747): ordinary iterator stages as a constrained
+// trait extension on `Iter[T]`. Every concrete type implementing `Iter[T]`
+// receives these methods with static dispatch (`Self` = concrete iterator type)
+// and zero boxing.
 
 /// `a.zip(b)`: pairs until the shorter ends.
 pub type Zipped[A, B, L, R] { l: L, r: R }
@@ -790,8 +789,6 @@ impl[A, B, L: Iter[A], R: Iter[B]] Iter[(A, B)] for Zipped[A, B, L, R]:
                     None => None
                     Some(y) => (x, y)
 
-pub fn iter_zip[A, B, L: Iter[A], R: Iter[B]](l: L, r: R) -> Zipped[A, B, L, R]: Zipped { l, r }
-
 /// `it.map(f)`: each element through `f`.
 pub type Mapped[T, U, I] { inner: I, f: fn(T) -> U }
 
@@ -800,8 +797,6 @@ impl[T, U, I: Iter[T]] Iter[U] for Mapped[T, U, I]:
         match self.inner.next():
             None => None
             Some(x) => Some((self.f)(x))
-
-pub fn iter_map[T, U, I: Iter[T]](iter: I, f: fn(T) -> U) -> Mapped[T, U, I]: Mapped { inner: iter, f }
 
 /// `it.filter(p)`: the elements for which `p` holds.
 pub type Filtered[T, I] { inner: I, pred: fn(&T) -> bool }
@@ -814,8 +809,6 @@ impl[T, I: Iter[T]] Iter[T] for Filtered[T, I]:
                 Some(x) =>
                     if (self.pred)(x):
                         return Some(x)
-
-pub fn iter_filter[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Filtered[T, I]: Filtered { inner: iter, pred }
 
 /// `it.filter_map(f)`: the `Some`s of `f`.
 pub type FilterMapped[T, U, I] { inner: I, f: fn(T) -> Option[U] }
@@ -830,8 +823,6 @@ impl[T, U, I: Iter[T]] Iter[U] for FilterMapped[T, U, I]:
                         None => {}
                         Some(y) => return Some(y)
 
-pub fn iter_filter_map[T, U, I: Iter[T]](iter: I, f: fn(T) -> Option[U]) -> FilterMapped[T, U, I]: FilterMapped { inner: iter, f }
-
 /// `it.take(n)`: the first `n` elements.
 pub type Taken[T, I] { inner: I, left: i64 }
 
@@ -841,8 +832,6 @@ impl[T, I: Iter[T]] Iter[T] for Taken[T, I]:
             return None
         self.left -= 1
         self.inner.next()
-
-pub fn iter_take[T, I: Iter[T]](iter: I, n: i64) -> Taken[T, I]: Taken { inner: iter, left: n }
 
 /// `it.skip(n)`: everything after the first `n`.
 pub type Skipped[T, I] { inner: I, pending: i64 }
@@ -854,8 +843,6 @@ impl[T, I: Iter[T]] Iter[T] for Skipped[T, I]:
             if self.inner.next().is_none():
                 return None
         self.inner.next()
-
-pub fn iter_skip[T, I: Iter[T]](iter: I, n: i64) -> Skipped[T, I]: Skipped { inner: iter, pending: n }
 
 /// `it.take_while(p)`: elements while `p` holds.
 pub type TakenWhile[T, I] { inner: I, pred: fn(&T) -> bool, done: bool }
@@ -873,8 +860,6 @@ impl[T, I: Iter[T]] Iter[T] for TakenWhile[T, I]:
                     self.done = true
                     None
 
-pub fn iter_take_while[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> TakenWhile[T, I]: TakenWhile { inner: iter, pred, done: false }
-
 /// `it.skip_while(p)`: elements from the first for which `p` fails.
 pub type SkippedWhile[T, I] { inner: I, pred: fn(&T) -> bool, dropping: bool }
 
@@ -890,8 +875,6 @@ impl[T, I: Iter[T]] Iter[T] for SkippedWhile[T, I]:
                         self.dropping = false
                         return Some(x)
 
-pub fn iter_skip_while[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> SkippedWhile[T, I]: SkippedWhile { inner: iter, pred, dropping: true }
-
 /// `it.enumerate()`: `(index, element)` pairs.
 pub type Enumerated[T, I] { inner: I, index: i64 }
 
@@ -904,8 +887,6 @@ impl[T, I: Iter[T]] Iter[(i64, T)] for Enumerated[T, I]:
                 index += 1
                 Some((i, x))
 
-pub fn iter_enumerate[T, I: Iter[T]](iter: I) -> Enumerated[T, I]: Enumerated { inner: iter, index: 0 }
-
 /// `a.chain(b)`: all of `a`, then all of `b`.
 pub type Chained[T, L, R] { l: L, r: R, first_done: bool }
 
@@ -916,8 +897,6 @@ impl[T, L: Iter[T], R: Iter[T]] Iter[T] for Chained[T, L, R]:
                 Some(x) => return Some(x)
                 None => self.first_done = true
         self.r.next()
-
-pub fn iter_chain[T, L: Iter[T], R: Iter[T]](l: L, r: R) -> Chained[T, L, R]: Chained { l, r, first_done: false }
 
 /// `it.step_by(n)`: every n-th element, starting with the first.
 pub type Stepped[T, I] { inner: I, step: i64, started: bool }
@@ -933,8 +912,6 @@ impl[T, I: Iter[T]] Iter[T] for Stepped[T, I]:
                 return None
             skipped += 1
         self.inner.next()
-
-pub fn iter_step_by[T, I: Iter[T]](iter: I, n: i64) -> Stepped[T, I]: Stepped { inner: iter, step: n, started: false }
 
 // `it.flat_map(f)` lives in std.collections (FlatMapped, FlatMappedInto):
 // it holds the iterator being drained in a List, which the core prelude
@@ -952,77 +929,100 @@ impl[A, B, V, L: Iter[A], R: Iter[B]] Iter[V] for ZippedWith[A, B, V, L, R]:
                     None => None
                     Some(b) => Some((self.f)(a, b))
 
-pub fn iter_zip_with[A, B, V, L: Iter[A], R: Iter[B]](l: L, r: R, f: fn(A, B) -> V) -> ZippedWith[A, B, V, L, R]: ZippedWith { l, r, f }
+extend[T] Iter[T]:
+    pub move fn zip[B, R: Iter[B]](r: R) -> Zipped[T, B, Self, R]: Zipped { l: self, r }
 
-/// `it.fold(init, f)`.
-pub fn iter_fold[T, U, I: Iter[T]](iter: I, init: U, f: fn(U, T) -> U) -> U:
-    var i = iter
-    var acc = init
-    while true:
-        match i.next():
-            None => break
-            Some(x) => acc = f(acc, x)
-    acc
+    pub move fn map[U](f: fn(T) -> U) -> Mapped[T, U, Self]: Mapped { inner: self, f }
 
-/// `it.count()`.
-pub fn iter_count[T, I: Iter[T]](iter: I) -> i64:
-    var i = iter
-    var n: i64 = 0
-    while i.next().is_some():
-        n += 1
-    n
+    pub move fn filter(pred: fn(&T) -> bool) -> Filtered[T, Self]: Filtered { inner: self, pred }
 
-/// `it.for_each(f)`.
-pub fn iter_for_each[T, I: Iter[T]](iter: I, f: fn(T) -> Unit):
-    var i = iter
-    while true:
-        match i.next():
-            None => break
-            Some(x) => f(x)
+    pub move fn filter_map[U](f: fn(T) -> Option[U]) -> FilterMapped[T, U, Self]: FilterMapped { inner: self, f }
 
-/// `it.any(p)` / `it.all(p)` / `it.none(p)`.
-pub fn iter_any[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> bool:
-    var i = iter
-    while true:
-        match i.next():
-            None => return false
-            Some(x) =>
-                if pred(x):
-                    return true
-    false
+    pub move fn take(n: i64) -> Taken[T, Self]: Taken { inner: self, left: n }
 
-pub fn iter_all[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> bool:
-    var i = iter
-    while true:
-        match i.next():
-            None => return true
-            Some(x) =>
-                if not pred(x):
-                    return false
-    true
+    pub move fn skip(n: i64) -> Skipped[T, Self]: Skipped { inner: self, pending: n }
 
-pub fn iter_none[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> bool: not iter_any(iter, pred)
+    pub move fn take_while(pred: fn(&T) -> bool) -> TakenWhile[T, Self]: TakenWhile { inner: self, pred, done: false }
 
-/// `it.find(p)`: the first element for which `p` holds.
-pub fn iter_find[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Option[T]:
-    var i = iter
-    while true:
-        match i.next():
-            None => return None
-            Some(x) =>
-                if pred(x):
-                    return Some(x)
-    None
+    pub move fn skip_while(pred: fn(&T) -> bool) -> SkippedWhile[T, Self]: SkippedWhile { inner: self, pred, dropping: true }
 
-/// `it.position(p)`: the index of the first element for which `p` holds.
-pub fn iter_position[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Option[i64]:
-    var i = iter
-    var n: i64 = 0
-    while true:
-        match i.next():
-            None => return None
-            Some(x) =>
-                if pred(x):
-                    return Some(n)
-                n += 1
-    None
+    pub move fn enumerate() -> Enumerated[T, Self]: Enumerated { inner: self, index: 0 }
+
+    pub move fn chain[R: Iter[T]](r: R) -> Chained[T, Self, R]: Chained { l: self, r, first_done: false }
+
+    pub move fn step_by(n: i64) -> Stepped[T, Self]: Stepped { inner: self, step: n, started: false }
+
+    pub move fn zip_with[B, V, R: Iter[B]](r: R, f: fn(T, B) -> V) -> ZippedWith[T, B, V, Self, R]: ZippedWith { l: self, r, f }
+
+    /// `it.fold(init, f)`.
+    pub move fn fold[U](init: U, f: fn(U, T) -> U) -> U:
+        var i = self
+        var acc = init
+        while true:
+            match i.next():
+                None => break
+                Some(x) => acc = f(acc, x)
+        acc
+
+    /// `it.count()`.
+    pub move fn count() -> i64:
+        var i = self
+        var n: i64 = 0
+        while i.next().is_some():
+            n += 1
+        n
+
+    /// `it.for_each(f)`.
+    pub move fn for_each(f: fn(T) -> Unit):
+        var i = self
+        while true:
+            match i.next():
+                None => break
+                Some(x) => f(x)
+
+    /// `it.any(p)` / `it.all(p)` / `it.none(p)`.
+    pub move fn any(pred: fn(&T) -> bool) -> bool:
+        var i = self
+        while true:
+            match i.next():
+                None => return false
+                Some(x) =>
+                    if pred(x):
+                        return true
+        false
+
+    pub move fn all(pred: fn(&T) -> bool) -> bool:
+        var i = self
+        while true:
+            match i.next():
+                None => return true
+                Some(x) =>
+                    if not pred(x):
+                        return false
+        true
+
+    pub move fn none(pred: fn(&T) -> bool) -> bool: not self.any(pred)
+
+    /// `it.find(p)`: the first element for which `p` holds.
+    pub move fn find(pred: fn(&T) -> bool) -> Option[T]:
+        var i = self
+        while true:
+            match i.next():
+                None => return None
+                Some(x) =>
+                    if pred(x):
+                        return Some(x)
+        None
+
+    /// `it.position(p)`: the index of the first element for which `p` holds.
+    pub move fn position(pred: fn(&T) -> bool) -> Option[i64]:
+        var i = self
+        var n: i64 = 0
+        while true:
+            match i.next():
+                None => return None
+                Some(x) =>
+                    if pred(x):
+                        return Some(n)
+                    n += 1
+        None

@@ -50,7 +50,7 @@ fn count_if[T, I: Iter[T]](xs: I, pred: fn(T) -> bool) -> i64:
                 if pred(v): n += 1
     n
 
-// Item 8: user-defined `count` beside std's step-2 `iter_count`.
+// Item 8: user-defined free function `count` beside std's Step 2 `extend[T] Iter[T]: count`.
 fn count[T, I: Iter[T]](xs: I) -> i64:
     let _ = xs.count()
     999
@@ -95,9 +95,10 @@ fn main:
     assert(SE_CALLS == 1)
     print(f"side_effect calls={SE_CALLS} n={se_n}")
 
-    // Item 8 (Phase 1 library-privilege characterization): `tally` matches
-    // std `count` in behavior, while a user's own `count` still loses to
-    // std's step-2 `iter_count` until Phase 2 deletes `std_iter_adapter_fn`.
+    // Item 8 (§9.6): a free function loses to an applicable Step 2 method
+    // (`extend[T] Iter[T]: count`), as it does at Step 1; an author who wants
+    // Step 2 precedence declares `extend[T] Iter[T]:` (tested in
+    // behav_trait_extend_tier_precedence.with).
     let std_c = xs |> count
     assert(std_c == 3 and c_list == std_c)
     print(f"privilege user={c_list} std_count={std_c}")

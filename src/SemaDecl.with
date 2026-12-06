@@ -549,6 +549,9 @@ impl Sema:
                     let owner = method_decl_owner_symbol(decl, ast.get_data0(decl))
                     if owner != 0:
                         interface_type_mentions.insert(owner, 1)
+                        let fn_impl = impl_node_for_method_decl(decl as i32)
+                        if fn_impl != 0 and ast.is_extend_impl_node(fn_impl as NodeId):
+                            iface_mentioned.insert(owner, 1)
                 let file = ast.file(decl) as i32
                 if not file_first.contains(file):
                     continue
@@ -2179,6 +2182,11 @@ impl Sema:
         var dispatch_fn_name: i32 = 0
         if method_owner_sym != 0 and method_decl_is_extension(node) != 0:
             fn_name = extension_method_unique_symbol_at(decl_index, method_base_sym)
+            let ext_impl = impl_node_for_method_decl(node)
+            if ext_impl != 0 and extend_trait_impl_keys.contains(ext_impl):
+                let existing_gen = generic_fn_node_for_symbol(fn_name)
+                if existing_gen != 0 and existing_gen != node and impl_node_for_method_decl(existing_gen) != ext_impl:
+                    fn_name = pool_intern(with_str_clone_ref(pool_resolve(fn_name)) ++ f"$b${ext_impl}")
         // Record the authoritative Sema-pool identity for every declaration.
         // A parsed symbol belongs to the AST's InternPool; returning that raw
         // integer as a semantic symbol is ambiguous once combined modules use
@@ -2315,12 +2323,13 @@ impl Sema:
                 if at_tid != 0:
                     assoc_type_bindings.insert(at_name, at_tid as i32)
 
-        // Methods in blanket impls: treat as generic (type params come from impl)
+        // Methods in blanket impls and constrained trait extensions: treat as
+        // generic (type params and concrete `Self` come from the impl/call site).
         if tp_count == 0 and method_impl_nodes.contains(fn_name):
             let bi_impl: i32 = method_impl_nodes.get(fn_name).unwrap()
             let bi_tp_meta = ast.find_impl_type_params(bi_impl as NodeId)
             let bi_tp_count: i32 = if bi_tp_meta >= 0: ast.state.impl_type_params[(bi_tp_meta + 2)] else: 0
-            if bi_tp_count > 0 or (bi_tp_meta < 0 and impl_target_has_bare_type_params(bi_impl)):
+            if bi_tp_count > 0 or extend_trait_impl_keys.contains(bi_impl) or (bi_tp_meta < 0 and impl_target_has_bare_type_params(bi_impl)):
                 let bi_tp_start = if bi_tp_count > 0: ast.state.impl_type_params[(bi_tp_meta + 1)] else: 0
                 register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
                 for pi in 0..param_count:
@@ -2708,6 +2717,15 @@ impl Sema:
             return 0
         pool_lookup_symbol(parsed.slice((dot + 1), parsed.len()))
 
+    mut fn intern_method_decl_name_symbol(parsed_fn_sym: i32) -> i32:
+        let parsed = pool_resolve(parsed_fn_sym)
+        let dot = sema_str_find_char(parsed, 46)
+        if dot < 0:
+            return parsed_fn_sym
+        if dot + 1 >= parsed.len():
+            return 0
+        pool_intern(parsed.slice((dot + 1), parsed.len()))
+
     // A method's base symbol: `Owner.method` for an impl method, the parsed
     // `Owner.method` for the dotted form, and `Owner$m$<path>.method` for
     // either when the owner's name is declared in more than one file (#1457).
@@ -2718,13 +2736,15 @@ impl Sema:
     // Canonical spelling of an impl/colliding method's base symbol, or "" when
     // either owner key or method name is missing.
     fn method_decl_base_spelling(decl: i32, key: i32, parsed_fn_sym: i32) -> str:
-        let method = method_decl_name_symbol(parsed_fn_sym)
-        if key == 0 or method == 0:
+        let parsed = pool_resolve(parsed_fn_sym)
+        let dot = sema_str_find_char(parsed, 46)
+        let bare = if dot < 0: parsed else if dot + 1 >= parsed.len(): "" else: parsed.slice((dot + 1), parsed.len())
+        if key == 0 or bare.len() == 0:
             return ""
         let segment = method_decl_trait_segment(decl)
         if segment.len() > 0:
-            return pool_resolve(key) ++ "." ++ segment ++ "." ++ pool_resolve(method)
-        pool_resolve(key) ++ "." ++ pool_resolve(method)
+            return pool_resolve(key) ++ "." ++ segment ++ "." ++ bare
+        pool_resolve(key) ++ "." ++ bare
 
     fn method_decl_base_symbol(decl: i32, parsed_fn_sym: i32) -> i32:
         let key = method_decl_owner_key_symbol(decl, parsed_fn_sym)
@@ -2801,7 +2821,7 @@ impl Sema:
 
     mut fn register_extension_method_candidate(node: i32, fn_sym: i32, parsed_fn_sym: i32, sig_idx: i32, decl_index: i32) -> bool:
         let owner_sym = method_decl_owner_key_symbol(node, parsed_fn_sym)
-        let method_sym = method_decl_name_symbol(parsed_fn_sym)
+        let method_sym = intern_method_decl_name_symbol(parsed_fn_sym)
         if owner_sym == 0 or method_sym == 0:
             return false
         // #2043 (D65): the owner key this method registers under, by the
@@ -2810,12 +2830,30 @@ impl Sema:
         method_owner_keys.insert(fn_sym, owner_sym)
         method_name_syms.insert(fn_sym, method_sym)
         if method_decl_is_extension(node) != 0:
+            // #3747: constrained trait extension (`extend[T] Trait[...]:`)
+            // registers in the dedicated trait_ext_* table keyed by
+            // (trait_key, impl_node, method_sym, module_path).
+            let ext_impl = impl_node_for_method_decl(node)
+            let reg_path = sema_owned_text(decl_source_path_for_index(decl_index))
+            if ext_impl != 0 and extend_trait_impl_keys.contains(ext_impl):
+                let trait_key = extend_trait_impl_keys.get(ext_impl).unwrap()
+                for (ti, tkey) in trait_ext_trait_keys.enumerate():
+                    if tkey == trait_key and trait_ext_impl_nodes[ti] == ext_impl and trait_ext_method_syms[ti] == method_sym and trait_ext_paths[ti] == reg_path:
+                        trait_ext_fn_syms[ti] = fn_sym
+                        method_symbol_flags.insert(fn_sym, 1)
+                        return true
+                trait_ext_trait_keys.push(trait_key)
+                trait_ext_impl_nodes.push(ext_impl)
+                trait_ext_method_syms.push(method_sym)
+                trait_ext_fn_syms.push(fn_sym)
+                trait_ext_paths.push(reg_path)
+                method_symbol_flags.insert(fn_sym, 1)
+                return true
             // Registration runs once per check pass; without the identity
             // guard the same extension appears N times and a SINGLE
             // extension reports itself as ambiguous (behav_extension_
             // coherence: "candidates: w.label, w.label, w.label"). Keyed by
             // source PATH: fn syms differ across passes for the same decl.
-            let reg_path = sema_owned_text(decl_source_path_for_index(decl_index))
             for ei in 0..extension_method_owner_syms.len():
                 if extension_method_owner_syms[ei] == owner_sym and extension_method_syms[ei] == method_sym and extension_method_paths[ei] == reg_path:
                     // Refresh the row so later passes' fn/sig win (they are
@@ -2841,7 +2879,7 @@ impl Sema:
             return
 
         let owner_sym = method_decl_owner_key_symbol(node, parsed_fn_sym)
-        let method_sym = method_decl_name_symbol(parsed_fn_sym)
+        let method_sym = intern_method_decl_name_symbol(parsed_fn_sym)
         if owner_sym == 0 or method_sym == 0:
             return
         register_method_slot(node, fn_sym, parsed_fn_sym, sig_idx, 0)
@@ -2899,7 +2937,7 @@ impl Sema:
     // method has no signature yet: its bare slot is generic_fn_lookup.
     mut fn register_method_slot(node: i32, fn_sym: i32, parsed_fn_sym: i32, sig_idx: i32, is_generic: i32):
         let owner_sym = method_decl_owner_key_symbol(node, parsed_fn_sym)
-        let method_sym = method_decl_name_symbol(parsed_fn_sym)
+        let method_sym = intern_method_decl_name_symbol(parsed_fn_sym)
         if owner_sym == 0 or method_sym == 0:
             return
         let impl_node = impl_node_for_method_decl(node)
@@ -3472,6 +3510,43 @@ impl Sema:
         let prev_in_impl_header = in_impl_header
         in_impl_header = true
         let declared_target = lookup_named_type_visible(type_name)
+        // #3747 (§9.5, §11.4): `extend[T] Trait[...]:` targets a trait rather
+        // than a concrete type. Resolve the trait in this module's scope, record
+        // `extend_trait_impl_keys[node] = trait_key`, and validate its header
+        // type arguments and `where` clause (no orphan restriction on `extend`).
+        if ast.is_extend_impl_node(node as NodeId) and trait_sym == 0 and declared_target == 0 and primitive_type_by_sym(type_name) == 0:
+            let ext_is_lang_trait = lang_trait_syms.contains(type_name)
+            if ext_is_lang_trait or trait_name_known(type_name):
+                let ext_trait_name = pool_resolve(type_name)
+                if not ext_is_lang_trait and lookup_trait_visible(type_name) < 0:
+                    var ext_std_core = ext_trait_name == "Parse"
+                    var etci = trait_candidate_head(type_name)
+                    while etci >= 0 and not ext_std_core:
+                        let etdotted = sema_std_module_dotted(trait_candidate_paths[etci])
+                        if etdotted == "std.traits" or etdotted == "std.builtins":
+                            ext_std_core = true
+                            break
+                        etci = trait_candidate_nexts[etci]
+                    if not ext_std_core and std_gated_import_note(type_name).len() > 0:
+                        emit_private_symbol_error(type_name, node)
+                        in_impl_header = prev_in_impl_header
+                        return
+                let ext_vis_idx = if ext_is_lang_trait: -1 else: lookup_trait_visible(type_name)
+                let ext_resolved_idx = if ext_is_lang_trait: -1 else if ext_vis_idx >= 0: ext_vis_idx else: trait_by_precedence(type_name, current_module_path, false)
+                let ext_trait_key = if ext_resolved_idx >= 0: trait_identity_symbol(ext_resolved_idx) else: type_name
+                impl_decl_target_types.insert(node, 0)
+                extend_trait_impl_keys.insert(node, ext_trait_key)
+                let ext_tp_meta = ast.find_impl_type_params(node as NodeId)
+                let ext_tp_start = if ext_tp_meta >= 0: ast.state.impl_type_params[(ext_tp_meta + 1)] else: 0
+                let ext_tp_count = if ext_tp_meta >= 0: ast.state.impl_type_params[(ext_tp_meta + 2)] else: 0
+                let ext_target_nd = ast.find_impl_target_type_node(node as NodeId)
+                if ext_target_nd != 0 and ast.kind(ext_target_nd) == NodeKind.NK_TYPE_GENERIC:
+                    let ext_arg_start = ast.get_data1(ext_target_nd)
+                    for eai in 0..ast.get_data2(ext_target_nd):
+                        validate_type_expr_with_impl_type_params(ast.get_extra(ext_arg_start + eai), ext_tp_start, ext_tp_count, node)
+                validate_where_clause(node, ext_tp_start, ext_tp_count)
+                in_impl_header = prev_in_impl_header
+                return
         // §18.2 / §18.3: an impl/extend header cannot resolve a non-prelude std
         // type via tier 5 fallback, nor attach to another module's private type;
         // emit the exact import/privacy error instead of silent `<error>` methods.

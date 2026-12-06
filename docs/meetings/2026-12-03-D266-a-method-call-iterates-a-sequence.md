@@ -7,13 +7,14 @@
 **Ruling (Eric's exact words — normative in §13.5):**
 
 > When a method call names no method of a sequence and names an applicable
-> method of the iterator its canonical observing `.iter()` returns, the call
-> iterates, as `for` and `|>` do. The result is the iterator method's
-> result: nothing is implicitly collected. A call that names one of the
-> sequence's own methods never falls back to the iterator. Consuming and
-> mutable traversal of the underlying sequence remain explicit. All
-> ownership, ephemerality and escape rules are those of the spelled iterator
-> call.
+> method of the iterator its canonical observing `.iter()` returns — whether an
+> inherent method of the concrete iterator type or an extension method in scope
+> on the concrete iterator type or on `Iter[T]` (§9.5, §11.4) — the call
+> iterates, as `for` and `|>` do. The result is the iterator method's result:
+> nothing is implicitly collected. A call that names one of the sequence's own
+> methods never falls back to the iterator. Consuming and mutable traversal of
+> the underlying sequence remain explicit. All ownership, ephemerality and
+> escape rules are those of the spelled iterator call.
 >
 > `xs.map(f)` is `xs.iter().map(f)`, and `List` still has no eager `map`,
 > `filter` or `fold`.
@@ -33,6 +34,6 @@
 - `List.enumerate()` was removed (redundant under D266).
 - `BitSet.count()` was kept and aligned to return `i64` (matching `iter_count`), granted in the gate overlap allowlist (`build/seq-overlap-allowances.tsv`) as an `O(n/64)` popcount optimization of the same count.
 - `HashIndex`'s private `unsafe fn find` was renamed to `find_slot` so a private helper never shadows `Iter.find` for external callers; the gate overlap check enforces this over both public and private methods of every qualifying sequence type.
-- `sema_iter_adapter_name` was removed from Sema so iterator adapters are discovered directly from the iterator type and std's `iter_*` declarations (D65: no hardcoded adapter list in the compiler).
+- `sema_iter_adapter_name` was removed from Sema, and under #3747 (D267 Phase 2) `std_iter_adapter_fn` is retired in turn: stdlib iterator adapters are ordinary `extend[T] Iter[T]:` methods in scope (§9.5, §11.4), discovered through the same extension lookup any user package uses (D65).
 
 **Reopens if** lazy method-call iteration causes widespread silent misuse that the iterator diagnostics (`index`, `.len()`, struct field storage, function return) fail to catch at compile time, or if a sequence type needs a distinct own-method meaning for an iterator adapter name that breaks existing code.

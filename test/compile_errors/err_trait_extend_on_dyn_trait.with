@@ -1,0 +1,20 @@
+//! expect-check-fail: cannot call trait extension method 'shout' on trait object 'dyn Greetable'; 'Self' requires a concrete implementing type
+
+// §9.5 / §11.4: a trait extension method cannot be called on a trait object
+// (`dyn Trait`), because `Self` denotes the concrete implementing type.
+
+trait Greetable:
+    fn greeting(self: &Self) -> str
+
+extend Greetable:
+    fn shout() -> str: self.greeting() ++ "!"
+
+type Dog { name: str }
+
+impl Greetable for Dog:
+    fn greeting() -> str: self.name
+
+fn main:
+    let d = Dog { name: "rex" }
+    let g: &dyn Greetable = &d
+    print(g.shout())

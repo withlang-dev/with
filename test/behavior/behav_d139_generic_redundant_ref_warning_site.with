@@ -5,7 +5,7 @@
 
 // D139: a `redundant '&'` warning triggered while instantiating a generic body
 // reports at the user's call site, never inside `<embedded-std>` or the
-// generic template body. (With D271/A1, `iter_filter(words.iter(), is_long)`
+// generic template body. (With D271/A1, `words.iter().filter(is_long)`
 // binds `T = &str` and adapts `is_long` cleanly with no redundant `&`.)
 
 fn read_ref(r: &i32) -> i32: *r
@@ -17,5 +17,5 @@ fn main:
     let r = &n
     let a = read_through(r, read_ref)
     let words: List[str] = ["hi", "hello", "world"]
-    let b = iter_filter(words.iter(), is_long).count()
+    let b = words.iter().filter(is_long).count()
     print(f"{a} {b}")

@@ -1,0 +1,7 @@
+//! expect-check-fail: does not implement trait 'Clone'
+
+resource type Doc { id: i32 }
+
+fn main:
+    let docs = [Doc { id: 1 }, Doc { id: 2 }]
+    let _ = docs.into_iter().intersperse(Doc { id: 0 }).collect[List]()

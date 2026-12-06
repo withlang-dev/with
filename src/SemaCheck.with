@@ -8909,6 +8909,10 @@ impl Sema:
                 if method_owner_sym != 0:
                     self_type_id = lookup_named_type_visible(method_owner_sym)
                 break
+        if self_type_id == 0 and named_types.contains(syms.self_type):
+            self_type_id = named_types.get(syms.self_type).unwrap()
+            if self_type_id != 0:
+                method_owner_sym = method_owner_symbol_for_type(self_type_id)
         for abi_pi in 0..param_count:
             let cfc_vra = fn_param_uses_value_ref_abi(param_start, abi_pi, method_owner_sym, self_type_id)
             if with_getenv_str("WITH_DEBUG_SUBST").len() > 0:
@@ -9265,7 +9269,7 @@ impl Sema:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_IMPL_DECL:
                 continue
-            if ast.get_data2(decl) != trait_sym:
+            if not impl_matches_trait_key(decl as i32, trait_sym):
                 continue
             let target_match = impl_target_match(decl, recv_type)
             if target_match.ok == 0:
@@ -9691,7 +9695,12 @@ impl Sema:
                     fn_node = fn_decl_nodes.get(ast.get_data0(callee as NodeId)).unwrap()
                 arg_start = ast.get_data1(node as NodeId)
                 arg_count = ast.get_data2(node as NodeId)
-                if receiver_arg_call_nodes.contains(node):
+                let mut_or_read_self = if fn_node > 0:
+                    let fmeta = ast.find_fn_meta(fn_node as NodeId)
+                    fmeta >= 0 and ast.fn_meta_param_count(fmeta) > 0 and pool_resolve(ast.fn_param_name(ast.fn_meta_param_start(fmeta), 0)) == "self"
+                else:
+                    false
+                if receiver_arg_call_nodes.contains(node) or (ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS and mut_or_read_self and typed_expr_types.contains(ast.get_data0(callee as NodeId))):
                     shift = 1
                     piped = if ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS: ast.get_data0(callee as NodeId) else: 0
             else:
@@ -29185,26 +29194,24 @@ impl Sema:
             resolved = resolve_alias(get_type_d0(resolved) as TypeId)
         get_type_kind(resolved) == TypeKind.TY_ARRAY
 
-    // D65 / D266 (§13.3): look up an iterator adapter `pub fn iter_<name>`
-    // directly from std's iterator modules instead of keeping a hardcoded
-    // allowlist of adapter names in Sema. Internal dispatch twins (`_views`,
-    // `_into`, `collect_*`) and constructors (`ctor_*`) are excluded.
+    // #3747 (D267 Phase 2): all 46 ordinary iterator stages now live in
+    // `extend[T] Iter[T]:` blocks resolved via `select_extension_method_for_type`.
+    // Only `collect` target dispatch (Sub-question A2, until `FromIter`) and
+    // the temporary `flatten` views/into fallback (until Stage D) remain here.
     fn std_iter_adapter_fn(name: &str) -> i32:
-        if name.len() == 0 or name.ends_with("_views") or name.ends_with("_into") or name.starts_with("collect_") or name.starts_with("ctor_"):
-            return 0
-        let fn_sym = pool_lookup_symbol("iter_" ++ name)
-        if fn_sym <= 0:
-            return 0
-        let fn_node = generic_fn_node_for_symbol(fn_sym)
-        if fn_node == 0:
-            return 0
-        let fn_path = fn_symbol_source_path(fn_sym)
-        if not (fn_path.ends_with("std/traits.with") or fn_path.ends_with("std/collections.with") or fn_path.ends_with("std/algorithms.with") or fn_path.ends_with("std/string.with") or fn_path.ends_with("std/random.with")):
-            return 0
-        let meta = ast.find_fn_meta(fn_node as NodeId)
-        if meta < 0 or ast.fn_meta_param_count(meta) < 1:
-            return 0
-        fn_node
+        if name == "collect":
+            let fn_sym = pool_lookup_symbol("iter_collect")
+            if fn_sym > 0:
+                let fn_node = generic_fn_node_for_symbol(fn_sym)
+                if fn_node != 0 and fn_symbol_source_path(fn_sym).ends_with("std/collections.with"):
+                    return fn_node
+        if name == "flatten":
+            let fn_sym = pool_lookup_symbol("iter_flatten_into")
+            if fn_sym > 0:
+                let fn_node = generic_fn_node_for_symbol(fn_sym)
+                if fn_node != 0 and fn_symbol_source_path(fn_sym).ends_with("std/collections.with"):
+                    return fn_node
+        0
 
     mut fn user_iter_adapter_fn(recv_type: i32, method: i32) -> i32:
         if recv_type == 0 or method == 0:
@@ -29220,6 +29227,8 @@ impl Sema:
         let fn_node = std_iter_adapter_fn(name)
         if fn_node == 0:
             return 0
+        if dyn_trait_symbol_for_type(recv_type) != 0:
+            return 0
         let resolved = auto_deref_method_type(recv_type as TypeId, method, 0, 0)
         var owner = method_owner_symbol_for_type(resolved as i32)
         if owner == 0:
@@ -29230,8 +29239,16 @@ impl Sema:
                 owner = canon
         if lookup_method_fn(owner, method) != 0 or lookup_generic_method_fn(owner, method) != 0 or lookup_method_sig(owner, method) >= 0:
             return 0
+        // A visible extension (e.g. `extend[C: Iter[U], U] Iter[C]: flatten` or
+        // a user's own `extend[T] Iter[T]: collect`) takes precedence over the
+        // temporary fallback.
+        if select_extension_method_for_type(recv_type, method).status != 0:
+            return 0
         let next_sym = pool_lookup_symbol("next")
         if next_sym <= 0 or (lookup_method_fn(owner, next_sym) == 0 and lookup_generic_method_fn(owner, next_sym) == 0 and lookup_method_sig(owner, next_sym) < 0):
+            return 0
+        let iter_sym = pool_lookup_symbol("Iter")
+        if iter_sym > 0 and not type_implements_trait(resolved as i32, iter_sym):
             return 0
         fn_node
 
@@ -29367,6 +29384,9 @@ impl Sema:
     // or `shuffled` receives a uniquely owned temporary `List[T]` (not a named
     // or projected place), consume the temporary by value and reorder its
     // buffer in place with zero extra element-buffer copy.
+    // #3747: guard on the winning visible `Iter` extension so `shuffled` never
+    // bypasses `use std.random` and a user's local `extend[T] Iter[T]:` stage
+    // is never hijacked.
     mut fn owned_temp_list_stage_fn(expr: i32, recv_type: i32, method_sym: i32) -> str:
         if expr <= 0 or recv_type == 0 or method_sym == 0:
             return ""
@@ -29386,10 +29406,426 @@ impl Sema:
         else if name == "reversed": target = "list_reversed_owned"
         else if name == "shuffled": target = "list_shuffled_owned"
         else: return ""
+        let elem_ty = if get_generic_inst_arg_count(res as i32) >= 1: get_generic_inst_arg(res as i32, 0) else: 0
+        if elem_ty == 0:
+            return ""
+        let iter_ty = ensure_listiter_type_for(elem_ty)
+        let ext = select_extension_method_for_type(iter_ty, method_sym)
+        if ext.status != 1 or not ext.is_trait:
+            return ""
+        if name == "shuffled":
+            if not ext.ext_path.ends_with("std/random.with"):
+                return ""
+        else:
+            if not ext.ext_path.ends_with("std/algorithms.with"):
+                return ""
         let sym = pool_lookup_symbol(target)
         if sym <= 0 or generic_fn_node_for_symbol(sym) == 0:
             return ""
         target
+
+    // #3747 (D93 / D142): infer an array literal's `List[T]` element type from
+    // the first named function argument passed to any visible method or trait
+    // extension whose first non-receiver parameter is a function type (`fn(A...) -> R`).
+    mut fn array_lit_iter_stage_expected_type(method_sym: i32, first_arg_node: i32) -> TypeId:
+        if method_sym == 0 or first_arg_node <= 0 or ast.kind(first_arg_node as NodeId) != NodeKind.NK_IDENT:
+            return 0
+        let applied_sig = get_visible_sig(ast.get_data0(first_arg_node as NodeId))
+        if applied_sig < 0 or sig_get_param_count(applied_sig) < 1:
+            return 0
+        let elem_ty = auto_deref_ref_ptr_type(resolve_alias(sig_param_type(applied_sig, 0) as TypeId)) as i32
+        if elem_ty == 0:
+            return 0
+        var fn_node: i32 = 0
+        let list_mfn = lookup_generic_method_fn(syms.list, method_sym)
+        if list_mfn != 0:
+            fn_node = generic_fn_node_for_symbol(list_mfn)
+        else:
+            let probe_iter = ensure_listiter_type_for(elem_ty)
+            let ext = select_extension_method_for_type(probe_iter, method_sym)
+            if ext.status == 1:
+                fn_node = generic_fn_node_for_symbol(ext.fn_sym)
+                if fn_node == 0 and fn_decl_nodes.contains(ext.fn_sym):
+                    fn_node = fn_decl_nodes.get(ext.fn_sym).unwrap()
+        if fn_node == 0:
+            return 0
+        let meta = ast.find_fn_meta(fn_node as NodeId)
+        if meta < 0 or ast.fn_meta_param_count(meta) < 2:
+            return 0
+        let p1 = ast.fn_param_type(ast.fn_meta_param_start(meta), 1)
+        if p1 == 0 or ast.kind(p1 as NodeId) != NodeKind.NK_TYPE_FN or ast.get_data1(p1 as NodeId) < 1:
+            return 0
+        let elem_args = [elem_ty]
+        ensure_generic_inst_type(syms.list, elem_args, 1)
+
+    // #3747 (§11.4): true iff `obj_type` has an inherent method, trait `impl`
+    // method, blanket `impl` method, built-in method, or callable field named
+    // `field` — all of which always outrank every external extension.
+    mut fn receiver_has_non_extension_method(obj_type: i32, field: i32) -> bool:
+        if obj_type == 0 or field == 0:
+            return false
+        if get_type_kind(resolve_alias(obj_type as TypeId)) == TypeKind.TY_FN and pool_resolve(field) == "clone":
+            return true
+        if callable_any_fn_type(field_access_type_from_obj(obj_type as TypeId, field) as TypeId) != 0:
+            return true
+        let resolved = auto_deref_method_type(obj_type as TypeId, field, 0, 0)
+        var owner = method_owner_symbol_for_type(resolved as i32)
+        if builtin_intrinsic_method_return_type(resolved as i32, owner, field) != 0:
+            return true
+        let rk = get_type_kind(resolved)
+        if rk == TypeKind.TY_SLICE or rk == TypeKind.TY_ARRAY:
+            let mname = pool_resolve(field)
+            if mname == "first" or mname == "last" or mname == "rest" or mname == "shape":
+                return true
+        let fname = pool_resolve(field)
+        if rk == TypeKind.TY_GENERIC_INST and ((owner == syms.option and (field == syms.unwrap or field == syms.expect or fname == "unwrap_or" or fname == "unwrap_or_else" or fname == "map" or fname == "unzip" or fname == "flatten" or fname == "transpose")) or (owner == syms.result and (field == syms.unwrap or field == syms.expect or fname == "unwrap_or" or fname == "unwrap_or_else" or fname == "transpose"))):
+            return true
+        if owner != 0 and not type_decl_nodes.contains(owner):
+            let canon = canonical_symbol_by_text(owner)
+            if canon != 0 and type_decl_nodes.contains(canon):
+                owner = canon
+        if owner != 0:
+            let key = sema_pair_key(owner, field)
+            if method_lookup.sig_lookup.contains(key) or method_lookup.fn_lookup.contains(key) or method_lookup.generic_fn_lookup.contains(key) or ambiguous_trait_method_head(owner, field) != 0:
+                return true
+            if bare_blanket_method_for_type(resolved as i32, field) != 0:
+                return true
+            if rk == TypeKind.TY_GENERIC_INST and pipeline_generic_builtin_method_exists(owner, field):
+                return true
+        false
+
+    // #3747 (§9.5, §11.4): check and specialize a call to a constrained trait
+    // extension method (`extend[T] Trait[...]:`), supporting both instance/pipeline
+    // syntax (`recv.m(args)` / `recv |> m(args)`) and qualified syntax
+    // (`pkg.m(recv, args)` / `std.traits.m(recv, args)`).
+    mut fn check_trait_extension_call(node: i32, recv_expr: i32, recv_type: i32, field: i32, ext: &ExtMethodMatch, extra_start: i32, arg_count: i32, is_qualified: bool) -> i32:
+        let fn_sym = ext.fn_sym
+        let fn_node = generic_fn_node_for_symbol(fn_sym)
+        if fn_node == 0:
+            return 0
+        let meta = ast.find_fn_meta(fn_node as NodeId)
+        if meta < 0:
+            return 0
+        check_method_visible(fn_sym, node)
+        if check_comptime_method_restriction(fn_sym, node):
+            return 0
+        if fn_symbol_is_unsafe(fn_sym):
+            if require_unsafe_operation("unsafe function call requires unsafe context", node) == false:
+                return 0
+        emit_no_await_guard_may_suspend_call(node, fn_sym)
+        if pool_resolve(field) == "to_owned":
+            note_allocation_site(node, AllocConstructKind.TO_OWNED, false, 0)
+        else:
+            note_allocating_callee(node, fn_sym)
+        if task_fns.contains(fn_sym):
+            record_global_concurrency_evidence(node, "async function call")
+
+        let impl_node = ext.impl_node
+        let impl_tp_meta = ast.find_impl_type_params(impl_node as NodeId)
+        let impl_tp_start = if impl_tp_meta >= 0: ast.state.impl_type_params[(impl_tp_meta + 1)] else: 0
+        let impl_tp_count = if impl_tp_meta >= 0: ast.state.impl_type_params[(impl_tp_meta + 2)] else: 0
+        let param_start = ast.fn_meta_param_start(meta)
+        let param_count = ast.fn_meta_param_count(meta)
+        let fn_tp_start = ast.fn_meta_tp_start(meta)
+        let fn_tp_count = ast.fn_meta_tp_count(meta)
+        let concrete_owner = auto_deref_method_type(recv_type as TypeId, field, 0, 0) as i32
+        if concrete_owner == 0:
+            return 0
+
+        let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
+        let saved_tys = sema_clone_i32_list(generic_subst_type_ids)
+        let saved_fixed = generic_subst_fixed_count
+        clear_generic_substitution()
+
+        if not bind_trait_ext_impl_params(impl_node, ext.trait_key, concrete_owner, node):
+            generic_subst_param_syms = saved_syms
+            generic_subst_type_ids = saved_tys
+            generic_subst_fixed_count = saved_fixed
+            return 0
+        generic_subst_fixed_count = generic_subst_param_syms.len()
+
+        let non_recv_extra = if is_qualified: extra_start + 1 else: extra_start
+        let non_recv_raw_count = if is_qualified: arg_count - 1 else: arg_count
+        var resolved_arg_count = non_recv_raw_count
+        if not is_qualified:
+            resolved_arg_count = resolve_method_implicit_default_args(node, -1, fn_sym, 1, extra_start, arg_count)
+        let has_resolved = not is_qualified and has_resolved_call_args(node)
+
+        let name_text = with_str_clone_ref(pool_resolve(field))
+        let arg_nodes = []
+        var arg_types = []
+        let deferred = []
+        let literal_params = []
+        let literal_arg_types = []
+        let callable_fn_args = []
+
+        // Pass 1: check non-deferred arguments and bind fn-level type params.
+        for ai in 0..resolved_arg_count:
+            let arg_node = if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(non_recv_extra + ai)
+            arg_nodes.push(arg_node)
+            if arg_node == 0:
+                arg_types.push(0)
+                continue
+            if arg_node < 0:
+                arg_types.push(scope_lookup(0 - arg_node) as i32)
+                continue
+            // D268: catch 2-arg comparator passed to `_by` key extractor early.
+            if resolved_arg_count == 1 and ai == 0:
+                let with_sugg = by_key_with_comparator_suggestion(name_text)
+                if with_sugg.len() > 0 and emit_by_key_comparator_error(name_text, with_sugg, arg_node, 0):
+                    generic_subst_param_syms = saved_syms
+                    generic_subst_type_ids = saved_tys
+                    generic_subst_fixed_count = saved_fixed
+                    return 0
+            if arg_waits_for_fn_demand(arg_node):
+                deferred.push(ai)
+                arg_types.push(0)
+                continue
+            let pi = ai + 1
+            var expected_arg: i32 = 0
+            if pi < param_count:
+                let p_node = ast.fn_param_type(param_start, pi)
+                if p_node != 0 and not type_node_mentions_unbound_type_param(p_node, impl_tp_start, impl_tp_count) and not type_node_mentions_unbound_type_param(p_node, fn_tp_start, fn_tp_count):
+                    expected_arg = resolve_type_node_with_current_subst(p_node, concrete_owner)
+            var arg_ty = if expected_arg != 0: check_expr_with_expected(arg_node, expected_arg as TypeId) as i32 else: check_expr_value_context(arg_node) as i32
+            // D186 (§13.3): `zip`, `chain`, `zip_with` accept any iterable in
+            // arg 0 (Stage C will generalize this across all `I: Iter[T]` params).
+            if ai == 0 and arg_ty != 0 and (name_text == "zip" or name_text == "chain" or name_text == "zip_with"):
+                let iter_trait = pool_lookup_symbol("Iter")
+                if iter_trait != 0 and type_implements_trait(arg_ty, iter_trait) == false:
+                    let implicit = resolve_implicit_iter_for(-(arg_node * 2), arg_node, arg_ty)
+                    if implicit != 0:
+                        implicit_iter_args.insert(arg_node, implicit)
+                        arg_ty = implicit
+            if resolved_arg_count == 1 and ai == 0:
+                let with_sugg2 = by_key_with_comparator_suggestion(name_text)
+                if with_sugg2.len() > 0 and emit_by_key_comparator_error(name_text, with_sugg2, arg_node, arg_ty):
+                    generic_subst_param_syms = saved_syms
+                    generic_subst_type_ids = saved_tys
+                    generic_subst_fixed_count = saved_fixed
+                    return 0
+            arg_types.push(arg_ty)
+            if fn_tp_count > 0 and pi < param_count and arg_ty != 0:
+                let p_ty = ast.fn_param_type(param_start, pi)
+                if arg_node > 0 and expr_is_untyped_literal_arith(arg_node):
+                    literal_params.push(pi)
+                    literal_arg_types.push(arg_ty)
+                else if p_ty != 0 and ast.kind(p_ty as NodeId) == NodeKind.NK_TYPE_FN:
+                    callable_fn_args.push(ai)
+                else:
+                    bind_type_params_from_type_expr(p_ty, arg_ty, fn_tp_start, fn_tp_count, node, arg_node)
+
+        if fn_tp_count > 0:
+            bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
+            // If deferred closures need a type param bound by a literal arg (e.g.
+            // `fold(0, (acc, x) => ...)`), bind the literal's type now so closure
+            // parameters get full demand.
+            if deferred.len() > 0 and literal_params.len() > 0:
+                for (li, lp) in literal_params.enumerate():
+                    bind_type_params_from_type_expr(ast.fn_param_type(param_start, lp), literal_arg_types[li], fn_tp_start, fn_tp_count, node, 0)
+                bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
+
+        // Pass 2: check deferred closure/placeholder arguments with full demand.
+        for ai in deferred:
+            let arg_node = arg_nodes[ai]
+            let pi = ai + 1
+            var expected_fn: i32 = 0
+            if pi < param_count:
+                let p_node = ast.fn_param_type(param_start, pi)
+                if p_node != 0 and ast.kind(p_node as NodeId) == NodeKind.NK_TYPE_FN:
+                    let fp_start = ast.get_data0(p_node as NodeId)
+                    let fp_count = ast.get_data1(p_node as NodeId)
+                    let ret_node = ast.get_data2(p_node as NodeId)
+                    var bound = true
+                    let params = []
+                    for fpi in 0..fp_count:
+                        let fp_node = ast.get_extra(fp_start + fpi)
+                        if type_node_mentions_unbound_type_param(fp_node, impl_tp_start, impl_tp_count) or type_node_mentions_unbound_type_param(fp_node, fn_tp_start, fn_tp_count):
+                            bound = false
+                            break
+                        params.push(resolve_type_node_with_current_subst(fp_node, concrete_owner))
+                    if bound:
+                        let ret_open = ret_node != 0 and (type_node_mentions_unbound_type_param(ret_node, impl_tp_start, impl_tp_count) or type_node_mentions_unbound_type_param(ret_node, fn_tp_start, fn_tp_count))
+                        let ret = if ret_node == 0: ty_void as i32 else if ret_open: 0 else: resolve_type_node_with_current_subst(ret_node, concrete_owner)
+                        expected_fn = ensure_fn_type(params, fp_count, ret as TypeId) as i32
+            closure_direct_arg_depth = closure_direct_arg_depth + 1
+            let ty = if expected_fn != 0: check_expr_with_expected(arg_node, expected_fn as TypeId) as i32 else: check_expr_value_context(arg_node) as i32
+            closure_direct_arg_depth = closure_direct_arg_depth - 1
+            apply_closure_capture_consumes(arg_node, node)
+            if resolved_arg_count == 1 and ai == 0:
+                let with_sugg3 = by_key_with_comparator_suggestion(name_text)
+                if with_sugg3.len() > 0 and emit_by_key_comparator_error(name_text, with_sugg3, arg_node, ty):
+                    generic_subst_param_syms = saved_syms
+                    generic_subst_type_ids = saved_tys
+                    generic_subst_fixed_count = saved_fixed
+                    return 0
+            arg_types[ai] = ty
+            if fn_tp_count > 0 and pi < param_count and ty != 0:
+                callable_fn_args.push(ai)
+
+        // Temporary Stage-D redirect: `std.collections`'s `flat_map` with a
+        // callback returning a collection (`IntoIter`, e.g. `s.split(" ")` ->
+        // `List[str]`) routes to `iter_flat_map_into` until Stage D unifies it.
+        if not is_qualified and name_text == "flat_map" and ext.ext_path.ends_with("std/collections.with") and arg_types.len() >= 1 and arg_types[0] != 0:
+            let f_res = resolve_alias(arg_types[0] as TypeId)
+            if get_type_kind(f_res) == TypeKind.TY_FN:
+                let built = get_type_d2(f_res)
+                let iter_sym = pool_lookup_symbol("Iter")
+                let into_sym = pool_lookup_symbol("IntoIter")
+                if built != 0 and into_sym != 0 and type_implements_trait(built, into_sym) and (iter_sym == 0 or type_implements_trait(built, iter_sym) == false):
+                    let fm_sym = pool_lookup_symbol("iter_flat_map_into")
+                    let fm_arg_types = [recv_type]
+                    let fm_arg_nodes = [recv_expr]
+                    for (fmi, fty) in arg_types.enumerate():
+                        fm_arg_types.push(fty)
+                        fm_arg_nodes.push(arg_nodes[fmi])
+                    generic_subst_param_syms = saved_syms
+                    generic_subst_type_ids = saved_tys
+                    generic_subst_fixed_count = saved_fixed
+                    let fm_argc: i32 = (1 + arg_types.len()) as i32
+                    let fm_node = select_generic_fn_node(fm_sym, fm_arg_types, fm_argc, node)
+                    if fm_node == 0:
+                        return 0
+                    resolved_generic_call_nodes.insert(node, fm_node)
+                    let fm_ret = check_generic_call(fm_sym, fm_node, fm_arg_types, fm_arg_nodes, fm_argc, node)
+                    if fm_ret == 0:
+                        return 0
+                    if not pipeline_implicit_iter.contains(node):
+                        note_place_effect(recv_expr, EFF_CONSUME)
+                        mark_moved_if_consumed(recv_expr)
+                    for (fmi, fnode) in fm_arg_nodes.enumerate():
+                        if fmi > 0 and fnode > 0:
+                            mark_moved_if_consumed(fnode)
+                    note_call_resolution(node, fm_sym)
+                    receiver_arg_call_nodes.insert(node, 1)
+                    typed_expr_types.insert(node, fm_ret)
+                    return fm_ret
+
+        if fn_tp_count > 0:
+            for ai in callable_fn_args:
+                let pi = ai + 1
+                if pi < param_count and arg_types[ai] != 0:
+                    bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi), arg_types[ai], fn_tp_start, fn_tp_count, node, arg_nodes[ai])
+            bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
+            if literal_params.len() > 0:
+                bind_literal_arg_type_params(literal_params, literal_arg_types, param_start, fn_tp_start, fn_tp_count, ast.fn_meta_ret(meta), node, task_fns.contains(fn_sym))
+            let saved_result_root = current_value_expr_root
+            current_value_expr_root = node
+            bind_unbound_type_params_from_result(ast.fn_meta_ret(meta), fn_tp_start, fn_tp_count, node)
+            current_value_expr_root = saved_result_root
+            bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
+
+        generic_subst_fixed_count = saved_fixed
+
+        // Verify all method-level type parameters are bound.
+        var fn_pos = fn_tp_start
+        for _ in 0..fn_tp_count:
+            let tp_name = ast.get_extra(fn_pos)
+            let bc = ast.get_extra(fn_pos + 1)
+            if lookup_generic_subst(tp_name) == 0:
+                emit_error("cannot infer generic method type parameter '" ++ pool_resolve(tp_name) ++ "'", node)
+                generic_subst_param_syms = saved_syms
+                generic_subst_type_ids = saved_tys
+                return 0
+            fn_pos = fn_pos + 2 + bc
+
+        // Eagerly check ALL bounds (block-level + method-level + `where`,
+        // including `where Materialized[T]: Trait`) BEFORE specializing body.
+        let bounds_errors_before = diags.count_by_severity(DiagSeverity.Error)
+        if impl_tp_count > 0:
+            check_generic_trait_bounds(impl_tp_start, impl_tp_count, node)
+        let impl_where_idx = ast.find_where_meta(impl_node as NodeId)
+        if impl_where_idx >= 0:
+            check_generic_trait_bounds(ast.state.where_meta[(impl_where_idx + 1)], ast.state.where_meta[(impl_where_idx + 2)], node)
+        if fn_tp_count > 0:
+            check_generic_trait_bounds(fn_tp_start, fn_tp_count, node)
+        let method_where_idx = ast.find_where_meta(fn_node as NodeId)
+        if method_where_idx >= 0:
+            check_generic_trait_bounds(ast.state.where_meta[(method_where_idx + 1)], ast.state.where_meta[(method_where_idx + 2)], node)
+        if diags.count_by_severity(DiagSeverity.Error) != bounds_errors_before:
+            generic_subst_param_syms = saved_syms
+            generic_subst_type_ids = saved_tys
+            return 0
+
+        // Arity and argument compatibility (including D271 callable adaptation).
+        let call_arity_count = if is_qualified: arg_count else: resolved_arg_count
+        let call_arity_offset = (not is_qualified) as i32
+        let arity_kind = if is_qualified: "qualified extension method" else: "method"
+        check_call_arity(node, fn_sym, param_count, false, call_arity_count, call_arity_offset, with_str_clone_ref(pool_resolve(field)), arity_kind)
+
+        let sc_mut_args = []
+        let sc_all_args = []
+        for ai3 in 0..resolved_arg_count:
+            let pi3 = ai3 + 1
+            if pi3 >= param_count:
+                break
+            let expected_ty = resolve_type_node_with_current_subst(ast.fn_param_type(param_start, pi3), concrete_owner)
+            var actual_ty: i32 = arg_types[ai3]
+            let a_node = arg_nodes[ai3]
+            sc_all_args.push(a_node)
+            if expected_ty != 0 and actual_ty != 0 and a_node > 0:
+                actual_ty = retype_literal_call_arg(a_node, expected_ty, actual_ty)
+                if call_arg_type_compatible(expected_ty, actual_ty) == 0:
+                    let sc_kind = note_slice_coerce_call_arg(expected_ty, actual_ty, a_node, a_node, node, fn_sym)
+                    if sc_kind == 2:
+                        sc_mut_args.push(a_node)
+                    if sc_kind == 0:
+                        emit_argument_type_mismatch(with_str_clone_ref(pool_resolve(field)), fn_sym, ai3, pi3, expected_ty, actual_ty, a_node)
+                else:
+                    note_call_arg_coercion(expected_ty, actual_ty, a_node, node)
+            if actual_ty != 0 and type_is_ephemeral_value(actual_ty as TypeId) and a_node > 0:
+                check_ephemeral_task_arg_escape(a_node, 0, 0, fn_sym, ai3)
+        if sc_mut_args.len() > 0:
+            check_mut_slice_call_exclusivity(sc_mut_args, sc_all_args)
+
+        let concrete_sig = check_generic_method_body_concrete(fn_node, fn_sym, concrete_owner, impl_tp_start, impl_tp_count, fn_tp_start, fn_tp_count, node)
+        if concrete_sig >= 0:
+            for ai4 in 0..resolved_arg_count:
+                let a4 = arg_nodes[ai4]
+                if a4 > 0:
+                    check_closure_arg_against_param(a4, fn_sym, concrete_sig, ai4 + 1, node)
+        let ret_ty = if concrete_sig >= 0:
+            sig_return_type(concrete_sig)
+        else:
+            resolve_type_node_with_current_subst(ast.fn_meta_ret(meta), concrete_owner)
+        note_call_resolution(node, fn_sym)
+        if is_qualified:
+            qualified_extension_call_nodes.insert(node, 1)
+        if concrete_sig >= 0:
+            resolved_call_sigs.insert(node, concrete_sig)
+            resolved_call_mono_syms.insert(node, sig_names[concrete_sig])
+            if is_qualified:
+                propagate_method_call_param_effects(node, concrete_sig, 0, 0, extra_start, arg_count, false)
+                record_call_view_origins(node, concrete_sig, 0, 0, extra_start, arg_count, false)
+                note_sig_call_global_effects(node, concrete_sig, 0, 0, extra_start, arg_count, false)
+                record_generator_call_ref_origins(node, concrete_sig, 0, 0, extra_start, arg_count, false)
+            else:
+                let eff_recv = if pipeline_implicit_iter.contains(node): 0 else: recv_expr
+                if eff_recv != 0 and sig_get_param_count(concrete_sig) > 0:
+                    let exact_recv_ty = recorded_expr_type_or_zero(eff_recv)
+                    if exact_recv_ty != 0:
+                        record_contextual_copy_adjustment(eff_recv, sig_param_type(concrete_sig, 0), exact_recv_ty)
+                propagate_method_call_param_effects(node, concrete_sig, 1, eff_recv, extra_start, resolved_arg_count, has_resolved)
+                record_call_view_origins(node, concrete_sig, 1, recv_expr, extra_start, resolved_arg_count, has_resolved)
+                note_pulled_next_view_origins(node, recv_expr, fn_sym, ret_ty)
+                note_sig_call_global_effects(node, concrete_sig, 1, eff_recv, extra_start, resolved_arg_count, has_resolved)
+                record_generator_call_ref_origins(node, concrete_sig, 1, recv_expr, extra_start, resolved_arg_count, has_resolved)
+        // Mark consumed non-Copy args (skipping D186 implicit-iter args and
+        // implicit-iter sequence receivers, which are observed).
+        if not is_qualified and not pipeline_implicit_iter.contains(node) and concrete_sig >= 0 and sig_receiver_mode(concrete_sig) == ReceiverMode.Move:
+            note_place_effect(recv_expr, EFF_CONSUME)
+            mark_moved_if_consumed(recv_expr)
+        for (mi, mn) in arg_nodes.enumerate():
+            if mn > 0 and not implicit_iter_args.contains(mn):
+                if concrete_sig >= 0 and (mi + 1) < sig_get_param_count(concrete_sig):
+                    let pty = sig_param_type(concrete_sig, mi + 1)
+                    if pty != 0 and get_type_kind(resolve_alias(pty as TypeId)) != TypeKind.TY_REF:
+                        mark_moved_if_consumed(mn)
+        if ret_ty != 0:
+            typed_expr_types.insert(node, ret_ty)
+        generic_subst_param_syms = saved_syms
+        generic_subst_type_ids = saved_tys
+        ret_ty
 
     mut fn check_owned_temp_list_stage(node: i32, expr: i32, recv_type: i32, fn_name: &str, extra_start: i32, arg_count: i32) -> i32:
         let fn_sym = pool_lookup_symbol(fn_name)
@@ -29642,9 +30078,11 @@ impl Sema:
     mut fn pipeline_method_stage_instantiable(lhs_ty: i32, method: i32, node: i32) -> bool:
         let resolved_recv = auto_deref_method_type(lhs_ty as TypeId, method, 0, 0)
         let owner = method_owner_symbol_for_type(resolved_recv as i32)
-        if owner == 0:
-            return true
-        let method_fn_sym = lookup_generic_method_fn(owner, method)
+        var method_fn_sym = if owner != 0: lookup_generic_method_fn(owner, method) else: 0
+        if method_fn_sym == 0 and not receiver_has_non_extension_method(lhs_ty, method):
+            let ext = select_extension_method_for_type(lhs_ty, method)
+            if ext.status == 1 and ext.is_trait:
+                method_fn_sym = ext.fn_sym
         if method_fn_sym == 0:
             return true
         let fn_node = generic_fn_node_for_symbol(method_fn_sym)
@@ -29694,18 +30132,14 @@ impl Sema:
             let stage_meta = if stage_fn != 0: ast.find_fn_meta(stage_fn as NodeId) else: -1
             if stage_meta >= 0 and ast.fn_meta_param_count(stage_meta) > 0:
                 hint_collection_literal(lhs, ast.fn_param_type(ast.fn_meta_param_start(stage_meta), 0))
-        // D93, D142: `[3, 2, 1] |> map(quick)` iterates the literal, and the
-        // named function the adapter applies is its elements' use: the
-        // literal is a List of that function's parameter type.
+        // D93, D142, #3747: `[3, 2, 1] |> stage(quick)` iterates the literal,
+        // and the named function any visible method/extension stage applies is
+        // its elements' use: the literal is a List of that function's param 0.
         var literal_expected: TypeId = 0
-        if rhs != 0 and ast.kind(lhs as NodeId) == NodeKind.NK_ARRAY_LIT and ast.kind(rhs as NodeId) == NodeKind.NK_CALL and ast.kind((ast.get_data0(rhs as NodeId)) as NodeId) == NodeKind.NK_IDENT and ast.get_data2(rhs as NodeId) >= 1 and std_iter_adapter_fn(pool_resolve(ast.get_data0((ast.get_data0(rhs as NodeId)) as NodeId))) != 0:
+        if rhs != 0 and ast.kind(lhs as NodeId) == NodeKind.NK_ARRAY_LIT and ast.kind(rhs as NodeId) == NodeKind.NK_CALL and ast.kind((ast.get_data0(rhs as NodeId)) as NodeId) == NodeKind.NK_IDENT and ast.get_data2(rhs as NodeId) >= 1:
+            let stage_sym = ast.get_data0((ast.get_data0(rhs as NodeId)) as NodeId)
             let applied = ast.get_extra(ast.get_data1(rhs as NodeId))
-            if ast.kind(applied as NodeId) == NodeKind.NK_IDENT:
-                let applied_sig = get_visible_sig(ast.get_data0(applied as NodeId))
-                if applied_sig >= 0 and sig_get_param_count(applied_sig) >= 1:
-                    let elem_args: List[i32] = []
-                    elem_args.push(auto_deref_ref_ptr_type(resolve_alias(sig_param_type(applied_sig, 0) as TypeId)) as i32)
-                    literal_expected = ensure_generic_inst_type(syms.list, elem_args, 1)
+            literal_expected = array_lit_iter_stage_expected_type(stage_sym, applied)
         var lhs_ty = if literal_expected != 0: check_expr_with_expected(lhs, literal_expected) else: check_expr(lhs)
         // D142 / D266 (§13.5): a sequence on the left of `|>` iterates by the
         // shared rule `for` and method calls use.
@@ -30081,8 +30515,10 @@ impl Sema:
             return true
         if lookup_method_sig(owner, method) >= 0:
             return true
-        if rk == TypeKind.TY_GENERIC_INST:
-            return pipeline_generic_builtin_method_exists(owner, method)
+        if rk == TypeKind.TY_GENERIC_INST and pipeline_generic_builtin_method_exists(owner, method):
+            return true
+        if select_extension_method_for_type(recv_type, method).status != 0:
+            return true
         false
 
     mut fn check_tuple(node: i32) -> i32:
@@ -31313,25 +31749,90 @@ impl Sema:
             i = decl_visibility_prev[i]
         false
 
+    // #3747: resolve a module qualifier expression (`pkg`, `traits`, or
+    // `std.traits`) to `(module_path, display_name)` when it names a visible
+    // module rather than a value/type/function.
+    fn resolve_qualified_extension_module_expr(recv_expr: i32) -> (str, str):
+        if recv_expr == 0:
+            return ("", "")
+        let kind = ast.kind(recv_expr as NodeId)
+        if kind == NodeKind.NK_IDENT:
+            let pkg_sym = ast.get_data0(recv_expr as NodeId)
+            if scope_lookup(pkg_sym) >= 0 or lookup_named_type_visible(pkg_sym) != 0 or get_visible_sig(pkg_sym) >= 0 or generic_fn_node_for_symbol(pkg_sym) != 0:
+                return ("", "")
+            let pkg_name = with_str_clone_ref(pool_resolve(pkg_sym))
+            let direct = direct_imported_module_path_for_alias(pkg_sym)
+            if direct.len() > 0:
+                return (direct, pkg_name)
+            // Prelude modules are visible by their module name if no local
+            // value/type/fn shadows them.
+            for mp in module_paths:
+                if global_visible_module_paths.contains(mp) and sema_module_display_name(mp) == pkg_name:
+                    return (with_str_clone_ref(mp), pkg_name)
+            return ("", "")
+        if kind == NodeKind.NK_FIELD_ACCESS:
+            // Collect dotted segments like `std.traits` or `pkg.sub`.
+            let segs = []
+            var cur = recv_expr
+            while cur != 0 and ast.kind(cur as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                segs.push(with_str_clone_ref(pool_resolve(ast.get_data1(cur as NodeId))))
+                cur = ast.get_data0(cur as NodeId)
+            if cur == 0 or ast.kind(cur as NodeId) != NodeKind.NK_IDENT:
+                return ("", "")
+            let root_sym = ast.get_data0(cur as NodeId)
+            if scope_lookup(root_sym) >= 0 or lookup_named_type_visible(root_sym) != 0 or get_visible_sig(root_sym) >= 0 or generic_fn_node_for_symbol(root_sym) != 0:
+                return ("", "")
+            segs.push(with_str_clone_ref(pool_resolve(root_sym)))
+            var dotted = ""
+            var slashed = ""
+            var si = segs.len() - 1
+            while si >= 0:
+                if dotted.len() > 0:
+                    dotted = dotted ++ "."
+                    slashed = slashed ++ "/"
+                dotted = dotted ++ segs[si]
+                slashed = slashed ++ segs[si]
+                si = si - 1
+            let suffix = "/" ++ slashed ++ ".with"
+            for mp in module_paths:
+                if extension_path_scope_tier(mp) == 0:
+                    continue
+                if sema_std_module_dotted(mp) == dotted or mp.ends_with(suffix) or mp == slashed ++ ".with":
+                    return (with_str_clone_ref(mp), dotted)
+            // Also check recorded trait_ext_paths / extension_method_paths when
+            // `module_paths` uses a normalized spelling.
+            for tp in trait_ext_paths:
+                if extension_path_scope_tier(tp) == 0:
+                    continue
+                if sema_std_module_dotted(tp) == dotted or tp.ends_with(suffix):
+                    return (with_str_clone_ref(tp), dotted)
+            for ep in extension_method_paths:
+                if extension_path_scope_tier(ep) == 0:
+                    continue
+                if sema_std_module_dotted(ep) == dotted or ep.ends_with(suffix):
+                    return (with_str_clone_ref(ep), dotted)
+        ("", "")
+
     mut fn check_qualified_extension_call(recv_expr: i32, method_sym: i32, extra_start: i32, arg_count: i32, node: i32) -> i32:
-        if recv_expr == 0 or ast.kind(recv_expr as NodeId) != NodeKind.NK_IDENT:
-            return -1
-        let pkg_sym = ast.get_data0(recv_expr as NodeId)
-        if scope_lookup(pkg_sym) >= 0 or lookup_named_type_visible(pkg_sym) != 0 or get_visible_sig(pkg_sym) >= 0 or generic_fn_node_for_symbol(pkg_sym) != 0:
-            return -1
-        let module_path = direct_imported_module_path_for_alias(pkg_sym)
+        let (module_path, pkg_name) = resolve_qualified_extension_module_expr(recv_expr)
         if module_path.len() == 0:
             return -1
-        let pkg_name = with_str_clone_ref(pool_resolve(pkg_sym))
+        let alias_name = if pkg_name.contains("."):
+            let dot = pkg_name.rfind(".")
+            with_str_clone_ref(pkg_name.slice(dot + 1, pkg_name.len()))
+        else:
+            with_str_clone_ref(pkg_name)
         // A module alias that shares its name with a type this module cannot
         // see, and declares no extension method `m`, is not the callee's
         // owner: `use Compilation; Compilation.init()` meant the type, which a
         // facade module no longer re-exports under §18.2's non-transitive
         // imports (#1708). Name the invisible type rather than demand a
         // receiver for a method no module declares.
-        if not module_declares_extension_method(method_sym, module_path, pkg_name) and named_types.contains(pkg_sym):
-            emit_private_symbol_error(pkg_sym, recv_expr)
-            return 0
+        if ast.kind(recv_expr as NodeId) == NodeKind.NK_IDENT:
+            let pkg_sym = ast.get_data0(recv_expr as NodeId)
+            if not module_declares_extension_method(method_sym, module_path, alias_name) and named_types.contains(pkg_sym):
+                emit_private_symbol_error(pkg_sym, recv_expr)
+                return 0
         let method_name = with_str_clone_ref(pool_resolve(method_sym))
         if arg_count <= 0:
             emit_error("qualified extension method '" ++ pkg_name ++ "." ++ method_name ++ "' requires a receiver argument", node)
@@ -31342,12 +31843,17 @@ impl Sema:
             return 0
         let recv_ty = auto_deref_method_type(recv_ty_raw, method_sym, node, recv_arg)
         let owner_sym = method_owner_symbol_for_type(recv_ty as i32)
-        if owner_sym == 0:
-            emit_error("qualified extension method '" ++ pkg_name ++ "." ++ method_name ++ "' receiver has no method owner type", recv_arg)
-            return 0
-        let sig_idx = extension_sig_for_module(owner_sym, method_sym, module_path, pkg_name)
-        let fn_sym = extension_fn_for_module(owner_sym, method_sym, module_path, pkg_name)
+        // Check constrained trait extensions in `module_path` first when no
+        // concrete-type extension matches (or if `owner_sym == 0`).
+        let sig_idx = if owner_sym != 0: extension_sig_for_module(owner_sym, method_sym, module_path, alias_name) else: -1
+        let fn_sym = if owner_sym != 0: extension_fn_for_module(owner_sym, method_sym, module_path, alias_name) else: 0
         if sig_idx < 0 or fn_sym == 0:
+            let te_match = trait_ext_for_module(recv_ty as i32, method_sym, module_path, alias_name)
+            if te_match.status == 1:
+                return check_trait_extension_call(node, recv_arg, recv_ty_raw as i32, method_sym, te_match, extra_start, arg_count, true)
+            if owner_sym == 0:
+                emit_error("qualified extension method '" ++ pkg_name ++ "." ++ method_name ++ "' receiver has no method owner type", recv_arg)
+                return 0
             emit_error("unknown qualified extension method '" ++ pkg_name ++ "." ++ method_name ++ "'", node)
             return 0
         if fn_symbol_is_unsafe(fn_sym):
@@ -31592,17 +32098,13 @@ impl Sema:
             let saved_payload_root = payload_demand_root
             let saved_payload_type = payload_demand_type
             if recv_field == syms.unwrap or recv_field == syms.expect: demand_payload_of(recv_expr, if saved_recv_demand != 0: expected_expr_type as i32 else: 0)
-            // D93 / D266: `[3, 2, 1].map(quick)` iterates the literal, and the
-            // named function the adapter applies is its elements' use: the
-            // literal is a List of that function's parameter type.
+            // D93 / D266 / #3747: `[3, 2, 1].stage(quick)` iterates the literal,
+            // and the named function any visible method/extension stage applies
+            // is its elements' use: the literal is a List of that function's param 0.
             var mc_literal_expected: TypeId = 0
-            if ast.kind(recv_expr as NodeId) == NodeKind.NK_ARRAY_LIT and arg_count >= 1 and std_iter_adapter_fn(pool_resolve(recv_field)) != 0:
+            if ast.kind(recv_expr as NodeId) == NodeKind.NK_ARRAY_LIT and arg_count >= 1:
                 let mc_applied = ast.get_extra(extra_start)
-                if ast.kind(mc_applied as NodeId) == NodeKind.NK_IDENT:
-                    let mc_applied_sig = get_visible_sig(ast.get_data0(mc_applied as NodeId))
-                    if mc_applied_sig >= 0 and sig_get_param_count(mc_applied_sig) >= 1:
-                        let mc_elem_args = [auto_deref_ref_ptr_type(resolve_alias(sig_param_type(mc_applied_sig, 0) as TypeId)) as i32]
-                        mc_literal_expected = ensure_generic_inst_type(syms.list, mc_elem_args, 1)
+                mc_literal_expected = array_lit_iter_stage_expected_type(recv_field, mc_applied)
             has_expected_type = 0
             let checked_recv = if mc_literal_expected != 0: check_expr_with_expected(recv_expr, mc_literal_expected) as i32 else: check_expr(recv_expr) as i32
             has_expected_type = saved_recv_demand
@@ -35067,7 +35569,7 @@ impl Sema:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_IMPL_DECL:
                 continue
-            if ast.get_data2(decl) != trait_sym:
+            if not impl_matches_trait_key(decl as i32, trait_sym):
                 continue
             let target_match = impl_target_match(decl, arg_tid)
             if target_match.ok == 0:
@@ -36166,9 +36668,46 @@ impl Sema:
             return if get_type_kind(resolve_alias(sig_param as TypeId)) == TypeKind.TY_FN: sig_param else: 0
         let owner_sym = method_owner_symbol_for_type(owner_type)
         let td_node = owner_decl_node_for_type(owner_sym, owner_type)
+        let method_fn = if owner_sym != 0: lookup_generic_method_fn(owner_sym, field) else: 0
+        if method_fn == 0 and not receiver_has_non_extension_method(owner_type, field):
+            let ext = select_extension_method_for_type(owner_type, field)
+            if ext.status == 1 and ext.is_trait:
+                let te_fn_node = generic_fn_node_for_symbol(ext.fn_sym)
+                let te_meta = if te_fn_node != 0: ast.find_fn_meta(te_fn_node as NodeId) else: -1
+                if te_meta >= 0 and pi < ast.fn_meta_param_count(te_meta):
+                    let te_p_node = ast.fn_param_type(ast.fn_meta_param_start(te_meta), pi)
+                    if te_p_node != 0 and ast.kind(te_p_node as NodeId) == NodeKind.NK_TYPE_FN:
+                        let te_impl_tp = ast.find_impl_type_params(ext.impl_node as NodeId)
+                        let te_itp_s = if te_impl_tp >= 0: ast.state.impl_type_params[(te_impl_tp + 1)] else: 0
+                        let te_itp_c = if te_impl_tp >= 0: ast.state.impl_type_params[(te_impl_tp + 2)] else: 0
+                        let te_ftp_s = ast.fn_meta_tp_start(te_meta)
+                        let te_ftp_c = ast.fn_meta_tp_count(te_meta)
+                        let saved_s = sema_clone_i32_list(generic_subst_param_syms)
+                        let saved_t = sema_clone_i32_list(generic_subst_type_ids)
+                        clear_generic_substitution()
+                        let te_recv = auto_deref_method_type(owner_type as TypeId, field, 0, 0) as i32
+                        var te_expected: i32 = 0
+                        if bind_trait_ext_impl_params(ext.impl_node, ext.trait_key, te_recv, 0):
+                            let fp_s = ast.get_data0(te_p_node as NodeId)
+                            let fp_c = ast.get_data1(te_p_node as NodeId)
+                            let r_nd = ast.get_data2(te_p_node as NodeId)
+                            let ps = []
+                            var ok = true
+                            for fpi in 0..fp_c:
+                                let fpn = ast.get_extra(fp_s + fpi)
+                                if type_node_mentions_unbound_type_param(fpn, te_itp_s, te_itp_c) or type_node_mentions_unbound_type_param(fpn, te_ftp_s, te_ftp_c):
+                                    ok = false
+                                    break
+                                ps.push(resolve_type_node_with_current_subst(fpn, te_recv))
+                            if ok:
+                                let r_open = r_nd != 0 and (type_node_mentions_unbound_type_param(r_nd, te_itp_s, te_itp_c) or type_node_mentions_unbound_type_param(r_nd, te_ftp_s, te_ftp_c))
+                                let r_ty = if r_nd == 0: ty_void as i32 else if r_open: 0 else: resolve_type_node_with_current_subst(r_nd, te_recv)
+                                te_expected = ensure_fn_type(ps, fp_c, r_ty as TypeId) as i32
+                        generic_subst_param_syms = saved_s
+                        generic_subst_type_ids = saved_t
+                        return te_expected
         if owner_sym == 0 or td_node == 0:
             return 0
-        let method_fn = lookup_generic_method_fn(owner_sym, field)
         let fn_node = if method_fn != 0: generic_fn_node_for_symbol(method_fn) else: 0
         let meta = if fn_node != 0: ast.find_fn_meta(fn_node as NodeId) else: -1
         if meta < 0 or pi >= ast.fn_meta_param_count(meta):
@@ -36331,6 +36870,13 @@ impl Sema:
             return existing
         let param_concrete_types: List[i32] = []
         let made = check_fn_body_concrete(fn_node, tp_syms, tp_types, mono_sym, param_concrete_types, site_node)
+        // #3747: a trait-extension specialization's concrete owner is the
+        // implementing receiver type (not the trait symbol), so MIR's `self.`
+        // lookup and codegen's owner table see the concrete type.
+        if method_impl_nodes.contains(method_fn_sym) and extend_trait_impl_keys.contains(method_impl_nodes.get(method_fn_sym).unwrap()):
+            let te_owner_sym = method_owner_symbol_for_type(concrete_owner)
+            if te_owner_sym != 0:
+                method_owner_keys.insert(mono_sym, te_owner_sym)
         // D134: a facade's facts for a method of `BorrowedR[Origin]`, kept
         // by the method's effective name, go on this instantiation.
         facade_replay_generic(with_str_clone_ref(pool_resolve(method_fn_sym)), made)
@@ -37074,18 +37620,19 @@ impl Sema:
             resolved_call_mono_syms.insert(node, sig_names[concrete_sig])
             let recv_param_offset = (not (is_static != 0)) as i32
             let receiver = if is_static != 0: 0 else: recv_node
-            if receiver != 0 and sig_get_param_count(concrete_sig) > 0:
-                let exact_receiver_ty = recorded_expr_type_or_zero(receiver)
+            let eff_receiver = if is_static != 0 or pipeline_implicit_iter.contains(node): 0 else: recv_node
+            if eff_receiver != 0 and sig_get_param_count(concrete_sig) > 0:
+                let exact_receiver_ty = recorded_expr_type_or_zero(eff_receiver)
                 if exact_receiver_ty != 0:
-                    record_contextual_copy_adjustment(receiver, sig_param_type(concrete_sig, 0), exact_receiver_ty)
-            propagate_method_call_param_effects(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
+                    record_contextual_copy_adjustment(eff_receiver, sig_param_type(concrete_sig, 0), exact_receiver_ty)
+            propagate_method_call_param_effects(node, concrete_sig, recv_param_offset, eff_receiver, extra_start, arg_count, has_resolved_call_args(node))
             // A concrete generic method call has the same returned-view contract
             // as every other resolved call. Keep the receiver/argument mapping
             // identical to effect propagation so Option[&T] retains its concrete
             // collection origin at the caller (D22 Rule 10).
             record_call_view_origins(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
             note_pulled_next_view_origins(node, receiver, method_fn_sym, ret_ty)
-            note_sig_call_global_effects(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
+            note_sig_call_global_effects(node, concrete_sig, recv_param_offset, eff_receiver, extra_start, arg_count, has_resolved_call_args(node))
             record_generator_call_ref_origins(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
         if is_static != 0 and (owner_sym == syms.list or owner_sym == syms.hashmap or owner_sym == syms.hashset or owner_sym == syms.slotmap) and (method_fn_text == "new" or method_fn_text.ends_with(".new") or method_fn_text == "with_capacity" or method_fn_text.ends_with(".with_capacity")):
             note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
@@ -39002,6 +39549,9 @@ impl Sema:
     mut fn check_dyn_trait_method_call(trait_sym: i32, method_sym: i32, receiver_type: i32, receiver_expr: i32, arg_types: &List[i32], extra_start: i32, arg_count: i32, node: i32) -> i32:
         let info = find_dyn_trait_method_info(trait_sym, method_sym)
         if info.ok == 0:
+            if has_visible_trait_extension_for_trait(trait_sym, method_sym):
+                emit_error("cannot call trait extension method '" ++ pool_resolve(method_sym) ++ "' on trait object 'dyn " ++ pool_resolve(trait_sym) ++ "'; 'Self' requires a concrete implementing type", node)
+                return 0
             emit_error("unknown method '" ++ pool_resolve(method_sym) ++ "' for dyn trait '" ++ pool_resolve(trait_sym) ++ "'", node)
             return 0
         if ensure_trait_object_safe(trait_sym, node) == false:
@@ -39907,11 +40457,20 @@ impl Sema:
             let mc_owned_fn = owned_temp_list_stage_fn(expr, obj_type as i32, field)
             if mc_owned_fn.len() > 0:
                 return check_owned_temp_list_stage(node, expr, obj_type as i32, mc_owned_fn, extra_start, arg_count)
-        // §13.3 (#1746): an adapter on any Iter[T] implementor is std.traits'
-        // free fn of that name over the trait, the receiver first — decided
-        // before the arguments are checked, so a closure meets its parameter.
+        // §13.3 (#1746): slice/array/range `.iter()`, `collect` target dispatch,
+        // and temporary Stage-D `flatten` views/into fallback.
         if user_iter_adapter_fn(obj_type as i32, field) != 0:
             return check_user_iter_method(node, expr, obj_type as i32, field, extra_start, arg_count)
+        // #3747 (§9.5, §11.4): constrained trait extensions (`extend[T] Trait[...]:`)
+        // resolved before arguments are checked so closure/placeholder args get full
+        // demand and inherent/trait-impl/builtin methods always outrank extensions.
+        if obj_type != 0 and not (static_type_sym != 0 and static_receiver_type_is_known(expr)) and dyn_trait_symbol_for_type(obj_type as i32) == 0 and not receiver_has_non_extension_method(obj_type as i32, field):
+            let te_ext = select_extension_method_for_type(obj_type as i32, field)
+            if te_ext.status == 2:
+                emit_ambiguous_ext_match_error(te_ext, field, node)
+                return 0
+            if te_ext.status == 1 and te_ext.is_trait:
+                return check_trait_extension_call(node, expr, obj_type as i32, field, te_ext, extra_start, arg_count, false)
         // D63: `f.clone()` on a callable value. Free for a bare function or
         // a non-move closure (the pair is copied, nothing is owned); a
         // `move ||` closure's owned environment is cloned capture by capture
@@ -45165,33 +45724,78 @@ impl Sema:
                 return with_str_clone_ref(module_paths[target])
         ""
 
-    fn extension_path_visible_from_current(path: &str) -> i32:
+    // #3747 (§11.4, §18.2): scope tier of an extension's declaring module from
+    // the current module. 1 = current module, 2 = explicit `use` import,
+    // 3 = active prelude, 0 = not visible (ambient stdlib fallback tier 5
+    // NEVER activates extension methods).
+    fn extension_path_scope_tier(path: &str) -> i32:
         if path.len() == 0 or path == current_module_path:
             return 1
-        if global_visible_module_paths.contains(path):
-            return 1
         if current_module_path.len() == 0:
-            return 1
-        if not module_index_by_path.contains(with_str_clone_ref(current_module_path)) or not module_index_by_path.contains(path):
-            return module_is_visible_from_current(path)
-        let current = module_index_by_path.get(with_str_clone_ref(current_module_path)).unwrap()
-        let target = module_index_by_path.get(path).unwrap()
-        if current == target:
-            return 1
-        let start = module_import_starts[current]
-        let count = module_import_counts[current]
-        for i in 0..count:
-            if module_import_targets[(start + i)] == target:
+            return if global_visible_module_paths.contains(path): 3 else: 1
+        let cur_is_std = sema_tier_path_is_std_implementation(current_module_path)
+        let tgt_is_std = sema_tier_path_is_std_implementation(path)
+        if cur_is_std and not tgt_is_std:
+            return 0
+        let cur_known = module_index_by_path.contains(with_str_clone_ref(current_module_path))
+        let tgt_known = module_index_by_path.contains(path)
+        if cur_known and tgt_known:
+            let current = module_index_by_path.get(with_str_clone_ref(current_module_path)).unwrap()
+            let target = module_index_by_path.get(path).unwrap()
+            if current == target:
                 return 1
-        0
+            let start = module_import_starts[current]
+            let count = module_import_counts[current]
+            for i in 0..count:
+                let idx = start + i
+                if module_import_targets[idx] == target:
+                    let ip = if idx < module_import_paths.len(): module_import_paths[idx] else: ""
+                    if not sema_is_prelude_import_path(ip):
+                        return 2
+            if global_visible_module_paths.contains(path):
+                return 3
+            if cur_is_std and tgt_is_std and module_visible_no_prelude(path) != 0:
+                return 2
+            return 0
+        if global_visible_module_paths.contains(path):
+            return 3
+        if tgt_is_std:
+            return 0
+        if module_is_visible_from_current(path) != 0: 2 else: 0
+
+    // #3747 (§11.4, §18.2): extension method visibility checks `pub` (for
+    // cross-module extensions) and the std-cannot-see-user rule. Module
+    // reachability is governed solely by `extension_path_scope_tier` (current,
+    // explicit `use`, active prelude — never §18.2 tier 5 fallback and never
+    // gated by the enumerated bare-name prelude list).
+    fn extension_fn_visible_from_current(fn_sym: i32, ext_path: &str) -> bool:
+        if fn_sym == 0:
+            return false
+        if current_module_path.len() > 0 and sema_tier_path_is_std_implementation(current_module_path) and ext_path.len() > 0 and not sema_tier_path_is_std_implementation(ext_path):
+            return false
+        if ext_path.len() == 0 or ext_path == current_module_path or current_module_path.len() == 0:
+            return true
+        var saw = false
+        var i = if decl_visibility_index.contains(fn_sym): decl_visibility_index.get(fn_sym).unwrap() else: -1
+        while i >= 0:
+            saw = true
+            let path = decl_visibility_paths[i]
+            if (path == ext_path or path.len() == 0) and decl_visibility_pub[i] != 0:
+                return true
+            i = decl_visibility_prev[i]
+        not saw
+
+    fn extension_path_visible_from_current(path: &str) -> i32:
+        (extension_path_scope_tier(path) != 0) as i32
 
     fn extension_candidate_visible(idx: isize) -> i32:
         if idx < 0 or idx >= extension_method_fn_syms.len() or idx >= extension_method_paths.len():
             return 0
         let fn_sym = extension_method_fn_syms[idx]
-        if symbol_visible_from_current(fn_sym) == false:
+        let ext_path = extension_method_paths[idx]
+        if not extension_fn_visible_from_current(fn_sym, ext_path):
             return 0
-        extension_path_visible_from_current(extension_method_paths[idx])
+        extension_path_visible_from_current(ext_path)
 
     // §11.4: an extension declared beside its type is inherent-equivalent
     // and wins over extensions imported from other modules.
@@ -45209,9 +45813,20 @@ impl Sema:
     fn visible_extension_candidate_count(owner_sym: i32, method_sym: i32) -> isize:
         if inherent_equivalent_extension_candidate(owner_sym, method_sym) >= 0:
             return 1
+        var best_tier: i32 = 99
         var count = 0
         for i in 0..extension_method_owner_syms.len():
-            if extension_method_owner_syms[i] == owner_sym and extension_method_syms[i] == method_sym and extension_candidate_visible(i as i32) != 0:
+            if extension_method_owner_syms[i] != owner_sym or extension_method_syms[i] != method_sym:
+                continue
+            if not extension_fn_visible_from_current(extension_method_fn_syms[i], extension_method_paths[i]):
+                continue
+            let t = extension_path_scope_tier(extension_method_paths[i])
+            if t == 0:
+                continue
+            if t < best_tier:
+                best_tier = t
+                count = 1
+            else if t == best_tier:
                 count = count + 1
         count
 
@@ -45219,15 +45834,23 @@ impl Sema:
         let inherent = inherent_equivalent_extension_candidate(owner_sym, method_sym)
         if inherent >= 0:
             return extension_method_sig_idxs[inherent]
+        var best_tier: i32 = 99
         var found: i32 = -1
         var count = 0
         for i in 0..extension_method_owner_syms.len():
             if extension_method_owner_syms[i] != owner_sym or extension_method_syms[i] != method_sym:
                 continue
-            if extension_candidate_visible(i as i32) == 0:
+            if not extension_fn_visible_from_current(extension_method_fn_syms[i], extension_method_paths[i]):
                 continue
-            found = extension_method_sig_idxs[i]
-            count = count + 1
+            let t = extension_path_scope_tier(extension_method_paths[i])
+            if t == 0:
+                continue
+            if t < best_tier:
+                best_tier = t
+                found = extension_method_sig_idxs[i]
+                count = 1
+            else if t == best_tier:
+                count = count + 1
         if count == 1:
             return found
         -1
@@ -45236,18 +45859,385 @@ impl Sema:
         let inherent = inherent_equivalent_extension_candidate(owner_sym, method_sym)
         if inherent >= 0:
             return extension_method_fn_syms[inherent]
+        var best_tier: i32 = 99
         var found: i32 = 0
         var count = 0
         for i in 0..extension_method_owner_syms.len():
             if extension_method_owner_syms[i] != owner_sym or extension_method_syms[i] != method_sym:
                 continue
-            if extension_candidate_visible(i as i32) == 0:
+            if not extension_fn_visible_from_current(extension_method_fn_syms[i], extension_method_paths[i]):
                 continue
-            found = extension_method_fn_syms[i]
-            count = count + 1
+            let t = extension_path_scope_tier(extension_method_paths[i])
+            if t == 0:
+                continue
+            if t < best_tier:
+                best_tier = t
+                found = extension_method_fn_syms[i]
+                count = 1
+            else if t == best_tier:
+                count = count + 1
         if count == 1:
             return found
         0
+
+    fn impl_matches_trait_key(decl: i32, trait_key: i32) -> bool:
+        let raw = ast.get_data2(decl as NodeId)
+        if raw == 0: return false
+        if raw == trait_key: return true
+        let tidx = trait_idx_for_impl(decl)
+        tidx >= 0 and trait_identity_symbol(tidx) == trait_key
+
+    fn has_visible_trait_extension_for_trait(trait_sym: i32, method_sym: i32) -> bool:
+        let want_key = trait_identity_key_for_query(trait_sym)
+        for (ti, tkey) in trait_ext_trait_keys.enumerate():
+            if trait_ext_method_syms[ti] != method_sym:
+                continue
+            if tkey != want_key and tkey != trait_sym:
+                continue
+            if not extension_fn_visible_from_current(trait_ext_fn_syms[ti], trait_ext_paths[ti]):
+                continue
+            if extension_path_scope_tier(trait_ext_paths[ti]) != 0:
+                return true
+        false
+
+    mut fn find_impl_trait_args_for_type(recv_ty: i32, trait_key: i32) -> List[i32]:
+        let out = []
+        if recv_ty == 0 or trait_key == 0:
+            return out
+        let gen_state = resolve_alias(recv_ty as TypeId) as i32
+        if generator_state_yield_types.contains(gen_state) and pool_resolve(trait_key) == "Gen":
+            out.push(generator_state_yield_types.get(gen_state).unwrap())
+            return out
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_IMPL_DECL:
+                continue
+            if not impl_matches_trait_key(decl as i32, trait_key):
+                continue
+            let target_match = impl_target_match(decl, recv_ty)
+            if target_match.ok == 0:
+                continue
+            let impl_args_idx = ast.find_impl_trait_type_args(decl as NodeId)
+            if impl_args_idx < 0:
+                return out
+            let impl_arg_start: i32 = ast.state.impl_trait_type_args[(impl_args_idx + 1)]
+            let impl_arg_count = ast.state.impl_trait_type_args[(impl_args_idx + 2)]
+            for tai in 0..impl_arg_count:
+                let resolved_arg = resolve_impl_trait_arg_for_source(decl, recv_ty, ast.get_extra(impl_arg_start + tai), target_match.subst_names, target_match.subst_types)
+                out.push(resolved_arg)
+            return out
+        out
+
+    mut fn trait_arg_pattern_matches(pattern_node: i32, actual_tid: i32, tp_start: i32, tp_count: i32) -> bool:
+        if pattern_node == 0 or actual_tid == 0:
+            return false
+        let kind = ast.kind(pattern_node as NodeId)
+        if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_IDENT:
+            let sym = ast.get_data0(pattern_node as NodeId)
+            if type_param_exists(tp_start, tp_count, sym):
+                let bound = lookup_generic_subst(sym)
+                return bound != 0 and types_identical(bound, actual_tid)
+            let pat_ty = resolve_type_expr(pattern_node) as i32
+            return pat_ty != 0 and types_identical(pat_ty, actual_tid)
+        if kind == NodeKind.NK_TYPE_TUPLE:
+            let elem_count = ast.get_data1(pattern_node as NodeId)
+            let extra_start = ast.get_data0(pattern_node as NodeId)
+            var ar = resolve_alias(actual_tid as TypeId)
+            var proj_ref = false
+            if get_type_kind(ar) == TypeKind.TY_REF and get_type_d1(ar) == 0:
+                let inner = resolve_alias(get_type_d0(ar) as TypeId)
+                if get_type_kind(inner) == TypeKind.TY_TUPLE:
+                    ar = inner
+                    proj_ref = true
+            if get_type_kind(ar) != TypeKind.TY_TUPLE or get_type_d1(ar) != elem_count:
+                return false
+            let te_start = get_type_d0(ar)
+            for ei in 0..elem_count:
+                let raw_e = type_extra[te_start + ei]
+                let elem_ty = if proj_ref: ensure_exact_type(TypeKind.TY_REF, raw_e, 0, 0) as i32 else: raw_e
+                if not trait_arg_pattern_matches(ast.get_extra(extra_start + ei), elem_ty, tp_start, tp_count):
+                    return false
+            return true
+        if kind == NodeKind.NK_TYPE_REF:
+            let ar = resolve_alias(actual_tid as TypeId)
+            if get_type_kind(ar) != TypeKind.TY_REF or get_type_d1(ar) != ast.get_data1(pattern_node as NodeId):
+                return false
+            return trait_arg_pattern_matches(ast.get_data0(pattern_node as NodeId), get_type_d0(ar), tp_start, tp_count)
+        if kind == NodeKind.NK_TYPE_GENERIC:
+            let ar = resolve_alias(actual_tid as TypeId)
+            if get_type_kind(ar) != TypeKind.TY_GENERIC_INST:
+                return false
+            let pat_base = canonical_symbol_by_text(ast.get_data0(pattern_node as NodeId))
+            let act_base = get_generic_inst_base(ar as i32)
+            if pat_base != act_base and pool_resolve(pat_base) != pool_resolve(act_base):
+                return false
+            let pat_argc = ast.get_data2(pattern_node as NodeId)
+            if pat_argc != get_generic_inst_arg_count(ar as i32):
+                return false
+            let pat_extra = ast.get_data1(pattern_node as NodeId)
+            for ai in 0..pat_argc:
+                if not trait_arg_pattern_matches(ast.get_extra(pat_extra + ai), get_generic_inst_arg(ar as i32, ai), tp_start, tp_count):
+                    return false
+            return true
+        let pat_ty = resolve_type_node_with_current_subst(pattern_node, 0)
+        pat_ty != 0 and types_identical(pat_ty, actual_tid)
+
+    mut fn check_generic_trait_bounds_silent(tp_start: i32, tp_count: i32) -> bool:
+        var pos = tp_start
+        for _ in 0..tp_count:
+            let tp_name = ast.get_extra(pos)
+            let bound_count = ast.get_extra(pos + 1)
+            let subst_tid = if tp_name < 0: resolve_type_node_with_current_subst(-tp_name, 0) else: lookup_generic_subst(tp_name)
+            let concrete_tid = if subst_tid != 0 or tp_name < 0: subst_tid else: lookup_named_type_visible(tp_name)
+            for bi in 0..bound_count:
+                let trait_sym = ast.get_extra(pos + 2 + bi)
+                if pool_resolve(trait_sym) == "type":
+                    continue
+                if concrete_tid == 0 or not type_implements_trait(concrete_tid, trait_sym):
+                    return false
+            pos = pos + 2 + bound_count
+        true
+
+    // Populate `generic_subst` with the impl-level type parameters of a
+    // constrained trait extension (`extend[T] Iter[T]:`, `extend[A, B] Iter[(A, B)]:`,
+    // `extend[C: Iter[U], U] Iter[C]:`, `extend MyTrait:`) for `concrete_recv`.
+    // Returns true iff `concrete_recv` satisfies the block header and its
+    // block-level bounds.
+    mut fn bind_trait_ext_impl_params(impl_node: i32, trait_key: i32, concrete_recv: i32, err_node: i32) -> bool:
+        if impl_node == 0 or trait_key == 0 or concrete_recv == 0:
+            return false
+        if not type_implements_trait(concrete_recv, trait_key):
+            return false
+        let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
+        let tp_start = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 1)] else: 0
+        let tp_count = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 2)] else: 0
+        let target_nd = ast.find_impl_target_type_node(impl_node as NodeId)
+        if target_nd != 0 and ast.kind(target_nd) == NodeKind.NK_TYPE_GENERIC:
+            let pat_start = ast.get_data1(target_nd)
+            let pat_count = ast.get_data2(target_nd)
+            let actual_args = find_impl_trait_args_for_type(concrete_recv, trait_key)
+            if actual_args.len() != pat_count as isize:
+                return false
+            for ai in 0..pat_count:
+                let pat = ast.get_extra(pat_start + ai)
+                var actual = actual_args[ai]
+                if actual == 0:
+                    return false
+                if ast.kind(pat as NodeId) == NodeKind.NK_TYPE_TUPLE:
+                    let ar = resolve_alias(actual as TypeId)
+                    if get_type_kind(ar) == TypeKind.TY_REF and get_type_d1(ar) == 0:
+                        let inner = resolve_alias(get_type_d0(ar) as TypeId)
+                        if get_type_kind(inner) == TypeKind.TY_TUPLE:
+                            let te_start = get_type_d0(inner)
+                            let te_count = get_type_d1(inner)
+                            let projected = []
+                            for pei in 0..te_count:
+                                projected.push(ensure_exact_type(TypeKind.TY_REF, type_extra[te_start + pei], 0, 0) as i32)
+                            actual = ensure_tuple_type(projected, te_count) as i32
+                if tp_count > 0:
+                    bind_type_params_from_type_expr(pat, actual, tp_start, tp_count, err_node, 0)
+                if not trait_arg_pattern_matches(pat, actual, tp_start, tp_count):
+                    return false
+        if tp_count > 0:
+            bind_type_params_from_bounds(tp_start, tp_count, err_node)
+            var pos = tp_start
+            for _ in 0..tp_count:
+                let tp_name = ast.get_extra(pos)
+                let bc = ast.get_extra(pos + 1)
+                if lookup_generic_subst(tp_name) == 0:
+                    return false
+                pos = pos + 2 + bc
+            if not check_generic_trait_bounds_silent(tp_start, tp_count):
+                return false
+        let impl_where_idx = ast.find_where_meta(impl_node as NodeId)
+        if impl_where_idx >= 0:
+            if not check_generic_trait_bounds_silent(ast.state.where_meta[(impl_where_idx + 1)], ast.state.where_meta[(impl_where_idx + 2)]):
+                return false
+        true
+
+    mut fn trait_ext_matches_receiver(impl_node: i32, trait_key: i32, concrete_recv: i32) -> bool:
+        let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
+        let saved_tys = sema_clone_i32_list(generic_subst_type_ids)
+        let saved_fixed = generic_subst_fixed_count
+        clear_generic_substitution()
+        let ok = bind_trait_ext_impl_params(impl_node, trait_key, concrete_recv, 0)
+        generic_subst_param_syms = saved_syms
+        generic_subst_type_ids = saved_tys
+        generic_subst_fixed_count = saved_fixed
+        ok
+
+type ExtMethodMatch {
+    status: i32,
+    is_trait: bool,
+    fn_sym: i32,
+    sig_idx: i32,
+    impl_node: i32,
+    trait_key: i32,
+    ext_path: str,
+    tier: i32,
+    ambig_paths: List[str],
+}
+
+fn ext_method_match_none() -> ExtMethodMatch:
+    ExtMethodMatch { status: 0, is_trait: false, fn_sym: 0, sig_idx: -1, impl_node: 0, trait_key: 0, ext_path: "", tier: 99, ambig_paths: [] }
+
+impl Sema:
+    // #3747 (§11.4, §18.2): single authoritative lookup for all visible
+    // extension methods (both concrete-type `extend Type:` and constrained
+    // trait `extend[T] Trait[...]:`) on `recv_ty`, ranked by scope tier:
+    // Tier 0 (inherent-equivalent) > Tier 1 (current module) > Tier 2
+    // (explicit `use`) > Tier 3 (active prelude). Ambient stdlib fallback
+    // never activates extensions. Ties in the winning tier report status=2.
+    mut fn select_extension_method_for_type(recv_ty: i32, method_sym: i32) -> ExtMethodMatch:
+        if recv_ty == 0 or method_sym == 0:
+            return ext_method_match_none()
+        // §9.5 / §11.4: extension methods of a trait cannot be called on `dyn Trait`.
+        if dyn_trait_symbol_for_type(recv_ty) != 0:
+            return ext_method_match_none()
+        let resolved = auto_deref_method_type(recv_ty as TypeId, method_sym, 0, 0)
+        var owner_sym = method_owner_symbol_for_type(resolved as i32)
+        if owner_sym != 0 and not type_decl_nodes.contains(owner_sym):
+            let canon = canonical_symbol_by_text(owner_sym)
+            if canon != 0 and type_decl_nodes.contains(canon):
+                owner_sym = canon
+        if owner_sym != 0:
+            let inherent = inherent_equivalent_extension_candidate(owner_sym, method_sym)
+            if inherent >= 0:
+                return ExtMethodMatch {
+                    status: 1,
+                    is_trait: false,
+                    fn_sym: extension_method_fn_syms[inherent],
+                    sig_idx: extension_method_sig_idxs[inherent],
+                    impl_node: 0,
+                    trait_key: 0,
+                    ext_path: with_str_clone_ref(extension_method_paths[inherent]),
+                    tier: 0,
+                    ambig_paths: [],
+                }
+        var best_tier: i32 = 99
+        var win_is_trait = false
+        var win_fn_sym: i32 = 0
+        var win_sig_idx: i32 = -1
+        var win_impl_node: i32 = 0
+        var win_trait_key: i32 = 0
+        var win_path = ""
+        var win_fn_syms = []
+        var win_paths = []
+        if owner_sym != 0:
+            for (ei, eowner) in extension_method_owner_syms.enumerate():
+                if eowner != owner_sym or extension_method_syms[ei] != method_sym:
+                    continue
+                let efn = extension_method_fn_syms[ei]
+                if not extension_fn_visible_from_current(efn, extension_method_paths[ei]):
+                    continue
+                let t = extension_path_scope_tier(extension_method_paths[ei])
+                if t == 0 or t > best_tier:
+                    continue
+                if t < best_tier:
+                    best_tier = t
+                    win_is_trait = false
+                    win_fn_sym = efn
+                    win_sig_idx = extension_method_sig_idxs[ei]
+                    win_impl_node = 0
+                    win_trait_key = 0
+                    win_path = with_str_clone_ref(extension_method_paths[ei])
+                    win_fn_syms = [efn]
+                    win_paths = [with_str_clone_ref(extension_method_paths[ei])]
+                else:
+                    var dup = false
+                    for seen in win_fn_syms:
+                        if seen == efn: dup = true
+                    if not dup:
+                        win_fn_syms.push(efn)
+                        win_paths.push(with_str_clone_ref(extension_method_paths[ei]))
+        for (ti, tmsym) in trait_ext_method_syms.enumerate():
+            if tmsym != method_sym:
+                continue
+            let tfn = trait_ext_fn_syms[ti]
+            if not extension_fn_visible_from_current(tfn, trait_ext_paths[ti]):
+                continue
+            let t = extension_path_scope_tier(trait_ext_paths[ti])
+            if t == 0 or t > best_tier:
+                continue
+            if not trait_ext_matches_receiver(trait_ext_impl_nodes[ti], trait_ext_trait_keys[ti], resolved as i32):
+                continue
+            if t < best_tier:
+                best_tier = t
+                win_is_trait = true
+                win_fn_sym = tfn
+                win_sig_idx = -1
+                win_impl_node = trait_ext_impl_nodes[ti]
+                win_trait_key = trait_ext_trait_keys[ti]
+                win_path = with_str_clone_ref(trait_ext_paths[ti])
+                win_fn_syms = [tfn]
+                win_paths = [with_str_clone_ref(trait_ext_paths[ti])]
+            else:
+                var dup = false
+                for seen in win_fn_syms:
+                    if seen == tfn: dup = true
+                if not dup:
+                    win_fn_syms.push(tfn)
+                    win_paths.push(with_str_clone_ref(trait_ext_paths[ti]))
+        if win_fn_syms.len() == 0:
+            return ext_method_match_none()
+        if win_fn_syms.len() == 1:
+            return ExtMethodMatch {
+                status: 1,
+                is_trait: win_is_trait,
+                fn_sym: win_fn_sym,
+                sig_idx: win_sig_idx,
+                impl_node: win_impl_node,
+                trait_key: win_trait_key,
+                ext_path: win_path,
+                tier: best_tier,
+                ambig_paths: [],
+            }
+        ExtMethodMatch {
+            status: 2,
+            is_trait: win_is_trait,
+            fn_sym: 0,
+            sig_idx: -1,
+            impl_node: 0,
+            trait_key: 0,
+            ext_path: "",
+            tier: best_tier,
+            ambig_paths: win_paths,
+        }
+
+    mut fn emit_ambiguous_ext_match_error(ext: &ExtMethodMatch, method_sym: i32, node: i32):
+        let method_name = with_str_clone_ref(pool_resolve(method_sym))
+        var candidates = ""
+        for (ci, ap) in ext.ambig_paths.enumerate():
+            if ci > 0:
+                candidates = candidates ++ ", "
+            candidates = candidates ++ sema_module_display_name(ap) ++ "." ++ method_name
+        emit_error("ambiguous extension method '" ++ method_name ++ "'; candidates: " ++ candidates ++ "; use pkg.method(value)", node)
+
+    mut fn trait_ext_for_module(recv_ty: i32, method_sym: i32, module_path: &str, alias: &str) -> ExtMethodMatch:
+        if recv_ty == 0 or method_sym == 0 or dyn_trait_symbol_for_type(recv_ty) != 0:
+            return ext_method_match_none()
+        let resolved = auto_deref_method_type(recv_ty as TypeId, method_sym, 0, 0)
+        for (ti, tmsym) in trait_ext_method_syms.enumerate():
+            if tmsym != method_sym:
+                continue
+            if not sema_extension_module_path_matches(trait_ext_paths[ti], module_path, alias):
+                continue
+            if not extension_fn_visible_from_current(trait_ext_fn_syms[ti], trait_ext_paths[ti]):
+                continue
+            if not trait_ext_matches_receiver(trait_ext_impl_nodes[ti], trait_ext_trait_keys[ti], resolved as i32):
+                continue
+            return ExtMethodMatch {
+                status: 1,
+                is_trait: true,
+                fn_sym: trait_ext_fn_syms[ti],
+                sig_idx: -1,
+                impl_node: trait_ext_impl_nodes[ti],
+                trait_key: trait_ext_trait_keys[ti],
+                ext_path: with_str_clone_ref(trait_ext_paths[ti]),
+                tier: extension_path_scope_tier(trait_ext_paths[ti]),
+                ambig_paths: [],
+            }
+        ext_method_match_none()
 
 fn sema_extension_module_path_matches(candidate_path: &str, module_path: &str, alias: &str) -> bool:
     if candidate_path == module_path:
@@ -45265,10 +46255,13 @@ impl Sema:
         0
 
     // Whether the module declares an extension method named `method_sym` on
-    // any owner type.
+    // any concrete type or trait.
     fn module_declares_extension_method(method_sym: i32, module_path: &str, alias: &str) -> bool:
-        for i in 0..extension_method_owner_syms.len():
-            if extension_method_syms[i] == method_sym and sema_extension_module_path_matches(extension_method_paths[i], module_path, alias):
+        for (i, ms) in extension_method_syms.enumerate():
+            if ms == method_sym and sema_extension_module_path_matches(extension_method_paths[i], module_path, alias):
+                return true
+        for (ti, tms) in trait_ext_method_syms.enumerate():
+            if tms == method_sym and sema_extension_module_path_matches(trait_ext_paths[ti], module_path, alias):
                 return true
         false
 
@@ -45301,12 +46294,23 @@ impl Sema:
 
     mut fn emit_ambiguous_extension_method_error(owner_sym: i32, method_sym: i32, node: i32):
         let method_name = with_str_clone_ref(pool_resolve(method_sym))
+        var best_tier: i32 = 99
+        for i in 0..extension_method_owner_syms.len():
+            if extension_method_owner_syms[i] != owner_sym or extension_method_syms[i] != method_sym:
+                continue
+            if symbol_visible_from_current(extension_method_fn_syms[i]) == false:
+                continue
+            let t = extension_path_scope_tier(extension_method_paths[i])
+            if t != 0 and t < best_tier:
+                best_tier = t
         var candidates = ""
         var count = 0
         for i in 0..extension_method_owner_syms.len():
             if extension_method_owner_syms[i] != owner_sym or extension_method_syms[i] != method_sym:
                 continue
-            if extension_candidate_visible(i as i32) == 0:
+            if symbol_visible_from_current(extension_method_fn_syms[i]) == false:
+                continue
+            if extension_path_scope_tier(extension_method_paths[i]) != best_tier:
                 continue
             if count > 0:
                 candidates = candidates ++ ", "

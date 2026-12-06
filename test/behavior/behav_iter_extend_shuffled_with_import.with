@@ -1,0 +1,14 @@
+//! expect-stdout: named_len=4 temp_len=3 sum_ok=true
+
+// §11.4: `shuffled` on `Iter[T]` is brought into scope by `use std.random`
+// and works on both named lists and temporary list literals (in-place reuse).
+
+use std.random
+
+fn main:
+    seed(42)
+    let xs = [1, 2, 3, 4]
+    let a = xs |> shuffled
+    let b = [10, 20, 30] |> shuffled
+    let s = b |> sum
+    print(f"named_len={a.len()} temp_len={b.len()} sum_ok={s == 60}")

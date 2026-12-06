@@ -505,7 +505,24 @@ controlled equivalent.
 ```
 extend List[T]:
     fn is_empty() -> bool: self.len() == 0
+
+extend[T] Iter[T]:
+    move fn map[U](f: fn(T) -> U) -> Mapped[T, U, Self]:
+        Mapped { inner: self, f }
 ```
+
+**Constrained trait extensions.** An `extend` block may name a trait (with
+optional generic parameters and `where` clauses, §11.2a): `extend[T] Iter[T]:`
+adds extension methods to every concrete type `I` that implements `Iter[T]`.
+Inside an extension of a trait, `Self` denotes the concrete implementing type
+at each call site — never an erased `dyn Trait` — so returning `Mapped[T, U,
+Self]` preserves the exact concrete type with static dispatch and zero boxing.
+An extension method of a trait cannot be called on a trait object (`dyn Trait`),
+because `Self` denotes the concrete implementing type and is unknown behind an
+erased `dyn Trait`. As in an `extend` of another package's type, members of the
+trait are called through `self.` (`self.next()`); fields of the unknown concrete
+`Self` are not accessible. Extension scope, precedence, and ambiguity follow
+§11.4.
 
 **Receiver mode is a keyword on the declaration; `self` is never written (D7).**
 A method's receiver is expressed by a prefix keyword on `fn`. The receiver value
@@ -680,12 +697,15 @@ Pipelines are left-associative. Ordinarily, `x |> f(a)` desugars to
 place-preserving case for in-place mutation (D21):
 
 Stage lookup uses the piped value as a receiver when an applicable instance or
-extension method named `f` exists, so `x |> f(a)` resolves as `x.f(a)`; that
-method takes precedence over a same-named free function. When `x` is a sequence
-with no method named `f` and its canonical observing `.iter()` returns an
-iterator with an applicable `f`, the stage iterates `x` (§13.5, D142, D266) —
-so pipeline stage resolution tries the value's own applicable method first, then
-the iterator's applicable method, and then the ordinary free-function form
+extension method named `f` exists (including constrained trait extensions in
+scope for traits the value's type implements, §9.5, §11.4), so `x |> f(a)`
+resolves as `x.f(a)`; that method takes precedence over a same-named free
+function. When `x` is a sequence with no method named `f` and its canonical
+observing `.iter()` returns an iterator with an applicable `f` (inherent or
+extension in scope on the concrete iterator or on `Iter[T]`), the stage iterates
+`x` (§13.5, D142, D266) — so pipeline stage resolution tries the value's own
+applicable method first, then the iterator's applicable method, and then the
+ordinary free-function form
 `f(x, a)` (and `x.f(a)` resolves through the same first two steps).
 
 When ordinary pipeline resolution cannot apply a free function because the piped

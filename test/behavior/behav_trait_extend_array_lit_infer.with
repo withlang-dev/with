@@ -1,0 +1,24 @@
+//! expect-stdout: pipe=6,4,2 dot=6,4,2
+
+// #3747 (D93 / D142): array-literal element-type inference generalizes to any
+// user-defined `extend[T] Iter[T]:` stage whose first non-receiver parameter is
+// a function type, in both `|>` and `.` syntax.
+
+fn quick(x: i32) -> i32: x * 2
+
+pub type MyMapped[T, U, I] { inner: I, f: fn(T) -> U }
+
+impl[T, U, I: Iter[T]] Iter[U] for MyMapped[T, U, I]:
+    mut fn next() -> Option[U]:
+        match self.inner.next():
+            None => None
+            Some(x) => Some((self.f)(x))
+
+extend[T] Iter[T]:
+    pub move fn my_map[U](f: fn(T) -> U) -> MyMapped[T, U, Self]:
+        MyMapped { inner: self, f }
+
+fn main:
+    let a = [3, 2, 1] |> my_map(quick) |> collect[List]()
+    let b = [3, 2, 1].my_map(quick).collect[List]()
+    print(f"pipe={a[0]},{a[1]},{a[2]} dot={b[0]},{b[1]},{b[2]}")

@@ -1,0 +1,18 @@
+//! expect-stdout: list_sum=12 gen_sum=12
+
+// §9.6 / §11.4: `use std.generators` + `xs |> map(...)` resolves `Iter`'s `map`
+// extension at Step 2, while `gen_val |> map(...)` falls through to `std.generators.map`.
+
+use std.generators
+
+gen fn count_three() -> i32:
+    yield 1
+    yield 2
+    yield 3
+
+fn main:
+    let xs = [1, 2, 3]
+    let list_sum = xs |> map(x => *x * 2) |> sum
+    let gen_list = count_three() |> map(x => x * 2) |> collect[List]()
+    let gen_sum = gen_list |> sum
+    print(f"list_sum={list_sum} gen_sum={gen_sum}")

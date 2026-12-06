@@ -1,0 +1,11 @@
+//! expect-check-fail: ambiguous extension method 'tag'; candidates: pkg_a.tag, pkg_b.tag
+
+// §11.4: two explicitly imported modules (Tier 2) extending `Iter[T]` with
+// the same method name are ambiguous at the call site.
+
+use trait_ext_coherence.pkg_a
+use trait_ext_coherence.pkg_b
+
+fn main:
+    let xs = [1, 2, 3]
+    let _ = xs.iter().tag()

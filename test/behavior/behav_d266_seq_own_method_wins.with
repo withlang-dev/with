@@ -1,0 +1,31 @@
+//! expect-stdout: dot=100 pipe=100 iter_ext=3
+
+// D266 (§13.5, §11.4): a sequence's own method always wins over an `Iter[T]`
+// extension (both prelude and local) for both `.` and `|>`.
+
+pub type CounterSeq { n: i32 }
+pub type CounterIter { rem: i32 }
+
+impl Iter[i32] for CounterIter:
+    mut fn next() -> Option[i32]:
+        if self.rem <= 0: return None
+        self.rem -= 1
+        Some(self.rem)
+
+impl CounterSeq:
+    pub fn iter() -> CounterIter: CounterIter { rem: self.n }
+    pub fn score() -> i64: 100
+
+extend[T] Iter[T]:
+    pub move fn score() -> i64:
+        var i = self
+        var n: i64 = 0
+        while i.next().is_some(): n += 1
+        n
+
+fn main:
+    let s = CounterSeq { n: 3 }
+    let a = s.score()
+    let b = s |> score
+    let c = s.iter().score()
+    print(f"dot={a} pipe={b} iter_ext={c}")

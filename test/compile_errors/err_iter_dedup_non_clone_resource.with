@@ -1,0 +1,10 @@
+//! expect-check-fail: does not implement trait 'Clone'
+
+resource type Doc { id: i32 }
+
+impl Eq for Doc:
+    fn eq(other: &Doc) -> bool: self.id == other.id
+
+fn main:
+    let docs = [Doc { id: 1 }, Doc { id: 1 }]
+    let _ = docs.into_iter().dedup().collect[List]()
