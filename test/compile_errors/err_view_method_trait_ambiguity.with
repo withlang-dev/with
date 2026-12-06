@@ -1,0 +1,22 @@
+//! expect-check-fail: ambiguous
+// §11.4 (D169): trait `fn foo()` on `T` and trait `move fn foo()` on `&T` both
+// have exact `self: &T` at Step 1 and equal rank, so a bare call is ambiguous.
+
+trait TraitA:
+    fn foo(self: &Self) -> i32
+
+trait TraitB:
+    move fn foo() -> i32
+
+type Dual { n: i32 }
+
+impl TraitA for Dual:
+    fn foo() -> i32: self.n + 1
+
+impl TraitB for &Dual:
+    move fn foo() -> i32: self.n + 2
+
+fn main:
+    let d = Dual { n: 10 }
+    let r: &Dual = &d
+    let _ = r.foo()

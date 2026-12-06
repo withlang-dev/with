@@ -28,7 +28,7 @@ use std.collections.Minted
 use rt.rt_core
 
 const SEMA_PRELUDE_SNAP_MAGIC: str = "WITHSEMA"
-const SEMA_PRELUDE_SNAP_VERSION: i32 = 3
+const SEMA_PRELUDE_SNAP_VERSION: i32 = 4
 
 fn sema_snap_encode_sym(sym: i32, base_sym_count: i32) -> i32:
     if sym > base_sym_count: 0 - (sym - base_sym_count) else: sym
@@ -1330,6 +1330,7 @@ fn sema_prepare_with_prelude_snapshot(mut sema: Sema):
     sema.validate_copy_derives()
     sema.validate_compiler_hooks()
     sema.validate_generic_type_decls()
+    sema.validate_trait_impl_coherence()
     sema.validate_impl_assoc_type_bounds()
     if profile:
         sema_profile_report("ci_scoping_copy_hooks_generics", t)

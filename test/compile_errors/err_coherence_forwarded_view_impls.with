@@ -1,0 +1,26 @@
+//! expect-check-fail: overlapping implementations of 'Eq'
+//! expect-check-fail: overlapping implementations of 'Ord'
+//! expect-check-fail: overlapping implementations of 'Display'
+//! expect-check-fail: overlapping implementations of 'Clone'
+//! expect-check-fail: E1201
+// §11.4 / §11.7 (E1201): explicit impls of the forwarded observing traits
+// (`Eq`, `Ord`, `Key`, `Display`, `Debug`) or `Copy`/`Clone` for `&MyType`
+// conflict with the built-in view implementations and are rejected.
+
+type MyType { x: i32 }
+
+impl Eq for &MyType:
+    fn eq(other: &&MyType) -> bool: true
+
+impl Ord for &MyType:
+    fn cmp(other: &&MyType) -> i32: 0
+
+impl Display for &MyType:
+    fn to_str() -> str: "m"
+
+impl Clone for &MyType:
+    fn clone() -> &MyType: *self
+
+fn main:
+    let m = MyType { x: 1 }
+    let _ = m.x

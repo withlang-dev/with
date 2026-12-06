@@ -1,0 +1,19 @@
+//! expect-check-fail: overlapping implementations of 'MyTrait'
+//! expect-check-fail: E1201
+// §11.4 (E1201): two blanket impls whose target types unify (`for I` and
+// `for &C` unify at `I = &C`) overlap and are rejected even with different
+// positive bounds (no specialization, no negative bounds, no priorities).
+
+trait HasIter[T]:
+    fn count_hint() -> i32
+
+trait MyTrait[T]:
+    move fn take_one() -> Option[T]
+
+impl[T, I: Iter[T]] MyTrait[T] for I:
+    move fn take_one() -> Option[T]: None
+
+impl[T, C: HasIter[T]] MyTrait[T] for &C:
+    move fn take_one() -> Option[T]: None
+
+fn main: ()
