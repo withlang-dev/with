@@ -1,0 +1,35 @@
+//! expect-error: cannot infer a single type for 'T': saw 'Res' and '&Res'
+//! expect-error: wrap the function in a closure: `is_big(it)`
+//! expect-error: generic type inference binds 'T' directly from each argument without converting between 'Res' and '&Res'; 'Res' is not Copy
+//! expect-error: pass views (`&Res`) for both arguments so 'T' binds to `&Res`
+// D139 A3.3: generic type-parameter conflict between `U` and `&U` (both in
+// pipelines with a bare function and in direct generic calls on non-Copy
+// resources) explains why `T` saw both types (`= note:`) and suggests an
+// actionable fix (`= help:`).
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn is_big(r: &Res) -> bool: r.id >= 20
+
+fn keep_where[T, I: Iter[T]](mut xs: I, pred: fn(&T) -> bool) -> i32:
+    var n: i32 = 0
+    while true:
+        match xs.next():
+            Some(v) =>
+                if pred(&v): n = n + 1
+            None => break
+    n
+
+fn pick[T](a: T, b: T) -> i32: 0
+
+fn main:
+    var items: List[Res] = []
+    items.push(Res { id: 10 })
+    items.push(Res { id: 20 })
+    let _ = items |> keep_where(is_big)
+
+    let r1 = Res { id: 1 }
+    let r2 = Res { id: 2 }
+    let _ = pick(r1, &r2)

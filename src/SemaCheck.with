@@ -33396,7 +33396,7 @@ impl Sema:
                     let bound = lookup_generic_subst(tp_sym)
                     if bound == 0:
                         put_generic_subst(tp_sym, literal_arg_types[li], call_node)
-                    else if not is_plain_numeric_type(bound):
+                    else if not is_plain_numeric_type(bound) and not generic_subst_is_receiver_fixed(tp_sym):
                         // The demand bound T to a carrier (`Option[i32]`); a
                         // literal operand is its payload (D103), so T is
                         // the payload: `Some(ident(3))`, never `ident(Some(3))`.
@@ -33601,6 +33601,21 @@ impl Sema:
         while generic_subst_param_syms.len() > 0:
             generic_subst_param_syms.pop()
             generic_subst_type_ids.pop()
+        generic_subst_fixed_count = 0
+
+    // D139: whether `param_sym` was already fixed by a generic method call's
+    // receiver (`self`) so method arguments are checked under Law 2 Phase 2
+    // demands instead of re-running `put_generic_subst` on it.
+    fn generic_subst_is_receiver_fixed(param_sym: i32) -> bool:
+        let limit = if generic_subst_fixed_count < generic_subst_param_syms.len(): generic_subst_fixed_count else: generic_subst_param_syms.len()
+        if limit <= 0:
+            return false
+        let canonical = canonical_symbol_by_text(param_sym)
+        for i in 0..limit:
+            let stored = generic_subst_param_syms[i]
+            if stored == param_sym or (canonical != 0 and canonical_symbol_by_text(stored) == canonical):
+                return true
+        false
 
     fn lookup_generic_subst(param_sym: i32) -> i32:
         var i = generic_subst_param_syms.len() - 1
@@ -33832,9 +33847,13 @@ impl Sema:
             if found[ui] != 0: put_generic_subst(unbound[ui], found[ui], call_node)
 
     // When generic inference sees both `U` and `&U` for one type parameter,
-    // tell the caller what to write: wrap a bare predicate/function argument
-    // in a closure (`f(it)`), or match the view type across arguments.
-    mut fn view_vs_owned_generic_subst_help(existing: i32, tid: i32, call_node: i32) -> str:
+    // explain why `T` saw both types (`= note:`) and tell the caller what to
+    // write (`= help:`): wrap a bare predicate/function argument in a closure
+    // (`f(it)`), or align view/owned arguments.
+    mut fn emit_generic_subst_conflict(tp_name: &str, existing: i32, tid: i32, call_node: i32):
+        let a = type_name(existing)
+        let b = type_name(tid)
+        let msg = "cannot infer a single type for '" ++ tp_name ++ "': saw '" ++ a ++ "' and '" ++ b ++ "'"
         let er = resolve_alias(existing as TypeId)
         let tr = resolve_alias(tid as TypeId)
         var owned_ty: i32 = 0
@@ -33846,10 +33865,21 @@ impl Sema:
             owned_ty = tr as i32
             view_ty = er as i32
         if owned_ty == 0:
-            return ""
-        if call_node > 0 and ast.kind(call_node as NodeId) == NodeKind.NK_CALL:
-            let extra = ast.get_data1(call_node as NodeId)
-            let argc = ast.get_data2(call_node as NodeId)
+            emit_error(msg, call_node)
+            return
+        let owned_name = type_name(owned_ty)
+        let view_name = type_name(view_ty)
+        let owned_is_ref = get_type_kind(resolve_alias(owned_ty as TypeId)) == TypeKind.TY_REF
+        let note = if owned_is_ref:
+            f"generic type inference binds '{tp_name}' directly from each argument without stripping a reference layer between '{view_name}' and '{owned_name}'"
+        else if is_copy(owned_ty as TypeId) == 0:
+            f"generic type inference binds '{tp_name}' directly from each argument without converting between '{owned_name}' and '{view_name}'; '{owned_name}' is not Copy"
+        else:
+            f"generic type inference binds '{tp_name}' directly from each argument without converting between '{owned_name}' and '{view_name}'"
+        let args_call = if call_node > 0 and ast.kind(call_node as NodeId) == NodeKind.NK_PIPELINE: ast.get_data1(call_node as NodeId) else: call_node
+        if args_call > 0 and ast.kind(args_call as NodeId) == NodeKind.NK_CALL:
+            let extra = ast.get_data1(args_call as NodeId)
+            let argc = ast.get_data2(args_call as NodeId)
             for ai in 0..argc:
                 let arg = ast.get_extra(extra + ai)
                 if arg <= 0 or ast.kind(arg as NodeId) == NodeKind.NK_CLOSURE:
@@ -33857,8 +33887,15 @@ impl Sema:
                 let aty = recorded_expr_type_or_zero(arg)
                 if aty != 0 and get_type_kind(resolve_alias(aty as TypeId)) == TypeKind.TY_FN:
                     let fn_text = render_expr(ast, pool, arg as NodeId, 0)
-                    return f"one argument yields views (`{type_name(view_ty)}`) while `{fn_text}` fixes the type parameter to `{type_name(owned_ty)}`; wrap the function in a closure: `{fn_text}(it)`"
-        f"one argument is a view (`{type_name(view_ty)}`) and another is an owned `{type_name(owned_ty)}`; pass views for both or match the view type"
+                    emit_error_with_note_and_help(msg, call_node, note, f"one argument yields views (`{view_name}`) while `{fn_text}` fixes the type parameter to `{owned_name}`; wrap the function in a closure: `{fn_text}(it)`")
+                    return
+        let help = if owned_is_ref:
+            f"one argument is a nested view (`{view_name}`) and another is `{owned_name}`; dereference one layer (`*x`) or pass the same reference depth for both"
+        else if is_copy(owned_ty as TypeId) == 0:
+            f"pass views (`{view_name}`) for both arguments so '{tp_name}' binds to `{view_name}`, or pass owned `{owned_name}` values for both"
+        else:
+            f"pass views (`{view_name}`) for both arguments so '{tp_name}' binds to `{view_name}`, or dereference the view (`*x`) so '{tp_name}' binds to `{owned_name}`"
+        emit_error_with_note_and_help(msg, call_node, note, help)
 
     mut fn put_generic_subst(param_sym: i32, tid: i32, node: i32) -> Unit:
         if tid == 0:
@@ -33885,14 +33922,7 @@ impl Sema:
                 if arithmetic_result_type(existing as TypeId, tid as TypeId) == 0:
                     generic_subst_conflict_count = generic_subst_conflict_count + 1
                     let tp_name = with_str_clone_ref(pool_resolve(param_sym))
-                    let a = type_name(existing)
-                    let b = type_name(tid)
-                    let msg = "cannot infer a single type for '" ++ tp_name ++ "': saw '" ++ a ++ "' and '" ++ b ++ "'"
-                    let help = view_vs_owned_generic_subst_help(existing, tid, node)
-                    if help.len() > 0:
-                        emit_error_with_help(msg, node, help)
-                    else:
-                        emit_error(msg, node)
+                    emit_generic_subst_conflict(tp_name, existing, tid, node)
             else:
                 let existing_r = resolve_alias(existing as TypeId)
                 if get_type_kind(existing_r) == TypeKind.TY_TRAIT_OBJ and type_implements_trait(tid, get_type_d0(existing_r)):
@@ -34068,6 +34098,8 @@ impl Sema:
         if kind == NodeKind.NK_TYPE_NAMED:
             let sym = ast.get_data0(type_node as NodeId)
             if type_param_exists(tp_start, tp_count, sym):
+                if generic_subst_is_receiver_fixed(sym):
+                    return
                 let existing = lookup_generic_subst(sym)
                 if existing != 0 and not types_compatible(existing as TypeId, arg_tid as TypeId) and arg_node > 0 and note_int_local_arg_demand(arg_node, existing, arg_tid):
                     return
@@ -34711,12 +34743,30 @@ impl Sema:
             return 1
         select_blanket_impl_for_generic_inst(tid, trait_sym)
 
-    fn formatting_trait_through_reference(resolved: TypeId, trait_sym: i32) -> bool:
-        if trait_sym != syms.display_trait and trait_sym != syms.debug_trait:
+    fn is_std_traits_trait(trait_sym: i32, name: &str) -> bool:
+        let sym = pool_lookup_symbol(name)
+        if sym == 0 or trait_sym != sym:
             return false
+        if colliding_trait_names.contains(sym):
+            let ti = lookup_trait_named(sym)
+            return ti >= 0 and trait_decl_path_of_idx(ti).ends_with("std/traits.with")
+        if not trait_decl_node_cache.contains(sym):
+            return false
+        let node: i32 = trait_decl_node_cache.get(sym).unwrap()
+        decl_source_path_for_node(node).ends_with("std/traits.with")
+
+    // Observing traits (`Display`, `Debug`, `Eq`, `Ord`, `Key`) inspect the
+    // pointee without taking ownership, so a shared view `&T` satisfies them
+    // exactly when `T` does, preserving the pointee's equality, ordering, and
+    // hashing semantics. Non-observing traits are never forwarded through `&T`.
+    fn observing_trait_through_reference(resolved: TypeId, trait_sym: i32) -> bool:
         if get_type_kind(resolved) != TypeKind.TY_REF or get_type_d0(resolved) == 0:
             return false
-        true
+        if trait_sym == syms.display_trait or trait_sym == syms.debug_trait:
+            return true
+        if get_type_d1(resolved) != 0:
+            return false
+        is_std_traits_trait(trait_sym, "Eq") or is_std_traits_trait(trait_sym, "Ord") or is_std_traits_trait(trait_sym, "Key")
 
     mut fn type_implements_trait(tid: i32, trait_sym: i32) -> bool:
         if tid == 0 or trait_sym == 0:
@@ -34750,9 +34800,10 @@ impl Sema:
         // §11.7 (D96): every key implements `Key`; a projection is one way.
         if trait_sym == std_key_trait():
             return if map_key_problem(resolved as i32) == 0: true else: false
-        // Formatting observes (§18.2, D55): a `&T` is Display/Debug exactly
-        // when `T` is, the way an f-string formats a view's pointee.
-        if formatting_trait_through_reference(resolved, trait_sym):
+        // Observing traits (`Display`, `Debug`, `Eq`, `Ord`, `Key`) observe
+        // the pointee (§11.7, §18.2, D55, D139): a `&T` satisfies them when
+        // `T` does, uniformly for primitive and structured views.
+        if observing_trait_through_reference(resolved, trait_sym):
             return type_implements_trait(get_type_d0(resolved), trait_sym)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             return select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0
@@ -34781,7 +34832,7 @@ impl Sema:
                 let gi_key = sema_pair_key(resolved as i32, trait_identity_key_for_query(trait_sym))
                 return if impl_generic_inst.contains(gi_key): true else: false
             return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
-        if formatting_trait_through_reference(resolved, trait_sym):
+        if observing_trait_through_reference(resolved, trait_sym):
             return type_implements_trait_frozen(get_type_d0(resolved), trait_sym)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let gi_key2 = sema_pair_key(resolved as i32, trait_identity_key_for_query(trait_sym))
@@ -35600,8 +35651,8 @@ impl Sema:
         type_sym != 0 and select_trait_impl(type_sym, key_trait) != 0
 
     // §11.7 (D96): why `tid` is not a key, packed as kind * 2^32 + the part
-    // at fault (kind 1, a float; kind 2, its own `eq` and no projection), or
-    // 0 when it is one.
+    // at fault (kind 1, a float; kind 2, its own `eq` and no projection;
+    // kind 3, a function value), or 0 when it is one.
     mut fn map_key_problem(tid: i32) -> i64:
         let seen = sema_new_map_i32_i32()
         let work: List[i32] = [tid]
@@ -35619,6 +35670,8 @@ impl Sema:
             let tk = get_type_kind(t as TypeId)
             if tk == TypeKind.TY_FLOAT:
                 return 4294967296 + t as i64
+            if tk == TypeKind.TY_FN:
+                return 3 * 4294967296 + t as i64
             let declared = tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST
             if declared and type_has_key_projection(t):
                 continue
@@ -35650,6 +35703,10 @@ impl Sema:
         if problem / 4294967296 == 1:
             let what = if part == resolve_alias(tid as TypeId) as i32: "it is a float" else: f"it holds a `{type_name(part)}`"
             emit_error_with_help(f"`{type_name(tid)}` cannot be a map key: {what}, and a NaN key is never found again (§11.7)", node, "wrap the float as `TotalF64(x)` (`use std.traits.TotalF64`), whose NaN equals NaN and whose -0.0 equals 0.0, or key by a projection that is a key")
+            return
+        if problem / 4294967296 == 3:
+            let what = if part == resolve_alias(tid as TypeId) as i32: "it is a function value" else: f"it holds a function value `{type_name(part)}`"
+            emit_error_with_help(f"`{type_name(tid)}` cannot be a map key: {what}, and function values have no structural key identity (§11.7)", node, "key by an explicit identifier or enum tag instead of a `fn(...)` value")
             return
         emit_error_with_help(f"`{type_name(part)}` cannot be a map key: it defines its own `eq`, and a map hashes it by its parts, which that `eq` may not compare (§11.7)", node, f"state the part equality is about: `impl Key for {type_name(part)}: fn key(): ...`")
 
@@ -35818,35 +35875,47 @@ impl Sema:
 
         let saved_generic_method_subst_syms = sema_clone_i32_list(generic_subst_param_syms)
         let saved_generic_method_subst_tys = sema_clone_i32_list(generic_subst_type_ids)
+        let saved_generic_method_fixed_count = generic_subst_fixed_count
         clear_generic_substitution()
         let owner_resolved = resolve_alias(owner_type as TypeId)
+        var static_self_receiver = false
         if owner_tp_count > 0:
             if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and (method_owner_symbol_for_type(owner_resolved as i32) == owner_sym or get_generic_inst_base(owner_resolved as i32) == owner_sym):
                 setup_generic_inst_substitution(owner_resolved as i32, get_generic_inst_base(owner_resolved as i32))
+                generic_subst_fixed_count = generic_subst_param_syms.len()
             else if is_static != 0:
                 generic_method_bind_owner_from_expected(owner_sym)
-        if owner_tp_count > 0:
-            if is_static == 0 and param_count > 0:
+        if is_static == 0 and param_count > 0:
+            if owner_tp_count > 0:
                 bind_type_params_from_method_receiver_type(ast.fn_param_type(param_start, 0), owner_type, owner_tp_start, owner_tp_count, node)
-            let bind_param_offset = (not (is_static != 0)) as i32
+            if fn_tp_count > 0:
+                bind_type_params_from_method_receiver_type(ast.fn_param_type(param_start, 0), owner_type, fn_tp_start, fn_tp_count, node)
+            generic_subst_fixed_count = generic_subst_param_syms.len()
+        else if is_static != 0 and arg_count > 0 and param_count > 0 and pool_resolve(ast.fn_param_name(param_start, 0)) == "self":
+            static_self_receiver = true
+            if owner_tp_count > 0:
+                bind_type_params_from_method_receiver_type(ast.fn_param_type(param_start, 0), arg_types[0], owner_tp_start, owner_tp_count, node)
+            if fn_tp_count > 0:
+                bind_type_params_from_method_receiver_type(ast.fn_param_type(param_start, 0), arg_types[0], fn_tp_start, fn_tp_count, node)
+            generic_subst_fixed_count = generic_subst_param_syms.len()
+        let bind_param_offset = (not (is_static != 0)) as i32
+        if owner_tp_count > 0:
             for ai in 0..arg_count:
+                if static_self_receiver and ai == 0:
+                    continue
                 let pi = ai + bind_param_offset
                 if pi >= param_count:
                     break
                 let p_type_node = ast.fn_param_type(param_start, pi)
                 let arg_ty = arg_types[ai]
-                if is_static != 0 and pi == 0 and pool_resolve(ast.fn_param_name(param_start, 0)) == "self":
-                    bind_type_params_from_method_receiver_type(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node)
-                else:
-                    bind_type_params_from_type_expr(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
+                bind_type_params_from_type_expr(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
         if fn_tp_count > 0:
-            if is_static == 0 and param_count > 0:
-                bind_type_params_from_method_receiver_type(ast.fn_param_type(param_start, 0), owner_type, fn_tp_start, fn_tp_count, node)
-            let bind_param_offset2 = (not (is_static != 0)) as i32
             let literal_params2: List[i32] = []
             let literal_arg_types2: List[i32] = []
             for ai2 in 0..arg_count:
-                let pi2 = ai2 + bind_param_offset2
+                if static_self_receiver and ai2 == 0:
+                    continue
+                let pi2 = ai2 + bind_param_offset
                 if pi2 >= param_count:
                     break
                 let arg_node2 = if extra_start >= 0: ast.get_extra(extra_start + ai2) else: 0
@@ -35866,6 +35935,7 @@ impl Sema:
             current_value_expr_root = node
             bind_unbound_type_params_from_result(ast.fn_meta_ret(meta), fn_tp_start, fn_tp_count, node)
             current_value_expr_root = saved_result_root
+        generic_subst_fixed_count = saved_generic_method_fixed_count
         // #600 (§5.1): generic-METHOD calls (Box.new / Rc.new / Arc.new on generic
         // owners) are a fourth checker lane that never reached the ephemeral arg
         // gates. Route each ephemeral arg through the same escape check.

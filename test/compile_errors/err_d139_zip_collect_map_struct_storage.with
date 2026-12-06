@@ -1,0 +1,11 @@
+//! expect-error: ephemeral references cannot be stored in structs
+// D139 Item 0: `HashMap[&str, &i32]` from `zip |> collect[HashMap]()` cannot
+// be stored in a non-ephemeral struct field.
+
+type MapCache { m: HashMap[&str, &i32] }
+
+fn main:
+    let ks: List[str] = ["a", "b"]
+    let vs: List[i32] = [1, 2]
+    let mc = MapCache { m: ks.iter().zip(vs.iter()) |> collect[HashMap]() }
+    print(f"{mc.m.len()}")

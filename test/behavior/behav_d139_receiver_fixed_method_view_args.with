@@ -1,0 +1,32 @@
+//! expect-stdout: list=2 bag=1 map=42 atomic=7
+// D139 A3.1: receiver-fixed generic methods accept Copy views (`&T` for `T`)
+// via Law 2 Phase 2 owned-demand materialization, without re-inferring the
+// receiver's already-fixed type parameters.
+
+use std.sync.Atomic
+
+type Bag[T] { items: List[T] }
+impl[T] Bag[T]:
+    mut fn put(x: T):
+        self.items.push(x)
+
+fn main:
+    let s1 = f"hello-{1}"
+    let s2 = f"world-{2}"
+    var xs: List[str] = []
+    xs.push(&s1)
+    xs |> push(&s2)
+
+    var bag: Bag[str] = Bag { items: [] }
+    bag.put(&s1)
+
+    let k = f"key-{1}"
+    let v: i32 = 42
+    var m: HashMap[str, i32] = HashMap.new()
+    m.insert(&k, &v)
+
+    let n: i32 = 7
+    let atom = Atomic.new(0)
+    atom.store(&n)
+
+    print(f"list={xs.len()} bag={bag.items.len()} map={m.get(k).unwrap()} atomic={atom.load()}")

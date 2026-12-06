@@ -1,0 +1,20 @@
+//! expect-error: cannot be a map key: it is a function value
+//! expect-error: cannot be a map key: it holds a function value
+//! expect-error: does not implement trait 'Key' required by bound 'K: Key'
+// §11.7 (D96): function values (`fn(...) -> ...`) are not `Key`s and cannot be
+// used as `HashMap` keys, `HashSet` elements, tuple-key parts, or `[K: Key]`
+// arguments.
+
+fn inc(x: i32) -> i32: x + 1
+
+fn need_key[K: Key](k: K) -> i32: 0
+
+fn main:
+    var m: HashMap[fn(i32) -> i32, i32] = HashMap.new()
+    m.insert(inc, 1)
+    var s: HashSet[fn(i32) -> i32] = HashSet.new()
+    s.insert(inc)
+    var mp: HashMap[(i32, fn(i32) -> i32), i32] = HashMap.new()
+    mp.insert((1, inc), 2)
+    let f: fn(i32) -> i32 = inc
+    let _ = need_key(f)
