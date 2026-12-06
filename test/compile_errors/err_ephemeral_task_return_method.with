@@ -1,0 +1,19 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin
+
+use std.task
+
+type Holder {
+    name: str,
+}
+
+impl Holder:
+    async fn read_name() -> str:
+        self.name.to_owned()
+
+fn make_task() -> Task[str]:
+    let h = Holder { name: f"alpha-{1}" }
+    h.read_name()
+
+fn main:
+    let t = make_task()
+    print(t.await)

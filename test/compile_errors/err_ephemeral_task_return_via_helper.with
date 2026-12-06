@@ -1,0 +1,17 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin
+
+use std.task
+
+async fn work(s: &str) -> str:
+    s.to_owned()
+
+fn forward_task(s: &str) -> Task[str]:
+    work(s)
+
+fn bad() -> Task[str]:
+    let s = f"alpha-{1}"
+    forward_task(&s)
+
+fn main:
+    let t = bad()
+    print(t.await)
