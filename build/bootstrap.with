@@ -1,0 +1,534 @@
+module build.bootstrap
+
+use std.build
+use std.process
+use std.sysinfo
+use build.compiler
+use build.compiler_layers
+use build.corpora
+use build.retention
+use build.budget
+
+fn bs_owned(s: &str): s ++ ""
+
+fn bs_fail(ctx: &ActionCtx, message: &str) -> i32:
+    ctx.diagnostics().error(ctx.target_name() ++ ": " ++ message)
+
+fn bs_join(left: &str, right: &str) -> str:
+    if left.len() == 0: return bs_owned(right)
+    if right.len() == 0: return bs_owned(left)
+    if left.ends_with("/"): return left ++ right
+    left ++ "/" ++ right
+
+fn bs_abs(root: &str, path: &str) -> str:
+    if path.len() > 0 and path[0] == 47: return bs_owned(path)
+    if os() == "Windows" and path.len() >= 3 and path[1] == ':' and (path[2] == '/' or path[2] == '\\'):
+        return bs_owned(path)
+    bs_join(root, path)
+
+fn bs_dirname(path: &str) -> str:
+    var last = -1
+    var i: isize = 0
+    while i < path.len():
+        if path[i] == 47: last = i as i32
+        i = i + 1
+    if last < 0: return "."
+    if last == 0: return "/"
+    path.slice(0, last as i64)
+
+fn bs_exe(name: &str) -> str:
+    if os() == "Windows" and not name.ends_with(".exe"): return name ++ ".exe"
+    bs_owned(name)
+
+fn bs_trim(text: &str) -> str:
+    var start: isize = 0
+    var end = text.len()
+    while start < end:
+        let ch = text[start]
+        if ch != 9 and ch != 10 and ch != 13 and ch != 32: break
+        start = start + 1
+    while end > start:
+        let ch = text[end - 1]
+        if ch != 9 and ch != 10 and ch != 13 and ch != 32: break
+        end = end - 1
+    text.slice(start as i64, end as i64)
+
+fn bs_first_line(text: &str) -> str:
+    var end = text.len()
+    var i: isize = 0
+    while i < text.len():
+        if text[i] == 10 or text[i] == 13:
+            end = i
+            break
+        i = i + 1
+    bs_trim(text.slice(0, end as i64))
+
+fn bs_host_target_tag() -> str:
+    let host_os = os()
+    let host_arch = arch()
+    if host_os == "Macos" or host_os == "macOS" or host_os == "Darwin":
+        return if host_arch == "aarch64": "darwin_aarch64" else: "darwin_x86_64"
+    if host_os == "Linux":
+        return if host_arch == "aarch64": "linux_aarch64" else: "linux_x86_64"
+    if host_os == "Windows":
+        return if host_arch == "aarch64": "windows_aarch64" else: "windows_x86_64"
+    "linux_x86_64"
+
+fn bs_host_sdk_asset() -> str:
+    let host_os = os()
+    let host_arch = arch()
+    if host_os == "Macos" or host_os == "macOS" or host_os == "Darwin":
+        return "with-llvm-sdk-22.1.6-darwin-aarch64.tar.gz"
+    if host_os == "Linux":
+        return if host_arch == "aarch64": "with-llvm-sdk-22.1.6-linux-aarch64.tar.gz" else: "with-llvm-sdk-22.1.6-linux-x86_64.tar.gz"
+    if host_os == "Windows":
+        return if host_arch == "aarch64": "with-llvm-sdk-22.1.6-windows-aarch64.tar.gz" else: "with-llvm-sdk-22.1.6-windows-x86_64.tar.gz"
+    "with-llvm-sdk-22.1.6-linux-x86_64.tar.gz"
+
+fn bs_capture_rel(ctx: &ActionCtx, label: &str, suffix: &str) -> str:
+    bs_join(bs_join("out/command", ctx.target_name()), label ++ "." ++ suffix)
+
+fn bs_run_capture(ctx: &ActionCtx, label: &str, argv: &List[str], timeout_ms: i32, env_vars: ProcessEnv) -> i32:
+    let root = ctx.project_info().project_root()
+    let fs = ctx.fs()
+    let capture_dir = bs_join("out/command", ctx.target_name())
+    if fs.mkdir_all(capture_dir) != 0:
+        return bs_fail(ctx, "could not create capture directory: " ++ capture_dir)
+    let stdout_rel = bs_capture_rel(ctx, label, "stdout")
+    let stderr_rel = bs_capture_rel(ctx, label, "stderr")
+    let started = budget_start()
+    let result = ctx.process_runner().run_capture_cwd_with_env(argv, bs_abs(root, stdout_rel), bs_abs(root, stderr_rel), timeout_ms, root, env_vars)
+    if result.rc == 0:
+        let _rm_out = fs.remove_file(stdout_rel)
+        let _rm_err = fs.remove_file(stderr_rel)
+        let over = budget_problem(label, started, timeout_ms as i64)
+        if over.len() > 0: return bs_fail(ctx, over)
+        return 0
+    if result.stderr.len() > 0:
+        ctx.diagnostics().error(bs_owned(result.stderr))
+    bs_fail(ctx, "step '" ++ label ++ f"' failed with exit code {result.rc}; stdout=" ++ stdout_rel ++ " stderr=" ++ stderr_rel)
+
+fn bs_run_stdout(ctx: &ActionCtx, label: &str, argv: &List[str], timeout_ms: i32) -> str:
+    let root = ctx.project_info().project_root()
+    let fs = ctx.fs()
+    let capture_dir = bs_join("out/command", ctx.target_name())
+    if fs.mkdir_all(capture_dir) != 0: return ""
+    let stdout_rel = bs_capture_rel(ctx, label, "stdout")
+    let stderr_rel = bs_capture_rel(ctx, label, "stderr")
+    let res = ctx.process_runner().run_capture(argv, bs_abs(root, stdout_rel), bs_abs(root, stderr_rel), timeout_ms)
+    let _rm_out = fs.remove_file(stdout_rel)
+    let _rm_err = fs.remove_file(stderr_rel)
+    if res.rc != 0: return ""
+    bs_first_line(res.stdout)
+
+fn bs_sha256_file(ctx: &ActionCtx, sha_bin: &str, label: &str, path: &str) -> str:
+    let root = ctx.project_info().project_root()
+    let argv = [bs_abs(root, sha_bin), bs_abs(root, path)]
+    let line = bs_run_stdout(ctx, "sha256-" ++ label, argv, 120000)
+    var end = line.len()
+    var i: isize = 0
+    while i < line.len():
+        if line[i] == 32 or line[i] == 9:
+            end = i
+            break
+        i = i + 1
+    line.slice(0, end as i64)
+
+fn bs_file_bytes(ctx: &ActionCtx, path: &str) -> isize:
+    ctx.fs().read_text(path).len()
+
+fn bs_compare_files(ctx: &ActionCtx, left_path: &str, right_path: &str, label: &str) -> i32:
+    let fs = ctx.fs()
+    let left = fs.read_text(left_path)
+    let right = fs.read_text(right_path)
+    let min_len = if left.len() < right.len(): left.len() else: right.len()
+    var diff_at: i64 = -1
+    var i: isize = 0
+    while i < min_len:
+        if left[i] != right[i]:
+            diff_at = i as i64
+            break
+        i = i + 1
+    if diff_at < 0 and left.len() != right.len():
+        diff_at = min_len as i64
+    if diff_at >= 0:
+        return bs_fail(ctx, label ++ f" diverged at byte {diff_at}: {left_path} ({left.len()} B) vs {right_path} ({right.len()} B)")
+    0
+
+fn bs_c_compiler_argv(root: &str, compiler_path: &str) -> List[str]:
+    let explicit = env("WITH_BOOTSTRAP_CC")
+    let cc = env("CC")
+    if explicit.len() > 0: return [explicit]
+    if cc.len() > 0: return [cc]
+    [bs_abs(root, compiler_path), "cc"]
+
+fn bs_push_host_c_flags(argv: List[str]) -> List[str]:
+    if os() == "Linux": argv.push("-no-pie")
+    if os() == "Windows": argv.push("-Wl,--stack,8388608")
+    argv
+
+fn bs_push_system_libs(argv: List[str]) -> List[str]:
+    if os() == "Windows":
+        for name in ["kernel32", "ntdll", "advapi32", "bcrypt", "crypt32", "ws2_32", "dbghelp", "shell32", "user32", "ole32", "oleaut32", "version", "psapi", "uuid"]:
+            argv.push("-l" ++ name)
+    else if os() == "Linux":
+        argv.push("-lm")
+    argv
+
+fn bs_sdk_lock_value(ctx: &ActionCtx, key: &str) -> str:
+    let fs = ctx.fs()
+    if not fs.exists("sdk.lock"): return ""
+    let prefix = key ++ "="
+    for line in fs.read_text("sdk.lock").split("\n"):
+        if line.starts_with(prefix):
+            return bs_trim(line.slice(prefix.len(), line.len()))
+    ""
+
+fn bs_provenance_value(text: &str, key: &str) -> str:
+    let prefix = key ++ "="
+    for line in text.split("\n"):
+        if line.starts_with(prefix):
+            return bs_trim(line.slice(prefix.len(), line.len()))
+    ""
+
+fn bs_rebuild_env(root: &str, units_path: &str) -> ProcessEnv:
+    var env_vars = process_env()
+    env_vars = env_vars.set("WITH_OUT_DIR", bs_abs(root, "out"))
+    env_vars = env_vars.set("WITH_FILE_PREFIX_MAP", compiler_file_prefix_map(root))
+    env_vars = env_vars.set("WITH_COMPILER_EMBEDDED_OBJECT", bs_abs(root, "out/stage/lib/embedded_objects.o"))
+    env_vars = env_vars.set("WITH_RUNTIME_ROOT", bs_abs(root, "out/bootstrap/lib"))
+    env_vars.set("WITH_UNIT_DIGESTS", bs_abs(root, units_path))
+
+fn bs_write_stamp(ctx: &ActionCtx, content: &str) -> i32:
+    let out = ctx.output()
+    let fs = ctx.fs()
+    if fs.mkdir_all(bs_dirname(out)) != 0:
+        return bs_fail(ctx, "could not create stamp directory")
+    if fs.write_text(out, content) != 0:
+        return bs_fail(ctx, "could not write stamp: " ++ out)
+    0
+
+// Regenerates `out_wasm2c_c` from tools/wasm2c.with and `out_with1_wasm` from
+// `raw_with1_wasm` (stripped of custom sections via tools/wasm2c.with).
+fn bs_generate_pair(ctx: &ActionCtx, release_compiler: &str, raw_with1_wasm: &str, work_dir: &str, out_wasm2c_c: &str, out_with1_wasm: &str) -> i32:
+    let root = ctx.project_info().project_root()
+    let fs = ctx.fs()
+    if fs.mkdir_all(work_dir) != 0:
+        return bs_fail(ctx, "could not create work directory: " ++ work_dir)
+    let wasm2c_host = bs_join(work_dir, bs_exe("wasm2c-host"))
+    let wasm2c_wasm = bs_join(work_dir, "wasm2c.wasm")
+
+    var base_env = process_env()
+    base_env = base_env.set("WITH_OUT_DIR", bs_abs(root, "out"))
+    base_env = base_env.set("WITH_FILE_PREFIX_MAP", compiler_file_prefix_map(root))
+
+    // 1. Build native tools/wasm2c.with host helper.
+    let build_host = [bs_abs(root, release_compiler), "build", bs_abs(root, "tools/wasm2c.with"), "-O1", "-o", bs_abs(root, wasm2c_host)]
+    var rc = bs_run_capture(ctx, "build-wasm2c-host", build_host, 300000, base_env)
+    if rc != 0: return rc
+
+    // 2. Compile tools/wasm2c.with -> wasm32-wasi (-O1 -g0).
+    let build_wasm = [bs_abs(root, release_compiler), "build", "--target=wasm32", bs_abs(root, "tools/wasm2c.with"), "-O1", "-g0", "-o", bs_abs(root, wasm2c_wasm)]
+    rc = bs_run_capture(ctx, "build-wasm2c-wasm", build_wasm, 300000, base_env)
+    if rc != 0: return rc
+
+    // 3. Translate wasm2c.wasm -> portable C99 with dual POSIX+Win32 WASI host and D270 header.
+    let translate = [
+        bs_abs(root, wasm2c_host),
+        bs_abs(root, wasm2c_wasm),
+        bs_abs(root, out_wasm2c_c),
+        "--standalone",
+        "--header-source=tools/wasm2c.with",
+        "--regen-cmd=with build :bootstrap-update",
+    ]
+    rc = bs_run_capture(ctx, "translate-wasm2c-c", translate, 300000, base_env)
+    if rc != 0: return rc
+
+    // 4. Strip custom sections (DWARF + name) from raw with1.wasm -> uncompressed raw wasm.
+    let strip = [
+        bs_abs(root, wasm2c_host),
+        bs_abs(root, raw_with1_wasm),
+        "--strip-custom=" ++ bs_abs(root, out_with1_wasm),
+    ]
+    bs_run_capture(ctx, "strip-with1-wasm", strip, 300000, base_env)
+
+// On-demand maintainer target (`with build :bootstrap-update`):
+// regenerates bootstrap/wasm2c.c, bootstrap/with1.wasm, and bootstrap/PROVENANCE.txt.
+pub fn run_bootstrap_update_action(ctx: ActionCtx) -> i32:
+    let inputs = ctx.inputs()
+    if inputs.len() < 4:
+        return bs_fail(ctx, "requires release compiler, with1.wasm, stage1 compiler, and with-sha256 inputs")
+    let release_compiler = inputs[0]
+    let raw_with1_wasm = inputs[1]
+    let stage1_compiler = inputs[2]
+    let sha_bin = inputs[3]
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+
+    if fs.mkdir_all("bootstrap") != 0:
+        return bs_fail(ctx, "could not create bootstrap directory")
+
+    let rc = bs_generate_pair(ctx, release_compiler, raw_with1_wasm, "out/bootstrap-update", "bootstrap/wasm2c.c", "bootstrap/with1.wasm")
+    if rc != 0: return rc
+
+    let commit_sha = ret_git_commit(ctx)
+    let version = if fs.exists("out/gen/version.txt"): bs_trim(fs.read_text("out/gen/version.txt")) else: "unknown"
+    let stage1_sha = bs_sha256_file(ctx, sha_bin, "stage1", stage1_compiler)
+    let release_sha = bs_sha256_file(ctx, sha_bin, "release", release_compiler)
+    let wasm2c_c_sha = bs_sha256_file(ctx, sha_bin, "wasm2c-c", "bootstrap/wasm2c.c")
+    let with1_wasm_sha = bs_sha256_file(ctx, sha_bin, "with1-wasm", "bootstrap/with1.wasm")
+    let wasm2c_c_bytes = bs_file_bytes(ctx, "bootstrap/wasm2c.c")
+    let with1_wasm_bytes = bs_file_bytes(ctx, "bootstrap/with1.wasm")
+
+    let llvm_cc = if fs.exists("out/lib/llvm_cc"): bs_trim(fs.read_text("out/lib/llvm_cc")) else: ""
+    let clang_ver = if llvm_cc.len() > 0: bs_run_stdout(ctx, "clang-version", [bs_abs(root, llvm_cc), "--version"], 30000) else: "unknown"
+    let sdk_asset = bs_host_sdk_asset()
+    let sdk_ver = bs_sdk_lock_value(ctx, sdk_asset ++ ".version")
+    let sdk_sha = bs_sdk_lock_value(ctx, sdk_asset)
+
+    let prov =
+        "# Bootstrap Artifact Provenance (D270, #2363)\n" ++
+        "# Generated by: with build :bootstrap-update\n" ++
+        "# Note: :bootstrap-regen-check verifies deterministic consistency with the\n" ++
+        "# generating compiler, not independent verification. Independent trust comes\n" ++
+        "# from :bootstrap-parity-check and stage2 == stage3 fixpoint convergence.\n" ++
+        "source_commit_sha=" ++ commit_sha ++ "\n" ++
+        "generating_compiler_version=" ++ version ++ "\n" ++
+        "generating_compiler_path=" ++ stage1_compiler ++ "\n" ++
+        "generating_compiler_sha256=" ++ stage1_sha ++ "\n" ++
+        "wasm2c_generating_compiler_path=" ++ release_compiler ++ "\n" ++
+        "wasm2c_generating_compiler_sha256=" ++ release_sha ++ "\n" ++
+        "build_host=" ++ os() ++ "-" ++ arch() ++ "\n" ++
+        "build_target=wasm32\n" ++
+        "build_config=with1.wasm: --target=wasm32 -O1 -g0 + --strip-custom (uncompressed raw wasm); wasm2c.c: tools/wasm2c.with --target=wasm32 -O1 -g0 -> --standalone (POSIX+Win32 C99 WASI)\n" ++
+        "sdk_asset=" ++ sdk_asset ++ "\n" ++
+        "sdk_version=" ++ sdk_ver ++ "\n" ++
+        "sdk_sha256=" ++ sdk_sha ++ "\n" ++
+        "sdk_llvm_version=" ++ clang_ver ++ "\n" ++
+        "bootstrap_wasm2c_c_bytes=" ++ f"{wasm2c_c_bytes}" ++ "\n" ++
+        "bootstrap_wasm2c_c_sha256=" ++ wasm2c_c_sha ++ "\n" ++
+        "bootstrap_with1_wasm_bytes=" ++ f"{with1_wasm_bytes}" ++ "\n" ++
+        "bootstrap_with1_wasm_sha256=" ++ with1_wasm_sha ++ "\n"
+
+    if fs.write_text("bootstrap/PROVENANCE.txt", prov) != 0:
+        return bs_fail(ctx, "could not write bootstrap/PROVENANCE.txt")
+    print(f"bootstrap-update: wrote bootstrap/wasm2c.c ({wasm2c_c_bytes} B, {wasm2c_c_sha}) and bootstrap/with1.wasm ({with1_wasm_bytes} B, {with1_wasm_sha})")
+    bs_write_stamp(ctx, "ok\n")
+
+// Condition 4 (D270, wired into :release-checks):
+// Regenerates wasm2c.c from tools/wasm2c.with and with1.wasm from :with1-wasm,
+// proving byte-identical regeneration against bootstrap/wasm2c.c and
+// bootstrap/with1.wasm and SHA-256 agreement with bootstrap/PROVENANCE.txt.
+pub fn run_bootstrap_regen_check_action(ctx: ActionCtx) -> i32:
+    let inputs = ctx.inputs()
+    if inputs.len() < 3:
+        return bs_fail(ctx, "requires release compiler, with1.wasm, and with-sha256 inputs")
+    let release_compiler = inputs[0]
+    let raw_with1_wasm = inputs[1]
+    let sha_bin = inputs[2]
+    let fs = ctx.fs()
+
+    for req in ["bootstrap/wasm2c.c", "bootstrap/with1.wasm", "bootstrap/PROVENANCE.txt"]:
+        if not fs.exists(req):
+            return bs_fail(ctx, "missing checked-in bootstrap artifact: " ++ req ++ " (run `with build :bootstrap-update`)")
+
+    let work_dir = "out/bootstrap-regen"
+    let regen_c = bs_join(work_dir, "wasm2c.c")
+    let regen_wasm = bs_join(work_dir, "with1.wasm")
+    var rc = bs_generate_pair(ctx, release_compiler, raw_with1_wasm, work_dir, regen_c, regen_wasm)
+    if rc != 0: return rc
+
+    rc = bs_compare_files(ctx, "bootstrap/wasm2c.c", regen_c, "bootstrap/wasm2c.c")
+    if rc != 0: return rc
+    rc = bs_compare_files(ctx, "bootstrap/with1.wasm", regen_wasm, "bootstrap/with1.wasm")
+    if rc != 0: return rc
+
+    let prov = fs.read_text("bootstrap/PROVENANCE.txt")
+    for key in ["source_commit_sha", "generating_compiler_version", "generating_compiler_sha256", "build_config", "build_target", "sdk_llvm_version", "bootstrap_wasm2c_c_sha256", "bootstrap_with1_wasm_sha256"]:
+        if bs_provenance_value(prov, key).len() == 0:
+            return bs_fail(ctx, "bootstrap/PROVENANCE.txt missing required field: " ++ key)
+
+    let actual_c_sha = bs_sha256_file(ctx, sha_bin, "checked-wasm2c-c", "bootstrap/wasm2c.c")
+    let actual_w_sha = bs_sha256_file(ctx, sha_bin, "checked-with1-wasm", "bootstrap/with1.wasm")
+    let prov_c_sha = bs_provenance_value(prov, "bootstrap_wasm2c_c_sha256")
+    let prov_w_sha = bs_provenance_value(prov, "bootstrap_with1_wasm_sha256")
+    if actual_c_sha != prov_c_sha:
+        return bs_fail(ctx, "bootstrap/PROVENANCE.txt bootstrap_wasm2c_c_sha256 mismatch: recorded " ++ prov_c_sha ++ " vs actual " ++ actual_c_sha)
+    if actual_w_sha != prov_w_sha:
+        return bs_fail(ctx, "bootstrap/PROVENANCE.txt bootstrap_with1_wasm_sha256 mismatch: recorded " ++ prov_w_sha ++ " vs actual " ++ actual_w_sha)
+
+    print("bootstrap-regen-check: PASS (byte-identical regeneration of bootstrap/wasm2c.c and bootstrap/with1.wasm; proves deterministic consistency with generating compiler, not independent verification)")
+    bs_write_stamp(ctx, "ok\n")
+
+// Condition 3 (D270, wired into :release-checks):
+// Executes the fresh-host wasm route from checked-in bootstrap/wasm2c.c and
+// bootstrap/with1.wasm through with1 -> --emit-c -> with-from-wasm ->
+// compiling the final compiler under identical reproducible-build settings,
+// and proves byte-for-byte identity (both object units AND linked executable)
+// against the compiler reached via the native src/main seed on this host.
+pub fn run_bootstrap_parity_check_action(ctx: ActionCtx) -> i32:
+    let inputs = ctx.inputs()
+    if inputs.len() < 4:
+        return bs_fail(ctx, "requires release compiler, bootstrap/wasm2c.c, bootstrap/with1.wasm, and with-sha256 inputs")
+    let release_compiler = inputs[0]
+    let checked_wasm2c_c = inputs[1]
+    let checked_with1_wasm = inputs[2]
+    let sha_bin = inputs[3]
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+
+    for req in [release_compiler, checked_wasm2c_c, checked_with1_wasm, "out/gen/main.with", "out/gen/version.txt", "out/lib/.producer", "out/lib/llvm_link.rsp"]:
+        if not fs.exists(req):
+            return bs_fail(ctx, "missing required input: " ++ req)
+
+    let work_dir = "out/bootstrap-parity"
+    let _clean = fs.remove_tree(work_dir)
+    let rebuilt_dir = bs_join(work_dir, "rebuilt")
+    if fs.mkdir_all(rebuilt_dir) != 0:
+        return bs_fail(ctx, "could not create work directory: " ++ rebuilt_dir)
+
+    let wasm2c_bin = bs_join(work_dir, bs_exe("wasm2c"))
+    let with1_c = bs_join(work_dir, "with1.c")
+    let with1_bin = bs_join(work_dir, bs_exe("with1"))
+    let compiler_c = bs_join(work_dir, "with_compiler.c")
+    let with_from_wasm_unstamped = bs_join(work_dir, bs_exe("with-from-wasm.unstamped"))
+    let with_from_wasm = bs_join(work_dir, bs_exe("with-from-wasm"))
+    let shared_out = bs_join(rebuilt_dir, bs_exe("with"))
+    let native_rebuilt = bs_join(work_dir, bs_exe("native-rebuilt"))
+    let wasm_rebuilt = bs_join(work_dir, bs_exe("wasm-rebuilt"))
+    let native_units = bs_join(work_dir, "native-rebuilt.units")
+    let wasm_units = bs_join(work_dir, "wasm-rebuilt.units")
+
+    var base_env = process_env()
+    base_env = base_env.set("WITH_OUT_DIR", bs_abs(root, "out"))
+
+    // 1. Compile checked-in bootstrap/wasm2c.c (pure C99, zero hand-written C).
+    var cc_w2c = bs_c_compiler_argv(root, release_compiler)
+    cc_w2c.push("-O1")
+    cc_w2c.push("-std=c99")
+    cc_w2c.push("-Wno-unused-label")
+    cc_w2c.push(bs_abs(root, checked_wasm2c_c))
+    if os() != "Windows": cc_w2c.push("-lm")
+    cc_w2c.push("-o")
+    cc_w2c.push(bs_abs(root, wasm2c_bin))
+    var rc = bs_run_capture(ctx, "cc-wasm2c", cc_w2c, 300000, base_env)
+    if rc != 0: return rc
+
+    // 2. Translate checked-in raw uncompressed bootstrap/with1.wasm -> standalone C99 with1.c.
+    let tr_with1 = [bs_abs(root, wasm2c_bin), bs_abs(root, checked_with1_wasm), bs_abs(root, with1_c), "--standalone"]
+    rc = bs_run_capture(ctx, "wasm2c-with1", tr_with1, 300000, base_env)
+    if rc != 0: return rc
+
+    // 3. Compile standalone C99 with1.c -> native with1 executable.
+    // Measured ~130-363 s on M-series Mac; 1800 s fits the 3x CI runner budget (#3700).
+    var cc_with1 = bs_c_compiler_argv(root, release_compiler)
+    cc_with1.push("-O1")
+    cc_with1.push("-std=c99")
+    cc_with1.push("-Wno-unused-label")
+    cc_with1.push(bs_abs(root, with1_c))
+    if os() != "Windows": cc_with1.push("-lm")
+    cc_with1.push("-o")
+    cc_with1.push(bs_abs(root, with1_bin))
+    rc = bs_run_capture(ctx, "cc-with1", cc_with1, 1800000, base_env)
+    if rc != 0: return rc
+
+    // 4. Compile full compiler (out/gen/main.with) via with1 --emit-c.
+    // Measured ~180-220 s on M-series Mac; 1800 s fits the 3x CI runner budget (#3700).
+    let emit_comp = [
+        bs_abs(root, with1_bin),
+        "build",
+        "--target=" ++ bs_host_target_tag(),
+        "--emit-c",
+        bs_abs(root, "out/gen/main.with"),
+        "-o",
+        bs_abs(root, compiler_c),
+    ]
+    rc = bs_run_capture(ctx, "with1-emit-compiler-c", emit_comp, 1800000, base_env)
+    if rc != 0: return rc
+
+    // 5. Compile and link with_compiler.c -> native LLVM-capable with-from-wasm,
+    //    and apply the same version/ABI/generation stamp as the release compiler.
+    // Measured ~100-180 s on M-series Mac; 1800 s fits the 3x CI runner budget (#3700).
+    var cc_comp = bs_c_compiler_argv(root, release_compiler)
+    cc_comp.push("-O1")
+    cc_comp = bs_push_host_c_flags(cc_comp)
+    cc_comp.push("-o")
+    cc_comp.push(bs_abs(root, with_from_wasm_unstamped))
+    cc_comp.push("-x")
+    cc_comp.push("c")
+    cc_comp.push(bs_abs(root, compiler_c))
+    cc_comp.push("-x")
+    cc_comp.push("none")
+    cc_comp.push(bs_abs(root, "out/lib/rt.o"))
+    cc_comp.push(bs_abs(root, "out/lib/fiber_asm.o"))
+    cc_comp.push(bs_abs(root, "out/lib/cimport_stubs.o"))
+    cc_comp.push(bs_abs(root, "out/lib/embedded_objects.o"))
+    cc_comp.push("-I")
+    cc_comp.push(bs_abs(root, "runtime"))
+    cc_comp.push("@" ++ bs_abs(root, "out/lib/llvm_link.rsp"))
+    cc_comp = bs_push_system_libs(cc_comp)
+    rc = bs_run_capture(ctx, "cc-with-from-wasm", cc_comp, 1800000, base_env)
+    if rc != 0: return rc
+
+    let version = bs_trim(fs.read_text("out/gen/version.txt"))
+    let runtime_generation = comp_read_runtime_producer(ctx, "out/lib/.producer")
+    if version.len() == 0 or runtime_generation.len() == 0:
+        return bs_fail(ctx, "missing compiler version or runtime producer stamp")
+    rc = comp_patch_version_binary(ctx, with_from_wasm_unstamped, with_from_wasm, version, runtime_generation)
+    if rc != 0: return rc
+
+    // 6. Verify version and generation parity with the native seed compiler.
+    let expected_ver = bs_run_stdout(ctx, "native-version", [bs_abs(root, release_compiler), "--version"], 60000)
+    let actual_ver = bs_run_stdout(ctx, "wasm-version", [bs_abs(root, with_from_wasm), "--version"], 60000)
+    if expected_ver.len() == 0 or actual_ver != expected_ver:
+        return bs_fail(ctx, "with-from-wasm version mismatch: expected '" ++ expected_ver ++ "' got '" ++ actual_ver ++ "'")
+    let expected_gen = bs_run_stdout(ctx, "native-gen", [bs_abs(root, release_compiler), "version", "--generation"], 60000)
+    let actual_gen = bs_run_stdout(ctx, "wasm-gen", [bs_abs(root, with_from_wasm), "version", "--generation"], 60000)
+    if expected_gen.len() == 0 or actual_gen != expected_gen:
+        return bs_fail(ctx, "with-from-wasm generation mismatch: expected '" ++ expected_gen ++ "' got '" ++ actual_gen ++ "'")
+
+    // 7. Build the final compiler twice under identical reproducible-build
+    //    settings (same output path, same layers & corpus bundles, same env):
+    //    first via the native src/main seed's compiler, then via with-from-wasm.
+    var native_argv = [bs_abs(root, release_compiler), "build", bs_abs(root, "out/gen/main.with")]
+    var wasm_argv = [bs_abs(root, with_from_wasm), "build", bs_abs(root, "out/gen/main.with")]
+    for layer in compiler_layers():
+        let prefix = compiler_layer_prefix("stage2", layer.name)
+        let spec = bs_abs(root, layer.root) ++ "=" ++ bs_abs(root, prefix)
+        native_argv.push("--link-bundle")
+        native_argv.push(bs_owned(spec))
+        wasm_argv.push("--link-bundle")
+        wasm_argv.push(spec)
+    native_argv.push("-O1")
+    wasm_argv.push("-O1")
+    for ci in 0..corpus_count():
+        let cpath = bs_abs(root, "out/wo/" ++ corpus_at(ci).name)
+        native_argv.push("--link-bundle")
+        native_argv.push(bs_owned(cpath))
+        wasm_argv.push("--link-bundle")
+        wasm_argv.push(cpath)
+    native_argv.push("-o")
+    native_argv.push(bs_abs(root, shared_out))
+    wasm_argv.push("-o")
+    wasm_argv.push(bs_abs(root, shared_out))
+
+    rc = bs_run_capture(ctx, "rebuild-from-native-seed", native_argv, 1800000, bs_rebuild_env(root, native_units))
+    if rc != 0: return rc
+    if fs.rename(shared_out, native_rebuilt) != 0:
+        return bs_fail(ctx, "could not move native-rebuilt compiler to " ++ native_rebuilt)
+
+    rc = bs_run_capture(ctx, "rebuild-from-wasm-seed", wasm_argv, 1800000, bs_rebuild_env(root, wasm_units))
+    if rc != 0: return rc
+    if fs.rename(shared_out, wasm_rebuilt) != 0:
+        return bs_fail(ctx, "could not move wasm-rebuilt compiler to " ++ wasm_rebuilt)
+
+    // 8. Prove byte-for-byte identity of BOTH compiled units AND linked executable!
+    rc = bs_compare_files(ctx, native_units, wasm_units, "wasm-vs-native compiler units")
+    if rc != 0: return rc
+    let native_sha = bs_sha256_file(ctx, sha_bin, "native-rebuilt", native_rebuilt)
+    let wasm_sha = bs_sha256_file(ctx, sha_bin, "wasm-rebuilt", wasm_rebuilt)
+    if native_sha.len() != 64 or native_sha != wasm_sha:
+        return bs_fail(ctx, "wasm-vs-native final compiler executable diverged: native=" ++ native_sha ++ " wasm=" ++ wasm_sha)
+
+    print("bootstrap-parity-check: PASS (wasm bootstrap route produced byte-identical compiler units AND linked executable to native src/main seed; sha256=" ++ wasm_sha ++ ")")
+    bs_write_stamp(ctx, "ok\nsha256=" ++ wasm_sha ++ "\n")

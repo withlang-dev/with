@@ -18,7 +18,7 @@ use std.time
 fn host_target_tag() -> str:
     let host_os = os()
     let host_arch = arch()
-    if host_os == "macOS":
+    if host_os == "Macos" or host_os == "macOS" or host_os == "Darwin":
         return if host_arch == "aarch64": "darwin_aarch64" else: "darwin_x86_64"
     if host_os == "Linux":
         return if host_arch == "aarch64": "linux_aarch64" else: "linux_x86_64"
@@ -77,13 +77,17 @@ fn main:
         eprint(f"error: runtime object not found: {rt_obj} (run `with build :dev` first)")
         exit_code(1)
 
-    // 1. Compile src/bootstrap_main.with -> with1.wasm (pure wasm32-wasi, zero native bridges).
-    let _t_wasm = run_step("build-with1-wasm", &[compiler, "build", "--target=wasm32", "src/bootstrap_main.with", "-O1", "-o", with1_wasm], out_dir)
-    let wasm_bytes = (read_file(with1_wasm) ?? "").len()
-    print(f"     with1.wasm size: {wasm_bytes} bytes")
+    // 1. Compile src/bootstrap_main.with -> with1.wasm (pure wasm32-wasi, -O1 -g0, zero native bridges).
+    let with1_raw_wasm = f"{out_dir}/with1_raw.wasm"
+    let _t_wasm = run_step("build-with1-wasm", &[compiler, "build", "--target=wasm32", "src/bootstrap_main.with", "-O1", "-g0", "-o", with1_raw_wasm], out_dir)
+    let raw_wasm_bytes = (read_file(with1_raw_wasm) ?? "").len()
+    print(f"     with1_raw.wasm size: {raw_wasm_bytes} bytes")
 
-    // 2. Build tools/wasm2c.with natively and check + translate with1.wasm -> with1.c.
+    // 2. Build tools/wasm2c.with natively, strip custom sections, and check + translate with1.wasm -> with1.c.
     let _t_w2c_build = run_step("build-wasm2c", &[compiler, "build", "tools/wasm2c.with", "-O1", "-o", wasm2c_bin], out_dir)
+    let _t_strip = run_step("wasm2c-strip", &[wasm2c_bin, with1_raw_wasm, "--strip-custom=" ++ with1_wasm], out_dir)
+    let wasm_bytes = (read_file(with1_wasm) ?? "").len()
+    print(f"     with1.wasm (stripped) size: {wasm_bytes} bytes")
     let _t_w2c_check = run_step("wasm2c-check", &[wasm2c_bin, with1_wasm, "--check"], out_dir)
     let check_out = read_file(f"{out_dir}/wasm2c-check.stdout") ?? ""
     if check_out.len() > 0:
@@ -93,7 +97,11 @@ fn main:
     print(f"     with1.c size: {c_bytes} bytes")
 
     // 3. Compile portable C99 with1.c -> native with1-native executable.
-    let _t_cc = run_step("cc-with1-native", &[compiler, "cc", "-O1", "-std=c99", "-Wno-unused-label", with1_c, "-lm", "-o", with1_native], out_dir)
+    var cc_argv = [compiler, "cc", "-O1", "-std=c99", "-Wno-unused-label", with1_c]
+    if os() != "Windows": cc_argv.push("-lm")
+    cc_argv.push("-o")
+    cc_argv.push(with1_native)
+    let _t_cc = run_step("cc-with1-native", cc_argv, out_dir)
     let native_bytes = (read_file(with1_native) ?? "").len()
     print(f"     with1-native size: {native_bytes} bytes")
 

@@ -45,7 +45,7 @@ fn parse_source_arg(argc: i32) -> str:
         if arg == "-o" or arg == "--target" or arg == "--rt-interface":
             i = i + 2
             continue
-        if has_prefix(arg, "--output=") or has_prefix(arg, "--target=") or has_prefix(arg, "--rt-interface=") or arg == "--emit-c" or arg == "--no-prelude":
+        if has_prefix(arg, "--output=") or has_prefix(arg, "--target=") or has_prefix(arg, "--rt-interface=") or arg == "--emit-c" or arg == "--emit-all" or arg == "--no-prelude":
             i = i + 1
             continue
         if arg.len() > 0 and arg[0] != 45:
@@ -98,7 +98,7 @@ fn run_build(argc: i32) -> i32:
     let output_path = parse_option_arg(argc, "-o", "--output=")
     let rt_wi = parse_option_arg(argc, "--rt-interface", "--rt-interface=")
     var comp = BootstrapCompilation.init()
-    comp.configure(0, false, has_flag(argc, "--no-prelude"), true)
+    comp.configure(0, false, has_flag(argc, "--no-prelude"), has_flag(argc, "--emit-all"))
     if rt_wi.len() > 0:
         comp.set_rt_interface_path(rt_wi)
     let c_path = comp.emit_c(source_file, output_path)
@@ -118,7 +118,7 @@ fn run_check(argc: i32) -> i32:
         return 1
     let rt_wi = parse_option_arg(argc, "--rt-interface", "--rt-interface=")
     var comp = BootstrapCompilation.init()
-    comp.configure(0, false, has_flag(argc, "--no-prelude"), true)
+    comp.configure(0, false, has_flag(argc, "--no-prelude"), has_flag(argc, "--emit-all"))
     if rt_wi.len() > 0:
         comp.set_rt_interface_path(rt_wi)
     if not comp.check_file(source_file):

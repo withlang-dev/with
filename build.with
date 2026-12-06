@@ -7,6 +7,7 @@ use build.corpora
 use build.seed
 use build.release_publish
 use build.emit_c
+use build.bootstrap
 use build.compiler
 use build.clang_resource
 use build.retention
@@ -4237,6 +4238,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     with1_wasm = target_with_compiler_source_inputs(with1_wasm, ctx)
     with1_wasm = with1_wasm.arg("--target=wasm32")
     with1_wasm = with1_wasm.arg("-O1")
+    with1_wasm = with1_wasm.arg("-g0")
     with1_wasm = with1_wasm.arg("runtime-root=out/bootstrap/lib")
     with1_wasm = with1_wasm.extra_output("out/command/with1-wasm")
     with1_wasm = with1_wasm.write_scope("out/bootstrap")
@@ -4821,6 +4823,67 @@ pub fn build(ctx: BuildCtx) -> Build:
     emit_c_roundtrip = emit_c_roundtrip.dep("build")
     emit_c_roundtrip = emit_c_roundtrip.dep("compiler-version-sources")
     out = out.add_target(emit_c_roundtrip)
+
+    // D270 (#2363): regenerate checked-in bootstrap/wasm2c.c, raw uncompressed
+    // bootstrap/with1.wasm, and bootstrap/PROVENANCE.txt strictly from With source.
+    var bootstrap_update = target_new(.Action, "bootstrap-update", "").output("out/bootstrap/.update-stamp")
+    bootstrap_update.action = run_bootstrap_update_action
+    bootstrap_update = bootstrap_update.input(release_compiler_bin("with"))
+    bootstrap_update = bootstrap_update.input("out/bootstrap/with1.wasm")
+    bootstrap_update = bootstrap_update.input(bootstrap_compiler_bin("with-stage1"))
+    bootstrap_update = bootstrap_update.input(host_bin("out/bin/with-sha256"))
+    bootstrap_update = bootstrap_update.input("tools/wasm2c.with")
+    bootstrap_update = bootstrap_update.input("sdk.lock")
+    bootstrap_update = bootstrap_update.write_scope("bootstrap")
+    bootstrap_update = bootstrap_update.write_scope("out/bootstrap")
+    bootstrap_update = bootstrap_update.write_scope("out/bootstrap-update")
+    bootstrap_update = bootstrap_update.write_scope("out/command/bootstrap-update")
+    bootstrap_update = bootstrap_update.timeout(1800000)
+    bootstrap_update = bootstrap_update.dep("build")
+    bootstrap_update = bootstrap_update.dep("with1-wasm")
+    bootstrap_update = bootstrap_update.dep("with-sha256")
+    out = out.add_target(bootstrap_update)
+
+    // D270 Condition 4 (in :release-checks): prove byte-identical regeneration of
+    // bootstrap/wasm2c.c and bootstrap/with1.wasm and provenance SHA-256 integrity.
+    var bootstrap_regen_check = target_new(.Action, "bootstrap-regen-check", "").output("out/gen/.bootstrap-regen-check-stamp")
+    bootstrap_regen_check.action = run_bootstrap_regen_check_action
+    bootstrap_regen_check = bootstrap_regen_check.input(release_compiler_bin("with"))
+    bootstrap_regen_check = bootstrap_regen_check.input("out/bootstrap/with1.wasm")
+    bootstrap_regen_check = bootstrap_regen_check.input(host_bin("out/bin/with-sha256"))
+    bootstrap_regen_check = bootstrap_regen_check.input("tools/wasm2c.with")
+    bootstrap_regen_check = bootstrap_regen_check.input("bootstrap/wasm2c.c")
+    bootstrap_regen_check = bootstrap_regen_check.input("bootstrap/with1.wasm")
+    bootstrap_regen_check = bootstrap_regen_check.input("bootstrap/PROVENANCE.txt")
+    bootstrap_regen_check = bootstrap_regen_check.write_scope("out/bootstrap-regen")
+    bootstrap_regen_check = bootstrap_regen_check.write_scope("out/command/bootstrap-regen-check")
+    bootstrap_regen_check = bootstrap_regen_check.write_scope("out/gen")
+    bootstrap_regen_check = bootstrap_regen_check.timeout(1800000)
+    bootstrap_regen_check = bootstrap_regen_check.dep("build")
+    bootstrap_regen_check = bootstrap_regen_check.dep("with1-wasm")
+    bootstrap_regen_check = bootstrap_regen_check.dep("with-sha256")
+    out = out.add_target(bootstrap_regen_check)
+
+    // D270 Condition 3 (in :release-checks): execute the fresh-host wasm bootstrap
+    // route from bootstrap/wasm2c.c + bootstrap/with1.wasm and assert byte-identical
+    // compiler units and linked executable against the native src/main seed route.
+    var bootstrap_parity_check = target_new(.Action, "bootstrap-parity-check", "").output("out/gen/.bootstrap-parity-check-stamp")
+    bootstrap_parity_check.action = run_bootstrap_parity_check_action
+    bootstrap_parity_check = bootstrap_parity_check.input(release_compiler_bin("with"))
+    bootstrap_parity_check = bootstrap_parity_check.input("bootstrap/wasm2c.c")
+    bootstrap_parity_check = bootstrap_parity_check.input("bootstrap/with1.wasm")
+    bootstrap_parity_check = bootstrap_parity_check.input(host_bin("out/bin/with-sha256"))
+    bootstrap_parity_check = bootstrap_parity_check.input("out/gen/main.with")
+    bootstrap_parity_check = bootstrap_parity_check.input("out/gen/version.txt")
+    bootstrap_parity_check = bootstrap_parity_check.input("out/lib/.producer")
+    bootstrap_parity_check = bootstrap_parity_check.write_scope("out/bootstrap-parity")
+    bootstrap_parity_check = bootstrap_parity_check.write_scope("out/command/bootstrap-parity-check")
+    bootstrap_parity_check = bootstrap_parity_check.write_scope("out/gen")
+    bootstrap_parity_check = bootstrap_parity_check.timeout(7200000)
+    bootstrap_parity_check = bootstrap_parity_check.dep("build")
+    bootstrap_parity_check = bootstrap_parity_check.dep("compiler-version-sources")
+    bootstrap_parity_check = bootstrap_parity_check.dep("with-sha256")
+    out = out.add_target(bootstrap_parity_check)
 
     // The file lanes (behavior, compile-error, spec, phase, codegen) are not
     // pooled. A pooled test lane gets cores / pool width children (2 of 18
@@ -5762,6 +5825,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     // emitting itself again to the same bytes). It was in no lane, and
     // stopped compiling unseen.
     release_checks = release_checks.dep("emit-c-fixpoint")
+    // D270 (#2363): wasm bootstrap regeneration & wasm-vs-native byte-identity.
+    release_checks = release_checks.dep("bootstrap-regen-check")
+    release_checks = release_checks.dep("bootstrap-parity-check")
     // D269 (extends D131): full release/nightly verification suites.
     release_checks = release_checks.dep("battery-uat-full")
     release_checks = release_checks.dep("sema-order-check-full")

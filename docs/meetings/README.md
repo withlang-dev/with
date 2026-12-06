@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D270 — Bootstrap via checked-in raw `bootstrap/with1.wasm` and generated C strictly from `tools/wasm2c.with` (ruled, 7 conditions; `#2363`)](2026-12-05-D270-with1-wasm-and-generated-bootstrap-c.md)
 - [D269 — PR `:battery` vs nightly/`:release-checks` tiering and parallel `battery-uat` (ruled; extends D131)](2026-12-05-D269-pr-battery-vs-nightly-tiering-and-parallel-uat.md)
 - [D268 — `_by` takes a key, `_with` takes a comparator (ruled; extends D267)](2026-12-04-D268-by-takes-a-key-with-takes-a-comparator.md)
 - [D267 — User-defined iterator pipeline stages (§9.6 Step 4) and sequence-stage naming (ruled; extends D142, Phase 2 #3747)](2026-12-03-D267-user-defined-pipeline-stages-and-naming.md)
