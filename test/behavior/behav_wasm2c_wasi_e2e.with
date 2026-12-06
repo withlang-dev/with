@@ -69,21 +69,24 @@ fn main:
     assert(file_exists(c_path))
     assert(file_exists(wasi_path))
 
-    // 4. On POSIX hosts, compile the standalone C with `with cc` and run natively.
-    if os() != "Windows":
-        let native_bin = p7_join(case_dir, "guest_native")
-        let cc_res = p7_run(case_dir, "compile_guest_c", "cc\0-O1\0-std=c99\0-Wno-unused-label\0" ++ c_path ++ "\0-lm\0-o\0" ++ native_bin ++ "\0")
-        p7_assert_success(cc_res, "compile standalone guest.c with with cc")
+    // 4. Compile the standalone C (POSIX + Win32 WASI host) with `with cc` and run natively.
+    let native_bin = p7_join(case_dir, if os() == "Windows": "guest_native.exe" else: "guest_native")
+    let cc_args = if os() == "Windows":
+        "cc\0-O1\0-std=c99\0-Wno-unused-label\0" ++ c_path ++ "\0-o\0" ++ native_bin ++ "\0"
+    else:
+        "cc\0-O1\0-std=c99\0-Wno-unused-label\0" ++ c_path ++ "\0-lm\0-o\0" ++ native_bin ++ "\0"
+    let cc_res = p7_run(case_dir, "compile_guest_c", cc_args)
+    p7_assert_success(cc_res, "compile standalone guest.c with with cc")
 
-        let prev_env = env("WASM2C_E2E_ENV")
-        assert(set_env("WASM2C_E2E_ENV", "hello-wasi") == 0)
-        let ran = run_to_files_in(case_dir, &[native_bin, "first-arg", "second-arg"], p7_join(case_dir, "run.out"), p7_join(case_dir, "run.err"))
-        let _restore = set_env("WASM2C_E2E_ENV", prev_env)
-        assert(ran.code == 5)
-        let out_text = read_file(p7_join(case_dir, "run.out")) ?? ""
-        assert(out_text.contains("argc=3 a1=first-arg a2=second-arg\n"))
-        assert(out_text.contains("env=hello-wasi os=Wasi arch=wasm32\n"))
-        assert(out_text.contains("fs=alpha|beta\n"))
-        assert(out_text.contains("sum=5997000\n"))
+    let prev_env = env("WASM2C_E2E_ENV")
+    assert(set_env("WASM2C_E2E_ENV", "hello-wasi") == 0)
+    let ran = run_to_files_in(case_dir, &[native_bin, "first-arg", "second-arg"], p7_join(case_dir, "run.out"), p7_join(case_dir, "run.err"))
+    let _restore = set_env("WASM2C_E2E_ENV", prev_env)
+    assert(ran.code == 5)
+    let out_text = read_file(p7_join(case_dir, "run.out")) ?? ""
+    assert(out_text.contains("argc=3 a1=first-arg a2=second-arg\n"))
+    assert(out_text.contains("env=hello-wasi os=Wasi arch=wasm32\n"))
+    assert(out_text.contains("fs=alpha|beta\n"))
+    assert(out_text.contains("sum=5997000\n"))
 
     print("ok")

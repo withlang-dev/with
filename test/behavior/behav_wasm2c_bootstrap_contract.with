@@ -1,0 +1,162 @@
+//! expect-stdout: ok
+// D270 (#2363): verifies the bootstrap artifact contract:
+//   1. tools/wasm2c.with emits both POSIX and Win32 WASI preview1 hosts,
+//      places feature-test macros before the first #include, emits the D270
+//      generated-file header, reports section sizes (--sections), and strips
+//      custom sections (--strip-custom) without changing translated C output.
+//   2. Checked-in bootstrap/wasm2c.c, bootstrap/with1.wasm, and
+//      bootstrap/PROVENANCE.txt satisfy D270 Conditions 1, 4, and 5
+//      (raw uncompressed wasm with zero custom sections, generated header
+//      naming tools/wasm2c.with and regen command, and matching SHA-256 digests).
+
+use pre_d_build_runner
+use std.crypto.sha256
+use std.fs
+use std.process
+use std.string
+use std.sysinfo
+
+fn uleb(v: i32) -> List[u8]:
+    var out = []
+    var cur = v as u32
+    while true:
+        var b = (cur & 0x7Fu32) as u8
+        cur = cur >> 7
+        if cur != 0: b = b | 0x80u8
+        out.push(b)
+        if cur == 0: break
+    out
+
+fn append_bytes(dst: List[u8], src: &List[u8]) -> List[u8]:
+    for b in src: dst.push(b)
+    dst
+
+fn section(id: u8, payload: &List[u8]) -> List[u8]:
+    var out = [id]
+    out = append_bytes(out, uleb(payload.len() as i32))
+    append_bytes(out, payload)
+
+fn bytes_to_str(bs: &List[u8]) -> str:
+    var sb = StringBuilder.new()
+    for b in bs: sb.push_byte(b)
+    sb.to_str()
+
+fn build_wasm_with_custom() -> str:
+    // Minimal module: () -> () exported as _start, plus a custom "name" section.
+    var w = [0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8]
+    w = append_bytes(w, section(1u8, [1u8, 0x60u8, 0u8, 0u8]))
+    w = append_bytes(w, section(3u8, [1u8, 0u8]))
+    w = append_bytes(w, section(5u8, [1u8, 0x00u8, 1u8]))
+    w = append_bytes(w, section(7u8, [1u8, 6u8, 95u8, 115u8, 116u8, 97u8, 114u8, 116u8, 0u8, 0u8]))
+    w = append_bytes(w, section(10u8, [1u8, 2u8, 0u8, 0x0Bu8]))
+    // Custom section id=0, name="name", dummy payload
+    w = append_bytes(w, section(0u8, [4u8, 110u8, 97u8, 109u8, 101u8, 1u8, 2u8, 3u8, 4u8]))
+    bytes_to_str(w)
+
+fn provenance_field(text: &str, key: &str) -> str:
+    let prefix = key ++ "="
+    for line in text.split("\n"):
+        if line.starts_with(prefix):
+            return line.slice(prefix.len(), line.len()).trim()
+    ""
+
+fn sha256_text(s: &str) -> str:
+    var digest: [32]u8 = [0u8; 32]
+    sha256_hash_str(s, &raw mut digest[0])
+    sha256_hex(&raw const digest[0])
+
+fn main:
+    let root = p7_repo_root()
+    let tool = p7_join(root, "tools/wasm2c.with")
+    let case_dir = p7_prepare_case("wasm2c_bootstrap_contract_2363", "wasm2c_bootstrap_contract")
+
+    let tool_bin = p7_join(case_dir, if os() == "Windows": "wasm2c.exe" else: "wasm2c")
+    let built_tool = p7_run(case_dir, "build_wasm2c", "build\0" ++ tool ++ "\0-o\0" ++ tool_bin ++ "\0")
+    p7_assert_success(built_tool, "build tools/wasm2c.with")
+
+    // 1. Verify --sections, --strip-custom, --header-source, --regen-cmd, and dual POSIX+Win32 host.
+    let raw_wasm = p7_join(case_dir, "mini.wasm")
+    let stripped_wasm = p7_join(case_dir, "mini_stripped.wasm")
+    let raw_c = p7_join(case_dir, "mini_raw.c")
+    let stripped_c = p7_join(case_dir, "mini_stripped.c")
+    assert(write_file(raw_wasm, build_wasm_with_custom()) == 0)
+
+    let sec_res = run_to_files_in(case_dir, &[tool_bin, raw_wasm, "--check", "--sections"], p7_join(case_dir, "sec.out"), p7_join(case_dir, "sec.err"))
+    assert(sec_res.code == 0)
+    let sec_out = read_file(p7_join(case_dir, "sec.out")) ?? ""
+    assert(sec_out.contains("section id=0 name=custom:name"))
+    assert(sec_out.contains("custom_total_bytes="))
+
+    let strip_res = run_to_files_in(case_dir, &[tool_bin, raw_wasm, "--strip-custom=" ++ stripped_wasm], p7_join(case_dir, "strip.out"), p7_join(case_dir, "strip.err"))
+    assert(strip_res.code == 0)
+    let raw_bytes = read_file(raw_wasm) ?? ""
+    let stripped_bytes = read_file(stripped_wasm) ?? ""
+    assert(stripped_bytes.len() < raw_bytes.len())
+
+    let strip_chk = run_to_files_in(case_dir, &[tool_bin, stripped_wasm, "--check", "--sections"], p7_join(case_dir, "schk.out"), p7_join(case_dir, "schk.err"))
+    assert(strip_chk.code == 0)
+    let schk_out = read_file(p7_join(case_dir, "schk.out")) ?? ""
+    assert(schk_out.contains("custom=0"))
+    assert(schk_out.contains("custom_total_bytes=0"))
+
+    let tr1 = run_to_files_in(case_dir, &[tool_bin, raw_wasm, raw_c, "--standalone", "--header-source=tools/wasm2c.with", "--regen-cmd=with build :bootstrap-update"], p7_join(case_dir, "tr1.out"), p7_join(case_dir, "tr1.err"))
+    assert(tr1.code == 0)
+    let tr2 = run_to_files_in(case_dir, &[tool_bin, stripped_wasm, stripped_c, "--standalone", "--header-source=tools/wasm2c.with", "--regen-cmd=with build :bootstrap-update"], p7_join(case_dir, "tr2.out"), p7_join(case_dir, "tr2.err"))
+    assert(tr2.code == 0)
+
+    let c1 = read_file(raw_c) ?? ""
+    let c2 = read_file(stripped_c) ?? ""
+    assert(c1 == c2)
+    assert(c1.starts_with("/* GENERATED FILE -- DO NOT EDIT BY HAND.\n * Source: tools/wasm2c.with\n * Regenerate: with build :bootstrap-update\n * Generator: tools/wasm2c.with\n */\n"))
+    // Feature-test macros must precede the very first #include.
+    let posix_at = c1.find("_POSIX_C_SOURCE")
+    let inc_at = c1.find("#include <float.h>")
+    assert(posix_at >= 0 and inc_at > posix_at)
+    // Both POSIX and Win32 WASI preview1 host implementations must be present.
+    assert(c1.contains("#if defined(_WIN32)"))
+    assert(c1.contains("GetCurrentDirectoryA"))
+    assert(c1.contains("_open("))
+    assert(c1.contains("_read("))
+    assert(c1.contains("_write("))
+    assert(c1.contains("_lseeki64("))
+    assert(c1.contains("_close("))
+    assert(c1.contains("_stat64("))
+    assert(c1.contains("FindFirstFileA"))
+    assert(c1.contains("QueryPerformanceCounter"))
+    assert(c1.contains("BCryptGenRandom"))
+    assert(c1.contains("MoveFileExA"))
+    assert(c1.contains("clock_gettime("))
+
+    // 2. Verify checked-in bootstrap/ artifacts and PROVENANCE.txt contract (D270).
+    let bs_wasm = p7_join(root, "bootstrap/with1.wasm")
+    let bs_c = p7_join(root, "bootstrap/wasm2c.c")
+    let bs_prov = p7_join(root, "bootstrap/PROVENANCE.txt")
+    assert(file_exists(bs_wasm))
+    assert(file_exists(bs_c))
+    assert(file_exists(bs_prov))
+
+    let prov_text = read_file(bs_prov) ?? ""
+    assert(provenance_field(prov_text, "source_commit_sha").len() >= 7)
+    assert(provenance_field(prov_text, "generating_compiler_version").len() > 0)
+    assert(provenance_field(prov_text, "generating_compiler_sha256").len() == 64)
+    assert(provenance_field(prov_text, "build_config").len() > 0)
+    assert(provenance_field(prov_text, "build_target") == "wasm32")
+    assert(provenance_field(prov_text, "sdk_llvm_version").len() > 0)
+
+    let bs_c_text = read_file(bs_c) ?? ""
+    assert(bs_c_text.starts_with("/* GENERATED FILE -- DO NOT EDIT BY HAND.\n * Source: tools/wasm2c.with\n * Regenerate: with build :bootstrap-update\n"))
+    assert(sha256_text(bs_c_text) == provenance_field(prov_text, "bootstrap_wasm2c_c_sha256"))
+
+    let bs_wasm_bytes = read_file(bs_wasm) ?? ""
+    // Must be raw uncompressed WebAssembly (\0asm version 1).
+    assert(bs_wasm_bytes.len() >= 8)
+    assert(bs_wasm_bytes[0] == 0x00 and bs_wasm_bytes[1] == 0x61 and bs_wasm_bytes[2] == 0x73 and bs_wasm_bytes[3] == 0x6D)
+    assert(sha256_text(bs_wasm_bytes) == provenance_field(prov_text, "bootstrap_with1_wasm_sha256"))
+
+    let bs_chk = run_to_files_in(case_dir, &[tool_bin, bs_wasm, "--check", "--sections"], p7_join(case_dir, "bs_chk.out"), p7_join(case_dir, "bs_chk.err"))
+    assert(bs_chk.code == 0)
+    let bs_chk_out = read_file(p7_join(case_dir, "bs_chk.out")) ?? ""
+    assert(bs_chk_out.contains("custom=0"))
+    assert(bs_chk_out.contains("custom_total_bytes=0"))
+
+    print("ok")
