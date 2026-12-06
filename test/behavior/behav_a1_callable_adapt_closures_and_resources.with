@@ -1,0 +1,58 @@
+//! expect-stdout: nonesc=2 esc=true drop_tok=1 res_fn=2 res_method=2 res_closure=1
+// A1 (§12.4): callable parameter adaptation for non-escaping closure
+// variables, escaping move-only Drop closures (Drop runs once), and
+// non-Copy resource reference peeling (&&Res -> &Res).
+
+global var DROPS: i32 = 0
+
+type Token { tag: i32 }
+impl Drop for Token:
+    move fn drop():
+        DROPS += 1
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+impl Res:
+    fn is_big() -> bool: self.id >= 20
+
+fn res_is_big(r: &Res) -> bool: r.id >= 20
+
+fn my_filter[T, I: Iter[T]](mut xs: I, pred: fn(&T) -> bool) -> isize:
+    var n = 0
+    while true:
+        match xs.next():
+            Some(v) =>
+                if pred(&v): n += 1
+            None => break
+    n
+
+fn wrap_escaping(pred: fn(&str) -> bool) -> fn(&&str) -> bool: pred
+
+fn main:
+    let words: List[str] = ["a", "hello", "world"]
+    let min = 3
+    let pred: fn(&str) -> bool = (s: &str) => s.len() > min
+    let nonesc = my_filter(words.iter(), pred)
+
+    var esc_ok = false
+    if true:
+        let tok = Token { tag: 7 }
+        let owned_pred: fn(&str) -> bool = move (s: &str) => s.len() as i32 + tok.tag > 10
+        let adapted = wrap_escaping(owned_pred)
+        let w = "hello"
+        let rw = &w
+        esc_ok = adapted(&rw)
+    let drops_after = DROPS
+
+    var items: List[Res] = []
+    items.push(Res { id: 10 })
+    items.push(Res { id: 20 })
+    items.push(Res { id: 30 })
+    let res_fn = my_filter(items.iter(), res_is_big)
+    let res_method = my_filter(items.iter(), Res.is_big)
+    let cutoff: i32 = 25
+    let res_pred: fn(&Res) -> bool = (r: &Res) => r.id > cutoff
+    let res_closure = my_filter(items.iter(), res_pred)
+
+    print(f"nonesc={nonesc} esc={esc_ok} drop_tok={drops_after} res_fn={res_fn} res_method={res_method} res_closure={res_closure}")

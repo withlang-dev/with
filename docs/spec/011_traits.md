@@ -457,13 +457,15 @@ trait Ord:
 
 **Keys (D96).** A type is a *key*, a `HashMap` key or a `HashSet` element,
 when its `==` is structural and no part of it is a float: the integers,
-`bool`, `str`, raw pointers, and tuples, fixed arrays, `List`, `Option`,
-`Result`, `Box` and declared types whose parts are keys. Every key
-implements `Key`, which is the bound a generic container states
-(`K: Key`). A float part is refused as a key; the error names `std`'s
-`TotalF64`, a float with a total order. The map owns its keys and nothing
-else can mutate one while it is inside, so a `List` is as good a key as an
-integer.
+`bool`, `str`, raw pointers (`*const T`, `*mut T`, and `extern "C" fn`),
+and tuples, fixed arrays, `List`, `Option`, `Result`, `Box` and declared
+types whose parts are keys. Every key implements `Key`, which is the bound
+a generic container states (`K: Key`). A float part is refused as a key;
+the error names `std`'s `TotalF64`, a float with a total order. A With
+callable type (`fn(A) -> R`, §12.4) has no equality, ordering, or `Key`
+(neither directly nor as a part of a composite key). The map owns its keys
+and nothing else can mutate one while it is inside, so a `List` is as good
+a key as an integer.
 
 `std.TotalF64` (and `TotalF32`) wraps a float as a key. Its `==` is
 numeric with two changes: every NaN equals every NaN, and `-0.0` equals

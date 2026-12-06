@@ -10020,8 +10020,10 @@ impl CCodegen:
         let count = body.anonymous_capture_count
         if count == 0:
             return CC_CLOSURE_ENV_NONE
-        // Sema's capture record decides (D62, D65), not the spelling.
-        if not sema.closure_env_owned(node):
+        if body.is_callable_adapter:
+            if not body.callable_adapter_owned:
+                return CC_CLOSURE_ENV_BY_PLACE
+        else if not sema.closure_env_owned(node):
             return CC_CLOSURE_ENV_BY_PLACE
         var offset: i64 = 0
         var max_align: i64 = 1

@@ -1,21 +1,20 @@
 //! expect-error: cannot infer a single type for 'T': saw 'Res' and '&Res'
-//! expect-error: wrap the function in a closure: `is_big(it)`
+//! expect-error: wrap the function in a closure: `is_big_owned(it)`
 //! expect-check-fail-not: <embedded-std>
 
-// When unifying a generic type parameter `T` from an iterator/argument
-// yielding `&U` against a bare `fn(&U) -> ...`, the diagnostic tells the
-// programmer to wrap the function in a closure and does not cascade into
-// `<embedded-std>`.
+// When unifying a generic type parameter `T` across incompatible owned vs view
+// bare functions on a non-Copy resource, the diagnostic tells the programmer
+// to wrap the function in a closure and does not cascade into `<embedded-std>`.
 
 type Res { id: i32 }
 impl Drop for Res:
     move fn drop(): ()
 
-fn is_big(r: &Res) -> bool: r.id >= 20
+fn is_big_owned(r: Res) -> bool: r.id >= 20
+fn is_big_view(r: &Res) -> bool: r.id >= 20
+
+fn pair_pred[T](a: fn(T) -> bool, b: fn(T) -> bool) -> i32: 0
 
 fn main:
-    var items: List[Res] = []
-    items.push(Res { id: 10 })
-    items.push(Res { id: 20 })
-    let n = iter_filter(items.iter(), is_big).count()
+    let n = pair_pred(is_big_owned, is_big_view)
     print(f"{n}")

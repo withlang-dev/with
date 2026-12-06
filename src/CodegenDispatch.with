@@ -3118,7 +3118,7 @@ impl Codegen:
             return 1
         if tk == TypeKind.TY_REF and sema.get_type_kind(sema.resolve_alias(sema.get_type_d0(resolved as TypeId) as TypeId)) == TypeKind.TY_STR:
             return 1
-        if tk == TypeKind.TY_INT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_PTR:
+        if tk == TypeKind.TY_INT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_PTR or tk == TypeKind.TY_EXTERN_FN:
             return 0
         2
 
@@ -15164,12 +15164,16 @@ impl Codegen:
             // a read through it copies. Only `move ||` copies into the
             // environment. The mode is Sema's capture record (D62, D65);
             // the closure's spelling is verification. A protocol capture MIR
-            // adds after Sema's (a gen-loop's flag, return slot, producer) is
-            // MIR's own, by place.
-            let protocol = ci < closure_body.anonymous_capture_kinds.len() and closure_body.anonymous_capture_kinds[ci] == MIR_CAPTURE_PROTOCOL
-            let by_place = protocol or sema.closure_capture_by_place(node, ci)
-            let by_ref = (mode_decide(MODE_SITE_CAPTURE_BY_PLACE, by_place, pool.is_move_closure(node as NodeId) == false, current_function_name_sym, node)) as i32
-            capture_ref_modes.push(by_ref)
+            // adds after Sema's (a gen-loop's flag, return slot, producer, or
+            // a D271 callable adapter's captured callee) is MIR's own.
+            let cap_kind = if ci < closure_body.anonymous_capture_kinds.len(): closure_body.anonymous_capture_kinds[ci] else: MIR_CAPTURE_LOCAL
+            if closure_body.is_callable_adapter:
+                capture_ref_modes.push((not closure_body.callable_adapter_owned) as i32)
+            else:
+                let protocol = cap_kind == MIR_CAPTURE_PROTOCOL
+                let by_place = protocol or sema.closure_capture_by_place(node, ci)
+                let by_ref = (mode_decide(MODE_SITE_CAPTURE_BY_PLACE, by_place, pool.is_move_closure(node as NodeId) == false, current_function_name_sym, node)) as i32
+                capture_ref_modes.push(by_ref)
 
         // Build capture struct type from captured variable types
         let cap_types: List[i64] = []
@@ -15214,7 +15218,7 @@ impl Codegen:
             // body and its callers. A `mut` parameter (D218) is the caller's
             // place; read here from the parameter's type alone, the body took
             // a value where its caller passed a place.
-            let closure_tid: i32 = sema.typed_expr_types.get(node) ?? 0
+            let closure_tid: i32 = if closure_body.is_callable_adapter and closure_body.anonymous_type != 0: closure_body.anonymous_type else: (sema.typed_expr_types.get(node) ?? 0)
             let by_place = if closure_tid != 0: sema.callable_param_uses_value_ref_abi(closure_tid, i) else: sema.type_uses_c_va_list_place(p_sema_ty)
             closure_places.push(by_place | (if reference: 2 else: 0))
         let ret_ty = sema_type_to_llvm(closure_fn_ret_tid)
@@ -15277,7 +15281,10 @@ impl Codegen:
         // {drop_fn, clone_fn, env} whose captures the body works on IN PLACE
         // (a consuming body blanks the slot it moved out of, so the cell's
         // drop fn never drops it again).
-        let owned_env = not is_extern_closure and capture_count > 0 and mode_decide(MODE_SITE_CLOSURE_OWNED_ENV, sema.closure_env_owned(node), pool.is_move_closure(node as NodeId) == 1, current_function_name_sym, node)
+        let owned_env = if closure_body.is_callable_adapter:
+            not is_extern_closure and capture_count > 0 and closure_body.callable_adapter_owned
+        else:
+            not is_extern_closure and capture_count > 0 and mode_decide(MODE_SITE_CLOSURE_OWNED_ENV, sema.closure_env_owned(node), pool.is_move_closure(node as NodeId) == 1, current_function_name_sym, node)
         let cap_sema_types: List[i32] = []
         for ci in 0..capture_count:
             cap_sema_types.push(closure_body.local_type_ids[ci + 1])

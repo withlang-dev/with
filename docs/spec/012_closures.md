@@ -106,6 +106,75 @@ a consuming closure may be invoked once.
   the compiler specializes the callee and the call is direct. Only a
   captureless closure coerces to an `extern "C"` function pointer
   (§14.19): C receives the code pointer alone.
+- `fn(A) -> R` has no equality (`==`, `!=`), ordering (`<`, `<=`, `>`,
+  `>=`), or `Key` (§11.7). A With callable value may be a bare function
+  thunk, a frame-borrowing closure, a heap-owning `move` closure, or an
+  adapted forwarding callable, so it has no stable identity to compare or
+  hash. An `extern "C" fn` pointer is a single C code pointer and retains
+  pointer equality and `Key`.
+
+**Callable parameter adaptation.** A known callable value of type
+`fn(P_1, ..., P_n) -> R` satisfies an independently established known
+callable demand `fn(Q_1, ..., Q_n) -> R` when every parameter position `i`
+either matches identically (`Q_i == P_i`) or converts from `Q_i` to `P_i`
+by D139 (§3.8):
+
+- **Reference peeling (`&&U` → `&U`, and nested `&...&U` → `&U`):**
+  permitted for values and non-`Copy` resources alike. Peeling copies
+  nothing; the callee receives the inner view with the caller's origin.
+- **Owned-parameter copy (`&U` → `U`, and nested `&...&U` → `U`):**
+  permitted only when `U: Copy` and the callee declared an owned parameter
+  `P_i = U`. Copying a non-`Copy` resource (`&File` → `File`) is rejected.
+  For `Copy` types such as `str`, this performs the ordinary `Copy`
+  operation (`str`'s O(1) hold increment, D111) because the callee demanded
+  ownership.
+
+The rule is uniform across every callable value by its type — named
+functions, method values, and closure variables, inside and outside
+generics — and is subject to the following boundaries:
+
+- **Known types on both sides (Law 2, phase two).** Both the callable's
+  type and the demanded callable type must already be known. The demanded
+  callable type may be established by any other argument or by the
+  context, regardless of argument order (for example, a generic function
+  whose callable parameter comes before the parameter that fixes `T`).
+  Adaptation never binds an unknown, never rebinds a generic type
+  parameter, and never drives type inference: an unconstrained generic
+  call `apply(is_long)` against `fn apply[A](f: fn(A) -> bool)` binds
+  `A = &str` directly.
+- **Identical return type.** Return types must be identical; there is no
+  return-type adaptation.
+- **No mutable parameters or mutable views.** Neither `P_i` nor `Q_i` at
+  an adapted position may be a `mut` parameter mode (`fn(mut T) -> R`,
+  §3.8a) or a mutable view (`&mut`, excluded from safe With per §3.1).
+- **Semantic reference.** An adapted callable has the exact semantics of
+  the equivalent ordinary With forwarding closure —
+  `(x_1: Q_1, ..., x_n: Q_n) => f(x_1, ..., x_n)` in non-escaping
+  positions, and `move (x_1: Q_1, ..., x_n: Q_n) => f(x_1, ..., x_n)` where
+  ownership of `f` transfers into an escaping adapted callable. The
+  compiler may optimize the representation (for example, to a direct ABI
+  thunk or specialized call), but never gives it weaker rules:
+  - It preserves capture ownership, borrow origins, mutation permissions,
+    effects, `may_suspend`, and escape restrictions (§12.1–§12.4).
+  - It never creates a second owner of a move-only closure: adapting an
+    owned closure into an escaping demand moves it, invalidating the
+    original binding.
+  - It never extends the lifetime of a captured view: an ephemeral
+    (non-`move`) callable cannot be adapted into an escaping position.
+  - It must not introduce a heap allocation that the equivalent ordinary
+    forwarding closure would not require: bare functions, method values,
+    and non-escaping closure variables allocate nothing; only an escaping
+    adapted closure variable may allocate an environment.
+
+```with
+fn is_long(s: &str) -> bool: s.len() > 3
+let kept = words.iter().filter(is_long).count()         // fn(&str) -> bool meets fn(&&str) -> bool
+let empties = words.iter().filter(str.is_empty).count() // method value adapts the same way
+
+let min = 3
+let pred: fn(&str) -> bool = (s: &str) => s.len() > min
+let long_count = words.iter().filter(pred).count()      // non-escaping closure variable, zero heap alloc
+```
 
 ```with
 let xs = List.new()

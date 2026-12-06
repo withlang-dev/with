@@ -1,0 +1,58 @@
+//! expect-stdout: filter=2 let=true ret=true owned=2 owned_int=2 method_filter=1 method_let=true method_ret=true struct_call=true list_call=true
+// A1 (§12.4): callable parameter adaptation for bare named functions and
+// method values across filter, let, return, struct fields, containers, and
+// Copy owned-parameter adaptation (&U -> U, &&U -> U).
+
+fn is_long(s: &str) -> bool: s.len() > 3
+fn is_long_owned(s: str) -> bool: s.len() > 3
+fn is_even_owned(n: i32) -> bool: n % 2 == 0
+
+fn my_filter[T, I: Iter[T]](mut xs: I, pred: fn(&T) -> bool) -> isize:
+    var n = 0
+    while true:
+        match xs.next():
+            Some(v) =>
+                if pred(&v): n += 1
+            None => break
+    n
+
+fn wrap_named() -> fn(&&str) -> bool: is_long
+fn wrap_method() -> fn(&&str) -> bool: str.is_empty
+
+type Holder { pred: fn(&&str) -> bool }
+
+fn main:
+    let words: List[str] = ["a", "hello", "world", ""]
+    let kept = my_filter(words.iter(), is_long)
+
+    let f: fn(&&str) -> bool = is_long
+    let w = "hello"
+    let rw = &w
+    let rrw = &rw
+    let let_ok = f(rrw)
+
+    let ret_fn = wrap_named()
+    let ret_ok = ret_fn(rrw)
+
+    let owned_kept = words.iter().filter(is_long_owned).count()
+
+    let nums: List[i32] = [1, 2, 3, 4]
+    let owned_int = my_filter(nums.iter(), is_even_owned)
+
+    let method_kept = my_filter(words.iter(), str.is_empty)
+    let m_let: fn(&&str) -> bool = str.is_empty
+    let empty = ""
+    let re = &empty
+    let rre = &re
+    let m_let_ok = m_let(rre)
+    let m_ret = wrap_method()
+    let m_ret_ok = m_ret(rre)
+
+    let h = Holder { pred: is_long }
+    let s_ok = (h.pred)(rrw)
+
+    var fs: List[fn(&&str) -> bool] = [is_long]
+    fs.push(str.is_empty)
+    let l_ok = fs[0](rrw) and fs[1](rre)
+
+    print(f"filter={kept} let={let_ok} ret={ret_ok} owned={owned_kept} owned_int={owned_int} method_filter={method_kept} method_let={m_let_ok} method_ret={m_ret_ok} struct_call={s_ok} list_call={l_ok}")

@@ -508,6 +508,21 @@ type ContextualCopyAdjustment {
 
 impl Copy for ContextualCopyAdjustment
 
+// D271 (§12.4, A1): one semantic record for a callable expression of type
+// `fn(P_1..P_n) -> R` adapted to an independently established callable demand
+// `fn(Q_1..Q_n) -> R` where each differing parameter converts `Q_i -> P_i` by
+// D139. `escaping == 0` adapts a local closure variable by place (zero heap
+// allocation); `escaping != 0` moves a runtime callable into an owned env.
+type CallableAdaptation {
+    context_sig: i32,
+    source_node: i32,
+    actual_fn_ty: i32,
+    expected_fn_ty: i32,
+    escaping: i32,
+}
+
+impl Copy for CallableAdaptation
+
 // D22 Stage 3: one order-independent semantic decision for a multi-expression
 // join. Arm details live in the parallel contextual_join_arm_* vectors so MIR
 // and diagnostics consume the same classification instead of re-running type
@@ -2120,6 +2135,13 @@ type Sema {
     // never reads this sidecar and therefore remains exact.
     contextual_copy_adjustment_indices: HashMap[i64, i32, Minted],
     contextual_copy_adjustments: List[ContextualCopyAdjustment],
+    // D271 (§12.4, A1): callable parameter adaptation records, keyed by
+    // (context_sig, source_node) so generic specializations stay disjoint.
+    callable_adaptation_indices: HashMap[i64, isize, Minted],
+    callable_adaptations: List[CallableAdaptation],
+    // Deferred call-arg escape verdicts (stride 4: caller_sig, leaf, callee_sig, param_i)
+    // finalized after fixpoint_effect_flow.
+    deferred_callable_adapt_escapes: List[i32],
     // D22 Stage 3 contextual-join decisions. Roles distinguish ordinary AST
     // expressions from synthetic carrier payloads and lazy fallback results.
     contextual_join_decision_indices: HashMap[i64, i32, Minted],
@@ -4595,6 +4617,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         borrow_pointee_join_node: 0,
         contextual_copy_adjustment_indices: sema_new_map_i64_i32(),
         contextual_copy_adjustments: [],
+        callable_adaptation_indices: [:],
+        callable_adaptations: [],
+        deferred_callable_adapt_escapes: [],
         contextual_join_decision_indices: sema_new_map_i64_i32(),
         contextual_join_decisions: [],
         contextual_join_arm_nodes: [],

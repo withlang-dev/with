@@ -382,7 +382,11 @@ origin; the source reference remains borrowed if it is used again.
 // view's origin, grants no mutable access, and lives no longer than it.
 fn is_long(s: &str) -> bool: s.len() > 3
 let kept = words.iter().filter(is_long(it)).count()   // it: &&str meets &str
+let kept2 = words.iter().filter(is_long).count()      // fn(&str) -> bool adapts to fn(&&str) -> bool (§12.4)
 ```
+
+A known callable may also satisfy an independently established callable
+demand whose parameter types differ by D139 (§12.4).
 
 An owned-value demand is established independently by:
 

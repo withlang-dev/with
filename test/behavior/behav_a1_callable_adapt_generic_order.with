@@ -1,0 +1,48 @@
+//! expect-stdout: check_views=2 check_owned=2 filter_first=2 filter_method=1 map_first=true id_fn=true
+// A1 (§12.4, Law 2): order-independent generic demand where the callable
+// argument precedes the argument that fixes T, plus unconstrained generic
+// inference binding A = &str directly without adaptation.
+
+fn is_long(s: &str) -> bool: s.len() > 3
+fn is_long_owned(s: str) -> bool: s.len() > 3
+
+fn check_with[T](pred: fn(&T) -> bool, xs: &List[T]) -> isize:
+    var count = 0
+    for x in xs:
+        if pred(x): count += 1
+    count
+
+fn filter_first[T, I: Iter[T]](pred: fn(&T) -> bool, mut xs: I) -> isize:
+    var count = 0
+    while true:
+        match xs.next():
+            Some(v) =>
+                if pred(&v): count += 1
+            None => break
+    count
+
+fn map_first[T, R](f: fn(&T) -> R, xs: &List[T]) -> List[R]:
+    var out: List[R] = []
+    for x in xs:
+        out.push(f(x))
+    out
+
+fn id_fn[A](f: fn(A) -> bool) -> fn(A) -> bool: f
+
+fn main:
+    let words: List[str] = ["a", "hello", "world", ""]
+    let views: List[&str] = [&words[0], &words[1], &words[2], &words[3]]
+
+    let c1 = check_with(is_long, &views)
+    let c2 = check_with(is_long_owned, &words)
+    let ff1 = filter_first(is_long, words.iter())
+    let ff2 = filter_first(str.is_empty, words.iter())
+    let mf = map_first(is_long, &views)
+    let mf_ok = mf.len() == 4 and not mf[0] and mf[1] and mf[2] and not mf[3]
+
+    // Unconstrained generic binds A = &str directly (not &&str).
+    let same: fn(&str) -> bool = id_fn(is_long)
+    let s = "hello"
+    let id_ok = same(&s)
+
+    print(f"check_views={c1} check_owned={c2} filter_first={ff1} filter_method={ff2} map_first={mf_ok} id_fn={id_ok}")

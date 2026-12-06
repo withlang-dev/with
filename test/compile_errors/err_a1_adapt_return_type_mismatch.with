@@ -1,0 +1,9 @@
+//! expect-error: type mismatch in binding
+// A1 (§12.4): return types must be identical; there is no return-type adaptation.
+
+fn echo_ref(s: &str) -> &str: s
+fn echo_ref2(s: &&str) -> &&str: s
+
+fn main:
+    let a: fn(&str) -> str = echo_ref
+    let b: fn(&&str) -> &str = echo_ref2

@@ -1,0 +1,30 @@
+//! expect-error: cannot compare function values of type `fn(i32) -> i32` with `==`
+//! expect-error: cannot compare function values of type `fn(i32) -> i32` with `!=`
+//! expect-error: cannot compare function values of type `fn(i32) -> i32` with `<`
+//! expect-error: cannot compare function values of type `fn(i32) -> i32` with `<=`
+//! expect-error: cannot compare function values of type `fn(i32) -> i32` with `>`
+//! expect-error: cannot compare function values of type `fn(i32) -> i32` with `>=`
+//! expect-error: holds a function value
+// A1-Identity (§11.7, §12.4): With `fn(...) -> ...` has no equality or
+// ordering, directly or inside structural aggregate equality.
+
+fn inc(x: i32) -> i32: x + 1
+fn dec(x: i32) -> i32: x - 1
+
+type Wrap { f: fn(i32) -> i32 }
+
+fn main:
+    let a: fn(i32) -> i32 = inc
+    let b: fn(i32) -> i32 = dec
+    let _ = a == b
+    let _ = a != b
+    let _ = a < b
+    let _ = a <= b
+    let _ = a > b
+    let _ = a >= b
+    let t1: (i32, fn(i32) -> i32) = (1, inc)
+    let t2: (i32, fn(i32) -> i32) = (1, dec)
+    let _ = t1 == t2
+    let w1 = Wrap { f: inc }
+    let w2 = Wrap { f: dec }
+    let _ = w1 == w2

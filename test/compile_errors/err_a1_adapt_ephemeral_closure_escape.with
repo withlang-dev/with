@@ -1,0 +1,11 @@
+//! expect-error: returned closure captures
+// A1 (§12.4): an ephemeral (non-move) closure variable cannot be adapted into
+// an escaping return position.
+
+fn bad_escape() -> fn(&&str) -> bool:
+    let min = 3
+    let pred: fn(&str) -> bool = (s: &str) => s.len() > min
+    pred
+
+fn main:
+    let _ = bad_escape()
