@@ -1,0 +1,16 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin 'rs'
+// A2 / D272: `min_by` over `List[Res]` yields `Option[&Res]` tied to `rs`;
+// returning it past local `rs` is rejected statically.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn bad() -> Option[&Res]:
+    var rs: List[Res] = []
+    rs.push(Res { id: 2 })
+    rs.push(Res { id: 1 })
+    rs.iter() |> min_by(r => r.id)
+
+fn main:
+    let _ = bad()

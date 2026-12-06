@@ -1,0 +1,107 @@
+//! expect-stdout: zip_list=2 a:10 b:20 ks=3 vs=3
+//! expect-stdout: zip_map=2 a:10 b:20 ks=3 vs=3
+//! expect-stdout: zip_btree=2 a:10 b:20
+//! expect-stdout: zip_res=2 a:100 b:200 ks=3
+//! expect-stdout: zip_res_map=2 a:100 b:200 ks=3
+//! expect-stdout: pairs_direct=2,2,2
+//! expect-stdout: gen_collect=2 first=hello src=3 res=2
+// A2 / D272 Item 0 acceptance tests + D142 generators.collect conformance:
+// - `zip |> collect[List]()` over `List[str]` and `List[i32]` produces owned,
+//   detached `List[(str, i32)]` (escapes locals and allows source mutation).
+// - `zip |> collect[HashMap]()` and `collect[BTreeMap]()` produce owned,
+//   detached `HashMap[str, i32]` / `BTreeMap[str, i32]`.
+// - `zip` over `(List[str], List[Res]) |> collect[List/HashMap/BTreeMap]()`
+//   detaches `str` while preserving `&Res` views (can mutate `ks`, views `rs`).
+// - Direct `List[(str, i32)].iter() |> collect[HashMap/BTreeMap]()` and `unzip`
+//   still work with no `_views` twins.
+// - `generators.collect` produces `List[str]` over `gen fn -> &str` (detached)
+//   and `List[&Res]` over `gen fn -> &Res`.
+
+use std.collections.{HashMap, BTreeMap}
+use std.generators
+
+type Res { id: i32, name: str }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn make_zip_list() -> List[(str, i32)]:
+    let ks: List[str] = [f"a", f"b"]
+    let vs: List[i32] = [10, 20]
+    ks.iter().zip(vs.iter()) |> collect[List]()
+
+fn make_zip_map() -> HashMap[str, i32]:
+    let ks: List[str] = [f"a", f"b"]
+    let vs: List[i32] = [10, 20]
+    ks.iter().zip(vs.iter()) |> collect[HashMap]()
+
+fn make_zip_btree() -> BTreeMap[str, i32]:
+    let ks: List[str] = [f"b", f"a"]
+    let vs: List[i32] = [20, 10]
+    ks.iter().zip(vs.iter()) |> collect[BTreeMap]()
+
+gen fn yield_strs(xs: &List[str]) -> &str:
+    for s in xs.iter():
+        yield s
+
+gen fn yield_res(rs: &List[Res]) -> &Res:
+    for r in rs.iter():
+        yield r
+
+fn collect_gen_strs() -> List[str]:
+    let local: List[str] = [f"hello", f"world"]
+    std.generators.collect(yield_strs(&local))
+
+fn main:
+    // 1. Owned, detached zip |> collect[List]()
+    let escaped_list: List[(str, i32)] = make_zip_list()
+    assert(escaped_list.len() == 2 and escaped_list[0].0 == "a" and escaped_list[0].1 == 10)
+    var ks: List[str] = [f"a", f"b"]
+    var vs: List[i32] = [10, 20]
+    let zlist: List[(str, i32)] = ks.iter().zip(vs.iter()) |> collect[List]()
+    ks.push(f"c")
+    vs.push(30)
+    print(f"zip_list={zlist.len()} {zlist[0].0}:{zlist[0].1} {zlist[1].0}:{zlist[1].1} ks={ks.len()} vs={vs.len()}")
+
+    // 2. Owned, detached zip |> collect[HashMap]()
+    let escaped_map: HashMap[str, i32] = make_zip_map()
+    assert(escaped_map.get("a").unwrap() == 10 and escaped_map.get("b").unwrap() == 20)
+    var ks2: List[str] = [f"a", f"b"]
+    var vs2: List[i32] = [10, 20]
+    let zmap: HashMap[str, i32] = ks2.iter().zip(vs2.iter()) |> collect[HashMap]()
+    ks2.push(f"c")
+    vs2.push(30)
+    print(f"zip_map={zmap.len()} a:{zmap.get("a").unwrap()} b:{zmap.get("b").unwrap()} ks={ks2.len()} vs={vs2.len()}")
+
+    // 3. Owned, detached zip |> collect[BTreeMap]()
+    let zbt: BTreeMap[str, i32] = make_zip_btree()
+    print(f"zip_btree={zbt.len()} a:{zbt.get("a").unwrap()} b:{zbt.get("b").unwrap()}")
+
+    // 4. Mixed zip(List[str], List[Res]) |> collect[List]() -> List[(str, &Res)]
+    let ks3: List[str] = [f"a", f"b"]
+    var rs: List[Res] = []
+    rs.push(Res { id: 100, name: f"r1" })
+    rs.push(Res { id: 200, name: f"r2" })
+    let zres: List[(str, &Res)] = ks3.iter().zip(rs.iter()) |> collect[List]()
+    print(f"zip_res={zres.len()} {zres[0].0}:{zres[0].1.id} {zres[1].0}:{zres[1].1.id} ks={ks3.len() + 1}")
+
+    // 5. Mixed zip(List[str], List[Res]) |> collect[HashMap]() -> HashMap[str, &Res]
+    let ks4: List[str] = [f"a", f"b"]
+    let zrmap: HashMap[str, &Res] = ks4.iter().zip(rs.iter()) |> collect[HashMap]()
+    print(f"zip_res_map={zrmap.len()} a:{zrmap.get("a").unwrap().id} b:{zrmap.get("b").unwrap().id} ks={ks4.len() + 1}")
+
+    // 6. Direct List[(str, i32)].iter() |> collect[HashMap / BTreeMap]() & unzip()
+    let pairs: List[(str, i32)] = [(f"x", 1), (f"y", 2)]
+    let pm: HashMap[str, i32] = pairs.iter() |> collect[HashMap]()
+    let pbt: BTreeMap[str, i32] = pairs.iter() |> collect[BTreeMap]()
+    let (pk, pv): (List[str], List[i32]) = pairs.iter() |> unzip()
+    print(f"pairs_direct={pm.len()},{pbt.len()},{pk.len()}")
+    assert(pv.len() == 2)
+
+    // 7. generators.collect -> List[Materialized[T]]
+    let gs_esc: List[str] = collect_gen_strs()
+    assert(gs_esc.len() == 2 and gs_esc[0] == "hello")
+    var src_s: List[str] = [f"hello", f"world"]
+    let gs: List[str] = std.generators.collect(yield_strs(&src_s))
+    src_s.push(f"extra")
+    let gr: List[&Res] = std.generators.collect(yield_res(&rs))
+    print(f"gen_collect={gs.len()} first={gs[0]} src={src_s.len()} res={gr.len()}")

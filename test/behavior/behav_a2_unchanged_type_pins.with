@@ -1,0 +1,123 @@
+//! expect-stdout: pins=ok gb=ok
+// A2 / D272: exact type-pinning tests for every `UNCHANGED` consumer and stage
+// in Section 3.4 Table C, including:
+// - `first` / `last` pinned as `Option[&str]` (plus explicit `: Option[str]` demand)
+// - `find` pinned as `Option[&str]` (option (a) per D272)
+// - `collect[List/HashSet/BTreeSet/HashMap/BTreeMap/String]`
+// - `sum`, `product`, `min`/`max`/`min_by`/`max_by`/`min_with`/`max_with`/`reduce`
+// - `sorted`/`sorted_by`/`sorted_with`/`reversed`/`shuffled`
+// - `partition`, `unzip`, `chunks`, `windows`, `dedup`, `unique`, `intersperse`
+// - All 4 `group_by` shapes over `List[str]` + composite tuple-view-key upgrade.
+
+use std.collections.{HashSet, BTreeSet, HashMap, BTreeMap}
+use std.random
+
+// Exact type-pinning helpers (a wrong inferred type fails to match these).
+fn pin_opt_ref_str(x: Option[&str]) -> bool: x.is_some()
+fn pin_opt_str(x: Option[str]) -> bool: x.is_some()
+fn pin_list_str(x: List[str]) -> isize: x.len()
+fn pin_list_enum_str(x: List[(i64, str)]) -> isize: x.len()
+fn pin_hset_str(x: HashSet[str]) -> isize: x.len()
+fn pin_bset_str(x: BTreeSet[str]) -> isize: x.len()
+fn pin_hmap_str_i32(x: HashMap[str, i32]) -> isize: x.len()
+fn pin_bmap_str_i32(x: BTreeMap[str, i32]) -> isize: x.len()
+fn pin_str(x: str) -> isize: x.len()
+fn pin_i32(x: i32) -> i32: x
+fn pin_pair_lists(x: (List[str], List[str])) -> isize: x.0.len() + x.1.len()
+fn pin_unzip_lists(x: (List[str], List[i32])) -> isize: x.0.len() + x.1.len()
+fn pin_list_list_str(x: List[List[str]]) -> isize: x.len()
+fn pin_gb_isize(x: HashMap[isize, List[str]]) -> isize: x.len()
+fn pin_gb_str(x: HashMap[str, List[str]]) -> isize: x.len()
+fn pin_gb_tuple(x: HashMap[(str, isize), List[str]]) -> isize: x.len()
+
+fn str_cmp(a: &str, b: &str) -> i32: a.cmp(b)
+fn str_join2(a: str, b: str) -> str: a ++ b
+
+fn main:
+    let words: List[str] = [f"bb", f"a", f"ccc", f"a"]
+    let nums: List[i32] = [2, 3, 4]
+    let bytes: List[u8] = [65, 66, 67]
+
+    // first / last stay Option[&str] on unannotated let
+    let f0 = words.first()
+    let l0 = words.last()
+    assert(pin_opt_ref_str(f0) and pin_opt_ref_str(l0))
+    // Explicit Option[str] demand detaches via §3.8 componentwise D139
+    let f_owned: Option[str] = words.first()
+    let l_owned: Option[str] = words.last()
+    assert(pin_opt_str(f_owned) and pin_opt_str(l_owned))
+
+    // find stays Option[&str] (option (a))
+    let found = words.iter() |> find(s => s.len() > 2)
+    assert(pin_opt_ref_str(found))
+
+    // collect targets
+    let c_list = words.iter() |> collect[List]()
+    assert(pin_list_str(c_list) == 4)
+    let c_enum = words.iter() |> enumerate() |> collect[List]()
+    assert(pin_list_enum_str(c_enum) == 4)
+    let c_hset = words.iter() |> collect[HashSet]()
+    assert(pin_hset_str(c_hset) == 3)
+    let c_bset = words.iter() |> collect[BTreeSet]()
+    assert(pin_bset_str(c_bset) == 3)
+    let c_hmap = words.iter().zip(nums.iter()) |> collect[HashMap]()
+    assert(pin_hmap_str_i32(c_hmap) == 3)
+    let c_bmap = words.iter().zip(nums.iter()) |> collect[BTreeMap]()
+    assert(pin_bmap_str_i32(c_bmap) == 3)
+    let c_str = bytes.iter() |> collect[String]()
+    assert(pin_str(c_str) == 3)
+
+    // sum / product
+    let s_val = nums.iter() |> sum()
+    let p_val = nums.iter() |> product()
+    assert(pin_i32(s_val) == 9 and pin_i32(p_val) == 24)
+
+    // min / max / min_by / max_by / min_with / max_with / reduce
+    let m1 = words.iter() |> min()
+    let m2 = words.iter() |> max()
+    let m3 = words.iter() |> min_by(s => s.len())
+    let m4 = words.iter() |> max_by(s => s.len())
+    let m5 = words.iter() |> min_with(str_cmp)
+    let m6 = words.iter() |> max_with(str_cmp)
+    let m7 = words.iter() |> reduce(str_join2)
+    assert(pin_opt_str(m1) and pin_opt_str(m2) and pin_opt_str(m3) and pin_opt_str(m4))
+    assert(pin_opt_str(m5) and pin_opt_str(m6) and pin_opt_str(m7))
+
+    // sorted / sorted_by / sorted_with / reversed / shuffled
+    let s1 = words.iter() |> sorted()
+    let s2 = words.iter() |> sorted_by(s => s.len())
+    let s3 = words.iter() |> sorted_with(str_cmp)
+    let s4 = words.iter() |> reversed()
+    std.random.seed(7)
+    let s5 = words.iter() |> shuffled()
+    assert(pin_list_str(s1) == 4 and pin_list_str(s2) == 4 and pin_list_str(s3) == 4)
+    assert(pin_list_str(s4) == 4 and pin_list_str(s5) == 4)
+
+    // partition / unzip
+    let pt = words.iter() |> partition(s => s.len() >= 2)
+    assert(pin_pair_lists(pt) == 4)
+    let uz = words.iter().zip(nums.iter()) |> unzip()
+    assert(pin_unzip_lists(uz) == 6)
+
+    // chunks / windows / dedup / unique / intersperse
+    let ch = words.iter() |> chunks(2) |> collect[List]()
+    let wn = words.iter() |> windows(2) |> collect[List]()
+    let dd = words.iter() |> dedup() |> collect[List]()
+    let uq = words.iter() |> unique() |> collect[List]()
+    let ip = words.iter() |> intersperse(f",") |> collect[List]()
+    assert(pin_list_list_str(ch) == 2 and pin_list_list_str(wn) == 3)
+    assert(pin_list_str(dd) == 4 and pin_list_str(uq) == 3 and pin_list_str(ip) == 7)
+
+    // All 4 group_by shapes over List[str] + upgraded tuple-view-key shape
+    let gb1 = words.iter() |> group_by(w => w.len())
+    let gb2 = words.iter() |> group_by(w => w[0..1])
+    let owned1: List[str] = [f"bb", f"a", f"ccc"]
+    let gb3 = owned1.into_iter() |> group_by(w => w.len())
+    let owned2: List[str] = [f"bb", f"a", f"ccc"]
+    let gb4 = owned2.into_iter() |> group_by(w => w[0..1])
+    let gb5 = words.iter() |> group_by(w => (w[0..1], w.len()))
+    assert(pin_gb_isize(gb1) == 3 and pin_gb_str(gb2) == 3)
+    assert(pin_gb_isize(gb3) == 3 and pin_gb_str(gb4) == 3)
+    assert(pin_gb_tuple(gb5) == 3)
+
+    print("pins=ok gb=ok")

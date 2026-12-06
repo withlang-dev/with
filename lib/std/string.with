@@ -784,16 +784,7 @@ impl Parse for f32:
     fn parse_failure(text: &str, base: i32) -> str: overflow_text(parse_float(text).0)
 
 /// `it.collect[String]()` over bytes (§13.3): the bytes in order, one str.
-pub fn iter_collect_string[I: Iter[u8]](iter: I) -> str:
-    var i = iter
-    var out = StringBuilder.new()
-    while true:
-        match i.next():
-            None => break
-            Some(b) => out.push_byte(b)
-    out.to_str()
-
-pub fn iter_collect_string_views[I: Iter[&u8]](iter: I) -> str:
+pub fn iter_collect_string[T, I: Iter[T]](iter: I) -> str:
     var i = iter
     var out = StringBuilder.new()
     while true:

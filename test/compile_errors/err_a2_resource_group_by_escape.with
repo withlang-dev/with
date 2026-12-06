@@ -1,0 +1,17 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin 'rs'
+// A2 / D272: `group_by` over `List[Res]` yields `HashMap[str, List[&Res]]`
+// tied to `rs`; returning it past local `rs` is rejected statically.
+
+use std.collections.HashMap
+
+type Res { id: i32, tag: str }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn bad() -> HashMap[str, List[&Res]]:
+    var rs: List[Res] = []
+    rs.push(Res { id: 1, tag: f"a" })
+    rs.iter() |> group_by(r => &r.tag)
+
+fn main:
+    let _ = bad()

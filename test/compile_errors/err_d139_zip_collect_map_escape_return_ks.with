@@ -1,12 +1,22 @@
 //! expect-error: returned ephemeral value may outlive its origin 'ks'
-// D139 Item 0: `zip |> collect[HashMap]()` cannot return a `HashMap` of views
-// past local source `ks`.
+// D139 Item 0 / D272: `zip |> collect[HashMap]()` cannot return a
+// `HashMap[&Res, i32]` of resource views past local source `ks`.
 
-fn escape_ks(vs: &List[i32]) -> HashMap[&str, &i32]:
-    let ks: List[str] = ["a", "b"]
+type Res { n: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+impl Eq for Res:
+    fn eq(other: &Self) -> bool: self.n == other.n
+impl Key for Res:
+    fn key() -> i32: self.n
+
+fn escape_ks(vs: &List[i32]) -> HashMap[&Res, i32]:
+    var ks: List[Res] = []
+    ks.push(Res { n: 1 })
+    ks.push(Res { n: 2 })
     ks.iter().zip(vs.iter()) |> collect[HashMap]()
 
 fn main:
-    let vs: List[i32] = [1, 2]
+    let vs: List[i32] = [10, 20]
     let m = escape_ks(&vs)
     print(f"{m.len()}")

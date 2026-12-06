@@ -1,10 +1,17 @@
 //! expect-error: escaping closure cannot capture ephemeral
-// D139 Item 0: returning an escaping `move () =>` closure capturing the `List`
-// of views from `zip |> collect[List]()` past local `ks`/`vs` is rejected.
+// D139 Item 0 / D272: returning an escaping `move () =>` closure capturing
+// the `List[(str, &Res)]` of resource views from `zip |> collect[List]()`
+// past local `ks`/`vs` is rejected.
+
+type Res { n: i32 }
+impl Drop for Res:
+    move fn drop(): ()
 
 fn escape_closure() -> fn() -> isize:
     let ks: List[str] = ["a", "b"]
-    let vs: List[i32] = [1, 2]
+    var vs: List[Res] = []
+    vs.push(Res { n: 1 })
+    vs.push(Res { n: 2 })
     let got = ks.iter().zip(vs.iter()) |> collect[List]()
     move () => got.len()
 

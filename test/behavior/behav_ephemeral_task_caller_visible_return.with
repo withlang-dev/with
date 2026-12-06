@@ -2,15 +2,21 @@
 
 use std.task
 
-async fn work(xs: List[(&str, &isize)]) -> str:
-    f"{xs[0].0}:{*xs[0].1}"
+type Res { name: str }
+impl Drop for Res:
+    move fn drop(): ()
 
-fn make_task(ks: &List[str], vs: &List[isize]) -> Task[str]:
+async fn work(xs: List[(&Res, isize)]) -> str:
+    f"{xs[0].0.name}:{xs[0].1}"
+
+fn make_task(ks: &List[Res], vs: &List[isize]) -> Task[str]:
     let got = ks.iter().zip(vs.iter()) |> collect[List]()
     work(move got)
 
 fn main:
-    var ks = [f"alpha-{1}", f"beta-{2}"]
+    var ks: List[Res] = []
+    ks.push(Res { name: f"alpha-{1}" })
+    ks.push(Res { name: f"beta-{2}" })
     let vs = [10, 20]
     let t = make_task(&ks, &vs)
     let out = t.await

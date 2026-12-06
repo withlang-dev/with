@@ -1,10 +1,16 @@
 //! expect-error: cannot mutate `vs` while `pairs` is a live view into it
-// D139 Item 0: mutating `vs` while `zip |> collect[List]()` views are live is
-// rejected statically by the borrow checker.
+// D139 Item 0 / D272: mutating `vs` while `zip |> collect[List]()` resource
+// views are live is rejected statically by the borrow checker.
+
+type Res { n: i32 }
+impl Drop for Res:
+    move fn drop(): ()
 
 fn main:
-    var ks: List[str] = ["a", "b"]
-    var vs: List[i32] = [1, 2]
+    let ks: List[str] = ["a", "b"]
+    var vs: List[Res] = []
+    vs.push(Res { n: 1 })
+    vs.push(Res { n: 2 })
     let pairs = ks.iter().zip(vs.iter()) |> collect[List]()
-    vs.push(3)
-    print(f"{*pairs[0].1}")
+    vs.push(Res { n: 3 })
+    print(f"{pairs[0].1.n}")

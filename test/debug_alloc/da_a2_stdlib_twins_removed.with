@@ -1,0 +1,84 @@
+//! expect-debug-alloc: leak count=0
+// A2 / D272: --debug-alloc verification with zero leaks and exact drop counts
+// across str and non-Copy Res: Drop iterator consumers after removing the 32
+// view-adaptation twins.
+
+use std.collections.{HashSet, BTreeSet, HashMap, BTreeMap}
+use std.random
+
+global var RES_DROPS: i32 = 0
+
+type Res { id: i32, tag: str }
+impl Drop for Res:
+    move fn drop():
+        RES_DROPS += 1
+
+impl Eq for Res:
+    fn eq(other: &Self) -> bool: self.id == other.id
+
+impl Ord for Res:
+    fn cmp(other: &Self) -> i32:
+        if self.id < other.id: -1 else if self.id > other.id: 1 else: 0
+
+impl Key for Res:
+    fn key() -> i32: self.id
+
+fn main:
+    // Heap-allocated str consumers (COW retains + owned drops)
+    var words: List[str] = [f"alpha-{1}", f"beta-{2}", f"alpha-{1}", f"gamma-{3}"]
+    var nums: List[i32] = [10, 20, 30, 40]
+    let zlist: List[(str, i32)] = words.iter().zip(nums.iter()) |> collect[List]()
+    let zmap: HashMap[str, i32] = words.iter().zip(nums.iter()) |> collect[HashMap]()
+    let zbt: BTreeMap[str, i32] = words.iter().zip(nums.iter()) |> collect[BTreeMap]()
+    let hset: HashSet[str] = words.iter() |> collect[HashSet]()
+    let bset: BTreeSet[str] = words.iter() |> collect[BTreeSet]()
+    let gb: HashMap[str, List[str]] = words.iter() |> group_by(w => w[0..1])
+    let gb_tup: HashMap[(str, isize), List[str]] = words.iter() |> group_by(w => (w[0..1], w.len()))
+    let (py, pn) = words.iter() |> partition(w => w.len() > 6)
+    let (uz1, uz2) = words.iter().zip(nums.iter()) |> unzip()
+    let ch = words.iter() |> chunks(2) |> collect[List]()
+    let wn = words.iter() |> windows(2) |> collect[List]()
+    let dd = words.iter() |> dedup() |> collect[List]()
+    let uq = words.iter() |> unique() |> collect[List]()
+    let ip = words.iter() |> intersperse(f"sep-{0}") |> collect[List]()
+    let srt = words.iter() |> sorted()
+    let rev = words.iter() |> reversed()
+    std.random.seed(99)
+    let shf = words.iter() |> shuffled()
+    assert(zlist.len() == 4 and zmap.len() == 3 and zbt.len() == 3)
+    assert(hset.len() == 3 and bset.len() == 3 and gb.len() == 3 and gb_tup.len() == 3)
+    assert(py.len() + pn.len() == 4 and uz1.len() == 4 and uz2.len() == 4)
+    assert(ch.len() == 2 and wn.len() == 3 and dd.len() == 4 and uq.len() == 3 and ip.len() == 7)
+    assert(srt.len() == 4 and rev.len() == 4 and shf.len() == 4)
+
+    // Non-Copy Res: Drop consumers — must drop each Res exactly once (no double drop, no leak)
+    if true:
+        var rs: List[Res] = []
+        rs.push(Res { id: 3, tag: f"tag-{3}" })
+        rs.push(Res { id: 1, tag: f"tag-{1}" })
+        rs.push(Res { id: 2, tag: f"tag-{2}" })
+        let rmin = rs.iter() |> min()
+        let rmax = rs.iter() |> max()
+        let rsort = rs.iter() |> sorted()
+        let rrev = rs.iter() |> reversed()
+        let rgb = rs.iter() |> group_by(r => &r.tag)
+        let (ry, rn) = rs.iter() |> partition(r => r.id >= 2)
+        let rch = rs.iter() |> chunks(2) |> collect[List]()
+        let rwn = rs.iter() |> windows(2) |> collect[List]()
+        let rdd = rs.iter() |> dedup() |> collect[List]()
+        let ruq = rs.iter() |> unique() |> collect[List]()
+        let sep = Res { id: 0, tag: f"sep-{0}" }
+        let rip = rs.iter() |> intersperse(&sep) |> collect[List]()
+        let rhs = rs.iter() |> collect[HashSet]()
+        let rbs = rs.iter() |> collect[BTreeSet]()
+        let rfm = rs.iter() |> filter_map(r => if r.id > 1: Some(r) else: None) |> collect[List]()
+        let rz = words.iter().zip(rs.iter()) |> collect[List]()
+        let rzm = words.iter().zip(rs.iter()) |> collect[HashMap]()
+        assert(rmin.unwrap().id == 1 and rmax.unwrap().id == 3)
+        assert(rsort.len() == 3 and rrev.len() == 3 and rgb.len() == 3)
+        assert(ry.len() == 2 and rn.len() == 1 and rch.len() == 2 and rwn.len() == 2)
+        assert(rdd.len() == 3 and ruq.len() == 3 and rip.len() == 5)
+        assert(rhs.len() == 3 and rbs.len() == 3 and rfm.len() == 2)
+        assert(rz.len() == 3 and rzm.len() == 2)
+    // 3 elements in rs + 1 sep = 4 drops total
+    assert(RES_DROPS == 4)

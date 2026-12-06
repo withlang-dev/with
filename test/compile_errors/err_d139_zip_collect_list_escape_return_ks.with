@@ -1,9 +1,15 @@
 //! expect-error: returned ephemeral value may outlive its origin 'ks'
-// D139 Item 0: `zip |> collect[List]()` cannot return a `List` of views past
-// local source `ks`.
+// D139 Item 0 / D272: `zip |> collect[List]()` cannot return a `List[(&Res, i32)]`
+// of resource views past local source `ks`.
 
-fn escape_ks(vs: &List[i32]) -> List[(&str, &i32)]:
-    let ks: List[str] = ["a", "b"]
+type Res { n: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn escape_ks(vs: &List[i32]) -> List[(&Res, i32)]:
+    var ks: List[Res] = []
+    ks.push(Res { n: 1 })
+    ks.push(Res { n: 2 })
     ks.iter().zip(vs.iter()) |> collect[List]()
 
 fn main:

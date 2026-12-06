@@ -1,0 +1,15 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin 'rs'
+// A2 / D272: `filter_map` over `List[Res]` yields `Iter[&Res]` tied to `rs`;
+// collecting and returning `List[&Res]` past local `rs` is rejected statically.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn bad() -> List[&Res]:
+    var rs: List[Res] = []
+    rs.push(Res { id: 2 })
+    rs.iter() |> filter_map(r => if r.id > 1: Some(r) else: None) |> collect[List]()
+
+fn main:
+    let _ = bad()

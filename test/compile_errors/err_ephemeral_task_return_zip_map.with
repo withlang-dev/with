@@ -2,12 +2,18 @@
 
 use std.task
 
-async fn work(m: HashMap[&str, &isize]) -> str:
+type Res { name: str }
+impl Drop for Res:
+    move fn drop(): ()
+
+async fn work(m: HashMap[str, &Res]) -> str:
     f"{m.len()}"
 
 fn make_task() -> Task[str]:
     let ks = [f"alpha-{1}", f"beta-{2}"]
-    let vs = [10, 20]
+    var vs: List[Res] = []
+    vs.push(Res { name: f"r1" })
+    vs.push(Res { name: f"r2" })
     let got = ks.iter().zip(vs.iter()) |> collect[HashMap]()
     work(move got)
 
