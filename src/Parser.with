@@ -1796,6 +1796,8 @@ impl Parser:
 
         // Where clause
         parse_optional_where_clause()
+        let fn_where_start = last_where_start
+        let fn_where_count = last_where_count
         // §21.1 rule 1: the declared global write set, the last clause
         let global_writes = parse_optional_writes_clause()
 
@@ -1837,8 +1839,8 @@ impl Parser:
             pending_callconv = 0
         pool.add_fn_meta(fn_node, meta_flags, ret_type, params_start, param_count, final_tp_start, final_tp_count)
         pool.add_fn_param_pattern_meta(fn_node, last_param_pattern_start, last_param_pattern_count)
-        if last_where_count > 0:
-            pool.add_where_meta(fn_node, last_where_start, last_where_count)
+        if fn_where_count > 0:
+            pool.add_where_meta(fn_node, fn_where_start, fn_where_count)
         if pending_stack_size > 0:
             pool.state.fn_stack_sizes.insert(fn_node as i32, pending_stack_size)
             pending_stack_size = 0
@@ -3350,6 +3352,9 @@ impl Parser:
                 advance()
                 method_body = parse_braced_body()
 
+            if m_tp_count > 0 and method_body != 0:
+                emit_error("generic default methods on traits are not supported yet; use an `extend` block or free function instead")
+
             method_names.push(mname)
             method_param_starts.push(params_start)
             method_param_counts.push(param_count)
@@ -3521,6 +3526,8 @@ impl Parser:
             target_type_node = parse_optional_impl_target_args(type_name)
 
         parse_optional_where_clause()
+        let impl_where_start = last_where_start
+        let impl_where_count = last_where_count
 
         let construct = if is_extend != 0: "extend" else: "impl"
         let introducer_end = current_end()
@@ -3665,6 +3672,8 @@ impl Parser:
             let method_view_origins = parse_optional_from_clause()
 
             parse_optional_where_clause()
+            let method_where_start = last_where_start
+            let method_where_count = last_where_count
             // §21.1 rule 1: the declared global write set, the last clause
             let method_global_writes = parse_optional_writes_clause()
 
@@ -3697,6 +3706,8 @@ impl Parser:
             let meta_flags = flags + required_param_count * FN_META_REQUIRED_UNIT
             let final_m_tp_start = if m_tp_count > 0: m_tp_start else: 0
             pool.add_fn_meta(fn_node, meta_flags, ret_type, m_params_start, param_count, final_m_tp_start, m_tp_count)
+            if method_where_count > 0:
+                pool.add_where_meta(fn_node, method_where_start, method_where_count)
             apply_pending_fn_attrs(fn_node, method_global_writes, method_view_origins)
             pool.add_decl(fn_node)
             impl_seen_nodes[seen_idx] = fn_node as i32
@@ -3722,6 +3733,8 @@ impl Parser:
         // Store impl type params if present (blanket impl)
         if impl_tp_count > 0:
             pool.add_impl_type_params(impl_node, impl_tp_start, impl_tp_count)
+        if impl_where_count > 0:
+            pool.add_where_meta(impl_node, impl_where_start, impl_where_count)
 
         // Store impl target type node if generic (e.g., impl Trait for List[i32])
         if target_type_node != 0:

@@ -1,0 +1,89 @@
+//! expect-stdout: 0 1 2 none
+//! expect-stdout: 0 1 2 0 1
+//! expect-stdout: a b c
+//! expect-stdout: x y z
+// #2541: `match` on a mutable place projects an aggregate payload in place,
+// even when the payload is a plain-bits struct like `Counter` or `ListIter`.
+type Counter { n: i32, limit: i32 }
+impl Iter[i32] for Counter:
+    mut fn next() -> Option[i32]:
+        if self.n >= self.limit: return None
+        let v = self.n
+        self.n += 1
+        Some(v)
+
+type Holder { current: Option[Counter] }
+impl Holder:
+    mut fn step() -> Option[i32]:
+        match self.current:
+            Some(c) => c.next()
+            None => None
+
+type GenericFlat[T, U, C, I] { inner: I, f: fn(T) -> C, current: Option[C] }
+impl[T, U, C: Iter[U], I: Iter[T]] Iter[U] for GenericFlat[T, U, C, I]:
+    mut fn next() -> Option[U]:
+        loop:
+            match self.current:
+                Some(c) =>
+                    match c.next():
+                        Some(v) => return Some(v)
+                        None => self.current = None
+                None =>
+                    match self.inner.next():
+                        None => return None
+                        Some(x) => self.current = Some((self.f)(x))
+
+fn make_flat[T, U, C: Iter[U], I: Iter[T]](inner: I, f: fn(T) -> C) -> GenericFlat[T, U, C, I]:
+    GenericFlat { inner, f, current: None }
+
+type Tok { label: str }
+
+fn make_counter(limit: i32) -> Counter:
+    Counter { n: 0, limit }
+
+fn make_toks(s: str) -> ListIntoIter[Tok]:
+    let xs: List[Tok] = [Tok { label: s }]
+    xs.into_iter()
+
+fn main:
+    var h = Holder { current: Some(Counter { n: 0, limit: 3 }) }
+    let a = h.step().unwrap()
+    let b = h.step().unwrap()
+    let c = h.step().unwrap()
+    let d = match h.step():
+        Some(_) => "some"
+        None => "none"
+    print(f"{a} {b} {c} {d}")
+
+    let limits: List[i32] = [3, 2]
+    var gf = make_flat(limits.into_iter(), make_counter)
+    let out: List[str] = []
+    var steps = 0
+    loop:
+        if steps >= 10: break
+        steps += 1
+        match gf.next():
+            Some(v) => out.push(f"{v}")
+            None => break
+    print(f"{out[0]} {out[1]} {out[2]} {out[3]} {out[4]}")
+
+    let names: List[str] = ["a", "b", "c"]
+    var gf2 = make_flat(names.into_iter(), make_toks)
+    let out2: List[str] = []
+    loop:
+        match gf2.next():
+            Some(tok) => out2.push(tok.label)
+            None => break
+    print(f"{out2[0]} {out2[1]} {out2[2]}")
+
+    let words: List[str] = ["x", "y", "z"]
+    var iter_box: Option[ListIter[str]] = Some(words.iter())
+    let out3: List[str] = []
+    loop:
+        match iter_box:
+            Some(cur) =>
+                match cur.next():
+                    Some(w) => out3.push(w)
+                    None => break
+            None => break
+    print(f"{out3[0]} {out3[1]} {out3[2]}")

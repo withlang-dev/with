@@ -12252,10 +12252,10 @@ impl MirBuilder:
         if pk == NodeKind.NK_PAT_IDENT:
             let sym = ast.get_data0(pat_node as NodeId)
             let bind_ty = place_local_type(scrutinee_place)
-            // D144: Sema judged this binding a view of the payload's place
-            // (an observed subject, not plain bits): it is the place, never
+            // D144/#2541: Sema judged this binding a view of the payload's place
+            // (an observed subject, non-scalar payload): it is the place, never
             // a copy of it, so a mutating call through it writes the field.
-            if pattern_subject_observed != 0 and sema.pattern_place_bindings.contains(pat_node) and not copy_is_bits(bind_ty):
+            if pattern_subject_observed != 0 and sema.pattern_place_bindings.contains(pat_node):
                 bind_alias_place(sym, scrutinee_place, bind_ty)
                 return out
             let local_id = body.new_local(bind_ty, pattern_bind_mut, sym, 1)
@@ -12557,13 +12557,16 @@ impl MirBuilder:
             let sym = ast.get_data0(expr as NodeId)
             if lookup_local(sym) < 0 and lookup_alias_place(sym) < 0:
                 return -1
-        else if kind != NodeKind.NK_FIELD_ACCESS and kind != NodeKind.NK_INDEX:
+        else if kind == NodeKind.NK_FIELD_ACCESS:
+            if is_enum_variant_path(expr) or sema.vector_ops.contains(expr):
+                return -1
+        else if kind != NodeKind.NK_INDEX:
             return -1
         let ty = expr_type(expr)
-        if ty == 0 or copy_is_bits(ty):
+        if ty == 0:
             return -1
         let tk = sema.get_type_kind(sema.resolve_alias(ty as TypeId))
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
+        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR or tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_VOID or tk == TypeKind.TY_FN or tk == TypeKind.TY_EXTERN_FN or tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK or tk == TypeKind.TY_NEVER:
             return -1
         lower_expr_place(expr)
 

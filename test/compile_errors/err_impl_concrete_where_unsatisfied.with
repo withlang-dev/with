@@ -1,0 +1,17 @@
+//! expect-check-fail: does not implement trait 'Describable'
+
+trait Describable:
+    fn describe(self: &Self) -> str
+
+trait Showable:
+    fn show(self: &Self) -> str
+
+type Pair { a: i32, b: i32 }
+
+impl Showable for Pair where Pair: Describable:
+    fn show() -> str:
+        "pair"
+
+fn main:
+    let p = Pair { a: 1, b: 2 }
+    print(p.show())

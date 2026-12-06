@@ -1,0 +1,18 @@
+//! expect-check-fail: unsupported associated type projection
+// Bug 3: associated-type projection `T.Out` on a primitive type must fail
+// cleanly at check with a diagnostic, never crash in MIR or substitute void/i32.
+trait Mat:
+    type Out
+    fn mat(self: &Self) -> Self.Out
+
+impl Mat for i32:
+    type Out = i32
+    fn mat() -> i32: self
+
+fn take_mat[T: Mat](x: T) -> T.Out:
+    x.mat()
+
+fn main:
+    let x: i32 = 42
+    let v = take_mat(x)
+    print(f"{v}")

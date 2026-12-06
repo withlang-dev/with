@@ -1,0 +1,12 @@
+//! expect-check-fail: does not implement trait 'Ord'
+// Bug 1: `where` clause on an `impl` method must be recorded and enforced.
+type NoOrd { v: i32 }
+type MyBox[T] { val: T }
+
+impl[T] MyBox[T]:
+    fn sort_it() -> i32 where T: Ord:
+        1
+
+fn main:
+    let b = MyBox { val: NoOrd { v: 1 } }
+    print(f"{b.sort_it()}")

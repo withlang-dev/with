@@ -1,0 +1,21 @@
+//! expect-check-fail: cannot mutate through read-only view
+// #2541: calling a mutating method on a plain-bits aggregate payload matched
+// from an immutable place must be rejected, never silently mutate a copy.
+type Counter { n: i32, limit: i32 }
+impl Counter:
+    mut fn next() -> Option[i32]:
+        if self.n >= self.limit: return None
+        let v = self.n
+        self.n += 1
+        Some(v)
+
+type Holder { current: Option[Counter] }
+impl Holder:
+    fn read_only() -> Option[i32]:
+        match self.current:
+            Some(c) => c.next()
+            None => None
+
+fn main:
+    let h = Holder { current: Some(Counter { n: 0, limit: 3 }) }
+    let _ = h.read_only()

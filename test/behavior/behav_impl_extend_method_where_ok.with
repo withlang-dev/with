@@ -1,0 +1,18 @@
+//! expect-stdout: 10 20 30
+// Bug 1: `where` clause on `impl` and `extend` methods compiles and runs
+// when the bound is satisfied (both impl-param bounds and method-param bounds).
+type MyBox[T] { val: T }
+
+impl[T] MyBox[T]:
+    fn check_ord() -> i32 where T: Ord:
+        10
+    fn pair_ord[U](other: U) -> i32 where T: Ord, U: Ord:
+        30
+
+extend MyBox[T]:
+    fn ext_ord() -> i32 where T: Ord:
+        20
+
+fn main:
+    let b = MyBox { val: 42 }
+    print(f"{b.check_ord()} {b.ext_ord()} {b.pair_ord(7)}")
