@@ -3737,8 +3737,27 @@ impl Sema:
     // (comp_resolved) and every function taken as a value, from the function
     // being checked (0: top level).
     mut fn note_call_resolution(node: i32, fn_sym: i32):
+        if comp_resolved.contains(node):
+            let prev_sym: i32 = comp_resolved.get(node).unwrap()
+            if prev_sym != 0 and prev_sym != fn_sym:
+                let prev_head = call_alt_target_head.get(node) ?? -1
+                call_alt_target_head.insert(node, call_alt_target_syms.len())
+                call_alt_target_syms.push(prev_sym)
+                call_alt_target_next.push(prev_head)
         comp_resolved.insert(node, fn_sym)
         note_call_edge(fn_sym, node)
+
+    mut fn call_alt_targets_may_suspend(node: i32) -> bool:
+        var idx = call_alt_target_head.get(node) ?? -1
+        while idx >= 0:
+            let sym = call_alt_target_syms[idx]
+            if suspend_facts_settling != 0:
+                if call_target_may_suspend(sym):
+                    return true
+            else if fn_symbol_may_suspend(sym):
+                return true
+            idx = call_alt_target_next[idx]
+        false
 
     mut fn note_call_edge(fn_sym: i32, node: i32):
         if fn_sym == 0: return
@@ -9988,6 +10007,8 @@ impl Sema:
             if comp_resolved.contains(node):
                 if fn_symbol_may_suspend(comp_resolved.get(node).unwrap()):
                     return suspension_site(node)
+            if call_alt_targets_may_suspend(node):
+                return suspension_site(node)
             // #1985: a callable value, a `dyn` method, or a callable argument.
             if suspend_facts_settling != 0 and call_suspends_through_callable(node, false):
                 return suspension_site(node)
@@ -10042,6 +10063,8 @@ impl Sema:
             // `x |> f` calls its stage (d0 = the piped value, d1 = the stage):
             // the stage's resolved callee may suspend like any call's (#916).
             if comp_resolved.contains(node) and fn_symbol_may_suspend(comp_resolved.get(node).unwrap()):
+                return suspension_site(node)
+            if call_alt_targets_may_suspend(node):
                 return suspension_site(node)
             if pipeline_method_calls.contains(node) and fn_symbol_may_suspend(pipeline_method_calls.get(node).unwrap()):
                 return suspension_site(node)
@@ -23500,7 +23523,10 @@ impl Sema:
         true
 
     fn range_iter_fn_name(range_type: i32) -> str:
-        if get_type_d1(resolve_alias(range_type as TypeId)) != 0: "range_iter_inclusive" else: "range_iter"
+        var res = resolve_alias(range_type as TypeId)
+        if get_type_kind(res) == TypeKind.TY_REF:
+            res = resolve_alias(get_type_d0(res) as TypeId)
+        if get_type_d1(res) != 0: "range_iter_inclusive" else: "range_iter"
 
     fn receiver_is_range(recv_type: i32) -> bool:
         if recv_type == 0: return false
@@ -23508,6 +23534,43 @@ impl Sema:
         if get_type_kind(resolved) == TypeKind.TY_REF:
             resolved = resolve_alias(get_type_d0(resolved) as TypeId)
         get_type_kind(resolved) == TypeKind.TY_RANGE
+
+    // Stage D (§13.2a, D65): single owner for built-in sequence `IntoIter`
+    // conformance (`[]T`, `&[]T`, `&[T; N]`, and steppable `Range[T]` /
+    // `&Range[T]` / `RangeInclusive[T]` / `&RangeInclusive[T]`).
+    fn builtin_seq_implements_into_iter(tid: i32) -> bool:
+        if tid == 0: return false
+        let res = resolve_alias(tid as TypeId)
+        let is_ref = get_type_kind(res) == TypeKind.TY_REF and get_type_d1(res) == 0
+        let inner = if is_ref: resolve_alias(get_type_d0(res) as TypeId) else: res
+        let tk = get_type_kind(inner)
+        if tk == TypeKind.TY_SLICE: return true
+        if tk == TypeKind.TY_ARRAY and is_ref: return true
+        if tk == TypeKind.TY_RANGE:
+            let elem = get_type_d0(inner)
+            return elem != 0 and is_plain_numeric_type(elem)
+        false
+
+    mut fn builtin_seq_into_iter_info(tid: i32) -> BuiltinSeqIntoIter:
+        if tid == 0: return builtin_seq_into_iter_none()
+        let res = resolve_alias(tid as TypeId)
+        let is_ref = get_type_kind(res) == TypeKind.TY_REF and get_type_d1(res) == 0
+        let inner = if is_ref: resolve_alias(get_type_d0(res) as TypeId) else: res
+        let tk = get_type_kind(inner)
+        if tk == TypeKind.TY_SLICE or (tk == TypeKind.TY_ARRAY and is_ref):
+            let elem = get_type_d0(inner)
+            let si_sym = pool_lookup_symbol("SliceIter")
+            if elem == 0 or si_sym <= 0: return builtin_seq_into_iter_none()
+            let view_elem = ensure_exact_type(TypeKind.TY_REF, elem, 0, 0) as i32
+            let iter_ty = ensure_generic_inst_type(si_sym, [elem], 1) as i32
+            return BuiltinSeqIntoIter { ok: true, elem_ty: view_elem, iter_ty, fn_name: "slice_iter" }
+        if tk == TypeKind.TY_RANGE:
+            let elem = get_type_d0(inner)
+            let ri_sym = pool_lookup_symbol("RangeIter")
+            if elem == 0 or ri_sym <= 0 or not is_plain_numeric_type(elem): return builtin_seq_into_iter_none()
+            let iter_ty = ensure_generic_inst_type(ri_sym, [elem], 1) as i32
+            return BuiltinSeqIntoIter { ok: true, elem_ty: elem, iter_ty, fn_name: range_iter_fn_name(inner as i32) }
+        builtin_seq_into_iter_none()
 
     // D142: the std free-function iterator (`slice_iter`, `range_iter`) a
     // `for` or `|>` over a built-in sequence steps, recorded under
@@ -29758,19 +29821,13 @@ impl Sema:
             resolved = resolve_alias(get_type_d0(resolved) as TypeId)
         get_type_kind(resolved) == TypeKind.TY_ARRAY
 
-    // #3747 (D267 Phase 2): all 46 ordinary iterator stages now live in
-    // `extend[T] Iter[T]:` blocks resolved via `select_extension_method_for_type`.
-    // Only `collect` target dispatch (Sub-question A2, until `FromIter`) and
-    // the temporary `flatten` views/into fallback (until Stage D) remain here.
+    // #3747 (D267 Phase 2): all 46 ordinary iterator stages and `flatten` /
+    // `flat_map` now live in `extend[...] Iter[...]:` blocks resolved via
+    // `select_extension_method_for_type`. Only `collect` target dispatch
+    // (until `FromIter`) remains here.
     fn std_iter_adapter_fn(name: &str) -> i32:
         if name == "collect":
             let fn_sym = pool_lookup_symbol("iter_collect")
-            if fn_sym > 0:
-                let fn_node = generic_fn_node_for_symbol(fn_sym)
-                if fn_node != 0 and fn_symbol_source_path(fn_sym).ends_with("std/collections.with"):
-                    return fn_node
-        if name == "flatten":
-            let fn_sym = pool_lookup_symbol("iter_flatten_into")
             if fn_sym > 0:
                 let fn_node = generic_fn_node_for_symbol(fn_sym)
                 if fn_node != 0 and fn_symbol_source_path(fn_sym).ends_with("std/collections.with"):
@@ -29788,6 +29845,13 @@ impl Sema:
         // #2544 (§4.7): a range's `iter()` is std's range_iter.
         if name == "iter" and receiver_is_range(recv_type):
             return generic_fn_node_for_symbol(pool_lookup_symbol(range_iter_fn_name(recv_type)))
+        // Stage D (§13.2a): built-in sequences (`[]T`, `&[]T`, `&[T; N]`,
+        // steppable `Range[T]` / `&Range[T]`) satisfy `IntoIter` via `slice_iter`
+        // / `range_iter`.
+        if name == "into_iter":
+            let bseq = builtin_seq_into_iter_info(recv_type)
+            if bseq.ok:
+                return generic_fn_node_for_symbol(pool_lookup_symbol(bseq.fn_name))
         let fn_node = std_iter_adapter_fn(name)
         if fn_node == 0:
             return 0
@@ -29803,9 +29867,8 @@ impl Sema:
                 owner = canon
         if lookup_method_fn(owner, method) != 0 or lookup_generic_method_fn(owner, method) != 0 or lookup_method_sig(owner, method) >= 0:
             return 0
-        // A visible extension (e.g. `extend[C: Iter[U], U] Iter[C]: flatten` or
-        // a user's own `extend[T] Iter[T]: collect`) takes precedence over the
-        // temporary fallback.
+        // A visible extension (e.g. a user's own `extend[T] Iter[T]: collect`)
+        // takes precedence over the temporary fallback.
         if select_extension_method_for_type(recv_type, method).status != 0:
             return 0
         let next_sym = pool_lookup_symbol("next")
@@ -29816,17 +29879,21 @@ impl Sema:
             return 0
         fn_node
 
-    // `recv.<name>(args)` on an Iter[T] implementor: the call
-    // `iter_<name>(recv, args)` (user_iter_adapter_fn), typed as
-    // check_generic_pipeline_call types `recv |> stage(args)`. The
-    // receiver is an ordinary by-value argument (receiver_arg_call_nodes).
+    // `recv.<name>(args)` on an Iter[T] implementor (or built-in sequence
+    // `.iter()` / `.into_iter()`): the call `iter_<name>(recv, args)`
+    // (`user_iter_adapter_fn`). The receiver is an ordinary by-value argument
+    // (`receiver_arg_call_nodes`).
     mut fn check_user_iter_method(node: i32, expr: i32, recv_type: i32, field: i32, extra_start: i32, arg_count: i32) -> i32:
+        let name_text = with_str_clone_ref(pool_resolve(field))
         var fn_name: str =
-            if (receiver_is_slice(recv_type) or receiver_is_array(recv_type)) and pool_resolve(field) == "iter": "slice_iter"
-            else if receiver_is_range(recv_type) and pool_resolve(field) == "iter":
+            if name_text == "into_iter":
+                let bseq = builtin_seq_into_iter_info(recv_type)
+                if bseq.ok: bseq.fn_name else: "iter_into_iter"
+            else if (receiver_is_slice(recv_type) or receiver_is_array(recv_type)) and name_text == "iter": "slice_iter"
+            else if receiver_is_range(recv_type) and name_text == "iter":
                 if refuse_unsteppable_range(recv_type, node): return 0
                 range_iter_fn_name(recv_type)
-            else: "iter_" ++ pool_resolve(field)
+            else: "iter_" ++ name_text
         // `collect[HashSet]` / `collect[BTreeSet]` / etc. name their own
         // builders (check_pipeline recorded the bracket's target).
         if field == syms.collect:
@@ -29835,41 +29902,24 @@ impl Sema:
             else if user_collect_target == syms.hashmap: fn_name = "iter_collect_hashmap"
             else if user_collect_target == syms.btreemap: fn_name = "iter_collect_btreemap"
             else if user_collect_target == pool_lookup_symbol("String"): fn_name = "iter_collect_string"
-        // §13.3: `flatten` dispatches by its element type (dedicated follow-up
-        // brief outside A1+A2, D272): views of Lists read their Copy elements
-        // out, an Iter element yields its own, a collection moves them out.
-        let name_text = with_str_clone_ref(pool_resolve(field))
-        if name_text == "flatten":
-            let el = user_iter_element_type(recv_type)
-            let el_resolved = if el != 0: resolve_alias(el as TypeId) else: 0 as TypeId
-            let el_is_view = el != 0 and get_type_kind(el_resolved) == TypeKind.TY_REF and get_type_d1(el_resolved) == 0
-            let pointee = if el_is_view: get_type_d0(el_resolved) else: 0
-            if el != 0:
-                let iter_sym = pool_lookup_symbol("Iter")
-                let into_sym = pool_lookup_symbol("IntoIter")
-                let pointee_resolved = if pointee != 0: resolve_alias(pointee as TypeId) else: 0 as TypeId
-                if el_is_view and pointee != 0 and get_type_kind(pointee_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(pointee_resolved as i32) == syms.list:
-                    let inner = get_generic_inst_arg(pointee_resolved as i32, 0)
-                    if is_copy(inner as TypeId) == 0:
-                        emit_error(f"`flatten` over views of `{type_name(pointee)}` cannot copy their `{type_name(inner)}` elements out (D22 §6.2 copies a Copy view): spell the copy, `map(it.clone())`", node)
-                        return 0
-                    fn_name = "iter_flatten_views"
-                else if iter_sym != 0 and type_implements_trait(el, iter_sym):
-                    fn_name = "iter_flatten"
-                else if into_sym != 0 and type_implements_trait(el, into_sym):
-                    fn_name = "iter_flatten_into"
-                else:
-                    emit_error(f"`flatten` over elements of `{type_name(el)}`: an element must be an iterator or a collection (§13.3)", node)
-                    return 0
         var arg_types: List[i32] = []
         let arg_nodes: List[i32] = []
         let deferred: List[i32] = []
         var first_arg_ty = recv_type
-        if fn_name == "slice_iter" and receiver_is_array(recv_type):
-            var arr_res = resolve_alias(recv_type as TypeId)
-            if get_type_kind(arr_res) == TypeKind.TY_REF:
-                arr_res = resolve_alias(get_type_d0(arr_res) as TypeId)
-            first_arg_ty = ensure_exact_type(TypeKind.TY_SLICE, get_type_d0(arr_res), 0, 0) as i32
+        if fn_name == "slice_iter":
+            var seq_res = resolve_alias(recv_type as TypeId)
+            if get_type_kind(seq_res) == TypeKind.TY_REF:
+                seq_res = resolve_alias(get_type_d0(seq_res) as TypeId)
+            if get_type_kind(seq_res) == TypeKind.TY_ARRAY:
+                first_arg_ty = ensure_exact_type(TypeKind.TY_SLICE, get_type_d0(seq_res), 0, 0) as i32
+            else if get_type_kind(seq_res) == TypeKind.TY_SLICE:
+                first_arg_ty = seq_res as i32
+        else if fn_name == "range_iter" or fn_name == "range_iter_inclusive":
+            var rng_res = resolve_alias(recv_type as TypeId)
+            if get_type_kind(rng_res) == TypeKind.TY_REF:
+                rng_res = resolve_alias(get_type_d0(rng_res) as TypeId)
+            if get_type_kind(rng_res) == TypeKind.TY_RANGE:
+                first_arg_ty = rng_res as i32
         arg_types.push(first_arg_ty)
         arg_nodes.push(expr)
         for ai in 0..arg_count:
@@ -29894,30 +29944,15 @@ impl Sema:
             return 0
         if deferred.len() > 0:
             arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, deferred, arg_types, arg_nodes, node)
-        // `flat_map` over a function that builds a collection (`s.split(" ")`
-        // is a `List[str]`): the collection moves in and its elements move
-        // out (IntoIter), std's iter_flat_map_into; one that yields an
-        // iterator is iter_flat_map.
-        if name_text == "flat_map" and arg_types.len() >= 2:
-            let f_resolved = resolve_alias(arg_types[1] as TypeId)
-            if get_type_kind(f_resolved) == TypeKind.TY_FN:
-                let built = get_type_d2(f_resolved)
-                let iter_sym = pool_lookup_symbol("Iter")
-                let into_sym = pool_lookup_symbol("IntoIter")
-                if built != 0 and into_sym != 0 and type_implements_trait(built, into_sym) and (iter_sym == 0 or type_implements_trait(built, iter_sym) == false):
-                    fn_sym = pool_lookup_symbol("iter_flat_map_into")
-                    fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
-                    if fn_node == 0:
-                        return 0
         resolved_generic_call_nodes.insert(node, fn_node)
         let ret = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, arg_count + 1, node)
         if ret == 0:
             return 0
         // Every adapter takes its iterator by value: the receiver is consumed.
         // An iterable the stage iterates (D142, D186, D266) or a spelled
-        // `.iter()` on a slice/fixed array (`slice_iter`, #3738) is observed;
-        // only the temporary iterator it produces is consumed.
-        let observing_recv = pipeline_implicit_iter.contains(node) or fn_name == "slice_iter"
+        // `.iter()`/`.into_iter()` on a slice/fixed array (`slice_iter`, #3738)
+        // or `&Range` is observed; only the temporary iterator it produces is consumed.
+        let observing_recv = pipeline_implicit_iter.contains(node) or fn_name == "slice_iter" or ((fn_name == "range_iter" or fn_name == "range_iter_inclusive") and get_type_kind(resolve_alias(recv_type as TypeId)) == TypeKind.TY_REF)
         if not observing_recv:
             note_place_effect(expr, EFF_CONSUME)
         var ai = 0
@@ -30220,44 +30255,6 @@ impl Sema:
             arg_types[ai] = ty
             if fn_tp_count > 0 and pi < param_count and ty != 0:
                 callable_fn_args.push(ai)
-
-        // Temporary Stage-D redirect: `std.collections`'s `flat_map` with a
-        // callback returning a collection (`IntoIter`, e.g. `s.split(" ")` ->
-        // `List[str]`) routes to `iter_flat_map_into` until Stage D unifies it.
-        if not is_qualified and name_text == "flat_map" and ext.ext_path.ends_with("std/collections.with") and arg_types.len() >= 1 and arg_types[0] != 0:
-            let f_res = resolve_alias(arg_types[0] as TypeId)
-            if get_type_kind(f_res) == TypeKind.TY_FN:
-                let built = get_type_d2(f_res)
-                let iter_sym = pool_lookup_symbol("Iter")
-                let into_sym = pool_lookup_symbol("IntoIter")
-                if built != 0 and into_sym != 0 and type_implements_trait(built, into_sym) and (iter_sym == 0 or type_implements_trait(built, iter_sym) == false):
-                    let fm_sym = pool_lookup_symbol("iter_flat_map_into")
-                    let fm_arg_types = [recv_type]
-                    let fm_arg_nodes = [recv_expr]
-                    for (fmi, fty) in arg_types.enumerate():
-                        fm_arg_types.push(fty)
-                        fm_arg_nodes.push(arg_nodes[fmi])
-                    generic_subst_param_syms = saved_syms
-                    generic_subst_type_ids = saved_tys
-                    generic_subst_fixed_count = saved_fixed
-                    let fm_argc: i32 = (1 + arg_types.len()) as i32
-                    let fm_node = select_generic_fn_node(fm_sym, fm_arg_types, fm_argc, node)
-                    if fm_node == 0:
-                        return 0
-                    resolved_generic_call_nodes.insert(node, fm_node)
-                    let fm_ret = check_generic_call(fm_sym, fm_node, fm_arg_types, fm_arg_nodes, fm_argc, node)
-                    if fm_ret == 0:
-                        return 0
-                    if not pipeline_implicit_iter.contains(node):
-                        note_place_effect(recv_expr, EFF_CONSUME)
-                        mark_moved_if_consumed(recv_expr)
-                    for (fmi, fnode) in fm_arg_nodes.enumerate():
-                        if fmi > 0 and fnode > 0:
-                            mark_moved_if_consumed(fnode)
-                    note_call_resolution(node, fm_sym)
-                    receiver_arg_call_nodes.insert(node, 1)
-                    typed_expr_types.insert(node, fm_ret)
-                    return fm_ret
 
         if fn_tp_count > 0:
             for ai in callable_fn_args:
@@ -36297,6 +36294,12 @@ impl Sema:
         if generator_state_yield_types.contains(gen_state) and pool_resolve(trait_sym) == "Gen" and trait_arg_count == 1:
             bind_type_params_from_type_expr(trait_args[0], generator_state_yield_types.get(gen_state).unwrap(), tp_start, tp_count, err_node, 0)
             return
+        // Stage D (§13.2a): built-in sequences satisfy IntoIter[Elem].
+        if pool_resolve(trait_sym) == "IntoIter" and trait_arg_count == 1:
+            let bseq = builtin_seq_into_iter_info(arg_tid)
+            if bseq.ok:
+                bind_type_params_from_type_expr(trait_args[0], bseq.elem_ty, tp_start, tp_count, err_node, 0)
+                return
         for pass in 0..2:
             for di in 0..ast.decl_count():
                 let decl = ast.get_decl(di)
@@ -37019,6 +37022,8 @@ impl Sema:
         // `T` does, uniformly for primitive and structured views.
         if observing_trait_through_reference(resolved, trait_sym):
             return type_implements_trait(get_type_d0(resolved), trait_sym)
+        if pool_resolve(trait_sym) == "IntoIter" and builtin_seq_implements_into_iter(resolved as i32):
+            return true
         if get_type_kind(resolved) == TypeKind.TY_REF:
             return select_trait_impl_for_ref(resolved as i32, trait_sym) != 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
@@ -37052,6 +37057,8 @@ impl Sema:
             return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
         if observing_trait_through_reference(resolved, trait_sym):
             return type_implements_trait_frozen(get_type_d0(resolved), trait_sym)
+        if pool_resolve(trait_sym) == "IntoIter" and builtin_seq_implements_into_iter(resolved as i32):
+            return true
         if get_type_kind(resolved) == TypeKind.TY_REF:
             return select_trait_impl_for_ref_frozen(resolved as i32, trait_sym) != 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
@@ -37996,6 +38003,10 @@ impl Sema:
         if at_local_idx < 0:
             return 0
         let assoc_text = pool_resolve(assoc_sym)
+        if pool_resolve(trait_sym) == "IntoIter" and assoc_text == "Iter":
+            let bseq = builtin_seq_into_iter_info(concrete_tid)
+            if bseq.ok:
+                return bseq.iter_ty
         for pass in 0..2:
             for di in 0..ast.decl_count():
                 let decl = ast.get_decl(di)
@@ -47801,6 +47812,11 @@ impl Sema:
         if generator_state_yield_types.contains(gen_state) and pool_resolve(trait_key) == "Gen":
             out.push(generator_state_yield_types.get(gen_state).unwrap())
             return out
+        if pool_resolve(trait_key) == "IntoIter":
+            let bseq = builtin_seq_into_iter_info(recv_ty)
+            if bseq.ok:
+                out.push(bseq.elem_ty)
+                return out
         for pass in 0..2:
             for di in 0..ast.decl_count():
                 let decl = ast.get_decl(di)
@@ -47962,6 +47978,16 @@ impl Sema:
         generic_subst_type_ids = saved_tys
         generic_subst_fixed_count = saved_fixed
         ok
+
+type BuiltinSeqIntoIter {
+    ok: bool,
+    elem_ty: i32,
+    iter_ty: i32,
+    fn_name: str,
+}
+
+fn builtin_seq_into_iter_none() -> BuiltinSeqIntoIter:
+    BuiltinSeqIntoIter { ok: false, elem_ty: 0, iter_ty: 0, fn_name: "" }
 
 type ExtMethodMatch {
     status: i32,

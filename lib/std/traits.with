@@ -924,9 +924,8 @@ impl[T, I: Iter[T]] Iter[T] for Stepped[T, I]:
             skipped += 1
         self.inner.next()
 
-// `it.flat_map(f)` lives in std.collections (FlatMapped, FlatMappedInto):
-// it holds the iterator being drained in a List, which the core prelude
-// that loads this module does not have.
+// `it.flat_map(f)` and `it.flatten()` live in std.collections (`FlatMapped`,
+// `Flattened`) alongside the rest of the §13.3 adapter extensions.
 
 /// `l.zip_with(r, f)`: `f` over the pairs, as long as both have elements.
 pub type ZippedWith[A, B, V, L, R] { l: L, r: R, f: fn(A, B) -> V }

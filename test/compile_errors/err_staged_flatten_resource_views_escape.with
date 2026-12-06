@@ -1,0 +1,26 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin 'groups'
+// D273 Stage D: returning `groups |> flatten`, `groups |> flatten |> collect[List]()`,
+// or `groups |> flat_map(g => g)` from a function holding local `groups: List[List[Tok]]`
+// must all be rejected because all three are ephemeral views borrowing `groups`.
+
+resource type Tok { id: i32 }
+
+impl Drop for Tok:
+    move fn drop(): ()
+
+fn bad_flatten_iter() -> Flattened[&List[Tok], &Tok, ListIter[List[Tok]]]:
+    let groups: List[List[Tok]] = [[Tok { id: 1 }]]
+    groups |> flatten
+
+fn bad_flatten_collect() -> List[&Tok]:
+    let groups: List[List[Tok]] = [[Tok { id: 1 }]]
+    groups |> flatten |> collect[List]()
+
+fn bad_flat_map_iter() -> FlatMapped[&List[Tok], &Tok, &List[Tok], ListIter[List[Tok]]]:
+    let groups: List[List[Tok]] = [[Tok { id: 1 }]]
+    groups |> flat_map(g => g)
+
+fn main:
+    let _ = bad_flatten_iter()
+    let _ = bad_flatten_collect()
+    let _ = bad_flat_map_iter()

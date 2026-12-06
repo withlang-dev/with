@@ -1988,6 +1988,11 @@ type Sema {
     // For-comprehension resolved variants: node → resolved variant sym.
     // Maps _Payload/_Empty marker nodes to Some/None or Ok/Err.
     comp_resolved: HashMap[i32, i32, Minted],
+    // Earlier resolved callee symbols when a generic body's call node is
+    // specialized multiple times (#2019/#2511 suspension propagation).
+    call_alt_target_head: HashMap[i32, isize, Minted],
+    call_alt_target_syms: List[i32],
+    call_alt_target_next: List[isize],
     // §9.7 (#823): the or-patterns whose alternatives bind names, and while
     // a later alternative is checked, the first alternative's bindings
     // [start, end) and those this alternative has bound so far.
@@ -4585,6 +4590,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         no_await_guard_scope_depth: 0,
         no_suspend_scope_depth: 0,
         comp_resolved: sema_new_map_i32_i32(),
+        call_alt_target_head: [:],
+        call_alt_target_syms: [],
+        call_alt_target_next: [],
         or_binding_patterns: sema_new_map_i32_i32(),
         or_shared_start: -1,
         or_shared_end: -1,
