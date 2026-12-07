@@ -13,18 +13,18 @@ fn name_of(seed: u64) -> str:
     let odd = xs_mod(r >> 8, 8) == 0
     for i in 0..n:
         r = xs_next(r)
-        if odd and i == 1: s.push_byte(if xs_mod(r, 2) == 0: 34 else: 92)
-        else: s.push_byte((97 + xs_mod(r, 26)) as u8)
+        if odd and i == 1: s.push_str(if xs_mod(r, 2) == 0: "\"" else: "\\")
+        else: s.push_char((97 + xs_mod(r, 26)) as u32)
     s.to_str()
 
 fn sku_of(seed: u64) -> str:
     var s = StringBuilder.new()
     var r = xs_next(seed)
-    s.push_byte((65 + xs_mod(r, 26)) as u8)
-    s.push_byte((65 + xs_mod(r >> 8, 26)) as u8)
+    s.push_char((65 + xs_mod(r, 26)) as u32)
+    s.push_char((65 + xs_mod(r >> 8, 26)) as u32)
     for _ in 0..4:
         r = xs_next(r)
-        s.push_byte((48 + xs_mod(r, 10)) as u8)
+        s.push_char((48 + xs_mod(r, 10)) as u32)
     s.to_str()
 
 fn make_items(seed: u64, n: i64) -> Vec[Item]:
@@ -38,7 +38,7 @@ fn make_items(seed: u64, n: i64) -> Vec[Item]:
 impl Renderer:
     mut fn integer(v: i64):
         if v == 0:
-            self.out.push_byte(48)
+            self.out.push_str("0")
             return
         var d = v
         var digits: [u8; 24] = [0; 24]
@@ -49,15 +49,15 @@ impl Renderer:
             d /= 10
         while n > 0:
             n -= 1
-            self.out.push_byte(digits[n])
+            self.out.push_char(digits[n] as u32)
 
     mut fn string(s: &str):
-        self.out.push_byte(34)
+        self.out.push_str("\"")
         for i in 0..s.len():
             let c = s.byte_at(i) as u8
-            if c == 34 or c == 92: self.out.push_byte(92)
-            self.out.push_byte(c)
-        self.out.push_byte(34)
+            if c == 34 or c == 92: self.out.push_str("\\")
+            self.out.push_char(c as u32)
+        self.out.push_str("\"")
 
     mut fn render(response: &Response):
         self.out.push_str("{\"id\":")
@@ -68,7 +68,7 @@ impl Renderer:
         var total: i64 = 0
         var first = true
         for item in response.items:
-            if not first: self.out.push_byte(44)
+            if not first: self.out.push_str(",")
             first = false
             self.out.push_str("{\"sku\":")
             self.string(item.sku)
@@ -76,11 +76,11 @@ impl Renderer:
             self.integer(item.qty)
             self.out.push_str(",\"price\":")
             self.integer(item.price)
-            self.out.push_byte(125)
+            self.out.push_str("}")
             total += item.qty * item.price
         self.out.push_str("],\"total\":")
         self.integer(total)
-        self.out.push_byte(125)
+        self.out.push_str("}")
 
 fn handle(seed: u64) -> (u64, i64):
     let r = xs_next(seed)

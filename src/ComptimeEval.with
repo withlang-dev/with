@@ -2607,18 +2607,6 @@ impl ComptimeEvaluator:
             if updated.kind != ComptimeValueKind.CV_STRING_BUILDER:
                 return comptime_control_error()
             return rebind_collection_receiver(recv_node, updated, node)
-        if method == "push_byte":
-            if arg_count != 1:
-                return fail(node, "StringBuilder.push_byte() expects exactly one argument")
-            let arg_signal2 = eval_expr(ast.get_extra(extra_start))
-            if arg_signal2.kind != ComptimeControlKind.CTL_VALUE:
-                return arg_signal2
-            if comptime_value_is_intlike(arg_signal2.value) == false:
-                return fail(node, "StringBuilder.push_byte() argument must be an integer")
-            let updated2 = string_builder_append_chunk(builder, with_str_from_byte(comptime_value_intlike(arg_signal2.value) as i32), node)
-            if updated2.kind != ComptimeValueKind.CV_STRING_BUILDER:
-                return comptime_control_error()
-            return rebind_collection_receiver(recv_node, updated2, node)
         if method == "push_char" or method == "try_push_char":
             if arg_count != 1:
                 return fail(node, "StringBuilder." ++ method ++ "() expects exactly one argument")

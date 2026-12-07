@@ -14,7 +14,7 @@ fn word(seed: u64) -> str:
     let n = 4 + xs_mod(r, 12)
     for _ in 0..n:
         r = xs_next(r)
-        w.push_byte((97 + xs_mod(r, 26)) as u8)
+        w.push_char((97 + xs_mod(r, 26)) as u32)
     w.to_str()
 
 fn main:

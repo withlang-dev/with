@@ -54,11 +54,6 @@ impl StringBuilder:
         with_vec_append_bytes((&raw mut bytes) as *mut u8, s)
         return
 
-    /// Append one byte.
-    pub comptime mut fn push_byte(b: u8):
-        bytes.push(b)
-        return
-
     /// UTF-8-encode a Unicode scalar value (`0..=0x10FFFF`, excluding
     /// surrogates `0xD800..=0xDFFF`). Panics on non-scalar values.
     pub comptime mut fn push_char(cp: u32):

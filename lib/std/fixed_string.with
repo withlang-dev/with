@@ -31,13 +31,6 @@ impl[Storage] FixedString[Storage]:
     /// Forgets the bytes held; the storage is untouched.
     pub mut fn clear(): self.len_value = 0
 
-    /// Appends one byte; `false`, and nothing appended, when it is full.
-    pub mut fn push_byte(b: u8) -> bool:
-        if self.len() >= self.capacity(): return false
-        unsafe { *fixed_string_at(&raw mut self.buf as *mut u8, self.len()) = b }
-        self.len_value += 1
-        true
-
     /// UTF-8-encodes a Unicode scalar value (`0..=0x10FFFF`, excluding
     /// surrogates `0xD800..=0xDFFF`). Panics on non-scalar values. Returns
     /// `false`, and appends nothing, when the encoded bytes do not all fit.

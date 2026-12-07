@@ -14,14 +14,14 @@ fn main:
         let n = 3 + xs_mod(r, 12)
         for _ in 0..n:
             r = xs_next(r)
-            w.push_byte((97 + xs_mod(r, 26)) as u8)
+            w.push_char((97 + xs_mod(r, 26)) as u32)
         dict.push(w.to_str())
     var text = StringBuilder.new()
     for _ in 0..N:
         r = xs_next(r)
         let a = xs_mod(r, vocab)
         text.push_str(dict[a * a / vocab])
-        text.push_byte(32)
+        text.push_str(" ")
     let source = text.to_str()
     var words: Vec[str] = Vec.new()
     for word in source.split(" "):

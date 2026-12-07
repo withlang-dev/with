@@ -26,10 +26,10 @@ fn sized(source: &str, n: i64, language: &str) -> str:
             let prefix = pieces[0]
             out.push_str(prefix)
             out.push_str(f"= {n}")
-            if language != "with": out.push_byte(59)
+            if language != "with": out.push_str(";")
             out.push_str(" // BENCH_N")
         else: out.push_str(line)
-        out.push_byte(10)
+        out.push_str("\n")
     if markers != 1: panic(f"expected one BENCH_N marker, found {markers}")
     out.to_str()
 
