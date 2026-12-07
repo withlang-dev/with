@@ -10152,6 +10152,41 @@ impl Codegen:
                 wl_build_call(builder, mu_ty, mu_fn, list_data_i64(mu_args), 2)
             result = 0
 
+        else if intrinsic == MirIntrinsic.LIST_CAN_STEAL:
+            let recv_ptr = mir_intrinsic_recv_ptr(body, args_id)
+            let raw_es = mir_list_recv_elem_size(body, args_id)
+            let i1_ty = wl_i1_type(context)
+            if raw_es <= 0:
+                result = wl_const_int(i1_ty, 0, 0)
+            else:
+                let i8_ty = wl_i8_type(context)
+                let zero64 = wl_const_int(i64_ty, 0, 0)
+                let ptr_word = wl_build_load(builder, i64_ty, recv_ptr)
+                let cap_idx = [wl_const_int(i64_ty, 16, 0)]
+                let cap_ptr = wl_build_gep(builder, i8_ty, recv_ptr, list_data_i64(cap_idx), 1)
+                let cap_word = wl_build_load(builder, i64_ty, cap_ptr)
+                let st_idx = [wl_const_int(i64_ty, 24, 0)]
+                let st_ptr = wl_build_gep(builder, i8_ty, recv_ptr, list_data_i64(st_idx), 1)
+                let st_word = wl_build_load(builder, i64_ty, st_ptr)
+                let ptr_ok = wl_build_icmp(builder, wl_int_ne(), ptr_word, zero64)
+                let cap_ok = wl_build_icmp(builder, wl_int_sgt(), cap_word, zero64)
+                let st_ok = wl_build_icmp(builder, wl_int_sge(), st_word, zero64)
+                let hdr_ok = wl_build_and(builder, wl_build_and(builder, ptr_ok, cap_ok), st_ok)
+                let u_fn = ensure_list_runtime_fn("with_vec_is_unique", i64_ty, 2)
+                let u_ty = get_list_fn_type("with_vec_is_unique", i64_ty, 2)
+                let u_args = [recv_ptr, wl_const_int(i64_ty, raw_es, 0)]
+                let u_val = wl_build_call(builder, u_ty, u_fn, list_data_i64(u_args), 2)
+                let u_ok = wl_build_icmp(builder, wl_int_ne(), u_val, zero64)
+                result = wl_build_and(builder, hdr_ok, u_ok)
+
+        else if intrinsic == MirIntrinsic.LIST_STEAL:
+            let recv_ptr = mir_intrinsic_recv_ptr(body, args_id)
+            let steal_ty = mir_dest_llvm_type(body, dest_place)
+            if steal_ty == 0:
+                return false
+            result = wl_build_load(builder, steal_ty, recv_ptr)
+            wl_build_store(builder, build_default_value(steal_ty), recv_ptr)
+
         else if intrinsic == MirIntrinsic.MAP_MAKE_UNIQUE:
             // D120 stage 2: copy-on-write before a mutation of a value
             // HashMap or HashSet. The bits case calls the runtime directly;

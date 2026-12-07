@@ -268,22 +268,3 @@ extend[T] Iter[T]:
         let out = self.collect[List]()
         out.reverse()
         out
-
-// Part C (017-pipeline-stages.md): consume a uniquely owned temporary `List[T]`
-// and reorder its buffer in place with zero extra element-buffer copy
-// (D120 detaches automatically if the CoW buffer is shared).
-pub fn list_sorted_owned[T: Ord](xs: List[T]) -> List[T]:
-    xs.sort()
-    xs
-
-pub fn list_sorted_by_owned[T, K: Ord](xs: List[T], key: fn(&T) -> K) -> List[T]:
-    xs.sort_by(key)
-    xs
-
-pub fn list_sorted_with_owned[T](xs: List[T], cmp: fn(&T, &T) -> i32) -> List[T]:
-    xs.sort_with(cmp)
-    xs
-
-pub fn list_reversed_owned[T](xs: List[T]) -> List[T]:
-    xs.reverse()
-    xs

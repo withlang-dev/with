@@ -1,0 +1,47 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #3803 under debug_alloc: structural MIR temp reuse across Leaf A
+// (ListIntoIter), Leaf B (from_gen ListIter), Leaf C (direct next->push loop),
+// List[str] (Copy with drop glue), and CoW-shared fallback leaks 0 blocks and
+// double-frees 0 blocks.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn make_nums() -> List[i64]:
+    [3, 1, 5, 2, 4]
+
+fn make_words() -> List[str]:
+    ["cherry", "apple", "banana"]
+
+fn make_items() -> List[Res]:
+    [Res { id: 1 }, Res { id: 2 }, Res { id: 3 }]
+
+fn clone_cow_str(xs: &List[str]) -> List[str]:
+    *xs
+
+extend[T] Iter[T]:
+    pub move fn my_rev() -> List[Materialized[T]]:
+        let out = self.collect[List]()
+        out.reverse()
+        out
+
+    pub move fn my_rev_loop() -> List[Materialized[T]]:
+        var out: List[Materialized[T]] = List.new()
+        for x in self:
+            out.push(x)
+        out.reverse()
+        out
+
+fn main:
+    let a = make_nums() |> my_rev()
+    let b = make_words() |> my_rev()
+    let c = make_nums() |> my_rev_loop()
+    let d = make_items().into_iter() |> my_rev()
+    let shared = ["cherry", "apple", "banana"]
+    let e = clone_cow_str(&shared) |> sorted |> reversed
+    assert(a[0] == 4 and b[0] == "banana" and c[0] == 4 and d[0].id == 3)
+    assert(shared[0] == "cherry" and e[0] == "cherry" and e[2] == "apple")
+    print("ok")

@@ -188,9 +188,12 @@ against every `pub fn iter_*` across `lib/std/traits.with`,
 >    `sorted_by`, `reversed`, `shuffled`).**
 > 2. **When an operation exists only one way, it takes the plain verb (`map`,
 >    `filter`, `take`, `dedup`, `push`, `insert`, `remove`).**
-> 3. **A stage that does not mutate may still consume. It may use up an owned
->    iterator or reuse storage nothing else can see. The promise is that it
->    never changes a collection it only observes.**
+> 3. **A stage that does not mutate consumes only an owned iterator (never
+>    implicitly consuming a collection, even a temporary — D273 Stage C). The
+>    promise is that it never changes a collection it only observes; when its
+>    observing result produces an owned `List[T]` (`T: Copy`), the compiler may
+>    reuse a dying uniquely owned temporary's buffer in place as a
+>    semantics-preserving MIR optimization.**
 > 4. **`:seq-overlap-check` enforces the safety half mechanically:** no
 >    collection method and iterator stage may share a name unless they agree.
 
@@ -206,8 +209,9 @@ to `with_clock_nanos`).
 `shuffled` follows the exact same contract:
 - **Where it lives and gets randomness:** Defined in `lib/std/random.with`
   (keeping `std.algorithms` free of RNG/sync state); collects the sequence into
-  a `List` (reusing storage when uniquely owned) and runs Fisher–Yates drawing
-  from `std.random`'s PRNG (`std.random.range`), identical to `List.shuffle()`.
+  a `List` (with MIR reusing a uniquely owned temporary `Copy`-element buffer
+  when dead) and runs Fisher–Yates drawing from `std.random`'s PRNG
+  (`std.random.range`), identical to `List.shuffle()`.
 - **How tests make it repeatable:** Call `std.random.seed(value)` before the
   pipeline (the same mechanism `List.shuffle()` already documents and uses in
   `lib/std/random.with:36, 126`), asserting both exact permutation determinism
@@ -217,10 +221,13 @@ to `with_clock_nanos`).
 #### Requirement: zero-extra-copy temporary buffer reuse in `sorted` and `reversed`
 
 This is a **requirement with a test**, not a remark:
-- When `sorted` or `reversed` receives a uniquely owned temporary `List` (e.g.
-  from an upstream stage like `lines |> counts |> sorted |> reversed` or
-  `make_list() |> sorted`), it reuses that buffer in place rather than
-  allocating a second element buffer.
+- When `sorted`, `sorted_by`, `sorted_with`, `reversed`, or `shuffled` observes
+  a uniquely owned temporary `List[T]` whose element type is `Copy` (e.g. from
+  an upstream stage like `lines |> counts |> sorted |> reversed` or
+  `make_list() |> sorted`), MIR reuses that dying buffer in place rather than
+  allocating a second element buffer. Non-`Copy` temporary lists are never
+  implicitly consumed (D273 Stage C, D174); callers spell `.into_iter()` or
+  use in-place `sort_by`/`reverse`/`shuffle`.
 - When it receives a borrowed / observed collection (`let xs = [3, 1, 2]; let ys = xs |> sorted`), `xs` is never modified.
 - **Required test:** A behavior/debug-allocator test verifying (a) `xs` is
   unchanged when observed, and (b) chaining `make_list() |> sorted |> reversed`
@@ -313,8 +320,9 @@ Evaluated against `docs/mission.md`:
   - No. Step 4 inserts only the canonical observing `.iter()`, with identical
     ownership, ephemerality, and escape rules to `xs.iter() |> f(...)`. Part C's
     naming rule keeps non-mutating stages free of side effects on observed
-    collections while allowing safe consumption of owned iterators and reuse of
-    uniquely owned temporary storage.
+    collections while allowing explicit consumption of owned iterators and
+    semantics-preserving MIR reuse of uniquely owned temporary `Copy`-element
+    storage.
 
 - **Law 9 — Delete the old route once the better one exists.**
   *Test: is this route still the unique way to say something, or a habit?*

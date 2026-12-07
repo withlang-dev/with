@@ -42,12 +42,17 @@ Guardrails:
    `sorted_by`, `reversed`, `shuffled`).
 2. When an operation exists only one way, it takes the plain verb (`map`,
    `filter`, `take`, `dedup`, `push`, `insert`, `remove`).
-3. A stage that does not mutate may still consume. It may use up an owned
-   iterator or reuse storage nothing else can see. The promise is that it
-   never changes a collection it only observes.
+3. A stage that does not mutate consumes only an owned iterator (never
+   implicitly consuming a collection, even a temporary — D273 Stage C). The
+   promise is that it never changes a collection it only observes; when its
+   observing result produces an owned `List[T]` (`T: Copy` via `Materialized`),
+   the compiler may reuse a dying uniquely owned temporary's buffer in place as
+   a semantics-preserving MIR optimization without changing type checking.
 4. `:seq-overlap-check` enforces the safety half mechanically.
-5. `sorted`, `sorted_by`, `reversed`, and `shuffled` must reuse a uniquely
-   owned temporary `List` buffer in place without allocating an extra copy.
+5. For `Copy`-element lists (where observing iteration yields an owned
+   `List[T]` via `Materialized`), `sorted`, `sorted_by`, `sorted_with`,
+   `reversed`, and `shuffled` reuse a uniquely owned temporary `List` buffer in
+   place via MIR optimization without allocating an extra element buffer.
 
 ## Why
 

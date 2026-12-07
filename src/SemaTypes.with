@@ -255,6 +255,9 @@ enum MirIntrinsic: i32:
     // so no ordinal above moves.
     LIST_MAKE_UNIQUE
     MAP_MAKE_UNIQUE
+    // #3803: structural MIR temporary-buffer reuse on dead uniquely-owned Lists.
+    LIST_CAN_STEAL
+    LIST_STEAL
 
 // Copy: MirIntrinsic is a lightweight integer tag passed by value, stored in
 // List/HashMap, and compared throughout MIR lowering and codegen.
@@ -322,5 +325,9 @@ enum StdGeneric: i32:
     Receiver
     Atomic
     SlotMap
+    ListIter
+    ListIntoIter
+    IterAsGen
+    AdaptedIter
 
 impl Copy for StdGeneric

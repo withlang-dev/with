@@ -8700,6 +8700,49 @@ impl Sema:
         for param_concrete_ty in param_concrete_tys:
             concrete_specialization_param_types.push(param_concrete_ty)
 
+    // #3803: Register a MIR-cloned specialization of an existing concrete
+    // specialization under `new_mono_sym`, preserving its exact signature,
+    // parameter effects, receiver mode, and AST declaration link.
+    mut fn clone_concrete_specialization_for_mir(orig_mono_sym: i32, orig_sig_idx: i32, new_mono_sym: i32) -> i32:
+        if orig_sig_idx < 0 or orig_sig_idx >= sig_names.len() or new_mono_sym == 0:
+            return -1
+        let existing = sig_lookup.get(new_mono_sym)
+        if existing.is_some():
+            return existing.unwrap()
+        let param_start = sig_param_starts[orig_sig_idx]
+        let param_count = sig_param_counts[orig_sig_idx]
+        add_sig(new_mono_sym, sig_type_ids[orig_sig_idx], sig_ret_types[orig_sig_idx], param_start, param_count, sig_variadic[orig_sig_idx])
+        let new_sig = (sig_names.len() - 1) as i32
+        sig_receiver_modes[new_sig] = sig_receiver_modes[orig_sig_idx]
+        sig_receiver_required_effects[new_sig] = sig_receiver_required_effects[orig_sig_idx]
+        let orig_eff = sig_param_eff_starts[orig_sig_idx]
+        let new_eff = sig_param_eff_starts[new_sig]
+        for pi in 0..param_count:
+            sig_param_effects[new_eff + pi] = sig_param_effects[orig_eff + pi]
+            sig_param_direct_effects[new_eff + pi] = sig_param_direct_effects[orig_eff + pi]
+            sig_param_view_origins[new_eff + pi] = sig_param_view_origins[orig_eff + pi]
+            sig_param_view_through[new_eff + pi] = sig_param_view_through[orig_eff + pi]
+            sig_param_invoke_many[new_eff + pi] = sig_param_invoke_many[orig_eff + pi]
+            sig_value_ref_abi_params[new_eff + pi] = sig_value_ref_abi_params[orig_eff + pi]
+        let spec_opt = concrete_specialization_by_sym.get(orig_mono_sym)
+        if spec_opt.is_some():
+            let si = spec_opt.unwrap()
+            let fn_node = concrete_specialization_nodes[si]
+            let tp_start = concrete_specialization_subst_starts[si]
+            let tp_count = concrete_specialization_subst_counts[si]
+            let tp_syms = []
+            let tp_tys = []
+            for ti in 0..tp_count:
+                tp_syms.push(concrete_specialization_subst_syms[tp_start + ti])
+                tp_tys.push(concrete_specialization_subst_types[tp_start + ti])
+            let p_start = concrete_specialization_param_starts[si]
+            let p_count = concrete_specialization_param_counts[si]
+            let p_tys = []
+            for pi in 0..p_count:
+                p_tys.push(concrete_specialization_param_types[p_start + pi])
+            register_concrete_specialization(fn_node, new_mono_sym, new_sig, tp_syms, tp_tys, p_tys)
+        new_sig
+
     // Sets the caller's locals aside and leaves the module-level scope (every
     // module's globals, below scope_starts[1]) in place: a body checked in the
     // middle of another reads its module's `let`/`const` as any body does
@@ -18887,17 +18930,12 @@ impl Sema:
     // the iterator holds root in dying storage. A named receiver keeps the
     // ordinary origin tracking; a view-typed (&T) rvalue receiver borrows
     // something that outlives the statement and is not this hole.
-    mut fn expr_borrows_owned_temp_iter(node: i32) -> bool:
+    mut fn owned_temp_iter_source_node(node: i32) -> i32:
         if node <= 0:
-            return false
+            return 0
         let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME:
-            return expr_borrows_owned_temp_iter(ast.get_data0(node as NodeId))
-        // #3004 (D142, D266, §13.5): an implicit `.iter()` inserted on a
-        // pipeline's left operand (`[1, 2] |> map(...)`), a method-call
-        // receiver (`[1, 2].map(...)`), or an iterable argument
-        // (`xs.iter().zip([1, 2])`, D186) borrows an owned temporary receiver
-        // the same way a spelled `.iter()` call below does.
+            return owned_temp_iter_source_node(ast.get_data0(node as NodeId))
         if (pipeline_implicit_iter.contains(node) and implicit_iter_yields_views(node)) or (implicit_iter_args.contains(node) and implicit_iter_yields_views(-(node * 2))):
             var impl_recv = node
             if pipeline_implicit_iter.contains(node):
@@ -18917,21 +18955,23 @@ impl Sema:
                     let impl_ty: i32 = impl_ty_opt.unwrap()
                     let impl_tk = get_type_kind(resolve_alias(impl_ty as TypeId))
                     if impl_tk != TypeKind.TY_REF and impl_tk != TypeKind.TY_PTR and impl_tk != TypeKind.TY_SLICE:
-                        return true
+                        return impl_recv
         if kind == NodeKind.NK_BLOCK:
-            return expr_borrows_owned_temp_iter(ast.get_data2(node as NodeId))
+            return owned_temp_iter_source_node(ast.get_data2(node as NodeId))
         if kind == NodeKind.NK_PIPELINE:
-            if expr_borrows_owned_temp_iter(ast.get_data0(node as NodeId)) != 0:
-                return true
-            return expr_borrows_owned_temp_iter(ast.get_data1(node as NodeId))
+            let lhs_src = owned_temp_iter_source_node(ast.get_data0(node as NodeId))
+            if lhs_src != 0:
+                return lhs_src
+            return owned_temp_iter_source_node(ast.get_data1(node as NodeId))
         if kind == NodeKind.NK_BINARY:
-            if expr_borrows_owned_temp_iter(ast.get_data1(node as NodeId)) != 0:
-                return true
-            return expr_borrows_owned_temp_iter(ast.get_data2(node as NodeId))
+            let lhs_src = owned_temp_iter_source_node(ast.get_data1(node as NodeId))
+            if lhs_src != 0:
+                return lhs_src
+            return owned_temp_iter_source_node(ast.get_data2(node as NodeId))
         if kind == NodeKind.NK_FIELD_ACCESS:
-            return expr_borrows_owned_temp_iter(ast.get_data0(node as NodeId))
+            return owned_temp_iter_source_node(ast.get_data0(node as NodeId))
         if kind != NodeKind.NK_CALL:
-            return false
+            return 0
         let callee = ast.get_data0(node as NodeId)
         if ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
             var recv = ast.get_data0(callee as NodeId)
@@ -18953,15 +18993,33 @@ impl Sema:
                         if not ios and owner_sym != 0:
                             ios = method_is_iter_of_self_fn(owner_sym, method)
                         if ios != 0:
-                            return true
-            if expr_borrows_owned_temp_iter(recv) != 0:
-                return true
+                            return recv
+            let recv_src = owned_temp_iter_source_node(recv)
+            if recv_src != 0:
+                return recv_src
         let call_extra = ast.get_data1(node as NodeId)
         let call_argc = ast.get_data2(node as NodeId)
         for ai in 0..call_argc:
-            if expr_borrows_owned_temp_iter(ast.get_extra(call_extra + ai)) != 0:
-                return true
-        false
+            let arg_src = owned_temp_iter_source_node(ast.get_extra(call_extra + ai))
+            if arg_src != 0:
+                return arg_src
+        0
+
+    mut fn expr_borrows_owned_temp_iter(node: i32) -> bool:
+        owned_temp_iter_source_node(node) != 0
+
+    mut fn owned_temp_iter_into_iter_help(node: i32, fallback: &str) -> str:
+        let temp_src = owned_temp_iter_source_node(node)
+        if temp_src <= 0 or not typed_expr_types.contains(temp_src):
+            return with_str_clone_ref(fallback)
+        let src_ty = typed_expr_types.get(temp_src).unwrap()
+        let into_trait = pool_lookup_symbol("IntoIter")
+        if src_ty <= 0 or into_trait <= 0 or not type_implements_trait(src_ty, into_trait):
+            return with_str_clone_ref(fallback)
+        let src_text = render_expr(ast, pool, temp_src as NodeId, 0)
+        if src_text.len() > 0:
+            return f"write `{src_text}.into_iter()` to consume the temporary and produce owned elements, or " ++ fallback
+        "write `.into_iter()` to consume the temporary and produce owned elements, or " ++ fallback
 
     // An annotated binding — `let x: T = v` and `let PATTERN: T = v` alike —
     // demands what the annotation says (D27). A scalar may widen into it; an
@@ -19523,7 +19581,8 @@ impl Sema:
         // statement TEMPORARY outlives its origin — the temp collection dies
         // when this statement ends and the iterator's views dangle.
         if val_type != 0 and type_is_ephemeral_value(val_type as i32) and expr_borrows_owned_temp_iter(value) != 0:
-            emit_error_with_help("ephemeral value borrows a temporary that dies at the end of this statement", value, "bind the collection to a named variable first, then iterate the name")
+            let temp_help = owned_temp_iter_into_iter_help(value, "bind the collection to a named variable first, then iterate the name")
+            emit_error_with_help("ephemeral value borrows a temporary that dies at the end of this statement", value, temp_help)
         if ann_type != 0:
             bind_type = ann_type
             check_binding_annotation(node, value, ann_type, val_type)
@@ -20882,7 +20941,12 @@ impl Sema:
         // demand (D22 §6.2): the annotation, never a `.clone()`.
         let viewed = recorded_expr_type_or_zero(node)
         let owned = if viewed != 0: auto_deref_ref_ptr_type(resolve_alias(viewed as TypeId)) as i32 else: 0
-        let remedy = if owned != 0 and is_copy(owned as TypeId) != 0: f"or demand an owned `{type_name(owned)}` (`: {type_name(owned)}` on the binding or the return) to copy it" else: "or take an owned value (`.clone()`)"
+        let remedy = if owned != 0 and is_copy(owned as TypeId) != 0 and not type_is_ephemeral_value(owned):
+            f"or demand an owned `{type_name(owned)}` (`: {type_name(owned)}` on the binding or the return) to copy it"
+        else if expr_borrows_owned_temp_iter(node):
+            "or consume it explicitly with `.into_iter()`"
+        else:
+            "or take an owned value (`.clone()`)"
         emit_error(what ++ " a view into a temporary `" ++ temp_name ++ "` that is freed when this statement ends (§21.1); bind the `" ++ temp_name ++ "` first, " ++ remedy, node)
         true
 
@@ -21538,7 +21602,13 @@ impl Sema:
         if reject_view_into_temporary(expr_node, "returns"):
             return
         if expr_borrows_owned_temp_iter(expr_node):
-            emit_error_with_help("returned ephemeral value borrows a temporary that dies when this function returns: it is a lazy iterator (§13.5)", report_node, "materialize it into an owned collection (e.g. `.collect[List]()`), or take the sequence as a `&` parameter")
+            let ret_ty = if typed_expr_types.contains(expr_node): typed_expr_types.get(expr_node).unwrap() else: 0
+            if type_holds_iterator(ret_ty, 0):
+                let temp_help = owned_temp_iter_into_iter_help(expr_node, "materialize it into an owned collection (e.g. `.collect[List]()`), or take the sequence as a `&` parameter")
+                emit_error_with_help("returned ephemeral value borrows a temporary that dies when this function returns: it is a lazy iterator (§13.5)", report_node, temp_help)
+            else:
+                let temp_help = owned_temp_iter_into_iter_help(expr_node, "bind the collection in the caller and pass a `&` parameter")
+                emit_error_with_help("returned ephemeral value borrows a temporary that dies when this function returns", report_node, temp_help)
             return
         var deps: List[i32] = []
         deps = collect_expr_view_deps(expr_node, deps)
@@ -30344,50 +30414,6 @@ impl Sema:
         typed_expr_types.insert(node, ret)
         ret
 
-    // Part C (017-pipeline-stages.md): when `sorted`, `sorted_by`, `reversed`,
-    // or `shuffled` receives a uniquely owned temporary `List[T]` (not a named
-    // or projected place), consume the temporary by value and reorder its
-    // buffer in place with zero extra element-buffer copy.
-    // #3747: guard on the winning visible `Iter` extension so `shuffled` never
-    // bypasses `use std.random` and a user's local `extend[T] Iter[T]:` stage
-    // is never hijacked.
-    mut fn owned_temp_list_stage_fn(expr: i32, recv_type: i32, method_sym: i32) -> str:
-        if expr <= 0 or recv_type == 0 or method_sym == 0:
-            return ""
-        let res = resolve_alias(recv_type as TypeId)
-        if get_type_kind(res) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(res as i32) != syms.list:
-            return ""
-        var inner = expr
-        while inner > 0 and ast.kind(inner as NodeId) == NodeKind.NK_GROUPED:
-            inner = ast.get_data0(inner as NodeId)
-        if unpack_place_kind(classify_place(inner)) != PlaceKind.PK_NotPlace:
-            return ""
-        let name = pool_resolve(method_sym)
-        var target = ""
-        if name == "sorted": target = "list_sorted_owned"
-        else if name == "sorted_by": target = "list_sorted_by_owned"
-        else if name == "sorted_with": target = "list_sorted_with_owned"
-        else if name == "reversed": target = "list_reversed_owned"
-        else if name == "shuffled": target = "list_shuffled_owned"
-        else: return ""
-        let elem_ty = if get_generic_inst_arg_count(res as i32) >= 1: get_generic_inst_arg(res as i32, 0) else: 0
-        if elem_ty == 0:
-            return ""
-        let iter_ty = ensure_listiter_type_for(elem_ty)
-        let ext = select_extension_method_for_type(iter_ty, method_sym)
-        if ext.status != 1 or not ext.is_trait:
-            return ""
-        if name == "shuffled":
-            if not ext.ext_path.ends_with("std/random.with"):
-                return ""
-        else:
-            if not ext.ext_path.ends_with("std/algorithms.with"):
-                return ""
-        let sym = pool_lookup_symbol(target)
-        if sym <= 0 or generic_fn_node_for_symbol(sym) == 0:
-            return ""
-        target
-
     // #3747 (D93 / D142): infer an array literal's `List[T]` element type from
     // the first named function argument passed to any visible method or trait
     // extension whose first non-receiver parameter is a function type (`fn(A...) -> R`).
@@ -30792,38 +30818,6 @@ impl Sema:
         generic_subst_type_ids = saved_tys
         ret_ty
 
-    mut fn check_owned_temp_list_stage(node: i32, expr: i32, recv_type: i32, fn_name: &str, extra_start: i32, arg_count: i32) -> i32:
-        let fn_sym = pool_lookup_symbol(fn_name)
-        var arg_types = [recv_type]
-        let arg_nodes = [expr]
-        let deferred = []
-        for ai in 0..arg_count:
-            let arg_node = ast.get_extra(extra_start + ai)
-            arg_nodes.push(arg_node)
-            if arg_waits_for_fn_demand(arg_node):
-                deferred.push(ai + 1)
-                arg_types.push(0)
-            else:
-                arg_types.push(check_expr_value_context(arg_node) as i32)
-        if fn_name == "list_sorted_by_owned" and arg_count == 1 and emit_by_key_comparator_error("sorted_by", "sorted_with", arg_nodes[1], arg_types[1]):
-            return 0
-        let fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
-        if fn_node == 0:
-            return 0
-        if deferred.len() > 0:
-            arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, deferred, arg_types, arg_nodes, node)
-        resolved_generic_call_nodes.insert(node, fn_node)
-        let ret = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, arg_count + 1, node)
-        if ret == 0:
-            return 0
-        for ai in 1..arg_nodes.len():
-            if arg_nodes[ai] > 0:
-                mark_moved_if_consumed(arg_nodes[ai])
-        note_call_resolution(node, fn_sym)
-        receiver_arg_call_nodes.insert(node, 1)
-        typed_expr_types.insert(node, ret)
-        ret
-
     // §13.5 / §9.6 (C.1, D186, D267, D65): returns the `Iter` trait symbol when
     // parameter `pi` of `fn_node` has declared type `P` (or `&P`) where `P` is a
     // generic type parameter constrained by `Iter` (inline or in `where`), or
@@ -31199,7 +31193,14 @@ impl Sema:
                             continue
                         let meta = ast.find_type_bound_args(pos + 2 + bi)
                         if meta >= 0:
-                            bind_type_params_from_trait_args(tsym, ast.type_bound_arg_nodes(meta), concrete_tid, tp_start, tp_count, err_node)
+                            let bargs = ast.type_bound_arg_nodes(meta)
+                            var has_unbound_arg = false
+                            for ban in bargs:
+                                if not type_node_all_tps_known_in(ban, generic_subst_param_syms, tp_start, tp_count, 0, 0):
+                                    has_unbound_arg = true
+                                    break
+                            if has_unbound_arg:
+                                bind_type_params_from_trait_args(tsym, bargs, concrete_tid, tp_start, tp_count, err_node)
                 pos = pos + 2 + bc
             if where_node != 0:
                 let widx = ast.find_where_meta(where_node as NodeId)
@@ -31219,7 +31220,14 @@ impl Sema:
                                         continue
                                     let meta = ast.find_type_bound_args(wpos + 2 + bi)
                                     if meta >= 0:
-                                        bind_type_params_from_trait_args(tsym, ast.type_bound_arg_nodes(meta), concrete_tid, tp_start, tp_count, err_node)
+                                        let wbargs = ast.type_bound_arg_nodes(meta)
+                                        var has_unbound_warg = false
+                                        for wban in wbargs:
+                                            if not type_node_all_tps_known_in(wban, generic_subst_param_syms, tp_start, tp_count, 0, 0):
+                                                has_unbound_warg = true
+                                                break
+                                        if has_unbound_warg:
+                                            bind_type_params_from_trait_args(tsym, wbargs, concrete_tid, tp_start, tp_count, err_node)
                         wpos = wpos + 2 + wbc
             if generic_subst_param_syms.len() == before:
                 break
@@ -31247,12 +31255,24 @@ impl Sema:
         let bound_indices = []
         if explicit_args.len() == 0:
             return bound_indices
+        var has_iter_gen_param = false
+        for pi in 0..param_count:
+            if param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi).kind != 0:
+                has_iter_gen_param = true
+                break
+        if not has_iter_gen_param:
+            return bound_indices
         let result_only_syms = []
         var pos = tp_start
         for _ in 0..tp_count:
             let tp_sym = ast.get_extra(pos)
             let bc = ast.get_extra(pos + 1)
-            if lookup_generic_subst(tp_sym) == 0 and not tp_mentioned_in_iter_gen_param_bounds(fn_node, param_start, param_count, tp_start, tp_count, tp_sym):
+            var in_param_type = false
+            for pi in 0..param_count:
+                if type_node_mentions_sym(ast.fn_param_type(param_start, pi), tp_sym):
+                    in_param_type = true
+                    break
+            if lookup_generic_subst(tp_sym) == 0 and not in_param_type and not tp_mentioned_in_iter_gen_param_bounds(fn_node, param_start, param_count, tp_start, tp_count, tp_sym):
                 result_only_syms.push(tp_sym)
             pos = pos + 2 + bc
         if explicit_args.len() != result_only_syms.len():
@@ -31510,19 +31530,6 @@ impl Sema:
         // shared rule `for` and method calls use.
         if rhs != 0 and lhs_ty != 0:
             let pipe_method = pipeline_stage_method_sym(rhs)
-            // Part C (017-pipeline-stages.md): uniquely owned temporary `List[T]`
-            // piped into `sorted`/`sorted_by`/`reversed`/`shuffled` reuses its
-            // buffer in place without allocating an extra copy. Route through
-            // `check_method_call_parts` so `record_method_lowering` records the
-            // lowering contract for MIR.
-            let owned_temp_fn = owned_temp_list_stage_fn(lhs, lhs_ty as i32, pipe_method)
-            if owned_temp_fn.len() > 0:
-                let ot_start = if ast.kind(rhs as NodeId) == NodeKind.NK_CALL: ast.get_data1(rhs as NodeId) else: -1
-                let ot_count = if ast.kind(rhs as NodeId) == NodeKind.NK_CALL: ast.get_data2(rhs as NodeId) else: 0
-                let ot_ret = check_method_call_parts(lhs, pipe_method, ot_start, ot_count, node, lhs_ty as i32)
-                if ot_ret != 0:
-                    return finish_pipeline_method(node, lhs_ty as i32, pipe_method, ot_ret)
-                return 0
             let implicit = try_implicit_iter_for_method(node, lhs, lhs_ty as i32, pipe_method, false)
             if implicit != 0:
                 lhs_ty = implicit as TypeId
@@ -43589,6 +43596,10 @@ impl Sema:
         if name == "Sender": return StdGeneric.Sender
         if name == "Receiver": return StdGeneric.Receiver
         if name == "Atomic": return StdGeneric.Atomic
+        if name == "ListIter": return StdGeneric.ListIter
+        if name == "ListIntoIter": return StdGeneric.ListIntoIter
+        if name == "__IterAsGen": return StdGeneric.IterAsGen
+        if name == "__AdaptedIter": return StdGeneric.AdaptedIter
         StdGeneric.None
 
     // The std generic a type is (through aliases, not through references).
@@ -43608,6 +43619,14 @@ impl Sema:
     // The math builtin a method symbol names (MathBuiltins' row), or -1.
     fn math_method_id(sym: i32): math_fn_lookup(pool_resolve(sym))
     fn builtin_method_intrinsic_of_sym(recv: i32, sym: i32): builtin_method_intrinsic(recv, pool_resolve(sym))
+    fn is_std_list_push_mono(mono_sym: i32, recv_ty: i32) -> bool:
+        if mono_sym == 0 or std_generic_of(recv_ty) != StdGeneric.List:
+            return false
+        let mname = method_name_syms.get(mono_sym) ?? 0
+        if mname == 0 or pool_resolve(mname) != "push":
+            return false
+        let owner = method_owner_keys.get(mono_sym) ?? 0
+        owner == syms.list
     // The type a method function belongs to, from the owner key Sema
     // registered it under (0 for a function that is no method).
     fn fn_method_owner_type(fn_sym: i32) -> i32:
@@ -43686,12 +43705,6 @@ impl Sema:
         if static_type_sym != 0 and is_pending_generic_collection_base(static_type_sym) and (field == syms.new or (static_type_sym == syms.list and (early_method_name == "with_capacity" or early_method_name == "new_in"))):
             note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
         obj_type = adjust_static_receiver_type(expr, obj_type as i32)
-        // Part C (017-pipeline-stages.md): uniquely owned temporary `List[T]`
-        // reuses its buffer in place for `sorted`/`sorted_by`/`reversed`/`shuffled`.
-        if not pipeline_implicit_iter.contains(node):
-            let mc_owned_fn = owned_temp_list_stage_fn(expr, obj_type as i32, field)
-            if mc_owned_fn.len() > 0:
-                return check_owned_temp_list_stage(node, expr, obj_type as i32, mc_owned_fn, extra_start, arg_count)
         // §13.3 (#1746): slice/array/range `.iter()`, `collect` target dispatch,
         // and temporary Stage-D `flatten` views/into fallback.
         if user_iter_adapter_fn(obj_type as i32, field) != 0:
@@ -48598,17 +48611,18 @@ impl Sema:
                         return
                     if reject_move_out_of_global(node, tid):
                         return
-                    if marking_explicit_move == 0:
-                        check_mutation_against_views(node, node)
                     if sema_debug_move_enabled():
                         let resolved = resolve_alias(tid as TypeId)
                         let name = pool_resolve(sym)
                         with_eprint(
                             f"[move] sym={name} tid={tid} resolved={resolved as i32} kind={get_type_kind(resolved)}"
                         )
+                    let move_errs_before = diags.count_by_severity(DiagSeverity.Error)
                     move_site_node = node
                     scope_set_state(sym, VarState.MOVED)
                     move_site_node = 0
+                    if marking_explicit_move == 0 and diags.count_by_severity(DiagSeverity.Error) == move_errs_before:
+                        check_mutation_against_views(node, node)
                     effect_note_origin_node = node
                     note_param_effect(sym, EFF_CONSUME)
                     effect_note_origin_node = 0

@@ -151,7 +151,3 @@ extend[T] Iter[T]:
         out.shuffle()
         out
 
-pub fn list_shuffled_owned[T](xs: List[T]) -> List[T]:
-    xs.shuffle()
-    xs
-
