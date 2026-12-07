@@ -2,7 +2,6 @@ module build.package
 
 use build.compiler
 use std.build
-use std.string.StringBuilder
 use std.sysinfo
 fn package_owned_text(s: &str): s ++ ""
 
@@ -185,15 +184,7 @@ fn pkg_process_path(root: &str, path: &str) -> str:
         return package_owned_text(path)
     pkg_abs(root, path)
 
-fn pkg_ascii_lower(text: &str) -> str:
-    var out = StringBuilder.with_capacity(text.len())
-    for i in 0..text.len():
-        let ch = text[i]
-        if ch >= 65 and ch <= 90:
-            out.push_byte((ch + 32) as u8)
-        else:
-            out.push_byte(ch as u8)
-    out.to_str()
+fn pkg_ascii_lower(text: &str) -> str: text.to_lower()
 
 fn pkg_forbidden_dependency(text: &str, platform: &str) -> str:
     let lower = pkg_ascii_lower(text)

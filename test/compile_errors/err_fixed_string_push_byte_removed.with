@@ -1,0 +1,12 @@
+//! expect-check-fail: push_byte
+
+// D276 (§15.1): FixedString[N].push_byte was retired so safe With cannot
+// construct invalid-UTF-8 strings byte-by-byte; use push_char / try_push_char
+// / push_str, or List[u8] + str.from_utf8.
+
+use std.fixed_string.FixedString
+
+fn main:
+    var fs = FixedString[8].new()
+    let _ = fs.push_byte(0x80)
+    print(fs.as_view())

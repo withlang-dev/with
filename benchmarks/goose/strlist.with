@@ -11,8 +11,8 @@ fn main:
         let wl = 3 + xs_mod(r, 18)
         for _ in 0..wl:
             r = xs_next(r)
-            text.push_byte((97 + xs_mod(r, 26)) as u8)
-        text.push_byte(32)
+            text.push_char((97 + xs_mod(r, 26)) as u32)
+        text.push_str(" ")
     let source = text.to_str()
     var words: Vec[str] = Vec.new()
     for word in source.split(" "):

@@ -1,0 +1,185 @@
+//! expect-stdout: ok
+//! skip-on: windows-aarch64 #876 loopback TCP exchange on windows-11-arm CI runner
+
+// Wave 6C (D274, D276): comprehensive adversarial UTF-8 invariant suite
+// exercising every former UTF-8 hole in safe With code end-to-end.
+
+use std.encoding.xml
+use std.fixed_string.FixedString
+use std.fs
+use std.json.json_quote
+use std.net
+use std.process
+use std.string
+use std.string.StringBuilder
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn verify_repaired_utf8(bytes: []u8, expected_offset: i64):
+    match str.from_utf8(bytes):
+        Ok(_) => assert(false)
+        Err(.InvalidAt(off)) => assert(off == expected_offset)
+    match str.from_utf8_view(bytes):
+        Ok(_) => assert(false)
+        Err(.InvalidAt(off)) => assert(off == expected_offset)
+    let repaired = str.from_utf8_lossy(bytes)
+    // Re-validate via full slice, trim, find, json_quote, and CStr roundtrip.
+    let full = repaired[..]
+    assert(full == repaired)
+    let trimmed = repaired.trim()
+    assert(trimmed.len() <= repaired.len())
+    let _found = repaired.find("a")
+    let quoted = json_quote(repaired)
+    assert(quoted.starts_with("\"") and quoted.ends_with("\""))
+    let cs = repaired.to_cstring().unwrap()
+    match cs.as_cstr().to_str():
+        Ok(v) => assert(v == repaired)
+        Err(_) => assert(false)
+
+fn test_utf8_decoders_and_repair():
+    // Overlong 2-byte encoding of '/'
+    let overlong: [u8; 2] = [0xC0u8, 0xAFu8]
+    verify_repaired_utf8(overlong, 0)
+
+    // UTF-16 high surrogate U+D800
+    let surrogate: [u8; 3] = [0xEDu8, 0xA0u8, 0x80u8]
+    verify_repaired_utf8(surrogate, 0)
+
+    // Code point above U+10FFFF (U+110000)
+    let past_max: [u8; 4] = [0xF4u8, 0x90u8, 0x80u8, 0x80u8]
+    verify_repaired_utf8(past_max, 0)
+
+    // Stray continuation byte
+    let stray: [u8; 1] = [0x80u8]
+    verify_repaired_utf8(stray, 0)
+
+    // Truncated 3-byte sequence (start of U+20AC without final byte)
+    let truncated: [u8; 2] = [0xE2u8, 0x82u8]
+    verify_repaired_utf8(truncated, 0)
+
+    // Mixed valid ASCII + invalid byte + trailing 'a' for find("a") & trim()
+    let mixed: [u8; 5] = [' ' as u8, 0xC0u8, 0xAFu8, 'a' as u8, ' ' as u8]
+    verify_repaired_utf8(mixed, 1)
+    let repaired_mixed = str.from_utf8_lossy(mixed)
+    assert(repaired_mixed.find("a") > 0)
+    assert(repaired_mixed.trim().ends_with("a"))
+    assert(json_quote(repaired_mixed).contains("a"))
+
+fn test_cstr_to_owned_and_bytes():
+    let raw_c: CStr = c"\xff\xfe"
+    let owned: CString = raw_c.to_owned()
+    let bytes = owned.as_cstr().as_bytes()
+    assert(bytes.len() == 2)
+    assert(bytes[0] == 0xFFu8 and bytes[1] == 0xFEu8)
+    match owned.as_cstr().to_str():
+        Ok(_) => assert(false)
+        Err(.InvalidAt(off)) => assert(off == 0)
+    let lossy = owned.as_cstr().to_str_lossy()
+    assert(lossy == "\u{FFFD}\u{FFFD}")
+    assert(lossy[..] == lossy)
+    assert(json_quote(lossy) == "\"\u{FFFD}\u{FFFD}\"")
+
+fn test_builders_push_char():
+    var sb = StringBuilder.new()
+    assert(not sb.try_push_char(0xD800))
+    assert(not sb.try_push_char(0xDFFF))
+    assert(not sb.try_push_char(0x110000))
+    assert(sb.is_empty())
+    assert(sb.try_push_char('A'))
+    assert(sb.try_push_char(0xE9))
+    assert(sb.try_push_char(0x20AC))
+    assert(sb.try_push_char(0x1F600))
+    assert(not sb.try_push_char(0xD800))
+    let built = sb.to_str()
+    assert(built == "A\u{E9}\u{20AC}\u{1F600}")
+    assert(built.len() == 1 + 2 + 3 + 4)
+
+    // FixedString[4]: rejects non-scalars and mid-scalar capacity overflow with no partial writes.
+    var fs = FixedString[4].new()
+    assert(not fs.try_push_char(0xD800))
+    assert(not fs.try_push_char(0xDFFF))
+    assert(not fs.try_push_char(0x110000))
+    assert(fs.try_push_char(0xE9))
+    assert(fs.len() == 2)
+    assert(not fs.try_push_char(0x20AC))
+    assert(not fs.try_push_char(0x1F600))
+    assert(fs.len() == 2)
+    assert(fs.as_view() == "\u{E9}")
+    assert(fs.try_push_char(0xE9))
+    assert(fs.len() == 4)
+    assert(fs.as_view() == "\u{E9}\u{E9}")
+
+fn test_fstring_precision_boundaries():
+    let e = "é"
+    let grin_a = "😀a"
+    let t1 = f"{e:.1}"
+    let t2 = f"{grin_a:.1}"
+    assert(t1 == "é" and t1[..] == "é")
+    assert(t2 == "😀" and t2[..] == "😀")
+
+fn test_xml_char_ref_rejection():
+    assert(XmlDocument.parse("<x>&#xD800;</x>").is_err())
+    assert(XmlDocument.parse("<x>&#0;</x>").is_err())
+    assert(XmlDocument.parse("<x>&#x110000;</x>").is_err())
+
+fn test_fs_utf8_and_bytes(base: &str):
+    let ok_path = base ++ "/hello.txt"
+    // §3.8: str coerces to []u8 with zero cast.
+    assert(write_bytes(ok_path, "hello").is_ok())
+    assert(read_file(ok_path).unwrap() == "hello")
+
+    let bad_path = base ++ "/bad.bin"
+    let invalid: [u8; 4] = ['o' as u8, 'k' as u8, 0xEDu8, 0xA0u8]
+    assert(write_bytes(bad_path, invalid).is_ok())
+    match read_file(bad_path):
+        Ok(_) => assert(false)
+        Err(.InvalidUtf8(offset, p)) =>
+            assert(offset == 2)
+            assert(p == bad_path)
+        Err(.Os(_, _)) => assert(false)
+
+fn test_net_loopback_bytes_and_text():
+    let lfd = tcp_listen(0)
+    assert(lfd >= 0)
+    let port = sock_port(lfd)
+    assert(port > 0)
+    let cfd = tcp_connect("127.0.0.1", port)
+    assert(cfd >= 0)
+    let afd = tcp_accept(lfd)
+    assert(afd >= 0)
+
+    // §3.8: net.send accepts str with no cast; net.recv returns List[u8].
+    assert(send(cfd, "hello") == 5)
+    let text_bytes: List[u8] = recv(afd, 64)
+    assert(str.from_utf8(text_bytes).unwrap() == "hello")
+
+    // Arbitrary non-UTF-8 binary payload roundtrip.
+    let bin: [u8; 4] = [0x00u8, 0xC0u8, 0xAFu8, 0xFFu8]
+    assert(send(afd, bin) == 4)
+    let got_bin: List[u8] = recv(cfd, 64)
+    assert(got_bin.len() == 4)
+    assert(got_bin[0] == 0x00u8 and got_bin[1] == 0xC0u8 and got_bin[2] == 0xAFu8 and got_bin[3] == 0xFFu8)
+    assert(str.from_utf8(got_bin).is_err())
+
+    assert(socket_close(cfd) == 0)
+    assert(socket_close(afd) == 0)
+    assert(socket_close(lfd) == 0)
+
+fn main:
+    test_utf8_decoders_and_repair()
+    test_cstr_to_owned_and_bytes()
+    test_builders_push_char()
+    test_fstring_precision_boundaries()
+    test_xml_char_ref_rejection()
+    let base = temp_root() ++ f"/with-behav-utf8-adversarial-{pid()}"
+    let _pre = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+    test_fs_utf8_and_bytes(base)
+    test_net_loopback_bytes_and_text()
+    let _post = remove_tree(base)
+    print("ok")

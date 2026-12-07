@@ -13,11 +13,11 @@ impl Generator:
                 let n = 3 + xs_mod(r, 12)
                 for _ in 0..n:
                     letters = xs_next(letters)
-                    self.text.push_byte((97 + xs_mod(letters, 26)) as u8)
+                    self.text.push_char((97 + xs_mod(letters, 26)) as u32)
             else: self.text.push_str(f"{xs_mod(r >> 16, 100000)}")
-            self.text.push_byte(32)
+            self.text.push_str(" ")
             return r
-        self.text.push_byte(40)
+        self.text.push_str("(")
         let kids = 2 + xs_mod(r >> 24, 4)
         for _ in 0..kids: r = self.gen(depth - 1, r)
         self.text.push_str(") ")

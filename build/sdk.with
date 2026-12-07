@@ -59,15 +59,7 @@ fn sdk_abs(root: &str, path: &str) -> str:
         return sdk_owned_text(path)
     sdk_join(root, path)
 
-fn sdk_normalize(path: &str) -> str:
-    var out = StringBuilder.with_capacity(path.len())
-    for i in 0..path.len():
-        let ch = path[i]
-        if ch == 92:
-            out.push_byte(47 as u8)
-        else:
-            out.push_byte(ch as u8)
-    out.to_str()
+fn sdk_normalize(path: &str) -> str: path.replace("\\", "/")
 
 fn sdk_basename(path: &str) -> str:
     var last_slash: i64 = -1
@@ -2951,7 +2943,7 @@ fn sdk_elf_cstr(bytes: &List[u8], at: i64) -> str:
     var i = at
     let end: i64 = bytes.len()
     while i < end and bytes[i as i32] != 0:
-        out.push_byte(bytes[i as i32])
+        out.push_char(bytes[i as i32] as u32)
         i = i + 1
     out.to_str()
 

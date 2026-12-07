@@ -21,7 +21,7 @@ fn spell(id: i64) -> str:
     var v = id + 676
     var sb = StringBuilder.new()
     while v > 0:
-        sb.push_byte((97 + (v % 26)) as u8)
+        sb.push_char((97 + (v % 26)) as u32)
         v = v / 26
     sb.to_str()
 
@@ -50,9 +50,9 @@ fn main:
         let word = spell(id as i64)
         let count: i32 = counts.get(word) ?? 0
         report.push_str(word)
-        report.push_byte(58)
+        report.push_str(":")
         report.push_str(f"{count}")
-        report.push_byte(10)
+        report.push_str("\n")
     let text = report.to_str()
     let checksum = mix ^ fnv(text)
     let elapsed_ms = (now_ns() - start) as f64 / 1000000.0

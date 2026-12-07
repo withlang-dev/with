@@ -1,0 +1,12 @@
+//! expect-check-fail: push_byte
+
+// D276 (§15.1): StringBuilder.push_byte was retired so safe With cannot
+// construct invalid-UTF-8 strings byte-by-byte; use push_char / try_push_char
+// / push_str, or List[u8] + str.from_utf8.
+
+use std.string.StringBuilder
+
+fn main:
+    var sb = StringBuilder.new()
+    sb.push_byte(0x80)
+    print(sb.to_str())
