@@ -28,8 +28,12 @@
 - Deletes Sema's hardcoded `zip` / `chain` / `zip_with` name check and amends D267's §9.6 Step 4 guardrail: at **any** call (free function, inherent/trait/extension method, or pipeline), when direct applicability fails for an argument passed to a generic parameter constrained by `Iter[E]` (`R: Iter[E]` or `where R: Iter[E]`), if `&Arg` implements `IntoIter[U]` (or is a built-in sequence), the compiler observes the argument via `(&arg).into_iter()` with full ephemeral origin tracking.
 - Parameters bounded by `IntoIter` (such as `await_all` or `fn drain[T, C: IntoIter[T]](c: C)`) are unaffected and consume owned arguments as their signature states.
 
-#### C.2 — `chain` Owned-vs-Views Call-Site Diagnostic
-- `Chained[T, L: Iter[T], R: Iter[T]]` keeps a single element parameter `T` (Laws 2 & 6). `xs.into_iter() |> chain(ys)` is rejected cleanly at the call site for both `Copy` (`List[str]`) and resource (`List[File]`) elements, emitting a tailored diagnostic explaining that the left iterator yields owned elements while the right argument is implicitly observed as views, and naming `ys.into_iter()`.
+#### C.2 — `chain` Owned-vs-Views Call-Site Diagnostic *(Amended by `#3804`)*
+- `Chained[T, L: Iter[T], R: Iter[T]]` keeps a single element parameter `T` (Laws 2 & 6).
+- Under `#3804` (§13.5 Iterator and Generator Element Adaptation):
+  - For `Copy` values (`List[str]`, `List[i32]`, value structs, D120 `Copy` containers), `xs.into_iter() |> chain(ys)` adapts observed `ys` (`Iter[&T]`) to `Iter[T]` at the known receiver element type `T`, yielding owned values while keeping `ys` alive (ephemerally borrowed).
+  - For non-`Copy` resources (`List[File]`, `List[BTreeMap[...]]`), `xs.into_iter() |> chain(ys)` remains rejected cleanly at the call site with the tailored C.2 diagnostic naming `ys.into_iter()`.
+  - In the reversed order `ys |> chain(xs.into_iter())`, the receiver fixes `T = &Elem` and the call is rejected cleanly at the call site (owned `Iter[Elem]` cannot adapt to `Iter[&Elem]`).
 
 #### C.3 — Deliberate Change: Uniform `for` Plain-Bits Element Binding Rule
 - **Deliberate behavioral change:** Observing `for` loops now apply one uniform plain-bits binding rule across all built-in sequences, all standard collections, borrowed collections, and user collections implementing `IntoIter` on `&Self`: when an iterator yields `&U` (or a tuple of views such as `(&K, &V)`), each plain-bits component (`Copy` with no drop glue and carrying no view) binds the value `U` directly, while any component needing drop (including `str`, collections, and resources) or carrying a view binds `&U`.

@@ -1,0 +1,29 @@
+//! expect-check-fail: cannot mutate
+// #3804 (§13.5): an adapted iterator preserves borrow origins on `ys` and on
+// partial-resource components (`&Res`), rejecting mutation while live.
+
+resource type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn take_mixed_pairs[I: Iter[(str, &Res)]](src: I) -> List[(str, &Res)]:
+    var out: List[(str, &Res)] = []
+    var cur = src
+    while true:
+        match cur.next():
+            None => break
+            Some(p) => out.push(p)
+    out
+
+fn main:
+    let xs: List[str] = [f"a", f"b"]
+    var ys: List[str] = [f"c", f"d"]
+    var ch = xs.into_iter() |> chain(ys)
+    ys.push(f"e")
+    let _ = ch.next()
+
+    let ks: List[str] = [f"k"]
+    var rs: List[Res] = [Res { id: 1 }]
+    let pairs = take_mixed_pairs(ks.iter().zip(rs.iter()))
+    rs.push(Res { id: 2 })
+    let _ = pairs.len()

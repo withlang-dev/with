@@ -20571,7 +20571,7 @@ impl Sema:
         if kind == NodeKind.NK_CALL and (call_callee_kind(node) == CallCalleeKind.Variant or d179_carrier_ctor_arg(node, "Some") > 0 or d179_carrier_ctor_arg(node, "Ok") > 0 or d179_carrier_ctor_arg(node, "Err") > 0):
             let call_start = ast.get_data1(node as NodeId)
             let call_count = ast.get_data2(node as NodeId)
-            var call_mask: i32 = 0
+            var call_mask: i32 = if expr_view_param_origins.contains(node): expr_view_origin_mask(node) else: 0
             for vi in 0..call_count:
                 call_mask = call_mask | compute_expr_view_origin_mask(ast.get_extra(call_start + vi))
             return call_mask
@@ -20711,7 +20711,7 @@ impl Sema:
             return shorthand_mask
         if kind == NodeKind.NK_CALL and (call_callee_kind(node) == CallCalleeKind.Variant or d179_carrier_ctor_arg(node, "Some") > 0 or d179_carrier_ctor_arg(node, "Ok") > 0 or d179_carrier_ctor_arg(node, "Err") > 0):
             let call_start = ast.get_data1(node as NodeId)
-            var call_mask: i32 = 0
+            var call_mask: i32 = if expr_view_param_origins.contains(node): expr_view_storage_mask(node) else: 0
             for vi in 0..ast.get_data2(node as NodeId):
                 call_mask = call_mask | compute_expr_storage_origin_mask(ast.get_extra(call_start + vi))
             return call_mask
@@ -30004,6 +30004,17 @@ impl Sema:
                 rng_res = resolve_alias(get_type_d0(rng_res) as TypeId)
             if get_type_kind(rng_res) == TypeKind.TY_RANGE:
                 first_arg_ty = rng_res as i32
+        // §13.5 (#3804): `pairs.iter() |> collect[HashMap/BTreeMap]()` adapts
+        // `Iter[&(K, V)]` -> `Iter[(K, V)]` through general element adaptation
+        // (retiring `project_tuple_view_for_trait_arg`).
+        if (fn_name == "iter_collect_hashmap" or fn_name == "iter_collect_btreemap") and first_arg_ty != 0:
+            let c_elem = user_iter_element_type(first_arg_ty)
+            let c_mat = eval_materialized_type(c_elem)
+            if c_elem != 0 and c_mat != 0 and not types_identical(c_elem, c_mat) and get_type_kind(resolve_alias(c_mat as TypeId)) == TypeKind.TY_TUPLE and can_adapt_iter_elem(c_mat, c_elem):
+                let c_adapted = make_adapted_iter_type(c_elem, c_mat, first_arg_ty)
+                if c_adapted != 0:
+                    first_arg_ty = c_adapted
+                    record_iter_element_adaptation(expr, c_adapted)
         arg_types.push(first_arg_ty)
         arg_nodes.push(expr)
         for ai in 0..arg_count:
@@ -30297,6 +30308,16 @@ impl Sema:
                     bind_type_params_from_type_expr(p_ty, arg_ty, fn_tp_start, fn_tp_count, node, arg_node)
 
         if fn_tp_count > 0:
+            // §13.5 (#3804): Step 1 (Iter/Gen impl) + Step 2 (Phase 2 element adaptation)
+            // before Phase 1 Iter/Gen bound inference and §11.2b bare-ctor completion.
+            let te_known_before_iter = sema_clone_i32_list(generic_subst_param_syms)
+            let te_adapt_errs_before = diags.count_by_severity(DiagSeverity.Error)
+            arg_types = adapt_and_check_iter_gen_call_args(fn_node, param_start, param_count, 1, arg_types, arg_nodes, resolved_arg_count, fn_tp_start, fn_tp_count, impl_tp_start, impl_tp_count, te_known_before_iter, concrete_owner, recv_expr, node, false)
+            if diags.count_by_severity(DiagSeverity.Error) != te_adapt_errs_before:
+                generic_subst_param_syms = saved_syms
+                generic_subst_type_ids = saved_tys
+                generic_subst_fixed_count = saved_fixed
+                return 0
             bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
             // If deferred closures need a type param bound by a literal arg (e.g.
             // `fold(0, (acc, x) => ...)`), bind the literal's type now so closure
@@ -30521,11 +30542,11 @@ impl Sema:
 
     // §13.5 / §9.6 (C.1, D186, D267, D65): returns the `Iter` trait symbol when
     // parameter `pi` of `fn_node` has declared type `P` (or `&P`) where `P` is a
-    // generic type parameter constrained by `Iter` (inline or in `where`), else 0.
-    // Never fires on `IntoIter`-only bounds.
+    // generic type parameter constrained by `Iter` (inline or in `where`), or
+    // `impl Iter[...]`, else 0. Never fires on `IntoIter`-only bounds.
     fn generic_fn_param_iter_bound_sym(fn_node: i32, pi: i32) -> i32:
         let meta = ast.find_fn_meta(fn_node as NodeId)
-        if meta < 0 or pi < 0 or pi >= ast.fn_meta_param_count(meta) or ast.fn_meta_tp_count(meta) < 1:
+        if meta < 0 or pi < 0 or pi >= ast.fn_meta_param_count(meta):
             return 0
         var p_node = ast.fn_param_type(ast.fn_meta_param_start(meta), pi)
         if p_node != 0 and ast.kind(p_node as NodeId) == NodeKind.NK_TYPE_REF:
@@ -30533,6 +30554,11 @@ impl Sema:
         if p_node == 0:
             return 0
         let pk = ast.kind(p_node as NodeId)
+        if pk == NodeKind.NK_TYPE_TRAIT_OBJ and ast.get_data1(p_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL:
+            let impl_ts = ast.get_data0(p_node as NodeId)
+            return if pool_resolve(impl_ts) == "Iter": impl_ts else: 0
+        if ast.fn_meta_tp_count(meta) < 1:
+            return 0
         if pk != NodeKind.NK_TYPE_NAMED and pk != NodeKind.NK_IDENT:
             return 0
         let p_sym = ast.get_data0(p_node as NodeId)
@@ -30563,6 +30589,400 @@ impl Sema:
                             return w_trait
                 wpos = wpos + 2 + w_bc
         0
+
+    fn has_iter_element_adaptation_for_sig(sig_idx: i32, arg_node: i32) -> bool:
+        arg_node > 0 and iter_element_adapt_args.contains(sema_pair_key(sig_idx, arg_node))
+
+    fn iter_element_adaptation_for_sig(sig_idx: i32, arg_node: i32) -> i32:
+        iter_element_adapt_args.get(sema_pair_key(sig_idx, arg_node)) ?? 0
+
+    mut fn record_iter_element_adaptation(arg_node: i32, adapted_ty: i32):
+        if arg_node > 0 and adapted_ty != 0:
+            iter_element_adapt_args.insert(sema_pair_key(current_contextual_sig_idx, arg_node), adapted_ty)
+
+    mut fn user_gen_element_type(recv_type: i32) -> i32:
+        let gen_sym = pool_lookup_symbol("Gen")
+        if gen_sym <= 0 or recv_type == 0:
+            return 0
+        let args = find_impl_trait_args_for_type(recv_type, gen_sym)
+        if args.len() >= 1: args[0] else: 0
+
+    mut fn make_adapted_iter_type(from_ty: i32, to_ty: i32, inner_ty: i32) -> i32:
+        let sym = pool_lookup_symbol("__AdaptedIter")
+        if sym == 0:
+            return 0
+        let tpl = lookup_std_named_type(sym)
+        if tpl == 0:
+            return 0
+        let args = [from_ty, to_ty, inner_ty]
+        ensure_generic_inst_type_for_template(sym, tpl, args, 3) as i32
+
+    mut fn make_adapted_gen_type(from_ty: i32, to_ty: i32, inner_ty: i32) -> i32:
+        let sym = pool_lookup_symbol("__AdaptedGen")
+        if sym == 0:
+            return 0
+        let tpl = lookup_std_named_type(sym)
+        if tpl == 0:
+            return 0
+        let args = [from_ty, to_ty, inner_ty]
+        ensure_generic_inst_type_for_template(sym, tpl, args, 3) as i32
+
+    // §13.5 (#3804, Law 2 Phase 2): whether `Iter[From]` / `Gen[From]` adapts
+    // to an independently known `Iter[To]` / `Gen[To]` demand. Succeeds iff
+    // `From != To` and either `From` converts to `To` by §3.8 D139
+    // (`can_d139_component_convert`) or `To == Materialized[From]` (§3.8b).
+    // Strictly excludes numeric widenings, `T -> Option[T]`, `From -> &From`,
+    // and non-`Copy` resource materialization (`&File -> File`).
+    mut fn can_adapt_iter_elem(to_ty: i32, from_ty: i32) -> bool:
+        if to_ty <= 0 or from_ty <= 0:
+            return false
+        let tr = resolve_alias(to_ty as TypeId) as i32
+        let fr = resolve_alias(from_ty as TypeId) as i32
+        if types_identical(tr, fr):
+            return false
+        if can_d139_component_convert(tr, fr, 0):
+            return true
+        let mat_from = eval_materialized_type(fr)
+        mat_from > 0 and types_identical(tr, mat_from)
+
+    mut fn replace_generic_subst(param_sym: i32, tid: i32):
+        var i = generic_subst_param_syms.len() - 1
+        while i >= 0:
+            if generic_subst_param_syms[i] == param_sym:
+                generic_subst_type_ids[i] = tid
+                return
+            i = i - 1
+        generic_subst_param_syms.push(param_sym)
+        generic_subst_type_ids.push(tid)
+
+    fn sym_in_list(syms_list: &List[i32], sym: i32) -> bool:
+        if sym == 0:
+            return false
+        let target_text = pool_resolve_symbol(sym)
+        for s in syms_list.iter():
+            if s == sym or (target_text.len() > 0 and pool_resolve_symbol(s) == target_text):
+                return true
+        false
+
+    fn type_node_all_tps_known_in(type_node: i32, known_syms: &List[i32], tp_start: i32, tp_count: i32, extra_tp_start: i32, extra_tp_count: i32) -> bool:
+        if type_node == 0:
+            return true
+        let kind = ast.kind(type_node as NodeId)
+        if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_IDENT:
+            let sym = ast.get_data0(type_node as NodeId)
+            if (tp_count > 0 and type_param_exists(tp_start, tp_count, sym)) or (extra_tp_count > 0 and type_param_exists(extra_tp_start, extra_tp_count, sym)):
+                return sym_in_list(known_syms, sym)
+            // Also check if an outer trait/impl type parameter is unbound in
+            // `generic_subst` and not a visible concrete type.
+            if primitive_type_by_sym(sym) == 0 and not has_named_type_visible(sym):
+                return sym_in_list(known_syms, sym)
+            return true
+        if kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_ARRAY:
+            return type_node_all_tps_known_in(ast.get_data0(type_node as NodeId), known_syms, tp_start, tp_count, extra_tp_start, extra_tp_count)
+        if kind == NodeKind.NK_TYPE_TUPLE:
+            let start = ast.get_data0(type_node as NodeId)
+            let count = ast.get_data1(type_node as NodeId)
+            for i in 0..count:
+                if not type_node_all_tps_known_in(ast.get_extra(start + i), known_syms, tp_start, tp_count, extra_tp_start, extra_tp_count):
+                    return false
+            return true
+        if kind == NodeKind.NK_TYPE_GENERIC:
+            let start = ast.get_data1(type_node as NodeId)
+            let count = ast.get_data2(type_node as NodeId)
+            for i in 0..count:
+                if not type_node_all_tps_known_in(ast.get_extra(start + i), known_syms, tp_start, tp_count, extra_tp_start, extra_tp_count):
+                    return false
+            return true
+        if kind == NodeKind.NK_TYPE_FN:
+            let pstart = ast.get_data0(type_node as NodeId)
+            let pcount = ast.get_data1(type_node as NodeId)
+            for i in 0..pcount:
+                if not type_node_all_tps_known_in(ast.get_extra(pstart + i), known_syms, tp_start, tp_count, extra_tp_start, extra_tp_count):
+                    return false
+            return type_node_all_tps_known_in(ast.get_data2(type_node as NodeId), known_syms, tp_start, tp_count, extra_tp_start, extra_tp_count)
+        true
+
+    fn param_iter_or_gen_bound_info(fn_node: i32, param_start: i32, tp_start: i32, tp_count: i32, pi: i32) -> IterGenBoundInfo:
+        if fn_node == 0 or pi < 0:
+            return iter_gen_bound_none()
+        let p_node = ast.fn_param_type(param_start, pi)
+        if p_node == 0:
+            return iter_gen_bound_none()
+        let pk = ast.kind(p_node as NodeId)
+        if pk == NodeKind.NK_TYPE_TRAIT_OBJ and ast.get_data1(p_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL:
+            let ts = ast.get_data0(p_node as NodeId)
+            let tn = pool_resolve(ts)
+            if tn != "Iter" and tn != "Gen":
+                return iter_gen_bound_none()
+            var elem_nd = 0
+            let ta_idx = ast.find_impl_trait_type_args(p_node as NodeId)
+            if ta_idx >= 0 and ast.impl_trait_type_args_count(ta_idx) == 1:
+                elem_nd = ast.get_extra(ast.impl_trait_type_args_start(ta_idx))
+            return IterGenBoundInfo {
+                kind: if tn == "Iter": 1 else: 2,
+                trait_sym: ts,
+                tp_sym: 0,
+                elem_node: elem_nd,
+                is_impl_trait: true,
+            }
+        if pk != NodeKind.NK_TYPE_NAMED and pk != NodeKind.NK_IDENT:
+            return iter_gen_bound_none()
+        let p_sym = ast.get_data0(p_node as NodeId)
+        var pos = tp_start
+        for _ in 0..tp_count:
+            let tp_name = ast.get_extra(pos)
+            let bc = ast.get_extra(pos + 1)
+            if tp_name == p_sym:
+                for bi in 0..bc:
+                    let ts = ast.get_extra(pos + 2 + bi)
+                    let tn = pool_resolve(ts)
+                    if tn == "Iter" or tn == "Gen":
+                        var elem_nd = 0
+                        let b_meta = ast.find_type_bound_args(pos + 2 + bi)
+                        if b_meta >= 0:
+                            let b_args = ast.type_bound_arg_nodes(b_meta)
+                            if b_args.len() == 1:
+                                elem_nd = b_args[0]
+                        return IterGenBoundInfo {
+                            kind: if tn == "Iter": 1 else: 2,
+                            trait_sym: ts,
+                            tp_sym: p_sym,
+                            elem_node: elem_nd,
+                            is_impl_trait: false,
+                        }
+                break
+            pos = pos + 2 + bc
+        let where_idx = ast.find_where_meta(fn_node as NodeId)
+        if where_idx >= 0:
+            var wpos: i32 = ast.state.where_meta[(where_idx + 1)]
+            let wcount: i32 = ast.state.where_meta[(where_idx + 2)]
+            for _ in 0..wcount:
+                let wn = ast.get_extra(wpos)
+                let wbc = ast.get_extra(wpos + 1)
+                if wn == p_sym:
+                    for wbi in 0..wbc:
+                        let wt = ast.get_extra(wpos + 2 + wbi)
+                        let wtn = pool_resolve(wt)
+                        if wtn == "Iter" or wtn == "Gen":
+                            var elem_nd = 0
+                            let b_meta = ast.find_type_bound_args(wpos + 2 + wbi)
+                            if b_meta >= 0:
+                                let b_args = ast.type_bound_arg_nodes(b_meta)
+                                if b_args.len() == 1:
+                                    elem_nd = b_args[0]
+                            return IterGenBoundInfo {
+                                kind: if wtn == "Iter": 1 else: 2,
+                                trait_sym: wt,
+                                tp_sym: p_sym,
+                                elem_node: elem_nd,
+                                is_impl_trait: false,
+                            }
+                wpos = wpos + 2 + wbc
+        iter_gen_bound_none()
+
+    // §13.5 (#3804, Law 2 Phase 2): validate `Iter`/`Gen` bounds and apply
+    // element adaptation for arguments passed to `Iter[To]`/`Gen[To]` params
+    // whose `To` is independently established in `known_syms`.
+    // When `check_only_step1` is true, checks only Step 1 (trait implementation)
+    // so multi-step calls report Step 1 failures before §11.2b bare-ctor completion.
+    mut fn adapt_and_check_iter_gen_call_args(
+        fn_node: i32,
+        param_start: i32,
+        param_count: i32,
+        param_offset: i32,
+        eff_arg_types: &List[i32],
+        arg_nodes: &List[i32],
+        arg_count: i32,
+        tp_start: i32,
+        tp_count: i32,
+        extra_tp_start: i32,
+        extra_tp_count: i32,
+        known_syms: &List[i32],
+        owner_ty: i32,
+        recv_expr: i32,
+        call_node: i32,
+        check_only_step1: bool,
+    ) -> List[i32]:
+        var out_arg_types = sema_clone_i32_list(eff_arg_types)
+        for ai in 0..arg_count:
+            let pi = ai + param_offset
+            if pi >= param_count or ai >= out_arg_types.len():
+                break
+            let arg_ty = out_arg_types[ai]
+            if arg_ty == 0:
+                continue
+            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi)
+            if info.kind == 0:
+                continue
+            let trait_name = if info.kind == 1: "Iter" else: "Gen"
+            // Step 1: argument must implement `Iter` / `Gen` (after C.1 observation).
+            if not type_implements_trait(arg_ty, info.trait_sym):
+                if info.kind == 1 and emit_legacy_fn_iter_only_diagnostic(arg_ty, call_node):
+                    return []
+                let type_str = type_name(arg_ty)
+                if info.tp_sym != 0:
+                    let tp_str = with_str_clone_ref(pool_resolve(info.tp_sym))
+                    emit_error(f"type '{type_str}' does not implement trait '{trait_name}' required by bound '{tp_str}: {trait_name}'", call_node)
+                else:
+                    emit_error(f"type '{type_str}' does not implement trait '{trait_name}' required by parameter 'impl {trait_name}'", call_node)
+                return []
+            if check_only_step1:
+                continue
+            // Step 2: if `To` is independently known, adapt `Iter[From]` / `Gen[From]`
+            // via D139 / `Materialized[T]` or emit a tailored Step 2 failure.
+            if info.elem_node == 0:
+                continue
+            if not type_node_all_tps_known_in(info.elem_node, known_syms, tp_start, tp_count, extra_tp_start, extra_tp_count):
+                continue
+            let to_ty = resolve_type_node_with_current_subst(info.elem_node, owner_ty)
+            let from_ty = if info.kind == 1: user_iter_element_type(arg_ty) else: user_gen_element_type(arg_ty)
+            if to_ty == 0 or from_ty == 0:
+                continue
+            if types_identical(to_ty, from_ty):
+                continue
+            if can_adapt_iter_elem(to_ty, from_ty):
+                let adapted_ty = if info.kind == 1: make_adapted_iter_type(from_ty, to_ty, arg_ty) else: make_adapted_gen_type(from_ty, to_ty, arg_ty)
+                if adapted_ty != 0:
+                    if info.tp_sym != 0:
+                        replace_generic_subst(info.tp_sym, adapted_ty)
+                    out_arg_types[ai] = adapted_ty
+                    let a_nd = if ai < arg_nodes.len(): arg_nodes[ai] else: 0
+                    record_iter_element_adaptation(a_nd, adapted_ty)
+                    continue
+            // Cannot adapt `from_ty` -> `to_ty`: emit tailored Step 2 diagnostic.
+            let a_nd = if ai < arg_nodes.len(): arg_nodes[ai] else: 0
+            let arg_src = if a_nd > 0: render_expr(ast, pool, a_nd as NodeId, 0) else: ""
+            let tr = resolve_alias(to_ty as TypeId)
+            let fr = resolve_alias(from_ty as TypeId)
+            let to_name = type_name(to_ty)
+            let from_name = type_name(from_ty)
+            // Sub-case 2a: observed `&Res` (non-Copy) against owned `Res`.
+            if info.kind == 1 and get_type_kind(fr) == TypeKind.TY_REF and get_type_d1(fr) == 0 and types_identical(get_type_d0(fr), tr as i32) and is_copy(tr) == 0 and a_nd > 0 and implicit_iter_args.contains(a_nd):
+                if recv_expr > 0:
+                    let c2_msg = f"cannot combine owned `{to_name}` elements with observed `{from_name}` views from `{arg_src}`"
+                    let c2_note = f"the left iterator yields owned `{to_name}` elements, while `{arg_src}` is implicitly observed as views (`{from_name}`) rather than consumed (§13.5)"
+                    let c2_help = f"write `{arg_src}.into_iter()` to consume `{arg_src}` as owned `{to_name}`, or observe both sides without `.into_iter()`"
+                    emit_error_with_note_and_help(c2_msg, call_node, c2_note, c2_help)
+                else:
+                    let msg = f"cannot adapt observed `{from_name}` views from `{arg_src}` to owned `{to_name}` elements"
+                    let note = f"`{to_name}` is not Copy, so observed views (`{from_name}`) cannot be adapted to owned `{to_name}` (§13.5)"
+                    let help = f"write `{arg_src}.into_iter()` to consume `{arg_src}` as owned `{to_name}`"
+                    emit_error_with_note_and_help(msg, call_node, note, help)
+                return []
+            // Sub-case 2b: reversed `Owned -> &Owned` (e.g. `ys |> chain(xs.into_iter())`).
+            if get_type_kind(tr) == TypeKind.TY_REF and get_type_d1(tr) == 0 and types_identical(get_type_d0(tr), fr as i32):
+                let elem_k = ast.kind(info.elem_node as NodeId)
+                let elem_tp_label = if elem_k == NodeKind.NK_TYPE_NAMED or elem_k == NodeKind.NK_IDENT: with_str_clone_ref(pool_resolve(ast.get_data0(info.elem_node as NodeId))) else: "T"
+                if recv_expr > 0:
+                    let recv_src = render_expr(ast, pool, recv_expr as NodeId, 0)
+                    let r_msg = if arg_src.len() > 0: f"cannot combine observed `{to_name}` views with owned `{from_name}` elements from `{arg_src}`" else: f"cannot combine observed `{to_name}` views with owned `{from_name}` elements"
+                    let r_note = f"the left iterator yields views (`{to_name}`), fixing `{elem_tp_label} = {to_name}`; an iterator yielding owned `{from_name}` cannot be adapted to yield `{to_name}` views (§13.5)"
+                    let r_help = if is_copy(fr) != 0:
+                        f"write `{recv_src}.into_iter() |> chain({arg_src})` to consume both, observe both sides without `.into_iter()`, or copy the left side with `({recv_src} |> map(it))`"
+                    else:
+                        f"write `{recv_src}.into_iter() |> chain({arg_src})` to consume both, or observe both sides without `.into_iter()`"
+                    emit_error_with_note_and_help(r_msg, call_node, r_note, r_help)
+                else:
+                    let r_msg = if arg_src.len() > 0: f"cannot adapt owned `{from_name}` elements from `{arg_src}` to `{to_name}` views" else: f"cannot adapt owned `{from_name}` elements to `{to_name}` views"
+                    let r_note = f"an iterator or generator yielding owned `{from_name}` cannot be adapted to yield `{to_name}` views (§13.5)"
+                    emit_error_with_note_and_help(r_msg, call_node, r_note, f"pass an iterator or generator that already yields `{to_name}` views")
+                return []
+            // Sub-case 2c: other incompatible element types (e.g. numeric widening Iter[i32] -> Iter[i64]).
+            let type_str = type_name(arg_ty)
+            let msg = f"type '{type_str}' yields '{from_name}', which does not satisfy '{trait_name}[{to_name}]'"
+            let note = f"element adaptation (§13.5) applies only §3.8 D139 / `Materialized` conversions and excludes numeric widening and other non-D139 conversions"
+            emit_error_with_note_and_help(msg, call_node, note, f"map elements explicitly to `{to_name}` (e.g. `|> map(it as {to_name})`)")
+            return []
+        out_arg_types
+
+    // Bind type parameters from parameterized bounds that are NOT `Iter`/`Gen`
+    // (e.g. `C: MyFromIter[T]` when concrete `C = Ring[i32]` was supplied),
+    // so `T` becomes independently known prior to `Iter`/`Gen`-bound inference.
+    mut fn bind_type_params_from_non_iter_gen_bounds(tp_start: i32, tp_count: i32, where_node: i32, err_node: i32):
+        let max_passes = if tp_count > 0: tp_count + 1 else: 2
+        for _ in 0..max_passes:
+            let before = generic_subst_param_syms.len()
+            var pos = tp_start
+            for _ in 0..tp_count:
+                let tp_name = ast.get_extra(pos)
+                let bc = ast.get_extra(pos + 1)
+                let concrete_tid = lookup_generic_subst(tp_name)
+                if concrete_tid != 0:
+                    for bi in 0..bc:
+                        let tsym = ast.get_extra(pos + 2 + bi)
+                        let tn = pool_resolve(tsym)
+                        if tn == "Iter" or tn == "Gen":
+                            continue
+                        let meta = ast.find_type_bound_args(pos + 2 + bi)
+                        if meta >= 0:
+                            bind_type_params_from_trait_args(tsym, ast.type_bound_arg_nodes(meta), concrete_tid, tp_start, tp_count, err_node)
+                pos = pos + 2 + bc
+            if where_node != 0:
+                let widx = ast.find_where_meta(where_node as NodeId)
+                if widx >= 0:
+                    var wpos = ast.state.where_meta[(widx + 1)]
+                    let wcount = ast.state.where_meta[(widx + 2)]
+                    for _ in 0..wcount:
+                        let wp_name = ast.get_extra(wpos)
+                        let wbc = ast.get_extra(wpos + 1)
+                        if wp_name > 0:
+                            let concrete_tid = lookup_generic_subst(wp_name)
+                            if concrete_tid != 0:
+                                for bi in 0..wbc:
+                                    let tsym = ast.get_extra(wpos + 2 + bi)
+                                    let tn = pool_resolve(tsym)
+                                    if tn == "Iter" or tn == "Gen":
+                                        continue
+                                    let meta = ast.find_type_bound_args(wpos + 2 + bi)
+                                    if meta >= 0:
+                                        bind_type_params_from_trait_args(tsym, ast.type_bound_arg_nodes(meta), concrete_tid, tp_start, tp_count, err_node)
+                        wpos = wpos + 2 + wbc
+            if generic_subst_param_syms.len() == before:
+                break
+
+    // Whether `tp_sym` can be bound by an `Iter`/`Gen` bound of any already-bound
+    // type parameter or `impl Iter`/`impl Gen` parameter on `fn_node`.
+    fn tp_mentioned_in_iter_gen_param_bounds(fn_node: i32, param_start: i32, param_count: i32, tp_start: i32, tp_count: i32, tp_sym: i32) -> bool:
+        for pi in 0..param_count:
+            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi)
+            if info.kind != 0 and info.elem_node != 0 and type_node_mentions_sym(info.elem_node, tp_sym):
+                return true
+        false
+
+    // Pre-bind concrete (non-bare-ctor) explicit result-only type arguments
+    // BEFORE `Iter`/`Gen` Phase 2 adaptation so `into_coll[Ring[i32]](xs)`
+    // establishes `T = i32` via `C: MyFromIter[T]`. Returns true on success.
+    mut fn try_prebind_concrete_explicit_result_args(
+        explicit_args: &List[i32],
+        fn_node: i32,
+        param_start: i32,
+        param_count: i32,
+        tp_start: i32,
+        tp_count: i32,
+    ) -> List[i32]:
+        let bound_indices = []
+        if explicit_args.len() == 0:
+            return bound_indices
+        let result_only_syms = []
+        var pos = tp_start
+        for _ in 0..tp_count:
+            let tp_sym = ast.get_extra(pos)
+            let bc = ast.get_extra(pos + 1)
+            if lookup_generic_subst(tp_sym) == 0 and not tp_mentioned_in_iter_gen_param_bounds(fn_node, param_start, param_count, tp_start, tp_count, tp_sym):
+                result_only_syms.push(tp_sym)
+            pos = pos + 2 + bc
+        if explicit_args.len() != result_only_syms.len():
+            return bound_indices
+        for (i, arg_nd) in explicit_args.enumerate():
+            if explicit_type_arg_bare_generic_ctor(arg_nd) == 0 and nested_bare_generic_ctor_sym(arg_nd, false) == 0:
+                let saved_err = diags.items.len()
+                let resolved_tid = resolve_type_level_arg_expr(arg_nd)
+                while diags.items.len() > saved_err:
+                    diags.items.pop()
+                if resolved_tid != 0:
+                    put_generic_subst(result_only_syms[i], resolved_tid, arg_nd)
+                    bound_indices.push(i as i32)
+        bound_indices
 
     fn generic_fn_first_param_iter_bound_sym(fn_node: i32) -> i32:
         generic_fn_param_iter_bound_sym(fn_node, 0)
@@ -35254,6 +35674,13 @@ impl Sema:
             return true
         let trait_arg_start: i32 = ast.state.impl_trait_type_args[(trait_args_idx + 1)]
         let trait_arg_count: i32 = ast.state.impl_trait_type_args[(trait_args_idx + 2)]
+        let tname = pool_resolve(trait_sym)
+        if (tname == "Iter" or tname == "Gen") and trait_arg_count == 1:
+            let expected = resolve_generic_return_type_node(ast.get_extra(trait_arg_start), tp_start, tp_count)
+            let actual = if tname == "Iter": user_iter_element_type(arg_tid) else: user_gen_element_type(arg_tid)
+            if expected != 0 and actual != 0:
+                return types_identical(expected, actual) or can_adapt_iter_elem(expected, actual)
+            return false
         for di in 0..ast.decl_count():
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_IMPL_DECL or ast.get_data2(decl) != trait_sym:
@@ -36050,8 +36477,10 @@ impl Sema:
         // fills what remains (law 2).
         let infer_errors_before = diags.count_by_severity(DiagSeverity.Error)
         let infer_conflicts_before = generic_subst_conflict_count
+        var eff_arg_types = sema_clone_i32_list(arg_types)
         let literal_args: List[i32] = []
         let callable_args = []
+        let impl_iter_gen_args = []
         for pi in 0..param_count:
             if pi >= arg_count:
                 break
@@ -36060,12 +36489,17 @@ impl Sema:
                 literal_args.push(pi)
                 continue
             let p_type_node = ast.fn_param_type(param_start, pi)
-            let arg_ty = arg_types[pi]
+            let arg_ty = eff_arg_types[pi]
             // D271 (§12.4, Law 2): defer callable parameters until non-callable
             // arguments and their trait bounds have established any shared type
             // parameters, regardless of argument order.
+            // §13.5 (#3804, Law 2): likewise defer `impl Iter[...]` / `impl Gen[...]`
+            // parameters so direct arguments establish shared type params first.
+            let is_impl_ig = p_type_node != 0 and ast.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and ast.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL and (pool_resolve(ast.get_data0(p_type_node as NodeId)) == "Iter" or pool_resolve(ast.get_data0(p_type_node as NodeId)) == "Gen")
             if p_type_node != 0 and ast.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_FN:
                 callable_args.push(pi)
+            else if is_impl_ig:
+                impl_iter_gen_args.push(pi)
             else:
                 bind_type_params_from_type_expr(p_type_node, arg_ty, tp_start, tp_count, call_node, lit_node)
             // #600 (§5.1): generic calls (incl. static methods like Box.new) never
@@ -36075,14 +36509,40 @@ impl Sema:
             if arg_ty != 0 and type_is_ephemeral_value(arg_ty as TypeId):
                 let eg_arg_node = if pi < arg_nodes.len(): arg_nodes[pi] else: 0
                 check_ephemeral_task_arg_escape(if eg_arg_node > 0: eg_arg_node else: call_node, 0, 0, fn_sym, pi)
+        // §13.5 (#3804, Brief C Edit 2): enforce Step 1 (`Iter`/`Gen` trait impl)
+        // before pre-binding concrete explicit args or completing bare constructors,
+        // so multi-step calls report the first failed step.
+        let step1_errs_before = diags.count_by_severity(DiagSeverity.Error)
+        eff_arg_types = adapt_and_check_iter_gen_call_args(fn_node, param_start, param_count, 0, eff_arg_types, arg_nodes, arg_count, tp_start, tp_count, 0, 0, [], 0, 0, call_node, true)
+        if diags.count_by_severity(DiagSeverity.Error) != step1_errs_before:
+            generic_subst_param_syms = saved_generic_call_subst_syms
+            generic_subst_type_ids = saved_generic_call_subst_tys
+            return 0
+        // Pre-bind concrete (non-bare-ctor) explicit result-only type args (e.g.
+        // `into_coll[Ring[i32]](xs)`) and non-`Iter`/`Gen` bounds so `T = i32` is
+        // independently established before Phase 2 element adaptation.
+        let prebound_explicit = try_prebind_concrete_explicit_result_args(gc_explicit_args, fn_node, param_start, param_count, tp_start, tp_count)
+        bind_type_params_from_non_iter_gen_bounds(tp_start, tp_count, fn_node, call_node)
+        // Snapshot independently established type params (Law 2 Phase 2 boundary)
+        // BEFORE any `Iter`/`Gen` bound runs, preserving competing-peer symmetry.
+        let known_before_iter_bounds = sema_clone_i32_list(generic_subst_param_syms)
+        let step2_errs_before = diags.count_by_severity(DiagSeverity.Error)
+        eff_arg_types = adapt_and_check_iter_gen_call_args(fn_node, param_start, param_count, 0, eff_arg_types, arg_nodes, arg_count, tp_start, tp_count, 0, 0, known_before_iter_bounds, 0, 0, call_node, false)
+        if diags.count_by_severity(DiagSeverity.Error) != step2_errs_before:
+            generic_subst_param_syms = saved_generic_call_subst_syms
+            generic_subst_type_ids = saved_generic_call_subst_tys
+            return 0
+        for igpi in impl_iter_gen_args:
+            let ig_lit_node = if igpi < arg_nodes.len(): arg_nodes[igpi] else: 0
+            bind_type_params_from_type_expr(ast.fn_param_type(param_start, igpi), eff_arg_types[igpi], tp_start, tp_count, call_node, ig_lit_node)
         if callable_args.len() > 0:
             bind_type_params_from_bounds_and_where(tp_start, tp_count, fn_node, call_node)
             for cpi_bind in callable_args:
                 let c_lit_node = if cpi_bind < arg_nodes.len(): arg_nodes[cpi_bind] else: 0
-                bind_type_params_from_type_expr(ast.fn_param_type(param_start, cpi_bind), arg_types[cpi_bind], tp_start, tp_count, call_node, c_lit_node)
+                bind_type_params_from_type_expr(ast.fn_param_type(param_start, cpi_bind), eff_arg_types[cpi_bind], tp_start, tp_count, call_node, c_lit_node)
         if literal_args.len() > 0:
             let literal_arg_types: List[i32] = []
-            for pi in literal_args: literal_arg_types.push(arg_types[pi])
+            for pi in literal_args: literal_arg_types.push(eff_arg_types[pi])
             bind_literal_arg_type_params(literal_args, literal_arg_types, param_start, tp_start, tp_count, ret_node, call_node, task_fns.contains(fn_sym))
         bind_type_params_from_bounds_and_where(tp_start, tp_count, fn_node, call_node)
         // Stop before checking trait bounds or instantiating the generic body
@@ -36092,8 +36552,20 @@ impl Sema:
             generic_subst_param_syms = saved_generic_call_subst_syms
             generic_subst_type_ids = saved_generic_call_subst_tys
             return 0
-        if gc_explicit_args.len() > 0:
-            if not bind_explicit_result_only_type_args(gc_explicit_args, gc_explicit_callee, fn_node, tp_start, tp_count, call_node):
+        if gc_explicit_args.len() > 0 and prebound_explicit.len() != gc_explicit_args.len():
+            // Filter out concrete explicit args already pre-bound above so
+            // `bind_explicit_result_only_type_args` completes only the remaining
+            // bare generic type constructors.
+            let remaining_explicit = []
+            for (ei, earg) in gc_explicit_args.enumerate():
+                var already = false
+                for bi in prebound_explicit:
+                    if bi == ei as i32:
+                        already = true
+                        break
+                if not already:
+                    remaining_explicit.push(earg)
+            if not bind_explicit_result_only_type_args(remaining_explicit, gc_explicit_callee, fn_node, tp_start, tp_count, call_node):
                 generic_subst_param_syms = saved_generic_call_subst_syms
                 generic_subst_type_ids = saved_generic_call_subst_tys
                 return 0
@@ -36148,7 +36620,7 @@ impl Sema:
             var concrete_param_ty: i32 = 0
             let p_type_node = ast.fn_param_type(param_start, cpi)
             if cpi < arg_count and p_type_node != 0 and ast.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and ast.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL:
-                concrete_param_ty = arg_types[cpi]
+                concrete_param_ty = eff_arg_types[cpi]
                 spec_key = spec_key ++ f":impl{cpi}={concrete_param_ty}"
             param_concrete_tys.push(concrete_param_ty)
         let mono_sym = pool_intern(f"{pool_resolve(fn_sym)}__sema__{spec_key}")
@@ -36159,7 +36631,7 @@ impl Sema:
             if cached_sig >= 0:
                 resolved_call_sigs.insert(call_node, cached_sig)
                 resolved_call_mono_syms.insert(call_node, mono_sym)
-                check_selected_generic_call_args(fn_sym, cached_sig, arg_types, arg_nodes, arg_count, call_node)
+                check_selected_generic_call_args(fn_sym, cached_sig, eff_arg_types, arg_nodes, arg_count, call_node)
             generic_subst_param_syms = saved_generic_call_subst_syms
             generic_subst_type_ids = saved_generic_call_subst_tys
             return cached
@@ -36184,7 +36656,7 @@ impl Sema:
             if in_flight_sig >= 0:
                 resolved_call_sigs.insert(call_node, in_flight_sig)
                 resolved_call_mono_syms.insert(call_node, mono_sym)
-                check_selected_generic_call_args(fn_sym, in_flight_sig, arg_types, arg_nodes, arg_count, call_node)
+                check_selected_generic_call_args(fn_sym, in_flight_sig, eff_arg_types, arg_nodes, arg_count, call_node)
             generic_subst_param_syms = saved_generic_call_subst_syms
             generic_subst_type_ids = saved_generic_call_subst_tys
             return in_flight_ret
@@ -36205,7 +36677,7 @@ impl Sema:
         if concrete_sig >= 0:
             resolved_call_sigs.insert(call_node, concrete_sig)
             resolved_call_mono_syms.insert(call_node, mono_sym)
-            check_selected_generic_call_args(fn_sym, concrete_sig, arg_types, arg_nodes, arg_count, call_node)
+            check_selected_generic_call_args(fn_sym, concrete_sig, eff_arg_types, arg_nodes, arg_count, call_node)
         if diags.count_by_severity(DiagSeverity.Error) != before_errors:
             generic_subst_param_syms = saved_generic_call_subst_syms
             generic_subst_type_ids = saved_generic_call_subst_tys
@@ -36506,12 +36978,14 @@ impl Sema:
         let owned_name = type_name(owned_ty)
         let view_name = type_name(view_ty)
         let owned_is_ref = get_type_kind(resolve_alias(owned_ty as TypeId)) == TypeKind.TY_REF
-        // §13.5 (C.2): when an `Iter`-bounded call combines an owned-element
-        // left iterator with an implicitly observed right sequence (e.g.
-        // `xs.into_iter() |> chain(ys)`), emit a tailored owned-vs-views
-        // diagnostic naming `<ys>.into_iter()` instead of the generic conflict.
+        // §13.5 (C.2, amended by #3804): when an `Iter`-bounded call combines an
+        // owned non-Copy resource iterator with an implicitly observed right
+        // sequence (e.g. `fs1.into_iter() |> chain(fs2)`), emit the tailored
+        // owned-vs-views diagnostic naming `<ys>.into_iter()`. For Copy elements
+        // in competing-peer inference (`merge(xs.into_iter(), ys)` / `merge(ys, xs.into_iter())`),
+        // emit the symmetric `cannot infer a single type` conflict.
         let args_call = if call_node > 0 and ast.kind(call_node as NodeId) == NodeKind.NK_PIPELINE: ast.get_data1(call_node as NodeId) else: call_node
-        if not owned_is_ref and args_call > 0 and ast.kind(args_call as NodeId) == NodeKind.NK_CALL:
+        if not owned_is_ref and is_copy(owned_ty as TypeId) == 0 and args_call > 0 and ast.kind(args_call as NodeId) == NodeKind.NK_CALL:
             let extra_c2 = ast.get_data1(args_call as NodeId)
             let argc_c2 = ast.get_data2(args_call as NodeId)
             for ai_c2 in 0..argc_c2:
@@ -36520,10 +36994,7 @@ impl Sema:
                     let arg_src = render_expr(ast, pool, arg_c2 as NodeId, 0)
                     let c2_msg = f"cannot combine owned `{owned_name}` elements with observed `{view_name}` views from `{arg_src}`"
                     let c2_note = f"the left iterator yields owned `{owned_name}` elements, while `{arg_src}` is implicitly observed as views (`{view_name}`) rather than consumed (§13.5)"
-                    let c2_help = if is_copy(owned_ty as TypeId) != 0:
-                        f"write `{arg_src}.into_iter()` to consume `{arg_src}` as owned `{owned_name}`, observe both sides without `.into_iter()`, or copy with `{arg_src} |> map(it)`"
-                    else:
-                        f"write `{arg_src}.into_iter()` to consume `{arg_src}` as owned `{owned_name}`, or observe both sides without `.into_iter()`"
+                    let c2_help = f"write `{arg_src}.into_iter()` to consume `{arg_src}` as owned `{owned_name}`, or observe both sides without `.into_iter()`"
                     emit_error_with_note_and_help(c2_msg, call_node, c2_note, c2_help)
                     return
         let note = if owned_is_ref:
@@ -37003,27 +37474,9 @@ impl Sema:
                 let bind_count = if trait_arg_count < impl_arg_count: trait_arg_count else: impl_arg_count as isize
                 for tai in 0..bind_count:
                     let impl_trait_arg = ast.get_extra(impl_arg_start + tai)
-                    var actual_trait_arg = resolve_impl_trait_arg_for_source(decl, arg_tid, impl_trait_arg, target_match.subst_names, target_match.subst_types)
-                    actual_trait_arg = project_tuple_view_for_trait_arg(trait_args[tai], actual_trait_arg)
+                    let actual_trait_arg = resolve_impl_trait_arg_for_source(decl, arg_tid, impl_trait_arg, target_match.subst_names, target_match.subst_types)
                     bind_type_params_from_type_expr(trait_args[tai], actual_trait_arg, tp_start, tp_count, err_node, 0)
                 return
-
-    // Single owner for tuple-view projection when matching a `&(A, B, ...)`
-    // element against a tuple trait-bound pattern `(K, V, ...)` (e.g.
-    // `List[(str, i32)].iter() |> collect[HashMap]()`).
-    mut fn project_tuple_view_for_trait_arg(trait_arg_node: i32, actual_ty: i32) -> i32:
-        if trait_arg_node != 0 and ast.kind(trait_arg_node as NodeId) == NodeKind.NK_TYPE_TUPLE and actual_ty != 0:
-            let ata_res = resolve_alias(actual_ty as TypeId)
-            if get_type_kind(ata_res) == TypeKind.TY_REF and get_type_d1(ata_res) == 0:
-                let ata_inner = resolve_alias(get_type_d0(ata_res) as TypeId)
-                if get_type_kind(ata_inner) == TypeKind.TY_TUPLE:
-                    let te_start = get_type_d0(ata_inner)
-                    let te_count = get_type_d1(ata_inner)
-                    let projected = []
-                    for pei in 0..te_count:
-                        projected.push(ensure_exact_type(TypeKind.TY_REF, type_extra[te_start + pei], 0, 0) as i32)
-                    return ensure_tuple_type(projected, te_count) as i32
-        actual_ty
 
     // A type parameter bound to a concrete type by the arguments binds
     // what its parameterized bounds name: `[T, G: Gen[T]](g: G)` called
@@ -37120,7 +37573,7 @@ impl Sema:
                             // call site (catching `xs.into_iter() |> chain(ys)` before
                             // monomorphizing into `Chained.next()`).
                             let exp_elem = resolve_type_node_with_current_subst(b_args[0], 0)
-                            let act_elem = project_tuple_view_for_trait_arg(b_args[0], user_iter_element_type(concrete_tid))
+                            let act_elem = user_iter_element_type(concrete_tid)
                             if exp_elem != 0 and act_elem != 0 and not types_identical(exp_elem, act_elem):
                                 let b_arg_k = ast.kind(b_args[0] as NodeId)
                                 let b_tp_name = if b_arg_k == NodeKind.NK_TYPE_NAMED or b_arg_k == NodeKind.NK_IDENT: with_str_clone_ref(pool_resolve(ast.get_data0(b_args[0] as NodeId))) else: "T"
@@ -38267,7 +38720,7 @@ impl Sema:
             return true
         if pool_resolve(trait_sym) == "Iter" and b_args.len() == 1:
             let exp_elem = resolve_type_node_with_current_subst(b_args[0], 0)
-            let act_elem = project_tuple_view_for_trait_arg(b_args[0], user_iter_element_type(concrete_tid))
+            let act_elem = user_iter_element_type(concrete_tid)
             if exp_elem != 0 and act_elem != 0:
                 return types_identical(exp_elem, act_elem)
             return true
@@ -40005,11 +40458,13 @@ impl Sema:
         let bind_param_offset = (not (is_static != 0)) as i32
         // §13.5 (C.1): observe any non-Iter argument passed to an `Iter`-bounded
         // generic parameter on an inherent/trait method.
-        let eff_arg_types = []
+        var eff_arg_types = []
+        let eff_arg_nodes = []
         for ai_eff in 0..arg_count:
             var aty = arg_types[ai_eff]
-            if not (static_self_receiver and ai_eff == 0) and extra_start >= 0 and aty != 0:
-                let a_nd = ast.get_extra(extra_start + ai_eff)
+            let a_nd = if extra_start >= 0: ast.get_extra(extra_start + ai_eff) else: 0
+            eff_arg_nodes.push(a_nd)
+            if not (static_self_receiver and ai_eff == 0) and a_nd > 0 and aty != 0:
                 aty = try_observe_iter_param_arg(fn_node, ai_eff + bind_param_offset, a_nd, aty)
             eff_arg_types.push(aty)
         if owner_tp_count > 0:
@@ -40058,6 +40513,16 @@ impl Sema:
             // D66 (#1652): a callback-only pair setter's `U` comes from the
             // callback's own signature (SemaContract.with).
             facade_bind_pair_callback_u(fn_node, arg_types, arg_count, fn_tp_start, fn_tp_count, node)
+            // §13.5 (#3804): Phase 2 element adaptation on generic methods (e.g.
+            // `Boxed[i32].from_seq(xs)`, `C.from_iter(self)`, `C.from_gen(self)`).
+            let gm_known_before_iter = sema_clone_i32_list(generic_subst_param_syms)
+            let gm_adapt_errs = diags.count_by_severity(DiagSeverity.Error)
+            eff_arg_types = adapt_and_check_iter_gen_call_args(fn_node, param_start, param_count, bind_param_offset, eff_arg_types, eff_arg_nodes, arg_count, fn_tp_start, fn_tp_count, owner_tp_start, owner_tp_count, gm_known_before_iter, owner_type, if is_static == 0: recv_node else: 0, node, false)
+            if diags.count_by_severity(DiagSeverity.Error) != gm_adapt_errs:
+                generic_subst_fixed_count = saved_generic_method_fixed_count
+                generic_subst_param_syms = saved_generic_method_subst_syms
+                generic_subst_type_ids = saved_generic_method_subst_tys
+                return 0
             bind_type_params_from_bounds_and_where(fn_tp_start, fn_tp_count, fn_node, node)
             if gm_explicit_args.len() > 0:
                 if not bind_explicit_result_only_type_args(gm_explicit_args, gm_explicit_callee, fn_node, fn_tp_start, fn_tp_count, node):
@@ -40244,6 +40709,14 @@ impl Sema:
             let cur_syms_def = sema_clone_i32_list(generic_subst_param_syms)
             let cur_tys_def = sema_clone_i32_list(generic_subst_type_ids)
             install_trait_default_type_args(ast.get_data2(def_impl_call as NodeId), def_impl_call, cur_syms_def, cur_tys_def)
+            if fn_tp_count > 0 and arg_count > 0:
+                let def_known = sema_clone_i32_list(generic_subst_param_syms)
+                let def_adapt_errs = diags.count_by_severity(DiagSeverity.Error)
+                eff_arg_types = adapt_and_check_iter_gen_call_args(fn_node, param_start, param_count, bind_param_offset, eff_arg_types, eff_arg_nodes, arg_count, fn_tp_start, fn_tp_count, owner_tp_start, owner_tp_count, def_known, concrete_owner, if is_static == 0: recv_node else: 0, node, false)
+                if diags.count_by_severity(DiagSeverity.Error) != def_adapt_errs:
+                    generic_subst_param_syms = saved_generic_method_subst_syms
+                    generic_subst_type_ids = saved_generic_method_subst_tys
+                    return 0
         if fn_tp_count > 0:
             bind_type_params_from_bounds_and_where(fn_tp_start, fn_tp_count, fn_node, node)
 
@@ -48777,6 +49250,17 @@ impl Sema:
         generic_subst_type_ids = saved_tys
         generic_subst_fixed_count = saved_fixed
         ok
+
+type IterGenBoundInfo {
+    kind: i32,
+    trait_sym: i32,
+    tp_sym: i32,
+    elem_node: i32,
+    is_impl_trait: bool,
+}
+
+fn iter_gen_bound_none() -> IterGenBoundInfo:
+    IterGenBoundInfo { kind: 0, trait_sym: 0, tp_sym: 0, elem_node: 0, is_impl_trait: false }
 
 type BuiltinSeqIntoIter {
     ok: bool,

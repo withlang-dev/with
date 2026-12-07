@@ -481,6 +481,28 @@ impl MirBuilder:
     fn callable_adaptation(node: i32) -> CallableAdaptation:
         sema.callable_adaptation_for_sig(contextual_fact_sig_idx, node)
 
+    fn has_iter_element_adaptation(node: i32) -> bool:
+        sema.has_iter_element_adaptation_for_sig(contextual_fact_sig_idx, node)
+
+    fn iter_element_adaptation(node: i32) -> i32:
+        sema.iter_element_adaptation_for_sig(contextual_fact_sig_idx, node)
+
+    mut fn lower_iter_element_adaptation(inner_op: i32, node: i32) -> i32:
+        let adapted_ty = concrete_type(iter_element_adaptation(node))
+        let span = ast.get_start(node as NodeId)
+        let fields = [inner_op]
+        let field_sym = (sema.struct_field_info_by_index(adapted_ty, 0) & 0xFFFFFFFF) as i32
+        let names = [if field_sym != 0: field_sym else: pool.intern("inner")]
+        let inner_ty = operand_type(inner_op)
+        if inner_ty != 0 and (sema.type_needs_drop_frozen(inner_ty) != 0 or sema.type_is_task(inner_ty) != 0):
+            consume_moved_operand(inner_op)
+        let fid = body.new_agg_fields(fields, names)
+        let rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, fid, 0)
+        let tmp = new_temp(adapted_ty)
+        let place = place_for_local(tmp)
+        body.push_stmt(cur_bb, StmtKind.Assign, place, rv, span)
+        body.new_operand(if type_needs_value_drop(adapted_ty) == false: OperandKind.OK_COPY else: OperandKind.OK_MOVE, place)
+
     fn has_contextual_join_decision(node: i32) -> bool:
         sema.has_contextual_join_decision_for_sig(contextual_fact_sig_idx, node)
 
@@ -14425,7 +14447,10 @@ impl MirBuilder:
         // keyed by node) lowers identically to D142's pipeline implicit iter,
         // evaluating the receiver once.
         if sema.pipeline_implicit_iter.contains(node) and pipeline_receiver_override_node != self_expr:
+            let saved_active = implicit_iter_arg_active
+            implicit_iter_arg_active = self_expr
             let iter_place = lower_for_implicit_iter_call(node, self_expr)
+            implicit_iter_arg_active = saved_active
             let saved_override_node = pipeline_receiver_override_node
             let saved_override_place = pipeline_receiver_override_place
             pipeline_receiver_override_node = self_expr
@@ -16979,7 +17004,10 @@ impl MirBuilder:
     mut fn lower_pipeline(lhs_expr: i32, fn_expr: i32, args_start: i32, args_count: i32, node: i32, call_node: i32) -> i32:
         if not sema.pipeline_implicit_iter.contains(node):
             return lower_pipeline_stage(lhs_expr, fn_expr, args_start, args_count, node, call_node)
+        let saved_active = implicit_iter_arg_active
+        implicit_iter_arg_active = lhs_expr
         let iter_place = lower_for_implicit_iter_call(node, lhs_expr)
+        implicit_iter_arg_active = saved_active
         let saved_override_node = pipeline_receiver_override_node
         let saved_override_place = pipeline_receiver_override_place
         pipeline_receiver_override_node = lhs_expr
@@ -17458,7 +17486,10 @@ impl MirBuilder:
             implicit_iter_arg_active = node
             let iter_place = lower_for_implicit_iter_call(-(node * 2), node)
             implicit_iter_arg_active = saved_active
-            return body.new_operand(OperandKind.OK_MOVE, iter_place)
+            var iter_op = body.new_operand(OperandKind.OK_MOVE, iter_place)
+            if has_iter_element_adaptation(node):
+                iter_op = lower_iter_element_adaptation(iter_op, node)
+            return iter_op
         if node > 0 and sema.numeric_member_fns.contains(node): return lower_numeric_member(node, sema.numeric_member_fns.get(node).unwrap())
         // D223: `Type.method` as a value is the method's function constant.
         let has_adapt = node > 0 and has_callable_adaptation(node)
@@ -17479,6 +17510,11 @@ impl MirBuilder:
         // to the demanded callable signature by D139.
         if has_adapt and op >= 0:
             op = lower_callable_adaptation(op, node)
+        // §13.5 (#3804): Sema decided this `Iter[From]` / `Gen[From]` argument
+        // adapts its yielded element type to an independently known `To`.
+        let has_iter_adapt = node > 0 and node != implicit_iter_arg_active and has_iter_element_adaptation(node)
+        if has_iter_adapt and op >= 0:
+            op = lower_iter_element_adaptation(op, node)
         // §4.9a (D103): Sema decided this value is `Some(value)` at its
         // demand; the Option is built here around the lowered value.
         if node > 0 and op >= 0 and sema.value_to_option_nodes.contains(node):
@@ -17516,6 +17552,8 @@ impl MirBuilder:
                     sema_ty = concrete_type(sema.finalize_demand_nodes.get(node).unwrap())
                 else if has_adapt:
                     sema_ty = concrete_type(callable_adaptation(node).expected_fn_ty)
+                else if has_iter_adapt:
+                    sema_ty = concrete_type(iter_element_adaptation(node))
                 // D183 (§4.2.6): a checked narrowing Sema recorded is the
                 // adjustment applied above; the operand has the narrow type.
                 // D179: a leaf arm of a copy-out join is lowered at the view

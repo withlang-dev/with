@@ -1304,6 +1304,10 @@ type Sema {
     // yields; the for_iter_* records keyed by the argument node say which
     // `.iter()` MIR calls there.
     implicit_iter_args: HashMap[i32, i32, Minted],
+    // §13.5 (#3804): per-contextual-sig element adaptation for `Iter[From]` ->
+    // `Iter[To]` and `Gen[From]` -> `Gen[To]` arguments; keyed by
+    // `sema_pair_key(current_contextual_sig_idx, arg_node)` -> adapted struct TypeId.
+    iter_element_adapt_args: HashMap[i64, i32, Minted],
     // §13.3 (#2943): the call nodes of `Iter.empty()` and the other
     // standalone constructors, resolved to std's `iter_ctor_*`: a static
     // call, so MIR passes no receiver.
@@ -4246,6 +4250,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         finalize_demand_monos: [:],
         pipeline_implicit_iter: [:],
         implicit_iter_args: [:],
+        iter_element_adapt_args: [:],
         iter_ctor_call_nodes: [:],
         select_arm_spawn_types: [:],
         derives_assumed: [:],
@@ -12147,6 +12152,13 @@ impl Sema:
         let meta = ast.find_fn_meta(node as NodeId)
         if meta >= 0 and ast.fn_meta_tp_count(meta) > 0:
             return true
+        if meta >= 0:
+            let pstart = ast.fn_meta_param_start(meta)
+            let pcount = ast.fn_meta_param_count(meta)
+            for pi in 0..pcount:
+                let pt = ast.fn_param_type(pstart, pi)
+                if pt != 0 and ast.kind(pt as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and ast.get_data1(pt as NodeId) == TYPE_TRAIT_OBJECT_IMPL:
+                    return true
 
         let impl_direct = impl_node_for_method_decl(node)
         if impl_direct != 0:

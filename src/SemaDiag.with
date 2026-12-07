@@ -1720,6 +1720,10 @@ impl Sema:
             let base_name = safe_symbol_text(get_type_d0(resolved))
             let arg_count = get_type_d2(resolved)
             let extra_start = get_type_d1(resolved)
+            if base_name == "__AdaptedIter" and arg_count == 3:
+                return "impl Iter[" ++ type_name(type_extra[(extra_start + 1)]) ++ "]"
+            if base_name == "__AdaptedGen" and arg_count == 3:
+                return "impl Gen[" ++ type_name(type_extra[(extra_start + 1)]) ++ "]"
             var out = base_name ++ "["
             for ai in 0..arg_count:
                 if ai > 0:

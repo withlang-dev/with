@@ -430,7 +430,10 @@ let kept2 = words.iter().filter(is_long).count()      // fn(&str) -> bool adapts
 ```
 
 A known callable may also satisfy an independently established callable
-demand whose parameter types differ by D139 (§12.4).
+demand whose parameter types differ by D139 (§12.4), and an iterator or
+generator may likewise satisfy an independently established `Iter[To]` or
+`Gen[To]` bound whose element type differs by D139 or `Materialized[T]`
+(§13.5).
 
 An owned-value demand is established independently by:
 

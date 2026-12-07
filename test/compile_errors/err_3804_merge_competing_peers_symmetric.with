@@ -1,0 +1,21 @@
+//! expect-check-fail: cannot infer a single type for 'T': saw 'str' and '&str'
+//! expect-check-fail: cannot infer a single type for 'T': saw '&str' and 'str'
+// #3804 (§13.5, Law 2): competing peers sharing an unbound `T` must be rejected
+// symmetrically regardless of argument order (never trigger Phase 2 adaptation).
+
+fn merge[T, A: Iter[T], B: Iter[T]](a: A, b: B) -> i64:
+    var ia = a
+    var ib = b
+    var n: i64 = 0
+    while ia.next().is_some(): n += 1
+    while ib.next().is_some(): n += 1
+    n
+
+fn main:
+    let xs1: List[str] = ["a", "b"]
+    let ys1: List[str] = ["c", "d"]
+    let _ = merge(xs1.into_iter(), ys1)
+
+    let xs2: List[str] = ["a", "b"]
+    let ys2: List[str] = ["c", "d"]
+    let _ = merge(ys2, xs2.into_iter())

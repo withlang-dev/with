@@ -1,0 +1,10 @@
+//! expect-check-fail: cannot combine observed `&str` views with owned `str` elements
+//! expect-check-fail: into_iter()
+//! expect-check-fail-not: dereference the view (`*x`)
+// #3804 (§13.5): reversed order `ys |> chain(xs.into_iter())` fixes T = &str
+// from the receiver and cannot adapt owned `str` to `&str` views.
+
+fn main:
+    let xs: List[str] = ["a", "b"]
+    let ys: List[str] = ["c", "d"]
+    let _ = ys |> chain(xs.into_iter()) |> collect[List]()

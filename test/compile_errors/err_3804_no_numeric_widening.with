@@ -1,0 +1,28 @@
+//! expect-check-fail: i64
+//! expect-check-fail: i32
+// #3804 (§13.5): numeric widening (`Iter[i32]` -> `Iter[i64]` and
+// `Gen[i32]` -> `Gen[i64]`) is strictly excluded from element adaptation.
+
+fn sum_i64[I: Iter[i64]](src: I) -> i64:
+    var cur = src
+    var total: i64 = 0
+    while true:
+        match cur.next():
+            None => break
+            Some(x) => total += x
+    total
+
+gen fn yield_i32(xs: &List[i32]) -> i32:
+    for x in xs.iter():
+        yield *x
+
+fn sum_gen_i64[G: Gen[i64]](g: G) -> i64:
+    var total: i64 = 0
+    for x in g:
+        total += x
+    total
+
+fn main:
+    let xs: List[i32] = [1, 2, 3]
+    let _ = sum_i64(xs)
+    let _ = sum_gen_i64(yield_i32(&xs))

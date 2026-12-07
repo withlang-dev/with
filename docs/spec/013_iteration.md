@@ -417,14 +417,85 @@ bound, and **never** selects a consuming `impl IntoIter for Coll` — whether
   the resulting ephemeral iterator past the statement is rejected, §21.1).
 - `xs |> zip(ys.into_iter())` consumes `ys` because `.into_iter()` is
   spelled, yielding owned `B`.
-- `xs.into_iter() |> chain(ys)` is rejected for **both** `Copy` (`List[str]`,
-  `List[i32]`) and resource (`List[File]`) elements: `xs.into_iter()` yields
-  `T` while observed `ys` yields `&T`, and `chain`'s single element parameter
-  (`L: Iter[T], R: Iter[T]`) neither consumes `ys` implicitly nor converts
-  between `T` and `&T` during phase-1 generic binding (Law 2, Law 6). Write
-  `xs.into_iter() |> chain(ys.into_iter())` to consume both, `xs |> chain(ys)`
-  to observe both, or `xs.into_iter() |> chain(ys |> map(it))` to copy a
-  `Copy` sequence's elements.
+- `fs1.into_iter() |> chain(fs2)` for non-`Copy` resources (`List[File]`,
+  `List[BTreeMap[K, V]]`) is rejected at the call site: `fs1.into_iter()`
+  yields owned `File` while observed `fs2` yields `&File`, and `&File` cannot
+  adapt to `File` (Law 5, Law 6). Write `fs1.into_iter() |> chain(fs2.into_iter())`
+  to consume both, or `fs1 |> chain(fs2)` to observe both.
+
+**Iterator and generator element adaptation (Law 2, phase two):** At any call
+site (free function, inherent/trait/extension method, or pipeline) where an
+argument implementing `Iter[From]` (directly or after `Iter`-parameter
+observation above) or `Gen[From]` is passed to a generic parameter constrained
+by `Iter[To]` or `Gen[To]` (`I: Iter[To]`, `where I: Iter[To]`,
+`impl Iter[To]`, `G: Gen[To]`, `where G: Gen[To]`, or `impl Gen[To]`), if `To`
+is **independently known** and `From != To`, the argument satisfies `Iter[To]`
+or `Gen[To]` whenever `From` converts to `To` by §3.8 D139 — including
+reference peeling (`&&U` → `&U` for values and resources alike), `Copy` view
+materialization (`&...&U` → `U` when `U: Copy`, covering plain bits, `str`,
+value structs, and D120 `Copy` collections such as `List[V]`, `HashMap[K, V]`,
+`HashSet[V]`), and recursive componentwise conversion of built-in structural
+carriers (`Option`, `Result`, fixed-arity tuples) — or whenever `To` is
+`Materialized[From]` (§3.8b, including when `From` is an unbound generic type
+parameter inside a generic body). When `From == To` after substitution, no
+adapter wrapper is emitted (exact pass-through).
+
+The rule is subject to the following boundaries:
+
+- **Known target element type only (Law 2, phase two).** `To` must be
+  independently established before `Iter`/`Gen`-bound inference — by the
+  receiver (e.g., `extend[T] Iter[T]: move fn chain[R: Iter[T]]`, `C.from_iter`
+  on `C: FromIter[E]`, `List[i32].from_iter(xs)`), a concrete explicit type
+  argument, a concrete bound (`fn sum_all[I: Iter[i32]](src: I)`,
+  `fn consume_gen[G: Gen[str]](g: G)`), a non-`Iter`/`Gen` parameter regardless
+  of argument order (`fn push_all[T, I: Iter[T]](mut out: List[T], src: I)`),
+  or `Materialized[T]` for an already-bound `T`. Adaptation never binds an
+  unknown, never rebinds an already-bound type parameter, and never breaks ties
+  between competing `Iter[T]` or `Gen[T]` arguments whose shared `T` is
+  unbound:
+  - `List.from_iter(xs)` (`xs: List[i32]`) binds `E = &i32` directly and
+    returns ephemeral `List[&i32]`; `List[i32].from_iter(xs)` has known
+    `E = i32`, observes `xs`, and returns owned `List[i32]`.
+  - `xs |> chain(ys)` (`xs, ys: List[str]`) binds `T = &str` from `xs` and
+    matches `ys` identically with zero adaptation and zero copies.
+  - `xs.into_iter() |> chain(ys)` (`xs, ys: List[str]`) binds `T = str` from
+    `xs.into_iter()`, observes `ys` as `Iter[&str]`, and adapts `ys` to
+    `Iter[str]`, yielding owned `str` while keeping `ys` alive (borrowed
+    ephemerally for the lifetime of the chained iterator).
+  - `ys |> chain(xs.into_iter())` (`xs, ys: List[str]`) binds `T = &str` from
+    `ys` and is **rejected** at the call site: an iterator yielding owned
+    `str` cannot adapt to `Iter[&str]` (returning a view of a temporary
+    yielded by `next()` would dangle), and Law 2 never rebinds the receiver's
+    `T`. Write `ys.into_iter() |> chain(xs.into_iter())`, `ys |> chain(xs)`,
+    or `(ys |> map(it)) |> chain(xs.into_iter())`.
+  - `merge(xs.into_iter(), ys)` and `merge(ys, xs.into_iter())` against
+    `fn merge[T, A: Iter[T], B: Iter[T]](a: A, b: B)` are both rejected
+    symmetrically because neither argument independently establishes `T`.
+- **Language-defined unnameable adapter type.** The adapted iterator or
+  generator has a language-defined, unnameable type (like a closure's type)
+  implementing only `Iter[To]` or `Gen[To]`, preserving §13.2 one-`Iter`-per-`Self`
+  coherence. User-facing diagnostics and inferred-type prints format it as
+  `impl Iter[To]` or `impl Gen[To]`, never an internal compiler type name. A
+  generic function returning its bounded type parameter (`fn id_iter[I: Iter[str]](src: I) -> I`)
+  returns the adapted type cleanly.
+- **Composition and first-failed-step diagnostics.** Implicit `Iter`-parameter
+  observation (above), element adaptation, and §11.2b bare-constructor
+  completion compose in a single call in that order: observing `(&arg).into_iter()`
+  runs first, element adaptation runs second, and bare-constructor completion
+  runs third. When a multi-step call fails, the compiler reports the first step
+  that failed (for example, a non-iterable value fails on `Iter`, a non-`Copy`
+  `&Res` against `Iter[Res]` fails on element adaptation naming `.into_iter()`,
+  and only when both succeed does an unsatisfied bare constructor fail on §11.2b).
+- **Exact D139 / `Materialized` conversions only.** Numeric widenings
+  (`Iter[i32]` → `Iter[i64]`, `Gen[i32]` → `Gen[i64]`), `Option` value lifting
+  (`Iter[T]` → `Iter[Option[T]]`), `From` → `&From` borrowing, non-`Copy`
+  resource materialization (`Iter[&File]` → `Iter[File]`), and `IntoIter[To]`
+  bounds are outside this rule.
+- **Zero-overhead, origin-preserving semantics.** An adapted iterator or
+  generator wraps the inner value by value with zero heap allocation,
+  converting each yielded element by §3.8 / §3.8b in `next()` or `each()`. It
+  preserves the inner value's ephemerality and borrow origins (including
+  partial-resource carriers such as `(&str, &File)` → `(str, &File)`).
 
 **Nested ownership in `flatten` and `flat_map`:** `flatten()` and
 `flat_map(f)` constrain the inner element type `C` directly by

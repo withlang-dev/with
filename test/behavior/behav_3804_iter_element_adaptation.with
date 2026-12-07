@@ -1,0 +1,249 @@
+//! expect-stdout: chain_str=a,b,c,d ys_len=3
+//! expect-stdout: chain_i32=1,2,3,4 yi_len=3
+//! expect-stdout: chain_cow=2,2 g2_len=2
+//! expect-stdout: push_order=a,b:a,b sum=60:60:60:60
+//! expect-stdout: seq_infer=10:10 seq_known=3:10:3:20
+//! expect-stdout: three_step=2:a:b
+//! expect-stdout: id_iter=a,b xs_len=3
+//! expect-stdout: comp_zip=a:10,b:20 pairs=2:10,20 peel=2:10,20
+//! expect-stdout: ext_iter=2:a 2:10 2:a:10
+//! expect-stdout: ext_gen=2:a 2:10
+//! expect-stdout: gen_adapt=2:a,b impl_gen=2:a,b gen_peel=2:10,20
+// #3804 (§13.5, Law 2 Phase 2): General Iterator & Generator Element Adaptation.
+
+resource type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+trait MyFromIter[T]:
+    fn my_from_iter[I: Iter[T]](src: I) -> Self
+
+trait MyFromGen[T]:
+    fn my_from_gen[G: Gen[T]](src: G) -> Self
+
+type Ring[E] { data: List[E] }
+
+impl[E] MyFromIter[E] for Ring[E]:
+    fn my_from_iter[I: Iter[E]](src: I) -> Ring[E]:
+        var out: List[E] = []
+        var cur = src
+        while true:
+            match cur.next():
+                None => break
+                Some(x) => out.push(x)
+        Ring { data: out }
+
+impl[E] MyFromGen[E] for Ring[E]:
+    fn my_from_gen[G: Gen[E]](src: G) -> Ring[E]:
+        var out: List[E] = []
+        for x in src:
+            out.push(x)
+        Ring { data: out }
+
+// Generic-body 1-line collect with ZERO MaterializingIter / MaterializingGen!
+extend[T] Iter[T]:
+    pub move fn to_ring[C: MyFromIter[Materialized[T]]]() -> C:
+        C.my_from_iter(self)
+
+extend[T] Gen[T]:
+    pub move fn gen_to_ring[C: MyFromGen[Materialized[T]]]() -> C:
+        C.my_from_gen(self)
+
+trait FromSeq[T]:
+    fn from_seq[I: Iter[T]](src: I) -> Self
+
+type Boxed[T] { data: List[T] }
+
+impl[T] FromSeq[T] for Boxed[T]:
+    fn from_seq[I: Iter[T]](src: I) -> Boxed[T]:
+        var out: List[T] = []
+        var cur = src
+        while true:
+            match cur.next():
+                None => break
+                Some(x) => out.push(x)
+        Boxed { data: out }
+
+fn push_all[T, I: Iter[T]](mut out: List[T], src: I):
+    var cur = src
+    while true:
+        match cur.next():
+            None => break
+            Some(x) => out.push(x)
+
+fn push_all_rev[T, I: Iter[T]](src: I, mut out: List[T]):
+    var cur = src
+    while true:
+        match cur.next():
+            None => break
+            Some(x) => out.push(x)
+
+fn sum_all[I: Iter[i32]](src: I) -> i32:
+    var cur = src
+    var total: i32 = 0
+    while true:
+        match cur.next():
+            None => break
+            Some(x) => total += x
+    total
+
+fn sum_impl(src: impl Iter[i32]) -> i32:
+    var cur = src
+    var total: i32 = 0
+    while true:
+        match cur.next():
+            None => break
+            Some(x) => total += x
+    total
+
+fn from_seq_unbound[T, I: Iter[T]](src: I) -> List[T]:
+    var out: List[T] = []
+    var cur = src
+    while true:
+        match cur.next():
+            None => break
+            Some(x) => out.push(x)
+    out
+
+fn into_coll[T, I: Iter[T], C: MyFromIter[T]](src: I) -> C:
+    C.my_from_iter(src)
+
+// All 3 implicit steps compose in ONE call:
+// C.1 observing (&xs).into_iter() -> #3804 Iter[&str] to Iter[str] -> §11.2b Ring to Ring[str]
+fn collect_strs_into[C: MyFromIter[str], I: Iter[str]](src: I) -> C:
+    C.my_from_iter(src)
+
+fn id_iter[I: Iter[str]](src: I) -> I: src
+
+fn take_mixed_pairs[I: Iter[(str, &Res)]](src: I) -> List[(str, &Res)]:
+    var out: List[(str, &Res)] = []
+    var cur = src
+    while true:
+        match cur.next():
+            None => break
+            Some(p) => out.push(p)
+    out
+
+fn take_copy_pairs[I: Iter[(str, i32)]](src: I) -> List[(str, i32)]:
+    var out: List[(str, i32)] = []
+    var cur = src
+    while true:
+        match cur.next():
+            None => break
+            Some(p) => out.push(p)
+    out
+
+fn take_peeled_views[I: Iter[&Res]](src: I) -> List[&Res]:
+    var out: List[&Res] = []
+    var cur = src
+    while true:
+        match cur.next():
+            None => break
+            Some(r) => out.push(r)
+    out
+
+gen fn yield_strs(xs: &List[str]) -> &str:
+    for s in xs.iter():
+        yield s
+
+gen fn yield_res(rs: &List[Res]) -> &Res:
+    for r in rs.iter():
+        yield r
+
+gen fn yield_nested_res(rs: &List[&Res]) -> &&Res:
+    for r in rs.iter():
+        yield r
+
+fn consume_gen[G: Gen[str]](g: G) -> List[str]:
+    var out: List[str] = []
+    for s in g:
+        out.push(s)
+    out
+
+fn consume_gen_impl(g: impl Gen[str]) -> List[str]:
+    var out: List[str] = []
+    for s in g:
+        out.push(s)
+    out
+
+fn consume_gen_peeled[G: Gen[&Res]](g: G) -> List[&Res]:
+    var out: List[&Res] = []
+    for r in g:
+        out.push(r)
+    out
+
+fn main:
+    // 1. xs.into_iter() |> chain(ys) for List[str], List[i32], and D120 COW List[List[i32]]
+    let xs: List[str] = [f"a", f"b"]
+    var ys: List[str] = [f"c", f"d"]
+    let cs: List[str] = xs.into_iter() |> chain(ys) |> collect[List]()
+    ys.push(f"e")
+    print(f"chain_str={cs[0]},{cs[1]},{cs[2]},{cs[3]} ys_len={ys.len()}")
+
+    let xi: List[i32] = [1, 2]
+    var yi: List[i32] = [3, 4]
+    let ci: List[i32] = xi.into_iter() |> chain(yi) |> collect[List]()
+    yi.push(5)
+    print(f"chain_i32={ci[0]},{ci[1]},{ci[2]},{ci[3]} yi_len={yi.len()}")
+
+    let g1: List[List[i32]] = [[1, 2]]
+    var g2: List[List[i32]] = [[3, 4]]
+    let gc: List[List[i32]] = g1.into_iter() |> chain(g2) |> collect[List]()
+    g2.push([5])
+    print(f"chain_cow={gc.len()},{gc[1].len()} g2_len={g2.len()}")
+
+    // 2. Argument-order independence + concrete Iter[i32] / impl Iter[i32] + pipeline
+    let words: List[str] = [f"a", f"b"]
+    var out1: List[str] = []
+    var out2: List[str] = []
+    push_all(out1, words)
+    push_all_rev(words, out2)
+    let nums: List[i32] = [10, 20, 30]
+    let s1 = sum_all(nums)
+    let s2 = sum_impl(nums)
+    let s3 = nums |> sum_all()
+    let s4 = nums |> sum_impl()
+    print(f"push_order={out1[0]},{out1[1]}:{out2[0]},{out2[1]} sum={s1}:{s2}:{s3}:{s4}")
+
+    // 3. Unbound T (Phase 1 -> views) vs independently known T (Phase 2 -> adapted owned)
+    let views: List[&i32] = from_seq_unbound(nums)
+    let b_unbound: Boxed[&i32] = Boxed.from_seq(nums)
+    let b_known: Boxed[i32] = Boxed[i32].from_seq(nums)
+    let r_known: Ring[i32] = into_coll[Ring[i32]](nums)
+    print(f"seq_infer={*views[0]}:{*b_unbound.data[0]} seq_known={b_known.data.len()}:{b_known.data[0]}:{r_known.data.len()}:{r_known.data[1]}")
+
+    // 4. All 3 implicit steps composing in ONE call
+    let r3: Ring[str] = collect_strs_into[Ring](words)
+    print(f"three_step={r3.data.len()}:{r3.data[0]}:{r3.data[1]}")
+
+    // 5. Returning an adapted iterator from a generic function returning I
+    var id_src: List[str] = [f"a", f"b"]
+    let adapted_out: List[str] = id_iter(id_src) |> collect[List]()
+    id_src.push(f"c")
+    print(f"id_iter={adapted_out[0]},{adapted_out[1]} xs_len={id_src.len()}")
+
+    // 6. Componentwise (&str, &Res) -> (str, &Res), &(str, i32) -> (str, i32), &&Res -> &Res
+    let rs: List[Res] = [Res { id: 10 }, Res { id: 20 }]
+    let mp = take_mixed_pairs(words.iter().zip(rs.iter()))
+    let pairs: List[(str, i32)] = [(f"p", 10), (f"q", 20)]
+    let cp = take_copy_pairs(pairs)
+    let rviews: List[&Res] = [&rs[0], &rs[1]]
+    let peeled = take_peeled_views(rviews)
+    print(f"comp_zip={mp[0].0}:{mp[0].1.id},{mp[1].0}:{mp[1].1.id} pairs={cp.len()}:{cp[0].1},{cp[1].1} peel={peeled.len()}:{peeled[0].id},{peeled[1].id}")
+
+    // 7. Generic body extend[T] Iter[T] (ZERO MaterializingIter): Copy, non-Copy pass-through, mixed tuple
+    let er_str: Ring[str] = words.iter().to_ring[Ring]()
+    let er_res: Ring[&Res] = rs.iter().to_ring[Ring]()
+    let er_mix: Ring[(str, &Res)] = words.iter().zip(rs.iter()).to_ring[Ring]()
+    print(f"ext_iter={er_str.data.len()}:{er_str.data[0]} {er_res.data.len()}:{er_res.data[0].id} {er_mix.data.len()}:{er_mix.data[0].0}:{er_mix.data[0].1.id}")
+
+    // 8. Generic body extend[T] Gen[T] (ZERO MaterializingGen): Copy & non-Copy pass-through
+    let eg_str: Ring[str] = yield_strs(&words).gen_to_ring[Ring]()
+    let eg_res: Ring[&Res] = yield_res(&rs).gen_to_ring[Ring]()
+    print(f"ext_gen={eg_str.data.len()}:{eg_str.data[0]} {eg_res.data.len()}:{eg_res.data[0].id}")
+
+    // 9. Direct gen fn element adaptation (G: Gen[str], impl Gen[str], &&Res -> &Res)
+    let ga = consume_gen(yield_strs(&words))
+    let gi = consume_gen_impl(yield_strs(&words))
+    let gp = consume_gen_peeled(yield_nested_res(&rviews))
+    print(f"gen_adapt={ga.len()}:{ga[0]},{ga[1]} impl_gen={gi.len()}:{gi[0]},{gi[1]} gen_peel={gp.len()}:{gp[0].id},{gp[1].id}")

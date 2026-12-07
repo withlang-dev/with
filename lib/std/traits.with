@@ -909,6 +909,28 @@ impl[T, L: Iter[T], R: Iter[T]] Iter[T] for Chained[T, L, R]:
                 None => self.first_done = true
         self.r.next()
 
+// Internal to §13.5 iterator and generator element adaptation. Unnameable by
+// user code; instantiated only by Sema after proving From -> To (§3.8 / §3.8b).
+type __AdaptedIter[From, To, Inner] { inner: Inner }
+
+impl[From, To, Inner: Iter[From]] Iter[To] for __AdaptedIter[From, To, Inner]:
+    mut fn next() -> Option[To]:
+        match self.inner.next():
+            None => None
+            Some(x) =>
+                let adapted: To = x
+                Some(adapted)
+
+type __AdaptedGen[From, To, Inner] { inner: Inner }
+
+impl[From, To, Inner: Gen[From]] Gen[To] for __AdaptedGen[From, To, Inner]:
+    move fn each(body: fn(To) -> bool):
+        let { inner } = self
+        inner.each(x => {
+            let adapted: To = x
+            body(adapted)
+        })
+
 /// `it.step_by(n)`: every n-th element, starting with the first.
 pub type Stepped[T, I] { inner: I, step: i64, started: bool }
 

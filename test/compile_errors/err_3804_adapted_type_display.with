@@ -1,0 +1,20 @@
+//! expect-check-fail: impl Iter[str]
+//! expect-check-fail: impl Gen[str]
+//! expect-check-fail-not: __AdaptedIter
+//! expect-check-fail-not: __AdaptedGen
+// #3804 (§13.5, Brief C Edit 1): the language-defined unnameable adapter type
+// prints as `impl Iter[To]` / `impl Gen[To]`, never an internal struct name.
+
+fn id_iter[I: Iter[str]](src: I) -> I: src
+fn id_gen[G: Gen[str]](g: G) -> G: g
+
+gen fn yield_strs(xs: &List[str]) -> &str:
+    for s in xs.iter():
+        yield s
+
+fn expect_i32(x: i32): ()
+
+fn main:
+    let xs: List[str] = [f"a", f"b"]
+    expect_i32(id_iter(xs))
+    expect_i32(id_gen(yield_strs(&xs)))

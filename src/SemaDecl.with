@@ -2394,12 +2394,19 @@ impl Sema:
                         return
                     break
 
+        var has_impl_trait_param = false
+        for pi_it in 0..param_count:
+            let pt_it = ast.fn_param_type(param_start, pi_it)
+            if pt_it != 0 and ast.kind(pt_it as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and ast.get_data1(pt_it as NodeId) == TYPE_TRAIT_OBJECT_IMPL:
+                has_impl_trait_param = true
+                break
         // D75 (§16.2b.5): a `...` definition has the C calling convention —
         // one C signature, never a template a caller instantiates.
-        if tp_count > 0 and (flags / FnFlags.VARIADIC) % 2 == 1:
+        if (tp_count > 0 or has_impl_trait_param) and (flags / FnFlags.VARIADIC) % 2 == 1:
             emit_error("a function defined with `...` has the C calling convention, so it cannot be generic", node)
-        // Generic functions: store for later monomorphization
-        if tp_count > 0:
+        // Generic functions (including functions with `impl Trait` parameters):
+        // store for later monomorphization.
+        if tp_count > 0 or has_impl_trait_param:
             register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
             // A method's own type parameters join its impl's: `impl[T]
             // Box[T]: fn conv[U](f: fn(&T) -> U)` names both. Validated
