@@ -1,7 +1,7 @@
-//! expect-error: unknown escape sequence '\u' in string literal
+//! expect-error: unknown escape sequence '\a' in string literal
 
 // #929: an escape the decoders don't know is a compile error, never
-// silent text — `\u{0}` once produced the literal characters `u{0}`.
+// silent text (`\a` is not a supported escape).
 fn main:
-    let s = "nul:\u{0}"
+    let s = "bell:\a"
     print(s)

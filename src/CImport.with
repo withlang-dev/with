@@ -5359,7 +5359,10 @@ fn ci_parse_postfix_expr(s: &str, params: &str, known: &str) -> str:
     if ci_is_float_literal(t):
         return ci_strip_float_suffix(t)
     if ci_is_string_literal(t):
-        return ci_normalize_c_string_escapes(t)
+        let norm = ci_normalize_c_string_escapes(t)
+        if ci_string_literal_has_non_ascii_hex(norm):
+            return "c" ++ norm ++ ".ptr"
+        return norm
     if ci_is_char_literal(t):
         let cv = ci_char_to_int(t)
         if cv.len() > 0:
@@ -17168,6 +17171,27 @@ fn ci_normalize_c_string_escapes(s: &str) -> str:
     if ci_string_needs_escape_normalization(s):
         return ci_concat_strings(s)
     with_str_clone_ref(s)
+
+// Whether a normalized quoted C string literal `"..."` contains a `\x80..\xFF`
+// escape or raw byte >= 0x80 that is not valid in a UTF-8 `str` literal (§29.7).
+pub fn ci_string_literal_has_non_ascii_hex(s: &str) -> bool:
+    let n = s.len()
+    if n < 2 or s[0] != '"' or s[n - 1] != '"': return false
+    var i: i64 = 1
+    while i < n - 1:
+        let ch = s[i] as i32
+        if ch == '\\' and i + 1 < n - 1:
+            if s[i + 1] == 'x' and i + 3 < n - 1:
+                let hi = ci_hex_digit_value(s[i + 2] as i32)
+                let lo = ci_hex_digit_value(s[i + 3] as i32)
+                if hi >= 8 and lo >= 0: return true
+                i += 4
+                continue
+            i += 2
+            continue
+        if ch >= 0x80: return true
+        i += 1
+    false
 
 // #889: is `name` defined (object- or fn-like) in the migrate macro session?
 fn ci_macro_name_is_defined(name: &str) -> bool:

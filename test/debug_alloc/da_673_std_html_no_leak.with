@@ -9,7 +9,7 @@ use std.string
 
 fn main:
     let a = decode_entities("Tom &amp; Sue &copy; &#x1F600; &NotEqualTilde;")
-    assert(a == "Tom & Sue \xC2\xA9 \xF0\x9F\x98\x80 \xE2\x89\x82\xCC\xB8")
+    assert(a == "Tom & Sue \u{00A9} \u{1F600} \u{2242}\u{0338}")
     let b = decode_entities_attr("?a=1&copy=2&amp;b=3")
     assert(b == "?a=1&copy=2&b=3")
     let c = encode_entities("<b>Tom & 'Sue'</b>")

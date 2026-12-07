@@ -15910,54 +15910,7 @@ impl Codegen:
             collect_captures(pool.get_data1(node as NodeId))
             return
 
-    fn decode_string_escapes(text: &str) -> str:
-        // Decoding never grows the input: an escape consumes at least as many
-        // bytes as it emits. Repeated `out = out ++ byte` made this quadratic
-        // and exhausted tens of GiB while constant-folding embedded source
-        // literals in a migrated compiler.
-        let out = StringBuilder.with_capacity(text.len())
-        let len = text.len()
-        var i = 0
-        while i < len:
-            let ch = text[i]
-            if ch == 92 and i + 1 < len:
-                i = i + 1
-                let esc = text[i]
-                if esc == 120 and i + 2 < len:
-                    let hi = hex_digit_value(text[i + 1])
-                    let lo = hex_digit_value(text[i + 2])
-                    if hi >= 0 and lo >= 0:
-                        out.push_char(hi * 16 + lo)
-                        i = i + 2
-                    else:
-                        out.push_char(esc)
-                else if esc == 110:
-                    out.push_char(10)
-                else if esc == 116:
-                    out.push_char(9)
-                else if esc == 114:
-                    out.push_char(13)
-                else if esc == 48:
-                    out.push_char(0)
-                else if esc == 92:
-                    out.push_char(92)
-                else if esc == 34:
-                    out.push_char(34)
-                else:
-                    out.push_char(esc)
-            else:
-                out.push_char(ch)
-            i = i + 1
-        out.to_str()
-
-    fn hex_digit_value(ch: i32) -> i32:
-        if ch >= 48 and ch <= 57:
-            return ch - 48
-        if ch >= 97 and ch <= 102:
-            return ch - 87
-        if ch >= 65 and ch <= 70:
-            return ch - 55
-        -1
+    fn decode_string_escapes(text: &str) -> str: ast_decode_string_escapes(text)
 
     fn gen_string_literal_raw(text: &str) -> i64:
         let str_sym = intern.intern("str") as i32

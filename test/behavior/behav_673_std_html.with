@@ -11,14 +11,14 @@ fn main:
     assert(decode_entities("Tom &amp; Sue") == "Tom & Sue")
     assert(decode_entities("&lt;a href=&quot;x&quot;&gt;&#39;hi&#39;&lt;/a&gt;") == "<a href=\"x\">'hi'</a>")
     assert(decode_entities("&copy; 2026 &mdash; &euro;10") == "© 2026 — €10")
-    assert(decode_entities("a &NotEqualTilde; b") == "a \xE2\x89\x82\xCC\xB8 b")
+    assert(decode_entities("a &NotEqualTilde; b") == "a \u{2242}\u{0338} b")
     assert(decode_entities("legacy &copy and &amp ok") == "legacy © and & ok")
 
     // Numeric references: decimal, hex (lower/upper), supplementary plane, C1 Windows-1252, invalid -> U+FFFD.
     assert(decode_entities("&#65;&#x42;&#X43;") == "ABC")
     assert(decode_entities("&#x1F600;") == "😀")
     assert(decode_entities("&#x80;&#128;") == "€€")
-    assert(decode_entities("&#0;&#xD800;&#x110000;") == "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD")
+    assert(decode_entities("&#0;&#xD800;&#x110000;") == "\u{FFFD}\u{FFFD}\u{FFFD}")
 
     // Malformed / unknown references and literal markup/CRLF preserved verbatim.
     assert(decode_entities("&unknown; & &#; &#x; <keep>\r\n") == "&unknown; & &#; &#x; <keep>\r\n")

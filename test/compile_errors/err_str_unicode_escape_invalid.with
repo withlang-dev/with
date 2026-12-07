@@ -1,0 +1,15 @@
+//! expect-error: UTF-16 surrogate
+//! expect-error: exceeds maximum Unicode scalar value
+//! expect-error: empty Unicode escape
+//! expect-error: more than 6 hexadecimal digits
+
+// §29.7: `\u{H...}` rejects UTF-16 surrogates (U+D800..U+DFFF), code points
+// above U+10FFFF, empty `\u{}`, and more than 6 hex digits.
+
+fn main:
+    let s1 = "\u{D800}"
+    let s2 = "\u{DFFF}"
+    let s3 = "\u{110000}"
+    let s4 = "\u{}"
+    let s5 = "\u{1234567}"
+    print(f"{s1}{s2}{s3}{s4}{s5}")

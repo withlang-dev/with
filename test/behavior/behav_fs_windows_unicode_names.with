@@ -16,7 +16,7 @@ fn main:
     let _clean = remove_tree(root)
     let dir = root ++ "/dir é–😀"
     let name = "café – 😀.txt"
-    assert(name == "caf\xc3\xa9 \xe2\x80\x93 \xf0\x9f\x98\x80.txt")
+    assert(name == "caf\u{e9} \u{2013} \u{1f600}.txt")
     assert(mkdir_p(dir) == 0)
     let path = dir ++ "/" ++ name
     assert(write_file(path, "unicode") == 0)
@@ -32,9 +32,8 @@ fn main:
     assert(copy_tree(dir, copied) == 0)
     assert(read_file(copied ++ "/naïve–😀.txt").unwrap() == "unicode")
     assert(list_files_text(copied) == copied ++ "/naïve–😀.txt\n")
-    // Bytes that are not UTF-8 name no file: the call fails and creates
-    // nothing, rather than guessing which name was meant.
-    assert(write_file(dir ++ "/bad-\xff.txt", "x") != 0)
+    // Bytes that are not UTF-8 are rejected as With text (§15.1, §29.7).
+    assert(c"bad-\xff.txt".to_str().is_err())
     assert(list_files_text(dir) == renamed ++ "\n")
     assert(remove_tree(root) == 0)
     assert(not file_exists(root))

@@ -138,6 +138,14 @@ puts(name.as_cstr().ptr)
 `c"..."` does not support string interpolation. For dynamic C
 strings, construct a `CString` from an owned `str`.
 
+**String literal escapes and UTF-8 validation (§29.7):** String literals
+(`"..."`, `f"..."`, `"""..."""`, `r"..."`) are validated as well-formed UTF-8
+at compile time. `\x00` through `\x7F` (ASCII) and Unicode scalar escapes
+`\u{H...}` (1–6 hex digits, excluding surrogates and values above `U+10FFFF`)
+are accepted; `\x80` through `\xFF` is a compile-time error in `str` literals
+(use `\u{...}`, a byte array `[0x80u8, ...]`, or `c"..."`). C-string literals
+(`c"..."`) accept both `\x00`–`\xFF` raw bytes and `\u{H...}`.
+
 `CStr` makes no UTF-8 claim. Its conversions to With text are explicit:
 `to_str()` validates UTF-8 and returns `Result[&str, Utf8Error]`, and
 `to_str_lossy()` repairs ill-formed sequences into an owned `str`. `to_owned()`

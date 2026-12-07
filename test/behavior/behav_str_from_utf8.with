@@ -86,7 +86,7 @@ fn main:
 
     let bad_mix: List[u8] = [0xC3, 0xA9, 0xED, 0xA0, 0x80, 33]
     let rep2 = str.from_utf8_lossy(bad_mix)
-    assert(rep2 == "é\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD!")
+    assert(rep2 == "é\u{FFFD}\u{FFFD}\u{FFFD}!")
     print("lossy=ok")
 
     // 4. str.from_utf8_view returns zero-copy &str view over bytes

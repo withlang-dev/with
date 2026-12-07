@@ -783,7 +783,10 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
     if kind == CiExprKind.CIE_CHAR_LIT:
         return with_str_clone_ref(exprs.get_string(exprs.get_d0(id)))
     if kind == CiExprKind.CIE_STRING_LIT:
-        return with_str_clone_ref(exprs.get_string(exprs.get_d0(id)))
+        let raw_lit = exprs.get_string(exprs.get_d0(id))
+        if ci_is_string_literal(raw_lit) and ci_string_literal_has_non_ascii_hex(raw_lit):
+            return "c" ++ raw_lit ++ ".ptr"
+        return with_str_clone_ref(raw_lit)
     if kind == CiExprKind.CIE_BOOL_LIT:
         if exprs.get_d0(id) != 0:
             return "true"
