@@ -719,8 +719,9 @@ ordinary type, ownership and applicability requirements. Ambiguity is an error.
 
 A generic method is applicable at a stage only when the stage can
 instantiate it: every type parameter is determined by the piped value,
-the stage's arguments, explicit type arguments, or the demand on the
-stage's result. A method the stage cannot instantiate does not take
+the stage's arguments, explicit type arguments (including bare-constructor
+completion, §11.2b), or the demand on the stage's result. A method the stage
+cannot instantiate does not take
 precedence: with a program `fn parse(text: str) -> Result[Ast, str]` in
 scope, `input |> parse` is that function, not `str.parse[T]`, whose `T`
 nothing at the stage determines; under a demand that determines it
