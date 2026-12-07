@@ -103,9 +103,24 @@ impl CStr:
     /// Raw pointer to the NUL-terminated bytes this `CStr` borrows.
     pub fn ptr() -> *const c_char: self.ptr
 
-    /// An owned copy of the text (D51 §41: allocation is explicit): the `str`
-    /// outlives the C storage.
-    pub fn to_owned() -> str: with_str_from_bytes(self.ptr as *const u8, self.len)
+    /// An owned NUL-terminated copy of the raw C bytes without claiming UTF-8
+    /// (§15.3, §16.2b.8): the `CString` outlives the C storage and frees its
+    /// buffer on drop.
+    pub fn to_owned() -> CString:
+        let n = self.len
+        let buf = with_alloc(n + 1)
+        let src = self.ptr as *const u8
+        var i: i64 = 0
+        while i < n:
+            unsafe { *((buf as i64 + i) as *mut u8) = src[i] }
+            i += 1
+        unsafe { *((buf as i64 + n) as *mut u8) = 0 }
+        CString { ptr: buf, len: n }
+
+    /// View the bytes before the trailing NUL as a read-only `[]u8` slice
+    /// without copying or claiming UTF-8 (§15.3, §16.2b.8).
+    pub fn as_bytes() -> []u8 from self:
+        unsafe { *((self as *const CStr) as *const []u8) }
 
     /// The bytes as With text, validated (D51 §41, spec §16.2b.8): a view of
     /// the same storage — no copy — when every byte is well-formed UTF-8, or

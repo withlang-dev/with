@@ -139,10 +139,11 @@ puts(name.as_cstr().ptr)
 strings, construct a `CString` from an owned `str`.
 
 `CStr` makes no UTF-8 claim. Its conversions to With text are explicit:
-`to_str()` validates and returns an error on invalid UTF-8, `to_str_lossy()`
-repairs with U+FFFD, and no `CStr` becomes a `str` silently. (`to_owned()`
-must not bypass UTF-8 validation to produce a `str`; an owned validated copy is
-`cstr.to_str()?.to_owned()`.)
+`to_str()` validates UTF-8 and returns `Result[&str, Utf8Error]`, and
+`to_str_lossy()` repairs ill-formed sequences into an owned `str`. `to_owned()`
+copies the NUL-terminated bytes into an owned `CString` without claiming UTF-8,
+and `as_bytes()` views the bytes before the NUL as `[]u8`. No `CStr` becomes a
+`str` silently. (An owned validated `str` is `cstr.to_str()?.to_owned()`.)
 
 ### 15.4 Formatted String Interpolation (F-Strings)
 

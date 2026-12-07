@@ -1,0 +1,26 @@
+//! expect-stdout: 2 255 254 true 6
+//! expect-stdout: hello 5 0 0
+//! expect-stdout: 3 97 98 99
+
+// §15.3 / §16.2b.8: `CStr.to_owned() -> CString` copies raw NUL-terminated
+// bytes into an owned `CString` with zero UTF-8 assumption, and
+// `CStr.as_bytes() -> []u8` views the bytes before the NUL without copying.
+
+fn main:
+    let raw = c"\xff\xfe"
+    let owned: CString = raw.to_owned()
+    let bs: []u8 = owned.as_cstr().as_bytes()
+    assert(bs.len() == 2 and bs[0] == 255 and bs[1] == 254)
+    let is_err = owned.as_cstr().to_str().is_err()
+    let repaired = owned.as_cstr().to_str_lossy()
+    let rbytes: []u8 = repaired
+    assert(rbytes.len() == 6 and rbytes[0] == 0xEF and rbytes[1] == 0xBF and rbytes[2] == 0xBD)
+    assert(rbytes[3] == 0xEF and rbytes[4] == 0xBF and rbytes[5] == 0xBD)
+    print(f"{owned.len()} {bs[0]} {bs[1]} {is_err} {repaired.len()}")
+
+    let hello: CString = c"hello".to_owned()
+    let empty: CString = c"".to_owned()
+    print(f"{hello.as_cstr().to_str().unwrap()} {hello.as_cstr().as_bytes().len()} {empty.len()} {empty.as_cstr().as_bytes().len()}")
+
+    let direct = c"abc".as_bytes()
+    print(f"{direct.len()} {direct[0]} {direct[1]} {direct[2]}")

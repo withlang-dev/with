@@ -1,0 +1,12 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin 'cs'
+
+// §15.3 / §16.2b.8: `CStr.as_bytes() -> []u8 from self` preserves the CStr's
+// borrow origin, so returning the byte view of a local `CString` is rejected.
+
+fn bad() -> []u8:
+    let cs = "hello".to_cstring().unwrap()
+    cs.as_cstr().as_bytes()
+
+fn main:
+    let b = bad()
+    print(b.len())
