@@ -1,0 +1,136 @@
+//! expect-stdout: ring=ok
+//! expect-stdout: generic=ok
+//! expect-stdout: kvring=ok
+//! expect-stdout: str=ok
+//! expect-stdout: early-stop=ok
+//! expect-stdout: builtins=ok
+//! expect-stdout: wrappers-and-siblings=ok
+// Wave 5C (§13.6, D274): element and map comprehensions route through
+// FromIter.from_gen for both user-defined and built-in targets.
+
+use std.collections.{HashSet, BTreeSet, HashMap, BTreeMap}
+
+type Ring[T] { items: List[T] }
+
+impl[T] FromIter[T] for Ring[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Ring[T]:
+        var out: List[T] = []
+        for x in g:
+            out.push(x)
+        Ring { items: out }
+
+type KvRing[K, V] { keys: List[K], vals: List[V] }
+
+impl[K, V] FromIter[(K, V)] for KvRing[K, V]:
+    fn from_gen[G: Gen[(K, V)]](g: G) -> KvRing[K, V]:
+        var keys: List[K] = []
+        var vals: List[V] = []
+        for (k, v) in g:
+            keys.push(k)
+            vals.push(v)
+        KvRing { keys, vals }
+
+type Take3[T] { items: List[T] }
+
+impl[T] FromIter[T] for Take3[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Take3[T]:
+        var out: List[T] = []
+        for x in g:
+            out.push(x)
+            if out.len() == 3:
+                break
+        Take3 { items: out }
+
+gen fn count_strs(n: i32) -> str:
+    for i in 0..n:
+        yield f"s{i}"
+
+fn build_any[C: FromIter[i32]](xs: &List[i32]) -> C:
+    [x + 1 for x in xs]
+
+type DualRings { a: Ring[i32], b: Ring[i32] }
+
+fn ok_ring(xs: &List[i32]) -> Result[Ring[i32], str]:
+    [x * 2 for x in xs if x <= 3]
+
+fn some_ring(xs: &List[i32]) -> Option[Ring[i32]]:
+    [x + 10 for x in xs if x <= 2]
+
+fn combine_with_owned(label: str, items: List[i32]) -> str:
+    f"{label}:{items.len()}"
+
+fn main:
+    // 1. User Ring[T] implementing ONLY FromIter[T].from_gen: filter, nested for, destructuring
+    let xs: List[i32] = [1, 2, 3, 4, 5, 6]
+    let r: Ring[i32] = [x * 2 for x in xs if x % 2 == 0]
+    assert(r.items.len() == 3)
+    assert(r.items[0] == 4 and r.items[1] == 8 and r.items[2] == 12)
+
+    let nested: Ring[i32] = [a * 10 + b for a in 1i32..3 for b in 1i32..4 if a != b]
+    assert(nested.items.len() == 4)
+    assert(nested.items[0] == 12 and nested.items[1] == 13 and nested.items[2] == 21 and nested.items[3] == 23)
+
+    let pairs: List[(str, i32)] = [("a", 10), ("b", 20), ("c", 30)]
+    let destructured: Ring[i32] = [v + 1 for (_, v) in pairs]
+    assert(destructured.items.len() == 3 and destructured.items[0] == 11 and destructured.items[2] == 31)
+    print("ring=ok")
+
+    // 2. Generic FromIter target parameter
+    let g_ring: Ring[i32] = build_any(&xs)
+    let g_list: List[i32] = build_any(&xs)
+    let g_set: BTreeSet[i32] = build_any(&xs)
+    assert(g_ring.items.len() == 6 and g_ring.items[0] == 2 and g_ring.items[5] == 7)
+    assert(g_list.len() == 6 and g_list[0] == 2 and g_list[5] == 7)
+    assert(g_set.len() == 6 and g_set.contains(2) and g_set.contains(7))
+    print("generic=ok")
+
+    // 3. User KvRing[K, V] implementing FromIter[(K, V)] via map comprehension
+    let kv: KvRing[str, i32] = [k: v * 2 for (k, v) in pairs]
+    assert(kv.keys.len() == 3 and kv.vals.len() == 3)
+    assert(kv.keys[0] == "a" and kv.vals[0] == 20)
+    assert(kv.keys[2] == "c" and kv.vals[2] == 60)
+    print("kvring=ok")
+
+    // 4. str target via FromIter[str]
+    let words: List[str] = ["hello", "-", "with"]
+    let joined: str = [w for w in words]
+    assert(joined == "hello-with")
+    print("str=ok")
+
+    // 4b. Early-stopping user FromIter (range + gen fn) and map comp into List[(K, V)]
+    let t3_range: Take3[i32] = [x * 10 for x in 0i32..100]
+    assert(t3_range.items.len() == 3 and t3_range.items[0] == 0 and t3_range.items[2] == 20)
+    let t3_gen: Take3[str] = [s for s in count_strs(10)]
+    assert(t3_gen.items.len() == 3 and t3_gen.items[0] == "s0" and t3_gen.items[2] == "s2")
+    let pair_list: List[(i32, i32)] = [x: x * 2 for x in 0i32..3]
+    assert(pair_list.len() == 3 and pair_list[2].0 == 2 and pair_list[2].1 == 4)
+    print("early-stop=ok")
+
+    // 5. All 5 built-in targets including undemanded defaults (List, HashMap)
+    let def_list = [x * 3 for x in xs if x <= 3]
+    assert(def_list.len() == 3 and def_list[0] == 3 and def_list[2] == 9)
+
+    let hs: HashSet[i32] = [x % 3 for x in xs]
+    assert(hs.len() == 3 and hs.contains(0) and hs.contains(1) and hs.contains(2))
+
+    let bts: BTreeSet[i32] = [x * 2 for x in xs if x <= 3]
+    let bts_items = bts.items()
+    assert(bts_items.len() == 3 and bts_items[0] == 2 and bts_items[2] == 6)
+
+    let def_hm = [k: v + 5 for (k, v) in pairs]
+    assert(def_hm.len() == 3 and def_hm.get("a").unwrap() == 15 and def_hm.get("c").unwrap() == 35)
+
+    let btm: BTreeMap[str, i32] = [k: v * 3 for (k, v) in pairs]
+    assert(btm.len() == 3 and btm.get("a").unwrap() == 30 and btm.get("b").unwrap() == 60)
+    print("builtins=ok")
+
+    // 6. Transparent wrapper demands (Result/Option) and sibling owned args/fields
+    let r_ok = ok_ring(&xs).unwrap()
+    assert(r_ok.items.len() == 3 and r_ok.items[0] == 2 and r_ok.items[2] == 6)
+    let r_some = some_ring(&xs).unwrap()
+    assert(r_some.items.len() == 2 and r_some.items[0] == 11 and r_some.items[1] == 12)
+    let dual = DualRings { a: [x for x in xs if x <= 2], b: [x * 3 for x in xs if x <= 2] }
+    assert(dual.a.items.len() == 2 and dual.b.items[1] == 6)
+    let combined = combine_with_owned(f"count-{xs.len()}", [x * 2 for x in xs if x <= 3])
+    assert(combined == "count-6:3")
+    print("wrappers-and-siblings=ok")

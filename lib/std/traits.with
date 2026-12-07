@@ -218,6 +218,17 @@ impl[T, I: Iter[T]] Gen[T] for __IterAsGen[T, I]:
                         break
                 None => break
 
+// Package-private adapter bridging a comprehension push closure to `Gen[T]`
+// for `FromIter.from_gen` (§13.6, D274).
+type __CompGen[T] {
+    push: fn(fn(T) -> bool) -> Unit,
+}
+
+impl[T] Gen[T] for __CompGen[T]:
+    move fn each(body: fn(T) -> bool):
+        let { push } = self
+        push(body)
+
 /// Collection construction protocol (§13.2b, D274). Push-first: implement
 /// `from_gen` once to support `collect[Self]()`, demand-typed `collect()`,
 /// `Self.from_gen(...)`, and `Self.from_iter(...)` across both `Gen[T]` and

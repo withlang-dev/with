@@ -1,4 +1,4 @@
-//! expect-error: BTreeMap comprehension key type must implement Ord
+//! expect-error: comprehension target type 'BTreeMap[Key, i32]' does not implement 'FromIter
 
 use std.collections.BTreeMap
 type Key { value: i32 }

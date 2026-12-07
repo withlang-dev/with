@@ -13905,22 +13905,26 @@ impl Sema:
                         typed_expr_types.insert(node, comprehension_ty)
                     return comprehension_ty as TypeId
 
+            let comp_outer_count = bind_names.len()
             var target_ty: i32 = 0
             var result_expected: i32 = 0
             if has_expected_type != 0 and expected_expr_type != 0:
-                let expected = resolve_alias(expected_expr_type)
-                if get_type_kind(expected) == TypeKind.TY_GENERIC_INST:
-                    let base = get_generic_inst_base(expected as i32)
-                    let base_name = pool_resolve(base)
-                    if base == syms.list or base == syms.hashset or base == syms.btreeset:
-                        target_ty = expected as i32
-                        result_expected = get_generic_inst_arg(expected as i32, 0)
-                    else if base == syms.hashmap or base == syms.btreemap:
-                        emit_error("element comprehension cannot target a map; use [key: value for ...] form", node)
-                        return 0
-                else:
-                    emit_error("element comprehension requires List, HashSet, or BTreeSet expected type", node)
+                let demanded = resolve_comprehension_target_demand(expected_expr_type, false)
+                if demanded < 0:
                     return 0
+                if demanded > 0:
+                    target_ty = demanded
+                    var elem_hints = find_from_iter_elem_types(target_ty, true)
+                    if elem_hints.len() == 0:
+                        elem_hints = find_from_iter_elem_types(target_ty, false)
+                    if elem_hints.len() == 1:
+                        result_expected = elem_hints[0]
+                else:
+                    var slice_ty = resolve_alias(expected_expr_type)
+                    if get_type_kind(slice_ty) == TypeKind.TY_REF:
+                        slice_ty = resolve_alias(get_type_d0(slice_ty) as TypeId)
+                    if get_type_kind(slice_ty) == TypeKind.TY_SLICE:
+                        result_expected = get_type_d0(slice_ty)
             var pushed_scopes = 0
             let comp_view_count = for_view_binding_syms.len()
             let gen_outer_counts: List[i32] = []
@@ -13946,15 +13950,18 @@ impl Sema:
                     let filter_ty = check_expr(filter)
                     if filter_ty != 0 and types_compatible(ty_bool as TypeId, filter_ty as TypeId) == false:
                         emit_error("comprehension filter must be bool", filter)
-            var result_elem = if result_expected != 0: check_expr_with_owned_demand(expr, result_expected as TypeId) else: check_expr(expr)
-            // A collection stores its element, so the element is an owned
-            // demand (D22 §6.2): a view of a Copy value (a str under D111) is
-            // copied in. Stored as a view it outlived its origin: a
-            // generator's yielded `&buf` was overwritten by the next resume.
-            if result_expected == 0:
-                let elem_value = shared_copy_pointee(result_elem as i32)
-                if elem_value != 0 and record_contextual_copy_adjustment(expr, elem_value, result_elem as i32) != 0:
-                    result_elem = elem_value as TypeId
+            let raw_elem = if result_expected != 0: check_expr_with_owned_demand(expr, result_expected as TypeId) else: check_expr(expr)
+            var result_elem: i32 = raw_elem as i32
+            if result_expected != 0 and comprehension_expr_matches_expected(expr, result_expected, raw_elem as i32):
+                result_elem = result_expected
+            else if result_expected == 0:
+                // A collection stores its element, so the element is an owned
+                // demand (D22 §6.2): a view of a Copy value (a str under D111) is
+                // copied in. Stored as a view it outlived its origin: a
+                // generator's yielded `&buf` was overwritten by the next resume.
+                let elem_value = shared_copy_pointee(result_elem)
+                if elem_value != 0 and record_contextual_copy_adjustment(expr, elem_value, result_elem) != 0:
+                    result_elem = elem_value
             record_gen_comprehension_captures(node, comp_start, gen_outer_counts)
             for ci in 0..clause_count:
                 let base = comp_start + ci * 3
@@ -13963,23 +13970,16 @@ impl Sema:
             for _ in 0..pushed_scopes:
                 pop_scope()
             truncate_for_view_bindings(comp_view_count)
-            let result_ty = if target_ty != 0: target_ty else: ensure_list_type_for(result_elem as i32)
-            if target_ty != 0:
-                let target_resolved = resolve_alias(target_ty as TypeId)
-                if get_type_kind(target_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(target_resolved as i32) == syms.btreeset:
-                    let ord_trait = pool_lookup_symbol("Ord")
-                    if ord_trait != 0 and result_expected != 0 and type_implements_trait(result_expected, ord_trait) == false:
-                        emit_error("BTreeSet comprehension element type must implement Ord", node)
-                        return 0
-                    if record_btree_new_contract(syms.btreeset, target_ty, node) == false:
-                        return 0
-                    if record_btree_insert_contract(syms.btreeset, target_ty, expr) == false:
-                        return 0
+            record_comprehension_captures(node, comp_outer_count)
+            let result_ty = if target_ty != 0: target_ty else: ensure_list_type_for(result_elem)
+            if not resolve_comprehension_from_iter(node, result_ty, result_elem):
+                return 0
             typed_expr_types.insert(node, result_ty)
             return result_ty as TypeId
 
         if kind == NodeKind.NK_MAP_COMPREHENSION:
             note_allocation_site(node, AllocConstructKind.COMPREHENSION, false, 0)
+            let comp_outer_count2 = bind_names.len()
             let comp_start2 = ast.get_data0(node as NodeId)
             let key_expr = ast.get_extra(comp_start2)
             let val_expr = ast.get_extra(comp_start2 + 1)
@@ -13988,17 +13988,20 @@ impl Sema:
             var key_expected: i32 = 0
             var val_expected: i32 = 0
             if has_expected_type != 0 and expected_expr_type != 0:
-                let expected2 = resolve_alias(expected_expr_type)
-                if get_type_kind(expected2) != TypeKind.TY_GENERIC_INST:
-                    emit_error("map comprehension requires HashMap or BTreeMap expected type", node)
+                let demanded2 = resolve_comprehension_target_demand(expected_expr_type, true)
+                if demanded2 < 0:
                     return 0
-                let base2 = get_generic_inst_base(expected2 as i32)
-                if base2 != syms.hashmap and base2 != syms.btreemap:
-                    emit_error("map comprehension requires HashMap or BTreeMap expected type", node)
-                    return 0
-                map_target_ty = expected2 as i32
-                key_expected = get_generic_inst_arg(expected2 as i32, 0)
-                val_expected = get_generic_inst_arg(expected2 as i32, 1)
+                if demanded2 > 0:
+                    map_target_ty = demanded2
+                    var pair_hints = find_from_iter_elem_types(map_target_ty, true)
+                    if pair_hints.len() == 0:
+                        pair_hints = find_from_iter_elem_types(map_target_ty, false)
+                    if pair_hints.len() == 1:
+                        let pair_r = resolve_alias(pair_hints[0] as TypeId)
+                        if get_type_kind(pair_r) == TypeKind.TY_TUPLE and get_type_d1(pair_r) == 2:
+                            let te_s = get_type_d0(pair_r)
+                            key_expected = type_extra[te_s]
+                            val_expected = type_extra[te_s + 1]
             var pushed_scopes2 = 0
             let comp_view_count2 = for_view_binding_syms.len()
             let gen_outer_counts2: List[i32] = []
@@ -14029,22 +14032,27 @@ impl Sema:
             // (D22): a `&T` view with T: Copy materializes a T. A view of a
             // Drop-class value cannot be stored; the message says to clone it
             // rather than that `&str` has no Hash.
-            var stored_key_ty = if key_expected != 0: key_expected else: key_ty as i32
-            var stored_val_ty = if val_expected != 0: val_expected else: val_ty as i32
+            var stored_key_ty = if key_expected != 0 and comprehension_expr_matches_expected(key_expr, key_expected, key_ty as i32): key_expected else: key_ty as i32
+            var stored_val_ty = if val_expected != 0 and comprehension_expr_matches_expected(val_expr, val_expected, val_ty as i32): val_expected else: val_ty as i32
+            var map_view_error = false
             if key_expected == 0 and get_type_kind(resolve_alias(key_ty)) == TypeKind.TY_REF:
                 let key_pointee = get_type_d0(resolve_alias(key_ty))
                 if is_copy(key_pointee as TypeId) == 0:
-                    emit_error("a map comprehension owns its keys, and this key is a view (`" ++ type_name(key_ty as i32) ++ "`) of the collection being traversed; clone it (`.clone()`)", key_expr)
-                    return 0
-                record_contextual_copy_adjustment(key_expr, key_pointee, key_ty as i32)
-                stored_key_ty = key_pointee
-            if val_expected == 0 and get_type_kind(resolve_alias(val_ty)) == TypeKind.TY_REF:
+                    if map_target_ty == 0:
+                        emit_error("a map comprehension owns its keys, and this key is a view (`" ++ type_name(key_ty as i32) ++ "`) of the collection being traversed; clone it (`.clone()`)", key_expr)
+                        map_view_error = true
+                else:
+                    record_contextual_copy_adjustment(key_expr, key_pointee, key_ty as i32)
+                    stored_key_ty = key_pointee
+            if not map_view_error and val_expected == 0 and get_type_kind(resolve_alias(val_ty)) == TypeKind.TY_REF:
                 let val_pointee = get_type_d0(resolve_alias(val_ty))
                 if is_copy(val_pointee as TypeId) == 0:
-                    emit_error("a map comprehension owns its values, and this value is a view (`" ++ type_name(val_ty as i32) ++ "`) of the collection being traversed; clone it (`.clone()`)", val_expr)
-                    return 0
-                record_contextual_copy_adjustment(val_expr, val_pointee, val_ty as i32)
-                stored_val_ty = val_pointee
+                    if map_target_ty == 0:
+                        emit_error("a map comprehension owns its values, and this value is a view (`" ++ type_name(val_ty as i32) ++ "`) of the collection being traversed; clone it (`.clone()`)", val_expr)
+                        map_view_error = true
+                else:
+                    record_contextual_copy_adjustment(val_expr, val_pointee, val_ty as i32)
+                    stored_val_ty = val_pointee
             record_gen_comprehension_captures(node, comp_start2 + 2, gen_outer_counts2)
             for ci2 in 0..clause_count2:
                 let binding2 = ast.get_extra(comp_start2 + 2 + ci2 * 3)
@@ -14052,29 +14060,18 @@ impl Sema:
             for _ in 0..pushed_scopes2:
                 pop_scope()
             truncate_for_view_bindings(comp_view_count2)
+            if map_view_error:
+                return 0
+            record_comprehension_captures(node, comp_outer_count2)
+            let pair_elems = [stored_key_ty, stored_val_ty]
+            let pair_ty = ensure_tuple_type(pair_elems, 2) as i32
             if map_target_ty == 0:
                 let map_args: List[i32] = []
                 map_args.push(stored_key_ty)
                 map_args.push(stored_val_ty)
                 map_target_ty = ensure_generic_inst_type(syms.hashmap, map_args, 2) as i32
-            let map_target_resolved = resolve_alias(map_target_ty as TypeId)
-            let map_target_base = if get_type_kind(map_target_resolved) == TypeKind.TY_GENERIC_INST:
-                get_generic_inst_base(map_target_resolved as i32)
-            else:
-                0
-            if map_target_base == syms.btreemap:
-                let ord_trait2 = pool_lookup_symbol("Ord")
-                if ord_trait2 != 0 and stored_key_ty != 0 and type_implements_trait(stored_key_ty, ord_trait2) == false:
-                    emit_error("BTreeMap comprehension key type must implement Ord", node)
-                    return 0
-                if record_btree_new_contract(syms.btreemap, map_target_ty, node) == false:
-                    return 0
-                if record_btree_insert_contract(syms.btreemap, map_target_ty, key_expr) == false:
-                    return 0
-            else:
-                if stored_key_ty != 0:
-                    check_map_key(stored_key_ty, node)
-                    note_structural_equality(stored_key_ty, node)
+            if not resolve_comprehension_from_iter(node, map_target_ty, pair_ty):
+                return 0
             typed_expr_types.insert(node, map_target_ty)
             return map_target_ty as TypeId
 
@@ -23079,6 +23076,310 @@ impl Sema:
         for ci in 0..outer_counts.len():
             if outer_counts[ci] >= 0:
                 record_gen_loop_captures(ast.get_extra(clause_start + ci * 3 + 1), 0, comp_node, ci as i32, outer_counts[ci])
+
+    // §13.6 (D274): record the enclosing bindings captured by place by the
+    // comprehension's push closure `comp_push: fn(fn(Elem) -> bool)`.
+    mut fn record_comprehension_captures(comp_node: i32, outer_count: isize):
+        let syms = []
+        let effs = []
+        for ci in 0..outer_count:
+            let sym: i32 = bind_names[ci]
+            if binding_index_is_global(ci as i32, sym):
+                continue
+            let is_self = sym_is_self_value(sym)
+            if not is_self and expr_uses_symbol(comp_node, sym) == 0:
+                continue
+            var seen = false
+            for prev_sym in syms:
+                if prev_sym == sym:
+                    seen = true
+            if not seen:
+                syms.push(sym)
+                effs.push(EFF_CAPTURE_BY_PLACE)
+        ensure_capture_ref_types(syms)
+        set_closure_capture_summary(comp_node, syms, effs)
+
+    mut fn make_comp_gen_type(elem_ty: i32) -> i32:
+        let sym = pool_lookup_symbol("__CompGen")
+        if sym == 0:
+            return 0
+        let tpl = lookup_std_named_type(sym)
+        if tpl == 0:
+            return 0
+        let args = [elem_ty]
+        ensure_generic_inst_type_for_template(sym, tpl, args, 1) as i32
+
+    mut fn comp_push_fn_type(elem_ty: i32) -> i32:
+        let body_ty = generator_body_fn_type(elem_ty)
+        let params = [body_ty]
+        ensure_fn_type(params, 1, ty_void) as i32
+
+    // Unwraps a single transparent wrapper expectation (§4.3c `&T`, §4.9
+    // `Result[C, E]` Ok-wrapping, §4.9a `Option[C]` Some-wrapping) when the
+    // outer wrapper does not itself implement `FromIter`.
+    // Returns -1 on TY_ERR, 0 on `[]E` slice demand (element comprehensions
+    // default to `List[E]`), or the resolved target TypeId.
+    mut fn resolve_comprehension_target_demand(expected_ty: TypeId, is_map: bool) -> i32:
+        var cur = resolve_alias(expected_ty)
+        if get_type_kind(cur) == TypeKind.TY_ERR:
+            return -1
+        if get_type_kind(cur) == TypeKind.TY_REF and get_type_d1(cur) == 0:
+            cur = resolve_alias(get_type_d0(cur) as TypeId)
+            if get_type_kind(cur) == TypeKind.TY_ERR:
+                return -1
+        if get_type_kind(cur) == TypeKind.TY_GENERIC_INST:
+            let sg = std_generic_of(cur as i32)
+            if (sg == StdGeneric.Result and get_generic_inst_arg_count(cur) == 2) or (sg == StdGeneric.Option and get_generic_inst_arg_count(cur) == 1):
+                if find_from_iter_elem_types(cur as i32, false).len() == 0:
+                    cur = resolve_alias(get_generic_inst_arg(cur, 0) as TypeId)
+                    if get_type_kind(cur) == TypeKind.TY_ERR:
+                        return -1
+        if not is_map and get_type_kind(cur) == TypeKind.TY_SLICE:
+            return 0
+        cur as i32
+
+    // §13.6 (D274): find every element type `E` for which `target_ty` has a
+    // `FromIter[E]` impl. When `require_bounds` is true, only impls whose
+    // type-parameter / `where` bounds hold are returned.
+    mut fn find_from_iter_elem_types(target_ty: i32, require_bounds: bool) -> List[i32]:
+        let out = []
+        let from_iter_sym = pool_lookup_symbol("FromIter")
+        if target_ty == 0 or from_iter_sym == 0:
+            return out
+        let trait_key = trait_identity_key_for_query(from_iter_sym)
+        for pass in 0..2:
+            for di in 0..ast.decl_count():
+                let decl = ast.get_decl(di)
+                if ast.kind(decl) != NodeKind.NK_IMPL_DECL:
+                    continue
+                if not impl_matches_trait_key(decl as i32, trait_key):
+                    continue
+                let is_bare_blanket = impl_peeled_target_type_param(decl as i32) != 0
+                if (pass == 0 and is_bare_blanket) or (pass == 1 and not is_bare_blanket):
+                    continue
+                let target_match = impl_target_match(decl, target_ty)
+                if target_match.ok == 0:
+                    continue
+                var subst_names = target_match.subst_names
+                var subst_types = target_match.subst_types
+                let impl_tp_meta = ast.find_impl_type_params(decl as NodeId)
+                if impl_tp_meta >= 0:
+                    let saved_syms = move self.generic_subst_param_syms
+                    let saved_tys = move self.generic_subst_type_ids
+                    generic_subst_param_syms = []
+                    generic_subst_type_ids = []
+                    for (si, sname) in subst_names.enumerate():
+                        if si < subst_types.len():
+                            put_generic_subst(sname, subst_types[si], 0)
+                    bind_type_params_from_bounds_and_where(ast.state.impl_type_params[(impl_tp_meta + 1)], ast.state.impl_type_params[(impl_tp_meta + 2)], decl as i32, 0)
+                    subst_names = move self.generic_subst_param_syms
+                    subst_types = move self.generic_subst_type_ids
+                    generic_subst_param_syms = saved_syms
+                    generic_subst_type_ids = saved_tys
+                if require_bounds and not blanket_impl_type_bounds_satisfied(decl as i32, subst_names, subst_types):
+                    continue
+                let impl_args_idx = ast.find_impl_trait_type_args(decl as NodeId)
+                if impl_args_idx < 0:
+                    continue
+                let impl_arg_start: i32 = ast.state.impl_trait_type_args[(impl_args_idx + 1)]
+                let impl_arg_count = ast.state.impl_trait_type_args[(impl_args_idx + 2)]
+                if impl_arg_count != 1:
+                    continue
+                let use_path = with_str_clone_ref(current_module_path)
+                let use_file = local_file_id
+                let use_ci = current_module_has_ci
+                update_decl_source_context(di)
+                let resolved_arg = resolve_impl_trait_arg_for_source(decl, target_ty, ast.get_extra(impl_arg_start), subst_names, subst_types)
+                current_module_path = use_path
+                local_file_id = use_file
+                current_module_has_ci = use_ci
+                if resolved_arg != 0:
+                    var dup = false
+                    for prev in out:
+                        if types_identical(prev, resolved_arg):
+                            dup = true
+                            break
+                    if not dup:
+                        out.push(resolved_arg)
+        out
+
+    mut fn comprehension_expr_matches_expected(expr_node: i32, expected_ty: i32, actual_ty: i32) -> bool:
+        if expected_ty == 0 or actual_ty == 0:
+            return false
+        if types_identical(expected_ty, actual_ty):
+            return true
+        if has_contextual_copy_adjustment(expr_node) or value_to_option_nodes.contains(expr_node) or finalize_demand_nodes.contains(expr_node):
+            return true
+        if arithmetic_result_type(expected_ty as TypeId, actual_ty as TypeId) != 0 and not float_where_int_demanded(expected_ty, actual_ty):
+            return true
+        types_compatible(expected_ty as TypeId, actual_ty as TypeId)
+
+    // When a `FromIter` impl's generic target matches `target_ty` in shape
+    // (ignoring unsatisfied bounds) and one of its type parameters has a `Key`
+    // bound that fails `check_map_key`, emit the rich key diagnostic.
+    mut fn diagnose_failed_from_iter_key_bound(comp_node: i32, target_ty: i32, elem_ty: i32) -> bool:
+        let from_iter_sym = pool_lookup_symbol("FromIter")
+        if from_iter_sym == 0:
+            return false
+        let target_r = resolve_alias(target_ty as TypeId)
+        if get_type_kind(target_r) != TypeKind.TY_GENERIC_INST:
+            return false
+        var target_base = type_base_symbol(target_r as i32)
+        if target_base == 0:
+            target_base = type_symbol_for_bounds(target_r as i32)
+        if target_base == 0:
+            return false
+        let trait_key = trait_identity_key_for_query(from_iter_sym)
+        let errs_before = diags.count_by_severity(DiagSeverity.Error)
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_IMPL_DECL:
+                continue
+            if not impl_matches_trait_key(decl as i32, trait_key):
+                continue
+            let target_node = ast.find_impl_target_type_node(decl)
+            if target_node == 0 or ast.kind(target_node) != NodeKind.NK_TYPE_GENERIC:
+                continue
+            let impl_target_tid = impl_decl_target_types.get(decl as i32) ?? 0
+            if not impl_target_generic_header_matches(target_node, target_r, target_base, impl_target_tid):
+                continue
+            let impl_tp_meta = ast.find_impl_type_params(decl)
+            if impl_tp_meta < 0:
+                continue
+            let tp_start = ast.state.impl_type_params[(impl_tp_meta + 1)]
+            let tp_count = ast.state.impl_type_params[(impl_tp_meta + 2)]
+            let pat_start = ast.get_data1(target_node)
+            let pat_argc = ast.get_data2(target_node)
+            let act_argc = get_generic_inst_arg_count(target_r as i32)
+            let subst_names = []
+            let subst_types = []
+            for ai in 0..pat_argc:
+                if ai >= act_argc:
+                    break
+                let pat_arg = ast.get_extra(pat_start + ai)
+                let pk = ast.kind(pat_arg as NodeId)
+                if pk == NodeKind.NK_TYPE_NAMED or pk == NodeKind.NK_IDENT:
+                    subst_names.push(ast.get_data0(pat_arg as NodeId))
+                    subst_types.push(get_generic_inst_arg(target_r as i32, ai))
+            var pos = tp_start
+            for _ in 0..tp_count:
+                let tp_sym = ast.get_extra(pos)
+                let bc = ast.get_extra(pos + 1)
+                let concrete_tp = subst_list_lookup(subst_names, subst_types, tp_sym)
+                if concrete_tp != 0:
+                    for bi in 0..bc:
+                        let b_sym = ast.get_extra(pos + 2 + bi)
+                        if pool_resolve(b_sym) == "Key":
+                            check_map_key(concrete_tp, comp_node)
+                pos = pos + 2 + bc
+        diags.count_by_severity(DiagSeverity.Error) > errs_before
+
+    // §13.6 (D274): resolve `target_ty.from_gen(__CompGen[elem_ty] { push })`
+    // for any `target_ty: FromIter[elem_ty]` with zero hardcoded target dispatch.
+    mut fn resolve_comprehension_from_iter(comp_node: i32, target_ty: i32, elem_ty: i32) -> bool:
+        if target_ty == 0 or elem_ty == 0:
+            return false
+        if get_type_kind(resolve_alias(target_ty as TypeId)) == TypeKind.TY_ERR or get_type_kind(resolve_alias(elem_ty as TypeId)) == TypeKind.TY_ERR:
+            return false
+        let from_iter_sym = pool_lookup_symbol("FromIter")
+        let from_gen_sym = pool_lookup_symbol("from_gen")
+        if from_iter_sym == 0 or from_gen_sym == 0:
+            emit_error("comprehension target resolution requires `FromIter` in scope", comp_node)
+            return false
+        let exp_args = [elem_ty]
+        if not type_satisfies_trait_bound_with_args(target_ty, from_iter_sym, exp_args):
+            let key_diagnosed = diagnose_failed_from_iter_key_bound(comp_node, target_ty, elem_ty)
+            if not key_diagnosed:
+                let resolved_target = resolve_alias(target_ty as TypeId)
+                var str_u8_u32_help = false
+                if get_type_kind(resolved_target) == TypeKind.TY_STR:
+                    var elem_check = resolve_alias(elem_ty as TypeId)
+                    if get_type_kind(elem_check) == TypeKind.TY_REF:
+                        elem_check = resolve_alias(get_type_d0(elem_check) as TypeId)
+                    if types_identical(elem_check as i32, ty_u8 as i32) or types_identical(elem_check as i32, ty_u32 as i32):
+                        str_u8_u32_help = true
+                if str_u8_u32_help:
+                    let diag = Diagnostic.err(f"comprehension target type '{type_name(target_ty)}' does not implement 'FromIter[{type_name(elem_ty)}]'", diagnostic_node_span(comp_node))
+                    diag.set_origin(__FILE__, __FN__, __LINE__ as i32, comp_node)
+                    diag.add_help("raw bytes/code points cannot be collected directly into 'str' (§15.1): collect bytes into 'List[u8]' and decode with 'str.from_utf8' / 'str.from_utf8_lossy', or append via 'StringBuilder.push_char'")
+                    diags.emit(diag)
+                else:
+                    emit_error(f"comprehension target type '{type_name(target_ty)}' does not implement 'FromIter[{type_name(elem_ty)}]'", comp_node)
+            return false
+
+        let resolved_target = resolve_alias(target_ty as TypeId) as i32
+        var owner_sym = method_owner_symbol_for_type(resolved_target)
+        if owner_sym == 0:
+            emit_error(f"comprehension target type '{type_name(target_ty)}' has no `FromIter.from_gen` implementation", comp_node)
+            return false
+        let from_iter_tidx = lookup_trait_idx_for_bound(from_iter_sym)
+        var from_gen_fn: i32 = 0
+        if from_iter_tidx >= 0:
+            from_gen_fn = lookup_trait_method_fn(owner_sym, from_iter_tidx, from_gen_sym)
+        if from_gen_fn == 0:
+            from_gen_fn = lookup_generic_method_fn(owner_sym, from_gen_sym)
+        if from_gen_fn == 0 and get_type_kind(resolved_target as TypeId) == TypeKind.TY_GENERIC_INST:
+            let canon = canonical_symbol_by_text(owner_sym)
+            if canon != 0 and canon != owner_sym:
+                if from_iter_tidx >= 0:
+                    from_gen_fn = lookup_trait_method_fn(canon, from_iter_tidx, from_gen_sym)
+                if from_gen_fn == 0:
+                    from_gen_fn = lookup_generic_method_fn(canon, from_gen_sym)
+                if from_gen_fn != 0:
+                    owner_sym = canon
+        if from_gen_fn == 0:
+            emit_error(f"comprehension target type '{type_name(target_ty)}' does not implement 'FromIter[{type_name(elem_ty)}]'", comp_node)
+            return false
+
+        let comp_gen_ty = make_comp_gen_type(elem_ty)
+        let push_fn_ty = comp_push_fn_type(elem_ty)
+        if comp_gen_ty == 0 or push_fn_ty == 0:
+            emit_error("internal error: `__CompGen` is not available for comprehension lowering", comp_node)
+            return false
+
+        // Demand concrete `target_ty.from_gen[__CompGen[elem_ty]]` through
+        // check_generic_method_call, preserving node-scoped call tables just
+        // as demand_generic_gen_each does.
+        let had_ty = typed_expr_types.contains(comp_node)
+        let saved_ty: i32 = if had_ty: typed_expr_types.get(comp_node).unwrap() else: 0
+        let had_sig = resolved_call_sigs.contains(comp_node)
+        let saved_sig: i32 = if had_sig: resolved_call_sigs.get(comp_node).unwrap() else: 0
+        let had_mono = resolved_call_mono_syms.contains(comp_node)
+        let saved_mono: i32 = if had_mono: resolved_call_mono_syms.get(comp_node).unwrap() else: 0
+        let arg_tys = [comp_gen_ty]
+        check_generic_method_call(owner_sym, resolved_target, from_gen_fn, 1, 0, arg_tys, -1, 1, comp_node)
+        let from_gen_sig: i32 = if resolved_call_sigs.contains(comp_node): resolved_call_sigs.get(comp_node).unwrap() else: -1
+        let from_gen_mono: i32 = if resolved_call_mono_syms.contains(comp_node): resolved_call_mono_syms.get(comp_node).unwrap() else: 0
+        if had_ty:
+            typed_expr_types.insert(comp_node, saved_ty)
+        else:
+            typed_expr_types.remove(comp_node)
+        if had_sig:
+            resolved_call_sigs.insert(comp_node, saved_sig)
+        else:
+            resolved_call_sigs.remove(comp_node)
+        if had_mono:
+            resolved_call_mono_syms.insert(comp_node, saved_mono)
+        else:
+            resolved_call_mono_syms.remove(comp_node)
+        if from_gen_sig < 0 or from_gen_mono == 0:
+            return false
+
+        comp_from_gen_target_tys.insert(comp_node, resolved_target)
+        comp_from_gen_elem_tys.insert(comp_node, elem_ty)
+        comp_from_gen_gen_tys.insert(comp_node, comp_gen_ty)
+        comp_from_gen_push_tys.insert(comp_node, push_fn_ty)
+        comp_from_gen_sigs.insert(comp_node, from_gen_sig)
+        comp_from_gen_monos.insert(comp_node, from_gen_mono)
+        if current_contextual_sig_idx >= 0:
+            let ckey = sema_pair_key(current_contextual_sig_idx, comp_node)
+            comp_from_gen_target_tys_by_sig.insert(ckey, resolved_target)
+            comp_from_gen_elem_tys_by_sig.insert(ckey, elem_ty)
+            comp_from_gen_gen_tys_by_sig.insert(ckey, comp_gen_ty)
+            comp_from_gen_push_tys_by_sig.insert(ckey, push_fn_ty)
+            comp_from_gen_sigs_by_sig.insert(ckey, from_gen_sig)
+            comp_from_gen_monos_by_sig.insert(ckey, from_gen_mono)
+        true
 
     // A capture of a binding that names a place rather than a local of its
     // own is taken through a &T (MirLower's closure_capture_source); make sure
@@ -37911,8 +38212,8 @@ impl Sema:
             if pattern_arg_count != get_generic_inst_arg_count(resolved as i32):
                 continue
             let pattern_arg_start = ast.get_data1(target_node)
-            let subst_names: List[i32] = []
-            let subst_types: List[i32] = []
+            let subst_names = []
+            let subst_types = []
             var matches = 1
             for ai in 0..pattern_arg_count:
                 let pattern_arg = ast.get_extra(pattern_arg_start + ai)
@@ -40338,10 +40639,10 @@ impl Sema:
                     callable_owner_args.push(ai)
                     continue
                 let arg_ty = eff_arg_types[ai]
-                bind_type_params_from_type_expr(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
+                bind_type_params_from_type_expr(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node, if extra_start >= 0: ast.get_extra(extra_start + ai) else: 0)
             for ai in callable_owner_args:
                 let pi = ai + bind_param_offset
-                bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi), eff_arg_types[ai], owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
+                bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi), eff_arg_types[ai], owner_tp_start, owner_tp_count, node, if extra_start >= 0: ast.get_extra(extra_start + ai) else: 0)
         if fn_tp_count > 0:
             let literal_params2: List[i32] = []
             let literal_arg_types2: List[i32] = []
@@ -40361,12 +40662,12 @@ impl Sema:
                 if p_ty2 != 0 and ast.kind(p_ty2 as NodeId) == NodeKind.NK_TYPE_FN:
                     callable_fn_args2.push(ai2)
                     continue
-                bind_type_params_from_type_expr(p_ty2, eff_arg_types[ai2], fn_tp_start, fn_tp_count, node, ast.get_extra(extra_start + ai2))
+                bind_type_params_from_type_expr(p_ty2, eff_arg_types[ai2], fn_tp_start, fn_tp_count, node, arg_node2)
             if callable_fn_args2.len() > 0:
                 bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
                 for ai2 in callable_fn_args2:
                     let pi2 = ai2 + bind_param_offset
-                    bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi2), arg_types[ai2], fn_tp_start, fn_tp_count, node, ast.get_extra(extra_start + ai2))
+                    bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi2), arg_types[ai2], fn_tp_start, fn_tp_count, node, if extra_start >= 0: ast.get_extra(extra_start + ai2) else: 0)
             bind_literal_arg_type_params(literal_params2, literal_arg_types2, param_start, fn_tp_start, fn_tp_count, ast.fn_meta_ret(meta), node, task_fns.contains(method_fn_sym))
             // D66 (#1652): a callback-only pair setter's `U` comes from the
             // callback's own signature (SemaContract.with).
@@ -40417,7 +40718,7 @@ impl Sema:
                 // node has a resolved (reordered) argument list; reading an
                 // `in` node's d1 as an argument list took its lhs node id
                 // for an extra index and checked an unrelated node.
-                let eg_arg = if ast.kind(node as NodeId) == NodeKind.NK_CALL and has_resolved_call_args(node): get_resolved_call_arg(node, egi) else: ast.get_extra(extra_start + egi)
+                let eg_arg = if ast.kind(node as NodeId) == NodeKind.NK_CALL and has_resolved_call_args(node): get_resolved_call_arg(node, egi) else if extra_start >= 0: ast.get_extra(extra_start + egi) else: 0
                 if eg_arg > 0:
                     check_ephemeral_task_arg_escape(eg_arg, 0, 0, method_fn_sym, egi)
 
@@ -40632,9 +40933,9 @@ impl Sema:
                 break
             let expected_ty = resolve_type_node_with_current_subst(ast.fn_param_type(param_start, pi3), concrete_owner)
             var actual_ty: i32 = eff_arg_types[ai3]
-            sc_all_args.push(ast.get_extra(extra_start + ai3))
-            if expected_ty != 0 and actual_ty != 0:
-                let gen_method_arg = ast.get_extra(extra_start + ai3)
+            let gen_method_arg = if extra_start >= 0: ast.get_extra(extra_start + ai3) else: 0
+            sc_all_args.push(gen_method_arg)
+            if expected_ty != 0 and actual_ty != 0 and gen_method_arg > 0:
                 actual_ty = retype_literal_call_arg(gen_method_arg, expected_ty, actual_ty)
                 if call_arg_type_compatible(expected_ty, actual_ty) == 0:
                     let sc_kind = note_slice_coerce_call_arg(expected_ty, actual_ty, gen_method_arg, gen_method_arg, node, method_fn_sym)
@@ -40662,7 +40963,7 @@ impl Sema:
         // The argument loop ran before it existed (sig -1), so a consuming
         // closure reached a generic method — a facade callback method's
         // userdata among them — unjudged.
-        if concrete_sig >= 0:
+        if concrete_sig >= 0 and extra_start >= 0:
             let resolved_args = has_resolved_call_args(node)
             for ai4 in 0..arg_count:
                 let arg = if resolved_args: get_resolved_call_arg(node, ai4) else: ast.get_extra(extra_start + ai4)
@@ -40685,15 +40986,16 @@ impl Sema:
                 let exact_receiver_ty = recorded_expr_type_or_zero(eff_receiver)
                 if exact_receiver_ty != 0:
                     record_contextual_copy_adjustment(eff_receiver, sig_param_type(concrete_sig, 0), exact_receiver_ty)
-            propagate_method_call_param_effects(node, concrete_sig, recv_param_offset, eff_receiver, extra_start, arg_count, has_resolved_call_args(node))
+            let eff_arg_count = if extra_start >= 0: arg_count else: 0
+            propagate_method_call_param_effects(node, concrete_sig, recv_param_offset, eff_receiver, extra_start, eff_arg_count, has_resolved_call_args(node))
             // A concrete generic method call has the same returned-view contract
             // as every other resolved call. Keep the receiver/argument mapping
             // identical to effect propagation so Option[&T] retains its concrete
             // collection origin at the caller (D22 Rule 10).
-            record_call_view_origins(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
+            record_call_view_origins(node, concrete_sig, recv_param_offset, receiver, extra_start, eff_arg_count, has_resolved_call_args(node))
             note_pulled_next_view_origins(node, receiver, method_fn_sym, ret_ty)
-            note_sig_call_global_effects(node, concrete_sig, recv_param_offset, eff_receiver, extra_start, arg_count, has_resolved_call_args(node))
-            record_generator_call_ref_origins(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
+            note_sig_call_global_effects(node, concrete_sig, recv_param_offset, eff_receiver, extra_start, eff_arg_count, has_resolved_call_args(node))
+            record_generator_call_ref_origins(node, concrete_sig, recv_param_offset, receiver, extra_start, eff_arg_count, has_resolved_call_args(node))
         if is_static != 0 and (owner_sym == syms.list or owner_sym == syms.hashmap or owner_sym == syms.hashset or owner_sym == syms.slotmap) and (method_fn_text == "new" or method_fn_text.ends_with(".new") or method_fn_text == "with_capacity" or method_fn_text.ends_with(".with_capacity")):
             note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
         if owner_sym == syms.result and (method_fn_text == "unwrap" or method_fn_text.ends_with(".unwrap") or method_fn_text == "expect" or method_fn_text.ends_with(".expect")):

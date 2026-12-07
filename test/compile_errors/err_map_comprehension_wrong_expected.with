@@ -1,4 +1,4 @@
-//! expect-error: map comprehension requires HashMap or BTreeMap expected type
+//! expect-error: comprehension target type 'List[i32]' does not implement 'FromIter[(isize, isize)]'
 
 fn main:
-    let _bad: List[(i32, i32)] = [x: x for x in 0..3]
+    let _bad: List[i32] = [x: x for x in 0..3]

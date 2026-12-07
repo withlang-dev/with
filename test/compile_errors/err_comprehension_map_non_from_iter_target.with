@@ -1,0 +1,9 @@
+//! expect-check-fail: FromIter
+// Wave 5C (§13.6, D274): map comprehension targeting a non-FromIter type
+// fails cleanly with a diagnostic naming FromIter.
+
+type NotAMap { x: i32 }
+
+fn main:
+    let pairs: List[(str, i32)] = [("a", 1), ("b", 2)]
+    let _bad: NotAMap = [k: v for (k, v) in pairs]

@@ -1,4 +1,4 @@
-//! expect-error: BTreeSet comprehension element type must implement Ord
+//! expect-error: comprehension target type 'BTreeSet[Key]' does not implement 'FromIter[Key]'
 
 use std.collections.BTreeSet
 type Key { value: i32 }
