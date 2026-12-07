@@ -6002,10 +6002,14 @@ impl Codegen:
         // in-process backtrace (libSystem backtrace, which follows frame
         // pointers) names the call chain; the cost is one register.
         wl_add_fn_string_attr(context, function, "frame-pointer", "all")
-        if (flags / FnFlags.INLINE) % 2 == 1:
+        let has_explicit_inline = (flags / FnFlags.INLINE) % 2 == 1
+        let has_explicit_noinline = (flags / FnFlags.NOINLINE) % 2 == 1
+        if has_explicit_inline:
             wl_add_fn_attr(context, function, "alwaysinline")
-        if (flags / FnFlags.NOINLINE) % 2 == 1:
+        if has_explicit_noinline:
             wl_add_fn_attr(context, function, "noinline")
+        if not has_explicit_inline and not has_explicit_noinline and not is_weak and cc_name.len() == 0 and not fn_node_is_declared_only(fn_node) and not sema.task_fns.contains(name_sym) and sig_has_fn_param(sema_sig_idx):
+            wl_add_fn_attr(context, function, "inlinehint")
 
         bind_fn_abi(name_sym, abi_index, function)
         bind_fn_abi(alias_sym, abi_index, function)
@@ -6347,14 +6351,32 @@ impl Codegen:
             fn_values.insert(fn_sym, function)
             fn_fn_types.insert(fn_sym, fn_type)
 
+    fn sig_has_fn_param(sig_idx: i32) -> bool:
+        if sig_idx < 0:
+            return false
+        let n = sema.sig_get_param_count(sig_idx)
+        for pi in 0..n:
+            let pt = sema.sig_param_type(sig_idx, pi)
+            if pt > 0 and sema.get_type_kind(sema.resolve_alias(pt as TypeId)) == TypeKind.TY_FN:
+                return true
+        false
+
     // D69 generator producers and `each` bodies, and D61's synthesized `:?`
     // formatters: MIR-only functions whose signature Sema registered.
     mut fn declare_generator_functions():
         for si in 0..sema.sig_names.len():
             let fn_sym: i32 = sema.sig_names[si]
-            if not sema.generator_mir_only_fns.contains(fn_sym) and not sema.debug_fmt_synth_syms.contains(fn_sym):
+            let is_gen_fn = sema.generator_mir_only_fns.contains(fn_sym)
+            if not is_gen_fn and not sema.debug_fmt_synth_syms.contains(fn_sym):
                 continue
             declare_function_from_sig(fn_sym, si as i32, 1)
+            if is_gen_fn and sig_has_fn_param(si as i32):
+                let cg_sym = codegen_sym_for_sema_sym(fn_sym)
+                let fn_val_opt = fn_values.get(cg_sym)
+                if fn_val_opt.is_some():
+                    let fn_val = fn_val_opt.unwrap()
+                    if fn_val != 0:
+                        wl_add_fn_attr(context, fn_val, "inlinehint")
 
     fn find_sema_sig_for_mir_body_sym(body_sym: i32) -> (i32, i32):
         let body_name = function_symbol_name(body_sym)
@@ -7605,24 +7627,37 @@ impl Codegen:
         let name = intern.resolve(mono_sym as Symbol)
         let llvm_name = if module_object_mode != 0 and unit_total > 1: bundle_unit_private_name(name) else: name
         let function = wl_add_function(llmod, llvm_name, fn_type)
-        // A module object keeps every specialization it instantiates — a
-        // generic call's instance, a dyn vtable row of a prelude error type —
-        // private: the importer instantiates its own, and two objects
-        // defining one bare external name would never link (D38 batch C3;
-        // abi_roadmap.md Level 0: no instantiation crosses a bundle
-        // boundary). Across multiple CGUs the same symbol uses a bundle-unique
-        // external prefix so cross-unit calls resolve without colliding.
-        if module_object_mode != 0 and unit_total <= 1:
+        // Single-unit whole-program and module-object builds keep every
+        // specialization they instantiate internal: no external caller exists
+        // in whole-program mode, and in module-object mode importers
+        // instantiate their own (D38 batch C3; abi_roadmap.md Level 0: no
+        // instantiation crosses a bundle boundary). Internal linkage lets LLVM
+        // inline and dead-eliminate specializations across callers. Across
+        // multiple CGUs the symbol stays external (with a bundle-unique prefix
+        // in module-object mode) so cross-unit calls resolve without colliding.
+        if unit_total <= 1:
             wl_set_linkage(function, wl_internal_linkage())
         if has_sret:
             wl_add_sret_attr(context, function, 0, ret_ty)
         bind_fn_abi(mono_sym, abi_index, function)
         let specialization = sema.concrete_specialization_by_sym.get(sema_sym)
+        var has_explicit_inline = false
+        var has_explicit_noinline = false
         if specialization.is_some():
             let fn_node = sema.concrete_specialization_nodes[specialization.unwrap()]
+            if fn_node > 0 and pool.kind(fn_node as NodeId) == NodeKind.NK_FN_DECL:
+                let fn_flags = pool.get_data2(fn_node as NodeId)
+                if (fn_flags / FnFlags.INLINE) % 2 == 1:
+                    wl_add_fn_attr(context, function, "alwaysinline")
+                    has_explicit_inline = true
+                if (fn_flags / FnFlags.NOINLINE) % 2 == 1:
+                    wl_add_fn_attr(context, function, "noinline")
+                    has_explicit_noinline = true
             let meta = pool.find_fn_meta(fn_node as NodeId)
             if meta >= 0:
                 apply_noalias_param_attrs_with_offset(function, pool.fn_meta_param_start(meta), param_count, (has_sret) as i32)
+        if not is_async and not has_explicit_inline and not has_explicit_noinline and sig_has_fn_param(sig_idx):
+            wl_add_fn_attr(context, function, "inlinehint")
         if not is_async:
             apply_capture_param_attrs(function, sema_sym, sig_idx, param_count, (has_sret) as i32)
         fn_values.insert(mono_sym, function)

@@ -1,0 +1,209 @@
+//! expect-stdout: list_i64_for ok
+//! expect-stdout: list_str_for ok
+//! expect-stdout: map_for ok
+//! expect-stdout: set_for ok
+//! expect-stdout: list_i64_each ok
+//! expect-stdout: list_str_each ok
+//! expect-stdout: map_each ok
+//! expect-stdout: set_each ok
+//! expect-stdout: closure_captures_alias ok
+//! expect-stdout: param_alias_preserved ok
+//! expect-stdout: loop_carried_alias ok
+//! expect-stdout: unique_loops ok
+
+use std.collections.{HashMap, HashSet}
+
+type RangeGen { start: i64, end: i64 }
+impl Gen[i64] for RangeGen:
+    move fn each(body: fn(i64) -> bool):
+        var i = self.start
+        while i < self.end:
+            if not body(i):
+                break
+            i += 1
+
+type StrGen { items: List[str] }
+impl Gen[str] for StrGen:
+    move fn each(body: fn(str) -> bool):
+        for s in self.items:
+            if not body(s):
+                break
+
+type PairGen { items: List[(str, i64)] }
+impl Gen[(str, i64)] for PairGen:
+    move fn each(body: fn((str, i64)) -> bool):
+        for p in self.items:
+            if not body(p):
+                break
+
+fn append_to_param(xs0: List[i64], start: i64, end: i64) -> List[i64]:
+    var xs = xs0
+    let rg = RangeGen { start, end }
+    for x in rg:
+        xs.push(x)
+    xs
+
+fn main:
+    // 1. Alias BEFORE `for x in gen` must be preserved (CoW must NOT be elided).
+    var li: List[i64] = [1, 2]
+    let li_alias = li
+    let rg1 = RangeGen { start: 3, end: 6 }
+    for x in rg1:
+        li.push(x)
+    assert(li_alias.len() == 2 and li_alias[0] == 1 and li_alias[1] == 2)
+    assert(li.len() == 5 and li[4] == 5)
+    print("list_i64_for ok")
+
+    var ls: List[str] = ["a", "b"]
+    let ls_alias = ls
+    let sg1 = StrGen { items: ["c", "d"] }
+    for s in sg1:
+        ls.push(s)
+    assert(ls_alias.len() == 2 and ls_alias[0] == "a" and ls_alias[1] == "b")
+    assert(ls.len() == 4 and ls[3] == "d")
+    print("list_str_for ok")
+
+    var hm: HashMap[str, i64] = HashMap.new()
+    hm.insert("k1", 10)
+    let hm_alias = hm
+    let pg1 = PairGen { items: [("k1", 99), ("k2", 20)] }
+    for (k, v) in pg1:
+        hm.insert(k, v)
+    assert(hm_alias.len() == 1 and hm_alias.get("k1").unwrap() == 10)
+    assert(hm.len() == 2 and hm.get("k1").unwrap() == 99 and hm.get("k2").unwrap() == 20)
+    print("map_for ok")
+
+    var hs: HashSet[i64] = HashSet.new()
+    hs.insert(1)
+    let hs_alias = hs
+    let rg2 = RangeGen { start: 2, end: 5 }
+    for x in rg2:
+        hs.insert(x)
+    assert(hs_alias.len() == 1 and hs_alias.contains(1) and not hs_alias.contains(2))
+    assert(hs.len() == 4 and hs.contains(4))
+    print("set_for ok")
+
+    // 2. Alias BEFORE higher-order `gen.each(x => ...)` must be preserved.
+    var li2: List[i64] = [10, 20]
+    let li2_alias = li2
+    let rg3 = RangeGen { start: 30, end: 33 }
+    rg3.each(x => { li2.push(x); true })
+    assert(li2_alias.len() == 2 and li2_alias[1] == 20)
+    assert(li2.len() == 5 and li2[4] == 32)
+    print("list_i64_each ok")
+
+    var ls2: List[str] = ["x"]
+    let ls2_alias = ls2
+    let sg2 = StrGen { items: ["y", "z"] }
+    sg2.each(s => { ls2.push(s); true })
+    assert(ls2_alias.len() == 1 and ls2_alias[0] == "x")
+    assert(ls2.len() == 3 and ls2[2] == "z")
+    print("list_str_each ok")
+
+    var hm2: HashMap[str, i64] = HashMap.new()
+    hm2.insert("a", 1)
+    let hm2_alias = hm2
+    let pg2 = PairGen { items: [("a", 2), ("b", 3)] }
+    pg2.each(p => { hm2.insert(p.0, p.1); true })
+    assert(hm2_alias.len() == 1 and hm2_alias.get("a").unwrap() == 1)
+    assert(hm2.len() == 2 and hm2.get("a").unwrap() == 2)
+    print("map_each ok")
+
+    var hs2: HashSet[i64] = HashSet.new()
+    hs2.insert(7)
+    let hs2_alias = hs2
+    let rg4 = RangeGen { start: 8, end: 11 }
+    rg4.each(x => { hs2.insert(x); true })
+    assert(hs2_alias.len() == 1 and not hs2_alias.contains(8))
+    assert(hs2.len() == 4 and hs2.contains(10))
+    print("set_each ok")
+
+    // 3. Closure that aliases `out` inside its own body must NOT corrupt saved copy
+    //    either on later iterations or in parent mutations after the loop.
+    var out3: List[i64] = [10, 20]
+    var saved: List[List[i64]] = []
+    let rg5 = RangeGen { start: 1, end: 4 }
+    for x in rg5:
+        saved.push(out3)
+        out3[0] = out3[0] + x
+        out3.push(x)
+    out3[0] = 999
+    assert(saved.len() == 3)
+    assert(saved[0].len() == 2 and saved[0][0] == 10 and saved[0][1] == 20)
+    assert(saved[1].len() == 3 and saved[1][0] == 11 and saved[1][2] == 1)
+    assert(saved[2].len() == 4 and saved[2][0] == 13 and saved[2][3] == 2)
+    assert(out3.len() == 5 and out3[0] == 999 and out3[4] == 3)
+
+    // 3b. Closure whose last use of captured `out` aliases it into `saved2`
+    //     must NOT take/blank `out` AND parent's later `out[0] = 888` must NOT
+    //     corrupt `saved2[0][0]`.
+    var out3b: List[i64] = [10, 20]
+    var saved2: List[List[i64]] = []
+    let rg5b = RangeGen { start: 0, end: 1 }
+    for _ in rg5b:
+        saved2.push(out3b)
+    out3b[0] = 888
+    assert(saved2.len() == 1 and saved2[0].len() == 2 and saved2[0][0] == 10 and saved2[0][1] == 20)
+    assert(out3b.len() == 2 and out3b[0] == 888 and out3b[1] == 20)
+
+    var out3c: List[i64] = [10, 20]
+    var saved3: List[List[i64]] = []
+    let rg5c = RangeGen { start: 0, end: 1 }
+    for _ in rg5c:
+        let c = out3c
+        saved3.push(c)
+        let _ = out3c.len()
+    out3c[0] = 777
+    assert(saved3.len() == 1 and saved3[0].len() == 2 and saved3[0][0] == 10 and saved3[0][1] == 20)
+    assert(out3c.len() == 2 and out3c[0] == 777 and out3c[1] == 20)
+    print("closure_captures_alias ok")
+
+    // 4. Value list passed as parameter into a helper that mutates in a gen loop.
+    let orig: List[i64] = [5, 6]
+    let extended = append_to_param(orig, 7, 10)
+    assert(orig.len() == 2 and orig[0] == 5 and orig[1] == 6)
+    assert(extended.len() == 5 and extended[4] == 9)
+    print("param_alias_preserved ok")
+
+    // 5. Loop-carried alias: `out5` is unique on outer iter 0, shared on outer iter 1.
+    var out5: List[i64] = [100]
+    var snaps: List[List[i64]] = []
+    for round in 0..2:
+        let rg_r = RangeGen { start: round * 10, end: round * 10 + 3 }
+        for x in rg_r:
+            out5[0] = out5[0] + 1
+            out5.push(x)
+        snaps.push(out5)
+    assert(snaps[0].len() == 4 and snaps[0][0] == 103 and snaps[0][3] == 2)
+    assert(snaps[1].len() == 7 and snaps[1][0] == 106 and snaps[1][6] == 12)
+    print("loop_carried_alias ok")
+
+    // 6. Unique locals built via `for`, `each`, nested `for`, and sequential `for`.
+    var u_list: List[i64] = []
+    let rg7 = RangeGen { start: 0, end: 5 }
+    for x in rg7:
+        u_list.push(x)
+    let rg8 = RangeGen { start: 5, end: 10 }
+    rg8.each(x => { u_list.push(x); true })
+    assert(u_list.len() == 10 and u_list[0] == 0 and u_list[9] == 9)
+
+    var nested: List[i64] = []
+    let rg9 = RangeGen { start: 1, end: 4 }
+    for x in rg9:
+        let rg10 = RangeGen { start: 10, end: 13 }
+        for y in rg10:
+            nested.push(x * 100 + y)
+    assert(nested.len() == 9 and nested[0] == 110 and nested[8] == 312)
+
+    var u_map: HashMap[str, i64] = HashMap.new()
+    let pg3 = PairGen { items: [("x", 1), ("y", 2), ("z", 3)] }
+    for (k, v) in pg3:
+        u_map.insert(k, v)
+    assert(u_map.len() == 3 and u_map.get("z").unwrap() == 3)
+
+    var u_set: HashSet[i64] = HashSet.new()
+    let rg11 = RangeGen { start: 100, end: 105 }
+    for x in rg11:
+        u_set.insert(x)
+    assert(u_set.len() == 5 and u_set.contains(104))
+    print("unique_loops ok")
