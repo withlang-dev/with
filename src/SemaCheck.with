@@ -733,7 +733,7 @@ impl Sema:
         // report the warning at the user's call site rather than inside the
         // generic template or `<embedded-std>`, and do not re-emit it when
         // MIR lowering re-checks an already-recorded specialization.
-        let context_sig = current_fn_sig_idx
+        let context_sig = current_contextual_sig_idx
         let context_key = sema_pair_key(context_sig, source_node)
         if not contextual_copy_adjustment_indices.contains(context_key) and sk == NodeKind.NK_UNARY and ast.get_data0(source_node as NodeId) == UnaryOp.UOP_REF:
             let operand = unwrap_address_place_expr(ast.get_data1(source_node as NodeId))
@@ -848,10 +848,10 @@ impl Sema:
         c_promoted_arg_starts.insert(call_node, start)
 
     fn has_contextual_copy_adjustment(source_node: i32) -> bool:
-        has_contextual_copy_adjustment_for_sig(current_fn_sig_idx, source_node)
+        has_contextual_copy_adjustment_for_sig(current_contextual_sig_idx, source_node)
 
     fn contextual_copy_adjustment(source_node: i32) -> ContextualCopyAdjustment:
-        contextual_copy_adjustment_for_sig(current_fn_sig_idx, source_node)
+        contextual_copy_adjustment_for_sig(current_contextual_sig_idx, source_node)
 
     fn has_contextual_copy_adjustment_for_sig(sig_idx: i32, source_node: i32) -> bool:
         if contextual_copy_adjustment_indices.contains(sema_pair_key(sig_idx, source_node)): true else: false
@@ -961,10 +961,10 @@ impl Sema:
         false
 
     fn has_callable_adaptation(source_node: i32) -> bool:
-        has_callable_adaptation_for_sig(current_fn_sig_idx, source_node)
+        has_callable_adaptation_for_sig(current_contextual_sig_idx, source_node)
 
     fn callable_adaptation(source_node: i32) -> CallableAdaptation:
-        callable_adaptation_for_sig(current_fn_sig_idx, source_node)
+        callable_adaptation_for_sig(current_contextual_sig_idx, source_node)
 
     fn has_callable_adaptation_for_sig(sig_idx: i32, source_node: i32) -> bool:
         callable_adaptation_indices.contains(sema_pair_key(sig_idx, source_node))
@@ -980,7 +980,7 @@ impl Sema:
         let exp_r = resolve_alias(expected as TypeId) as i32
         let act_r = resolve_alias(actual as TypeId) as i32
         let escaping = if callable_expr_is_ephemeral_closure(leaf): 0 else: default_escaping as i32
-        let context_sig = current_fn_sig_idx
+        let context_sig = current_contextual_sig_idx
         let context_key = sema_pair_key(context_sig, leaf)
         let record = CallableAdaptation {
             context_sig,
@@ -1068,7 +1068,7 @@ impl Sema:
     // keeps its original origin and stays ephemeral.
     fn has_detaching_contextual_copy(source_node: i32) -> bool:
         let leaf = contextual_copy_value_leaf(source_node)
-        if d179_detached_origin_nodes.contains(sema_pair_key(current_fn_sig_idx, leaf)):
+        if d179_detached_origin_nodes.contains(sema_pair_key(current_contextual_sig_idx, leaf)):
             return true
         if has_contextual_copy_adjustment(leaf) == 0:
             return false
@@ -1076,10 +1076,10 @@ impl Sema:
         not type_is_ephemeral_value(adj.target_type)
 
     fn has_contextual_join_decision(join_node: i32) -> bool:
-        has_contextual_join_decision_for_sig(current_fn_sig_idx, join_node)
+        has_contextual_join_decision_for_sig(current_contextual_sig_idx, join_node)
 
     fn contextual_join_decision(join_node: i32) -> ContextualJoinDecision:
-        contextual_join_decision_for_sig(current_fn_sig_idx, join_node)
+        contextual_join_decision_for_sig(current_contextual_sig_idx, join_node)
 
     fn has_contextual_join_decision_for_sig(sig_idx: i32, join_node: i32) -> bool:
         if contextual_join_decision_indices.contains(sema_pair_key(sig_idx, join_node)): true else: false
@@ -1695,7 +1695,7 @@ impl Sema:
                 contextual_join_origin_deps.push(origin)
 
         let decision = ContextualJoinDecision {
-            context_sig: current_fn_sig_idx,
+            context_sig: current_contextual_sig_idx,
             join_node: report_node,
             expected_type: expected,
             final_type,
@@ -1710,7 +1710,7 @@ impl Sema:
             origin_start,
             origin_count: (contextual_join_origin_deps.len() - origin_start) as i32,
         }
-        let context_key = sema_pair_key(current_fn_sig_idx, report_node)
+        let context_key = sema_pair_key(current_contextual_sig_idx, report_node)
         if contextual_join_decision_indices.contains(context_key):
             let prior = contextual_join_decision(report_node)
             // D128: a body's later check retypes its locals, so a join may
@@ -3297,6 +3297,11 @@ impl Sema:
         if di >= 0:
             update_decl_source_context(di)
             return
+        if ast.impl_default_fn_impl(fn_node) != 0:
+            let trait_mod = node_module_path_view(fn_node)
+            if trait_mod.len() > 0:
+                update_source_context_path(trait_mod)
+                return
         if fn_decl_source_paths.contains(fn_sym):
             update_source_context_path(with_str_clone_ref(fn_decl_source_paths.get(fn_sym).unwrap()))
 
@@ -6815,6 +6820,7 @@ impl Sema:
 
         // Effect tracking: save outer state and populate for this function
         let saved_eff_sig_idx = current_fn_sig_idx
+        let saved_ctx_sig_idx = current_contextual_sig_idx
         let saved_fn_decl_node = current_fn_decl_node
         current_fn_decl_node = node
         let saved_fn_variadic = current_fn_variadic
@@ -6878,6 +6884,7 @@ impl Sema:
                 current_fn_param_storage_origins.push(0)
                 current_fn_param_view_nodes.push(0)
         current_fn_sig_idx = sig_idx
+        current_contextual_sig_idx = sig_idx
         current_fn_variadic = sig_is_variadic(sig_idx)
 
         // Set current return type
@@ -7098,6 +7105,7 @@ impl Sema:
 
         // Restore state
         current_fn_sig_idx = saved_eff_sig_idx
+        current_contextual_sig_idx = saved_ctx_sig_idx
         current_fn_decl_node = saved_fn_decl_node
         current_fn_variadic = saved_fn_variadic
         fn_param_invocations = saved_invocations
@@ -7329,7 +7337,7 @@ impl Sema:
 
     mut fn check_trait_default_method_body_for_impl(impl_node: i32, method_idx: i32):
         let trait_body: i32 = trait_method_default_bodies[method_idx]
-        if trait_body == 0:
+        if trait_body == 0 or trait_method_tp_counts[method_idx] > 0:
             return
         // The impl's own copy of the body: what is decided here is this
         // impl's (AstPool.clone_default_method_bodies).
@@ -7398,7 +7406,9 @@ impl Sema:
         // copies are made after the comptime phase), so a join whose demand
         // is `Self` was two impls' decisions recorded for one context.
         let saved_default_sig_idx = current_fn_sig_idx
+        let saved_default_ctx_sig_idx = current_contextual_sig_idx
         current_fn_sig_idx = sig_idx
+        current_contextual_sig_idx = sig_idx
         // #3360: the body is checked as any function's is (one owner): the
         // tail under the declared return (the implicit `Ok` MIR reads, a `T`
         // under `Option[T]`, falling off a `Result[Unit, E]`), the drops at
@@ -7406,6 +7416,7 @@ impl Sema:
         // A trait method's return is its contract, written or `Unit`.
         let checked = check_body_under_return(body, ret_tid as TypeId, ret_tid, true, false, fn_sym, saved_fn_bind_start)
         current_fn_sig_idx = saved_default_sig_idx
+        current_contextual_sig_idx = saved_default_ctx_sig_idx
         current_effect_body = saved_effect_body
         check_annotated_body_result(body, checked.ty, ret_tid as TypeId, checked.materializes_copy, sig_idx)
 
@@ -8795,7 +8806,9 @@ impl Sema:
         update_fn_source_context(fn_name, fn_node)
         // #1766: the instance's code is declared where its template is.
         if not specialization_source_paths.contains(mono_sym):
-            let template_path = fn_symbol_source_path(fn_name)
+            var template_path = fn_symbol_source_path(fn_name)
+            if template_path.len() == 0 and ast.impl_default_fn_impl(fn_node) != 0:
+                template_path = node_module_path_view(fn_node)
             if template_path.len() > 0:
                 specialization_source_paths.insert(mono_sym, template_path)
 
@@ -19455,7 +19468,7 @@ impl Sema:
                 for ln in detached_leaves:
                     let lleaf = contextual_copy_value_leaf(ln)
                     if lleaf > 0:
-                        d179_detached_origin_nodes.insert(sema_pair_key(current_fn_sig_idx, lleaf), 1)
+                        d179_detached_origin_nodes.insert(sema_pair_key(current_contextual_sig_idx, lleaf), 1)
                 val_type = detached_ty as TypeId
             // A view into a statement temporary has one meaning left as a
             // binding: the Copy value, copied as an owned demand copies it
@@ -23403,6 +23416,18 @@ impl Sema:
         gen_for_each_sigs.insert(node, each_sig)
         if each_mono != 0:
             gen_for_each_monos.insert(node, each_mono)
+        else:
+            gen_for_each_monos.remove(node)
+        if current_contextual_sig_idx >= 0:
+            let gkey = sema_pair_key(current_contextual_sig_idx, node)
+            gen_for_elem_types_by_sig.insert(gkey, elem)
+            gen_for_body_types_by_sig.insert(gkey, body_resolved as i32)
+            gen_for_each_syms_by_sig.insert(gkey, each_fn)
+            gen_for_each_sigs_by_sig.insert(gkey, each_sig)
+            if each_mono != 0:
+                gen_for_each_monos_by_sig.insert(gkey, each_mono)
+            else:
+                gen_for_each_monos_by_sig.remove(gkey)
         // #1819: the loop is a call of `each` on the iterable.
         let no_args: List[i32] = []
         let no_places: List[bool] = []
@@ -30190,6 +30215,10 @@ impl Sema:
         let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
         let saved_tys = sema_clone_i32_list(generic_subst_type_ids)
         let saved_fixed = generic_subst_fixed_count
+        let te_explicit_args = move self.pending_explicit_call_type_args
+        let te_explicit_callee = pending_explicit_call_type_arg_callee
+        pending_explicit_call_type_args = []
+        pending_explicit_call_type_arg_callee = 0
         clear_generic_substitution()
 
         if not bind_trait_ext_impl_params(impl_node, ext.trait_key, concrete_owner, node):
@@ -30323,11 +30352,23 @@ impl Sema:
             bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
             if literal_params.len() > 0:
                 bind_literal_arg_type_params(literal_params, literal_arg_types, param_start, fn_tp_start, fn_tp_count, ast.fn_meta_ret(meta), node, task_fns.contains(fn_sym))
+            if te_explicit_args.len() > 0:
+                if not bind_explicit_result_only_type_args(te_explicit_args, te_explicit_callee, fn_node, fn_tp_start, fn_tp_count, node):
+                    generic_subst_param_syms = saved_syms
+                    generic_subst_type_ids = saved_tys
+                    generic_subst_fixed_count = saved_fixed
+                    return 0
             let saved_result_root = current_value_expr_root
             current_value_expr_root = node
             bind_unbound_type_params_from_result(ast.fn_meta_ret(meta), fn_tp_start, fn_tp_count, node)
             current_value_expr_root = saved_result_root
             bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
+        else if te_explicit_args.len() > 0:
+            bind_explicit_result_only_type_args(te_explicit_args, te_explicit_callee, fn_node, fn_tp_start, fn_tp_count, node)
+            generic_subst_param_syms = saved_syms
+            generic_subst_type_ids = saved_tys
+            generic_subst_fixed_count = saved_fixed
+            return 0
 
         generic_subst_fixed_count = saved_fixed
 
@@ -30561,12 +30602,23 @@ impl Sema:
             callee = ast.get_data0(rhs as NodeId)
             args_start = ast.get_data1(rhs as NodeId)
             args_count = ast.get_data2(rhs as NodeId)
-        // `g |> collect[List]()`: the bracket names the collection the stage
-        // builds; the stage itself is the generic function (std.gen).
         var target_sym: i32 = 0
-        if callee != 0 and ast.kind(callee as NodeId) == NodeKind.NK_INDEX and ast.kind((ast.get_data0(callee as NodeId)) as NodeId) == NodeKind.NK_IDENT and ast.kind((ast.get_data1(callee as NodeId)) as NodeId) == NodeKind.NK_IDENT:
-            target_sym = ast.get_data0((ast.get_data1(callee as NodeId)) as NodeId)
-            callee = ast.get_data0(callee as NodeId)
+        var pipe_explicit_args = []
+        var pipe_explicit_callee: i32 = 0
+        if callee != 0 and (ast.kind(callee as NodeId) == NodeKind.NK_INDEX or ast.kind(callee as NodeId) == NodeKind.NK_MULTI_INDEX) and ast.kind((ast.get_data0(callee as NodeId)) as NodeId) == NodeKind.NK_IDENT:
+            let orig_callee = callee
+            let base_ident = ast.get_data0(orig_callee as NodeId)
+            let base_sym = resolve_displaced_fn_ident(ast.get_data0(base_ident as NodeId), base_ident)
+            let base_gfn = generic_fn_node_for_symbol(base_sym)
+            // Keep existing `std.generators.collect[List]()` fallback until FromIter
+            // retires it in Wave 5B3; every other bracketed free generic stage uses §11.2b.
+            let is_legacy_gen_collect = base_sym == syms.collect and base_gfn != 0 and ast.find_fn_meta(base_gfn as NodeId) >= 0 and ast.fn_meta_tp_count(ast.find_fn_meta(base_gfn as NodeId)) == 1
+            if is_legacy_gen_collect and ast.kind(orig_callee as NodeId) == NodeKind.NK_INDEX and ast.kind((ast.get_data1(orig_callee as NodeId)) as NodeId) == NodeKind.NK_IDENT:
+                target_sym = ast.get_data0((ast.get_data1(orig_callee as NodeId)) as NodeId)
+            else:
+                pipe_explicit_args = extract_explicit_call_type_arg_nodes(orig_callee)
+                pipe_explicit_callee = orig_callee
+            callee = base_ident
         if callee == 0 or ast.kind(callee as NodeId) != NodeKind.NK_IDENT:
             return -1
         let fn_sym = resolve_displaced_fn_ident(ast.get_data0(callee as NodeId), callee)
@@ -30616,7 +30668,11 @@ impl Sema:
         resolved_generic_call_nodes.insert(node, fn_node)
         emit_no_await_guard_may_suspend_call(node, fn_sym)
         note_allocating_callee(node, fn_sym)
+        pending_explicit_call_type_args = pipe_explicit_args
+        pending_explicit_call_type_arg_callee = pipe_explicit_callee
         let ret = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, args_count + 1, node)
+        pending_explicit_call_type_args = []
+        pending_explicit_call_type_arg_callee = 0
         // #1741: `g |> stage(a)` is `stage(g, a)`, so its arguments move as
         // the direct call's do (check_call, #737): a by-value parameter
         // consumes, a declared `&T` parameter borrows. When §9.6 Step 4 / C.1
@@ -30714,7 +30770,7 @@ impl Sema:
         let kind = ast.kind(rhs as NodeId)
         if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_GENERIC:
             return ast.get_data0(rhs as NodeId)
-        if kind == NodeKind.NK_INDEX and ast.kind((ast.get_data0(rhs as NodeId)) as NodeId) == NodeKind.NK_IDENT:
+        if (kind == NodeKind.NK_INDEX or kind == NodeKind.NK_MULTI_INDEX) and ast.kind((ast.get_data0(rhs as NodeId)) as NodeId) == NodeKind.NK_IDENT:
             return ast.get_data0((ast.get_data0(rhs as NodeId)) as NodeId)
         if kind != NodeKind.NK_CALL:
             return 0
@@ -30722,7 +30778,7 @@ impl Sema:
         let callee_kind = ast.kind(callee as NodeId)
         if callee_kind == NodeKind.NK_IDENT or callee_kind == NodeKind.NK_TYPE_GENERIC:
             return ast.get_data0(callee as NodeId)
-        if callee_kind == NodeKind.NK_INDEX and ast.kind((ast.get_data0(callee as NodeId)) as NodeId) == NodeKind.NK_IDENT:
+        if (callee_kind == NodeKind.NK_INDEX or callee_kind == NodeKind.NK_MULTI_INDEX) and ast.kind((ast.get_data0(callee as NodeId)) as NodeId) == NodeKind.NK_IDENT:
             return ast.get_data0((ast.get_data0(callee as NodeId)) as NodeId)
         0
 
@@ -30854,7 +30910,7 @@ impl Sema:
                     rhs_method = ast.get_data0(rhs_callee as NodeId)
                 else if ast.kind(rhs_callee as NodeId) == NodeKind.NK_TYPE_GENERIC:
                     rhs_method = ast.get_data0(rhs_callee as NodeId)
-                else if ast.kind(rhs_callee as NodeId) == NodeKind.NK_INDEX:
+                else if ast.kind(rhs_callee as NodeId) == NodeKind.NK_INDEX or ast.kind(rhs_callee as NodeId) == NodeKind.NK_MULTI_INDEX:
                     let indexed_base = ast.get_data0(rhs_callee as NodeId)
                     if ast.kind(indexed_base as NodeId) == NodeKind.NK_IDENT:
                         rhs_method = ast.get_data0(indexed_base as NodeId)
@@ -30880,7 +30936,12 @@ impl Sema:
                         else if method == syms.collect and ast.kind(rhs_callee as NodeId) == NodeKind.NK_INDEX:
                             ret = 0
                         else:
+                            if not bare_stage:
+                                pending_explicit_call_type_args = extract_explicit_call_type_arg_nodes(rhs_callee)
+                                pending_explicit_call_type_arg_callee = rhs_callee
                             ret = check_method_call_parts(lhs, method, ast.get_data1(rhs as NodeId), ast.get_data2(rhs as NodeId), node, lhs_ty as i32)
+                            pending_explicit_call_type_args = []
+                            pending_explicit_call_type_arg_callee = 0
                         if ret != 0:
                             return finish_pipeline_method(node, lhs_ty as i32, method, ret)
                         return 0
@@ -30896,17 +30957,21 @@ impl Sema:
             else if ast.kind(rhs as NodeId) == NodeKind.NK_TYPE_GENERIC:
                 let method2 = ast.get_data0(rhs as NodeId)
                 if method2 != 0 and pipeline_method_exists(lhs_ty as i32, method2):
+                    pending_explicit_call_type_args = extract_explicit_call_type_arg_nodes(rhs)
+                    pending_explicit_call_type_arg_callee = rhs
                     let ret3 = check_method_call_parts(lhs, method2, -1, 0, node, lhs_ty as i32)
+                    pending_explicit_call_type_args = []
+                    pending_explicit_call_type_arg_callee = 0
                     if ret3 != 0:
                         return finish_pipeline_method(node, lhs_ty as i32, method2, ret3)
                     return 0
-            else if ast.kind(rhs as NodeId) == NodeKind.NK_INDEX:
+            else if ast.kind(rhs as NodeId) == NodeKind.NK_INDEX or ast.kind(rhs as NodeId) == NodeKind.NK_MULTI_INDEX:
                 let rhs_indexed_base = ast.get_data0(rhs as NodeId)
                 if ast.kind(rhs_indexed_base as NodeId) == NodeKind.NK_IDENT:
                     let method3 = ast.get_data0(rhs_indexed_base as NodeId)
                     if method3 != 0 and pipeline_method_exists(lhs_ty as i32, method3):
                         var ret4: i32 = 0
-                        if method3 == syms.collect and user_iter_adapter_fn(lhs_ty as i32, method3) != 0:
+                        if method3 == syms.collect and ast.kind(rhs as NodeId) == NodeKind.NK_INDEX and user_iter_adapter_fn(lhs_ty as i32, method3) != 0:
                             let target_sym3 = collect_bracket_target_sym(rhs)
                             if check_user_collect_target(target_sym3, lhs_ty as i32, rhs) == false:
                                 return 0
@@ -30915,10 +30980,14 @@ impl Sema:
                             user_collect_target = 0
                             if ret4 != 0 and not check_user_collect_concrete_target(rhs, ret4):
                                 return 0
-                        else if method3 == syms.collect:
+                        else if method3 == syms.collect and ast.kind(rhs as NodeId) == NodeKind.NK_INDEX:
                             ret4 = 0
                         else:
+                            pending_explicit_call_type_args = extract_explicit_call_type_arg_nodes(rhs)
+                            pending_explicit_call_type_arg_callee = rhs
                             ret4 = check_method_call_parts(lhs, method3, -1, 0, node, lhs_ty as i32)
+                            pending_explicit_call_type_args = []
+                            pending_explicit_call_type_arg_callee = 0
                         if ret4 != 0:
                             return finish_pipeline_method(node, lhs_ty as i32, method3, ret4)
                         return 0
@@ -31505,7 +31574,7 @@ impl Sema:
                 for ln in detached_leaves:
                     let lleaf = contextual_copy_value_leaf(ln)
                     if lleaf > 0:
-                        d179_detached_origin_nodes.insert(sema_pair_key(current_fn_sig_idx, lleaf), 1)
+                        d179_detached_origin_nodes.insert(sema_pair_key(current_contextual_sig_idx, lleaf), 1)
                 val_type = detached_ty as TypeId
             let viewed = copy_out_of_temporary(value, val_type as i32)
             if viewed != 0 and record_contextual_copy_adjustment(value, viewed, val_type as i32) != 0:
@@ -32711,8 +32780,8 @@ impl Sema:
         // method or a qualified extension call.
         if rewrite_namespace_access(callee, true) < 0:
             return 0
-        // §18.2: `builtins.sizeof[T]()` — the qualified type-argument builtin.
-        if ast.kind(callee as NodeId) == NodeKind.NK_INDEX and ast.kind((ast.get_data0(callee as NodeId)) as NodeId) == NodeKind.NK_FIELD_ACCESS:
+        // §18.2: `builtins.sizeof[T]()` / `pkg.fn[A, B]()`.
+        if (ast.kind(callee as NodeId) == NodeKind.NK_INDEX or ast.kind(callee as NodeId) == NodeKind.NK_MULTI_INDEX) and ast.kind((ast.get_data0(callee as NodeId)) as NodeId) == NodeKind.NK_FIELD_ACCESS:
             if rewrite_namespace_access(ast.get_data0(callee as NodeId), true) < 0:
                 return 0
         // §15.5 (D204): `text.parse[i32]()`. No type argument is written on
@@ -32894,7 +32963,7 @@ impl Sema:
             if ret != 0:
                 typed_expr_types.insert(node, ret)
             return ret
-        if ast.kind(callee as NodeId) == NodeKind.NK_INDEX:
+        if ast.kind(callee as NodeId) == NodeKind.NK_INDEX or ast.kind(callee as NodeId) == NodeKind.NK_MULTI_INDEX:
             let generic_method_base = ast.get_data0(callee as NodeId)
             if ast.kind(generic_method_base as NodeId) == NodeKind.NK_FIELD_ACCESS:
                 let recv_expr2 = ast.get_data0(generic_method_base as NodeId)
@@ -32904,12 +32973,12 @@ impl Sema:
                 let checked_recv2 = check_expr(recv_expr2) as i32
                 has_expected_type = saved_recv_demand2
                 let recv_ty2 = adjust_static_receiver_type(recv_expr2, checked_recv2)
-                if recv_field2 == syms.va_arg_method and type_is_c_va_list(recv_ty2):
+                if ast.kind(callee as NodeId) == NodeKind.NK_INDEX and recv_field2 == syms.va_arg_method and type_is_c_va_list(recv_ty2):
                     let va_arg_ret = check_va_arg_call(node, callee, recv_expr2, arg_count)
                     if va_arg_ret != 0:
                         typed_expr_types.insert(node, va_arg_ret)
                     return va_arg_ret
-                if recv_field2 == syms.collect:
+                if ast.kind(callee as NodeId) == NodeKind.NK_INDEX and recv_field2 == syms.collect:
                     if arg_count != 0:
                         emit_error("collect[C]() takes no runtime arguments", node)
                         return 0
@@ -32945,30 +33014,43 @@ impl Sema:
                     let implicit_it3 = try_implicit_iter_for_method(node, recv_expr2, generic_call_recv_ty, recv_field2, true)
                     if implicit_it3 != 0:
                         generic_call_recv_ty = implicit_it3
+                pending_explicit_call_type_args = extract_explicit_call_type_arg_nodes(callee)
+                pending_explicit_call_type_arg_callee = callee
                 let ret_generic_method = check_method_call_parts(recv_expr2, recv_field2, extra_start, arg_count, node, generic_call_recv_ty)
+                pending_explicit_call_type_args = []
+                pending_explicit_call_type_arg_callee = 0
                 if ret_generic_method != 0:
                     typed_expr_types.insert(node, ret_generic_method)
                 return ret_generic_method
 
-        // Direct call: callee should be ident
+        // Direct call: callee should be ident (or bracketed generic call f[A...](...) per §11.2b)
         var fn_sym: i32 = 0
         var local_tid = -1
         var callable_value_tid: i32 = 0
         var callable_closure_node: i32 = 0
-        if ast.kind(callee as NodeId) == NodeKind.NK_IDENT:
-            fn_sym = resolve_displaced_fn_ident(ast.get_data0(callee as NodeId), callee)
+        var direct_callee_ident: i32 = if ast.kind(callee as NodeId) == NodeKind.NK_IDENT: callee else: 0
+        var free_explicit_type_args = []
+        if direct_callee_ident == 0 and (ast.kind(callee as NodeId) == NodeKind.NK_INDEX or ast.kind(callee as NodeId) == NodeKind.NK_MULTI_INDEX):
+            let maybe_base = ast.get_data0(callee as NodeId)
+            if ast.kind(maybe_base as NodeId) == NodeKind.NK_IDENT:
+                let maybe_sym = resolve_displaced_fn_ident(ast.get_data0(maybe_base as NodeId), maybe_base)
+                if maybe_sym != 0 and scope_lookup(maybe_sym) < 0 and generic_fn_node_for_symbol(maybe_sym) != 0 and not is_intrinsic_fn_sym(maybe_sym) and not generic_builtin_syms().contains(maybe_sym):
+                    direct_callee_ident = maybe_base
+                    free_explicit_type_args = extract_explicit_call_type_arg_nodes(callee)
+        if direct_callee_ident != 0:
+            fn_sym = resolve_displaced_fn_ident(ast.get_data0(direct_callee_ident as NodeId), direct_callee_ident)
             // D64 (§16.2b.8, §16.2b.11): a free operation a facade presents
             // under the C name is its rendered bridge wherever that is visible.
             // D215: `c.name(…)` is the raw declaration, never the rendering.
-            if not raw_c_name_nodes.contains(callee): fn_sym = facade_bridge_redirect(fn_sym)
+            if not raw_c_name_nodes.contains(direct_callee_ident): fn_sym = facade_bridge_redirect(fn_sym)
             // D66 (§16.2b.5): a variadic free operation's presented call is
             // the case function its compile-time selector picks.
-            if not raw_c_name_nodes.contains(callee): fn_sym = facade_variadic_redirect_free(fn_sym, extra_start, arg_count, node)
+            if not raw_c_name_nodes.contains(direct_callee_ident): fn_sym = facade_variadic_redirect_free(fn_sym, extra_start, arg_count, node)
             if fn_sym == 0:
                 return 0
             // Resolve for-comprehension _Payload marker to Some or Ok
             let call_name = with_str_clone_ref(pool_resolve(fn_sym))
-            if require_std_tier_for_symbol(fn_sym, callee) == false:
+            if require_std_tier_for_symbol(fn_sym, direct_callee_ident) == false:
                 return ty_void as i32
             let yield_carrier = if call_name == "_Payload": comprehension_carrier_of(node) else: 0
             if yield_carrier != 0:
@@ -33662,7 +33744,11 @@ impl Sema:
             note_call_callee(node, CallCalleeKind.Generic)
             emit_no_await_guard_may_suspend_call(node, fn_sym)
             note_allocating_callee(node, fn_sym)
+            pending_explicit_call_type_args = free_explicit_type_args
+            pending_explicit_call_type_arg_callee = if free_explicit_type_args.len() > 0: callee else: 0
             let ret = check_generic_call(fn_sym, fn_node, arg_types, checked_arg_nodes, resolved_arg_count, node)
+            pending_explicit_call_type_args = []
+            pending_explicit_call_type_arg_callee = 0
             note_call_resolution(node, fn_sym)
             typed_expr_types.insert(node, ret)
             return ret
@@ -34872,7 +34958,7 @@ impl Sema:
         let pointee = get_type_d0(actual_resolved)
         if pointee == 0 or get_type_kind(resolve_alias(pointee as TypeId)) != TypeKind.TY_STR:
             return 0
-        let context_sig = current_fn_sig_idx
+        let context_sig = current_contextual_sig_idx
         let context_key = sema_pair_key(context_sig, node)
         if contextual_copy_adjustment_indices.contains(context_key):
             return 1
@@ -35424,6 +35510,497 @@ impl Sema:
                             if generic_subst_param_syms[si] == tp_sym: generic_subst_type_ids[si] = rebound
                             si -= 1
 
+    // §11.2b: extract explicit call type-argument AST nodes from a bracketed
+    // callee (`f[A]`, `f[A, B]`, `f[A, B, C]`).
+    fn extract_explicit_call_type_arg_nodes(callee: i32) -> List[i32]:
+        let out = []
+        if callee <= 0:
+            return out
+        let k = ast.kind(callee as NodeId)
+        if k == NodeKind.NK_INDEX:
+            let a0 = ast.get_data1(callee as NodeId)
+            let a1 = ast.get_data2(callee as NodeId)
+            if a0 != 0:
+                out.push(a0)
+            if a1 != 0:
+                out.push(a1)
+            return out
+        if k == NodeKind.NK_MULTI_INDEX:
+            return multi_index_type_arg_nodes(callee)
+        if k == NodeKind.NK_TYPE_GENERIC:
+            let start = ast.get_data1(callee as NodeId)
+            let count = ast.get_data2(callee as NodeId)
+            for i in 0..count:
+                out.push(ast.get_extra(start + i))
+            return out
+        out
+
+    // §11.2b: when `arg_node` is a bare generic type constructor (`List`, `Ring`,
+    // `Boxed` without type arguments), return its canonical template TypeId;
+    // otherwise return 0 (concrete type, alias like `String` -> `str`, etc.).
+    fn explicit_type_arg_bare_generic_ctor(arg_node: i32) -> i32:
+        var nd = arg_node
+        while nd > 0 and ast.kind(nd as NodeId) == NodeKind.NK_GROUPED:
+            nd = ast.get_data0(nd as NodeId)
+        if nd <= 0:
+            return 0
+        let k = ast.kind(nd as NodeId)
+        if k != NodeKind.NK_IDENT and k != NodeKind.NK_TYPE_NAMED:
+            return 0
+        let sym = ast.get_data0(nd as NodeId)
+        if lookup_generic_subst(sym) != 0 or primitive_type_by_sym(sym) != 0:
+            return 0
+        let tid = lookup_named_type_visible(sym)
+        if tid == 0:
+            return 0
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let td = type_decl_node_of(resolved)
+        if td != 0 and type_decl_tp_count(td) > 0:
+            return resolved
+        0
+
+    // Reject a bare generic type constructor nested inside another type argument
+    // (e.g. `f[Option[List]]()`, §11.2b). Returns the offending bare sym or 0.
+    fn nested_bare_generic_ctor_sym(arg_node: i32, nested: bool) -> i32:
+        var nd = arg_node
+        while nd > 0 and ast.kind(nd as NodeId) == NodeKind.NK_GROUPED:
+            nd = ast.get_data0(nd as NodeId)
+        if nd <= 0:
+            return 0
+        let k = ast.kind(nd as NodeId)
+        if nested and (k == NodeKind.NK_IDENT or k == NodeKind.NK_TYPE_NAMED):
+            if explicit_type_arg_bare_generic_ctor(nd) != 0:
+                return ast.get_data0(nd as NodeId)
+            return 0
+        if k == NodeKind.NK_INDEX:
+            let a0 = ast.get_data1(nd as NodeId)
+            let a1 = ast.get_data2(nd as NodeId)
+            let r0 = nested_bare_generic_ctor_sym(a0, true)
+            if r0 != 0: return r0
+            if a1 != 0: return nested_bare_generic_ctor_sym(a1, true)
+            return 0
+        if k == NodeKind.NK_MULTI_INDEX:
+            for sub in multi_index_type_arg_nodes(nd):
+                let r = nested_bare_generic_ctor_sym(sub, true)
+                if r != 0: return r
+            return 0
+        if k == NodeKind.NK_TYPE_GENERIC:
+            let start = ast.get_data1(nd as NodeId)
+            for i in 0..ast.get_data2(nd as NodeId):
+                let r = nested_bare_generic_ctor_sym(ast.get_extra(start + i), true)
+                if r != 0: return r
+            return 0
+        if k == NodeKind.NK_TUPLE:
+            let start = ast.get_data0(nd as NodeId)
+            for i in 0..ast.get_data1(nd as NodeId):
+                let r = nested_bare_generic_ctor_sym(ast.get_extra(start + i), true)
+                if r != 0: return r
+            return 0
+        if k == NodeKind.NK_UNARY or k == NodeKind.NK_TYPE_REF or k == NodeKind.NK_TYPE_PTR or k == NodeKind.NK_TYPE_SLICE or k == NodeKind.NK_TYPE_OPTIONAL:
+            let inner = if k == NodeKind.NK_UNARY: ast.get_data1(nd as NodeId) else: ast.get_data0(nd as NodeId)
+            return nested_bare_generic_ctor_sym(inner, true)
+        0
+
+    fn format_type_node_brief(nd: i32) -> str:
+        if nd <= 0:
+            return "_"
+        let k = ast.kind(nd as NodeId)
+        if k == NodeKind.NK_TYPE_NAMED or k == NodeKind.NK_IDENT:
+            return with_str_clone_ref(pool_resolve(ast.get_data0(nd as NodeId)))
+        if k == NodeKind.NK_TYPE_REF:
+            return "&" ++ format_type_node_brief(ast.get_data0(nd as NodeId))
+        if k == NodeKind.NK_TYPE_TUPLE:
+            var out = "("
+            let start = ast.get_data0(nd as NodeId)
+            let count = ast.get_data1(nd as NodeId)
+            for i in 0..count:
+                if i > 0: out = out ++ ", "
+                out = out ++ format_type_node_brief(ast.get_extra(start + i))
+            return out ++ ")"
+        if k == NodeKind.NK_TYPE_GENERIC:
+            var out = with_str_clone_ref(pool_resolve(ast.get_data0(nd as NodeId))) ++ "["
+            let start = ast.get_data1(nd as NodeId)
+            let count = ast.get_data2(nd as NodeId)
+            for i in 0..count:
+                if i > 0: out = out ++ ", "
+                out = out ++ format_type_node_brief(ast.get_extra(start + i))
+            return out ++ "]"
+        if k == NodeKind.NK_TYPE_SLICE:
+            return "[]" ++ format_type_node_brief(ast.get_data0(nd as NodeId))
+        "_"
+
+    fn format_impl_header_brief(impl_node: i32) -> str:
+        var out = "impl"
+        let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
+        if tp_meta >= 0:
+            let tp_count = ast.state.impl_type_params[(tp_meta + 2)]
+            if tp_count > 0:
+                out = out ++ "["
+                var pos = ast.state.impl_type_params[(tp_meta + 1)]
+                for ti in 0..tp_count:
+                    if ti > 0: out = out ++ ", "
+                    out = out ++ pool_resolve(ast.get_extra(pos))
+                    let bc = ast.get_extra(pos + 1)
+                    if bc > 0:
+                        out = out ++ ": "
+                        for bi in 0..bc:
+                            if bi > 0: out = out ++ " + "
+                            out = out ++ pool_resolve(ast.get_extra(pos + 2 + bi))
+                    pos = pos + 2 + bc
+                out = out ++ "]"
+        let trait_sym = ast.get_data2(impl_node as NodeId)
+        out = out ++ " " ++ pool_resolve(trait_sym)
+        let tta_idx = ast.find_impl_trait_type_args(impl_node as NodeId)
+        if tta_idx >= 0:
+            let arg_start = ast.state.impl_trait_type_args[(tta_idx + 1)]
+            let arg_count = ast.state.impl_trait_type_args[(tta_idx + 2)]
+            if arg_count > 0:
+                out = out ++ "["
+                for ai in 0..arg_count:
+                    if ai > 0: out = out ++ ", "
+                    out = out ++ format_type_node_brief(ast.get_extra(arg_start + ai))
+                out = out ++ "]"
+        let target_nd = ast.find_impl_target_type_node(impl_node as NodeId)
+        let target_text = if target_nd != 0: format_type_node_brief(target_nd as i32) else: with_str_clone_ref(pool_resolve(ast.get_data0(impl_node as NodeId)))
+        out ++ " for " ++ target_text
+
+    fn first_unbound_tp_in_type_node(type_node: i32, tp_start: i32, tp_count: i32) -> i32:
+        if type_node <= 0 or tp_count <= 0:
+            return 0
+        let k = ast.kind(type_node as NodeId)
+        if k == NodeKind.NK_TYPE_NAMED or k == NodeKind.NK_IDENT:
+            let sym = ast.get_data0(type_node as NodeId)
+            if type_param_exists(tp_start, tp_count, sym) and lookup_generic_subst(sym) == 0:
+                return sym
+            return 0
+        if k == NodeKind.NK_TYPE_REF or k == NodeKind.NK_TYPE_PTR or k == NodeKind.NK_TYPE_SLICE or k == NodeKind.NK_TYPE_OPTIONAL:
+            return first_unbound_tp_in_type_node(ast.get_data0(type_node as NodeId), tp_start, tp_count)
+        if k == NodeKind.NK_TYPE_ARRAY:
+            let r0 = first_unbound_tp_in_type_node(ast.get_data0(type_node as NodeId), tp_start, tp_count)
+            if r0 != 0: return r0
+            return first_unbound_tp_in_type_node(ast.get_data2(type_node as NodeId), tp_start, tp_count)
+        if k == NodeKind.NK_TYPE_TUPLE:
+            let start = ast.get_data0(type_node as NodeId)
+            for i in 0..ast.get_data1(type_node as NodeId):
+                let r = first_unbound_tp_in_type_node(ast.get_extra(start + i), tp_start, tp_count)
+                if r != 0: return r
+            return 0
+        if k == NodeKind.NK_TYPE_GENERIC:
+            let start = ast.get_data1(type_node as NodeId)
+            for i in 0..ast.get_data2(type_node as NodeId):
+                let r = first_unbound_tp_in_type_node(ast.get_extra(start + i), tp_start, tp_count)
+                if r != 0: return r
+            return 0
+        if k == NodeKind.NK_TYPE_FN or k == NodeKind.NK_TYPE_EXTERN_FN:
+            let start = ast.get_data0(type_node as NodeId)
+            for i in 0..ast.get_data1(type_node as NodeId):
+                let r = first_unbound_tp_in_type_node(ast.get_extra(start + i), tp_start, tp_count)
+                if r != 0: return r
+            return first_unbound_tp_in_type_node(ast.get_data2(type_node as NodeId), tp_start, tp_count)
+        0
+
+    // §11.2b: search ALL impls of `trait_sym`/`trait_idx` for generic constructor
+    // `target_tid` program-wide (coherence, never import-scoped) and unify their
+    // trait arguments against `call_arg_tids`.
+    mut fn complete_bare_ctor_from_one_bound(target_tid: i32, target_node: i32, tp_sym: i32, trait_sym: i32, trait_idx: i32, call_arg_tids: &List[i32], call_node: i32) -> i32:
+        let target_base_sym = get_type_name(target_tid as TypeId)
+        let target_name = with_str_clone_ref(pool_resolve(target_base_sym))
+        let tp_name = with_str_clone_ref(pool_resolve(tp_sym))
+        var bound_text = with_str_clone_ref(pool_resolve(trait_sym)) ++ "["
+        for (ci, ctid) in call_arg_tids.enumerate():
+            if ci > 0: bound_text = bound_text ++ ", "
+            bound_text = bound_text ++ type_name(ctid)
+        bound_text = bound_text ++ "]"
+
+        let available_impls = []
+        let matched_impls = []
+        let matched_tids = []
+        let matched_unbounds = []
+
+        let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
+        let saved_tys = sema_clone_i32_list(generic_subst_type_ids)
+        let saved_fixed = generic_subst_fixed_count
+        let saved_mod = with_str_clone_ref(current_module_path)
+        let saved_fid = local_file_id
+        let saved_ci = current_module_has_ci
+        let saved_suppress = suppress_errors
+
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_IMPL_DECL:
+                continue
+            let impl_node = decl as i32
+            if rejected_impl_nodes.contains(impl_node):
+                continue
+            let impl_trait_sym = ast.get_data2(decl)
+            if impl_trait_sym == 0:
+                continue
+            let impl_tidx = trait_idx_for_impl(impl_node)
+            if trait_idx >= 0 and impl_tidx >= 0:
+                if impl_tidx != trait_idx:
+                    continue
+            else if impl_trait_sym != trait_sym and pool_resolve(impl_trait_sym) != pool_resolve(trait_sym):
+                continue
+
+            let target_nd = ast.find_impl_target_type_node(decl)
+            if target_nd == 0 or ast.kind(target_nd) != NodeKind.NK_TYPE_GENERIC:
+                continue
+            let impl_mod = decl_source_path_for_index(di)
+            if impl_mod.len() > 0 and impl_mod != current_module_path:
+                update_source_context_path(impl_mod)
+            let impl_base_sym = ast.get_data0(target_nd)
+            let impl_base_tid_raw = lookup_named_type_visible(impl_base_sym)
+            let impl_base_tid = if impl_base_tid_raw != 0: resolve_alias(impl_base_tid_raw as TypeId) as i32 else: 0
+            if impl_base_tid != target_tid:
+                continue
+
+            available_impls.push(impl_node)
+
+            let tta_idx = ast.find_impl_trait_type_args(decl)
+            if tta_idx < 0:
+                continue
+            let tta_start = ast.state.impl_trait_type_args[(tta_idx + 1)]
+            let tta_count = ast.state.impl_trait_type_args[(tta_idx + 2)]
+            if (tta_count as isize) != call_arg_tids.len():
+                continue
+
+            clear_generic_substitution()
+            suppress_errors = 1
+            let conflicts_before = generic_subst_conflict_count
+            let tp_meta = ast.find_impl_type_params(decl)
+            let impl_tp_start = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 1)] else: 0
+            let impl_tp_count = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 2)] else: 0
+            var unified = true
+            for ai in 0..tta_count:
+                let pat_nd = ast.get_extra(tta_start + ai)
+                let call_tid = call_arg_tids[ai]
+                if impl_tp_count > 0:
+                    bind_type_params_from_type_expr(pat_nd, call_tid, impl_tp_start, impl_tp_count, call_node, 0)
+            if generic_subst_conflict_count != conflicts_before:
+                unified = false
+            if unified:
+                for ai in 0..tta_count:
+                    let pat_nd = ast.get_extra(tta_start + ai)
+                    let call_tid = call_arg_tids[ai]
+                    if impl_tp_count > 0 and first_unbound_tp_in_type_node(pat_nd, impl_tp_start, impl_tp_count) != 0:
+                        unified = false
+                        break
+                    let resolved_pat = resolve_type_node_with_current_subst(pat_nd, 0)
+                    if resolved_pat == 0 or not types_identical(resolved_pat, call_tid):
+                        unified = false
+                        break
+            if unified:
+                let tgt_extra = ast.get_data1(target_nd)
+                let tgt_argc = ast.get_data2(target_nd)
+                var unbound_tp: i32 = 0
+                let tgt_args = []
+                for ti in 0..tgt_argc:
+                    let ta_nd = ast.get_extra(tgt_extra + ti)
+                    let ub = first_unbound_tp_in_type_node(ta_nd, impl_tp_start, impl_tp_count)
+                    if ub != 0:
+                        unbound_tp = ub
+                        break
+                    let ta_tid = resolve_type_node_with_current_subst(ta_nd, 0)
+                    if ta_tid == 0:
+                        unified = false
+                        break
+                    tgt_args.push(ta_tid)
+                if unified:
+                    let completed_tid = if unbound_tp == 0: ensure_generic_inst_type_for_template(target_base_sym, target_tid, tgt_args, tgt_argc) as i32 else: 0
+                    matched_impls.push(impl_node)
+                    matched_tids.push(completed_tid)
+                    matched_unbounds.push(unbound_tp)
+
+        suppress_errors = saved_suppress
+        current_module_path = saved_mod
+        local_file_id = saved_fid
+        current_module_has_ci = saved_ci
+        generic_subst_param_syms = saved_syms
+        generic_subst_type_ids = saved_tys
+        generic_subst_fixed_count = saved_fixed
+
+        if matched_impls.len() == 0:
+            if suppress_errors == 0:
+                let diag = Diagnostic.err(f"cannot complete bare generic type constructor '{target_name}' for bound '{tp_name}: {bound_text}': no matching 'impl {bound_text} for {target_name}[...]' found", diagnostic_node_span(target_node))
+                diag.set_origin(__FILE__, __FN__, __LINE__ as i32, target_node)
+                for avail in available_impls:
+                    diag.add_note(f"available implementation: {format_impl_header_brief(avail)}")
+                diags.emit(diag)
+            return 0
+
+        if matched_impls.len() > 1:
+            if suppress_errors == 0:
+                let diag = Diagnostic.err(f"ambiguous bare generic type constructor '{target_name}' for bound '{tp_name}: {bound_text}': multiple matching implementations found", diagnostic_node_span(target_node))
+                diag.set_origin(__FILE__, __FN__, __LINE__ as i32, target_node)
+                for (mi, m_impl) in matched_impls.enumerate():
+                    diag.add_note(f"candidate {mi + 1}: {format_impl_header_brief(m_impl)}")
+                let example = if matched_tids[0] != 0: type_name(matched_tids[0]) else: f"{target_name}[...]"
+                diag.add_help(f"specify full type arguments explicitly (e.g. '{example}')")
+                diags.emit(diag)
+            return 0
+
+        if matched_unbounds[0] != 0:
+            if suppress_errors == 0:
+                let ub_name = with_str_clone_ref(pool_resolve(matched_unbounds[0]))
+                let diag = Diagnostic.err(f"cannot complete bare generic type constructor '{target_name}' for bound '{tp_name}: {bound_text}': type parameter '{ub_name}' is not determined by '{format_impl_header_brief(matched_impls[0])}'", diagnostic_node_span(target_node))
+                diag.set_origin(__FILE__, __FN__, __LINE__ as i32, target_node)
+                diag.add_help(f"specify full type arguments explicitly (e.g. '{target_name}[...]')")
+                diags.emit(diag)
+            return 0
+
+        matched_tids[0]
+
+    mut fn complete_bare_generic_ctor_for_param(target_tid: i32, target_node: i32, tp_sym: i32, tp_pos: i32, fn_node: i32, call_node: i32) -> i32:
+        let bound_trait_syms = []
+        let bound_trait_idxs = []
+        let bound_arg_starts = []
+        let bound_arg_counts = []
+        let bound_arg_tids_flat = []
+
+        // Resolve the trait names and trait bound arguments in the callee's
+        // defining module so an unimported trait (e.g. `Pack` in another module)
+        // resolves to its canonical trait_idx.
+        let saved_mod = with_str_clone_ref(current_module_path)
+        let saved_fid = local_file_id
+        let saved_ci = current_module_has_ci
+        let fn_mod = node_module_path_view(fn_node)
+        if fn_mod.len() > 0 and fn_mod != current_module_path:
+            update_source_context_path(fn_mod)
+
+        let inline_bc = ast.get_extra(tp_pos + 1)
+        for bi in 0..inline_bc:
+            let b_extra = tp_pos + 2 + bi
+            let b_meta = ast.find_type_bound_args(b_extra)
+            if b_meta >= 0:
+                let tsym = ast.get_extra(b_extra)
+                let tidx = lookup_trait_visible(tsym)
+                let arg_nodes = ast.type_bound_arg_nodes(b_meta)
+                let start = bound_arg_tids_flat.len()
+                var all_ok = true
+                for an in arg_nodes:
+                    let atid = resolve_type_node_with_current_subst(an, 0)
+                    if atid == 0:
+                        all_ok = false
+                        break
+                    bound_arg_tids_flat.push(atid)
+                if all_ok and arg_nodes.len() > 0:
+                    bound_trait_syms.push(tsym)
+                    bound_trait_idxs.push(tidx)
+                    bound_arg_starts.push(start)
+                    bound_arg_counts.push(arg_nodes.len())
+
+        let where_idx = ast.find_where_meta(fn_node as NodeId)
+        if where_idx >= 0:
+            var wpos = ast.state.where_meta[(where_idx + 1)]
+            let wcount = ast.state.where_meta[(where_idx + 2)]
+            for _ in 0..wcount:
+                let wp_sym = ast.get_extra(wpos)
+                let wbc = ast.get_extra(wpos + 1)
+                if wp_sym == tp_sym:
+                    for bi in 0..wbc:
+                        let b_extra = wpos + 2 + bi
+                        let b_meta = ast.find_type_bound_args(b_extra)
+                        if b_meta >= 0:
+                            let tsym = ast.get_extra(b_extra)
+                            let tidx = lookup_trait_visible(tsym)
+                            let arg_nodes = ast.type_bound_arg_nodes(b_meta)
+                            let start = bound_arg_tids_flat.len()
+                            var all_ok = true
+                            for an in arg_nodes:
+                                let atid = resolve_type_node_with_current_subst(an, 0)
+                                if atid == 0:
+                                    all_ok = false
+                                    break
+                                bound_arg_tids_flat.push(atid)
+                            if all_ok and arg_nodes.len() > 0:
+                                bound_trait_syms.push(tsym)
+                                bound_trait_idxs.push(tidx)
+                                bound_arg_starts.push(start)
+                                bound_arg_counts.push(arg_nodes.len())
+                wpos = wpos + 2 + wbc
+
+        current_module_path = saved_mod
+        local_file_id = saved_fid
+        current_module_has_ci = saved_ci
+
+        if bound_trait_syms.len() == 0:
+            if suppress_errors == 0:
+                let target_name = with_str_clone_ref(pool_resolve(get_type_name(target_tid as TypeId)))
+                let tp_name = with_str_clone_ref(pool_resolve(tp_sym))
+                let diag = Diagnostic.err(f"cannot complete bare generic type constructor '{target_name}' for type parameter '{tp_name}': '{tp_name}' has no parameterized trait bound to determine its type arguments", diagnostic_node_span(target_node))
+                diag.set_origin(__FILE__, __FN__, __LINE__ as i32, target_node)
+                diag.add_help(f"specify full type arguments (e.g. '{target_name}[T]') or constrain '{tp_name}' with a parameterized trait bound")
+                diags.emit(diag)
+            return 0
+
+        var completed: i32 = 0
+        for (bi, b_tsym) in bound_trait_syms.enumerate():
+            let args = []
+            let s = bound_arg_starts[bi]
+            for ai in 0..bound_arg_counts[bi]:
+                args.push(bound_arg_tids_flat[s + ai])
+            let cand = complete_bare_ctor_from_one_bound(target_tid, target_node, tp_sym, b_tsym, bound_trait_idxs[bi], args, call_node)
+            if cand == 0:
+                return 0
+            if completed == 0:
+                completed = cand
+            else if not types_identical(completed, cand):
+                if suppress_errors == 0:
+                    let target_name = with_str_clone_ref(pool_resolve(get_type_name(target_tid as TypeId)))
+                    let tp_name = with_str_clone_ref(pool_resolve(tp_sym))
+                    emit_error(f"conflicting bare generic type constructor completions for '{target_name}' on type parameter '{tp_name}': '{type_name(completed)}' vs '{type_name(cand)}'", target_node)
+                return 0
+        completed
+
+    // §11.2b: bind explicit call type arguments to the callee's result-only type
+    // parameters (those still unbound after receiver, value arguments, and their
+    // trait bounds have been bound). Concrete type arguments bind first; bare
+    // generic type constructors complete via parameterized trait bounds.
+    mut fn bind_explicit_result_only_type_args(explicit_args: &List[i32], explicit_callee: i32, fn_node: i32, fn_tp_start: i32, fn_tp_count: i32, call_node: i32) -> bool:
+        if explicit_args.len() == 0:
+            return true
+        let err_node = if explicit_callee != 0: explicit_callee else: call_node
+        let result_only_syms = []
+        let result_only_positions = []
+        var pos = fn_tp_start
+        for _ in 0..fn_tp_count:
+            let tp_sym = ast.get_extra(pos)
+            let bc = ast.get_extra(pos + 1)
+            if lookup_generic_subst(tp_sym) == 0:
+                result_only_syms.push(tp_sym)
+                result_only_positions.push(pos)
+            pos = pos + 2 + bc
+        if result_only_syms.len() == 0:
+            emit_error("explicit type arguments are not written at call sites; With infers them — annotate the result binding or let an argument carry the type", err_node)
+            return false
+        if explicit_args.len() != result_only_syms.len():
+            emit_error(f"expected {result_only_syms.len()} explicit type argument(s) for result-only type parameter(s), found {explicit_args.len()}", err_node)
+            return false
+        // Pass 1: bind concrete explicit type arguments first.
+        for (i, arg_nd) in explicit_args.enumerate():
+            if explicit_type_arg_bare_generic_ctor(arg_nd) == 0:
+                let nested_bare = nested_bare_generic_ctor_sym(arg_nd, false)
+                if nested_bare != 0:
+                    let bn = with_str_clone_ref(pool_resolve(nested_bare))
+                    emit_error(f"bare generic type constructor '{bn}' is not permitted nested inside another type argument (§11.2b); specify full type arguments", arg_nd)
+                    return false
+                let errs_before = diags.count_by_severity(DiagSeverity.Error)
+                let resolved_tid = resolve_type_level_arg_expr(arg_nd)
+                if resolved_tid == 0:
+                    if diags.count_by_severity(DiagSeverity.Error) == errs_before:
+                        emit_error("unknown type in explicit type argument", arg_nd)
+                    return false
+                put_generic_subst(result_only_syms[i], resolved_tid, arg_nd)
+        // Pass 2: complete bare generic type constructors using parameterized bounds.
+        for (i, arg_nd) in explicit_args.enumerate():
+            let bare_tid = explicit_type_arg_bare_generic_ctor(arg_nd)
+            if bare_tid != 0:
+                let completed = complete_bare_generic_ctor_for_param(bare_tid, arg_nd, result_only_syms[i], result_only_positions[i], fn_node, call_node)
+                if completed == 0:
+                    return false
+                put_generic_subst(result_only_syms[i], completed, arg_nd)
+        true
+
     mut fn check_generic_call(fn_sym: i32, fn_node: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: i32, call_node: i32) -> i32:
         let meta = ast.find_fn_meta(fn_node as NodeId)
         if meta < 0:
@@ -35459,6 +36036,10 @@ impl Sema:
 
         let saved_generic_call_subst_syms = sema_clone_i32_list(generic_subst_param_syms)
         let saved_generic_call_subst_tys = sema_clone_i32_list(generic_subst_type_ids)
+        let gc_explicit_args = move self.pending_explicit_call_type_args
+        let gc_explicit_callee = pending_explicit_call_type_arg_callee
+        pending_explicit_call_type_args = []
+        pending_explicit_call_type_arg_callee = 0
         clear_generic_substitution()
 
         // Infer type parameter substitutions from call argument types.
@@ -35511,6 +36092,12 @@ impl Sema:
             generic_subst_param_syms = saved_generic_call_subst_syms
             generic_subst_type_ids = saved_generic_call_subst_tys
             return 0
+        if gc_explicit_args.len() > 0:
+            if not bind_explicit_result_only_type_args(gc_explicit_args, gc_explicit_callee, fn_node, tp_start, tp_count, call_node):
+                generic_subst_param_syms = saved_generic_call_subst_syms
+                generic_subst_type_ids = saved_generic_call_subst_tys
+                return 0
+            bind_type_params_from_bounds_and_where(tp_start, tp_count, fn_node, call_node)
 
         // Obligation model: collect and solve trait bounds for each bound type parameter.
         let bounds_errors_before = diags.count_by_severity(DiagSeverity.Error)
@@ -38864,6 +39451,25 @@ impl Sema:
                             tp_types.push(cm_tid)
                             key = f"{key}_{cm_tid}"
                     cm_pos = cm_pos + 2 + cm_bc
+        let def_impl_nd = ast.impl_default_fn_impl(fn_node)
+        if def_impl_nd != 0:
+            let def_trait_idx = trait_idx_for_impl(def_impl_nd)
+            if def_trait_idx >= 0:
+                let dt_start = trait_tp_starts[def_trait_idx]
+                let dt_count = trait_tp_counts[def_trait_idx]
+                for dti in 0..dt_count:
+                    let dt_sym = trait_tp_syms[dt_start + dti]
+                    var dt_already = false
+                    for existing_sym in tp_syms:
+                        if existing_sym == dt_sym:
+                            dt_already = true
+                            break
+                    if not dt_already:
+                        let dt_tid = lookup_generic_subst(dt_sym)
+                        if dt_tid != 0:
+                            tp_syms.push(dt_sym)
+                            tp_types.push(dt_tid)
+                            key = f"{key}_{dt_tid}"
 
         let mono_sym = pool_intern(key)
         let existing = get_sig(mono_sym)
@@ -39352,6 +39958,10 @@ impl Sema:
         let saved_generic_method_subst_syms = sema_clone_i32_list(generic_subst_param_syms)
         let saved_generic_method_subst_tys = sema_clone_i32_list(generic_subst_type_ids)
         let saved_generic_method_fixed_count = generic_subst_fixed_count
+        let gm_explicit_args = move self.pending_explicit_call_type_args
+        let gm_explicit_callee = pending_explicit_call_type_arg_callee
+        pending_explicit_call_type_args = []
+        pending_explicit_call_type_arg_callee = 0
         clear_generic_substitution()
         let owner_resolved = resolve_alias(owner_type as TypeId)
         var static_self_receiver = false
@@ -39448,6 +40058,13 @@ impl Sema:
             // D66 (#1652): a callback-only pair setter's `U` comes from the
             // callback's own signature (SemaContract.with).
             facade_bind_pair_callback_u(fn_node, arg_types, arg_count, fn_tp_start, fn_tp_count, node)
+            bind_type_params_from_bounds_and_where(fn_tp_start, fn_tp_count, fn_node, node)
+            if gm_explicit_args.len() > 0:
+                if not bind_explicit_result_only_type_args(gm_explicit_args, gm_explicit_callee, fn_node, fn_tp_start, fn_tp_count, node):
+                    generic_subst_fixed_count = saved_generic_method_fixed_count
+                    generic_subst_param_syms = saved_generic_method_subst_syms
+                    generic_subst_type_ids = saved_generic_method_subst_tys
+                    return 0
             // #959: a type parameter no argument mentions takes the demand on
             // the result (`let n: Option[i64] = s.parse()`), as a free generic
             // function's does.
@@ -39455,6 +40072,12 @@ impl Sema:
             current_value_expr_root = node
             bind_unbound_type_params_from_result(ast.fn_meta_ret(meta), fn_tp_start, fn_tp_count, node)
             current_value_expr_root = saved_result_root
+        else if gm_explicit_args.len() > 0:
+            bind_explicit_result_only_type_args(gm_explicit_args, gm_explicit_callee, fn_node, fn_tp_start, fn_tp_count, node)
+            generic_subst_fixed_count = saved_generic_method_fixed_count
+            generic_subst_param_syms = saved_generic_method_subst_syms
+            generic_subst_type_ids = saved_generic_method_subst_tys
+            return 0
         generic_subst_fixed_count = saved_generic_method_fixed_count
         // #600 (§5.1): generic-METHOD calls (Box.new / Rc.new / Arc.new on generic
         // owners) are a fourth checker lane that never reached the ephemeral arg
@@ -39480,6 +40103,64 @@ impl Sema:
         let is_pending_ctor = is_static != 0 and is_pending_generic_collection_base(owner_sym) and get_type_kind(owner_resolved) == TypeKind.TY_STRUCT and (method_fn_text == "new" or method_fn_text.ends_with(".new") or (owner_sym == syms.list and (method_fn_text == "with_capacity" or method_fn_text.ends_with(".with_capacity") or is_list_new_in)))
         if is_list_new_in and arg_count >= 0:
             check_list_new_in_call(node, arg_types, extra_start, arg_count)
+
+        // If an owner type parameter is still unbound on a static generic
+        // method (e.g. `Ring.from_iter(xs)` or `Ring.from_gen(g)`), infer it
+        // from parameterized bounds on the method's already-bound type params.
+        if is_static != 0 and fn_tp_count > 0 and owner_tp_count > 0:
+            var has_unbound_owner = false
+            var u_pos = owner_tp_start
+            for _ in 0..owner_tp_count:
+                let u_sym = ast.get_extra(u_pos)
+                let u_bc = ast.get_extra(u_pos + 1)
+                if lookup_generic_subst(u_sym) == 0:
+                    has_unbound_owner = true
+                    break
+                u_pos = u_pos + 2 + u_bc
+            if has_unbound_owner:
+                let def_impl_infer = ast.impl_default_fn_impl(fn_node)
+                if def_impl_infer != 0:
+                    let def_tidx_infer = trait_idx_for_impl(def_impl_infer)
+                    let def_trait_nd = if def_tidx_infer >= 0 and def_tidx_infer < trait_decl_nodes.len(): trait_decl_nodes[def_tidx_infer] else: 0
+                    if def_trait_nd != 0:
+                        let t_extra = ast.get_data1(def_trait_nd as NodeId)
+                        let t_tp_count = ast.get_extra(t_extra)
+                        let t_tp_start = ast.get_extra(t_extra + 1)
+                        if t_tp_count > 0:
+                            var f_pos = fn_tp_start
+                            for _ in 0..fn_tp_count:
+                                let f_sym = ast.get_extra(f_pos)
+                                let f_bc = ast.get_extra(f_pos + 1)
+                                let f_tid = lookup_generic_subst(f_sym)
+                                if f_tid != 0:
+                                    for fbi in 0..f_bc:
+                                        let b_meta = ast.find_type_bound_args(f_pos + 2 + fbi)
+                                        if b_meta >= 0:
+                                            bind_type_params_from_trait_args(ast.get_extra(f_pos + 2 + fbi), ast.type_bound_arg_nodes(b_meta), f_tid, t_tp_start, t_tp_count, node)
+                                f_pos = f_pos + 2 + f_bc
+                            let tta_infer = ast.find_impl_trait_type_args(def_impl_infer as NodeId)
+                            if tta_infer >= 0:
+                                let tta_start = ast.state.impl_trait_type_args[(tta_infer + 1)]
+                                let tta_count = ast.state.impl_trait_type_args[(tta_infer + 2)]
+                                let dt_start_i = trait_tp_starts[def_tidx_infer]
+                                var tti = 0
+                                while tti < t_tp_count and tti < tta_count:
+                                    let t_tid = lookup_generic_subst(trait_tp_syms[dt_start_i + tti])
+                                    if t_tid != 0:
+                                        bind_type_params_from_type_expr(ast.get_extra(tta_start + tti), t_tid, owner_tp_start, owner_tp_count, node, 0)
+                                    tti = tti + 1
+                else:
+                    var f_pos = fn_tp_start
+                    for _ in 0..fn_tp_count:
+                        let f_sym = ast.get_extra(f_pos)
+                        let f_bc = ast.get_extra(f_pos + 1)
+                        let f_tid = lookup_generic_subst(f_sym)
+                        if f_tid != 0:
+                            for fbi in 0..f_bc:
+                                let b_meta = ast.find_type_bound_args(f_pos + 2 + fbi)
+                                if b_meta >= 0:
+                                    bind_type_params_from_trait_args(ast.get_extra(f_pos + 2 + fbi), ast.type_bound_arg_nodes(b_meta), f_tid, owner_tp_start, owner_tp_count, node)
+                        f_pos = f_pos + 2 + f_bc
 
         var any_unbound = false
         var pos = owner_tp_start
@@ -39558,6 +40239,11 @@ impl Sema:
                         if lookup_generic_subst(ms_sym) == 0:
                             put_generic_subst(ms_sym, m_match.subst_types[msi], node)
                 bind_type_params_from_bounds_and_where(m_impl_tp_start, m_impl_tp_count, m_impl_nd, node)
+        let def_impl_call = ast.impl_default_fn_impl(fn_node)
+        if def_impl_call != 0:
+            let cur_syms_def = sema_clone_i32_list(generic_subst_param_syms)
+            let cur_tys_def = sema_clone_i32_list(generic_subst_type_ids)
+            install_trait_default_type_args(ast.get_data2(def_impl_call as NodeId), def_impl_call, cur_syms_def, cur_tys_def)
         if fn_tp_count > 0:
             bind_type_params_from_bounds_and_where(fn_tp_start, fn_tp_count, fn_node, node)
 
@@ -39573,12 +40259,23 @@ impl Sema:
             let impl_where_idx = ast.find_where_meta(method_impl_nd as NodeId)
             if impl_where_idx >= 0:
                 check_generic_trait_bounds(ast.state.where_meta[(impl_where_idx + 1)], ast.state.where_meta[(impl_where_idx + 2)], node)
+        let saved_def_mod = with_str_clone_ref(current_module_path)
+        let saved_def_fid = local_file_id
+        let saved_def_ci = current_module_has_ci
+        if def_impl_call != 0:
+            let def_trait_mod = node_module_path_view(fn_node)
+            if def_trait_mod.len() > 0 and def_trait_mod != current_module_path:
+                update_source_context_path(def_trait_mod)
         if fn_tp_count > 0:
             check_generic_trait_bounds(fn_tp_start, fn_tp_count, node)
         let method_where_idx = ast.find_where_meta(fn_node as NodeId)
         if method_where_idx >= 0:
             check_generic_trait_bounds(ast.state.where_meta[(method_where_idx + 1)], ast.state.where_meta[(method_where_idx + 2)], node)
-        if diags.count_by_severity(DiagSeverity.Error) == method_bounds_errors_before:
+        if def_impl_call != 0:
+            current_module_path = saved_def_mod
+            local_file_id = saved_def_fid
+            current_module_has_ci = saved_def_ci
+        if diags.count_by_severity(DiagSeverity.Error) == method_bounds_errors_before and def_impl_call == 0:
             check_trait_method_generic_bounds(method_fn_sym, fn_node, concrete_owner, fn_tp_start, fn_tp_count, node)
         if diags.count_by_severity(DiagSeverity.Error) != method_bounds_errors_before:
             generic_subst_param_syms = saved_generic_method_subst_syms
@@ -42366,6 +43063,10 @@ impl Sema:
         // and temporary Stage-D `flatten` views/into fallback.
         if user_iter_adapter_fn(obj_type as i32, field) != 0:
             return check_user_iter_method(node, expr, obj_type as i32, field, extra_start, arg_count)
+        let mc_explicit_args = move self.pending_explicit_call_type_args
+        let mc_explicit_callee = pending_explicit_call_type_arg_callee
+        pending_explicit_call_type_args = []
+        pending_explicit_call_type_arg_callee = 0
         // #3747 (§9.5, §11.4): constrained trait extensions (`extend[T] Trait[...]:`)
         // resolved before arguments are checked so closure/placeholder args get full
         // demand and inherent/trait-impl/builtin methods always outrank extensions.
@@ -42375,7 +43076,12 @@ impl Sema:
                 emit_ambiguous_ext_match_error(te_ext, field, node)
                 return 0
             if te_ext.status == 1 and te_ext.is_trait:
-                return check_trait_extension_call(node, expr, obj_type as i32, field, te_ext, extra_start, arg_count, false)
+                pending_explicit_call_type_args = mc_explicit_args
+                pending_explicit_call_type_arg_callee = mc_explicit_callee
+                let te_ret = check_trait_extension_call(node, expr, obj_type as i32, field, te_ext, extra_start, arg_count, false)
+                pending_explicit_call_type_args = []
+                pending_explicit_call_type_arg_callee = 0
+                return te_ret
         // D63: `f.clone()` on a callable value. Free for a bare function or
         // a non-move closure (the pair is copied, nothing is owned); a
         // `move ||` closure's owned environment is cloned capture by capture
@@ -43019,7 +43725,11 @@ impl Sema:
                 note_call_resolution(node, generic_method_fn)
                 if task_fns.contains(generic_method_fn):
                     record_global_concurrency_evidence(node, "async function call")
+                pending_explicit_call_type_args = mc_explicit_args
+                pending_explicit_call_type_arg_callee = mc_explicit_callee
                 let generic_ret = check_generic_method_call(type_name_sym, recv_type as i32, generic_method_fn, is_static_receiver, expr, arg_types, extra_start, mc_resolved_arg_count, node)
+                pending_explicit_call_type_args = []
+                pending_explicit_call_type_arg_callee = 0
                 return generic_ret
 
         if type_name_sym != 0:
@@ -43030,6 +43740,9 @@ impl Sema:
             let method_fn_sym = lookup_method_fn(type_name_sym, field)
             let sig_idx = lookup_method_sig(type_name_sym, field)
             if sig_idx >= 0:
+                if mc_explicit_args.len() > 0:
+                    emit_error("explicit type arguments are not written at call sites; With infers them — annotate the result binding or let an argument carry the type", if mc_explicit_callee != 0: mc_explicit_callee else: node)
+                    return 0
                 ensure_body_typed(method_fn_sym, sig_idx)
                 // #1201: `Type.method()` on a method that takes `self`, with too few
                 // arguments for the receiver to be among them. It reached codegen
@@ -47252,6 +47965,8 @@ impl Sema:
                         return
                     if reject_move_out_of_global(node, tid):
                         return
+                    if marking_explicit_move == 0:
+                        check_mutation_against_views(node, node)
                     if sema_debug_move_enabled():
                         let resolved = resolve_alias(tid as TypeId)
                         let name = pool_resolve(sym)

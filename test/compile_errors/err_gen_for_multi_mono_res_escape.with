@@ -1,0 +1,23 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+gen fn yield_res(rs: &List[Res]) -> &Res:
+    for r in rs.iter():
+        yield r
+
+fn gather_gen[T, G: Gen[T]](g: G) -> List[T]:
+    var out: List[T] = []
+    for x in g:
+        out.push(x)
+    out
+
+fn bad_escape() -> List[&Res]:
+    var rs: List[Res] = []
+    rs.push(Res { id: 1 })
+    gather_gen(yield_res(&rs))
+
+fn main:
+    let _ = bad_escape()

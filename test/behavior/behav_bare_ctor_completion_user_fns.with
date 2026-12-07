@@ -1,0 +1,80 @@
+//! expect-stdout: r1=3:10 r2=3:20 r3=3:30 r4=3:10 r5=3:20 b1=42 b2=7 b3=99 s=A q=5:ok
+
+use std.string.StringBuilder
+
+trait MyFromIter[T]:
+    fn my_from_iter[I: Iter[T]](src: I) -> Self
+
+type Ring[E] {
+    data: List[E],
+}
+
+impl[E] MyFromIter[E] for Ring[E]:
+    fn my_from_iter[I: Iter[E]](src: I) -> Ring[E]:
+        var out: List[E] = []
+        var cur = src
+        while true:
+            match cur.next():
+                None => break
+                Some(x) => out.push(x)
+        Ring { data: out }
+
+type LocalMatIter[T, I] { inner: I }
+impl[T, I: Iter[T]] Iter[Materialized[T]] for LocalMatIter[T, I]:
+    mut fn next() -> Option[Materialized[T]]:
+        match self.inner.next():
+            None => None
+            Some(v) => Some(v)
+
+extend[T] Iter[T]:
+    pub move fn to[C: MyFromIter[Materialized[T]]]() -> C:
+        let m: LocalMatIter[T, Self] = LocalMatIter { inner: self }
+        C.my_from_iter(m)
+
+fn into_coll[T, I: Iter[T], C: MyFromIter[T]](src: I) -> C:
+    C.my_from_iter(src)
+
+trait FromVal[T]:
+    fn wrap(x: T) -> Self
+
+type Boxed[T] {
+    val: T,
+}
+
+impl[T] FromVal[T] for Boxed[T]:
+    fn wrap(x: T) -> Boxed[T]: Boxed { val: x }
+
+impl FromVal[u8] for str:
+    fn wrap(x: u8) -> str:
+        let sb = StringBuilder.new()
+        sb.push_byte(x)
+        sb.to_str()
+
+fn convert[T, C: FromVal[T]](x: T) -> C:
+    C.wrap(x)
+
+trait MakeUnit:
+    fn make_one() -> Self
+
+impl MakeUnit for i32:
+    fn make_one() -> i32: 5
+
+impl MakeUnit for str:
+    fn make_one() -> str: "ok"
+
+fn query[A: MakeUnit, B: MakeUnit]() -> (A, B):
+    (A.make_one(), B.make_one())
+
+fn main:
+    let xs: List[i32] = [10, 20, 30]
+    let r1 = xs.to[Ring]()
+    let r2 = xs |> to[Ring]()
+    let r3 = xs |> to[Ring]
+    let r4 = into_coll[Ring](xs)
+    let r5 = into_coll[Ring](xs.into_iter())
+    let b1 = convert[Boxed](42i32)
+    let b2 = convert[Boxed](7)
+    let b3 = convert[Boxed[i32]](99i32)
+    let s = convert[String](65u8)
+    let q = query[i32, str]()
+    print(f"r1={r1.data.len()}:{r1.data[0]} r2={r2.data.len()}:{r2.data[1]} r3={r3.data.len()}:{r3.data[2]} r4={r4.data.len()}:{*r4.data[0]} r5={r5.data.len()}:{r5.data[1]} b1={b1.val} b2={b2.val} b3={b3.val} s={s} q={q.0}:{q.1}")

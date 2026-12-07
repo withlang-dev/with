@@ -1,0 +1,117 @@
+//! expect-stdout: ring=3:10,20,30 ring_gen=3:10,20,30 bag=2:7,8 fast=1:99 pair=42:hi rpair=10:ok tag=10:77
+
+type LocalIterAsGen[T, I] {
+    inner: I,
+}
+
+impl[T, I: Iter[T]] Gen[T] for LocalIterAsGen[T, I]:
+    move fn each(body: fn(T) -> bool):
+        var cur = self.inner
+        while true:
+            match cur.next():
+                Some(x) =>
+                    if not body(x):
+                        break
+                None => break
+
+trait MyFrom[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Self
+    fn from_iter[I: Iter[T]](iter: I) -> Self:
+        let wrapped: LocalIterAsGen[T, I] = LocalIterAsGen { inner: iter }
+        Self.from_gen(wrapped)
+
+type Ring[T] {
+    items: List[T],
+}
+
+impl[T] MyFrom[T] for Ring[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Self:
+        var out: List[T] = []
+        g.each(x => {
+            out.push(x)
+            true
+        })
+        Ring { items: out }
+
+type IntBag {
+    values: List[i32],
+}
+
+impl MyFrom[i32] for IntBag:
+    fn from_gen[G: Gen[i32]](g: G) -> Self:
+        var out: List[i32] = []
+        g.each(x => {
+            out.push(x)
+            true
+        })
+        IntBag { values: out }
+
+type FastBag {
+    values: List[i32],
+    overridden: i32,
+}
+
+impl MyFrom[i32] for FastBag:
+    fn from_gen[G: Gen[i32]](g: G) -> Self:
+        var out: List[i32] = []
+        g.each(x => {
+            out.push(x)
+            true
+        })
+        FastBag { values: out, overridden: 0 }
+
+    fn from_iter[I: Iter[i32]](iter: I) -> Self:
+        var cur = iter
+        var out: List[i32] = []
+        while true:
+            match cur.next():
+                Some(x) => out.push(x + 90)
+                None => break
+        FastBag { values: out, overridden: 1 }
+
+trait Pairable:
+    fn base(self: &Self) -> i32
+    fn pair_with[U](self: &Self, u: U) -> (i32, U):
+        (self.base(), u)
+    fn tagged[U](self: &Self, u: U) -> str where U: Display:
+        f"{self.base()}:{u}"
+
+type Holder {
+    n: i32,
+}
+
+impl Pairable for Holder:
+    fn base() -> i32: self.n
+
+impl[T] Pairable for Ring[T]:
+    fn base() -> i32:
+        self.items.len() as i32 * 10
+
+fn build_from[T, C: MyFrom[T], I: Iter[T]](src: I) -> C:
+    C.from_iter(src)
+
+fn run_pair[P: Pairable, U](p: &P, u: U) -> (i32, U):
+    p.pair_with(u)
+
+fn main:
+    let xs1: List[i32] = [10, 20, 30]
+    let r1: Ring[i32] = Ring.from_iter(xs1.into_iter())
+
+    let xs2: List[i32] = [10, 20, 30]
+    let r2: Ring[i32] = build_from(xs2.into_iter())
+
+    let xs3: List[i32] = [7, 8]
+    let bag = IntBag.from_iter(xs3.into_iter())
+
+    let xs4: List[i32] = [9]
+    let fast = FastBag.from_iter(xs4.into_iter())
+
+    let h = Holder { n: 42 }
+    let p1 = h.pair_with("hi")
+
+    let small: List[i32] = [1]
+    let r3: Ring[i32] = Ring.from_iter(small.into_iter())
+    let p2 = run_pair(&r3, "ok")
+    let t1 = r3.tagged(77)
+
+    print(f"ring={r1.items.len()}:{r1.items[0]},{r1.items[1]},{r1.items[2]} ring_gen={r2.items.len()}:{r2.items[0]},{r2.items[1]},{r2.items[2]} bag={bag.values.len()}:{bag.values[0]},{bag.values[1]} fast={fast.overridden}:{fast.values[0]} pair={p1.0}:{p1.1} rpair={p2.0}:{p2.1} tag={t1}")

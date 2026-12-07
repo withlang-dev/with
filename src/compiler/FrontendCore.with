@@ -670,6 +670,7 @@ impl Zcu:
             if not diagnostics.has_errors():
                 out.inherit_trait_impl_receivers(self.pool)
                 out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids())
+                out.clone_default_method_bodies(self.pool)
 
         let sema_decls = out.decl_count()
         if not diagnostics.has_errors():
@@ -1103,7 +1104,7 @@ impl Zcu:
             si = si + 1
         pool.resolve_receiver_field_names(self.pool, decl_is_c_import, generated_files, file_package_ids())
         // Each impl's own copy of its trait's default method bodies.
-        pool.clone_default_method_bodies()
+        pool.clone_default_method_bodies(self.pool)
 
         // The comptime transform may replace the AstPool and remap every node. Cache
         // only the final pool: MIR preparation must never re-enter Sema with the

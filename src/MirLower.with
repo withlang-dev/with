@@ -1865,7 +1865,7 @@ impl MirBuilder:
             collect_goto_label_depths(ast.get_data1(node as NodeId), scope_depth)
             // D69: the body of a `for` over a Gen[T] is lowered as a closure
             // (lower_for_gen), which collects its own labels.
-            if not sema.gen_for_elem_types.contains(node):
+            if not sema.has_gen_for_elem_for_sig(contextual_fact_sig_idx, node):
                 collect_goto_label_depths(ast.get_data2(node as NodeId), scope_depth)
             return
         if kind == NodeKind.NK_MATCH:
@@ -8513,7 +8513,7 @@ impl MirBuilder:
     mut fn lower_for(for_node: i32) -> i32:
         if sema.for_carrier_matches.contains(for_node):
             return lower_for_carrier(for_node, 1)
-        if sema.gen_for_elem_types.contains(for_node):
+        if sema.has_gen_for_elem_for_sig(contextual_fact_sig_idx, for_node):
             return lower_for_gen(for_node)
         let pat_or_sym = ast.get_data0(for_node as NodeId)
         let iter_expr = ast.get_data1(for_node as NodeId)
@@ -8752,8 +8752,15 @@ impl MirBuilder:
             else:
                 recv_op = operand_for_place_arg(place, cur_ty, expected_recv_ty, ast.get_start(iterable as NodeId))
         else if callee_has_move_self(iter_fn):
-            recv_op = body.new_operand(OperandKind.OK_MOVE, lower_expr_place(iterable))
-            consume_moved_operand(recv_op)
+            let it_place = lower_expr_place(iterable)
+            let it_ty = concrete_type(if body.place_sema_types[it_place] != 0: body.place_sema_types[it_place] else: expr_type(iterable))
+            if it_ty != 0 and sema.is_copy_frozen(it_ty as TypeId) != 0:
+                recv_op = body.new_operand(OperandKind.OK_COPY, it_place)
+                if not copy_is_bits(it_ty):
+                    body.set_operand_hold(recv_op, MIR_HOLD_RETAIN)
+            else:
+                recv_op = body.new_operand(OperandKind.OK_MOVE, it_place)
+                consume_moved_operand(recv_op)
         else:
             recv_op = lower_generic_receiver_arg(iterable, pool.intern("into_iter"), iter_sig)
         let args: List[i32] = []
@@ -8971,7 +8978,7 @@ impl MirBuilder:
         let pat_or_sym = ast.get_data0(for_node as NodeId)
         let iter_expr = ast.get_data1(for_node as NodeId)
         let body_expr = ast.get_data2(for_node as NodeId)
-        let elem_ty: i32 = sema.gen_for_elem_types.get(for_node).unwrap()
+        let elem_ty: i32 = sema.gen_for_elem_for_sig(contextual_fact_sig_idx, for_node)
 
         // The generator value moves into `each`.
         let gen_op = lower_expr(iter_expr)
@@ -9010,7 +9017,7 @@ impl MirBuilder:
     // enclosing function (`?`, cancellation), through the flag. The
     // collection being built is the closure's capture of the frame's local.
     mut fn lower_comprehension_gen(comp_node: i32, clause_index: i32, out_place: i32, out_elem_ty: i32, pat_or_sym: i32, iter_expr: i32) -> Unit:
-        let elem_ty: i32 = sema.gen_for_elem_types.get(iter_expr).unwrap()
+        let elem_ty: i32 = sema.gen_for_elem_for_sig(contextual_fact_sig_idx, iter_expr)
         let out_local = mir_place_plain_local(body, out_place)
         if out_local < 0:
             sema_phase_bug(f"BUG: a comprehension's collection is not a local place (node {comp_node})")
@@ -9094,7 +9101,7 @@ impl MirBuilder:
         let child = MirBuilder.init(sema, ast, pool, fresh_anonymous_body_sym("$genloop$", key_node))
         child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
-        child.body.anonymous_type = sema.gen_for_body_types.get(key_node).unwrap()
+        child.body.anonymous_type = sema.gen_for_body_for_sig(contextual_fact_sig_idx, key_node)
         child.body.local_type_ids[0] = sema.ty_bool as i32
         child.push_scope()
         for ci in 0..capture_syms.len():
@@ -9121,10 +9128,10 @@ impl MirBuilder:
         var child = finished_child
         child.verify_goto_labels()
         let span = ast.get_start(key_node as NodeId)
-        let body_fn_ty: i32 = sema.gen_for_body_types.get(key_node).unwrap()
-        let each_fn: i32 = sema.gen_for_each_syms.get(key_node).unwrap()
-        let each_sig: i32 = sema.gen_for_each_sigs.get(key_node).unwrap()
-        let each_mono: i32 = if sema.gen_for_each_monos.contains(key_node): sema.gen_for_each_monos.get(key_node).unwrap() else: 0
+        let body_fn_ty: i32 = sema.gen_for_body_for_sig(contextual_fact_sig_idx, key_node)
+        let each_fn: i32 = sema.gen_for_each_sym_for_sig(contextual_fact_sig_idx, key_node)
+        let each_sig: i32 = sema.gen_for_each_sig_for_sig(contextual_fact_sig_idx, key_node)
+        let each_mono: i32 = sema.gen_for_each_mono_for_sig(contextual_fact_sig_idx, key_node)
         let body_sym = child.body.fn_sym
         let used_codes = child.gen_loop_used_codes
         let exit_labels = mir_clone_i32_list(child.gen_loop_exit_labels)
@@ -9905,7 +9912,7 @@ impl MirBuilder:
         let pat_or_sym = ast.get_extra(base)
         let iter_expr = ast.get_extra(base + 1)
 
-        if sema.gen_for_elem_types.contains(iter_expr):
+        if sema.has_gen_for_elem_for_sig(contextual_fact_sig_idx, iter_expr):
             lower_comprehension_gen(comp_node, clause_index, out_place, out_elem_ty, pat_or_sym, iter_expr)
             return
         if ast.kind(iter_expr as NodeId) == NodeKind.NK_RANGE:
@@ -14649,10 +14656,17 @@ impl MirBuilder:
                                 lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
                             else:
                                 let gc_recv_place = lower_expr_place(self_expr)
-                                body.new_operand(OperandKind.OK_MOVE, gc_recv_place)
+                                let gc_recv_ty = concrete_type(if body.place_sema_types[gc_recv_place] != 0: body.place_sema_types[gc_recv_place] else: recv_type)
+                                if gc_recv_ty != 0 and sema.is_copy_frozen(gc_recv_ty as TypeId) != 0:
+                                    let gc_copy_op = body.new_operand(OperandKind.OK_COPY, gc_recv_place)
+                                    if not copy_is_bits(gc_recv_ty):
+                                        body.set_operand_hold(gc_copy_op, MIR_HOLD_RETAIN)
+                                    gc_copy_op
+                                else:
+                                    body.new_operand(OperandKind.OK_MOVE, gc_recv_place)
                         else:
                             lower_generic_receiver_arg(self_expr, method_sym, gc_sig_idx, callee_has_mut_self(callee_sym) or returns_mut_ptr)
-                    if callee_has_move_self(callee_sym):
+                    if callee_has_move_self(callee_sym) and body.operand_kinds[gc_recv_op] == OperandKind.OK_MOVE:
                         consume_moved_operand(gc_recv_op)
                     gc_args.push(gc_recv_op)
                 let gc_has_resolved_args = sema.has_resolved_call_args(node)
@@ -14757,8 +14771,18 @@ impl MirBuilder:
                 // and lower_expr_place cannot address it — it flows through the arg
                 // path below, which materializes it into a temp.
                 let mv_recv_place = lower_expr_place(self_expr)
-                recv_op = body.new_operand(OperandKind.OK_MOVE, mv_recv_place)
-                consume_moved_operand(recv_op)
+                let mv_recv_ty = concrete_type(if body.place_sema_types[mv_recv_place] != 0: body.place_sema_types[mv_recv_place] else: recv_type)
+                if mv_recv_ty != 0 and sema.is_copy_frozen(mv_recv_ty as TypeId) != 0:
+                    // D120 (§2.3): a Copy receiver (such as a CoW List[i32]) is
+                    // copied in rather than blanked, so the caller's binding and
+                    // any live views into it remain valid; mir_mark_last_use_holds
+                    // turns the retain into a zero-cost take when both are dead.
+                    recv_op = body.new_operand(OperandKind.OK_COPY, mv_recv_place)
+                    if not copy_is_bits(mv_recv_ty):
+                        body.set_operand_hold(recv_op, MIR_HOLD_RETAIN)
+                else:
+                    recv_op = body.new_operand(OperandKind.OK_MOVE, mv_recv_place)
+                    consume_moved_operand(recv_op)
             else:
                 arg_nodes.push(self_expr)
         let has_resolved_method_args = sema.has_resolved_call_args(node)
@@ -16998,7 +17022,7 @@ impl MirBuilder:
             return lower_method_call(lhs_expr, method_sym, args_start, args_count, node)
         // `collect[List]()`: Sema resolved the stage to the generic function
         // the bracketed callee names (check_generic_pipeline_call).
-        let stage_expr = if fn_expr != 0 and ast.kind(fn_expr as NodeId) == NodeKind.NK_INDEX and sema.comp_resolved.contains(node): ast.get_data0(fn_expr as NodeId) else: fn_expr
+        let stage_expr = if fn_expr != 0 and (ast.kind(fn_expr as NodeId) == NodeKind.NK_INDEX or ast.kind(fn_expr as NodeId) == NodeKind.NK_MULTI_INDEX) and sema.comp_resolved.contains(node): ast.get_data0(fn_expr as NodeId) else: fn_expr
         let is_callable_stage = sema.call_callable_types.contains(node)
         var fn_op =
             if is_callable_stage and stage_expr != 0 and ast.kind(stage_expr as NodeId) == NodeKind.NK_IDENT:
@@ -17157,7 +17181,7 @@ impl MirBuilder:
             for ci in 0..captures.len():
                 capture_sources.push(closure_capture_source(captures[ci], node, ci as i32))
         var child = MirBuilder.init(sema, ast, pool, body_sym)
-        child.contextual_fact_sig_idx = if not is_async and captures.len() > 0: 0 else: contextual_fact_sig_idx
+        child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
         child.body.anonymous_type = ty
         child.body.anonymous_capture_count = captures.len() as i32
@@ -18005,7 +18029,7 @@ impl MirBuilder:
                     let call_ty = expr_type(node)
                     return lower_call(callee, ast.get_data1(node as NodeId), ast.get_data2(node as NodeId), call_ty, node)
                 return lower_method_call(ast.get_data0(callee as NodeId), ast.get_data1(callee as NodeId), ast.get_data1(node as NodeId), ast.get_data2(node as NodeId), node)
-            if ast.kind(callee as NodeId) == NodeKind.NK_INDEX:
+            if ast.kind(callee as NodeId) == NodeKind.NK_INDEX or ast.kind(callee as NodeId) == NodeKind.NK_MULTI_INDEX:
                 let generic_method_base = ast.get_data0(callee as NodeId)
                 if ast.kind(generic_method_base as NodeId) == NodeKind.NK_FIELD_ACCESS:
                     return lower_method_call(ast.get_data0(generic_method_base as NodeId), ast.get_data1(generic_method_base as NodeId), ast.get_data1(node as NodeId), ast.get_data2(node as NodeId), node)
@@ -18121,8 +18145,9 @@ impl MirBuilder:
             if ast.kind(callee as NodeId) == NodeKind.NK_IDENT and callee_kind == CallCalleeKind.StdDrop:
                 return lower_std_drop_call(node)
             // Generic function call — delegate to codegen's monomorphize_generic_call
-            if ast.kind(callee as NodeId) == NodeKind.NK_IDENT and callee_kind == CallCalleeKind.Generic:
-                let gc_sym = ast.get_data0(callee as NodeId)
+            let gc_callee_ident = if ast.kind(callee as NodeId) == NodeKind.NK_INDEX or ast.kind(callee as NodeId) == NodeKind.NK_MULTI_INDEX: ast.get_data0(callee as NodeId) else: callee
+            if ast.kind(gc_callee_ident as NodeId) == NodeKind.NK_IDENT and callee_kind == CallCalleeKind.Generic:
+                let gc_sym = ast.get_data0(gc_callee_ident as NodeId)
                 // Sema may select a presented facade template under a raw C
                 // spelling. Carry that selection into the MIR callee too;
                 // the concrete signature alone does not change its operand.
@@ -21244,7 +21269,7 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
         for method_idx in first..first + count:
             let trait_body: i32 = sema.trait_method_default_bodies[method_idx]
             let method_sym: i32 = sema.trait_method_names[method_idx]
-            if trait_body == 0 or sema.impl_decl_has_method(impl_node, method_sym): continue
+            if trait_body == 0 or sema.trait_method_tp_counts[method_idx] > 0 or sema.impl_decl_has_method(impl_node, method_sym): continue
             let sig_idx = sema.lookup_method_sig(sema.impl_owner_key_symbol(impl_node), method_sym)
             let param_start: i32 = sema.trait_method_param_starts[method_idx]
             let param_count: i32 = sema.trait_method_param_counts[method_idx]

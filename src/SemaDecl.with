@@ -2808,6 +2808,9 @@ impl Sema:
         let decl_index = find_decl_index(decl)
         if decl_index >= 0 and method_decl_impl_nodes.contains(decl_index):
             return method_decl_impl_nodes.get(decl_index).unwrap()
+        let def_impl = ast.impl_default_fn_impl(decl)
+        if def_impl != 0:
+            return def_impl
         // method_decl_impl_nodes is authoritative: compute_method_origins walks
         // every impl's contiguous in-span method FN_DECLs (impl bodies hold only
         // methods, so the backward-walk is complete) and records each method's
@@ -3074,6 +3077,12 @@ impl Sema:
         let arg_start: i32 = ast.state.impl_trait_type_args[(tta_idx + 1)]
         let arg_count: i32 = ast.state.impl_trait_type_args[(tta_idx + 2)]
         let tp_start: i32 = trait_tp_starts[trait_idx]
+        let saved_mod = with_str_clone_ref(current_module_path)
+        let saved_fid = local_file_id
+        let saved_ci = current_module_has_ci
+        let impl_mod = node_module_path_view(impl_node)
+        if impl_mod.len() > 0 and impl_mod != current_module_path:
+            update_source_context_path(impl_mod)
         var ti = 0
         while ti < tp_count and ti < arg_count:
             let tp_sym: i32 = trait_tp_syms[(tp_start + ti)]
@@ -3089,6 +3098,9 @@ impl Sema:
                 put_generic_subst(tp_sym, arg_tid as i32, arg_node)
                 impl_trait_arg_type_ids.insert(arg_node, arg_tid as i32)
             ti = ti + 1
+        current_module_path = saved_mod
+        local_file_id = saved_fid
+        current_module_has_ci = saved_ci
 
     // D140: the type the trait declares for an impl method's parameter `pi`,
     // instantiated for the impl (`Self` is the impl type); 0 when `fn_name`
@@ -3254,6 +3266,8 @@ impl Sema:
         let mt_start: i32 = trait_method_starts[trait_idx]
         let mt_count = trait_method_counts[trait_idx]
         let impl_type_tid = resolve_impl_self_type_tid(impl_node)
+        let impl_target_nd = ast.find_impl_target_type_node(impl_node as NodeId)
+        let is_generic_impl = ast.find_impl_type_params(impl_node as NodeId) >= 0 or (impl_target_nd != 0 and ast.kind(impl_target_nd) == NodeKind.NK_TYPE_GENERIC)
         // The registry key of this impl's methods (#1457): the type's name,
         // or its declaration's identity when two files declare the name.
         let impl_key = impl_owner_key_symbol(impl_node)
@@ -3264,6 +3278,25 @@ impl Sema:
                 continue
             let method_sym: i32 = trait_method_names[mt_idx]
             if impl_decl_has_method(impl_node, method_sym):
+                continue
+            if trait_method_tp_counts[mt_idx] > 0:
+                let synth_fn = ast.impl_default_fn_node(impl_node, default_body)
+                if synth_fn != 0:
+                    let parsed_fn_sym = ast.get_data0(synth_fn as NodeId)
+                    let gen_fn_sym = intern_method_decl_base_symbol(synth_fn, parsed_fn_sym)
+                    if gen_fn_sym != 0:
+                        fn_decl_effective_syms.insert(synth_fn, gen_fn_sym)
+                        register_generic_fn_node(gen_fn_sym, synth_fn)
+                        method_impl_nodes.insert(gen_fn_sym, impl_node)
+                        method_owner_keys.insert(gen_fn_sym, impl_key)
+                        method_name_syms.insert(gen_fn_sym, method_sym)
+                        method_symbol_flags.insert(gen_fn_sym, 1)
+                        let trait_mod_path = trait_decl_path_of_idx(trait_idx)
+                        if trait_mod_path.len() > 0:
+                            fn_decl_source_paths.insert(gen_fn_sym, trait_mod_path)
+                        apply_method_slot_record(impl_key, trait_idx, method_sym, gen_fn_sym, -1, 1)
+                continue
+            if is_generic_impl:
                 continue
             if trait_default_method_sig_exists(impl_key, method_sym):
                 continue
@@ -3896,6 +3929,7 @@ impl Sema:
             blanket_target_template_tids.push(target_template_tid)
             blanket_trait_identities.push(trait_key)
             blanket_impl_nodes.push(node)
+            register_trait_default_method_for_impl(trait_sym, node)
             // Overlap checking runs across all packages after declaration collection
             // in `validate_trait_impl_coherence()` (declaration-order independent).
             return
@@ -3921,7 +3955,7 @@ impl Sema:
                 exact_generic_impl = 1
                 if target_tk == TypeKind.TY_REF:
                     check_trait_impl_complete(trait_sym, node)
-                    register_trait_default_method_for_impl(trait_sym, node)
+                register_trait_default_method_for_impl(trait_sym, node)
 
         if exact_generic_impl != 0:
             return

@@ -1,0 +1,76 @@
+//! expect-stdout: direct=3:10,20,30 mapped=3:20,40,60 filtered=2:20,30 custom=3:0,1,2 s1=2:hello s2=3:item-0,item-2 r1=2:1
+
+use std.generators.{map, filter}
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+gen fn nums() -> i32:
+    yield 10
+    yield 20
+    yield 30
+
+gen fn yield_strs(xs: &List[str]) -> &str:
+    for s in xs.iter():
+        yield s
+
+gen fn yield_res(rs: &List[Res]) -> &Res:
+    for r in rs.iter():
+        yield r
+
+gen fn labels(count: i32) -> &str:
+    var buf = ""
+    for i in 0..count:
+        buf = f"item-{i}"
+        yield &buf
+
+type CounterGen {
+    cur: i32,
+    end: i32,
+}
+
+impl Gen[i32] for CounterGen:
+    move fn each(body: fn(i32) -> bool):
+        var i = self.cur
+        while i < self.end:
+            if not body(i):
+                break
+            i = i + 1
+
+fn gather_gen[T, G: Gen[T]](g: G) -> List[T]:
+    var out: List[T] = []
+    for x in g:
+        out.push(x)
+    out
+
+type MatGen[T, G] { inner: G }
+impl[T, G: Gen[T]] Gen[Materialized[T]] for MatGen[T, G]:
+    move fn each(body: fn(Materialized[T]) -> bool):
+        var me = self
+        let src = move me.inner
+        src.each(x => body(x))
+
+extend[T] Gen[T]:
+    pub move fn gather_mat() -> List[Materialized[T]]:
+        let m: MatGen[T, Self] = MatGen { inner: self }
+        gather_gen(m)
+
+fn escape_strs() -> List[str]:
+    let local: List[str] = [f"hello", f"world"]
+    yield_strs(&local).gather_mat()
+
+fn main:
+    let a = gather_gen(nums())
+    let b = gather_gen(nums() |> map(it * 2))
+    let c = gather_gen(nums() |> filter(it > 10))
+    let d = gather_gen(CounterGen { cur: 0, end: 3 })
+
+    let s1: List[str] = escape_strs()
+    let s2: List[str] = labels(3).gather_mat()
+    var rs: List[Res] = []
+    rs.push(Res { id: 1 })
+    rs.push(Res { id: 2 })
+    let r1: List[&Res] = yield_res(&rs).gather_mat()
+
+    print(f"direct={a.len()}:{a[0]},{a[1]},{a[2]} mapped={b.len()}:{b[0]},{b[1]},{b[2]} filtered={c.len()}:{c[0]},{c[1]} custom={d.len()}:{d[0]},{d[1]},{d[2]} s1={s1.len()}:{s1[0]} s2={s2.len()}:{s2[0]},{s2[2]} r1={r1.len()}:{r1[0].id}")

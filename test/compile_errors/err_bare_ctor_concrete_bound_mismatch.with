@@ -1,0 +1,17 @@
+//! expect-check-fail: does not implement trait 'FromVal[i32]'
+
+trait FromVal[T]:
+    fn wrap(x: T) -> Self
+
+type Boxed[T] {
+    val: T,
+}
+
+impl[T] FromVal[T] for Boxed[T]:
+    fn wrap(x: T) -> Boxed[T]: Boxed { val: x }
+
+fn convert[T, C: FromVal[T]](x: T) -> C:
+    C.wrap(x)
+
+fn main:
+    let _ = convert[Boxed[str]](42i32)

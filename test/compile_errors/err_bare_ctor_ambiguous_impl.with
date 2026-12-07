@@ -1,0 +1,17 @@
+//! expect-check-fail: ambiguous bare generic type constructor 'Wrap'
+
+trait Convert[T] {}
+
+type Wrap[U] {
+    tag: i32,
+}
+
+impl Convert[i32] for Wrap[i32] {}
+
+impl Convert[i32] for Wrap[f64] {}
+
+fn convert[T, C: Convert[T]](x: T) -> C:
+    panic("unreachable")
+
+fn main:
+    let _ = convert[Wrap](42i32)

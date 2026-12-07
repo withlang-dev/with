@@ -23,7 +23,7 @@ use std.string.StringBuilder
 use rt.rt_core
 
 const PRELUDE_SNAPSHOT_MAGIC: str = "WITHPSNP"
-const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 3
+const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 4
 
 var g_prelude_snapshot_tmp_seq: i32 = 0
 
@@ -447,6 +447,10 @@ impl SnapWriter:
         write_i32_list(st.generated_debug_type_syms)
         write_i32_list(st.module_header_files)
         write_i32_list(st.module_header_names)
+        write_i32_list(st.default_body_clone_impls)
+        write_i32_list(st.default_body_clone_origins)
+        write_i32_list(st.default_body_clones)
+        write_i32_list(st.default_body_clone_fn_nodes)
 
         // Sparse per-node maps scanned in deterministic 1..node_count order.
         var membership_pairs = []
@@ -836,6 +840,26 @@ impl SnapReader:
             return
         for (mhi, mf) in mh_files.enumerate():
             out.record_module_header(mf, mh_names[mhi])
+
+        let dbc_impls = read_i32_list()
+        let dbc_origins = read_i32_list()
+        let dbc_clones = read_i32_list()
+        let dbc_fns = read_i32_list()
+        if not ok or dbc_impls.len() != dbc_origins.len() or dbc_impls.len() != dbc_clones.len() or dbc_impls.len() != dbc_fns.len():
+            ok = false
+            return
+        for (dbci, c_impl) in dbc_impls.enumerate():
+            let c_orig = dbc_origins[dbci]
+            let c_body = dbc_clones[dbci]
+            let c_fn = dbc_fns[dbci]
+            let c_key = (c_impl as i64) * 4294967296 + c_orig as i64
+            st.default_body_clone_index.insert(c_key, dbci as i32)
+            st.default_body_clone_impls.push(c_impl)
+            st.default_body_clone_origins.push(c_orig)
+            st.default_body_clones.push(c_body)
+            st.default_body_clone_fn_nodes.push(c_fn)
+            if c_fn != 0:
+                st.default_fn_impl_nodes.insert(c_fn, c_impl)
 
         // Sparse per-node maps
         let membership_pairs = read_i32_list()

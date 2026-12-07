@@ -1,0 +1,18 @@
+//! expect-check-fail: type parameter 'Tag' is not determined
+
+trait FromVal[T]:
+    fn wrap(x: T) -> Self
+
+type TaggedBox[T, Tag] {
+    val: T,
+}
+
+impl[T, Tag] FromVal[T] for TaggedBox[T, Tag]:
+    fn wrap(x: T) -> TaggedBox[T, Tag]:
+        TaggedBox { val: x }
+
+fn convert[T, C: FromVal[T]](x: T) -> C:
+    C.wrap(x)
+
+fn main:
+    let _ = convert[TaggedBox](42i32)

@@ -268,6 +268,19 @@ fn astpool_clone_deep(src: &AstPool):
         if alias_sym != 0:
             out.set_use_alias(node, alias_sym)
 
+    for (ci, c_body) in src.state.default_body_clones.enumerate():
+        let c_impl = src.state.default_body_clone_impls[ci]
+        let c_orig = src.state.default_body_clone_origins[ci]
+        let c_fn = if ci < src.state.default_body_clone_fn_nodes.len(): src.state.default_body_clone_fn_nodes[ci] else: 0
+        let c_key = (c_impl as i64) * 4294967296 + c_orig as i64
+        out.state.default_body_clone_index.insert(c_key, ci as i32)
+        out.state.default_body_clone_impls.push(c_impl)
+        out.state.default_body_clone_origins.push(c_orig)
+        out.state.default_body_clones.push(c_body)
+        out.state.default_body_clone_fn_nodes.push(c_fn)
+        if c_fn != 0:
+            out.state.default_fn_impl_nodes.insert(c_fn, c_impl)
+
     out
 
 impl AstPool:
@@ -278,7 +291,7 @@ impl AstPool:
     // each impl of a trait has its own copy of each default body. The trait
     // is found by its name, as Sema finds it; the copies keep the trait's
     // file, since a default body is the trait's code.
-    mut fn clone_default_method_bodies():
+    mut fn clone_default_method_bodies(intern: &InternPool):
         let st = state
         let traits: List[i32] = []
         for di in 0..decl_count():
@@ -291,6 +304,7 @@ impl AstPool:
             if kind(impl_node as NodeId) != NodeKind.NK_IMPL_DECL: continue
             let trait_sym = get_data2(impl_node as NodeId)
             if trait_sym == 0: continue
+            let owner_name = intern.resolve(get_data0(impl_node as NodeId) as Symbol)
             for each_trait in traits:
                 let trait_node = each_trait
                 if get_data0(trait_node as NodeId) != trait_sym: continue
@@ -300,10 +314,35 @@ impl AstPool:
                     if body == 0 or st.default_body_clone_index.contains(key): continue
                     st.current_file_id = st.files[body]
                     let own_body = ct_clone_tree_with_subst(body, 0, 0, 0, 0)
+                    var synth_fn: i32 = 0
+                    let mt_tp_count = trait_method_tp_count(trait_node as NodeId, mi)
+                    if mt_tp_count > 0:
+                        let mt_name = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_NAME)
+                        let mt_flags = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_FLAGS)
+                        // Trait methods set FnFlags.GEN as a genericness bit (Parser.with);
+                        // strip it so NK_FN_DECL is not treated as a `gen fn`.
+                        let synth_flags = if (mt_flags / FnFlags.GEN) % 2 == 1: mt_flags - FnFlags.GEN else: mt_flags
+                        let mt_param_start = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_PARAM_START)
+                        let mt_param_count = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_PARAM_COUNT)
+                        let mt_ret_node = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_RETURN_TYPE)
+                        let mt_start = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_SOURCE_START)
+                        let mt_end = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_SOURCE_END)
+                        let mt_tp_start = trait_method_tp_start(trait_node as NodeId, mi)
+                        let mt_where_start = trait_method_where_start(trait_node as NodeId, mi)
+                        let mt_where_count = trait_method_where_count(trait_node as NodeId, mi)
+                        let mangled = intern.intern(owner_name ++ "." ++ intern.resolve(mt_name as Symbol)) as i32
+                        let fn_nd = add_node(NodeKind.NK_FN_DECL, mt_start, mt_end, mangled, own_body, synth_flags)
+                        let meta_flags = synth_flags + mt_param_count * FN_META_REQUIRED_UNIT
+                        add_fn_meta(fn_nd, meta_flags, mt_ret_node, mt_param_start, mt_param_count, mt_tp_start, mt_tp_count)
+                        if mt_where_count > 0:
+                            add_where_meta(fn_nd, mt_where_start, mt_where_count)
+                        synth_fn = fn_nd as i32
+                        st.default_fn_impl_nodes.insert(synth_fn, impl_node)
                     st.default_body_clone_index.insert(key, st.default_body_clones.len() as i32)
                     st.default_body_clone_impls.push(impl_node)
                     st.default_body_clone_origins.push(body)
                     st.default_body_clones.push(own_body)
+                    st.default_body_clone_fn_nodes.push(synth_fn)
         st.current_file_id = saved_file
 
     mut fn ct_new_node_copy(kind: i32, start: i32, end: i32, d0: i32, d1: i32, d2: i32, suffix: i32) -> i32:
