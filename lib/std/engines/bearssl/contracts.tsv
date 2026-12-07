@@ -48,19 +48,19 @@ br_aes_ct64_keysched	unproved:0:out-parameter a return before the write,unproved
 br_aes_ct64_ortho	unproved:0:out-parameter read before the write
 br_aes_ct64_skey_expand	unproved:0:out-parameter read before the write,unproved:2:read only
 br_aes_keysched	unproved:0:out-parameter a return before the write,unproved:1:read only
-br_aesctr_drbg_generate	receiver-mut:br_aesctr_drbg_context,stored-unknown:1
+br_aesctr_drbg_generate	receiver-mut:br_aesctr_drbg_context,unproved:1:read only
 br_aesctr_drbg_init	receiver-mut:br_aesctr_drbg_context,unproved:1:read only,unproved:2:read only
 br_aesctr_drbg_update	receiver-mut:br_aesctr_drbg_context,unproved:1:read only
 br_asn1_encode_length	unproved:0:out-parameter read before the write
 br_asn1_encode_uint	unproved:0:out-parameter written conditionally
 br_asn1_uint_prepare	stored-unknown:0
-br_ccm_aad_inject	receiver-mut:br_ccm_context,stored-unknown:1
+br_ccm_aad_inject	receiver-mut:br_ccm_context,unproved:1:read only
 br_ccm_check_tag	receiver-mut:br_ccm_context,unproved:1:read only
 br_ccm_flip	receiver-mut:br_ccm_context
 br_ccm_get_tag	receiver-mut:br_ccm_context,unproved:1:read only
 br_ccm_init	receiver-mut:br_ccm_context,stored-unknown:1
 br_ccm_reset	receiver-mut:br_ccm_context,unproved:1:read only
-br_ccm_run	receiver-mut:br_ccm_context,stored-unknown:2
+br_ccm_run	receiver-mut:br_ccm_context,unproved:2:out-parameter read before the write
 br_ccopy	unproved:1:out-parameter read before the write,unproved:2:read only
 br_chacha20_ct_run	unproved:0:read only,unproved:1:read only,unproved:3:out-parameter read before the write
 br_dec16be	unproved:0:read only
@@ -85,7 +85,7 @@ br_digest_size	receiver:br_hash_class_
 br_digest_size_by_ID	plain
 br_div	plain
 br_divrem	out:3:u32
-br_eax_aad_inject	receiver-mut:br_eax_context,stored-unknown:1
+br_eax_aad_inject	receiver-mut:br_eax_context,unproved:1:read only
 br_eax_capture	unproved:0:mac is outside the corpus and not a known pure reader,unproved:1:read only
 br_eax_check_tag	receiver-mut:br_eax_context,unproved:1:read only
 br_eax_check_tag_trunc	receiver-mut:br_eax_context,unproved:1:read only
@@ -94,13 +94,13 @@ br_eax_get_aad_mac	unproved:0:memcpy is outside the corpus and not a known pure 
 br_eax_get_tag	receiver-mut:br_eax_context,unproved:1:read only
 br_eax_get_tag_trunc	receiver-mut:br_eax_context,unproved:1:read only
 br_eax_init	receiver-mut:br_eax_context,stored-unknown:1
-br_eax_reset	receiver-mut:br_eax_context,stored-unknown:1
-br_eax_reset_post_aad	receiver-mut:br_eax_context,unproved:1:read only,stored-unknown:2
-br_eax_reset_pre_aad	receiver-mut:br_eax_context,unproved:1:read only,stored-unknown:2
-br_eax_run	receiver-mut:br_eax_context,stored-unknown:2
+br_eax_reset	receiver-mut:br_eax_context,unproved:1:read only
+br_eax_reset_post_aad	receiver-mut:br_eax_context,unproved:1:read only,unproved:2:read only
+br_eax_reset_pre_aad	receiver-mut:br_eax_context,unproved:1:read only,unproved:2:read only
+br_eax_run	receiver-mut:br_eax_context,unproved:2:out-parameter a return before the write
 br_ec_compute_pub	receiver:br_ec_impl,unproved:1:out-parameter a return before the write,stored-unknown:2,unproved:3:read only
 br_ec_get_default	plain
-br_ec_keygen	stored-unknown:0,unproved:1:read only,unproved:2:out-parameter a return before the write,stored-unknown:3
+br_ec_keygen	unproved:0:read only,unproved:1:read only,unproved:2:out-parameter a return before the write,stored-unknown:3
 br_ecdsa_asn1_to_raw	unproved:0:read only
 br_ecdsa_i31_bits2int	unproved:0:out-parameter read before the write,unproved:1:read only
 br_ecdsa_i31_sign_asn1	receiver:br_ec_impl,stored-unknown:1,unproved:2:read only,unproved:3:read only,unproved:4:read only
@@ -127,7 +127,7 @@ br_gcm_aad_inject	receiver-mut:br_gcm_context,stored-unknown:1
 br_gcm_check_tag	unproved:0:br_gcm_check_tag_trunc may write through it,unproved:1:read only
 br_gcm_check_tag_trunc	unproved:0:br_gcm_get_tag may write through it,unproved:1:read only
 br_gcm_flip	unproved:0:gh is outside the corpus and not a known pure reader
-br_gcm_get_tag	unproved:0:gh is outside the corpus and not a known pure reader,stored-unknown:1
+br_gcm_get_tag	unproved:0:gh is outside the corpus and not a known pure reader,unproved:1:read only
 br_gcm_get_tag_trunc	unproved:0:br_gcm_get_tag may write through it,unproved:1:read only
 br_gcm_init	receiver-mut:br_gcm_context,stored-unknown:1
 br_gcm_reset	receiver-mut:br_gcm_context,stored-unknown:1
@@ -221,10 +221,10 @@ br_rsa_compute_pubexp_get_default	plain
 br_rsa_i31_compute_modulus	unproved:0:read only,unproved:1:read only
 br_rsa_i31_compute_privexp	unproved:0:read only,unproved:1:read only
 br_rsa_i31_compute_pubexp	unproved:0:get_pubexp may write through it
-br_rsa_i31_keygen	stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2,unproved:3:out-parameter written conditionally,stored-unknown:4
-br_rsa_i31_keygen_inner	stored-unknown:0,unproved:1:out-parameter a return before the write,stored-unknown:2,unproved:3:out-parameter a return before the write,stored-unknown:4
+br_rsa_i31_keygen	unproved:0:read only,unproved:1:out-parameter written conditionally,stored-unknown:2,unproved:3:out-parameter written conditionally,stored-unknown:4
+br_rsa_i31_keygen_inner	unproved:0:read only,unproved:1:out-parameter a return before the write,stored-unknown:2,unproved:3:out-parameter a return before the write,stored-unknown:4
 br_rsa_i31_oaep_decrypt	stored-unknown:0,stored-unknown:1,unproved:3:read only,unproved:4:read only,stored-unknown:5
-br_rsa_i31_oaep_encrypt	stored-unknown:0,stored-unknown:1,stored-unknown:2,unproved:4:read only,unproved:5:out-parameter read before the write,unproved:7:read only
+br_rsa_i31_oaep_encrypt	unproved:0:read only,stored-unknown:1,stored-unknown:2,unproved:4:read only,unproved:5:out-parameter read before the write,unproved:7:read only
 br_rsa_i31_pkcs1_sign	unproved:0:read only,unproved:1:read only,unproved:3:read only,unproved:4:out-parameter written conditionally
 br_rsa_i31_pkcs1_vrfy	unproved:0:read only,unproved:2:read only,unproved:4:read only,unproved:5:read only
 br_rsa_i31_private	unproved:0:read only,unproved:1:read only
@@ -232,7 +232,7 @@ br_rsa_i31_public	unproved:0:read only,unproved:2:read only
 br_rsa_keygen_get_default	plain
 br_rsa_oaep_decrypt_get_default	plain
 br_rsa_oaep_encrypt_get_default	plain
-br_rsa_oaep_pad	stored-unknown:0,stored-unknown:1,stored-unknown:2,unproved:4:read only,unproved:5:out-parameter a return before the write,unproved:7:read only
+br_rsa_oaep_pad	unproved:0:read only,stored-unknown:1,stored-unknown:2,unproved:4:read only,unproved:5:out-parameter a return before the write,unproved:7:read only
 br_rsa_oaep_unpad	stored-unknown:0,stored-unknown:1,unproved:3:read only,stored-unknown:4
 br_rsa_pkcs1_sig_pad	unproved:0:read only,unproved:1:read only,unproved:4:out-parameter written conditionally
 br_rsa_pkcs1_sig_unpad	unproved:0:read only,unproved:2:read only,unproved:4:read only
@@ -353,14 +353,14 @@ br_ssl_engine_set_session_parameters	receiver:br_ssl_engine_context,unproved:1:r
 br_ssl_engine_set_suites	receiver-mut:br_ssl_engine_context,unproved:1:read only
 br_ssl_engine_set_versions	receiver-mut:br_ssl_engine_context
 br_ssl_engine_set_x509	receiver-mut:br_ssl_engine_context,stored-unknown:1
-br_ssl_engine_switch_cbc_in	receiver-mut:br_ssl_engine_context,stored-unknown:4
-br_ssl_engine_switch_cbc_out	unproved:0:compute_key_block may write through it,stored-unknown:4
-br_ssl_engine_switch_ccm_in	receiver-mut:br_ssl_engine_context,stored-unknown:3
-br_ssl_engine_switch_ccm_out	unproved:0:compute_key_block may write through it,stored-unknown:3
+br_ssl_engine_switch_cbc_in	receiver-mut:br_ssl_engine_context,unproved:4:read only
+br_ssl_engine_switch_cbc_out	unproved:0:compute_key_block may write through it,unproved:4:read only
+br_ssl_engine_switch_ccm_in	receiver-mut:br_ssl_engine_context,unproved:3:read only
+br_ssl_engine_switch_ccm_out	unproved:0:compute_key_block may write through it,unproved:3:read only
 br_ssl_engine_switch_chapol_in	receiver-mut:br_ssl_engine_context
 br_ssl_engine_switch_chapol_out	unproved:0:compute_key_block may write through it
-br_ssl_engine_switch_gcm_in	receiver-mut:br_ssl_engine_context,stored-unknown:3
-br_ssl_engine_switch_gcm_out	unproved:0:compute_key_block may write through it,stored-unknown:3
+br_ssl_engine_switch_gcm_in	receiver-mut:br_ssl_engine_context,unproved:3:read only
+br_ssl_engine_switch_gcm_out	unproved:0:compute_key_block may write through it,unproved:3:read only
 br_ssl_hs_client_init_main	unproved:0:out-parameter read before the write
 br_ssl_hs_client_run	unproved:0:out-parameter read before the write
 br_ssl_hs_server_init_main	unproved:0:out-parameter read before the write
@@ -416,8 +416,8 @@ br_x509_minimal_set_rsa	receiver-mut:br_x509_minimal_context
 br_x509_minimal_set_time	receiver-mut:br_x509_minimal_context
 bufswap	unproved:0:out-parameter read before the write,unproved:1:out-parameter read before the write
 cbc_check_length	receiver:br_sslrec_in_cbc_context
-cbc_decrypt	receiver-mut:br_sslrec_in_cbc_context,stored-unknown:3,stored-unknown:4
-cbc_encrypt	receiver-mut:br_sslrec_out_cbc_context,stored-unknown:3,stored-unknown:4
+cbc_decrypt	receiver-mut:br_sslrec_in_cbc_context,stored-unknown:3,unproved:4:out-parameter read before the write
+cbc_encrypt	receiver-mut:br_sslrec_out_cbc_context,stored-unknown:3,unproved:4:out-parameter read before the write
 cbc_max_plaintext	receiver:br_sslrec_out_cbc_context,unproved:1:out-parameter read before the write,unproved:2:out-parameter read before the write
 cc_choose	unproved:0:read only,unproved:1:read only,unproved:3:out-parameter read before the write
 cc_do_keyx	unproved:0:read only,stored-unknown:1,unproved:2:out-parameter read before the write
@@ -427,7 +427,7 @@ cc_none1	unproved:0:read only
 cc_none2	unproved:0:read only,unproved:1:read only
 ccm_check_length	receiver:br_sslrec_ccm_context
 ccm_decrypt	receiver-mut:br_sslrec_ccm_context,unproved:3:read only,unproved:4:out-parameter read before the write
-ccm_encrypt	receiver-mut:br_sslrec_ccm_context,stored-unknown:3,unproved:4:out-parameter read before the write
+ccm_encrypt	receiver-mut:br_sslrec_ccm_context,unproved:3:out-parameter read before the write,unproved:4:out-parameter read before the write
 ccm_max_plaintext	receiver:br_sslrec_ccm_context,unproved:1:out-parameter read before the write,unproved:2:out-parameter read before the write
 chapol_check_length	receiver:br_sslrec_chapol_context
 chapol_decrypt	receiver-mut:br_sslrec_chapol_context,stored-unknown:3,unproved:4:out-parameter read before the write
@@ -441,8 +441,8 @@ compute_key_block	unproved:0:iprf is outside the corpus and not a known pure rea
 cond_negate	unproved:0:out-parameter read before the write
 cond_rotate	unproved:1:read only
 cswap	unproved:0:out-parameter read before the write,unproved:1:out-parameter read before the write
-do_cbcmac_chunk	receiver-mut:br_eax_context,stored-unknown:1
-do_ctr	unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only,stored-unknown:2,stored-unknown:4
+do_cbcmac_chunk	receiver-mut:br_eax_context,unproved:1:read only
+do_ctr	unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only,unproved:2:read only,unproved:4:read only
 do_ecdh	unproved:0:do_keyx is outside the corpus and not a known pure reader,stored-unknown:2
 do_ecdhe_part1	receiver-mut:br_ssl_server_context_
 do_ecdhe_part2	unproved:0:mul is outside the corpus and not a known pure reader,stored-unknown:2
@@ -468,10 +468,10 @@ gcm_check_length	receiver:br_sslrec_gcm_context
 gcm_decrypt	receiver-mut:br_sslrec_gcm_context,unproved:3:read only,unproved:4:out-parameter read before the write
 gcm_encrypt	receiver-mut:br_sslrec_gcm_context,stored-unknown:3,unproved:4:out-parameter read before the write
 gcm_max_plaintext	receiver:br_sslrec_gcm_context,unproved:1:out-parameter read before the write,unproved:2:out-parameter read before the write
-gen_ccm_init	receiver-mut:br_sslrec_ccm_context,unproved:1:read only,stored-unknown:2,unproved:4:read only
+gen_ccm_init	receiver-mut:br_sslrec_ccm_context,unproved:1:read only,unproved:2:read only,unproved:4:read only
 gen_chapol_init	receiver-mut:br_sslrec_chapol_context,unproved:3:read only,unproved:4:read only
 gen_chapol_process	receiver-mut:br_sslrec_chapol_context,stored-unknown:3,stored-unknown:5
-gen_gcm_init	receiver-mut:br_sslrec_gcm_context,unproved:1:read only,stored-unknown:2,unproved:5:read only
+gen_gcm_init	receiver-mut:br_sslrec_gcm_context,unproved:1:read only,unproved:2:read only,unproved:5:read only
 get_left	receiver:br_ssl_session_cache_lru
 get_next	receiver:br_ssl_session_cache_lru
 get_prev	receiver:br_ssl_session_cache_lru
@@ -484,10 +484,10 @@ hash_dn	receiver:br_x509_minimal_context,stored-unknown:1,stored-unknown:3
 hash_size	receiver:br_hash_class_
 id_to_curve	plain
 id_to_curve_def	plain
-in_cbc_init	receiver-mut:br_sslrec_in_cbc_context,unproved:1:read only,stored-unknown:2,stored-unknown:4,stored-unknown:5,unproved:8:read only
-in_ccm_init	receiver-mut:br_sslrec_ccm_context,unproved:1:read only,stored-unknown:2,unproved:4:read only
+in_cbc_init	receiver-mut:br_sslrec_in_cbc_context,unproved:1:read only,unproved:2:read only,stored-unknown:4,stored-unknown:5,unproved:8:read only
+in_ccm_init	receiver-mut:br_sslrec_ccm_context,unproved:1:read only,unproved:2:read only,unproved:4:read only
 in_chapol_init	receiver-mut:br_sslrec_chapol_context,unproved:3:read only,unproved:4:read only
-in_gcm_init	receiver-mut:br_sslrec_gcm_context,unproved:1:read only,stored-unknown:2,unproved:5:read only
+in_gcm_init	receiver-mut:br_sslrec_gcm_context,unproved:1:read only,unproved:2:read only,unproved:5:read only
 inv_mix_columns	unproved:0:out-parameter read before the write
 inv_shift_rows	unproved:0:out-parameter read before the write
 invert_pubexp	unproved:0:out-parameter read before the write,unproved:1:read only,unproved:3:out-parameter read before the write
@@ -513,17 +513,17 @@ make_pms_static_ecdh	unproved:0:do_keyx is outside the corpus and not a known pu
 make_ready_in	receiver-mut:br_ssl_engine_context
 make_ready_out	receiver-mut:br_ssl_engine_context
 mask_id	unproved:0:br_hmac_key_init may write through it,stored-unknown:1,unproved:2:read only
-miller_rabin	stored-unknown:0,stored-unknown:1,stored-unknown:3
+miller_rabin	unproved:0:read only,stored-unknown:1,stored-unknown:3
 mix_columns	unproved:0:out-parameter read before the write
-mkprime	stored-unknown:0,stored-unknown:1,stored-unknown:4
-mkrand	stored-unknown:0,unproved:1:out-parameter read before the write
+mkprime	unproved:0:read only,stored-unknown:1,stored-unknown:4
+mkrand	unproved:0:read only,unproved:1:out-parameter read before the write
 mul9	unproved:0:out-parameter read before the write,unproved:1:read only,unproved:2:read only
 mul_f256	unproved:0:out-parameter read before the write,unproved:1:read only,unproved:2:read only
 omac_start	receiver-mut:br_eax_context
-out_cbc_init	receiver-mut:br_sslrec_out_cbc_context,unproved:1:read only,stored-unknown:2,stored-unknown:4,stored-unknown:5,unproved:8:read only
-out_ccm_init	receiver-mut:br_sslrec_ccm_context,unproved:1:read only,stored-unknown:2,unproved:4:read only
+out_cbc_init	receiver-mut:br_sslrec_out_cbc_context,unproved:1:read only,unproved:2:read only,stored-unknown:4,stored-unknown:5,unproved:8:read only
+out_ccm_init	receiver-mut:br_sslrec_ccm_context,unproved:1:read only,unproved:2:read only,unproved:4:read only
 out_chapol_init	receiver-mut:br_sslrec_chapol_context,unproved:3:read only,unproved:4:read only
-out_gcm_init	receiver-mut:br_sslrec_gcm_context,unproved:1:read only,stored-unknown:2,unproved:5:read only
+out_gcm_init	receiver-mut:br_sslrec_gcm_context,unproved:1:read only,unproved:2:read only,unproved:5:read only
 p256_add	unproved:0:mul_f256 may write through it,unproved:1:read only
 p256_add_mixed	unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only
 p256_decode	receiver-mut:p256_jacobian,unproved:1:read only

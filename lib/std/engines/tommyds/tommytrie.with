@@ -3,7 +3,7 @@ use std.engines.tommyds.defs
 use std.engines.tommyds.tommyalloc
 use std.engines.tommyds.tommylist
 use std.libc
-use std.collections
+use std.collections.List
 
 fn tommy_ilog2_u32(__param_value: u32) -> u32 {
     return (((((__param_value as u32).clz() as i32) ^ (31 as i32)) as u32))
@@ -95,7 +95,7 @@ pub unsafe fn tommy_trie_init(__param_trie: *mut tommy_trie_struct, __param_allo
 }
 
 // contract: receiver-mut:tommy_trie_struct,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn tommy_trie_insert(__param_trie: *mut tommy_trie_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void, __param_key: u64) {
+pub unsafe fn tommy_trie_insert(__param_trie: *mut tommy_trie_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void, __param_key: u64) -> Unit {
     var __local_let_ptr: *mut *mut tommy_node_struct
 
     if ((if not (((__param_key as u64) >> ((32 - ((32 % (if ((64 as u64) / (sizeof[usize]() as u64)) == 256: (8 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 128: (7 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 64: (6 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 32: (5 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 16: (4 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 8: (3 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 4: (2 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 2: (1 as i32) else: (0 as i32)) as i32)) as i32)) as i32)) as i32)) as i32)) as i32)) as i32))) + (if ((64 as u64) / (sizeof[usize]() as u64)) == 256: (8 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 128: (7 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 64: (6 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 32: (5 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 16: (4 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 8: (3 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 4: (2 as i32) else: ((if ((64 as u64) / (sizeof[usize]() as u64)) == 2: (1 as i32) else: (0 as i32)) as i32)) as i32)) as i32)) as i32)) as i32)) as i32)) as i32)))) as u32)) < 32): 1 else: 0) as i64) {
@@ -211,7 +211,7 @@ pub unsafe fn tommy_trie_search(__param_trie: *mut tommy_trie_struct, __param_ke
 
 }
 
-// contract: receiver-mut:tommy_trie_struct,unproved:1:out-parameter read before the write
+// contract: receiver-mut:tommy_trie_struct,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn tommy_trie_remove_existing(__param_trie: *mut tommy_trie_struct, __param_node: *mut tommy_node_struct) -> *mut c_void {
     var __local_ret: *mut tommy_node_struct
 

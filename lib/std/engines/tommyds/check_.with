@@ -15,7 +15,7 @@ use std.engines.tommyds.tommyhashdyn
 use std.engines.tommyds.tommyhashlin
 use std.libc
 use std.option
-use std.collections
+use std.collections.List
 
 fn tommy_ilog2_u32(__param_value: u32) -> u32 {
     return (((((__param_value as u32).clz() as i32) ^ (31 as i32)) as u32))
@@ -239,7 +239,7 @@ pub fn cache_clear() {
 }
 
 // contract: stored-unknown:0 — stores an argument; ownership not modeled
-pub unsafe fn start(__param_str: *const c_char) writes compare_counter {
+pub unsafe fn start(__param_str: *const c_char) -> Unit writes compare_counter {
     cache_clear()
 
     (compare_counter = ((0 as u32)))
@@ -258,14 +258,14 @@ pub fn stop() -> Unit {
 }
 
 // contract: unproved:0:read only
-unsafe fn count_callback(__param_data: *mut c_void) {
+unsafe fn count_callback(__param_data: *mut c_void) -> Unit {
 
     (the_count = (the_count +% 1))
 
 }
 
 // contract: unproved:0:out-parameter read before the write,unproved:1:read only
-unsafe fn count_arg_callback(__param_arg: *mut c_void, __param_data: *mut c_void) {
+unsafe fn count_arg_callback(__param_arg: *mut c_void, __param_data: *mut c_void) -> Unit {
     var __local_count: *mut u32 = ((__param_arg as *mut u32))
 
 
@@ -279,7 +279,7 @@ unsafe fn search_callback(__param_arg: *const c_void, __param_obj: *const c_void
 
 }
 
-pub fn test_hash() writes compare_counter {
+pub fn test_hash() -> Unit writes compare_counter {
     var __local_i: u32
 
     var __local_buffer: List[u8] = [0; 16]
@@ -436,7 +436,7 @@ pub fn test_hash() writes compare_counter {
 
 }
 
-pub fn test_alloc() writes compare_counter {
+pub fn test_alloc() -> Unit writes compare_counter {
     var __local_size: u32 = ((10000000 as u32))
 
     var __local_i: u32
@@ -509,42 +509,7 @@ pub fn test_alloc() writes compare_counter {
 
 }
 
-// contract: stored-unknown:0 — stores an argument; ownership not modeled
-pub unsafe fn test_list_order(__param_list: *mut tommy_node_struct) {
-    var __local_node: *mut tommy_node_struct
-
-    (__local_node = __param_list)
-
-    while (__local_node != null) {
-        if ((*__local_node).next != null) {
-            var __local_a: *const object = (((*__local_node).data as *const object))
-
-            var __local_b: *const object = (((*(*__local_node).next).data as *const object))
-
-            if ((*__local_a).value > (*__local_b).value) {
-                abort()
-            }
-
-            var __ci_expr_logic_0: i32 = 0
-
-            if ((*__local_a).value == (*__local_b).value) {
-                (__ci_expr_logic_0 = (if __local_a > __local_b: 1 else: 0))
-            }
-
-            if __ci_expr_logic_0 {
-                abort()
-            }
-
-
-        }
-
-        (__local_node = (*__local_node).next)
-
-    }
-
-}
-
-pub fn test_list() writes SEED, compare_counter {
+pub fn test_list() -> Unit writes SEED, compare_counter {
     var __local_LIST: *mut object
 
     var __local_VECTOR: *mut object_vector
@@ -625,7 +590,7 @@ pub fn test_list() writes SEED, compare_counter {
 
     stop()
 
-    unsafe { test_list_order(__local_list) }
+    unsafe { (*__local_list).test_list_order() }
 
     (__local_list = null)
 
@@ -664,7 +629,7 @@ pub fn test_list() writes SEED, compare_counter {
 
     stop()
 
-    unsafe { test_list_order(__local_list) }
+    unsafe { (*__local_list).test_list_order() }
 
     (__local_list = null)
 
@@ -696,7 +661,7 @@ pub fn test_list() writes SEED, compare_counter {
 
     stop()
 
-    unsafe { test_list_order(__local_list) }
+    unsafe { (*__local_list).test_list_order() }
 
     (__local_list = null)
 
@@ -728,7 +693,7 @@ pub fn test_list() writes SEED, compare_counter {
 
     stop()
 
-    unsafe { test_list_order(__local_list) }
+    unsafe { (*__local_list).test_list_order() }
 
     (__local_list = null)
 
@@ -760,7 +725,7 @@ pub fn test_list() writes SEED, compare_counter {
 
     stop()
 
-    unsafe { test_list_order(__local_list) }
+    unsafe { (*__local_list).test_list_order() }
 
     with_free(((__local_LIST as *mut c_void) as *mut u8))
 
@@ -768,7 +733,7 @@ pub fn test_list() writes SEED, compare_counter {
 
 }
 
-pub fn test_tree() writes compare_counter {
+pub fn test_tree() -> Unit writes compare_counter {
     var __local_tree: tommy_tree_struct
 
     var __local_OBJ: *mut object_tree
@@ -982,7 +947,7 @@ pub fn test_tree() writes compare_counter {
 
 }
 
-pub fn test_array() writes compare_counter {
+pub fn test_array() -> Unit writes compare_counter {
     var __local_array: tommy_array_struct
 
     var __local_i: u64
@@ -1052,7 +1017,7 @@ pub fn test_array() writes compare_counter {
 
 }
 
-pub fn test_arrayof() writes compare_counter {
+pub fn test_arrayof() -> Unit writes compare_counter {
     var __local_arrayof: tommy_arrayof_struct
 
     var __local_i: u32
@@ -1128,7 +1093,7 @@ pub fn test_arrayof() writes compare_counter {
 
 }
 
-pub fn test_arrayblk() writes compare_counter {
+pub fn test_arrayblk() -> Unit writes compare_counter {
     var __local_arrayblk: tommy_arrayblk_struct
 
     var __local_i: u64
@@ -1198,7 +1163,7 @@ pub fn test_arrayblk() writes compare_counter {
 
 }
 
-pub fn test_arrayblkof() writes compare_counter {
+pub fn test_arrayblkof() -> Unit writes compare_counter {
     var __local_arrayblkof: tommy_arrayblkof_struct
 
     var __local_i: u32
@@ -1274,7 +1239,7 @@ pub fn test_arrayblkof() writes compare_counter {
 
 }
 
-pub fn test_hashtable() writes compare_counter {
+pub fn test_hashtable() -> Unit writes compare_counter {
     var __local_hashtable: tommy_hashtable_struct
 
     var __local_HASH: *mut object_hash
@@ -1290,7 +1255,7 @@ pub fn test_hashtable() writes compare_counter {
 
     var __local_size: u32 = ((1000000 as u32))
 
-    var __local_module_: u32 = ((250000 as u32))
+    var __local_module: u32 = ((250000 as u32))
 
     (__local_HASH = (((with_alloc(((((1000000 as u64) *% (sizeof[object_hash]() as u64)) as u64) as i64)) as *mut c_void) as *mut object_hash)))
 
@@ -1469,7 +1434,7 @@ pub fn test_hashtable() writes compare_counter {
 
 }
 
-pub fn test_hashdyn() writes compare_counter {
+pub fn test_hashdyn() -> Unit writes compare_counter {
     var __local_hashdyn: tommy_hashdyn_struct
 
     var __local_HASH: *mut object_hash
@@ -1485,7 +1450,7 @@ pub fn test_hashdyn() writes compare_counter {
 
     var __local_size: u32 = ((1000000 as u32))
 
-    var __local_module_: u32 = ((250000 as u32))
+    var __local_module: u32 = ((250000 as u32))
 
     (__local_HASH = (((with_alloc(((((1000000 as u64) *% (sizeof[object_hash]() as u64)) as u64) as i64)) as *mut c_void) as *mut object_hash)))
 
@@ -1656,7 +1621,7 @@ pub fn test_hashdyn() writes compare_counter {
 
 }
 
-pub fn test_hashlin() writes compare_counter {
+pub fn test_hashlin() -> Unit writes compare_counter {
     var __local_hashlin: tommy_hashlin_struct
 
     var __local_HASH: *mut object_hash
@@ -1672,7 +1637,7 @@ pub fn test_hashlin() writes compare_counter {
 
     var __local_size: u32 = ((1000000 as u32))
 
-    var __local_module_: u32 = ((250000 as u32))
+    var __local_module: u32 = ((250000 as u32))
 
     var __local_bucket: *mut tommy_node_struct
 
@@ -1865,7 +1830,7 @@ pub fn test_hashlin() writes compare_counter {
 
 }
 
-pub fn test_trie() writes compare_counter {
+pub fn test_trie() -> Unit writes compare_counter {
     var __local_trie: tommy_trie_struct
 
     var __local_alloc: tommy_allocator_struct
@@ -2007,7 +1972,7 @@ pub fn test_trie() writes compare_counter {
 
 }
 
-pub fn test_trie_inplace() writes compare_counter {
+pub fn test_trie_inplace() -> Unit writes compare_counter {
     var __local_trie_inplace: tommy_trie_inplace_struct
 
     var __local_OBJ: *mut object_trie_inplace
@@ -2168,7 +2133,48 @@ pub fn main() -> i32 writes SEED, compare_counter {
 
 }
 
+impl tommy_node_struct {
+    pub fn test_list_order() {
+        let __param_list: *mut tommy_node_struct = (self as *const tommy_node_struct) as *mut tommy_node_struct
+        var __local_node: *mut tommy_node_struct
+
+        (__local_node = __param_list)
+
+        while (__local_node != null) {
+            if ((unsafe *__local_node).next != null) {
+                var __local_a: *const object = (((unsafe *__local_node).data as *const object))
+
+                var __local_b: *const object = (((unsafe *(*__local_node).next).data as *const object))
+
+                if ((unsafe *__local_a).value > (unsafe *__local_b).value) {
+                    abort()
+                }
+
+                var __ci_expr_logic_0: i32 = 0
+
+                if ((unsafe *__local_a).value == (unsafe *__local_b).value) {
+                    (__ci_expr_logic_0 = (if __local_a > __local_b: 1 else: 0))
+                }
+
+                if __ci_expr_logic_0 {
+                    abort()
+                }
+
+
+            }
+
+            (__local_node = (unsafe *__local_node).next)
+
+        }
+
+    }
+
+}
+
 let the_cache: List[u8] = [0; 16777216]
 var the_str: *const c_char = null
 var the_start: u64 = 0
 var the_count: u32 = 0
+fn START(s: *const c_char) {
+    unsafe { start(s) }
+}

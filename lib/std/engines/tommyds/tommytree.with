@@ -147,13 +147,13 @@ pub unsafe fn tommy_tree_remove_existing(__param_tree: *mut tommy_tree_struct, _
 }
 
 // contract: unproved:0:tommy_tree_foreach_node may write through it
-pub unsafe fn tommy_tree_foreach(__param_tree: *mut tommy_tree_struct, __param_func: unsafe extern "C" fn(*mut c_void) -> Unit) {
+pub unsafe fn tommy_tree_foreach(__param_tree: *mut tommy_tree_struct, __param_func: unsafe extern "C" fn(*mut c_void) -> Unit) -> Unit {
     tommy_tree_foreach_node((*__param_tree).root, Some(__param_func))
 
 }
 
 // contract: unproved:0:tommy_tree_foreach_arg_node may write through it,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn tommy_tree_foreach_arg(__param_tree: *mut tommy_tree_struct, __param_func: unsafe extern "C" fn(*mut c_void, *mut c_void) -> Unit, __param_arg: *mut c_void) {
+pub unsafe fn tommy_tree_foreach_arg(__param_tree: *mut tommy_tree_struct, __param_func: unsafe extern "C" fn(*mut c_void, *mut c_void) -> Unit, __param_arg: *mut c_void) -> Unit {
     tommy_tree_foreach_arg_node((*__param_tree).root, Some(__param_func), __param_arg)
 
 }
@@ -252,7 +252,7 @@ unsafe fn tommy_tree_move_right(__param_root: *mut tommy_node_struct, __param_no
 
 }
 
-// contract: stored-unknown:1,unproved:2:out-parameter written conditionally — stores an argument; ownership not modeled
+// contract: unproved:1:out-parameter written conditionally,unproved:2:out-parameter written conditionally
 unsafe fn tommy_tree_insert_node(__param_cmp: Option[unsafe extern "C" fn(*const c_void, *const c_void) -> i32], __param_root: *mut tommy_node_struct, __param_let_: *mut *mut tommy_node_struct) -> *mut tommy_node_struct {
     var __local_c: i32
 
@@ -282,7 +282,7 @@ unsafe fn tommy_tree_insert_node(__param_cmp: Option[unsafe extern "C" fn(*const
 
 }
 
-// contract: stored-unknown:1,stored-unknown:2,unproved:3:out-parameter a return before the write — stores an argument; ownership not modeled
+// contract: unproved:1:out-parameter written conditionally,stored-unknown:2,unproved:3:out-parameter a return before the write — stores an argument; ownership not modeled
 unsafe fn tommy_tree_remove_node(__param_cmp: Option[unsafe extern "C" fn(*const c_void, *const c_void) -> i32], __param_root: *mut tommy_node_struct, __param_data: *mut c_void, __param_let_: *mut *mut tommy_node_struct) -> *mut tommy_node_struct {
     var __local_c: i32
 

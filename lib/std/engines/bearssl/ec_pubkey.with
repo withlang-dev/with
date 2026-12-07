@@ -159,7 +159,7 @@ use std.engines.bearssl.ssl_hs_client
 use std.engines.bearssl.ssl_hs_server
 use std.engines.bearssl.ssl_hashes
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
@@ -374,7 +374,7 @@ pub unsafe fn br_ec_compute_pub(__param_impl_: *const br_ec_impl, __param_pk: *m
 }
 
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -590,7 +590,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -956,7 +956,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -968,7 +968,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1298,3 +1298,12 @@ unsafe fn br_ssl_engine_has_pld_to_send(__param_rc: *const br_ssl_engine_context
 }
 
 let POINT_LEN: List[u8] = [0, 43, 43, 43, 51, 51, 61, 61, 61, 73, 73, 105, 105, 145, 145, 41, 41, 41, 49, 49, 57, 57, 65, 65, 97, 133, 65, 97, 129, 32, 56]
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}

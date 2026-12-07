@@ -1,6 +1,6 @@
 // Migrated from C
 use std.engines.tommyds.defs
-use std.collections
+use std.collections.List
 
 fn tommy_ilog2_u32(__param_value: u32) -> u32 {
     return (((((__param_value as u32).clz() as i32) ^ (31 as i32)) as u32))
@@ -95,7 +95,7 @@ pub unsafe fn tommy_hash_u32(__param_init_val: u32, __param_void_key: *const c_v
 
         (__local_c = (__local_c +% tommy_le_uint32_read(((__local_key + ((8 as isize) as usize)) as *const c_void))))
 
-        loop {
+        do {
             (__local_a = (__local_a -% __local_c))
 
             (__local_a = (__local_a as u32) ^ (((((__local_c as u32) << (4 as u32)) as u32) | (((__local_c as u32) >> ((32 - 4) as u32)) as u32)) as u32))
@@ -132,10 +132,7 @@ pub unsafe fn tommy_hash_u32(__param_init_val: u32, __param_void_key: *const c_v
 
             (__local_b = (__local_b +% __local_a))
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
         (__local_key_len = (__local_key_len -% 12))
 
@@ -252,7 +249,7 @@ pub unsafe fn tommy_hash_u32(__param_init_val: u32, __param_void_key: *const c_v
 
     }
 
-    loop {
+    do {
         (__local_c = (__local_c as u32) ^ (__local_b as u32))
 
         (__local_c = (__local_c -% ((((__local_b as u32) << (14 as u32)) as u32) | (((__local_b as u32) >> ((32 - 14) as u32)) as u32))))
@@ -281,10 +278,7 @@ pub unsafe fn tommy_hash_u32(__param_init_val: u32, __param_void_key: *const c_v
 
         (__local_c = (__local_c -% ((((__local_b as u32) << (24 as u32)) as u32) | (((__local_b as u32) >> ((32 - 24) as u32)) as u32))))
 
-        if not (false) {
-            break
-        }
-    }
+    } while false
 
     return __local_c
 
@@ -318,7 +312,7 @@ pub unsafe fn tommy_hash_u64(__param_init_val: u64, __param_void_key: *const c_v
 
         (__local_c = (__local_c +% tommy_le_uint32_read(((__local_key + ((8 as isize) as usize)) as *const c_void))))
 
-        loop {
+        do {
             (__local_a = (__local_a -% __local_c))
 
             (__local_a = (__local_a as u32) ^ (((((__local_c as u32) << (4 as u32)) as u32) | (((__local_c as u32) >> ((32 - 4) as u32)) as u32)) as u32))
@@ -355,10 +349,7 @@ pub unsafe fn tommy_hash_u64(__param_init_val: u64, __param_void_key: *const c_v
 
             (__local_b = (__local_b +% __local_a))
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
         (__local_key_len = (__local_key_len -% 12))
 
@@ -475,7 +466,7 @@ pub unsafe fn tommy_hash_u64(__param_init_val: u64, __param_void_key: *const c_v
 
     }
 
-    loop {
+    do {
         (__local_c = (__local_c as u32) ^ (__local_b as u32))
 
         (__local_c = (__local_c -% ((((__local_b as u32) << (14 as u32)) as u32) | (((__local_b as u32) >> ((32 - 14) as u32)) as u32))))
@@ -504,10 +495,7 @@ pub unsafe fn tommy_hash_u64(__param_init_val: u64, __param_void_key: *const c_v
 
         (__local_c = (__local_c -% ((((__local_b as u32) << (24 as u32)) as u32) | (((__local_b as u32) >> ((32 - 24) as u32)) as u32))))
 
-        if not (false) {
-            break
-        }
-    }
+    } while false
 
     return ((__local_c as u64) +% (((__local_b as u64) << (32 as u32)) as u64))
 
@@ -603,7 +591,7 @@ pub unsafe fn tommy_strhash_u32(__param_init_val: u32, __param_void_key: *const 
 
         (__local_c = (__local_c +% __local_v))
 
-        loop {
+        do {
             (__local_a = (__local_a -% __local_c))
 
             (__local_a = (__local_a as u32) ^ (((((__local_c as u32) << (4 as u32)) as u32) | (((__local_c as u32) >> ((32 - 4) as u32)) as u32)) as u32))
@@ -640,16 +628,13 @@ pub unsafe fn tommy_strhash_u32(__param_init_val: u32, __param_void_key: *const 
 
             (__local_b = (__local_b +% __local_a))
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
         (__local_key = __local_key + ((12 as isize) as usize))
 
     }
 
-    loop {
+    do {
         (__local_c = (__local_c as u32) ^ (__local_b as u32))
 
         (__local_c = (__local_c -% ((((__local_b as u32) << (14 as u32)) as u32) | (((__local_b as u32) >> ((32 - 14) as u32)) as u32))))
@@ -678,10 +663,7 @@ pub unsafe fn tommy_strhash_u32(__param_init_val: u32, __param_void_key: *const 
 
         (__local_c = (__local_c -% ((((__local_b as u32) << (24 as u32)) as u32) | (((__local_b as u32) >> ((32 - 24) as u32)) as u32))))
 
-        if not (false) {
-            break
-        }
-    }
+    } while false
 
     return __local_c
 

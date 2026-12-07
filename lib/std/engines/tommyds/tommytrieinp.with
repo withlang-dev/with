@@ -70,7 +70,7 @@ fn tommy_haszero_u32(__param_value: u32) -> i32 {
 }
 
 // contract: receiver-mut:tommy_trie_inplace_struct,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn tommy_trie_inplace_insert(__param_trie_inplace: *mut tommy_trie_inplace_struct, __param_node: *mut tommy_trie_inplace_node_struct, __param_data: *mut c_void, __param_key: u64) {
+pub unsafe fn tommy_trie_inplace_insert(__param_trie_inplace: *mut tommy_trie_inplace_struct, __param_node: *mut tommy_trie_inplace_node_struct, __param_data: *mut c_void, __param_key: u64) -> Unit {
     var __local_let_ptr: *mut *mut tommy_trie_inplace_node_struct
 
     var __local_i: u32
@@ -258,7 +258,7 @@ unsafe fn trie_inplace_bucket_insert(__param_shift: u32, __param_let_ptr: *mut *
 
 }
 
-// contract: unproved:1:out-parameter read before the write,stored-unknown:2 — stores an argument; ownership not modeled
+// contract: unproved:1:out-parameter read before the write,unproved:2:returns a pointer loaded from the parameter
 unsafe fn trie_inplace_bucket_remove(__param_shift: u32, __param_let_ptr: *mut *mut tommy_trie_inplace_node_struct, __param_remove: *mut tommy_trie_inplace_node_struct, __param_key: u64) -> *mut tommy_trie_inplace_node_struct {
     var __local_shift = __param_shift
     var __local_let_ptr = __param_let_ptr

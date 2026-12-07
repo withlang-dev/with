@@ -315,7 +315,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -531,7 +531,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -731,7 +731,7 @@ unsafe fn br_ssl_client_forget_session(__param_cc: *mut br_ssl_client_context_) 
 var __static_br_ssl_server_init_full_rsa_suites: [u16; 19] = [0xCCA8, 0xC02F, 0xC030, 0xC027, 0xC028, 0xC013, 0xC014, 0x009C, 0x009D, 0xC09C, 0xC09D, 0xC0A0, 0xC0A1, 0x003C, 0x003D, 0x002F, 0x0035, 0xC012, 0x000A]
 var __static_br_ssl_server_init_full_rsa_hashes: [*const br_hash_class_; 6] = [(&raw const br_md5_vtable as *const br_hash_class_), (&raw const br_sha1_vtable as *const br_hash_class_), (&raw const br_sha224_vtable as *const br_hash_class_), (&raw const br_sha256_vtable as *const br_hash_class_), (&raw const br_sha384_vtable as *const br_hash_class_), (&raw const br_sha512_vtable as *const br_hash_class_)]
 // contract: unproved:0:NULL is an accepted argument,stored-unknown:1,stored-unknown:3 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_server_init_full_rsa(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_rsa_private_key) {
+pub unsafe fn br_ssl_server_init_full_rsa(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_rsa_private_key) -> Unit {
 
 
     var __local_id: i32
@@ -948,7 +948,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -960,7 +960,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1287,4 +1287,14 @@ unsafe fn br_ssl_engine_has_pld_to_send(__param_rc: *const br_ssl_engine_context
     return __ci_expr_logic_0
 
 
+}
+
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
 }

@@ -1,6 +1,6 @@
 // std.engines.bearssl.defs — shared definitions for migrated PCRE2
 use std.option
-use std.collections
+use std.collections.List
 use rt.rt_core
 
 pub fn is_alpha(__with_c: i32) -> bool {
@@ -903,10 +903,10 @@ pub let br_aes_pwr8_BLOCK_SIZE: i32 = 16
 pub let br_des_tab_BLOCK_SIZE: i32 = 8
 pub let br_des_ct_BLOCK_SIZE: i32 = 8
 pub let BR_HASH_OID_SHA1: *const u8 = ("\x05+\x0e\x03\x02\x1a" as *const u8)
-pub let BR_HASH_OID_SHA224: *const u8 = ("\t`\x86H\x01e\x03\x04\x02\x04" as *const u8)
-pub let BR_HASH_OID_SHA256: *const u8 = ("\t`\x86H\x01e\x03\x04\x02\x01" as *const u8)
-pub let BR_HASH_OID_SHA384: *const u8 = ("\t`\x86H\x01e\x03\x04\x02\x02" as *const u8)
-pub let BR_HASH_OID_SHA512: *const u8 = ("\t`\x86H\x01e\x03\x04\x02\x03" as *const u8)
+pub let BR_HASH_OID_SHA224: *const u8 = (c"\t`\x86H\x01e\x03\x04\x02\x04".ptr as *const u8)
+pub let BR_HASH_OID_SHA256: *const u8 = (c"\t`\x86H\x01e\x03\x04\x02\x01".ptr as *const u8)
+pub let BR_HASH_OID_SHA384: *const u8 = (c"\t`\x86H\x01e\x03\x04\x02\x02".ptr as *const u8)
+pub let BR_HASH_OID_SHA512: *const u8 = (c"\t`\x86H\x01e\x03\x04\x02\x03".ptr as *const u8)
 pub fn BR_RSA_KBUF_PRIV_SIZE[T](size: T) -> T {
     (5 * ((size + 15) >> 4))
 }
@@ -1196,15 +1196,6 @@ pub let BR_MAX_EC_SIZE: i32 = 528
 pub let BR_CLANG: i32 = 1
 pub let BR_CLANG_3_8: i32 = 1
 pub let BR_CLANG_3_7: i32 = 1
-pub fn GE[T](x: T, y: T) -> u32 {
-    NOT(GT(y, x))
-}
-pub fn LT(x: u32, y: u32) -> u32 {
-    GT(y, x)
-}
-pub fn LE[T](x: T, y: T) -> u32 {
-    NOT(GT(x, y))
-}
 pub fn MUL[T](x: T, y: T) -> u64 {
     ((x as u64) * (y as u64))
 }

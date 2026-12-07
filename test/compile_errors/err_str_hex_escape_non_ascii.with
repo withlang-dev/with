@@ -1,0 +1,13 @@
+//! expect-error: non-ASCII hex escape '\x80'
+//! expect-error: non-ASCII hex escape '\xff'
+//! expect-error: non-ASCII hex escape '\xc3'
+
+// §29.7: `\x80`..`\xFF` is a compile-time error in `str` literals (`"..."`,
+// `f"..."`, `"""..."""`), while `c"..."` accepts arbitrary raw bytes.
+
+fn main:
+    let ok_cstr = c"\x80\xff"
+    let s1 = "\x80"
+    let s2 = f"hi \xff"
+    let s3 = """\xc3\xa9"""
+    print(f"{ok_cstr.len()} {s1} {s2} {s3}")

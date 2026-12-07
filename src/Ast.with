@@ -3300,8 +3300,8 @@ pub fn ast_validate_string_literal(content: &str, is_fstring: bool, is_cstr: boo
                 let lo = ast_hex_digit_value(content[i + 3] as i32)
                 if hi < 0 or lo < 0:
                     return "invalid hex escape sequence '\\x" ++ content.slice(i + 2, i + 4) ++ "': expected two hexadecimal digits"
-                // Wave 6: flip to compile error once bearssl/tommyds D112 re-promotion is approved
-                // (when `not is_cstr and hi * 16 + lo >= 0x80`, reject naming `\u{...}`, `[0x80u8, ...]`, `c"..."`).
+                if not is_cstr and hi * 16 + lo >= 0x80:
+                    return "non-ASCII hex escape '\\x" ++ content.slice(i + 2, i + 4) ++ "' is not allowed in UTF-8 str literal (use '\\u{...}' for Unicode scalar values, '[0x80u8, ...]' for raw bytes, or 'c\"...\"' for raw C bytes)"
                 i += 4
                 continue
             if esc == 'u':

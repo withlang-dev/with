@@ -77,7 +77,7 @@ pub unsafe fn tommy_hashtable_done(__param_hashtable: *mut tommy_hashtable_struc
 }
 
 // contract: receiver-mut:tommy_hashtable_struct,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn tommy_hashtable_insert(__param_hashtable: *mut tommy_hashtable_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void, __param_hash: u64) {
+pub unsafe fn tommy_hashtable_insert(__param_hashtable: *mut tommy_hashtable_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void, __param_hash: u64) -> Unit {
     var __local_pos: u64 = ((((__param_hash as u64) & ((*__param_hashtable).bucket_mask as u64)) as u64))
 
     tommy_list_insert_tail(((&raw const ((*__param_hashtable).bucket[__local_pos]) as *const *mut tommy_node_struct) as *mut *mut tommy_node_struct), __param_node, __param_data)
@@ -149,7 +149,7 @@ pub unsafe fn tommy_hashtable_search(__param_hashtable: *mut tommy_hashtable_str
 
 }
 
-// contract: receiver-mut:tommy_hashtable_struct,unproved:1:out-parameter read before the write
+// contract: receiver-mut:tommy_hashtable_struct,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn tommy_hashtable_remove_existing(__param_hashtable: *mut tommy_hashtable_struct, __param_node: *mut tommy_node_struct) -> *mut c_void {
     var __local_pos: u64 = (((((*__param_node).index as u64) & ((*__param_hashtable).bucket_mask as u64)) as u64))
 

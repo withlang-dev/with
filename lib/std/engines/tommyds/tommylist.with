@@ -1,6 +1,6 @@
 // Migrated from C
 use std.engines.tommyds.defs
-use std.collections
+use std.collections.List
 
 fn tommy_ilog2_u32(__param_value: u32) -> u32 {
     return (((((__param_value as u32).clz() as i32) ^ (31 as i32)) as u32))
@@ -130,7 +130,7 @@ pub unsafe fn tommy_list_insert_tail_not_empty(__param_head: *mut tommy_node_str
 }
 
 // contract: unproved:0:out-parameter read before the write,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn tommy_list_insert_head(__param_list: *mut *mut tommy_node_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void) {
+pub unsafe fn tommy_list_insert_head(__param_list: *mut *mut tommy_node_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void) -> Unit {
     var __local_head: *mut tommy_node_struct = tommy_list_head(__param_list)
 
     if (__local_head != null) {
@@ -144,7 +144,7 @@ pub unsafe fn tommy_list_insert_head(__param_list: *mut *mut tommy_node_struct, 
 }
 
 // contract: unproved:0:out-parameter read before the write,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn tommy_list_insert_tail(__param_list: *mut *mut tommy_node_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void) {
+pub unsafe fn tommy_list_insert_tail(__param_list: *mut *mut tommy_node_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void) -> Unit {
     var __local_head: *mut tommy_node_struct = tommy_list_head(__param_list)
 
     if (__local_head != null) {
@@ -211,7 +211,7 @@ pub unsafe fn tommy_list_concat(__param_first: *mut *mut tommy_node_struct, __pa
 }
 
 // contract: unproved:0:out-parameter written conditionally
-pub unsafe fn tommy_list_sort(__param_list: *mut *mut tommy_node_struct, __param_cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> i32) {
+pub unsafe fn tommy_list_sort(__param_list: *mut *mut tommy_node_struct, __param_cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> i32) -> Unit {
     var __local_chain: tommy_chain_struct
 
     var __local_head: *mut tommy_node_struct
@@ -306,7 +306,7 @@ pub unsafe fn tommy_chain_concat(__param_first_tail: *mut tommy_node_struct, __p
 }
 
 // contract: receiver-mut:tommy_chain_struct,unproved:1:read only
-pub unsafe fn tommy_chain_merge(__param_first: *mut tommy_chain_struct, __param_second: *mut tommy_chain_struct, __param_cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> i32) {
+pub unsafe fn tommy_chain_merge(__param_first: *mut tommy_chain_struct, __param_second: *mut tommy_chain_struct, __param_cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> i32) -> Unit {
     var __local_first_i: *mut tommy_node_struct = (*__param_first).head
 
     var __local_second_i: *mut tommy_node_struct = (*__param_second).head
@@ -350,7 +350,7 @@ pub unsafe fn tommy_chain_merge(__param_first: *mut tommy_chain_struct, __param_
 }
 
 // contract: receiver-mut:tommy_chain_struct,unproved:1:read only
-pub unsafe fn tommy_chain_merge_degenerated(__param_first: *mut tommy_chain_struct, __param_second: *mut tommy_chain_struct, __param_cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> i32) {
+pub unsafe fn tommy_chain_merge_degenerated(__param_first: *mut tommy_chain_struct, __param_second: *mut tommy_chain_struct, __param_cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> i32) -> Unit {
     if (__param_cmp(((*(*__param_first).tail).data as *const c_void), ((*(*__param_second).head).data as *const c_void)) <= 0) {
         tommy_chain_concat((*__param_first).tail, (*__param_second).head)
 
@@ -373,7 +373,7 @@ pub unsafe fn tommy_chain_merge_degenerated(__param_first: *mut tommy_chain_stru
 
 }
 
-// contract: unproved:0:mutated through a pointer to no corpus record,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+// contract: unproved:0:mutated through a pointer to no corpus record,unproved:1:out-parameter read before the write,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn tommy_list_set(__param_list: *mut *mut tommy_node_struct, __param_head: *mut tommy_node_struct, __param_tail: *mut tommy_node_struct) {
     ((*__param_head).prev = __param_tail)
 

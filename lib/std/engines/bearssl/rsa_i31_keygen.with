@@ -305,7 +305,7 @@ extern fn br_rsa_i32_oaep_decrypt(__param_dig: *const br_hash_class_, __param_la
 extern fn br_rsa_i62_oaep_encrypt(__param_rnd: *mut *const br_prng_class_, __param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_pk: *const br_rsa_public_key, __param_dst: *mut c_void, __param_dst_max_len: u64, __param_src: *const c_void, __param_src_len: u64) -> u64
 extern fn br_rsa_i62_oaep_decrypt(__param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_sk: *const br_rsa_private_key, __param_data: *mut c_void, __param_len: *mut u64) -> u32
 extern fn br_rsa_i15_keygen(__param_rng_ctx: *mut *const br_prng_class_, __param_sk: *mut br_rsa_private_key, __param_kbuf_priv: *mut c_void, __param_pk: *mut br_rsa_public_key, __param_kbuf_pub: *mut c_void, __param_size: u32, __param_pubexp: u32) -> u32
-// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2,unproved:3:out-parameter written conditionally,stored-unknown:4 — stores an argument; ownership not modeled
+// contract: unproved:0:read only,unproved:1:out-parameter written conditionally,stored-unknown:2,unproved:3:out-parameter written conditionally,stored-unknown:4 — stores an argument; ownership not modeled
 pub unsafe fn br_rsa_i31_keygen(__param_rng: *mut *const br_prng_class_, __param_sk: *mut br_rsa_private_key, __param_kbuf_priv: *mut c_void, __param_pk: *mut br_rsa_public_key, __param_kbuf_pub: *mut c_void, __param_size: u32, __param_pubexp: u32) -> u32 {
     return br_rsa_i31_keygen_inner(__param_rng, __param_sk, __param_kbuf_priv, __param_pk, __param_kbuf_pub, __param_size, __param_pubexp, br_i31_modpow_opt)
 
@@ -321,7 +321,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -537,7 +537,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -903,7 +903,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -915,7 +915,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1242,4 +1242,14 @@ unsafe fn br_ssl_engine_has_pld_to_send(__param_rc: *const br_ssl_engine_context
     return __ci_expr_logic_0
 
 
+}
+
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
 }
