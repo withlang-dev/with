@@ -1474,6 +1474,12 @@ type Sema {
     gen_for_each_syms: HashMap[i32, i32, Minted],
     gen_for_each_sigs: HashMap[i32, i32, Minted],
     gen_for_each_monos: HashMap[i32, i32, Minted],
+    // Per-monomorphization `for x in gen:` facts keyed by (contextual_sig_idx, node).
+    gen_for_elem_types_by_sig: HashMap[i64, i32, Minted],
+    gen_for_body_types_by_sig: HashMap[i64, i32, Minted],
+    gen_for_each_syms_by_sig: HashMap[i64, i32, Minted],
+    gen_for_each_sigs_by_sig: HashMap[i64, i32, Minted],
+    gen_for_each_monos_by_sig: HashMap[i64, i32, Minted],
     // D65 (§13.5): the element type Sema bound each loop's pattern to — keyed
     // by the NK_FOR node, and a comprehension clause's by its iterable node.
     // MIR reads it; it re-derived one from the iterable's type.
@@ -2630,6 +2636,10 @@ type Sema {
     current_fn_param_storage_origins: List[i32], // the subset of those whose own storage the returned view may point into
     current_fn_param_view_nodes: List[i32], // representative return/view node for escape_view diagnostics
     current_fn_sig_idx: i32,           // sig index of current function (-1 if not in a fn body)
+    current_contextual_sig_idx: i32,   // sig index of enclosing function/monomorphization (preserved inside capturing closures)
+    // §11.2b: explicit result-only type argument nodes supplied at the active call site.
+    pending_explicit_call_type_args: List[i32],
+    pending_explicit_call_type_arg_callee: i32,
     current_fn_variadic: i32,          // 1 while checking a `...` definition body (never a closure in it)
     recording_propagated_effect: i32,
     // #912/D178: the for-desugar demands `next()` with the iterable standing in
@@ -3960,6 +3970,11 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
     let gen_for_each_syms = sema_new_map_i32_i32()
     let gen_for_each_sigs = sema_new_map_i32_i32()
     let gen_for_each_monos = sema_new_map_i32_i32()
+    let gen_for_elem_types_by_sig = sema_new_map_i64_i32()
+    let gen_for_body_types_by_sig = sema_new_map_i64_i32()
+    let gen_for_each_syms_by_sig = sema_new_map_i64_i32()
+    let gen_for_each_sigs_by_sig = sema_new_map_i64_i32()
+    let gen_for_each_monos_by_sig = sema_new_map_i64_i32()
     let for_elem_types = sema_new_map_i32_i32()
     let for_iter_fn_syms = sema_new_map_i32_i32()
     let for_iter_sigs = sema_new_map_i32_i32()
@@ -4327,6 +4342,11 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         gen_for_each_syms,
         gen_for_each_sigs,
         gen_for_each_monos,
+        gen_for_elem_types_by_sig,
+        gen_for_body_types_by_sig,
+        gen_for_each_syms_by_sig,
+        gen_for_each_sigs_by_sig,
+        gen_for_each_monos_by_sig,
         for_elem_types,
         for_iter_fn_syms,
         for_iter_sigs,
@@ -4901,6 +4921,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         current_fn_param_storage_origins: [],
         current_fn_param_view_nodes: [],
         current_fn_sig_idx: -1,
+        current_contextual_sig_idx: -1,
+        pending_explicit_call_type_args: [],
+        pending_explicit_call_type_arg_callee: 0,
         current_fn_variadic: 0,
         recording_propagated_effect: 0,
         iter_next_receiver_derived: 0,
@@ -12095,6 +12118,10 @@ impl Sema:
         if ast.kind(node as NodeId) != NodeKind.NK_FN_DECL:
             return false
         let parsed = ast.get_data0(node as NodeId)
+        if ast.impl_default_fn_impl(node) != 0:
+            let def_sem = fn_decl_semantic_symbol(node, parsed)
+            if def_sem == sym or pool_resolve_symbol(def_sem) == target:
+                return true
         let source_name = extract_decl_name_after(node, "fn")
         if source_name.len() > 0:
             if source_name == target:
@@ -12171,6 +12198,46 @@ impl Sema:
                     return true
                 return false
         false
+
+    fn has_gen_for_elem_for_sig(sig_idx: i32, node: i32) -> bool:
+        if sig_idx >= 0 and gen_for_elem_types_by_sig.contains(sema_pair_key(sig_idx, node)):
+            return true
+        gen_for_elem_types.contains(node)
+
+    fn gen_for_elem_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if gen_for_elem_types_by_sig.contains(k):
+                return gen_for_elem_types_by_sig.get(k).unwrap()
+        gen_for_elem_types.get(node).unwrap()
+
+    fn gen_for_body_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if gen_for_body_types_by_sig.contains(k):
+                return gen_for_body_types_by_sig.get(k).unwrap()
+        gen_for_body_types.get(node).unwrap()
+
+    fn gen_for_each_sym_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if gen_for_each_syms_by_sig.contains(k):
+                return gen_for_each_syms_by_sig.get(k).unwrap()
+        gen_for_each_syms.get(node).unwrap()
+
+    fn gen_for_each_sig_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if gen_for_each_sigs_by_sig.contains(k):
+                return gen_for_each_sigs_by_sig.get(k).unwrap()
+        gen_for_each_sigs.get(node).unwrap()
+
+    fn gen_for_each_mono_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if gen_for_each_sigs_by_sig.contains(k):
+                return gen_for_each_monos_by_sig.get(k) ?? 0
+        gen_for_each_monos.get(node) ?? 0
 
     mut fn register_generic_fn_node(sym: i32, node: i32):
         for i in 0..generic_fn_candidate_syms.len():

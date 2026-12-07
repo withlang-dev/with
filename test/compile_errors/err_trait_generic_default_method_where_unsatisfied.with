@@ -1,0 +1,21 @@
+//! expect-check-fail: does not implement trait 'Display'
+
+trait Pairable:
+    fn base(self: &Self) -> i32
+    fn tagged[U](self: &Self, u: U) -> str where U: Display:
+        f"{self.base()}:{u}"
+
+type Holder {
+    n: i32,
+}
+
+impl Pairable for Holder:
+    fn base() -> i32: self.n
+
+type NoDisp {
+    v: i32,
+}
+
+fn main:
+    let h = Holder { n: 42 }
+    let _ = h.tagged(NoDisp { v: 1 })

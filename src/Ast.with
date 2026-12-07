@@ -872,11 +872,14 @@ type AstPoolState {
     // NK_COPY_ARG nodes that require a .clone() call (type is Clone-only, not Copy)
     copy_arg_needs_clone: HashMap[i32, i32, Minted],   // node → 1
     // A trait's default method body as one impl's own nodes
-    // (clone_default_method_bodies): the impl, the trait's body, the copy.
+    // (clone_default_method_bodies): the impl, the trait's body, the copy,
+    // and (when the default method is generic) its synthesized NK_FN_DECL.
     default_body_clone_impls: List[i32],
     default_body_clone_origins: List[i32],
     default_body_clones: List[i32],
+    default_body_clone_fn_nodes: List[i32],
     default_body_clone_index: HashMap[i64, i32, Minted],   // (impl, trait body) → index
+    default_fn_impl_nodes: HashMap[i32, i32, Minted],      // synthesized fn_node → impl_node
     // D61: type symbols whose Debug impl the compiler generated (a derive,
     // an `error` declaration). `:?` formats them with the generated form.
     generated_debug_type_syms: List[i32],
@@ -1065,7 +1068,9 @@ fn AstPool.new -> AstPool:
             default_body_clone_impls: [],
             default_body_clone_origins: [],
             default_body_clones: [],
+            default_body_clone_fn_nodes: [],
             default_body_clone_index: [:],
+            default_fn_impl_nodes: [:],
             generated_debug_type_syms: [],
             frozen: 0,
         }
@@ -1826,6 +1831,17 @@ impl AstPool:
     fn impl_default_body(impl_node: i32, body: i32) -> i32:
         let index = state.default_body_clone_index.get((impl_node as i64) * 4294967296 + body as i64)
         if index.is_some(): state.default_body_clones[index.unwrap()] else: body
+
+    fn impl_default_fn_node(impl_node: i32, body: i32) -> i32:
+        let index = state.default_body_clone_index.get((impl_node as i64) * 4294967296 + body as i64)
+        if index.is_some():
+            let idx = index.unwrap()
+            if idx < state.default_body_clone_fn_nodes.len():
+                return state.default_body_clone_fn_nodes[idx]
+        0
+
+    fn impl_default_fn_impl(fn_node: i32) -> i32:
+        state.default_fn_impl_nodes.get(fn_node) ?? 0
 
     fn default_body_clone_count(): state.default_body_clones.len()
     fn default_body_clone_origin(index: i32) -> i32: state.default_body_clone_origins[index]

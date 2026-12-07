@@ -1,0 +1,19 @@
+//! expect-check-fail: may outlive its origin
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+gen fn bad_local_res() -> &Res:
+    let r = Res { id: 1 }
+    yield &r
+
+fn gather_gen[T, G: Gen[T]](g: G) -> List[T]:
+    var out: List[T] = []
+    for x in g:
+        out.push(x)
+    out
+
+fn main:
+    let xs = gather_gen(bad_local_res())
+    print(f"{xs.len()}")

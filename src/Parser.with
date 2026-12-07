@@ -3371,9 +3371,6 @@ impl Parser:
                 advance()
                 method_body = parse_braced_body()
 
-            if m_tp_count > 0 and method_body != 0:
-                emit_error("generic default methods on traits are not supported yet; use an `extend` block or free function instead")
-
             method_names.push(mname)
             method_param_starts.push(params_start)
             method_param_counts.push(param_count)

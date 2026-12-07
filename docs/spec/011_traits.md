@@ -94,11 +94,123 @@ Each `where` constraint's subject is a type parameter `T` in scope, a concrete
 type in scope (such as `where Pair: Describable`), or the built-in unary type
 operator `Materialized[T]` (§3.8b) applied to a type parameter `T` in scope,
 and its right-hand side names one or more known traits (joined by `+`,
-introducing no new type parameters). Unknown types, type parameters, or traits
-produce compile errors. All `where` bounds — including
-`where Materialized[T]: Trait` — are checked eagerly at every call or
-instantiation site after substituting `T` and evaluating `Materialized[T]`,
-never deferred to body monomorphization.
+introducing no new type parameters). Parameterized trait bounds — whether
+written inline (`C: Trait[Args...]`) or in a `where` clause (`where C:
+Trait[Args...]`), including on a method's own type parameter inside a generic
+`impl` or `extend` block — may use any type expression formed from types and
+type parameters in scope and `Materialized[...]` as trait arguments (for
+example, `C: MyFromIter[Materialized[T]]`). Unknown types, type parameters, or
+traits in either the subject or any trait argument produce compile errors. All
+inline and `where` bounds — including `where Materialized[T]: Trait` and all
+substituted trait arguments of parameterized trait bounds — are checked eagerly
+at every call or instantiation site after substituting type parameters and
+evaluating `Materialized[...]`, never by trait name alone and never deferred to
+body monomorphization.
+
+### 11.2b Explicit Type Arguments at Calls and Bare-Constructor Completion
+
+A call to a generic function, method, or pipeline stage (`f[A...](...)`,
+`x.m[A...](...)`, `x |> m[A...](...)`, or `x |> m[A...]`) may supply explicit
+type arguments for the callee's **result-only type parameters** — those type
+parameters declared on the function or method that are not determined by the
+receiver, the value arguments, or their trait bounds — matched positionally in
+declaration order:
+
+```
+fn convert[T, C: FromVal[T]](x: T) -> C:
+    C.wrap(x)
+
+fn into_coll[T, I: Iter[T], C: MyFromIter[T]](src: I) -> C:
+    C.my_from_iter(src)
+
+let a = convert[Boxed[i32]](42i32)              // T = i32, C = Boxed[i32]
+let b = into_coll[Ring[i32]](xs.into_iter())    // T = i32, I = ListIntoIter[i32], C = Ring[i32]
+let c = world |> query[Position, Velocity]()    // binds both result-only parameters
+```
+
+When every type parameter of the callee is determined by the call's operands
+(for example, `id[i32](42)` on `fn id[T](x: T) -> T`), explicit type arguments
+are rejected: With infers operand-determined type parameters without ceremony.
+Supplying the wrong number of explicit type arguments for the callee's
+result-only type parameters is a compile error. Individual APIs may also forbid
+explicit type arguments where the language provides another canonical spelling
+(notably `str.parse`, §15.5).
+
+**Bare-constructor completion:** In an explicit type argument at a call (free
+call, method call, or pipeline stage), the caller may name a generic type
+constructor `Target` without its type arguments (for example, `convert[Boxed](42)`,
+`into_coll[Ring](xs)`, `xs.to[Ring]()`, or `xs |> collect[List]()`) whenever
+the corresponding type parameter `P` carries a parameterized trait bound
+`P: Trait[Args...]` (inline or in a `where` clause):
+
+1. **Bind operands first:** All operand-determined type parameters (from the
+   receiver, value arguments, and their trait bounds) and any concrete explicit
+   type arguments at the same call are bound first, and every `Materialized[...]`
+   expression inside `P`'s trait bounds is evaluated.
+2. **Unify all `impl`s of the trait for that type:** Under coherence (§11.4),
+   the compiler searches **all impls of `Trait` for `Target`** across the
+   program (not merely those in import scope, so adding or removing a `use`
+   never changes which type a call completes to) whose target type is an
+   instantiation of `Target` (`Target[U_1, ..., U_m]`, concrete or generic) and
+   unifies each `impl` header's `Trait[ImplArgs...]` against the substituted
+   `Trait[Args...]`. If `P` carries multiple parameterized trait bounds, the
+   selected `impl`s must agree on `Target`'s type arguments.
+3. **Unique complete solution:** Exactly one matching `impl` header is required,
+   and it must determine every non-defaulted type parameter of `Target` (any
+   trailing defaulted type parameter not fixed by the `impl` header takes its
+   declared default).
+4. **Eager bound checking:** The completed concrete type `Target[T_1, ..., T_m]`
+   is substituted for `P`, and every inline and `where` bound on the matched
+   `impl` as well as on the callee is checked eagerly at the call site.
+
+```
+extend[T] Iter[T]:
+    pub move fn to[C: MyFromIter[Materialized[T]]]() -> C: ...
+
+let boxed = convert[Boxed](42i32)  // Boxed completed to Boxed[i32] via impl[T] FromVal[T] for Boxed[T]
+let ring = xs.to[Ring]()           // Ring completed to Ring[i32] via impl[E] MyFromIter[E] for Ring[E]
+let views = into_coll[Ring](xs)    // Ring completed to Ring[&i32] via impl[E] MyFromIter[E] for Ring[E]
+```
+
+**Where bare-constructor completion is NOT permitted:** Bare generic type
+constructors without type arguments are permitted **only** in explicit type
+arguments at a call (above) and in collection-literal binding annotations
+(`let w: List = [1, 2, 3]`, §4.3c rule 1). They are rejected in every other
+type position: general `let`/`var`/`const`/`global` type annotations, struct
+and enum field declarations, function and method parameter and return
+signatures, `impl` and `extend` headers, `as` casts, and nested inside another
+type argument (`f[Option[List]]()`).
+
+**Failure cases:** All four failure modes are rejected eagerly at the call site:
+
+1. **`P` carries no parameterized trait bound** (for example, `fn make[C]() -> C`
+   called as `make[List]()`):
+   ```
+   error: cannot complete bare generic type constructor 'List' for type parameter 'C': 'C' has no parameterized trait bound to determine its type arguments
+     = help: specify full type arguments (e.g. 'List[T]') or constrain 'C' with a parameterized trait bound
+   ```
+2. **No matching `impl` header** (for example, `convert[PairBox](42i32)` where
+   `PairBox` implements `FromVal[(K, V)]`, not `FromVal[i32]`):
+   ```
+   error: cannot complete bare generic type constructor 'PairBox' for bound 'C: FromVal[i32]': no matching 'impl FromVal[i32] for PairBox[...]' found
+     = note: available implementation: impl[K, V] FromVal[(K, V)] for PairBox[K, V]
+   ```
+3. **Multiple matching `impl` headers (ambiguous completion)** (for example,
+   `impl Convert[i32] for Wrap[i32]` and `impl Convert[i32] for Wrap[f64]` both
+   match `Convert[i32]`):
+   ```
+   error: ambiguous bare generic type constructor 'Wrap' for bound 'C: Convert[i32]': multiple matching implementations found
+     = note: candidate 1: impl Convert[i32] for Wrap[i32]
+     = note: candidate 2: impl Convert[i32] for Wrap[f64]
+     = help: specify full type arguments explicitly (e.g. 'Wrap[i32]')
+   ```
+4. **Unconstrained type parameter on `Target`** (for example,
+   `impl[T, Tag] FromVal[T] for TaggedBox[T, Tag]` leaves `Tag` undetermined
+   when unified against `FromVal[i32]`):
+   ```
+   error: cannot complete bare generic type constructor 'TaggedBox' for bound 'C: FromVal[i32]': type parameter 'Tag' is not determined by 'impl[T, Tag] FromVal[T] for TaggedBox[T, Tag]'
+     = help: specify full type arguments explicitly (e.g. 'TaggedBox[...]')
+   ```
 
 ### 11.3 Static Dispatch by Default
 
@@ -383,10 +495,14 @@ concrete type.
 ### 11.6 Feature Scope (v1.0)
 
 Supported: generic type parameters, optional bounds, multiple bounds,
-default methods, async methods in traits, `where` clauses (including unary
-`where Materialized[T]: Trait`, checked eagerly at call/instantiation sites),
-constrained trait extensions (`extend[T] Trait[T]:`), blanket impls, associated
-types (with bounds and single-hop projections), view-type impls, sealed traits.
+default methods (including generic default methods), async methods in traits,
+parameterized trait bounds and `where` clauses (including unary
+`where Materialized[T]: Trait` and `Materialized[T]` inside trait bound
+arguments, checked eagerly with all substituted trait arguments at
+call/instantiation sites), explicit result-only call type arguments with
+bare-constructor completion (§11.2b), constrained trait extensions
+(`extend[T] Trait[T]:`), blanket impls, associated types (with bounds and
+single-hop projections), view-type impls, sealed traits.
 
 Not supported in v1.0: multi-hop associated type projections (`T.A.B`),
 associated type equality constraints (`T: Trait[Assoc = U]`), `dyn Trait`

@@ -1,0 +1,11 @@
+use bare_ctor_coherence.box_type.MyBox
+
+pub trait Pack[T]:
+    fn pack(x: T) -> Self
+
+impl[T] Pack[T] for MyBox[T]:
+    fn pack(x: T) -> MyBox[T]:
+        MyBox { value: x }
+
+pub fn pack_as[T, C: Pack[T]](x: T) -> C:
+    C.pack(x)

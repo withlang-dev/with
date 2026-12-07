@@ -1,0 +1,19 @@
+//! expect-check-fail: no matching 'impl FromVal[i32] for PairBox[...]' found
+
+trait FromVal[T]:
+    fn wrap(x: T) -> Self
+
+type PairBox[K, V] {
+    k: K,
+    v: V,
+}
+
+impl[K, V] FromVal[(K, V)] for PairBox[K, V]:
+    fn wrap(x: (K, V)) -> PairBox[K, V]:
+        PairBox { k: x.0, v: x.1 }
+
+fn convert[T, C: FromVal[T]](x: T) -> C:
+    C.wrap(x)
+
+fn main:
+    let _ = convert[PairBox](42i32)

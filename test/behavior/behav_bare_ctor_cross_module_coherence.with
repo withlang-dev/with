@@ -1,0 +1,11 @@
+//! expect-stdout: boxed=42
+
+// §11.2b coherence: `Pack` and its `impl[T] Pack[T] for MyBox[T]` live in
+// another module and are NOT imported here; bare-constructor completion still
+// finds the impl program-wide under coherence.
+use bare_ctor_coherence.box_type.MyBox
+use bare_ctor_coherence.traits.pack_as
+
+fn main:
+    let b = pack_as[MyBox](42i32)
+    print(f"boxed={b.value}")

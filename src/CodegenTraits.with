@@ -605,6 +605,7 @@ impl Codegen:
         let method_count = trait_method_counts[trait_idx]
         for mi in 0..method_count:
             let method_idx = method_start + mi
+            if (trait_method_flags[method_idx] / FnFlags.GEN) % 2 == 1: continue
             let method_sym = codegen_sema_sym_for(trait_method_names[method_idx])
             // A generic override may not have an LLVM function yet. Its
             // declaration still overrides the default, just as in Sema.

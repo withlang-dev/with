@@ -1,0 +1,7 @@
+//! expect-check-fail: has no parameterized trait bound to determine its type arguments
+
+fn make[C]() -> C:
+    panic("unreachable")
+
+fn main:
+    let _ = make[List]()

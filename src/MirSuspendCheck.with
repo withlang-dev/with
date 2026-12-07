@@ -1240,7 +1240,7 @@ fn last_use_type_can_hold_view(sema: &Sema, tid: i32, from_normal_call: bool) ->
         if tk == TypeKind.TY_STR:
             return false
         let sg = sema.std_generic_of(resolved as i32)
-        if sg == StdGeneric.List or sg == StdGeneric.HashMap or sg == StdGeneric.HashSet or sg == StdGeneric.BTreeMap or sg == StdGeneric.BTreeSet:
+        if (sg == StdGeneric.List or sg == StdGeneric.HashMap or sg == StdGeneric.HashSet or sg == StdGeneric.BTreeMap or sg == StdGeneric.BTreeSet) and not sema.type_is_ephemeral_value(resolved as i32):
             return false
     true
 

@@ -529,6 +529,7 @@ arbitrary statements and `goto` (§13.5a, §13.5b).
   - [§11.1 Definition and Implementation](011_traits.md#111-definition-and-implementation)
   - [§11.2 Generic Bounds](011_traits.md#112-generic-bounds)
   - [§11.2a `where` Clauses](011_traits.md#112a-where-clauses)
+  - [§11.2b Explicit Type Arguments at Calls and Bare-Constructor Completion](011_traits.md#112b-explicit-type-arguments-at-calls-and-bare-constructor-completion)
   - [§11.3 Static Dispatch by Default](011_traits.md#113-static-dispatch-by-default)
   - [§11.4 Coherence (Orphan Rules)](011_traits.md#114-coherence-orphan-rules)
   - [§11.5 Async Methods in Traits](011_traits.md#115-async-methods-in-traits)

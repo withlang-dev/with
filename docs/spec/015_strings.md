@@ -400,7 +400,8 @@ let n: i32 = line.parse() ?? 0    // None on bad text
 A type is not called with text and is not a pipeline stage:
 `i32("42")` and `"42" |> i32` are errors that name `"42" as i32`.
 No type argument is written on `parse`: `text.parse[i32]()` is an
-error that names `text as i32`.
+error that names `text as i32` (explicitly excluded from §11.2b so
+`as` remains the single explicit-target spelling for text conversion).
 
 **The whole text is the value.** Nothing is trimmed and nothing is
 left over: `" 42" as i32` and `"42abc" as i32` fail. A value the

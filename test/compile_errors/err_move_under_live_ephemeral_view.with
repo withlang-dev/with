@@ -1,0 +1,32 @@
+//! expect-check-fail: cannot mutate `xs` while `r4` is a live view into it
+
+// Consuming a non-Copy `List[Res]` via `xs.into_iter()` (implicit move) while
+// `r4: Ring[&Res]` holds live views into `xs` must be rejected (§21.1 Rule 2).
+
+resource type Res { id: i32 }
+
+trait MyFromIter[T]:
+    fn my_from_iter[I: Iter[T]](src: I) -> Self
+
+type Ring[E] {
+    data: List[E],
+}
+
+impl[E] MyFromIter[E] for Ring[E]:
+    fn my_from_iter[I: Iter[E]](src: I) -> Ring[E]:
+        var out: List[E] = []
+        var cur = src
+        while true:
+            match cur.next():
+                None => break
+                Some(x) => out.push(x)
+        Ring { data: out }
+
+fn into_coll[T, I: Iter[T], C: MyFromIter[T]](src: I) -> C:
+    C.my_from_iter(src)
+
+fn main:
+    let xs: List[Res] = [Res { id: 10 }, Res { id: 20 }]
+    let r4 = into_coll[Ring](xs)
+    let r5 = into_coll[Ring](xs.into_iter())
+    print(f"{r4.data[0].id} {r5.data[0].id}")
