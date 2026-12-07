@@ -1,0 +1,12 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin 's'
+
+// §3.8: coercing a local `str` to `[]u8` preserves its borrow origin, so
+// returning the view escapes the local and is rejected.
+
+fn bad_escape() -> []u8:
+    let s = "hi" ++ "!"
+    s
+
+fn main:
+    let b = bad_escape()
+    print(b.len())

@@ -473,6 +473,20 @@ Text too long to print whole is cut short in the message.
 The integer and floating-point types implement `Parse`. A program's
 type does by `impl Parse for T`.
 
+### 15.6 Text from Raw Bytes
+
+Raw bytes (`[]u8`, `[]mut u8`, `List[u8]`, `[u8; N]`) carry no UTF-8 guarantee
+and do not convert with `as` (D204): `bytes as str` is a compile-time error
+that names `str.from_utf8`, `str.from_utf8_view`, and `str.from_utf8_lossy`.
+Decoding is always explicit:
+
+- `str.from_utf8(bytes: []u8) -> Result[str, Utf8Error]` validates UTF-8 and
+  returns an owned `str`, or `Err(.InvalidAt(offset))`.
+- `str.from_utf8_view(bytes: []u8) -> Result[&str, Utf8Error]` validates UTF-8
+  and borrows `bytes` as `&str` without copying.
+- `str.from_utf8_lossy(bytes: []u8) -> str` replaces every ill-formed sequence
+  with `U+FFFD` into an owned `str`.
+
 *§15.7 Output Functions moved to `docs/spec/stdlib/output-functions.md`.*
 
 *§15.8 Regular Expressions moved to `docs/spec/stdlib/regular-expressions.md`.*

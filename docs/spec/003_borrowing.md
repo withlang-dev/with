@@ -435,6 +435,8 @@ generator may likewise satisfy an independently established `Iter[To]` or
 `Gen[To]` bound whose element type differs by D139 or `Materialized[T]`
 (§13.5).
 
+A `str` or `&str` also satisfies a demanded read-only byte slice `[]u8` (such as a `[]u8` parameter), supplying a read-only view of its UTF-8 bytes and length with the string's borrow origin; the reverse conversion from `[]u8` to `str` never applies implicitly (§15.6).
+
 An owned-value demand is established independently by:
 
 1. an explicit binding, assignment, cast, field, element, or declared return

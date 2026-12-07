@@ -1,0 +1,10 @@
+//! expect-check-fail: wrong argument type in call to 'takes_str'
+
+// §3.8: the reverse conversion from `[]u8` to `str` never applies implicitly.
+
+fn takes_str(s: str):
+    print(s)
+
+fn main:
+    let b: []u8 = "hi"
+    takes_str(b)

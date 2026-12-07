@@ -13695,9 +13695,10 @@ impl MirBuilder:
         // the place into a fat-pointer view. Never materialize the collection —
         // no header copy, no drop schedule (the lower_for_iter_ref discipline);
         // the caller's binding keeps sole ownership across the call.
-        if (sema.slice_coerce_args.get(arg_node).copied() ?? 0) == SLICE_COERCE_STR_BYTES:
-            // §16.2b.8: a `str` at a contract's input buffer is `s as []u8`.
-            let bytes = lower_cast(arg_node, expected_ty, arg_node)
+        if sema.str_to_byte_slice_nodes.contains(arg_node):
+            // §3.8: `str` / `&str` coerced to a read-only `[]u8` parameter;
+            // `lower_expr` converts the lowered string without consuming it.
+            let bytes = lower_expr(arg_node)
             expected_type = saved_expected
             return bytes
         if sema.slice_coerce_args.contains(arg_node):
@@ -17690,6 +17691,22 @@ impl MirBuilder:
         // owned type via `Finalize[T].finalize()`.
         if node > 0 and op >= 0 and sema.finalize_demand_nodes.contains(node):
             op = lower_finalize_demand(op, node)
+        // §3.8: Sema decided this `str` / `&str` coerces to a demanded read-only `[]u8`.
+        if node > 0 and op >= 0 and sema.str_to_byte_slice_nodes.contains(node):
+            let slice_ty = concrete_type(sema.str_to_byte_slice_nodes.get(node).unwrap())
+            let span = ast.get_start(node as NodeId)
+            var src_ty = operand_type(op)
+            if src_ty == 0 or src_ty == sema.ty_void as i32:
+                src_ty = expr_type(node)
+            let src_res = sema.resolve_alias(src_ty as TypeId)
+            if sema.get_type_kind(src_res) == TypeKind.TY_REF:
+                let pointee = sema.get_type_d0(src_res) as i32
+                let ref_place = materialize_operand(op, src_ty, span)
+                op = body.new_operand(OperandKind.OK_COPY, new_deref_place(ref_place))
+                src_ty = pointee
+            if body.operand_kinds[op] == OperandKind.OK_MOVE:
+                op = body.new_operand(OperandKind.OK_COPY, body.operand_d0[op])
+            op = lower_value_cast(op, src_ty, slice_ty, span)
         // D271 (§12.4, A1): Sema decided this callable adapts its parameters
         // to the demanded callable signature by D139.
         if has_adapt and op >= 0:
@@ -17734,6 +17751,8 @@ impl MirBuilder:
                     sema_ty = concrete_type(sema.value_to_option_nodes.get(node).unwrap())
                 else if sema.finalize_demand_nodes.contains(node):
                     sema_ty = concrete_type(sema.finalize_demand_nodes.get(node).unwrap())
+                else if sema.str_to_byte_slice_nodes.contains(node):
+                    sema_ty = concrete_type(sema.str_to_byte_slice_nodes.get(node).unwrap())
                 else if has_adapt:
                     sema_ty = concrete_type(callable_adaptation(node).expected_fn_ty)
                 else if has_iter_adapt:

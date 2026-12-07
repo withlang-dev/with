@@ -8,3 +8,7 @@
 | `"literal"` | `&str` | when type context is `&str`, zero-cost static ref |
 | `str` | `CString` | `.to_cstring()` (appends NUL) |
 | `CString` | `CStr` | `.as_cstr()` |
+| `str` / `&str` | `[]u8` | implicit at `[]u8` demand (§3.8), `s as []u8`, or `.as_bytes()` (infallible zero-copy view) |
+| `[]u8` | `Result[str, Utf8Error]` | `str.from_utf8(bytes)` (validates UTF-8, owned; `bytes as str` is a compile error, D204) |
+| `[]u8` | `Result[&str, Utf8Error]` | `str.from_utf8_view(bytes)` (validates UTF-8, zero-copy) |
+| `[]u8` | `str` | `str.from_utf8_lossy(bytes)` (replaces ill-formed UTF-8 with `U+FFFD`) |

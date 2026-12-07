@@ -1,0 +1,16 @@
+//! expect-check-fail: str.from_utf8
+//! expect-check-fail: str.from_utf8_view
+//! expect-check-fail: str.from_utf8_lossy
+
+// §15.6 (D204): raw byte sequences carry no UTF-8 guarantee and do not convert
+// with `as`; `bytes as str` fails naming `str.from_utf8`, `str.from_utf8_view`,
+// and `str.from_utf8_lossy`.
+
+fn main:
+    let xs: List[u8] = [104, 105]
+    let b: []u8 = xs[0..2]
+    let s1 = b as str
+    let s2 = xs as String
+    let arr: [u8; 2] = [104, 105]
+    let s3 = arr as str
+    print(f"{s1}{s2}{s3}")

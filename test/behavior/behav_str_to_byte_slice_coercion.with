@@ -1,0 +1,48 @@
+//! expect-stdout: 5 2 3 4
+//! expect-stdout: 2 104 105 3 97
+//! expect-stdout: 5 2
+//! expect-stdout: 2 3 2
+//! expect-stdout: hello
+
+// §3.8: `str` and `&str` coerce to a demanded read-only byte slice `[]u8`
+// wherever `[]u8` is demanded (parameter, binding, return, struct field,
+// assignment, pipeline), preserving the string's borrow origin and never
+// binding an unknown generic type parameter.
+
+type Packet ephemeral {
+    data: []u8,
+}
+
+fn send_bytes(data: []u8) -> i64: data.len()
+
+fn through_view(s: &str) -> i64: send_bytes(s)
+
+fn view_bytes(s: &str) -> []u8: s
+
+fn static_bytes() -> []u8: "ok"
+
+fn id[T](x: T) -> T: x
+
+fn main:
+    let s = "hi"
+    let tmp = s ++ "!"
+    print(f"{send_bytes("hello")} {send_bytes(s)} {send_bytes(s ++ "!")} {through_view("four")}")
+
+    let v: []u8 = s
+    let lit_v: []u8 = "abc"
+    print(f"{v.len()} {v[0]} {v[1]} {lit_v.len()} {lit_v[0]}")
+
+    let from_param = view_bytes("hello")
+    let from_static = static_bytes()
+    print(f"{from_param.len()} {from_static.len()}")
+
+    let p = Packet { data: s }
+    var cur: []u8 = "abc"
+    let before_len = cur.len()
+    cur = s
+    let piped = s |> send_bytes
+    print(f"{p.data.len()} {before_len} {piped}")
+
+    // Generic parameter T stays str, never coerced to []u8.
+    let kept: str = id("hello")
+    print(kept)
