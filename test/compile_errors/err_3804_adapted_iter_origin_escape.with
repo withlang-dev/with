@@ -1,0 +1,18 @@
+//! expect-check-fail: outlive
+// #3804 (§13.5): an adapted iterator preserves the inner iterator's
+// ephemerality and borrow origins, rejecting escape of local `ys`.
+
+fn id_iter[I: Iter[str]](src: I) -> I: src
+
+fn bad_escape_chain():
+    let xs: List[str] = [f"a", f"b"]
+    let ys: List[str] = [f"c", f"d"]
+    xs.into_iter() |> chain(ys)
+
+fn bad_escape_id():
+    let ys: List[str] = [f"c", f"d"]
+    id_iter(ys)
+
+fn main:
+    let _ = bad_escape_chain()
+    let _ = bad_escape_id()

@@ -1,0 +1,33 @@
+//! expect-check-fail: type 'i32' does not implement trait 'Iter'
+//! expect-check-fail: rs.into_iter()
+//! expect-check-fail: NotAColl
+// #3804 (§13.5, Brief C Edit 2): multi-step calls (C.1 observation -> #3804
+// element adaptation -> §11.2b bare-constructor completion) report the FIRST
+// step that failed.
+
+resource type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+trait MyFromIter[T]:
+    fn my_from_iter[I: Iter[T]](src: I) -> Self
+
+type NotAColl[T] { val: T }
+
+fn collect_strs_into[C: MyFromIter[str], I: Iter[str]](src: I) -> C:
+    C.my_from_iter(src)
+
+fn collect_res_into[C: MyFromIter[Res], I: Iter[Res]](src: I) -> C:
+    C.my_from_iter(src)
+
+fn main:
+    // Step 1 fails: 42i32 is not iterable (must fail on Step 1, NOT NotAColl!)
+    let _s1 = collect_strs_into[NotAColl](42i32)
+
+    // Step 1 succeeds (observes &Res), Step 2 fails (&Res cannot adapt to Res; must name rs.into_iter(), NOT NotAColl!)
+    let rs: List[Res] = [Res { id: 1 }]
+    let _s2 = collect_res_into[NotAColl](rs)
+
+    // Step 1 & Step 2 succeed (observes &str -> adapts to str), Step 3 fails (NotAColl does not implement MyFromIter[str])
+    let xs: List[str] = [f"a"]
+    let _s3 = collect_strs_into[NotAColl](xs)
