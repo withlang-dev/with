@@ -377,16 +377,38 @@ fn suspend_build_local_closure_bodies(body: &MirBody, body_by_fn: &HashMap[i32, 
             si = si + 1
             continue
         let rv = body.stmt_d1[si]
-        if rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+        if rv < 0 or rv >= body.rval_kinds.len():
             si = si + 1
             continue
-        let src_op = body.rval_d0[rv]
-        if src_op < 0 or src_op >= body.operand_kinds.len() or body.operand_kinds[src_op] != OperandKind.OK_CONSTANT:
-            si = si + 1
-            continue
-        let const_id = body.operand_d0[src_op]
-        if const_id >= 0 and const_id < body.const_kinds.len() and body.const_kinds[const_id] == ConstKind.CK_CLOSURE:
-            out[local] = suspend_body_index_for_sym(body_by_fn, body.const_d1[const_id])
+        let rk = body.rval_kinds[rv]
+        if rk == RvalueKind.RK_USE:
+            let src_op = body.rval_d0[rv]
+            if src_op >= 0 and src_op < body.operand_kinds.len():
+                let ok = body.operand_kinds[src_op]
+                if ok == OperandKind.OK_CONSTANT:
+                    let const_id = body.operand_d0[src_op]
+                    if const_id >= 0 and const_id < body.const_kinds.len() and body.const_kinds[const_id] == ConstKind.CK_CLOSURE:
+                        out[local] = suspend_body_index_for_sym(body_by_fn, body.const_d1[const_id])
+                else if ok == OperandKind.OK_MOVE or ok == OperandKind.OK_COPY:
+                    let src_place = body.operand_d0[src_op]
+                    if src_place >= 0 and src_place < body.place_locals.len() and body.place_proj_counts[src_place] == 0:
+                        let src_local = body.place_locals[src_place]
+                        if src_local >= 0 and src_local < local_count and out[src_local] >= 0:
+                            out[local] = out[src_local]
+        else if rk == RvalueKind.RK_AGGREGATE:
+            let fid = body.rval_d1[rv]
+            if fid >= 0 and fid < body.agg_field_starts.len():
+                let fstart = body.agg_field_starts[fid]
+                let fcount = body.agg_field_counts[fid]
+                for fi in 0..fcount:
+                    let fop = body.agg_field_operands[fstart + fi]
+                    if fop >= 0 and fop < body.operand_kinds.len() and (body.operand_kinds[fop] == OperandKind.OK_MOVE or body.operand_kinds[fop] == OperandKind.OK_COPY):
+                        let fplace = body.operand_d0[fop]
+                        if fplace >= 0 and fplace < body.place_locals.len() and body.place_proj_counts[fplace] == 0:
+                            let flocal = body.place_locals[fplace]
+                            if flocal >= 0 and flocal < local_count and out[flocal] >= 0:
+                                out[local] = out[flocal]
+                                break
         si = si + 1
     out
 

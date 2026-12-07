@@ -1,0 +1,9 @@
+//! expect-check-fail: FromIter
+// Wave 5C (§13.6, D274): element comprehension targeting a non-FromIter type
+// fails cleanly with a diagnostic naming FromIter.
+
+type NotAColl { x: i32 }
+
+fn main:
+    let xs: List[i32] = [1, 2, 3]
+    let _bad: NotAColl = [x for x in xs]

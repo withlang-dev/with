@@ -1,8 +1,6 @@
-//! expect-error: element comprehension requires List, HashSet, or BTreeSet expected type
+//! expect-error: comprehension target type 'i32' does not implement 'FromIter[isize]'
 
-// A comprehension bound to a non-collection expected type is rejected with the
-// comprehension-specific diagnostic. (This fixture previously pinned "type
-// mismatch in binding" — an accident of the #629 dangling-else parser bug that
-// made the intended diagnostic's else-arm dead code in SemaCheck.)
+// A comprehension bound to a non-FromIter expected type is rejected with a
+// diagnostic naming FromIter (§13.6, D274).
 fn main:
     let _bad: i32 = [x for x in 0..3]

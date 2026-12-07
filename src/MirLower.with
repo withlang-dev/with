@@ -72,7 +72,9 @@ const GEN_LOOP_DONE: i32 = 0
 const GEN_LOOP_RETURN: i32 = 1
 const GEN_LOOP_ERR_RETURN: i32 = 2
 const GEN_LOOP_CANCEL: i32 = 3
-const GEN_LOOP_LABEL_BASE: i32 = 4
+const GEN_LOOP_LABEL_BASE: i32 = 5
+// Comprehension consumer early-stop code (between GEN_LOOP_CANCEL and GEN_LOOP_LABEL_BASE).
+fn gen_loop_comp_stop_code() -> i32: 4
 
 // How a gen-loop closure's exit to a label outside it continues in the
 // owning frame (MirBuilder.gen_loop_exit_kinds).
@@ -308,6 +310,10 @@ type MirBuilder ephemeral {
     // capture of it — while lowering a gen fn's body; -1 elsewhere. A
     // `yield e` is a call of it.
     gen_body_local: i32,
+    // §13.6 (D274): the `yield_body: fn(Elem) -> bool` parameter of a
+    // comprehension's push closure (or an inner gen-clause closure's capture
+    // of it); -1 elsewhere.
+    comp_yield_local: i32,
     // D69: set while lowering the body of `for x in g` over a Gen[T] as the
     // closure `g.each` calls (lower_for_gen); -1 elsewhere. The closure stops
     // the generator by returning false. What the enclosing frame must then do
@@ -448,6 +454,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         pipeline_receiver_override_place: -1,
         implicit_iter_arg_active: 0,
         gen_body_local: -1,
+        comp_yield_local: -1,
         gen_loop_flag_local: -1,
         gen_loop_ret_local: -1,
         gen_loop_ret_ty: 0,
@@ -1751,6 +1758,10 @@ impl MirBuilder:
         // the reverse local-drop order: a loop body's borrowed local must die
         // before the temporary iterable that owns it. Defers run before this
         // cleanup. Keep every record for sibling paths that may continue.
+        // Mark every emitted drop as an unwind drop (#2570) so a later sibling
+        // unwind path in the same statement never misreads this terminating
+        // return's drop as a move on the continuing path.
+        let drop_start = body.stmt_count()
         var i = drop_local_ids.len() - 1
         var temp = stmt_temp_locals.len() - 1
         while temp >= 0:
@@ -1765,6 +1776,9 @@ impl MirBuilder:
         while i >= 0:
             emit_drop_entry(drop_local_ids[i], drop_kinds[i])
             i = i - 1
+        for si in drop_start..body.stmt_count():
+            if body.stmt_kinds[si] == StmtKind.Drop:
+                unwind_drop_stmt_ids.insert(si as i32)
 
     mut fn emit_defers_for_return(): emit_defers_for_range(0, defer_nodes.len())
 
@@ -9033,22 +9047,17 @@ impl MirBuilder:
 
     // D69 (§13.4, §13.6, #1727): a comprehension clause over a Gen[T] runs
     // the rest of the comprehension — its filter, the later clauses and the
-    // leaf that adds to the collection — as the closure `each` calls, like
-    // the body of `for x in g`. A comprehension consumes the whole
-    // generator, so the closure answers false only for an exit of the
-    // enclosing function (`?`, cancellation), through the flag. The
-    // collection being built is the closure's capture of the frame's local.
+    // leaf that yields into `FromIter.from_gen`'s body — as the closure `each`
+    // calls, like the body of `for x in g`.
     mut fn lower_comprehension_gen(comp_node: i32, clause_index: i32, out_place: i32, out_elem_ty: i32, pat_or_sym: i32, iter_expr: i32) -> Unit:
         let elem_ty: i32 = sema.gen_for_elem_for_sig(contextual_fact_sig_idx, iter_expr)
-        let out_local = mir_place_plain_local(body, out_place)
-        if out_local < 0:
-            sema_phase_bug(f"BUG: a comprehension's collection is not a local place (node {comp_node})")
+        if comp_yield_local < 0:
+            sema_phase_bug(f"BUG: a comprehension gen clause has no yield body local (node {comp_node})")
         let gen_op = lower_expr(iter_expr)
         let flag_local = new_gen_loop_flag()
         let child = begin_gen_loop_closure(iter_expr, flag_local)
-        let child_out_local = child.add_protocol_capture(out_local, local_type(out_local), pool.intern(f"$gencomp_out${iter_expr}"))
+        child.comp_yield_local = child.add_protocol_capture(comp_yield_local, local_type(comp_yield_local), pool.intern(f"$gencomp_yield${iter_expr}"))
         let item_local = child.add_gen_loop_item(elem_ty, iter_expr)
-        let child_out_place = child.place_for_local(child_out_local)
 
         let more_bb = child.new_block()
         child.push_scope()
@@ -9072,7 +9081,7 @@ impl MirBuilder:
         let pass_move_state = child.save_move_state()
         let pass_reset_mark = child.reset_mark()
         let leaf_frame = child.push_stmt_temp_frame()
-        child.lower_comprehension_next_or_push(comp_node, clause_index + 1, child_out_place, out_elem_ty)
+        child.lower_comprehension_next_or_push(comp_node, clause_index + 1, -1, out_elem_ty)
         child.finish_stmt_temp_frame(leaf_frame)
         if clause_filter != 0:
             child.flush_pending_resets_from(pass_reset_mark)
@@ -9086,6 +9095,46 @@ impl MirBuilder:
         child.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
         child.pop_scope_inline()
         finish_gen_loop(iter_expr, gen_op, flag_local, child)
+
+    // §13.6 (D274): the push closure `fn(fn(Elem) -> bool)` that drives a
+    // comprehension's clauses and yields each element into `FromIter.from_gen`.
+    mut fn begin_comp_push_closure(comp_node: i32, flag_local: i32, push_fn_ty: i32, yield_body_ty: i32) -> MirBuilder:
+        let i32_ty = sema.ty_i32 as i32
+        let ret_ty = fn_return_type()
+        let ret_slot = if not fn_returns_value(): -1 else if gen_loop_flag_local >= 0: gen_loop_ret_local else: 0
+        let capture_syms = []
+        let capture_sources = []
+        for ci in 0..sema.closure_capture_summary_count(comp_node):
+            let sym = mir_symbol_for_pool(sema, pool, sema.closure_capture_summary_sym(comp_node, ci))
+            let source = closure_capture_source(sym, comp_node, ci)
+            if source.value_ty == 0 and sema.type_needs_drop_frozen(source.capture_ty) != 0:
+                body.mark_local_ever_moved(source.local)
+            capture_syms.push(sym)
+            capture_sources.push(source)
+        let body_local = gen_body_local
+        let child = MirBuilder.init(sema, ast, pool, fresh_anonymous_body_sym("$comppush$", comp_node))
+        child.contextual_fact_sig_idx = contextual_fact_sig_idx
+        child.body.instance_sym = body.instance_sym
+        child.body.anonymous_type = push_fn_ty
+        child.body.local_type_ids[0] = sema.ty_void as i32
+        child.push_scope()
+        for (ci, cap_sym) in capture_syms.enumerate():
+            child.bind_capture(cap_sym, capture_sources[ci])
+        child.gen_loop_flag_local = child.add_protocol_capture(flag_local, i32_ty, pool.intern(f"$comppush_flag${comp_node}"))
+        if ret_slot >= 0:
+            child.gen_loop_ret_local = child.add_protocol_capture(ret_slot, ret_ty, pool.intern(f"$comppush_ret${comp_node}"))
+        child.gen_loop_ret_ty = ret_ty
+        if body_local >= 0:
+            child.gen_body_local = child.add_protocol_capture(body_local, local_type(body_local), pool.intern(f"$comppush_genbody${comp_node}"))
+        let n_caps = child.body.anonymous_capture_sources.len()
+        let capture_count = n_caps as i32
+        child.body.anonymous_capture_count = capture_count
+        let yield_local = child.body.new_local(yield_body_ty, 1, pool.intern(f"$comppush_yield${comp_node}"), 1)
+        child.body.push_stmt(child.cur_bb, StmtKind.StorageLive, yield_local, 0, ast.get_start(comp_node as NodeId))
+        child.schedule_drop(yield_local, DropKind.DK_VALUE)
+        child.comp_yield_local = yield_local
+        child.body.n_params = capture_count + 1
+        child
 
     // The owning frame's flag for one gen loop: what the loop body's closure
     // tells this frame to do once `each` returns (GEN_LOOP_*).
@@ -9158,9 +9207,9 @@ impl MirBuilder:
         let used_codes = child.gen_loop_used_codes
         let exit_labels = mir_clone_i32_list(child.gen_loop_exit_labels)
         let exit_kinds = mir_clone_i32_list(child.gen_loop_exit_kinds)
-        child.body = mir_mark_last_use_holds(child.sema, move child.body)
-        var finished = LoweredFunction { body: move child.body, anonymous_bodies: move child.anonymous_bodies }
-        anonymous_bodies.push(move finished.body)
+        child.body = mir_mark_last_use_holds(child.sema, child.body)
+        var finished = LoweredFunction { body: child.body, anonymous_bodies: child.anonymous_bodies }
+        anonymous_bodies.push(finished.body)
         while finished.anonymous_bodies.len() > 0:
             anonymous_bodies.push(finished.anonymous_bodies.pop().unwrap())
 
@@ -9219,6 +9268,14 @@ impl MirBuilder:
             let code = codes[ai]
             if code == GEN_LOOP_CANCEL:
                 emit_cancelled_return()
+            else if code == gen_loop_comp_stop_code():
+                emit_pending_resets_since(0, 0, 0)
+                emit_defers_for_return()
+                emit_drops_for_return()
+                if body.local_type_ids[0] == sema.ty_bool as i32:
+                    terminate_fn_return(gen_loop_comp_stop_code())
+                else:
+                    terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
             else if code == GEN_LOOP_RETURN or code == GEN_LOOP_ERR_RETURN:
                 emit_pending_resets_since(0, 0, 0)
                 if code == GEN_LOOP_ERR_RETURN:
@@ -9455,57 +9512,93 @@ impl MirBuilder:
         moved
 
     mut fn lower_comprehension_leaf(comp_node: i32, out_place: i32, out_elem_ty: i32):
+        if comp_yield_local < 0:
+            sema_phase_bug(f"BUG: comprehension leaf lowered without yield body (node {comp_node})")
+        let span = ast.get_start(comp_node as NodeId)
+        var value_op: i32 = 0
         if ast.kind(comp_node as NodeId) == NodeKind.NK_MAP_COMPREHENSION:
             let comp_start = ast.get_data0(comp_node as NodeId)
             let key_expr = ast.get_extra(comp_start)
             let val_expr = ast.get_extra(comp_start + 1)
-            let target_ty = expr_type(comp_node)
-            let resolved = sema.resolve_alias(target_ty as TypeId)
+            let pair_r = sema.resolve_alias(out_elem_ty as TypeId)
             var key_ty: i32 = 0
-            var val_ty = out_elem_ty
-            if sema.get_type_kind(resolved) == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_arg_count(resolved as i32) >= 2:
-                key_ty = sema.get_generic_inst_arg(resolved as i32, 0)
-                val_ty = sema.get_generic_inst_arg(resolved as i32, 1)
+            var val_ty: i32 = 0
+            if sema.get_type_kind(pair_r) == TypeKind.TY_TUPLE and sema.get_type_d1(pair_r) == 2:
+                let te_s = sema.get_type_d0(pair_r)
+                key_ty = concrete_type(sema.type_extra[te_s])
+                val_ty = concrete_type(sema.type_extra[te_s + 1])
             let saved_expected2 = expected_type
             if key_ty > 0:
                 expected_type = key_ty
-            // #1736: the key and the value move into the map as an element
-            // moves into a List. Left unregistered, the last iteration's
-            // `f"k{i}"` key was also dropped at the comprehension's end —
-            // the map freed it again (DOUBLE FREE).
-            let key_raw = lower_expr(key_expr)
+            // #1736: the key and the value move into the yielded pair as an
+            // element moves into FromIter.from_gen.
+            var key_raw = lower_expr(key_expr)
+            let key_src_ty = operand_type(key_raw)
+            if key_ty > 0 and key_src_ty > 0 and not sema.types_identical(key_src_ty, key_ty):
+                key_raw = lower_value_cast(key_raw, key_src_ty, key_ty, ast.get_start(key_expr as NodeId))
             let key_op = move_into_comprehension_output(key_raw, key_ty)
             if val_ty > 0:
                 expected_type = val_ty
             else:
                 expected_type = saved_expected2
-            let val_raw = lower_expr(val_expr)
+            var val_raw = lower_expr(val_expr)
+            let val_src_ty = operand_type(val_raw)
+            if val_ty > 0 and val_src_ty > 0 and not sema.types_identical(val_src_ty, val_ty):
+                val_raw = lower_value_cast(val_raw, val_src_ty, val_ty, ast.get_start(val_expr as NodeId))
             let val_op = move_into_comprehension_output(val_raw, val_ty)
             expected_type = saved_expected2
-            let target_base = literal_target_base_sym(target_ty)
-            if is_btreemap_base_sym(target_base):
-                emit_btree_map_insert(out_place, key_op, val_op, key_expr)
-                return
-            emit_map_insert(out_place, key_op, val_op, 0, ast.get_start(key_expr as NodeId))
-            return
-
-        let expr = ast.get_data0(comp_node as NodeId)
-        let saved_expected = expected_type
-        if out_elem_ty > 0 and out_elem_ty != sema.ty_void:
-            expected_type = out_elem_ty
-        let elem_raw = lower_expr(expr)
-        let elem_op = move_into_comprehension_output(elem_raw, out_elem_ty)
-        expected_type = saved_expected
-        let comp_ty = expr_type(comp_node)
-        let target_base = literal_target_base_sym(comp_ty)
-        if is_btreeset_base_sym(target_base):
-            emit_btree_set_insert(out_place, elem_op, expr)
-            return
-        if target_base == sema.syms.hashset:
-            let unit_op = unit_operand()
-            emit_map_insert(out_place, elem_op, unit_op, 1, ast.get_start(expr as NodeId))
+            let pair_local = new_temp(out_elem_ty)
+            let pair_place = place_for_local(pair_local)
+            let fields = [key_op, val_op]
+            let names = [0, 0]
+            let fid = body.new_agg_fields(fields, names)
+            let rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, fid, 0)
+            body.push_stmt(cur_bb, StmtKind.Assign, pair_place, rv, span)
+            value_op = operand_for_place(pair_place, out_elem_ty)
+            consume_moved_operand(value_op)
         else:
-            emit_list_push(out_place, elem_op, ast.get_start(expr as NodeId))
+            let expr = ast.get_data0(comp_node as NodeId)
+            let saved_expected = expected_type
+            if out_elem_ty > 0 and out_elem_ty != sema.ty_void:
+                expected_type = out_elem_ty
+            var elem_raw = lower_expr(expr)
+            let elem_src_ty = operand_type(elem_raw)
+            if out_elem_ty > 0 and elem_src_ty > 0 and not sema.types_identical(elem_src_ty, out_elem_ty):
+                elem_raw = lower_value_cast(elem_raw, elem_src_ty, out_elem_ty, ast.get_start(expr as NodeId))
+            let elem_op = move_into_comprehension_output(elem_raw, out_elem_ty)
+            expected_type = saved_expected
+            let yielded_local = new_temp(out_elem_ty)
+            let yielded_place = place_for_local(yielded_local)
+            assign_operand_to_place(yielded_place, elem_op, ast.get_start(expr as NodeId))
+            value_op = operand_for_place(yielded_place, out_elem_ty)
+            consume_moved_operand(value_op)
+
+        let yield_args = [value_op]
+        let args_id = body.new_call_args(yield_args)
+        body.set_call_ast_node(args_id, comp_node)
+        let yield_place = place_for_local(comp_yield_local)
+        let yield_op = body.new_operand(OperandKind.OK_COPY, yield_place)
+        let more_local = new_temp(sema.ty_bool as i32)
+        let more_place = place_for_local(more_local)
+        let after_call = new_block()
+        terminate_with_span(TermKind.TK_CALL, yield_op, args_id, more_place, after_call, span)
+        switch_to(after_call)
+        let resume_bb = new_block()
+        let stop_bb = new_block()
+        let vals = [0i64]
+        let targets = [stop_bb as i32]
+        let table = body.new_switch_table(vals, targets)
+        let more_op = body.new_operand(OperandKind.OK_COPY, more_place)
+        terminate(TermKind.TK_SWITCH_INT, more_op, table, resume_bb, 0)
+        switch_to(stop_bb)
+        emit_pending_resets_since(0, 0, 0)
+        emit_defers_for_return()
+        emit_drops_for_return()
+        if body.local_type_ids[0] == sema.ty_bool as i32:
+            terminate_fn_return(gen_loop_comp_stop_code())
+        else:
+            terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+        switch_to(resume_bb)
 
     fn comprehension_clause_start(comp_node: i32) -> i32:
         if ast.kind(comp_node as NodeId) == NodeKind.NK_MAP_COMPREHENSION:
@@ -9981,33 +10074,123 @@ impl MirBuilder:
 
         lower_comprehension_generic_iter(comp_node, clause_index, out_place, out_elem_ty, pat_or_sym, iter_expr, iter_ty)
 
+    // §13.6 (D274): every element & map comprehension lowers through
+    // `C.from_gen(__CompGen[Elem] { push })` with zero hardcoded target dispatch.
     mut fn lower_array_comprehension(comp_node: i32) -> i32:
-        let out_ty = expr_type(comp_node)
-        if out_ty == 0 or out_ty == sema.ty_void:
+        if not sema.has_comp_from_gen_for_sig(contextual_fact_sig_idx, comp_node):
             mark_unsupported()
             return unit_operand()
-        let out_base = literal_target_base_sym(out_ty)
-        var elem_ty: i32 = 0
-        let out_resolved = sema.resolve_alias(out_ty as TypeId)
-        if sema.get_type_kind(out_resolved) == TypeKind.TY_GENERIC_INST:
-            if sema.get_generic_inst_arg_count(out_resolved as i32) > 0:
-                elem_ty = sema.get_generic_inst_arg(out_resolved as i32, (ast.kind(comp_node as NodeId) == NodeKind.NK_MAP_COMPREHENSION) as i32)
-        if elem_ty == 0:
-            elem_ty = sema.ty_i32 as i32
+        let out_ty = concrete_type(sema.comp_from_gen_target_for_sig(contextual_fact_sig_idx, comp_node))
+        let elem_ty = concrete_type(sema.comp_from_gen_elem_for_sig(contextual_fact_sig_idx, comp_node))
+        let comp_gen_ty = concrete_type(sema.comp_from_gen_gen_for_sig(contextual_fact_sig_idx, comp_node))
+        let push_fn_ty = concrete_type(sema.comp_from_gen_push_for_sig(contextual_fact_sig_idx, comp_node))
+        let from_gen_sig = sema.comp_from_gen_sig_for_sig(contextual_fact_sig_idx, comp_node)
+        let from_gen_mono = sema.comp_from_gen_mono_for_sig(contextual_fact_sig_idx, comp_node)
+        if out_ty == 0 or out_ty == sema.ty_void or elem_ty == 0 or comp_gen_ty == 0 or push_fn_ty == 0 or from_gen_sig < 0 or from_gen_mono == 0:
+            mark_unsupported()
+            return unit_operand()
 
-        // The collection is the statement's temporary from the start, like a
-        // call's result: a `?` or cancellation while the clauses run releases
-        // it and what it holds; the finished value moves out as any result.
+        let span = ast.get_start(comp_node as NodeId)
+        let yield_body_ty = concrete_type(sema.fn_type_param_type(sema.resolve_alias(push_fn_ty as TypeId) as i32, 0))
+        let flag_local = new_gen_loop_flag()
+        var child = begin_comp_push_closure(comp_node, flag_local, push_fn_ty, yield_body_ty)
+        let clause_frame = child.push_stmt_temp_frame()
+        child.lower_comprehension_clause(comp_node, 0, -1, elem_ty)
+        child.finish_stmt_temp_frame(clause_frame)
+        child.emit_pending_resets_since(0, 0, 0)
+        child.pop_scope_inline()
+        child.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+        child.verify_goto_labels()
+        let push_sym = child.body.fn_sym
+        let used_codes = child.gen_loop_used_codes
+        let exit_labels = mir_clone_i32_list(child.gen_loop_exit_labels)
+        let exit_kinds = mir_clone_i32_list(child.gen_loop_exit_kinds)
+        child.body = mir_mark_last_use_holds(child.sema, child.body)
+        var finished = LoweredFunction { body: child.body, anonymous_bodies: child.anonymous_bodies }
+        anonymous_bodies.push(finished.body)
+        while finished.anonymous_bodies.len() > 0:
+            anonymous_bodies.push(finished.anonymous_bodies.pop().unwrap())
+
+        // Build push closure (`in_loop = 0`: strictly confined to this from_gen call)
+        // and wrap in `__CompGen[elem_ty] { push }`. Scope pending resets to this
+        // comprehension so outer sibling arguments/fields are never blanked or
+        // unwind-dropped before their enclosing call/aggregate executes.
+        let comp_reset_mark = reset_mark()
+        let push_local = new_temp(push_fn_ty)
+        let push_place = place_for_local(push_local)
+        let push_const = body.new_const(ConstKind.CK_CLOSURE, comp_node, push_sym, 0, push_fn_ty)
+        let push_const_op = body.new_operand(OperandKind.OK_CONSTANT, push_const)
+        body.push_stmt(cur_bb, StmtKind.Assign, push_place, body.new_rvalue(RvalueKind.RK_USE, push_const_op, 0, 0), span)
+        let push_op = body.new_operand(OperandKind.OK_MOVE, push_place)
+        consume_moved_operand(push_op)
+
+        let field_sym = (sema.struct_field_info_by_index(comp_gen_ty, 0) & 0xFFFFFFFF) as i32
+        let gen_fields = [push_op]
+        let gen_names = [if field_sym != 0: field_sym else: pool.intern("push")]
+        let gen_fid = body.new_agg_fields(gen_fields, gen_names)
+        let gen_local = new_temp(comp_gen_ty)
+        let gen_place = place_for_local(gen_local)
+        body.push_stmt(cur_bb, StmtKind.Assign, gen_place, body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, gen_fid, 0), span)
+        let gen_op = body.new_operand(OperandKind.OK_MOVE, gen_place)
+        consume_moved_operand(gen_op)
+
+        // The collection is the statement's temporary from the start: an early
+        // `?` or `return` inside the comprehension returns the partially-built
+        // value from `from_gen` into `out_local`, which the exit arm drops
+        // cleanly before unwinding.
         let out_local = new_temp(out_ty)
         register_stmt_temp(out_local, out_ty)
         let out_place = place_for_local(out_local)
-        if out_base == sema.syms.hashset or out_base == sema.syms.hashmap:
-            emit_map_new_into(out_place, ast.get_start(comp_node as NodeId))
-        else if is_btreeset_base_sym(out_base) or is_btreemap_base_sym(out_base):
-            emit_btree_new_into(out_place, out_ty, comp_node)
-        else:
-            emit_list_new_into(out_place, ast.get_start(comp_node as NodeId))
-        lower_comprehension_clause(comp_node, 0, out_place, elem_ty)
+        let call_args = [gen_op]
+        let args_id = body.new_call_args(call_args)
+        body.set_call_ast_node(args_id, comp_node)
+        body.set_call_intrinsic(args_id, MirIntrinsic.GENERIC_CALL)
+        body.set_call_contract(args_id, from_gen_sig, from_gen_mono)
+        body.require_call_contract(args_id)
+        let fn_op = const_operand(ConstKind.CK_FN, from_gen_mono, sema.ty_void)
+        let after_call = new_block()
+        terminate_with_span(TermKind.TK_CALL, fn_op, args_id, out_place, after_call, span)
+        switch_to(after_call)
+        flush_pending_resets_from(comp_reset_mark)
+
+        // Propagate any outer exit (`?`, `return`, cancel, labeled break/continue/goto)
+        // taken inside the comprehension; `out_local` drops on those arms.
+        if used_codes != 0 or exit_labels.len() > 0:
+            let exit_bb = new_block()
+            let vals = []
+            let targets = []
+            let codes = []
+            for code in GEN_LOOP_RETURN..GEN_LOOP_LABEL_BASE:
+                if code != gen_loop_comp_stop_code() and (used_codes / gen_loop_code_bit(code)) % 2 == 1:
+                    codes.push(code)
+            for (ei, _) in exit_labels.enumerate():
+                codes.push((GEN_LOOP_LABEL_BASE + ei) as i32)
+            if codes.len() > 0:
+                let arm_bbs = []
+                for code in codes:
+                    let arm_bb = new_block()
+                    arm_bbs.push(arm_bb)
+                    vals.push(code as i64)
+                    targets.push(arm_bb as i32)
+                let table = body.new_switch_table(vals, targets)
+                let flag_place = place_for_local(flag_local)
+                let flag_op = body.new_operand(OperandKind.OK_COPY, flag_place)
+                terminate(TermKind.TK_SWITCH_INT, flag_op, table, exit_bb, 0)
+                for (ai, code) in codes.enumerate():
+                    switch_to(arm_bbs[ai])
+                    if code == GEN_LOOP_CANCEL:
+                        emit_cancelled_return()
+                    else if code == GEN_LOOP_RETURN or code == GEN_LOOP_ERR_RETURN:
+                        emit_pending_resets_since(0, 0, 0)
+                        if code == GEN_LOOP_ERR_RETURN:
+                            emit_errdefers_for_return()
+                        emit_defers_for_return()
+                        emit_drops_for_return()
+                        terminate_fn_return(code)
+                    else:
+                        let exit_label = exit_labels[code - GEN_LOOP_LABEL_BASE]
+                        lower_gen_loop_exit_arm(exit_label, exit_kinds[code - GEN_LOOP_LABEL_BASE])
+                switch_to(exit_bb)
 
         if copy_is_bits(out_ty):
             return body.new_operand(OperandKind.OK_COPY, out_place)
@@ -10858,7 +11041,8 @@ impl MirBuilder:
             if code < GEN_LOOP_LABEL_BASE and (gen_loop_used_codes / gen_loop_code_bit(code)) % 2 == 0:
                 gen_loop_used_codes = gen_loop_used_codes + gen_loop_code_bit(code)
             assign_int_to_local(gen_loop_flag_local, code, sema.ty_i32 as i32)
-            assign_bool_to_local(0, false)
+            if body.local_type_ids[0] == sema.ty_bool as i32:
+                assign_bool_to_local(0, false)
         emit_main_result_return_check()
         terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
 
@@ -17554,6 +17738,8 @@ impl MirBuilder:
                     sema_ty = concrete_type(callable_adaptation(node).expected_fn_ty)
                 else if has_iter_adapt:
                     sema_ty = concrete_type(iter_element_adaptation(node))
+                else if (kind == NodeKind.NK_ARRAY_COMPREHENSION or kind == NodeKind.NK_MAP_COMPREHENSION) and sema.has_comp_from_gen_for_sig(contextual_fact_sig_idx, node):
+                    sema_ty = concrete_type(sema.comp_from_gen_target_for_sig(contextual_fact_sig_idx, node))
                 // D183 (§4.2.6): a checked narrowing Sema recorded is the
                 // adjustment applied above; the operand has the narrow type.
                 // D179: a leaf arm of a copy-out join is lowered at the view

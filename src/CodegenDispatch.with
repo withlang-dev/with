@@ -15222,7 +15222,7 @@ impl Codegen:
             // body and its callers. A `mut` parameter (D218) is the caller's
             // place; read here from the parameter's type alone, the body took
             // a value where its caller passed a place.
-            let closure_tid: i32 = if closure_body.is_callable_adapter and closure_body.anonymous_type != 0: closure_body.anonymous_type else: (sema.typed_expr_types.get(node) ?? 0)
+            let closure_tid: i32 = if closure_body.anonymous_type != 0: closure_body.anonymous_type else: (sema.typed_expr_types.get(node) ?? 0)
             let by_place = if closure_tid != 0: sema.callable_param_uses_value_ref_abi(closure_tid, i) else: sema.type_uses_c_va_list_place(p_sema_ty)
             closure_places.push(by_place | (if reference: 2 else: 0))
         let ret_ty = sema_type_to_llvm(closure_fn_ret_tid)
@@ -15241,6 +15241,13 @@ impl Codegen:
         // body returned a closure linked against an undefined `___closure`
         // (#2618: `List[str].sort()` in a compiler module).
         wl_set_linkage(closure_fn, wl_internal_linkage())
+        var closure_takes_fn = false
+        for cpt in closure_param_sema_types:
+            if cpt > 0 and sema.get_type_kind(sema.resolve_alias(cpt as TypeId)) == TypeKind.TY_FN:
+                closure_takes_fn = true
+                break
+        if closure_takes_fn:
+            wl_add_fn_attr(context, closure_fn, "inlinehint")
         let closure_sym = intern.intern(f"$closure_abi${closure_counter}") as i32
         closure_counter = closure_counter + 1
         bind_fn_abi(closure_sym, closure_abi_index, closure_fn)

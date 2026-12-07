@@ -1,4 +1,4 @@
-//! expect-error: element comprehension cannot target a map; use [key: value for ...] form
+//! expect-error: comprehension target type 'HashMap[i32, i32]' does not implement 'FromIter[isize]'
 
 use std.collections.HashMap
 fn main:

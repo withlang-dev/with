@@ -3334,14 +3334,15 @@ fn mir_name_fn_syms(text: &str, pool: &InternPool):
     var i = 0
     let n = text.len()
     while i < n:
-        if i + 6 <= n and text.slice(i, (i + 6)) == "fn sym":
+        if i + 6 <= n and text[i] == 'f' and text[i + 1] == 'n' and text[i + 2] == ' ' and text[i + 3] == 's' and text[i + 4] == 'y' and text[i + 5] == 'm':
             var j = i + 6
             var sym: i32 = 0
             while j < n and text[j] >= '0' and text[j] <= '9':
                 sym = sym * 10 + (text[j] - '0') as i32
                 j += 1
-            out.push_str(text.slice(i, j))
+            out.push_str("fn sym")
             if j > i + 6:
+                out.push_str(text.slice(i + 6, j))
                 out.push_str(f"({pool.resolve(sym as Symbol)})")
             i = j
             continue

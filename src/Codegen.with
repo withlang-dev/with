@@ -6351,13 +6351,28 @@ impl Codegen:
             fn_values.insert(fn_sym, function)
             fn_fn_types.insert(fn_sym, fn_type)
 
+    fn type_carries_fn_param(tid: i32) -> bool:
+        if tid <= 0:
+            return false
+        let resolved = sema.resolve_alias(tid as TypeId)
+        let tk = sema.get_type_kind(resolved)
+        if tk == TypeKind.TY_FN:
+            return true
+        if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_GENERIC_INST:
+            let fc = sema.type_reflection_field_count(resolved as i32)
+            for fi in 0..fc:
+                let ft = sema.type_reflection_field_type_frozen(resolved as i32, fi)
+                if ft > 0 and sema.get_type_kind(sema.resolve_alias(ft as TypeId)) == TypeKind.TY_FN:
+                    return true
+        false
+
     fn sig_has_fn_param(sig_idx: i32) -> bool:
         if sig_idx < 0:
             return false
         let n = sema.sig_get_param_count(sig_idx)
         for pi in 0..n:
             let pt = sema.sig_param_type(sig_idx, pi)
-            if pt > 0 and sema.get_type_kind(sema.resolve_alias(pt as TypeId)) == TypeKind.TY_FN:
+            if type_carries_fn_param(pt):
                 return true
         false
 

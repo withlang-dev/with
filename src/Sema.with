@@ -1484,6 +1484,21 @@ type Sema {
     gen_for_each_syms_by_sig: HashMap[i64, i32, Minted],
     gen_for_each_sigs_by_sig: HashMap[i64, i32, Minted],
     gen_for_each_monos_by_sig: HashMap[i64, i32, Minted],
+    // §13.6 (D274): every element & map comprehension lowers through
+    // `C.from_gen(__CompGen[Elem] { push })`. Keyed by the comprehension node
+    // (and per specialization in `*_by_sig`).
+    comp_from_gen_target_tys: HashMap[i32, i32, Minted],
+    comp_from_gen_elem_tys: HashMap[i32, i32, Minted],
+    comp_from_gen_gen_tys: HashMap[i32, i32, Minted],
+    comp_from_gen_push_tys: HashMap[i32, i32, Minted],
+    comp_from_gen_sigs: HashMap[i32, i32, Minted],
+    comp_from_gen_monos: HashMap[i32, i32, Minted],
+    comp_from_gen_target_tys_by_sig: HashMap[i64, i32, Minted],
+    comp_from_gen_elem_tys_by_sig: HashMap[i64, i32, Minted],
+    comp_from_gen_gen_tys_by_sig: HashMap[i64, i32, Minted],
+    comp_from_gen_push_tys_by_sig: HashMap[i64, i32, Minted],
+    comp_from_gen_sigs_by_sig: HashMap[i64, i32, Minted],
+    comp_from_gen_monos_by_sig: HashMap[i64, i32, Minted],
     // D65 (§13.5): the element type Sema bound each loop's pattern to — keyed
     // by the NK_FOR node, and a comprehension clause's by its iterable node.
     // MIR reads it; it re-derived one from the iterable's type.
@@ -3976,6 +3991,18 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
     let gen_for_each_syms_by_sig = sema_new_map_i64_i32()
     let gen_for_each_sigs_by_sig = sema_new_map_i64_i32()
     let gen_for_each_monos_by_sig = sema_new_map_i64_i32()
+    let comp_from_gen_target_tys = sema_new_map_i32_i32()
+    let comp_from_gen_elem_tys = sema_new_map_i32_i32()
+    let comp_from_gen_gen_tys = sema_new_map_i32_i32()
+    let comp_from_gen_push_tys = sema_new_map_i32_i32()
+    let comp_from_gen_sigs = sema_new_map_i32_i32()
+    let comp_from_gen_monos = sema_new_map_i32_i32()
+    let comp_from_gen_target_tys_by_sig = sema_new_map_i64_i32()
+    let comp_from_gen_elem_tys_by_sig = sema_new_map_i64_i32()
+    let comp_from_gen_gen_tys_by_sig = sema_new_map_i64_i32()
+    let comp_from_gen_push_tys_by_sig = sema_new_map_i64_i32()
+    let comp_from_gen_sigs_by_sig = sema_new_map_i64_i32()
+    let comp_from_gen_monos_by_sig = sema_new_map_i64_i32()
     let for_elem_types = sema_new_map_i32_i32()
     let for_iter_fn_syms = sema_new_map_i32_i32()
     let for_iter_sigs = sema_new_map_i32_i32()
@@ -4349,6 +4376,18 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         gen_for_each_syms_by_sig,
         gen_for_each_sigs_by_sig,
         gen_for_each_monos_by_sig,
+        comp_from_gen_target_tys,
+        comp_from_gen_elem_tys,
+        comp_from_gen_gen_tys,
+        comp_from_gen_push_tys,
+        comp_from_gen_sigs,
+        comp_from_gen_monos,
+        comp_from_gen_target_tys_by_sig,
+        comp_from_gen_elem_tys_by_sig,
+        comp_from_gen_gen_tys_by_sig,
+        comp_from_gen_push_tys_by_sig,
+        comp_from_gen_sigs_by_sig,
+        comp_from_gen_monos_by_sig,
         for_elem_types,
         for_iter_fn_syms,
         for_iter_sigs,
@@ -12246,6 +12285,53 @@ impl Sema:
             if gen_for_each_sigs_by_sig.contains(k):
                 return gen_for_each_monos_by_sig.get(k) ?? 0
         gen_for_each_monos.get(node) ?? 0
+
+    fn has_comp_from_gen_for_sig(sig_idx: i32, node: i32) -> bool:
+        if sig_idx >= 0 and comp_from_gen_sigs_by_sig.contains(sema_pair_key(sig_idx, node)):
+            return true
+        comp_from_gen_sigs.contains(node)
+
+    fn comp_from_gen_target_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if comp_from_gen_target_tys_by_sig.contains(k):
+                return comp_from_gen_target_tys_by_sig.get(k).unwrap()
+        comp_from_gen_target_tys.get(node) ?? 0
+
+    fn comp_from_gen_elem_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if comp_from_gen_elem_tys_by_sig.contains(k):
+                return comp_from_gen_elem_tys_by_sig.get(k).unwrap()
+        comp_from_gen_elem_tys.get(node) ?? 0
+
+    fn comp_from_gen_gen_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if comp_from_gen_gen_tys_by_sig.contains(k):
+                return comp_from_gen_gen_tys_by_sig.get(k).unwrap()
+        comp_from_gen_gen_tys.get(node) ?? 0
+
+    fn comp_from_gen_push_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if comp_from_gen_push_tys_by_sig.contains(k):
+                return comp_from_gen_push_tys_by_sig.get(k).unwrap()
+        comp_from_gen_push_tys.get(node) ?? 0
+
+    fn comp_from_gen_sig_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if comp_from_gen_sigs_by_sig.contains(k):
+                return comp_from_gen_sigs_by_sig.get(k).unwrap()
+        comp_from_gen_sigs.get(node) ?? -1
+
+    fn comp_from_gen_mono_for_sig(sig_idx: i32, node: i32) -> i32:
+        if sig_idx >= 0:
+            let k = sema_pair_key(sig_idx, node)
+            if comp_from_gen_sigs_by_sig.contains(k):
+                return comp_from_gen_monos_by_sig.get(k) ?? 0
+        comp_from_gen_monos.get(node) ?? 0
 
     mut fn register_generic_fn_node(sym: i32, node: i32):
         for i in 0..generic_fn_candidate_syms.len():
