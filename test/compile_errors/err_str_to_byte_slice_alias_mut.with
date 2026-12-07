@@ -1,0 +1,10 @@
+//! expect-check-fail: cannot mutate `s` while `b` is a live view into it
+
+// §3.8: `let b: []u8 = s` borrows `s`, so mutating `s` while `b` is live is
+// rejected identically to `s as []u8`.
+
+fn main:
+    var s = "hi"
+    let b: []u8 = s
+    s = "bye"
+    print(b.len())

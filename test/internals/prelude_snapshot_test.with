@@ -278,7 +278,7 @@ fn main:
     assert(mismatch_intern.symbol_count() == 0)
 
     // 6. Version mismatch rejection.
-    let bad_ver = encoded.slice(0, 8) ++ "\x99\x00\x00\x00" ++ encoded.slice(12, encoded.len())
+    let bad_ver = encoded.slice(0, 8) ++ "\x7f\x00\x00\x00" ++ encoded.slice(12, encoded.len())
     let ver_intern = InternPool.init()
     var ver_ast = AstPool.new()
     let ver_res = prelude_snapshot_decode(bad_ver, fp, ver_intern, ver_ast, other_root, FileId(0))

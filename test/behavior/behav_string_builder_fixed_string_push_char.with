@@ -1,0 +1,104 @@
+//! expect-stdout: ok
+
+use std.string.StringBuilder
+use std.fixed_string.FixedString
+use std.encoding.xml
+
+fn test_string_builder_push_char():
+    var sb = StringBuilder.new()
+    sb.push_char(0x00)
+    sb.push_char('A')
+    sb.push_char(0x7F)
+    sb.push_char(0x0080)
+    sb.push_char(0x00E9)
+    sb.push_char(0x07FF)
+    sb.push_char(0x0800)
+    sb.push_char(0x20AC)
+    sb.push_char(0xD7FF)
+    sb.push_char(0xE000)
+    sb.push_char(0xFFFF)
+    sb.push_char(0x10000)
+    sb.push_char(0x1F600)
+    sb.push_char(0x10FFFF)
+    let got = sb.to_str()
+    let expected = "\u{0}A\u{7F}\u{80}\u{E9}\u{7FF}\u{800}\u{20AC}\u{D7FF}\u{E000}\u{FFFF}\u{10000}\u{1F600}\u{10FFFF}"
+    assert(got == expected)
+    assert(got.len() == 1 + 1 + 1 + 2 + 2 + 2 + 3 + 3 + 3 + 3 + 3 + 4 + 4 + 4)
+
+fn test_string_builder_try_push_char():
+    var sb = StringBuilder.new()
+    assert(sb.try_push_char('h'))
+    assert(sb.try_push_char(0xE9))
+    assert(not sb.try_push_char(0xD800))
+    assert(not sb.try_push_char(0xDFFF))
+    assert(not sb.try_push_char(0x110000))
+    assert(not sb.try_push_char(0xFFFFFFFF))
+    assert(sb.len() == 3)
+    assert(sb.try_push_char(0x1F600))
+    assert(sb.to_str() == "h\u{E9}\u{1F600}")
+
+comptime fn build_comptime_unicode() -> str:
+    var sb = StringBuilder.new()
+    sb.push_char('A')
+    sb.push_char(0xE9)
+    sb.push_char(0x20AC)
+    sb.push_char(0x1F600)
+    if sb.try_push_char(0xD800):
+        sb.push_str("BAD1")
+    if sb.try_push_char(0x110000):
+        sb.push_str("BAD2")
+    if sb.try_push_char(0x21):
+        sb.push_str("ok")
+    sb.to_str()
+
+const COMPTIME_UNICODE: str = comptime build_comptime_unicode()
+
+fn test_comptime_push_char():
+    assert(COMPTIME_UNICODE == "A\u{E9}\u{20AC}\u{1F600}!ok")
+
+fn test_fixed_string_push_char():
+    var fs = FixedString[16].new()
+    assert(fs.push_char('A'))
+    assert(fs.push_char(0x00E9))
+    assert(fs.push_char(0x20AC))
+    assert(fs.push_char(0x1F600))
+    assert(fs.len() == 1 + 2 + 3 + 4)
+    assert(fs.as_view() == "A\u{E9}\u{20AC}\u{1F600}")
+
+    // Capacity boundary: never write partial UTF-8 bytes when only 3 bytes remain.
+    var tight = FixedString[5].new()
+    assert(tight.push_str("ab"))
+    assert(not tight.push_char(0x1F600))
+    assert(tight.len() == 2)
+    assert(tight.as_view() == "ab")
+    assert(tight.push_char(0x20AC))
+    assert(tight.len() == 5)
+    assert(tight.as_view() == "ab\u{20AC}")
+    assert(not tight.push_char('!'))
+    assert(tight.as_view() == "ab\u{20AC}")
+
+    // try_push_char rejects non-scalars and overflow without mutating.
+    var safe = FixedString[4].new()
+    assert(safe.try_push_char(0xE9))
+    assert(not safe.try_push_char(0xD800))
+    assert(not safe.try_push_char(0xDFFF))
+    assert(not safe.try_push_char(0x110000))
+    assert(not safe.try_push_char(0xFFFFFFFF))
+    assert(not safe.try_push_char(0x20AC))
+    assert(safe.len() == 2)
+    assert(safe.as_view() == "\u{E9}")
+    assert(safe.try_push_char(0xE9))
+    assert(safe.as_view() == "\u{E9}\u{E9}")
+
+fn test_xml_utf8_attr_and_char_ref():
+    let doc = XmlDocument.parse("<root note=\"caf\u{E9} &#x1F600;\">&#x20AC;</root>").unwrap()
+    assert(doc.root.attr("note").unwrap() == "caf\u{E9} \u{1F600}")
+    assert(doc.root.text == "\u{20AC}")
+
+fn main:
+    test_string_builder_push_char()
+    test_string_builder_try_push_char()
+    test_comptime_push_char()
+    test_fixed_string_push_char()
+    test_xml_utf8_attr_and_char_ref()
+    print("ok")

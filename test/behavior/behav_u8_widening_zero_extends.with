@@ -3,12 +3,13 @@
 //! expect-stdout: 255
 //! expect-stdout: 255
 //! expect-stdout: 255
-//! expect-stdout: 255
-//! expect-stdout: 255
-//! expect-stdout: 255
+//! expect-stdout: 244
+//! expect-stdout: 244
+//! expect-stdout: 244
 //! expect-stdout: 255
 //! expect-stdout: 200
-//! expect-stdout: 255
+//! expect-stdout: 244
+//! expect-stdout: 244
 //! expect-stdout: 255
 
 // #1017: an unsigned source zero-extends on every spelling of a widening
@@ -30,7 +31,8 @@ fn main:
     print_i64(take(v[0]))
     print_i64(take32(b) as i64)
     print_i64(take32(v[0]) as i64)
-    let s = "\xff"
+    // U+10FFFF starts with UTF-8 lead byte 0xF4 (244, high bit set).
+    let s = "\u{10FFFF}"
     print_i64(take(s[0]))
     print_i64(s[0] as i64)
     let sb = s[0]
@@ -39,8 +41,10 @@ fn main:
     print_i64(take(e))
     let c: u8 = 200 as u8
     print_i64(take(c))
-    if s[0] == 255 as u8: print_i64(255) else: print_i64(-1)
+    if s[0] == 244 as u8: print_i64(244) else: print_i64(-1)
     var total: i64 = 0
-    for i in 0..s.len():
+    for i in 0..1:
         total = total + s[i]
     print_i64(total)
+    let raw = c"\xff".as_bytes()
+    print_i64(take(raw[0]))

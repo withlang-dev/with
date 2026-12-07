@@ -585,7 +585,10 @@ a value out of range saturates to `T`'s minimum or maximum, and NaN gives
 rounds to nearest, ties to even; a value too large for the narrower float
 becomes ±infinity (D125). From text to a type that implements `Parse` it is
 the conversion of §15.5, and the one cast that can fail: text that spells
-no value of the type is a panic. Every other cast is unchanged.
+no value of the type is a panic. Raw byte sequences (`[]u8`, `[]mut u8`,
+`List[u8]`, `[u8; N]`) carry no UTF-8 guarantee and do not convert to `str`
+with `as` (§15.6, D204); decode explicitly with `str.from_utf8`,
+`str.from_utf8_view`, or `str.from_utf8_lossy`. Every other cast is unchanged.
 
 #### 4.2.7 Comparison Operators and Chaining
 

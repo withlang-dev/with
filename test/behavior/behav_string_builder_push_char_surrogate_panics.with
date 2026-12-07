@@ -1,0 +1,8 @@
+//! expect-exit: 134
+//! expect-stderr: invalid Unicode scalar
+
+use std.string.StringBuilder
+
+fn main:
+    var sb = StringBuilder.new()
+    sb.push_char(0xD800)

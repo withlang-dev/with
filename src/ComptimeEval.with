@@ -422,54 +422,9 @@ fn comptime_type_name_has_base(type_name: &str, base_name: &str) -> bool:
         return true
     false
 
-fn comptime_hex_digit_value(ch: i32) -> i32:
-    if ch >= 48 and ch <= 57:
-        return ch - 48
-    if ch >= 97 and ch <= 102:
-        return ch - 87
-    if ch >= 65 and ch <= 70:
-        return ch - 55
-    -1
-
-// A string literal's value from its interned payload: a raw-marked payload
-// is already its value; otherwise the escapes decode. Sema's constant
-// strings (#2043) read it too. Decoding never grows the input, so one
-// buffer of the payload's length holds it (a part per byte was a string
-// per byte of an embedded source literal).
-fn comptime_decode_string_escapes(text: &str) -> str:
-    let raw_prefix = "\x01raw\x01"
-    if text.starts_with(raw_prefix):
-        return text.slice(raw_prefix.len(), text.len())
-    let out = StringBuilder.with_capacity(text.len())
-    let len = text.len()
-    var i = 0
-    while i < len:
-        let ch = text[i]
-        if ch == '\\' and i + 1 < len:
-            i = i + 1
-            let esc = text[i]
-            if esc == 'x' and i + 2 < len:
-                let hi = comptime_hex_digit_value(text[i + 1])
-                let lo = comptime_hex_digit_value(text[i + 2])
-                if hi >= 0 and lo >= 0:
-                    out.push_char(hi * 16 + lo)
-                    i = i + 2
-                else:
-                    out.push_char(esc)
-            else if esc == 'n':
-                out.push_char('\n')
-            else if esc == 't':
-                out.push_char('\t')
-            else if esc == 'r':
-                out.push_char('\r')
-            else if esc == '0':
-                out.push_char(0)
-            else:
-                out.push_char(esc)
-        else:
-            out.push_char(ch)
-        i = i + 1
-    out.to_str()
+// A string literal's value from its interned payload: delegates to the unified
+// front-end decoder (Ast.ast_decode_string_payload).
+fn comptime_decode_string_escapes(text: &str) -> str: ast_decode_string_payload(text)
 
 fn comptime_tool_path_is_project_relative(path: &str) -> bool:
     if path.len() == 0:
@@ -2651,18 +2606,44 @@ impl ComptimeEvaluator:
             if updated.kind != ComptimeValueKind.CV_STRING_BUILDER:
                 return comptime_control_error()
             return rebind_collection_receiver(recv_node, updated, node)
-        if method == "push_byte" or method == "push_char":
+        if method == "push_byte":
             if arg_count != 1:
-                return fail(node, "StringBuilder." ++ method ++ "() expects exactly one argument")
+                return fail(node, "StringBuilder.push_byte() expects exactly one argument")
             let arg_signal2 = eval_expr(ast.get_extra(extra_start))
             if arg_signal2.kind != ComptimeControlKind.CTL_VALUE:
                 return arg_signal2
             if comptime_value_is_intlike(arg_signal2.value) == false:
-                return fail(node, "StringBuilder." ++ method ++ "() argument must be an integer")
+                return fail(node, "StringBuilder.push_byte() argument must be an integer")
             let updated2 = string_builder_append_chunk(builder, with_str_from_byte(comptime_value_intlike(arg_signal2.value) as i32), node)
             if updated2.kind != ComptimeValueKind.CV_STRING_BUILDER:
                 return comptime_control_error()
             return rebind_collection_receiver(recv_node, updated2, node)
+        if method == "push_char" or method == "try_push_char":
+            if arg_count != 1:
+                return fail(node, "StringBuilder." ++ method ++ "() expects exactly one argument")
+            let arg_signal3 = eval_expr(ast.get_extra(extra_start))
+            if arg_signal3.kind != ComptimeControlKind.CTL_VALUE:
+                return arg_signal3
+            if comptime_value_is_intlike(arg_signal3.value) == false:
+                return fail(node, "StringBuilder." ++ method ++ "() argument must be an integer")
+            let raw_cp = comptime_value_intlike(arg_signal3.value)
+            let is_valid = raw_cp >= 0 and raw_cp <= 0x10FFFF and not (raw_cp >= 0xD800 and raw_cp <= 0xDFFF)
+            if not is_valid:
+                if method == "try_push_char":
+                    return comptime_control_value(comptime_value_bool(false))
+                return fail(node, "StringBuilder.push_char: invalid Unicode scalar value")
+            var utf8_bytes: List[u8] = List[u8].with_capacity(4)
+            ast_push_utf8_scalar(mut utf8_bytes, raw_cp as u32)
+            let encoded = with_str_from_bytes(utf8_bytes.as_ptr(), utf8_bytes.len())
+            let updated3 = string_builder_append_chunk(builder, encoded, node)
+            if updated3.kind != ComptimeValueKind.CV_STRING_BUILDER:
+                return comptime_control_error()
+            let rebind3 = rebind_collection_receiver(recv_node, updated3, node)
+            if rebind3.kind != ComptimeControlKind.CTL_VALUE:
+                return rebind3
+            if method == "try_push_char":
+                return comptime_control_value(comptime_value_bool(true))
+            return rebind3
         if method == "len":
             if arg_count != 0:
                 return fail(node, "StringBuilder.len() takes no arguments")

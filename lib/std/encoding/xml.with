@@ -93,26 +93,6 @@ fn xml_is_name_start(c: i32) -> bool:
 fn xml_is_name_char(c: i32) -> bool:
     xml_is_name_start(c) or is_digit(c) or c == '-' or c == '.'
 
-fn xml_push_utf8(sb: StringBuilder, cp: i32) -> StringBuilder:
-    if cp <= 0 or (cp >= 0xD800 and cp <= 0xDFFF) or cp > 0x10FFFF:
-        panic("xml_push_utf8: invalid Unicode scalar value")
-    let out = sb
-    if cp < 0x80:
-        out.push_char(cp)
-    else if cp < 0x800:
-        out.push_char(0xC0 | (cp >> 6))
-        out.push_char(0x80 | (cp & 0x3F))
-    else if cp < 0x10000:
-        out.push_char(0xE0 | (cp >> 12))
-        out.push_char(0x80 | ((cp >> 6) & 0x3F))
-        out.push_char(0x80 | (cp & 0x3F))
-    else:
-        out.push_char(0xF0 | (cp >> 18))
-        out.push_char(0x80 | ((cp >> 12) & 0x3F))
-        out.push_char(0x80 | ((cp >> 6) & 0x3F))
-        out.push_char(0x80 | (cp & 0x3F))
-    out
-
 impl XmlParser:
     fn at_end() -> bool: pos >= src.len()
 
@@ -198,7 +178,7 @@ impl XmlParser:
                 if cp > 0x10FFFF: return Err(xml_error(line, "character reference out of range &" ++ body ++ ";"))
             if cp <= 0 or (cp >= 0xD800 and cp <= 0xDFFF):
                 return Err(xml_error(line, "character reference out of range &" ++ body ++ ";"))
-            out = xml_push_utf8(out, cp)
+            out.push_char(cp as u32)
         else: return Err(xml_error(line, "undefined entity &" ++ body ++ ";"))
         advance(semi + 1 - pos)
         Ok(out)
@@ -210,14 +190,17 @@ impl XmlParser:
         advance(1)
         var sb = StringBuilder.new()
         while true:
+            let start = pos
+            while true:
+                let c = peek()
+                if c < 0 or c == quote or c == '<' or c == '&': break
+                advance(1)
+            if pos > start: sb.push_str(src.slice(start, pos))
             let c = peek()
             if c < 0: return Err(xml_error(line, "unterminated attribute value"))
             if c == quote: break
             if c == '<': return Err(xml_error(line, "'<' in an attribute value"))
             if c == '&': sb = parse_reference(sb)?
-            else:
-                sb.push_char(c)
-                advance(1)
         advance(1)
         Ok(sb.to_str())
 

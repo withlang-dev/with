@@ -28,9 +28,9 @@ fn read_u32_le(data: &str, offset: isize) -> i64:
         ((data[(offset + 3)] as i64) << 24)
 
 fn main:
-    let bytes = "\xcf\xfa\xed\xfe"
+    let bytes = "\u{1F600}"
     let magic = read_u32_le(bytes, 0)
-    assert(magic == 0xfeedfacf)
+    assert(magic == 0x80989ff0)
     // Pushing a narrowed integer (i32) into List[isize] or HashMap[i32, i64]
     // must size and widen to the container's element/value type, not the operand's.
     let xs: List[isize] = []

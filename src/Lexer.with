@@ -831,6 +831,13 @@ impl Lexer:
                     pos = pos + 1
                     return TokenKind.TK_STRING_LIT
                 if fch == CharCode.Backslash:
+                    if f_brace_depth == 0 and pos + 2 < slen and src[pos + 1] == 'u' and src[pos + 2] == CharCode.Lbrace:
+                        pos = pos + 3
+                        while pos < slen and src[pos] != CharCode.Rbrace and src[pos] != CharCode.Dquote:
+                            pos = pos + 1
+                        if pos < slen and src[pos] == CharCode.Rbrace:
+                            pos = pos + 1
+                        continue
                     pos = pos + 1
                 pos = pos + 1
             return TokenKind.TK_INVALID  // #1005: unterminated

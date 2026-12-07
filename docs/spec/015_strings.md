@@ -31,6 +31,14 @@ boundary explicitly:
   `bytes`, or `Err(.InvalidAt(offset))`.
 - `str.from_utf8_lossy(bytes: []u8) -> str` explicitly replaces each
   ill-formed sequence with U+FFFD into an owned `str`.
+- `StringBuilder` and `FixedString[N]` preserve UTF-8 inductively through
+  `push_str(s: &str)`, `push_char(cp: u32)` (UTF-8-encodes a Unicode scalar
+  `0..=0x10FFFF` excluding surrogates `0xD800..=0xDFFF`, panicking on
+  non-scalars; on `FixedString[N]`, returns `false` without partial writes when
+  capacity would be exceeded), and `try_push_char(cp: u32) -> bool` (returns
+  `false` without mutating on non-scalar values, or on overflow for
+  `FixedString[N]`), so `StringBuilder.to_str() -> str` and
+  `FixedString.as_view() -> &str` remain infallible without re-validation.
 - Raw byte buffers without a UTF-8 guarantee use `List[u8]` / `[]u8`.
 
 ```
@@ -138,11 +146,20 @@ puts(name.as_cstr().ptr)
 `c"..."` does not support string interpolation. For dynamic C
 strings, construct a `CString` from an owned `str`.
 
+**String literal escapes and UTF-8 validation (§29.7):** String literals
+(`"..."`, `f"..."`, `"""..."""`, `r"..."`) are validated as well-formed UTF-8
+at compile time. `\x00` through `\x7F` (ASCII) and Unicode scalar escapes
+`\u{H...}` (1–6 hex digits, excluding surrogates and values above `U+10FFFF`)
+are accepted; `\x80` through `\xFF` is a compile-time error in `str` literals
+(use `\u{...}`, a byte array `[0x80u8, ...]`, or `c"..."`). C-string literals
+(`c"..."`) accept both `\x00`–`\xFF` raw bytes and `\u{H...}`.
+
 `CStr` makes no UTF-8 claim. Its conversions to With text are explicit:
-`to_str()` validates and returns an error on invalid UTF-8, `to_str_lossy()`
-repairs with U+FFFD, and no `CStr` becomes a `str` silently. (`to_owned()`
-must not bypass UTF-8 validation to produce a `str`; an owned validated copy is
-`cstr.to_str()?.to_owned()`.)
+`to_str()` validates UTF-8 and returns `Result[&str, Utf8Error]`, and
+`to_str_lossy()` repairs ill-formed sequences into an owned `str`. `to_owned()`
+copies the NUL-terminated bytes into an owned `CString` without claiming UTF-8,
+and `as_bytes()` views the bytes before the NUL as `[]u8`. No `CStr` becomes a
+`str` silently. (An owned validated `str` is `cstr.to_str()?.to_owned()`.)
 
 ### 15.4 Formatted String Interpolation (F-Strings)
 
@@ -472,6 +489,20 @@ Text too long to print whole is cut short in the message.
 
 The integer and floating-point types implement `Parse`. A program's
 type does by `impl Parse for T`.
+
+### 15.6 Text from Raw Bytes
+
+Raw bytes (`[]u8`, `[]mut u8`, `List[u8]`, `[u8; N]`) carry no UTF-8 guarantee
+and do not convert with `as` (D204): `bytes as str` is a compile-time error
+that names `str.from_utf8`, `str.from_utf8_view`, and `str.from_utf8_lossy`.
+Decoding is always explicit:
+
+- `str.from_utf8(bytes: []u8) -> Result[str, Utf8Error]` validates UTF-8 and
+  returns an owned `str`, or `Err(.InvalidAt(offset))`.
+- `str.from_utf8_view(bytes: []u8) -> Result[&str, Utf8Error]` validates UTF-8
+  and borrows `bytes` as `&str` without copying.
+- `str.from_utf8_lossy(bytes: []u8) -> str` replaces every ill-formed sequence
+  with `U+FFFD` into an owned `str`.
 
 *§15.7 Output Functions moved to `docs/spec/stdlib/output-functions.md`.*
 

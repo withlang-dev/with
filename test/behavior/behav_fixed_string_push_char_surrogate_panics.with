@@ -1,0 +1,8 @@
+//! expect-exit: 134
+//! expect-stderr: invalid Unicode scalar
+
+use std.fixed_string.FixedString
+
+fn main:
+    var fs = FixedString[8].new()
+    let _ = fs.push_char(0xD800)

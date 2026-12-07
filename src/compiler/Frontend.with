@@ -1651,28 +1651,7 @@ fn c_import_map_c_type(spec_raw: &str) -> str:
         out = "*const " ++ out
     out
 
-fn c_import_decode_escapes(raw: &str):
-    let out = StringBuilder.with_capacity(raw.len())
-    var i = 0
-    let len = raw.len()
-    while i < len:
-        let ch = raw[i]
-        if ch != 92 or i + 1 >= len:
-            out.push_char(ch)
-            i = i + 1
-            continue
-
-        let esc = raw[i + 1]
-        if esc == 110:
-            out.push_char(10)
-        else if esc == 114:
-            out.push_char(13)
-        else if esc == 116:
-            out.push_char(9)
-        else:
-            out.push_char(esc)
-        i = i + 2
-    out.to_str()
+fn c_import_decode_escapes(raw: &str): ast_decode_string_payload(raw)
 
 fn c_import_trim_outer_parens(value_raw: &str):
     var v = c_import_trim(value_raw)

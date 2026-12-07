@@ -108,13 +108,21 @@ and never starts a label or character literal.
 
 ### 29.7 String escape parity
 
-String processing supports:
+String literal processing (`"..."`, `f"..."`, `"""..."""`) validates that the
+resulting byte sequence is well-formed UTF-8 and supports:
 
 - Standard escapes: `\\`, `\"`, `\n`, `\r`, `\t`
 - Null byte: `\0`
-- Hex byte: `\xNN` (two hexadecimal digits)
+- ASCII hex escape: `\xNN` (`0x00` through `0x7F`); `\x80` through `\xFF` is a
+  compile-time error in `str` literals (use `\u{...}` for Unicode scalar
+  values, `[0x80u8, ...]` for raw byte sequences, or `c"..."` for raw C bytes)
+  *(status: enforcement flips on with `bearssl`/`tommyds` D112 re-promotion)*
+- Unicode scalar escape: `\u{H...}` (1 to 6 hexadecimal digits naming a Unicode
+  scalar value, `0x0000`–`0xD7FF` or `0xE000`–`0x10FFFF`)
 
-These rules apply consistently to standard and C-string literal processing.
+C-string literals (`c"..."`) make no UTF-8 claim (§15.3) and accept any two-digit
+hex byte `\xNN` (`0x00` through `0xFF`) in addition to standard escapes and
+`\u{H...}`.
 
 ### 29.8 No-shadowing
 

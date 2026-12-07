@@ -100,7 +100,6 @@ fn binding_provenance_empty -> BindingProvenance:
 
 // D39 declared view origin (SemaCheck.declared_view_origin): a parameter
 // index, or one of these.
-pub const SLICE_COERCE_STR_BYTES: i32 = -1
 pub const DECLARED_ORIGIN_NONE: i32 = -2
 pub const DECLARED_ORIGIN_AMBIGUOUS: i32 = -1
 // §21.1 rule 6: the resolved `from static` entry (resolve_declared_view_origins)
@@ -1288,6 +1287,9 @@ type Sema {
     // MIR builds the Some around the lowered value. Keyed by expression node,
     // the Option type.
     value_to_option_nodes: HashMap[i32, i32, Minted],
+    // §3.8: `str` / `&str` expressions coerced to a demanded read-only `[]u8`
+    // view (keyed by expression node -> slice TypeId).
+    str_to_byte_slice_nodes: HashMap[i32, i32, Minted],
     // D34-A (D257, #920): expressions finalized at an owned demand via `Finalize[T]`.
     // Keyed by expression node: target type, finalize method symbol, concrete sig,
     // and (for generic builders) monomorphized symbol.
@@ -4268,6 +4270,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         comptime_callable_chain: [:],
         comptime_callable_visiting: [],
         value_to_option_nodes: [:],
+        str_to_byte_slice_nodes: [:],
         finalize_demand_nodes: [:],
         finalize_demand_fn_syms: [:],
         finalize_demand_sigs: [:],

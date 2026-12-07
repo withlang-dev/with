@@ -1,0 +1,33 @@
+//! expect-stdout: 1 0 1 65 2 195 169 4 240 159 152 128 4 244 143 191 191
+//! expect-stdout: true true true
+//! expect-stdout: 2 128 255 2 0 127
+//! expect-stdout: 4 240 159 152 128
+
+// §29.7 / §15.3: `\u{H...}` Unicode scalar escapes work across all four
+// string literal forms (`"..."`, `f"..."`, `"""..."""`, `c"..."`), ASCII
+// `\x00..\x7F` remains valid in `str`, and `\x00..\xFF` remains valid in `c"..."`.
+
+const CT_SMILE: str = comptime "\u{1F600}"
+
+fn main:
+    let nul = "\u{0}"
+    let a = "\u{41}"
+    let e_lo = "\u{e9}"
+    let e_hi = "\u{E9}"
+    assert(e_lo == e_hi and e_lo == "é")
+    let smile = "\u{1F600}"
+    let max_cp = "\u{10FFFF}"
+    print(f"{nul.len()} {nul[0]} {a.len()} {a[0]} {e_lo.len()} {e_lo[0]} {e_lo[1]} {smile.len()} {smile[0]} {smile[1]} {smile[2]} {smile[3]} {max_cp.len()} {max_cp[0]} {max_cp[1]} {max_cp[2]} {max_cp[3]}")
+
+    let n = 7
+    let fstr = f"hi \u{1F600} {n} \u{e9}"
+    let tstr = """hi \u{1F600} 7 \u{e9}"""
+    let cstr = c"hi \u{1F600} 7 \u{e9}"
+    let expected = "hi 😀 7 é"
+    print(f"{fstr == expected} {tstr == expected} {cstr.to_str().unwrap() == expected}")
+
+    let raw_c = c"\x80\xff".as_bytes()
+    let ascii = "\x00\x7f"
+    print(f"{raw_c.len()} {raw_c[0]} {raw_c[1]} {ascii.len()} {ascii[0]} {ascii[1]}")
+
+    print(f"{CT_SMILE.len()} {CT_SMILE[0]} {CT_SMILE[1]} {CT_SMILE[2]} {CT_SMILE[3]}")

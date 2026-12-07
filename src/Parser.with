@@ -5970,21 +5970,22 @@ impl Parser:
         let text = source.slice(start, end)
         var content = strip_string_token_text(text)
         if is_raw_string_token_text(text):
+            let raw_err = ast_validate_string_literal(content, false, false, true)
+            if raw_err.len() > 0:
+                emit_error(raw_err)
             content = "\x01raw\x01" ++ content
             let sym = intern.intern(content)
             advance()
             let node = pool.add_node(NodeKind.NK_STRING_LIT, start, end, sym, 0, 0)
             return parse_postfix(node)
-        // #929: an escape the decoders don't know must be a compile error,
-        // never silent text — `\u{0}` once produced the literal characters
-        // `u{0}` and a garbage argv blob. Validate here, at the one front
-        // door, so the three decoders (codegen, C backend, comptime) only
-        // ever see the escapes they agree on.
-        let bad_escape = string_literal_bad_escape(content, is_fstring_token_text(text))
-        if bad_escape.len() > 0:
-            emit_error("unknown escape sequence '" ++ bad_escape ++ "' in string literal (supported: " ++ string_escape_help() ++ ")")
+        // §29.7: validate escapes and UTF-8 once at the front door so every
+        // consumer shares one validated source of truth (ast_decode_string_payload).
+        let is_fstr = is_fstring_token_text(text)
+        let esc_err = ast_validate_string_literal(content, is_fstr, false, false)
+        if esc_err.len() > 0:
+            emit_error(esc_err)
         // f"..." prefix triggers string interpolation
-        if is_fstring_token_text(text):
+        if is_fstr:
             advance()
             return desugar_interpolated_string(content, start, end)
         let sym = intern.intern(content)
@@ -6081,6 +6082,18 @@ impl Parser:
                 if slashes % 2 == 1:
                     i = i + 1
                     continue
+                // \u{H...} is a Unicode scalar escape (§29.7), not an
+                // interpolation hole: keep it inside the literal segment.
+                if i >= 2 and content[i - 1] == 'u':
+                    var u_slashes = 0
+                    while i - 1 - u_slashes > 0 and content[i - 2 - u_slashes] == '\\': u_slashes += 1
+                    if u_slashes % 2 == 1:
+                        i += 1
+                        while i < clen and content[i] != '}':
+                            i += 1
+                        if i < clen:
+                            i += 1
+                        continue
                 // {{ is a literal brace
                 if i + 1 < clen and content[(i + 1)] == '{':
                     i = i + 2
@@ -6341,11 +6354,24 @@ impl Parser:
         InterpNormalized { text: out.to_str(), src }
 
     fn interp_clean_segment(content: &str, from: i32, to: isize) -> str:
-        // Replace {{ → { and }} → } in literal segments (Python-style brace escaping).
+        // Replace {{ → { and }} → } in literal segments (Python-style brace escaping),
+        // keeping `\u{...}` and other backslash escapes intact.
         var out = StringBuilder.with_capacity(to - from)
         var i = from
         while i < to:
             let ch = content[i]
+            if ch == '\\' and i + 1 < to:
+                if content[i + 1] == 'u' and i + 2 < to and content[i + 2] == '{':
+                    var j = i + 3
+                    while j < to and content[j] != '}':
+                        j += 1
+                    if j < to: j += 1
+                    out.push_str(content.slice(i, j))
+                    i = j
+                    continue
+                out.push_str(content.slice(i, i + 2))
+                i += 2
+                continue
             if ch == 123 and i + 1 < to and content[(i + 1)] == 123:
                 out.push_byte(123 as u8)
                 i = i + 2
@@ -6506,10 +6532,10 @@ impl Parser:
         var raw = ""
         if text.len() >= 3:
             raw = text.slice(2, text.len() as i64 - 1)
-        // #929: c"..." decodes with the same escape set as a plain string.
-        let bad_escape = string_literal_bad_escape(raw, false)
-        if bad_escape.len() > 0:
-            emit_error("unknown escape sequence '" ++ bad_escape ++ "' in string literal (supported: " ++ string_escape_help() ++ ")")
+        // §29.7 / §15.3: c"..." allows raw \x00..\xFF bytes plus \u{H...} and standard escapes.
+        let esc_err = ast_validate_string_literal(raw, false, true, false)
+        if esc_err.len() > 0:
+            emit_error(esc_err)
         let sym = intern.intern(raw)
         advance()
         let node = pool.add_node(NodeKind.NK_C_STRING_LIT, start, end, sym, 0, 0)
@@ -6548,52 +6574,6 @@ fn char_literal_value(text: str) -> i32:
         return esc
     if text.len() >= base + 2: return text[base]
     0
-
-// #929: the characters that may follow a backslash in a string literal —
-// the set every decoder accepts (CodegenDispatch decode_string_escapes,
-// CCodegen cc_decode_with_string_escapes, ComptimeEval
-// comptime_decode_string_escapes); `x` introduces `\xHH`.
-fn string_escape_chars(): "ntr0\\\"'{}x"
-
-// The diagnostic's "supported:" list, rendered from the set so it can't drift.
-fn string_escape_help():
-    let chars = string_escape_chars()
-    var out = ""
-    for i in 0..chars.len():
-        if i > 0: out = out ++ " "
-        out = out ++ "\\" ++ chars.slice(i, i + 1)
-        if chars[i] == 'x': out = out ++ "HH"
-    out
-
-// Returns the offending two-character sequence, or "" when every escape is
-// known. For f-strings only brace depth 0 is literal text; `{expr}` segments
-// are parsed as With source separately and validate their own literals.
-fn string_literal_bad_escape(content: &str, is_fstring: bool) -> str:
-    let n = content.len()
-    var depth = 0
-    var i: i64 = 0
-    while i < n:
-        let ch = content[i]
-        if is_fstring and depth > 0:
-            if ch == '{': depth = depth + 1
-            if ch == '}': depth = depth - 1
-            i = i + 1
-            continue
-        if is_fstring and ch == '{':
-            // `{{` is a literal brace, a lone `{` opens a hole
-            let paired = i + 1 < n and content[i + 1] == '{'
-            if paired: i = i + 2
-            else:
-                depth = 1
-                i = i + 1
-            continue
-        if ch == '\\' and i + 1 < n:
-            if not string_escape_chars().contains(content.slice(i + 1, i + 2)):
-                return content.slice(i, i + 2)
-            i = i + 2
-            continue
-        i = i + 1
-    ""
 
 fn strip_string_token_text(text: &str) -> str:
     // f"..." → content between f" and closing "
@@ -6686,14 +6666,7 @@ fn dedent_multiline(text: &str) -> str:
         i = i + 1
     out
 
-fn hex_digit_value(ch: i32) -> i32:
-    if ch >= 48 and ch <= 57:
-        return ch - 48
-    if ch >= 97 and ch <= 102:
-        return ch - 87
-    if ch >= 65 and ch <= 70:
-        return ch - 55
-    -1
+fn hex_digit_value(ch: i32) -> i32: ast_hex_digit_value(ch)
 
 impl Parser:
     mut fn parse_ident_or_call() -> NodeId:
@@ -8533,6 +8506,9 @@ impl Parser:
         if t == TokenKind.TK_STRING_LIT:
             let pat_end = current_end()
             let raw = source.slice((start + 1), (pat_end - 1))
+            let pat_err = ast_validate_string_literal(raw, false, false, false)
+            if pat_err.len() > 0:
+                emit_error(pat_err)
             let sym = intern.intern(raw)
             advance()
             return pool.add_node(NodeKind.NK_PAT_STRING, start, pat_end, sym, 0, 0)

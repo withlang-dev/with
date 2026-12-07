@@ -9,15 +9,15 @@
 use c_import("char *getenv(const char *name);\nchar *strerror(int code);\n")
 
 fn main:
-    let message = strerror(2).unwrap().to_owned()
+    let message = strerror(2).unwrap().to_str().unwrap().to_owned()
     assert(message.len() > 0 and not message.contains("\0"))
     let text = strerror(2).unwrap()
     assert(text.to_str().unwrap() == message)
     assert(text.to_str_lossy() == message)
 
     let view = unsafe { CStr.from_ptr(c"with".ptr) }
-    assert(view.len() == 4 and view.to_owned() == "with")
-    assert(unsafe { CStr.from_ptr(c"".ptr) }.to_owned() == "")
+    assert(view.len() == 4 and view.to_owned().as_cstr().to_str().unwrap() == "with")
+    assert(unsafe { CStr.from_ptr(c"".ptr) }.to_owned().len() == 0)
 
     // to_str validates and never repairs; to_str_lossy repairs, explicitly.
     assert(c"héllo".to_str().unwrap() == "héllo")
@@ -27,5 +27,5 @@ fn main:
 
     // Null is information: a nullable return is an Option before it is a view.
     let missing = getenv("WITH_NO_SUCH_VARIABLE_").map(p => p.to_owned())
-    assert(missing == None)
+    assert(missing.is_none())
     print("ok")

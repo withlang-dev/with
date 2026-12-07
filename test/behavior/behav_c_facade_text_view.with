@@ -32,7 +32,7 @@ contract notes:
 fn main:
     let n = Note.new(7).unwrap()
     let t = n.text().unwrap()
-    print(f"text: {t.to_str().unwrap()} len={t.len()} owned={t.to_owned()}")
+    print(f"text: {t.to_str().unwrap()} len={t.len()} owned={t.to_owned().as_cstr().to_str().unwrap()}")
     let empty = Note.new(-1).unwrap()
     print(f"empty: {empty.text().is_none()}")
     let d = NoteText.strdup("dup").unwrap()
