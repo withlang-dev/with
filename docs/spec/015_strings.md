@@ -31,6 +31,14 @@ boundary explicitly:
   `bytes`, or `Err(.InvalidAt(offset))`.
 - `str.from_utf8_lossy(bytes: []u8) -> str` explicitly replaces each
   ill-formed sequence with U+FFFD into an owned `str`.
+- `StringBuilder` and `FixedString[N]` preserve UTF-8 inductively through
+  `push_str(s: &str)`, `push_char(cp: u32)` (UTF-8-encodes a Unicode scalar
+  `0..=0x10FFFF` excluding surrogates `0xD800..=0xDFFF`, panicking on
+  non-scalars; on `FixedString[N]`, returns `false` without partial writes when
+  capacity would be exceeded), and `try_push_char(cp: u32) -> bool` (returns
+  `false` without mutating on non-scalar values, or on overflow for
+  `FixedString[N]`), so `StringBuilder.to_str() -> str` and
+  `FixedString.as_view() -> &str` remain infallible without re-validation.
 - Raw byte buffers without a UTF-8 guarantee use `List[u8]` / `[]u8`.
 
 ```

@@ -20205,7 +20205,7 @@ fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     let recv_sep = method.find("__receiver__")
     if recv_sep >= 0:
         method = method.slice(0, recv_sep)
-    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push", "unwrap", "expect"]:
+    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "try_push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push", "unwrap", "expect"]:
         if method == answered: return true
     false
 
@@ -20215,6 +20215,7 @@ fn sema_is_string_builder_comptime_method_name(name: &str) -> bool:
     if name == "push_str" or name.ends_with(".push_str"): return true
     if name == "push_byte" or name.ends_with(".push_byte"): return true
     if name == "push_char" or name.ends_with(".push_char"): return true
+    if name == "try_push_char" or name.ends_with(".try_push_char"): return true
     if name == "len" or name.ends_with(".len"): return true
     if name == "is_empty" or name.ends_with(".is_empty"): return true
     if name == "to_str" or name.ends_with(".to_str"): return true
@@ -31857,7 +31858,7 @@ impl Sema:
             let fixed_method_name = pool_resolve(field)
             if field == syms.new or is_collection_len_method(field):
                 return true
-            if fixed_method_name == "len_i32" or fixed_method_name == "len_i64" or fixed_method_name == "capacity" or fixed_method_name == "is_empty" or fixed_method_name == "clear" or fixed_method_name == "push_byte" or fixed_method_name == "push_str" or fixed_method_name == "as_view" or fixed_method_name == "equals":
+            if fixed_method_name == "len_i32" or fixed_method_name == "len_i64" or fixed_method_name == "capacity" or fixed_method_name == "is_empty" or fixed_method_name == "clear" or fixed_method_name == "push_byte" or fixed_method_name == "push_char" or fixed_method_name == "try_push_char" or fixed_method_name == "push_str" or fixed_method_name == "as_view" or fixed_method_name == "equals":
                 return true
         if owner_sym == syms.listiterplace:
             if field == syms.fold or field == syms.reduce or field == syms.sum or field == syms.count or field == syms.partition or field == syms.collect:
@@ -42297,6 +42298,8 @@ impl Sema:
         if owner_sym == syms.fixed_string:
             if method_name == "push_byte" and arg_index == 0:
                 return ty_u8 as i32
+            if (method_name == "push_char" or method_name == "try_push_char") and arg_index == 0:
+                return ty_u32 as i32
             if (method_name == "push_str" or method_name == "equals") and arg_index == 0:
                 return ty_str_view as i32
         if owner_sym == syms.option:

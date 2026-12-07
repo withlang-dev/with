@@ -59,10 +59,34 @@ impl StringBuilder:
         bytes.push(b)
         return
 
-    /// Append one byte from an integer code point.
-    pub comptime mut fn push_char(b: i32):
-        bytes.push(b as u8)
+    /// UTF-8-encode a Unicode scalar value (`0..=0x10FFFF`, excluding
+    /// surrogates `0xD800..=0xDFFF`). Panics on non-scalar values.
+    pub comptime mut fn push_char(cp: u32):
+        if (cp >= 0xD800 and cp <= 0xDFFF) or cp > 0x10FFFF:
+            panic("StringBuilder.push_char: invalid Unicode scalar value")
+        if cp < 0x80:
+            bytes.push(cp as u8)
+        else if cp < 0x800:
+            bytes.push((0xC0 | (cp >> 6)) as u8)
+            bytes.push((0x80 | (cp & 0x3F)) as u8)
+        else if cp < 0x10000:
+            bytes.push((0xE0 | (cp >> 12)) as u8)
+            bytes.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+            bytes.push((0x80 | (cp & 0x3F)) as u8)
+        else:
+            bytes.push((0xF0 | (cp >> 18)) as u8)
+            bytes.push((0x80 | ((cp >> 12) & 0x3F)) as u8)
+            bytes.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+            bytes.push((0x80 | (cp & 0x3F)) as u8)
         return
+
+    /// Fallible UTF-8 encode of a Unicode scalar value. Returns `false`
+    /// without mutating the builder if `cp` is a surrogate or `> 0x10FFFF`.
+    pub comptime mut fn try_push_char(cp: u32) -> bool:
+        if (cp >= 0xD800 and cp <= 0xDFFF) or cp > 0x10FFFF:
+            return false
+        self.push_char(cp)
+        true
 
     /// Number of bytes appended so far.
     pub comptime fn len() -> isize:

@@ -2606,18 +2606,44 @@ impl ComptimeEvaluator:
             if updated.kind != ComptimeValueKind.CV_STRING_BUILDER:
                 return comptime_control_error()
             return rebind_collection_receiver(recv_node, updated, node)
-        if method == "push_byte" or method == "push_char":
+        if method == "push_byte":
             if arg_count != 1:
-                return fail(node, "StringBuilder." ++ method ++ "() expects exactly one argument")
+                return fail(node, "StringBuilder.push_byte() expects exactly one argument")
             let arg_signal2 = eval_expr(ast.get_extra(extra_start))
             if arg_signal2.kind != ComptimeControlKind.CTL_VALUE:
                 return arg_signal2
             if comptime_value_is_intlike(arg_signal2.value) == false:
-                return fail(node, "StringBuilder." ++ method ++ "() argument must be an integer")
+                return fail(node, "StringBuilder.push_byte() argument must be an integer")
             let updated2 = string_builder_append_chunk(builder, with_str_from_byte(comptime_value_intlike(arg_signal2.value) as i32), node)
             if updated2.kind != ComptimeValueKind.CV_STRING_BUILDER:
                 return comptime_control_error()
             return rebind_collection_receiver(recv_node, updated2, node)
+        if method == "push_char" or method == "try_push_char":
+            if arg_count != 1:
+                return fail(node, "StringBuilder." ++ method ++ "() expects exactly one argument")
+            let arg_signal3 = eval_expr(ast.get_extra(extra_start))
+            if arg_signal3.kind != ComptimeControlKind.CTL_VALUE:
+                return arg_signal3
+            if comptime_value_is_intlike(arg_signal3.value) == false:
+                return fail(node, "StringBuilder." ++ method ++ "() argument must be an integer")
+            let raw_cp = comptime_value_intlike(arg_signal3.value)
+            let is_valid = raw_cp >= 0 and raw_cp <= 0x10FFFF and not (raw_cp >= 0xD800 and raw_cp <= 0xDFFF)
+            if not is_valid:
+                if method == "try_push_char":
+                    return comptime_control_value(comptime_value_bool(false))
+                return fail(node, "StringBuilder.push_char: invalid Unicode scalar value")
+            var utf8_bytes: List[u8] = List[u8].with_capacity(4)
+            ast_push_utf8_scalar(mut utf8_bytes, raw_cp as u32)
+            let encoded = with_str_from_bytes(utf8_bytes.as_ptr(), utf8_bytes.len())
+            let updated3 = string_builder_append_chunk(builder, encoded, node)
+            if updated3.kind != ComptimeValueKind.CV_STRING_BUILDER:
+                return comptime_control_error()
+            let rebind3 = rebind_collection_receiver(recv_node, updated3, node)
+            if rebind3.kind != ComptimeControlKind.CTL_VALUE:
+                return rebind3
+            if method == "try_push_char":
+                return comptime_control_value(comptime_value_bool(true))
+            return rebind3
         if method == "len":
             if arg_count != 0:
                 return fail(node, "StringBuilder.len() takes no arguments")

@@ -57,7 +57,7 @@ document does not redefine them; each module's header comment does.
 | `collections` | List, HashMap, HashSet, BTreeMap, BTreeSet, SlotMap/Handle, Atomic, Order, fence, Iterable/IntoIter and the adapter family (Map, Filter, FilterMap, Take, Drop, TakeWhile, DropWhile, Zip, ZipWith, Enumerate, Chain, StepBy, FlatMap), IndexSpec |
 | `collections/sorted_list`, `collections/binary_heap`, `collections/trie`, `collections/hash_index`, `collections/engine_slot` | Facades over migrated engines (c-algorithms, TommyDS) — see *Sourced from corpora* |
 | `box`, `rc` | `Box[T]` single-owner heap cell; `Rc[T]` explicit reference counting |
-| `string`, `str`, `fixed_string`, `internal/str_abi` | String methods (ASCII classifiers); `str` shim; `FixedString[N]` for core/no_std; raw-pointer bridge |
+| `string`, `str`, `fixed_string`, `internal/str_abi` | String methods (ASCII classifiers), UTF-8 `StringBuilder` (`push_str`, `push_char`, `try_push_char`); `str` shim; UTF-8 `FixedString[N]` (`push_str`, `push_char`, `try_push_char`) for core/no_std; raw-pointer bridge |
 | `fmt` | fmt_int, fmt_float, fmt_bool |
 | `io` | read_line, read_bytes, read_all, print_str, print_line, print_int, write_raw, flush, `Stdin.lines` |
 | `fs` | file_exists, read_file, write_file, create_dir, mkdir_p, remove_file, rename_file, remove_dir, remove_tree, copy_tree, symlink, list_files_text, list_dir_text, chmod, `IoError` |
