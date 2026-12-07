@@ -159,8 +159,7 @@ fn apply_one(path: &str, line: i32, name: &str, ty: &str, apply: bool) -> i32:
     print(f"{if apply: "migrate" else: "would migrate"}: {path}:{line} let {name}: {ty}")
     if apply:
         let updated = text.slice(0, insert as i64) ++ ": " ++ ty ++ text.slice(insert as i64, text.len())
-        let rc = write_file(path, updated)
-        if rc != 0:
+        if write_file(path, updated).is_err():
             print(f"error: failed to write {path}")
             return -1
     1

@@ -16,8 +16,8 @@ use std.fs
 
 fn main:
     let case_dir = p7_prepare_case("migrate_3134_vtable_corpus", "migrate_3134_vtable_test")
-    assert(mkdir_p(p7_join(case_dir, "csrc")) == 0)
-    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
+    assert(mkdir_p(p7_join(case_dir, "csrc")).is_ok())
+    assert(mkdir_p(p7_join(case_dir, "lib")).is_ok())
     p7_write(case_dir, "csrc/h.h", """#include <stddef.h>
 #include <stdint.h>
 typedef struct hash_class_ hash_class;

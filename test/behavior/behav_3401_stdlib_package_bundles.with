@@ -58,7 +58,7 @@ fn tamper_manifest_source_sha(man_path: &str) -> str:
             tampered = tampered ++ "source-sha 0000000000000000000000000000000000000000000000000000000000000000\n"
         else if line.len() > 0:
             tampered = tampered ++ line ++ "\n"
-    assert(write_file(man_path, tampered) == 0)
+    assert(write_file(man_path, tampered).is_ok())
     orig
 
 fn main:
@@ -68,7 +68,7 @@ fn main:
     let proj_err = p7_join(base, "proj_err")
     let proj_ws = p7_join(base, "proj_ws")
     let cache_dir = p7_join(base, "pkg_cache")
-    assert(mkdir_p(cache_dir) == 0)
+    assert(mkdir_p(cache_dir).is_ok())
 
     p7_write(proj_std, "src/main.with",
         "use std.json\n" ++
@@ -249,7 +249,7 @@ fn main:
     let r_d235_bad = p7_run_without_out_dir(proj_std, "d235-std-bad", "build\0--graph\0")
     assert(r_d235_bad.rc != 0)
     assert(r_d235_bad.stderr.contains("D235 source hash mismatch for package 'std.json'"))
-    assert(write_file(json_man_path, orig_json_man) == 0)
+    assert(write_file(json_man_path, orig_json_man).is_ok())
 
     assert(set_env("WITH_PACKAGE_BUNDLE_DIR", prev_cache) == 0)
     assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", prev_trace) == 0)

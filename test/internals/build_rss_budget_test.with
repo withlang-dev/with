@@ -39,7 +39,7 @@ fn main:
     assert(selected.ok)
     assert(selected.targets[0].rss_limit_bytes == 1073741824)
     let dir = "out/tmp/rss-budget-cache"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     build_cache_graph_write(dir, "rss-test", selected)
     let cached = build_cache_graph_try_read(dir, "rss-test")
     assert(cached.ok)

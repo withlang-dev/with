@@ -10,7 +10,7 @@ use std.process
 // -latomic`.
 
 fn put(path: &str, text: &str):
-    assert(write_file(path, text) == 0)
+    assert(write_file(path, text).is_ok())
 
 fn has_exact(items: &List[str], want: &str) -> bool:
     for item in items:
@@ -26,7 +26,7 @@ fn main:
     let root = f"out/test-scratch/link-linux-sysroot-atomic-{pid()}"
     let _ = remove_tree(root)
     let host_lib = root ++ "/host-lib"
-    assert(mkdir_p(host_lib) == 0)
+    assert(mkdir_p(host_lib).is_ok())
     // Simulate a host carrying libatomic and GL (e.g. a build runner with gcc).
     put(host_lib ++ "/libatomic.so.1", "")
     put(host_lib ++ "/libatomic.so", "")
@@ -39,7 +39,7 @@ fn main:
     // from `-L<sysroot>/usr/lib`, never from `host_lib`.
     let sysroot_full = root ++ "/sysroot-full"
     let full_lib = sysroot_full ++ "/usr/lib"
-    assert(mkdir_p(full_lib) == 0)
+    assert(mkdir_p(full_lib).is_ok())
     put(full_lib ++ "/libclang_rt.builtins.a", "builtins\n")
     put(full_lib ++ "/libatomic.a", "INPUT(-lclang_rt.builtins)\n")
 
@@ -60,7 +60,7 @@ fn main:
     // and never left unresolved as `-latomic`.
     let sysroot_builtins = root ++ "/sysroot-builtins-only"
     let builtins_lib = sysroot_builtins ++ "/usr/lib"
-    assert(mkdir_p(builtins_lib) == 0)
+    assert(mkdir_p(builtins_lib).is_ok())
     let builtins_a = builtins_lib ++ "/libclang_rt.builtins.a"
     put(builtins_a, "builtins\n")
 

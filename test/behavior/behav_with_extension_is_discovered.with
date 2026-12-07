@@ -31,20 +31,20 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-ext-discovery-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base ++ "/tests") == 0)
-    assert(write_file(base ++ "/newer.with", "pub fn newer() -> str: \"from newer.with\"\n") == 0)
-    assert(write_file(base ++ "/older.w", "pub fn older() -> str: \"from older.w\"\n") == 0)
-    assert(write_file(base ++ "/main.potato", "use newer\nuse older\nprint(newer())\nprint(older())\n") == 0)
+    assert(mkdir_p(base ++ "/tests").is_ok())
+    assert(write_file(base ++ "/newer.with", "pub fn newer() -> str: \"from newer.with\"\n").is_ok())
+    assert(write_file(base ++ "/older.w", "pub fn older() -> str: \"from older.w\"\n").is_ok())
+    assert(write_file(base ++ "/main.potato", "use newer\nuse older\nprint(newer())\nprint(older())\n").is_ok())
     let both = ran(compiler, base, ["main.potato"])
     expect("use finds .with", both, "0", "from newer.with")
     expect("use finds .w", both, "0", "from older.w")
     // The tests in a directory: both spellings are found.
-    assert(write_file(base ++ "/tests/first.with", "//! expect-stdout: one\nprint(\"one\")\n") == 0)
-    assert(write_file(base ++ "/tests/second.w", "//! expect-stdout: two\nprint(\"two\")\n") == 0)
-    assert(write_file(base ++ "/tests/notes.txt", "not a test\n") == 0)
+    assert(write_file(base ++ "/tests/first.with", "//! expect-stdout: one\nprint(\"one\")\n").is_ok())
+    assert(write_file(base ++ "/tests/second.w", "//! expect-stdout: two\nprint(\"two\")\n").is_ok())
+    assert(write_file(base ++ "/tests/notes.txt", "not a test\n").is_ok())
     expect("test directory", ran(compiler, base, ["test", "tests"]), "0", "2 files ok")
     // One module, one file.
-    assert(write_file(base ++ "/newer.w", "pub fn newer() -> str: \"stale\"\n") == 0)
+    assert(write_file(base ++ "/newer.w", "pub fn newer() -> str: \"stale\"\n").is_ok())
     let clash = ran(compiler, base, ["main.potato"])
     if clash.starts_with("0|") or not clash.contains("module 'newer' is both") or not clash.contains("newer.with") or not clash.contains("newer.w'"):
         print("both spellings: " ++ clash)

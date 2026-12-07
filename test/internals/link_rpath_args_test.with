@@ -42,9 +42,9 @@ fn main:
     assert(selected.targets[0].rpaths[0] == "$ORIGIN/lib,more")
 
     let root = "out/tmp/link-rpath-config"
-    assert(mkdir_p(root ++ "/src") == 0)
-    assert(write_file(root ++ "/src/main.with", "fn main: print(42)\n") == 0)
-    assert(write_file(root ++ "/with.toml", "[link]\nsearch_paths = [\"native libs $literal\"]\nrpath = [\"$ORIGIN/lib,more\", \"@executable_path/lib space\"]\n") == 0)
+    assert(mkdir_p(root ++ "/src").is_ok())
+    assert(write_file(root ++ "/src/main.with", "fn main: print(42)\n").is_ok())
+    assert(write_file(root ++ "/with.toml", "[link]\nsearch_paths = [\"native libs $literal\"]\nrpath = [\"$ORIGIN/lib,more\", \"@executable_path/lib space\"]\n").is_ok())
     let cfg = project_config_load_for_source(root ++ "/src/main.with")
     assert(cfg.manifest_error == "")
     assert(cfg.link_search_paths[0] == cfg.root_dir ++ "/native libs $literal")

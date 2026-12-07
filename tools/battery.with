@@ -42,11 +42,35 @@
 // Logs, per-step wall times and out/battery/status.txt land in out/battery/.
 use std.crypto.sha256
 use std.fs
+use std.libc
 use std.os
 use std.process
+use std.result
 use std.thread
 use std.time
 use git.read
+
+// Seed-bridge: installed `with` has i32/str std.fs; new compiler has Result[_, IoError].
+trait BatFsOk:
+    fn bat_fs_ok(self: &Self) -> bool
+
+impl BatFsOk for i32:
+    fn bat_fs_ok() -> bool: self == 0
+
+impl[T, E] BatFsOk for Result[T, E]:
+    fn bat_fs_ok() -> bool: self.is_ok()
+
+trait BatFsText:
+    fn bat_fs_text(self: &Self) -> str
+
+impl BatFsText for str:
+    fn bat_fs_text() -> str: self.to_owned()
+
+impl[E] BatFsText for Result[str, E]:
+    fn bat_fs_text() -> str:
+        match self:
+            Ok(s) => s.to_owned()
+            Err(_) => ""
 
 fn seed -> str: if os() == "Windows": "src/main.exe" else: "src/main"
 
@@ -72,12 +96,28 @@ fn first_line(path: &str) -> str:
         if line.len() > 0: return line.clone()
     ""
 
-fn append(path: &str, line: &str): assert(write_file(path, (read_file(path) ?? "") ++ line ++ "\n") == 0)
+fn append(path: &str, line: &str): assert(write_file(path, (read_file(path) ?? "") ++ line ++ "\n").bat_fs_ok())
 
 fn sha256_of_file(path: &str) -> str:
-    let bytes = read_file(path) ?? ""
+    var buf = []
+    match path.to_cstring():
+        Ok(cpath) =>
+            let f = fopen(cpath.as_cstr().ptr(), c"rb".ptr)
+            if f != null:
+                var tmp: [u8; 65536] = [0u8; 65536]
+                while true:
+                    let n = fread(&raw mut tmp[0] as *mut c_void, 1, 65536, f)
+                    if n == 0: break
+                    var i: u64 = 0
+                    while i < n:
+                        buf.push(tmp[i as isize])
+                        i += 1
+                fclose(f)
+        Err(_) => {}
     var digest: [32]u8 = [0 as u8; 32]
-    sha256_hash_str(bytes, &raw mut digest[0] as *mut u8)
+    let n = buf.len()
+    let ptr: *const u8 = if n > 0: buf.as_ptr() else: null
+    sha256_hash(ptr, n as i32, &raw mut digest[0] as *mut u8)
     sha256_hex(&digest[0] as *const u8)
 
 // #1797: out/lib, out/bootstrap-lib and out/tmp/with_runtime hold the runtime
@@ -95,15 +135,15 @@ fn clear_runtime_dirs_on_seed_change():
     if previous.len() > 0:
         print(f"battery: the seed changed ({previous.slice(0, 8)} -> {seed.slice(0, 8)}); removing out/lib, out/bootstrap-lib and out/tmp/with_runtime (#1797)")
         for dir in ["out/lib", "out/bootstrap-lib", "out/tmp/with_runtime"]: remove_tree(dir)
-    assert(mkdir_p("out/.build-state") == 0)
-    assert(write_file(record, seed ++ "\n") == 0)
+    assert(mkdir_p("out/.build-state").bat_fs_ok())
+    assert(write_file(record, seed ++ "\n").bat_fs_ok())
 
 // D228: a worktree built before the tree was renamed holds the generated
 // modules under their old extension, and the compiler refuses a directory
 // with both spellings of one module. They are this build's own outputs,
 // rewritten as `.with`; the old ones go.
 fn clear_old_spelling_generated_modules():
-    for path in list_files_text("out/gen").split("\n"):
+    for path in list_files_text("out/gen").bat_fs_text().split("\n"):
         if path.ends_with(".w"):
             print("battery: removing " ++ path ++ " (generated before the rename to .with, D228)")
             let _gone = remove_file(path)
@@ -124,7 +164,7 @@ fn clear_build_runner_test_scratch():
     // stopped. 82 of them (152,000 files) in the lane's output directory
     // took the build over eleven minutes to fingerprint after its tests
     // were green.
-    for entry in list_dir_text("out/drop-audit").split("\n"):
+    for entry in list_dir_text("out/drop-audit").bat_fs_text().split("\n"):
         if entry.starts_with("cells-"):
             print("battery: removing out/drop-audit/" ++ entry ++ " (an earlier run's drop-audit probes)")
             remove_tree("out/drop-audit/" ++ entry)
@@ -171,11 +211,11 @@ fn slot_owner_alive(path: &str) -> bool:
 
 // A free slot's path, or "" when both are held by live batteries.
 fn take_slot(record: &str) -> str:
-    assert(mkdir_p(slot_dir()) == 0)
+    assert(mkdir_p(slot_dir()).bat_fs_ok())
     for i in 0..2:
         let path = slot_dir() ++ f"/{i}"
         if file_exists(path) and slot_owner_alive(path): continue
-        assert(write_file(path, record) == 0)
+        assert(write_file(path, record).bat_fs_ok())
         return path
     ""
 
@@ -236,7 +276,7 @@ fn collect_per_scenario_uat_log -> str:
     var body = ""
     for dir in ["out/battery-uat/scenarios", "out/battery-uat/from-source"]:
         let tag = if dir.ends_with("from-source"): "from-source" else: ""
-        for entry in list_dir_text(dir).split("\n"):
+        for entry in list_dir_text(dir).bat_fs_text().split("\n"):
             if entry.len() == 0: continue
             let rep = dir ++ "/" ++ entry ++ "/uat.stdout"
             if not file_exists(rep): continue
@@ -269,7 +309,7 @@ fn live_done -> str: env("WITH_BATTERY_LIVE_DONE")
 
 fn live_worker -> i32:
     let rc = run_logged(&live_cmd(), live_log())
-    assert(write_file(live_done(), f"{rc}\n") == 0)
+    assert(write_file(live_done(), f"{rc}\n").bat_fs_ok())
     rc
 
 // Run `cmd` with its output in `log`, appending `RED: <target>` to `status`
@@ -333,7 +373,7 @@ fn merge_times(ledger: &str, times: &str):
         taken[best] = 1
         remaining = remaining - 1
         text = text ++ lines[best] ++ "\n"
-    assert(write_file(ledger, text) == 0)
+    assert(write_file(ledger, text).bat_fs_ok())
     // build.with reads the ledger when the graph is evaluated, once per
     // build-source hash; drop the evaluated graph so the next build re-reads.
     remove_file("out/.build-state/build-graph.cache")
@@ -351,7 +391,7 @@ for arg in args():
         print("  --survey runs every phase even after a red one, so independent failures")
         print("  across phases are reported by one battery instead of one per battery.")
         exit_code(0)
-assert(mkdir_p("out/battery") == 0)
+assert(mkdir_p("out/battery").bat_fs_ok())
 if not file_exists(seed()):
     eprint("battery: no pinned seed at " ++ seed() ++ "; run `with build :seed` first")
     exit_code(1)
@@ -369,12 +409,12 @@ clear_build_runner_test_scratch()
 let head_full = read_head_full()
 assert(head_full.len() >= 40)
 let head = head_full.slice(0, 9)
-assert(write_file("out/battery/head.txt", head ++ "\n") == 0)
+assert(write_file("out/battery/head.txt", head ++ "\n").bat_fs_ok())
 // Sources a battery already passed have nothing to bless: the green is keyed
 // on the committed inputs without docs/ and top-level *.md (D49), so a change
 // confined to documents finds its parent's green and costs no run. Asked
 // before a slot is taken; it builds nothing.
-assert(write_file("out/battery/head-full.txt", head_full ++ "\n") == 0)
+assert(write_file("out/battery/head-full.txt", head_full ++ "\n").bat_fs_ok())
 // The children inherit WITH (the pinned seed drives, never a PATH compiler).
 let cwd = current_dir()
 let seed_path = cwd ++ "/" ++ seed()
@@ -389,7 +429,7 @@ if green_rc == 0:
     var recorded = ""
     for line in said.split("\n"):
         if line.contains("these sources are green"): recorded = line.to_owned()
-    assert(write_file("out/battery/status.txt", f"{head} {cwd}\n" ++ recorded ++ "\nGREEN\nBATTERY_DONE\n") == 0)
+    assert(write_file("out/battery/status.txt", f"{head} {cwd}\n" ++ recorded ++ "\nGREEN\nBATTERY_DONE\n").bat_fs_ok())
     print(f"battery: {head} — these sources are already green; nothing to run ({recorded.trim()})")
     exit_code(0)
 // The gate's ceremony census of the committed tree takes seconds, and the
@@ -397,7 +437,7 @@ if green_rc == 0:
 // stops the battery here: on 2026-11-17 three batteries were started past a
 // census line the agent had already read, and each ran to RED on it.
 if run_logged(&[seed_path, "build", ":ceremony-census-lexical", "--no-deps"], "out/battery/census.log") != 0:
-    assert(write_file("out/battery/status.txt", f"{head} {cwd}\nRED (census): ceremony-census-lexical\nBATTERY_DONE\n") == 0)
+    assert(write_file("out/battery/status.txt", f"{head} {cwd}\nRED (census): ceremony-census-lexical\nBATTERY_DONE\n").bat_fs_ok())
     eprint("battery: RED (census): a ceremony count rose; nothing else was run. Read it with `with run tools/ceremony_census.with --diff origin/main`, remove the ceremony, commit, and run the battery again")
     exit_code(1)
 let slot = take_slot(f"{pid()}\t{cwd}\t{head}\n")
@@ -406,7 +446,7 @@ if slot.len() == 0:
     for i in 0..2: eprint("  " ++ first_line(slot_dir() ++ f"/{i}"))
     exit_code(1)
 let status = "out/battery/status.txt"
-assert(write_file(status, f"{head} {cwd}\n") == 0)
+assert(write_file(status, f"{head} {cwd}\n").bat_fs_ok())
 print(f"battery: {head} in {cwd}")
 let ledger = "out/.build-state/battery-times.tsv"
 // The caller holds the machine awake and the display lit (a uat scenario

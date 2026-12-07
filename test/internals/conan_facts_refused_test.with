@@ -14,17 +14,17 @@ fn main:
     let src = root ++ "/src"
     let build = root ++ "/build"
     let registry = root ++ "/registry"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
-    assert(mkdir_p(registry ++ "/registry/c/tiny") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/tiny").is_ok())
     let header = "int tiny_twice(int x);\n"
-    assert(write_file(dep ++ "/include/tiny.h", header) == 0)
-    assert(write_file(src ++ "/tiny.h", header) == 0)
-    assert(write_file(src ++ "/tiny.c", "#include \"tiny.h\"\nint tiny_twice(int x) { return x * 2; }\n") == 0)
-    assert(write_file(build ++ "/compile_commands.json", "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c tiny.c\",\n  \"file\": \"tiny.c\"\n}\n]\n") == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"tiny\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/tiny/facts.with", "facts tiny:\n    fn tiny_twice\n        lend\n") == 0)
+    assert(write_file(dep ++ "/include/tiny.h", header).is_ok())
+    assert(write_file(src ++ "/tiny.h", header).is_ok())
+    assert(write_file(src ++ "/tiny.c", "#include \"tiny.h\"\nint tiny_twice(int x) { return x * 2; }\n").is_ok())
+    assert(write_file(build ++ "/compile_commands.json", "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c tiny.c\",\n  \"file\": \"tiny.c\"\n}\n]\n").is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"tiny\"]}\n").is_ok())
+    assert(write_file(registry ++ "/registry/c/tiny/facts.with", "facts tiny:\n    fn tiny_twice\n        lend\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ registry) == 0)
     assert(conan_facts_refused().len() == 0)
     conan_write_facade("tiny", "1.0", dep, src, build)

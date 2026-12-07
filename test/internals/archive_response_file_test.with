@@ -30,8 +30,8 @@ fn main:
 
     // An @file argument is replaced, in place, by what the file holds.
     let dir = "out/test-scratch/archive_response_file"
-    assert(mkdir_p(dir) == 0)
-    assert(write_file(dir ++ "/members.rsp", "one.o two.o\nthree.o\n") == 0)
+    assert(mkdir_p(dir).is_ok())
+    assert(write_file(dir ++ "/members.rsp", "one.o two.o\nthree.o\n").is_ok())
     let expanded = ar_expand_response_args(&["first.o", "@" ++ dir ++ "/members.rsp", "last.o"], false, 0)
     assert(expanded.ok)
     assert(eq(&expanded.args, &["first.o", "one.o", "two.o", "three.o", "last.o"]))

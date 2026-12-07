@@ -489,32 +489,14 @@ pub fn utf16le_to_utf8(bytes: &List[u8]) -> Result[str, TdsPacketError]:
 
 // ── Raw TCP byte helpers (for plaintext & PRELOGIN-framed TLS) ─────
 
-/// Convert a `List[u8]` to a raw binary `str` without modifying bytes.
-pub fn bytes_to_raw_str(bytes: &List[u8]) -> str:
-    if bytes.len() == 0:
-        return ""
-    let sb = StringBuilder.new()
-    var i: i64 = 0
-    while i < bytes.len():
-        sb.push_byte(bytes[i])
-        i = i + 1
-    sb.to_str()
-
-/// Append all raw bytes of a binary `str` into `dst`.
-pub fn raw_str_append_to_bytes(s: &str, mut dst: List[u8]):
-    var i: i64 = 0
-    while i < s.len():
-        dst.push(s[i])
-        i = i + 1
-
 /// Write all bytes of `data` to raw TCP socket `fd`.
 pub fn tcp_send_all_bytes(fd: i32, data: &List[u8]) -> bool:
     if fd < 0: return false
-    let raw = bytes_to_raw_str(data)
+    let total = data.len()
     var sent: i64 = 0
-    while sent < raw.len():
-        let chunk = raw.slice(sent, raw.len())
-        let n = send(fd, chunk)
+    while sent < total:
+        let slice = data[sent as isize..total as isize]
+        let n = send(fd, slice)
         if n <= 0:
             return false
         sent = sent + n
@@ -529,7 +511,8 @@ pub fn tcp_recv_exact_bytes(fd: i32, count: i64) -> Result[List[u8], TdsPacketEr
         let chunk = recv(fd, need)
         if chunk.len() == 0:
             return Err(TdsPacketError.UnexpectedEof(count, out.len()))
-        raw_str_append_to_bytes(chunk, out)
+        for b in chunk:
+            out.push(b)
     Ok(out)
 
 /// Send one TDS message (possibly split across multiple packets) over raw TCP `fd`.

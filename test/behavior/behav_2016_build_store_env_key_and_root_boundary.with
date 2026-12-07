@@ -24,13 +24,13 @@ fn action(name: str, output: str) -> BuildGraphTarget:
 
 fn worktree(base: &str, name: &str) -> str:
     let root = base ++ "/" ++ name
-    assert(mkdir_p(root ++ "/out") == 0)
-    assert(write_file(root ++ "/in.txt", "input\n") == 0)
+    assert(mkdir_p(root ++ "/out").is_ok())
+    assert(write_file(root ++ "/in.txt", "input\n").is_ok())
     root
 
 fn run(root: &str, target: &BuildGraphTarget, text: &str):
     let empty: List[str] = List.new()
-    assert(write_file(root ++ "/" ++ target.output, text) == 0)
+    assert(write_file(root ++ "/" ++ target.output, text).is_ok())
     build_cache_record(root, target, empty, empty)
     assert(build_cache_freshness_reason(root, target, false) == "fresh")
 
@@ -65,5 +65,5 @@ fn main:
     run(a, &named, "{\"driver\": \"" ++ a ++ "\"}\n")
     assert(not build_cache_store_restore(b, &named))
 
-    assert(remove_tree(base) == 0)
+    assert(remove_tree(base).is_ok())
     print("ok")

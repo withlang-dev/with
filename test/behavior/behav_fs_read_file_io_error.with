@@ -13,7 +13,7 @@ fn load(path: &str) -> Result[i64, IoError]:
 
 fn main:
     let dir = "out/tmp/behav_fs_read_file_io_error_" ++ f"{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let missing = dir ++ "/missing.txt"
     match read_file(missing):
         Ok(_) => assert(false)
@@ -35,12 +35,12 @@ fn main:
             assert(code == 2)
             assert(path == missing)
     let empty = dir ++ "/empty.txt"
-    assert(write_file(empty, "") == 0)
+    assert(write_file(empty, "").is_ok())
     assert(read_file(empty).unwrap() == "")
     let full = dir ++ "/full.txt"
-    assert(write_file(full, "payload\n") == 0)
+    assert(write_file(full, "payload\n").is_ok())
     assert(load(full).unwrap() == 8)
-    assert(remove_file(empty) == 0)
-    assert(remove_file(full) == 0)
-    assert(remove_dir(dir) == 0)
+    assert(remove_file(empty).is_ok())
+    assert(remove_file(full).is_ok())
+    assert(remove_dir(dir).is_ok())
     print("ok")

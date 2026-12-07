@@ -25,12 +25,12 @@ fn main:
     let target = if os() == "Windows": "linux_x86_64" else: "windows_x86_64"
     let guard = if os() == "Windows": "__linux__" else: "_WIN32"
     let expect_long = if os() == "Windows": "8" else: "4"
-    assert(mkdir_p(inc) == 0)
+    assert(mkdir_p(inc).is_ok())
     let hdr = f"#ifndef {guard}\n#error wrong target macro\n#endif\n#define CROSS_PROBE_VAL 77\ntypedef struct {{ long v; }} CrossRec;\nint cross_probe(CrossRec *r);\n"
-    assert(write_file(f"{inc}/cross_probe.h", hdr) == 0)
+    assert(write_file(f"{inc}/cross_probe.h", hdr).is_ok())
     let src = f"use c_import(\"cross_probe.h\")\nfn main:\n    let x: i32 = CROSS_PROBE_VAL\n    let sz = sizeof[c_long]()\n    assert(x == 77 and sz == {expect_long})\n"
     let src_path = f"{work}/app.with"
-    assert(write_file(src_path, src) == 0)
+    assert(write_file(src_path, src).is_ok())
     let res = run_to_files(&[compiler, "check", "--target", target, "--c-sysroot", sysroot, src_path], f"{work}/out.txt", f"{work}/err.txt", 120000)
     if res.code != 0:
         eprint(read_file(f"{work}/err.txt") ?? "")

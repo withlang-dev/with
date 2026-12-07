@@ -204,7 +204,7 @@ fn migrate_file(path: &str, sites: &List[GetSite], apply: bool) -> i32:
         chunks.push(if kinds[ei] == 0: "[".clone() else: "]".clone())
         cursor = pos[ei] + lens[ei]
     chunks.push(slice(text, cursor, text.len()))
-    if write_file(path, chunks.join("")) != 0:
+    if write_file(path, chunks.join("")).is_err():
         print("migrate-vec-get: failed to write " ++ path)
         exit_code(1)
     count

@@ -23,7 +23,7 @@ fn write_and_drop(path: &str):
 
 fn main:
     let dir = "out/tmp/da_1217_zip_" ++ f"{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let p1 = dir ++ "/one.zip"
     let p2 = dir ++ "/two.zip"
     write_and_finish(p1)
@@ -37,7 +37,7 @@ fn main:
     // Close archives before unlinking (Windows refuses to delete open files).
     drop(a1)
     drop(a2)
-    assert(remove_file(p1) == 0)
-    assert(remove_file(p2) == 0)
-    assert(remove_dir(dir) == 0)
+    assert(remove_file(p1).is_ok())
+    assert(remove_file(p2).is_ok())
+    assert(remove_dir(dir).is_ok())
     print("ok")

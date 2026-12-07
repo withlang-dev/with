@@ -277,8 +277,8 @@ fn dirname(path: &str) -> str:
 
 fn write_lines(path: &str, lines: &List[str]):
     let dir = dirname(path)
-    if dir.len() > 0: assert(mkdir_p(dir) == 0)
-    assert(write_file(path, lines.join("\n")) == 0)
+    if dir.len() > 0: assert(mkdir_p(dir).is_ok())
+    assert(write_file(path, lines.join("\n")).is_ok())
 
 fn read_lines(path: &str) -> List[str]:
     let text = read_file(path) ?? ""
@@ -366,7 +366,7 @@ fn split_spec:
             chapter_id_now = chapter_id(lines[i])
         i = i + 1
     write_lines("docs/spec/README.md", readme)
-    assert(remove_file("docs/with-specification.md") == 0)
+    assert(remove_file("docs/with-specification.md").is_ok())
     print("split-spec: wrote docs/spec/README.md and the chapter files")
 
 fn part_line_index(lines: &List[str], heading: &str, from: i32, to: i32) -> i32:
@@ -539,7 +539,7 @@ fn split_decisions:
             start = i
         i = i + 1
     write_lines("docs/meetings/README.md", readme)
-    assert(remove_file("docs/decisions.md") == 0)
+    assert(remove_file("docs/decisions.md").is_ok())
     print("split-decisions: wrote docs/meetings/README.md and the decision files")
 
 fn reassemble_decisions -> List[str]:
@@ -572,7 +572,7 @@ fn move_files:
                 continue
             eprint("error: missing " ++ src)
             exit_code(1)
-        assert(mkdir_p(dirname(dst)) == 0)
+        assert(mkdir_p(dirname(dst)).is_ok())
         let rc = command("git").arg("mv").arg(src.clone()).arg(dst.clone()).run()
         if rc != 0:
             eprint("error: git mv failed for " ++ src)
@@ -652,7 +652,7 @@ fn nearest_decision_ref(line: &str, pos: i64) -> str:
 
 fn meeting_files -> List[Pair]:
     var out: List[Pair] = List.new()
-    for entry in list_files_text("docs/meetings").split("\n"):
+    for entry in (list_files_text("docs/meetings") ?? "").split("\n"):
         let name = if entry.contains("/"): entry.slice(rfind_byte(entry, '/') + 1, entry.len()) else: entry.clone()
         if name.len() < 12 or not name.ends_with(".md"): continue
         let tail = name.slice(11, name.len())
@@ -705,7 +705,7 @@ fn rewrite_refs:
     let chapters = parse_pairs(chapter_table())
     let sections = parse_pairs(section_table())
     let meetings = meeting_files()
-    assert(mkdir_p("out/docs-restructure") == 0)
+    assert(mkdir_p("out/docs-restructure").is_ok())
     let list = "out/docs-restructure/tracked.txt"
     assert(command("sh").arg("-c").arg("git ls-files > " ++ list).run() == 0)
     var files = 0
@@ -724,7 +724,7 @@ fn rewrite_refs:
             if fixed != line: edits = edits + 1
             out.push(fixed)
         if edits > 0:
-            assert(write_file(path, out.join("\n")) == 0)
+            assert(write_file(path, out.join("\n")).is_ok())
             changed = changed + 1
             print(f"{path}: {edits} line(s)")
     print(f"rewrite-refs: {files} files scanned, {changed} changed")
@@ -742,10 +742,10 @@ else if mode == "move": move_files()
 else if mode == "list-moves": list_moves()
 else if mode == "rewrite-refs": rewrite_refs()
 else if mode == "verify-spec":
-    assert(mkdir_p("out/docs-restructure") == 0)
+    assert(mkdir_p("out/docs-restructure").is_ok())
     exit_code(report_compare("spec", reassemble_spec(), argv[2]))
 else if mode == "verify-decisions":
-    assert(mkdir_p("out/docs-restructure") == 0)
+    assert(mkdir_p("out/docs-restructure").is_ok())
     exit_code(report_compare("decisions", reassemble_decisions(), argv[2]))
 else:
     eprint("unknown mode: " ++ mode)

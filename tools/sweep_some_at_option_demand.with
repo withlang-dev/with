@@ -98,7 +98,7 @@ for path in files:
         last_start = s
         count += 1
     if count > 0:
-        if write_file(path, out) != 0:
+        if write_file(path, out).is_err():
             eprint(f"sweep: cannot write {path}")
             exit_code(1)
         print(f"{path}: {count} removed")

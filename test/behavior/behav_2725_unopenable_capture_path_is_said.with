@@ -13,7 +13,7 @@ fn main:
     let tmp = env("TMPDIR")
     let base = (if tmp.len() > 0: tmp else: "/tmp") ++ f"/with-behav-2725-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base ++ "/out") == 0)
+    assert(mkdir_p(base ++ "/out").is_ok())
     let ran = run_to_files(&[compiler, "--version"], base ++ "/out", base ++ "/err", 20000)
     print(f"refused {ran.code != 0}")
     let _done = remove_tree(base)

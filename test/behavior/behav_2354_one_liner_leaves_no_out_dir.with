@@ -18,7 +18,7 @@ fn main:
     let base = temp_root() ++ f"/with-behav-2354-{pid()}"
     let _clean = remove_tree(base)
     let work = base ++ "/work"
-    assert(mkdir_p(work) == 0)
+    assert(mkdir_p(work).is_ok())
     let ran = run_to_files_in(work, &[compiler, "-e", "print(2354)"], base ++ "/stdout", base ++ "/stderr")
     let out = read_file(base ++ "/stdout") ?? ""
     if ran.code != 0 or out != "2354\n" or file_exists(work ++ "/out"):

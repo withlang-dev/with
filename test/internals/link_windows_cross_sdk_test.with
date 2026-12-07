@@ -12,7 +12,7 @@ use std.process
 // its target C runtime inside the Linux host SDK (run 39212329480).
 
 fn put(path: &str, text: &str):
-    assert(write_file(path, text) == 0)
+    assert(write_file(path, text).is_ok())
 
 fn has_arg(command: &LinkStageCommand, needle: &str) -> bool:
     for i in 0..command.args.len():
@@ -23,16 +23,16 @@ fn main:
     let root = "out/test-scratch/link-windows-cross-sdk"
     let host = root ++ "/host-sdk"
     let target = root ++ "/target-sdk"
-    assert(mkdir_p(host ++ "/lib") == 0)
+    assert(mkdir_p(host ++ "/lib").is_ok())
     put(host ++ "/lib/libclang.a", "host\n")
-    assert(mkdir_p(target ++ "/lib") == 0)
+    assert(mkdir_p(target ++ "/lib").is_ok())
     put(target ++ "/lib/libclang.a", "target\n")
     for arch in ["x86_64", "aarch64"]:
         let libc = target ++ "/libc/windows/" ++ arch ++ "-w64-mingw32/lib"
-        assert(mkdir_p(libc) == 0)
+        assert(mkdir_p(libc).is_ok())
         put(libc ++ "/crt2.o", "crt\n")
         let builtins = target ++ "/lib/clang/" ++ embedded_clang_resource_version() ++ "/lib/windows"
-        assert(mkdir_p(builtins) == 0)
+        assert(mkdir_p(builtins).is_ok())
         put(builtins ++ "/libclang_rt.builtins-" ++ arch ++ ".a", "builtins\n")
 
     let rsp = root ++ "/llvm_ld.rsp"

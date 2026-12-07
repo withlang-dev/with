@@ -17,24 +17,24 @@ fn main:
     let dir = root ++ "/dir é–😀"
     let name = "café – 😀.txt"
     assert(name == "caf\u{e9} \u{2013} \u{1f600}.txt")
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let path = dir ++ "/" ++ name
-    assert(write_file(path, "unicode") == 0)
+    assert(write_file(path, "unicode").is_ok())
     assert(file_exists(path))
     assert(read_file(path).unwrap() == "unicode")
     // The listing names the file by its exact UTF-8 bytes.
-    assert(list_files_text(root) == path ++ "\n")
+    assert(list_files_text(root).unwrap() == path ++ "\n")
     // Rename, copy and remove carry the names back into Windows.
     let renamed = dir ++ "/naïve–😀.txt"
-    assert(rename_file(path, renamed) == 0)
+    assert(rename_file(path, renamed).is_ok())
     assert(not file_exists(path))
     let copied = root ++ "/copy ü"
-    assert(copy_tree(dir, copied) == 0)
+    assert(copy_tree(dir, copied).is_ok())
     assert(read_file(copied ++ "/naïve–😀.txt").unwrap() == "unicode")
-    assert(list_files_text(copied) == copied ++ "/naïve–😀.txt\n")
+    assert(list_files_text(copied).unwrap() == copied ++ "/naïve–😀.txt\n")
     // Bytes that are not UTF-8 are rejected as With text (§15.1, §29.7).
     assert(c"bad-\xff.txt".to_str().is_err())
-    assert(list_files_text(dir) == renamed ++ "\n")
-    assert(remove_tree(root) == 0)
+    assert(list_files_text(dir).unwrap() == renamed ++ "\n")
+    assert(remove_tree(root).is_ok())
     assert(not file_exists(root))
     print("ok")

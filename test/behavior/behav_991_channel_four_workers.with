@@ -21,9 +21,9 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-991-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base ++ "/src") == 0)
-    assert(write_file(base ++ "/with.toml", "[package]\nname = \"chan991\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 4\n") == 0)
-    assert(write_file(base ++ "/src/main.with", PROGRAM) == 0)
+    assert(mkdir_p(base ++ "/src").is_ok())
+    assert(write_file(base ++ "/with.toml", "[package]\nname = \"chan991\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 4\n").is_ok())
+    assert(write_file(base ++ "/src/main.with", PROGRAM).is_ok())
     let built = run_to_files_in(base, &[compiler, "build", "src/main.with", "-o", base ++ "/chan.bin"], base ++ "/build.out", base ++ "/build.err")
     if built.code != 0:
         print(f"build failed: {read_file(base ++ "/build.err") ?? ""}")

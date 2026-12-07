@@ -69,7 +69,7 @@ fn rewrite -> i32:
             if name == prev: continue
             text = text ++ name ++ "\n"
             prev = name
-        if write_file("build/darwin_exports/" ++ lib ++ ".txt", text) != 0:
+        if write_file("build/darwin_exports/" ++ lib ++ ".txt", text).is_err():
             eprint("error: could not write build/darwin_exports/" ++ lib ++ ".txt")
             return 1
         print(lib ++ ": " ++ f"{names.len()}" ++ " exports")

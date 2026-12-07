@@ -58,7 +58,7 @@ fn process(path: &str, apply: bool) -> i32:
         count = count + 1
     if apply and count > 0:
         out = out ++ text.slice(pos as i64, text.len())
-        if write_file(path, out) != 0:
+        if write_file(path, out).is_err():
             eprint(f"error: could not write {path}")
             return -1
     count
@@ -72,7 +72,7 @@ for ai in 1..argv.len():
     if arg == "--apply":
         apply = true
         continue
-    let listing = if arg.ends_with(".with"): arg.clone() else: list_files_text(arg)
+    let listing = if arg.ends_with(".with"): arg.clone() else: (list_files_text(arg) ?? "")
     for path in listing.split("\n"):
         if not path.ends_with(".with"): continue
         let c = process(path, apply)

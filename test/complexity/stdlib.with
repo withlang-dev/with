@@ -375,7 +375,7 @@ fn stdin_child(mode: &str, n: i32):
         for i in 0..n:
             text.push_str(stdin_line(i))
             text.push_str(if i % 2 == 0: "\n" else: "\r\n")
-        assert(mkdir_p("out/tmp") == 0 and write_file(path, text.to_str()) == 0)
+        assert(mkdir_p("out/tmp").is_ok() and write_file(path, text.to_str()).is_ok())
     let rc = unsafe { with_exec_argv_capture_input(f"{args()[0]}\0{mode}\0{n}\0", path ++ ".out", path ++ ".err", 120000, path) }
     assert(rc == 0)
     n
@@ -389,7 +389,7 @@ fn stdin_lines_child(n: i32):
     for i in 0..n: assert(lines[i] == stdin_line(i))
 
 fn read_all_child(n: i32):
-    let text = read_all()
+    let text = read_all().unwrap()
     var newlines = 0
     for i in 0..text.len():
         if text[i] == '\n': newlines = newlines + 1

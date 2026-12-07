@@ -39,11 +39,11 @@ fn main:
         "    print(f\"argc={argv.len()} a1={argv[1]} a2={argv[2]}\")\n" ++
         "    print(f\"env={env(\\\"WASM2C_E2E_ENV\\\")} os={os()} arch={arch()}\")\n" ++
         "    let scratch = \"wasi_e2e_file.txt\"\n" ++
-        "    assert(write_file(scratch, \"alpha|beta\") == 0)\n" ++
+        "    assert(write_file(scratch, \"alpha|beta\").is_ok())\n" ++
         "    let got = read_file(scratch) ?? \"\"\n" ++
         "    print(f\"fs={got}\")\n" ++
         "    assert(file_exists(scratch))\n" ++
-        "    assert(remove_file(scratch) == 0)\n" ++
+        "    assert(remove_file(scratch).is_ok())\n" ++
         "    assert(not file_exists(scratch))\n" ++
         "    var xs: List[i64] = []\n" ++
         "    var i: i64 = 0\n" ++
@@ -58,7 +58,7 @@ fn main:
     let wasm_path = p7_join(case_dir, "guest.wasm")
     let c_path = p7_join(case_dir, "guest.c")
     let wasi_path = p7_join(case_dir, "wasi_host.c")
-    assert(write_file(prog_path, prog_src) == 0)
+    assert(write_file(prog_path, prog_src).is_ok())
 
     let built_wasm = p7_run(case_dir, "build_guest_wasm", "build\0--target=wasm32\0" ++ prog_path ++ "\0-o\0" ++ wasm_path ++ "\0")
     p7_assert_success(built_wasm, "compile guest.with for wasm32")

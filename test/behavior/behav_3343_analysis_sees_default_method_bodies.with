@@ -11,7 +11,7 @@ fn main:
     let compiler = env("WITH_TEST_COMPILER")
     assert(compiler.len() > 0)
     let dir = f"out/tmp/analysis-default-body-{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let result = run_to_files(&[compiler, "analyze", "test/behavior/behav_3343_default_method_body_is_the_modules.with", "select:stage=mir,kind=body,name~Twice."], dir ++ "/stdout", dir ++ "/stderr", 600000)
     assert(not result.timed_out)
     assert(result.code == 0)
@@ -19,5 +19,5 @@ fn main:
     assert(report.contains("\tTwice.Scaler.factor\t"))
     assert(report.contains("\tTwice.scaled\t"), "no MIR body for the inherited Twice.scaled:\n" ++ report)
     assert(report.contains("\tTwice.doubled\t"))
-    assert(remove_tree(dir) == 0)
+    assert(remove_tree(dir).is_ok())
     print("ok")

@@ -129,10 +129,7 @@ fn h1_find_header(headers: &List[HttpHeader], name: &str) -> Option[str]:
     None
 
 fn h1_bytes_to_str(bytes: &List[u8]) -> str:
-    let sb = StringBuilder.new()
-    for b in bytes:
-        sb.push_byte(b)
-    sb.to_str()
+    str.from_utf8_lossy(bytes)
 
 impl HttpParsedRequest:
     /// Look up the first header matching `name` (ASCII case-insensitive).
@@ -154,12 +151,12 @@ impl HttpParsedResponse:
 
 type H1ParseState {
     base_ptr: usize,
-    url: StringBuilder,
+    url: List[u8],
     url_start: i64,
     url_end: i64,
-    status_reason: StringBuilder,
-    cur_header_name: StringBuilder,
-    cur_header_value: StringBuilder,
+    status_reason: List[u8],
+    cur_header_name: List[u8],
+    cur_header_value: List[u8],
     headers: List[HttpHeader],
     body: List[u8],
     keep_alive: bool,
@@ -167,11 +164,11 @@ type H1ParseState {
     complete: bool,
 }
 
-unsafe fn h1_append_sb(sb: *mut StringBuilder, at: *const c_char, len: u64):
+unsafe fn h1_append_bytes(dst: *mut List[u8], at: *const c_char, len: u64):
     let bytes = at as *const u8
     var i: u64 = 0
     while i < len:
-        (*sb).push_byte(*(bytes + i as usize))
+        (*dst).push(*(bytes + i as usize))
         i = i + 1
 
 unsafe fn h1_on_url(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
@@ -181,31 +178,31 @@ unsafe fn h1_on_url(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> 
     if (*st).url_start < 0:
         (*st).url_start = start
     (*st).url_end = end
-    h1_append_sb(&raw mut (*st).url, at, len)
+    h1_append_bytes(&raw mut (*st).url, at, len)
     0
 
 unsafe fn h1_on_status(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
     let st = (*p).data as *mut H1ParseState
-    h1_append_sb(&raw mut (*st).status_reason, at, len)
+    h1_append_bytes(&raw mut (*st).status_reason, at, len)
     0
 
 unsafe fn h1_on_header_field(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
     let st = (*p).data as *mut H1ParseState
-    h1_append_sb(&raw mut (*st).cur_header_name, at, len)
+    h1_append_bytes(&raw mut (*st).cur_header_name, at, len)
     0
 
 unsafe fn h1_on_header_value(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
     let st = (*p).data as *mut H1ParseState
-    h1_append_sb(&raw mut (*st).cur_header_value, at, len)
+    h1_append_bytes(&raw mut (*st).cur_header_value, at, len)
     0
 
 unsafe fn h1_on_header_value_complete(p: *mut llhttp__internal_s) -> i32:
     let st = (*p).data as *mut H1ParseState
-    let name = (*st).cur_header_name.to_str()
-    let value = (*st).cur_header_value.to_str()
+    let name = str.from_utf8_lossy((*st).cur_header_name)
+    let value = str.from_utf8_lossy((*st).cur_header_value)
     (*st).headers.push(HttpHeader { name, value })
-    (*st).cur_header_name = StringBuilder.new()
-    (*st).cur_header_value = StringBuilder.new()
+    (*st).cur_header_name = []
+    (*st).cur_header_value = []
     0
 
 unsafe fn h1_on_body(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
@@ -269,12 +266,12 @@ unsafe fn h1_parse_request_raw(ptr: *const u8, len: i64, options: &HttpParseOpti
         h1_apply_options(&raw mut parser, options)
     var st = H1ParseState {
         base_ptr: ptr as usize,
-        url: StringBuilder.new(),
+        url: [],
         url_start: -1,
         url_end: -1,
-        status_reason: StringBuilder.new(),
-        cur_header_name: StringBuilder.new(),
-        cur_header_value: StringBuilder.new(),
+        status_reason: [],
+        cur_header_name: [],
+        cur_header_value: [],
         headers: [],
         body: [],
         keep_alive: false,
@@ -291,7 +288,7 @@ unsafe fn h1_parse_request_raw(ptr: *const u8, len: i64, options: &HttpParseOpti
     if not st.complete:
         return Err(HttpParseError { code: HPE_INVALID_EOF_STATE, name: "HPE_INVALID_EOF_STATE", reason: "incomplete HTTP request", offset: len })
     let method = with_str_from_cstr(llhttp_method_name(parser.llhttp_get_method() as i32))
-    let url = st.url.to_str()
+    let url = str.from_utf8_lossy(st.url)
     let url_span = if st.url_start >= 0: HttpSpan { start: st.url_start, end: st.url_end } else: HttpSpan { start: 0, end: 0 }
     Ok(HttpParsedRequest {
         method,
@@ -316,12 +313,12 @@ unsafe fn h1_parse_response_raw(ptr: *const u8, len: i64, options: &HttpParseOpt
         h1_apply_options(&raw mut parser, options)
     var st = H1ParseState {
         base_ptr: ptr as usize,
-        url: StringBuilder.new(),
+        url: [],
         url_start: -1,
         url_end: -1,
-        status_reason: StringBuilder.new(),
-        cur_header_name: StringBuilder.new(),
-        cur_header_value: StringBuilder.new(),
+        status_reason: [],
+        cur_header_name: [],
+        cur_header_value: [],
         headers: [],
         body: [],
         keep_alive: false,
@@ -339,7 +336,7 @@ unsafe fn h1_parse_response_raw(ptr: *const u8, len: i64, options: &HttpParseOpt
         return Err(HttpParseError { code: HPE_INVALID_EOF_STATE, name: "HPE_INVALID_EOF_STATE", reason: "incomplete HTTP response", offset: len })
     Ok(HttpParsedResponse {
         status: parser.llhttp_get_status_code(),
-        reason: st.status_reason.to_str(),
+        reason: str.from_utf8_lossy(st.status_reason),
         major: parser.llhttp_get_http_major(),
         minor: parser.llhttp_get_http_minor(),
         headers: st.headers,

@@ -24,8 +24,8 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-809-root-{pid()}"
     remove_tree(base)
-    assert(mkdir_p(base ++ "/sub") == 0)
-    assert(write_file(base ++ "/sub/prog.with", "use std.thread\nfn w() -> i32: 7\nlet h = spawn_os(w)\nprint(__FILE__)\nprint(join(&h))\n") == 0)
+    assert(mkdir_p(base ++ "/sub").is_ok())
+    assert(write_file(base ++ "/sub/prog.with", "use std.thread\nfn w() -> i32: 7\nlet h = spawn_os(w)\nprint(__FILE__)\nprint(join(&h))\n").is_ok())
     var failed = 0
     for spelling in [base ++ "/sub/prog.with", base ++ "/sub/./prog.with", base ++ "/sub//prog.with"]:
         let ran = run_to_files(&[compiler, "run", spelling], base ++ "/out", base ++ "/err", 120000)

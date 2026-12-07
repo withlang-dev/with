@@ -16,7 +16,7 @@ fn main:
     p7_write(case_dir, "part/part.with", "@[c_export(\"gnuarchive_value\")]\npub fn gnuarchive_value() -> i32: 41\n\nfn main:\n    print(f\"{gnuarchive_value()}\")\n")
     let obj = p7_run(case_dir, "gnuarchive_obj", "build\0part/part.with\0--emit-obj\0-o\0part.obj\0")
     p7_assert_success(obj, "part object")
-    assert(mkdir_p(p7_join(case_dir, "vendor")) == 0)
+    assert(mkdir_p(p7_join(case_dir, "vendor")).is_ok())
     let ar = p7_run(case_dir, "gnuarchive_ar", "__ar\0qc\0vendor/libgnuarchive.a\0part.obj\0")
     p7_assert_success(ar, "libgnuarchive.a")
     p7_write(case_dir, "with.toml", "[package]\nname = \"gnuarchive\"\nversion = \"0.1.0\"\n\n[link]\nlibs = [\"gnuarchive\"]\nsearch_paths = [\"vendor\"]\n")

@@ -17,12 +17,12 @@ fn main:
     let tmp = env("TMPDIR")
     let base = (if tmp.len() > 0: tmp else: "/tmp") ++ f"/with-list-dir-{pid()}"
     let _ = remove_tree(base)
-    assert(mkdir_p(base ++ "/sub/deep") == 0)
-    assert(write_file(base ++ "/a.txt", "a") == 0)
-    assert(write_file(base ++ "/sub/b.txt", "b") == 0)
-    assert(write_file(base ++ "/sub/deep/c.txt", "c") == 0)
+    assert(mkdir_p(base ++ "/sub/deep").is_ok())
+    assert(write_file(base ++ "/a.txt", "a").is_ok())
+    assert(write_file(base ++ "/sub/b.txt", "b").is_ok())
+    assert(write_file(base ++ "/sub/deep/c.txt", "c").is_ok())
 
-    let names = list_dir_text(base)
+    let names = list_dir_text(base).unwrap()
     assert(contains_line(names, "a.txt"))
     assert(contains_line(names, "sub"))
     assert(not names.contains("b.txt"))
@@ -33,12 +33,12 @@ fn main:
         if line.len() > 0: count += 1
     assert(count == 2)
 
-    assert(list_dir_text(base ++ "/a.txt") == "")
-    assert(list_dir_text(base ++ "/absent") == "")
+    assert(list_dir_text(base ++ "/a.txt").is_err())
+    assert(list_dir_text(base ++ "/absent").is_err())
 
     // The recursive listing still reaches every file.
-    let files = list_files_text(base)
+    let files = list_files_text(base).unwrap()
     assert(contains_line(files, base ++ "/sub/deep/c.txt"))
     assert(contains_line(files, base ++ "/a.txt"))
-    assert(remove_tree(base) == 0)
+    assert(remove_tree(base).is_ok())
     print("ok")

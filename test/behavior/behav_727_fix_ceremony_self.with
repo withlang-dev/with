@@ -12,7 +12,7 @@ fn main:
     let compiler = env("WITH_TEST_COMPILER")
     assert(compiler.len() > 0)
     let dir = f"out/tmp/fix-ceremony-self-727-{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
 
     let program = dir ++ "/recv.with"
     let source =
@@ -58,7 +58,7 @@ fn main:
         "    let c4 = Counter { value: 8 }\n" ++
         "    let f = c4.finish()\n" ++
         "    print(f\"{a} {b} {p} {l} {k} {c.value} {d} {e} {f}\")\n"
-    assert(write_file(program, source) == 0)
+    assert(write_file(program, source).is_ok())
 
     // Before migration, normal compilation refuses explicit `self` outside the D7 trait-body read carve-out.
     let before_check = run_to_files(&[compiler, "check", program], dir ++ "/before.out", dir ++ "/before.err", 600000)

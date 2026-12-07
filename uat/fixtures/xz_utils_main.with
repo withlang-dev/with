@@ -23,21 +23,18 @@ fn main:
 
     // Write .xz file and read it back via std.fs.
     let path = "roundtrip.xz"
-    var sb = StringBuilder.new()
-    for i in 0..estep.produced as i32:
-        sb.push_byte(stream_packed[i])
-    if write_file(path, sb.to_str()) != 0:
-        print("xz_utils write_file failed")
+    if write_bytes(path, stream_packed[0..estep.produced as isize]).is_err():
+        print("xz_utils write_bytes failed")
         return 1
-    let Ok(file_data) = read_file(path) else:
-        print("xz_utils read_file failed")
+    let Ok(file_data) = read_bytes(path) else:
+        print("xz_utils read_bytes failed")
         return 1
 
     let Ok(dec) = Stream.decoder(18446744073709551615 as u64, 0) else:
         print("xz_utils stream_decoder failed")
         return 1
     var stream_out: [u8; 256] = [0 as u8; 256]
-    let dstep = dec.code(file_data as []u8, stream_out, LZMA_FINISH)
+    let dstep = dec.code(file_data, stream_out, LZMA_FINISH)
     if dstep.status != LZMA_STREAM_END or dstep.produced != bytes.len() as usize:
         print("xz_utils decode stream failed")
         return 1

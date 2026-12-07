@@ -59,7 +59,7 @@ fn list_contains(v: &List[str], s: &str) -> bool:
 // so an extensionless file such as `src/version` is a leaf, not a directory.)
 fn source_files(dir: &str) -> List[str]:
     var out: List[str] = List.new()
-    for entry in list_files_text(dir).split("\n"):
+    for entry in (list_files_text(dir) ?? "").split("\n"):
         if entry.len() == 0 or entry == dir: continue
         if entry.ends_with(".with"): out.push(entry.clone())
         else if entry.find(".") < 0:
@@ -166,7 +166,7 @@ for owner in owners:
             eprint(f"{owner}: no top-level declaration of '{sym}' (already pub, or not a top-level fn/type/enum/let/var/const)")
             missing = missing + 1
     if apply and out != text:
-        if write_file(owner, out) != 0:
+        if write_file(owner, out).is_err():
             eprint("could not write " ++ owner)
             exit_code(1)
 for sym in unresolved:

@@ -150,7 +150,7 @@ fn scan(path: &str, want_extern: bool, aliases: &List[str], wi_returns: &HashMap
 
 fn load_aliases(root: &str) -> List[str]:
     var out: List[str] = List.new()
-    for p in list_files_text(root).split("\n"):
+    for p in (list_files_text(root) ?? "").split("\n"):
         if not p.ends_with(".with"): continue
         for line in (read_file(p) ?? "").split("\n"):
             if not line.starts_with("type "): continue
@@ -176,7 +176,7 @@ fn expand_aliases(sig: &str, rt_aliases: &List[str]) -> str:
 
 fn collect(root: &str, want_extern: bool, aliases: &List[str], wi_returns: &HashMap[str, str]) -> List[str]:
     var all: List[str] = List.new()
-    for p in list_files_text(root).split("\n"):
+    for p in (list_files_text(root) ?? "").split("\n"):
         if not p.ends_with(".with"): continue
         for r in scan(p, want_extern, aliases, wi_returns):
             all.push(owned(r))

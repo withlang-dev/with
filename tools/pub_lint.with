@@ -109,7 +109,7 @@ if apply:
             remaining.remove(best)
             if at >= 0 and at + 4 <= text.len() and text[at..at + 4] == "pub ":
                 text = text[0..at].to_owned() ++ text[at + 4..text.len()]
-        if write_file(path, text) != 0: fail("could not write " ++ path)
+        if write_file(path, text).is_err(): fail("could not write " ++ path)
         print("rewrote " ++ path)
 print(summary_line ++ (if apply: " (removed)" else: ""))
 if reported > 0 and not apply: exit_code(1)

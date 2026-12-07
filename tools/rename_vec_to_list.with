@@ -95,7 +95,7 @@ if apply_text:
             at = end
         if at > 0:
             out = out ++ text.slice(at, text.len())
-            if write_file(path, out) != 0:
+            if write_file(path, out).is_err():
                 print(f"rename-vec-to-list: cannot write {path}")
                 exit_code(1)
             changed_files += 1
@@ -146,7 +146,7 @@ for path in files:
         counts.insert(key, (counts.get(&key) ?? &0) + 1)
     if changed and apply:
         out = out ++ text.slice(at, text.len())
-        if write_file(path, out) != 0:
+        if write_file(path, out).is_err():
             print(f"rename-vec-to-list: cannot write {path}")
             exit_code(1)
 

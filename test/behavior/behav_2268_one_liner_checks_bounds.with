@@ -17,7 +17,7 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-2268-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base) == 0)
+    assert(mkdir_p(base).is_ok())
     let ran = run_to_files(&[compiler, "-e", "let a = [1, 2]", "-e", "print(f\"{a[5]}\")"], base ++ "/stdout", base ++ "/stderr", 120000)
     let err = read_file(base ++ "/stderr") ?? ""
     if ran.code == 0 or not err.contains("index out of bounds"):

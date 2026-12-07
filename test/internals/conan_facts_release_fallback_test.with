@@ -16,22 +16,22 @@ fn main:
     let build = root ++ "/build"
     let newer = root ++ "/main"
     let release = root ++ "/release"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
-    assert(mkdir_p(newer ++ "/registry/c/tiny") == 0)
-    assert(mkdir_p(release ++ "/registry/c/tiny") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(mkdir_p(newer ++ "/registry/c/tiny").is_ok())
+    assert(mkdir_p(release ++ "/registry/c/tiny").is_ok())
     let header = "int tiny_twice(int x);\n"
-    assert(write_file(dep ++ "/include/tiny.h", header) == 0)
-    assert(write_file(src ++ "/tiny.h", header) == 0)
-    assert(write_file(src ++ "/tiny.c", "#include \"tiny.h\"\nint tiny_twice(int x) { return x * 2; }\n") == 0)
-    assert(write_file(build ++ "/compile_commands.json", "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c tiny.c\",\n  \"file\": \"tiny.c\"\n}\n]\n") == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"tiny\"]}\n") == 0)
+    assert(write_file(dep ++ "/include/tiny.h", header).is_ok())
+    assert(write_file(src ++ "/tiny.h", header).is_ok())
+    assert(write_file(src ++ "/tiny.c", "#include \"tiny.h\"\nint tiny_twice(int x) { return x * 2; }\n").is_ok())
+    assert(write_file(build ++ "/compile_commands.json", "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c tiny.c\",\n  \"file\": \"tiny.c\"\n}\n]\n").is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"tiny\"]}\n").is_ok())
     // Main's file: a statement from the future.
-    assert(write_file(newer ++ "/registry/c/tiny/facts.with", "facts tiny:\n    hovers gently    // tiny.h, a word no compiler reads yet\n") == 0)
+    assert(write_file(newer ++ "/registry/c/tiny/facts.with", "facts tiny:\n    hovers gently    // tiny.h, a word no compiler reads yet\n").is_ok())
     // The release's file: words this compiler reads.
     let published = "facts tiny:\n    runs threads    // tiny.h, the release's own fact\n"
-    assert(write_file(release ++ "/registry/c/tiny/facts.with", published) == 0)
+    assert(write_file(release ++ "/registry/c/tiny/facts.with", published).is_ok())
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ newer) == 0)
     assert(set_env("WITH_REGISTRY_RELEASE", "file://" ++ current_dir() ++ "/" ++ release) == 0)
     conan_write_facade("tiny", "1.0", dep, src, build)

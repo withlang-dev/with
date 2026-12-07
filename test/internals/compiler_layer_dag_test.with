@@ -105,7 +105,7 @@ fn can_reach(edges: &List[List[i32]], start: i32, target: i32) -> bool:
     false
 
 fn main:
-    let listing = list_files_text("src")
+    let listing = list_files_text("src").unwrap()
     assert(listing.len() > 0)
 
     var paths: List[str] = []

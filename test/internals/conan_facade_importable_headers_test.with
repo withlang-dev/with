@@ -16,19 +16,19 @@ fn main:
     let dep = root ++ "/dep"
     let src = root ++ "/src"
     let build = root ++ "/build"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
     let base = "typedef struct box box;\nbox *box_new(void);\nvoid box_free(box *b);\n"
     let extra = "int box_weight(box *b);\n"
-    assert(write_file(dep ++ "/include/base.h", base) == 0)
-    assert(write_file(dep ++ "/include/extra.h", extra) == 0)
-    assert(write_file(src ++ "/base.h", base) == 0)
-    assert(write_file(src ++ "/extra.h", extra) == 0)
-    assert(write_file(src ++ "/box.c", "#include <stdlib.h>\n#include \"base.h\"\n#include \"extra.h\"\nstruct box { int w; };\nint box_hidden(box *b);\nbox *box_new(void) { box *b = malloc(sizeof(box)); b->w = 3; return b; }\nvoid box_free(box *b) { free(b); }\nint box_weight(box *b) { return b->w; }\nint box_hidden(box *b) { return b->w + 1; }\n") == 0)
+    assert(write_file(dep ++ "/include/base.h", base).is_ok())
+    assert(write_file(dep ++ "/include/extra.h", extra).is_ok())
+    assert(write_file(src ++ "/base.h", base).is_ok())
+    assert(write_file(src ++ "/extra.h", extra).is_ok())
+    assert(write_file(src ++ "/box.c", "#include <stdlib.h>\n#include \"base.h\"\n#include \"extra.h\"\nstruct box { int w; };\nint box_hidden(box *b);\nbox *box_new(void) { box *b = malloc(sizeof(box)); b->w = 3; return b; }\nvoid box_free(box *b) { free(b); }\nint box_weight(box *b) { return b->w; }\nint box_hidden(box *b) { return b->w + 1; }\n").is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c box.c\",\n  \"file\": \"box.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"box\"]}\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"box\"]}\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file:///nonexistent-registry") == 0)
     conan_write_facade("box", "1.0", dep, src, build)
     let facade = read_file(dep ++ "/contract.with") ?? ""

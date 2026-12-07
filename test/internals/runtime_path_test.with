@@ -16,15 +16,15 @@ fn main:
     assert(resolve_path_is_runtime("<embedded-rt>/rt_core.with"))
     // A program in a folder named rt: no seed.lock beside the folder.
     let proj = "out/tmp/runtime_path_test/rt"
-    assert(mkdir_p(proj ++ "/src") == 0)
+    assert(mkdir_p(proj ++ "/src").is_ok())
     assert(not resolve_path_is_runtime(proj ++ "/build.with"))
     assert(not resolve_path_is_runtime(proj ++ "/src/main.with"))
     assert(not resolve_path_is_runtime("/nonexistent-rt-test/rt/main.with"))
     assert(not resolve_path_is_runtime("/nonexistent-rt-test/out/gen/main.with"))
     // A checkout kept in a folder named rt: only its own rt/ counts.
     let tree = "out/tmp/runtime_path_test/rt/with"
-    assert(mkdir_p(tree ++ "/rt") == 0)
-    assert(write_file(tree ++ "/seed.lock", "version=x\n") == 0)
+    assert(mkdir_p(tree ++ "/rt").is_ok())
+    assert(write_file(tree ++ "/seed.lock", "version=x\n").is_ok())
     assert(resolve_path_is_runtime(tree ++ "/rt/rt_core.with"))
     assert(not resolve_path_is_runtime(tree ++ "/build.with"))
     assert(not resolve_path_is_runtime("art/x.with"))

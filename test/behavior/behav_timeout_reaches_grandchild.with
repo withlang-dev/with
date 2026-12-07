@@ -22,7 +22,7 @@ fn main:
     let argv = args()
     let me: str = argv[0]
     if argv.len() > 2 and argv[1] == "grand":
-        assert(write_file(argv[2], f"{pid()}") == 0)
+        assert(write_file(argv[2], f"{pid()}").is_ok())
         let _ = sleep_secs(30)
         return
     if argv.len() > 2 and argv[1] == "child":
@@ -34,7 +34,7 @@ fn main:
         return
     let base = temp_root() ++ f"/with-behav-timeout-{pid()}"
     remove_tree(base)
-    assert(mkdir_p(base) == 0)
+    assert(mkdir_p(base).is_ok())
     let pid_file = base ++ "/grand.pid"
     let done = run_to_files(&[me, "child", pid_file], base ++ "/out", base ++ "/err", 2000)
     assert(done.timed_out)

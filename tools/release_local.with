@@ -213,7 +213,7 @@ fn fetch_verified(label: &str, url: &str, path: &str, digest: &str) -> i32:
     curl.push(url ++ "")
     if step(label, &curl) != 0: return 1
     let check = path ++ ".check"
-    if write_file(check, digest ++ "  " ++ path ++ "\n") != 0: return fail("could not write " ++ check)
+    if write_file(check, digest ++ "  " ++ path ++ "\n").is_err(): return fail("could not write " ++ check)
     var shasum: List[str] = List.new()
     for a in ["shasum", "-a", "256", "-c"]: shasum.push(a ++ "")
     shasum.push(check ++ "")

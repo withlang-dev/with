@@ -60,7 +60,7 @@ let SAMPLE_UNCHECKED = "use std.os.Target\n\nfn main:\n    var x = 1\n    var ke
 let EXPECTED_UNCHECKED = "use std.os.Target\n\nfn main:\n    var x = 1\n    let kept = 3\n    var n: i32 = 0\n    let p = &raw mut n\n    unsafe \{ *p = 7 }\n    let xs = [10, 20, 30]\n    var total = 0\n    for i in 0..xs.len():\n        total += xs[i]\n        comptime if Target.os == .Windows:\n            total += i\n    comptime if Target.os == .Windows:\n        x = 5\n    print(f\"\{x} \{kept} \{n} \{total}\")\n"
 
 fn fixes(path: str, sample: str, expected: str, count: isize):
-    assert(write_file(path, sample) == 0)
+    assert(write_file(path, sample).is_ok())
     var comp = Compilation.init()
     let pool = comp.compile_entry_file(path)
     assert(pool.decl_count() > 0 and not comp.zcu.diagnostics.has_errors())
@@ -69,7 +69,7 @@ fn fixes(path: str, sample: str, expected: str, count: isize):
     assert_eq(mine.len(), count)
     let rewritten = cf_rewrite(sample, mine)
     assert_eq(rewritten, expected)
-    assert(write_file(path, rewritten) == 0)
+    assert(write_file(path, rewritten).is_ok())
     var again = Compilation.init()
     let pool2 = again.compile_entry_file(path)
     assert(pool2.decl_count() > 0 and not again.zcu.diagnostics.has_errors())
@@ -81,7 +81,7 @@ fn fixes(path: str, sample: str, expected: str, count: isize):
 let SAMPLE_LEN_CASTS = "type Table { count: i32 }\nfn take(n: i32) -> i32: n\nfn main:\n    let xs = [1, 2, 3]\n    let n = xs.len() as i32\n    let m: i32 = xs.len() as i32\n    let t = Table { count: xs.len() as i32 }\n    var sum = take(xs.len() as i32)\n    for i in 0..xs.len() as i32:\n        sum = sum + i\n    let wide = xs.len() as i64\n    print(n + m + t.count + sum + wide as i32)\n"
 
 fn reports_len_casts(path: str):
-    assert(write_file(path, SAMPLE_LEN_CASTS) == 0)
+    assert(write_file(path, SAMPLE_LEN_CASTS).is_ok())
     var comp = Compilation.init()
     let pool = comp.compile_entry_file(path)
     assert(pool.decl_count() > 0 and not comp.zcu.diagnostics.has_errors())

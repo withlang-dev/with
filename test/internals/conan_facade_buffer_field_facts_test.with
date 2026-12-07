@@ -16,18 +16,18 @@ fn main:
     let src = root ++ "/src"
     let build = root ++ "/build"
     let registry = root ++ "/registry"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
-    assert(mkdir_p(registry ++ "/registry/c/zs") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/zs").is_ok())
     let header = "typedef struct strm { unsigned char *next_in; unsigned avail_in; unsigned char *next_out; unsigned avail_out; void *state; } strm;\nint strm_init(strm *s);\nint strm_step(strm *s, int flush);\nint strm_end(strm *s);\n"
-    assert(write_file(dep ++ "/include/zs.h", header) == 0)
-    assert(write_file(src ++ "/zs.h", header) == 0)
-    assert(write_file(src ++ "/zs.c", "#include <stdlib.h>\n#include \"zs.h\"\nint strm_init(strm *s) { s->state = malloc(8); return s->state ? 0 : -4; }\nint strm_step(strm *s, int flush) { while (s->avail_in > 0 && s->avail_out > 0) { *s->next_out++ = *s->next_in++; s->avail_in--; s->avail_out--; } return flush; }\nint strm_end(strm *s) { free(s->state); s->state = 0; return 0; }\n") == 0)
+    assert(write_file(dep ++ "/include/zs.h", header).is_ok())
+    assert(write_file(src ++ "/zs.h", header).is_ok())
+    assert(write_file(src ++ "/zs.c", "#include <stdlib.h>\n#include \"zs.h\"\nint strm_init(strm *s) { s->state = malloc(8); return s->state ? 0 : -4; }\nint strm_step(strm *s, int flush) { while (s->avail_in > 0 && s->avail_out > 0) { *s->next_out++ = *s->next_in++; s->avail_in--; s->avail_out--; } return flush; }\nint strm_end(strm *s) { free(s->state); s->state = 0; return 0; }\n").is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c zs.c\",\n  \"file\": \"zs.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"zs\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/zs/facts.with", "facts zs:\n    resource Stream wraps strm\n        init strm_init(self), ok 0    // zs.h: returns 0 once the state is allocated\n        drop strm_end    // zs.h: frees the state\n    fn strm_step\n        of Stream    // zs.h: steps the stream strm_init set up\n        buffer field next_in remaining field avail_in    // zs.h: reads avail_in bytes at next_in and updates both\n        buffer field next_out remaining field avail_out    // zs.h: writes at next_out and updates both\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"zs\"]}\n").is_ok())
+    assert(write_file(registry ++ "/registry/c/zs/facts.with", "facts zs:\n    resource Stream wraps strm\n        init strm_init(self), ok 0    // zs.h: returns 0 once the state is allocated\n        drop strm_end    // zs.h: frees the state\n    fn strm_step\n        of Stream    // zs.h: steps the stream strm_init set up\n        buffer field next_in remaining field avail_in    // zs.h: reads avail_in bytes at next_in and updates both\n        buffer field next_out remaining field avail_out    // zs.h: writes at next_out and updates both\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ registry) == 0)
     conan_write_facade("zs", "1.0", dep, src, build)
     let facade = read_file(dep ++ "/contract.with") ?? ""

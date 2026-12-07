@@ -38,10 +38,10 @@ fn main:
     let tmp = env("TMPDIR")
     let base = (if tmp.len() > 0: tmp else: "/tmp") ++ f"/with-link-minos-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base) == 0)
+    assert(mkdir_p(base).is_ok())
     let ar = "!<arch>\n" ++ member("__.SYMDEF", "") ++ member("threads.c.o", macho(13 * 65536)) ++ member("tree.c.o", macho(12 * 65536))
-    assert(write_file(base ++ "/libpkg.a", ar) == 0)
-    assert(write_file(base ++ "/prog.o", macho(11 * 65536)) == 0)
+    assert(write_file(base ++ "/libpkg.a", ar).is_ok())
+    assert(write_file(base ++ "/prog.o", macho(11 * 65536)).is_ok())
     let none: List[str] = List.new()
     var libs: List[str] = List.new()
     libs.push("pkg")

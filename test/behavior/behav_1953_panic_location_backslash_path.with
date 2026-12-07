@@ -18,9 +18,9 @@ fn main:
     let base = temp ++ f"\\with-behav-1953-{pid()}"
     let _clean = remove_tree(base)
     let dir = base ++ "\\t\\r\\b"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let src = dir ++ "\\boom.with"
-    assert(write_file(src, "fn main:\n    print(__FILE__)\n    panic(\"boom\")\n") == 0)
+    assert(write_file(src, "fn main:\n    print(__FILE__)\n    panic(\"boom\")\n").is_ok())
     let stdout_path = base ++ "\\stdout"
     let stderr_path = base ++ "\\stderr"
     let ran = run_to_files(&[compiler, "run", src], stdout_path, stderr_path, 120000)
@@ -31,5 +31,5 @@ fn main:
         print("stdout: " ++ out)
         print("stderr: " ++ err)
         exit_code(1)
-    assert(remove_tree(base) == 0)
+    assert(remove_tree(base).is_ok())
     print("ok")

@@ -123,6 +123,7 @@ type CliOneLiner {
     post_parts: List[str],   // … and once after it
     files: List[str],        // §18.5b (#958): the input files of a `-n`/`-p` loop, in order; stdin when none
     in_place: bool,          // `-i`: `-p` writes each file back
+    lossy: bool,             // `--lossy`: replace invalid UTF-8 bytes with U+FFFD instead of exiting 1
     args: List[str],
     opt_level: i32,
 }
@@ -590,6 +591,7 @@ fn cli_one_liner_default(argc: i32) -> CliOneLiner:
         post_parts: [],
         files: [],
         in_place: false,
+        lossy: false,
         args: [],
         opt_level: cli_default_opt_level(argc),
     }
@@ -620,6 +622,7 @@ fn cli_one_liner_known_flag(arg: &str):
     arg == "--release" or arg == "--alloc" or arg == "--no-std" or
     arg == "--no-runtime" or arg == "--freestanding" or arg == "--no-prelude" or
     arg == "--debug-alloc" or arg == "--trace-alloc" or
+    arg == "--lossy" or
     arg == "-g0" or arg == "-h" or arg == "--help"
 
 fn cli_one_liner_scan(argc: i32) -> CliOneLiner:
@@ -639,9 +642,10 @@ fn cli_one_liner_scan(argc: i32) -> CliOneLiner:
         let mode = cli_one_liner_mode_for_flag(arg)
         if mode != CliOneLinerMode.None:
             result.seen = true
-            // `-p -i CODE`: sed's spelling. `-i` is never code.
-            if i + 1 < argc and with_arg_at(i + 1) == "-i":
-                result.in_place = true
+            // `-p -i CODE` or `-n --lossy CODE`: flags are never code.
+            while i + 1 < argc and (with_arg_at(i + 1) == "-i" or with_arg_at(i + 1) == "--lossy"):
+                if with_arg_at(i + 1) == "-i": result.in_place = true
+                else: result.lossy = true
                 i = i + 1
             if i + 1 >= argc:
                 result.ok = false
@@ -676,6 +680,10 @@ fn cli_one_liner_scan(argc: i32) -> CliOneLiner:
             continue
         if arg == "-i":
             result.in_place = true
+            i = i + 1
+            continue
+        if arg == "--lossy":
+            result.lossy = true
             i = i + 1
             continue
         if arg == "-O0":
@@ -915,9 +923,11 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     source.push_str("use std.task\n")
     source.push_str("use std.thread\n")
     source.push_str("use std.builtins\n")
-    // §18.5b (#958): a loop over input files reads them, and stops on one
-    // it cannot read.
-    if one.files.len() > 0: source.push_str("use std.fs\nuse std.process\n")
+    // §18.5b (#958): a loop over input files reads them, and strict UTF-8
+    // validation exits 1 cleanly on invalid bytes without a panic backtrace.
+    if one.files.len() > 0: source.push_str("use std.fs\n")
+    if one.files.len() > 0 or one.mode == CliOneLinerMode.Lines or one.mode == CliOneLinerMode.Print:
+        source.push_str("use std.process\n")
     source.push_str("\n")
     source.push_str(cli_build_args_binding(one.args))
     if one.mode == CliOneLinerMode.Eval:
@@ -969,14 +979,26 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
         source.push_str("var __file_index = 0\n")
         source.push_str("for __file in __files {\n")
         source.push_str("__file_index = __file_index + 1\n")
-        source.push_str("let __read = read_file(__file)\n")
+        source.push_str("let __read = read_bytes(__file)\n")
         source.push_str("if __read.is_err() {\neprint(\"with: cannot read \" ++ __file)\nexit_code(2)\n}\n")
-        source.push_str("let __text = __read.unwrap()\n")
-        source.push_str("let __lines = lines(__text)\n")
+        source.push_str("let __raw = __read.unwrap()\n")
+        source.push_str("let __had_nl = __raw.len() > 0 and __raw[__raw.len() - 1] == 10u8\n")
+        if one.lossy:
+            source.push_str("let __lines = lines(str.from_utf8_lossy(__raw))\n")
+        else:
+            source.push_str("let __raw_lines: List[List[u8]] = []\n")
+            source.push_str("var __rs: i64 = 0\nvar __ri: i64 = 0\nlet __rn = __raw.len()\n")
+            source.push_str("while __ri < __rn {\nif __raw[__ri] == 10u8 {\nlet __re = if __ri > __rs and __raw[__ri - 1] == 13u8: __ri - 1 else: __ri\nvar __rl: List[u8] = List[u8].with_capacity(__re - __rs)\nvar __rj = __rs\nwhile __rj < __re {\n__rl.push(__raw[__rj])\n__rj = __rj + 1\n}\n__raw_lines.push(__rl)\n__rs = __ri + 1\n}\n__ri = __ri + 1\n}\n")
+            source.push_str("if __rs < __rn {\nlet __re = if __rn > __rs and __raw[__rn - 1] == 13u8: __rn - 1 else: __rn\nvar __rl: List[u8] = List[u8].with_capacity(__re - __rs)\nvar __rj = __rs\nwhile __rj < __re {\n__rl.push(__raw[__rj])\n__rj = __rj + 1\n}\n__raw_lines.push(__rl)\n}\n")
+            source.push_str("let __lines: List[str] = []\nvar __ln: i64 = 0\nfor __rl in __raw_lines {\n__ln = __ln + 1\nlet __dec = str.from_utf8(__rl)\nif __dec.is_err() {\neprint(f\"error: invalid UTF-8 on line {__ln} (use --lossy to replace invalid bytes)\")\nexit_code(1)\n}\n__lines.push(__dec.unwrap())\n}\n")
         source.push_str("var __fnr: i64 = 0\n")
         if one.in_place: source.push_str("let __out = []\n")
     else:
-        source.push_str("let __lines = stdin.lines()\n")
+        if one.lossy:
+            source.push_str("let __lines = stdin.lines_lossy()\n")
+        else:
+            source.push_str("let __raw_lines = stdin.lines_bytes()\n")
+            source.push_str("let __lines: List[str] = []\nvar __ln: i64 = 0\nfor __rl in __raw_lines {\n__ln = __ln + 1\nlet __dec = str.from_utf8(__rl)\nif __dec.is_err() {\neprint(f\"error: invalid UTF-8 on line {__ln} (use --lossy to replace invalid bytes)\")\nexit_code(1)\n}\n__lines.push(__dec.unwrap())\n}\n")
     source.push_str(if lines_mode: "for line in __lines {\n" else: "for __line in __lines {\n")
     source.push_str("nr = nr + 1\n")
     if from_files: source.push_str("__fnr = __fnr + 1\n")
@@ -997,7 +1019,7 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
         // ended without a newline still does.
         if one.in_place:
             source.push_str("let __tmp = __file ++ \".with-tmp\"\n")
-            source.push_str("if write_file(__tmp, __out.join(\"\\n\") ++ (if __text.ends_with(\"\\n\"): \"\\n\" else: \"\")) != 0 or rename_file(__tmp, __file) != 0 {\neprint(\"with: cannot write \" ++ __file)\nexit_code(2)\n}\n")
+            source.push_str("if write_file(__tmp, __out.join(\"\\n\") ++ (if __had_nl: \"\\n\" else: \"\")).is_err() or rename_file(__tmp, __file).is_err() {\neprint(\"with: cannot write \" ++ __file)\nexit_code(2)\n}\n")
         source.push_str("}\n")
     // §18.5b (#957): code that runs once after the loop.
     for part in one.post_parts:

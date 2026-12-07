@@ -28,14 +28,14 @@ fn main:
     let dep = root ++ "/dep"
     let src = root ++ "/src"
     let build = root ++ "/build"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
     var header = "typedef struct { int w; int h; } Size;\ntypedef struct { int n; } Kept;\ntypedef struct { const int *items; int n; } Span;\n"
     header = header ++ "int area(const Size *s);\nint area_via(const Size *s);\nvoid default_size(Size *out);\nvoid grow(Size *s, int by);\n"
     header = header ++ "int total(const Size *items, int count);\nint width_of(Size *s);\nvoid keep(const Kept *k);\nint kept_area(const Kept *k);\nint span_first(const Span *s);\nint span_len(Span s);\nint span_scaled(Span s, const Size *by);\n"
-    assert(write_file(dep ++ "/include/shapes.h", header) == 0)
-    assert(write_file(src ++ "/shapes.h", header) == 0)
+    assert(write_file(dep ++ "/include/shapes.h", header).is_ok())
+    assert(write_file(src ++ "/shapes.h", header).is_ok())
     var unit = "#include \"shapes.h\"\n"
     unit = unit ++ "int area(const Size *s) { return s->w * s->h; }\n"
     unit = unit ++ "static int twice_area(const Size *s) { return 2 * s->w * s->h; }\nint area_via(const Size *s) { return twice_area(s); }\n"
@@ -44,10 +44,10 @@ fn main:
     unit = unit ++ "int total(const Size *items, int count) { int t = 0; for (int i = 0; i < count; i++) t += items[i].w; return t; }\n"
     unit = unit ++ "static int read_int(const int *p) { return *p; }\nint width_of(Size *s) { return read_int(&s->w); }\n"
     unit = unit ++ "static const Kept *kept;\nvoid keep(const Kept *k) { kept = k; }\nint kept_area(const Kept *k) { return k->n; }\nint span_first(const Span *s) { return s->n > 0 ? s->items[0] : 0; }\nint span_len(Span s) { return s.n; }\nint span_scaled(Span s, const Size *by) { return s.n * by->w; }\n"
-    assert(write_file(src ++ "/shapes.c", unit) == 0)
+    assert(write_file(src ++ "/shapes.c", unit).is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c shapes.c\",\n  \"file\": \"shapes.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"shapes\"]}\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"shapes\"]}\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file:///nonexistent-registry") == 0)
     conan_write_facade("shapes", "1.0", dep, src, build)
     let facade = read_file(dep ++ "/contract.with") ?? ""

@@ -9,7 +9,7 @@ use std.fs
 fn main:
     let bdf_path = "/tmp/with-freetype-uat.bdf"
     let bdf = "STARTFONT 2.1\nFONT -With-UAT-Medium-R-Normal--8-80-75-75-C-80-ISO8859-1\nSIZE 8 75 75\nFONTBOUNDINGBOX 8 8 0 0\nSTARTPROPERTIES 2\nFONT_ASCENT 8\nFONT_DESCENT 0\nENDPROPERTIES\nCHARS 1\nSTARTCHAR A\nENCODING 65\nSWIDTH 500 0\nDWIDTH 8 0\nBBX 8 8 0 0\nBITMAP\n18\n24\n42\n7E\n42\n42\n42\n00\nENDCHAR\nENDFONT\n"
-    if write_file(bdf_path, bdf) != 0:
+    if write_file(bdf_path, bdf).is_err():
         print("freetype UAT could not write font file")
         return 1
 

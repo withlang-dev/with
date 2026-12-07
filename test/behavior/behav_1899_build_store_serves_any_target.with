@@ -26,14 +26,14 @@ fn action(name: str, output: str, arg: str) -> BuildGraphTarget:
 
 fn worktree(base: &str, name: &str, input: &str) -> str:
     let root = base ++ "/" ++ name
-    assert(mkdir_p(root ++ "/out") == 0)
-    assert(write_file(root ++ "/in.txt", input) == 0)
+    assert(mkdir_p(root ++ "/out").is_ok())
+    assert(write_file(root ++ "/in.txt", input).is_ok())
     root
 
 // What the action makes in `root`, recorded there (and so published).
 fn run(root: &str, target: &BuildGraphTarget, text: &str):
     let empty: List[str] = List.new()
-    assert(write_file(root ++ "/" ++ target.output, text) == 0)
+    assert(write_file(root ++ "/" ++ target.output, text).is_ok())
     build_cache_record(root, target, empty, empty)
     assert(build_cache_freshness_reason(root, target, false) == "fresh")
 
@@ -71,7 +71,7 @@ fn main:
     // same text in every worktree. (Assembling it, which resolves the names
     // against the root, needs the LLVM bridge a test program does not link;
     // every `:dev` assembles bootstrap-embedded-objects-asm this way.)
-    assert(write_file(a ++ "/blob.bin", "blob bytes") == 0)
+    assert(write_file(a ++ "/blob.bin", "blob bytes").is_ok())
     var embed = empty_build_graph_target()
     embed.kind = 17
     embed.name = "embed-asm"
@@ -82,5 +82,5 @@ fn main:
     let text = read_file(a ++ "/out/embedded.s").unwrap()
     assert(text.contains(".incbin \"blob.bin\"") and not text.contains(a))
 
-    assert(remove_tree(base) == 0)
+    assert(remove_tree(base).is_ok())
     print("ok")

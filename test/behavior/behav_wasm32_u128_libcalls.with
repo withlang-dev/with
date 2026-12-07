@@ -42,7 +42,7 @@ fn main:
     let prog_path = p7_join(case_dir, "guest.with")
     let wasm_path = p7_join(case_dir, "guest.wasm")
     let c_path = p7_join(case_dir, "guest.c")
-    assert(write_file(prog_path, prog_src) == 0)
+    assert(write_file(prog_path, prog_src).is_ok())
 
     let built_wasm = p7_run(case_dir, "build_guest_wasm", "build\0--target=wasm32\0-O1\0" ++ prog_path ++ "\0-o\0" ++ wasm_path ++ "\0")
     p7_assert_success(built_wasm, "compile guest.with for wasm32")

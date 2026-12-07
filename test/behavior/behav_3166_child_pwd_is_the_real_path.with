@@ -19,7 +19,7 @@ if argv.len() > 1 and argv[1] == "--child":
 
 let here = current_dir()
 let dir = f"out/behav_3166_{process_id()}"
-assert(mkdir_p(dir) == 0)
+assert(mkdir_p(dir).is_ok())
 let out_path = here ++ "/" ++ dir ++ "/child.out"
 let err_path = here ++ "/" ++ dir ++ "/child.err"
 // The child's program path is absolute whatever directory it starts in.

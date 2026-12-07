@@ -79,7 +79,7 @@ fn main:
     let stripped_wasm = p7_join(case_dir, "mini_stripped.wasm")
     let raw_c = p7_join(case_dir, "mini_raw.c")
     let stripped_c = p7_join(case_dir, "mini_stripped.c")
-    assert(write_file(raw_wasm, build_wasm_with_custom()) == 0)
+    assert(write_file(raw_wasm, build_wasm_with_custom()).is_ok())
 
     let sec_res = run_to_files_in(case_dir, &[tool_bin, raw_wasm, "--check", "--sections"], p7_join(case_dir, "sec.out"), p7_join(case_dir, "sec.err"))
     assert(sec_res.code == 0)

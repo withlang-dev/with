@@ -8,10 +8,10 @@ use std.net
 use std.string
 use std.sync
 
-fn bytes(values: List[i32]) -> str:
-    var b = StringBuilder.new()
-    for v in values: b.push_byte(v as u8)
-    b.to_str()
+fn bytes(values: List[i32]) -> List[u8]:
+    var b: List[u8] = []
+    for v in values: b.push(v as u8)
+    b
 
 // Accepts one connection, reads the ClientHello, and answers with one
 // handshake record (type 22, TLS 1.2, 4 bytes) holding a ServerHello header
@@ -23,7 +23,8 @@ fn serve_once(lfd: i32) -> isize:
     let _ = set_timeout(afd, 2000)
     let heard = recv(afd, 4096).len()
     if heard > 0:
-        let _sent = send(afd, bytes([22, 3, 3, 0, 4, 2, 255, 255, 255]))
+        let rec = bytes([22, 3, 3, 0, 4, 2, 255, 255, 255])
+        let _sent = send(afd, rec)
         let _drain = recv(afd, 4096)
     let _ = socket_close(afd)
     heard

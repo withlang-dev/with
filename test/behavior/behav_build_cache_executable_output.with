@@ -12,24 +12,24 @@ use std.process
 // output". The cache now reads the same path the runner and `with run` do.
 fn main:
     let root = f"out/build-cache-executable-output-{pid()}"
-    assert(mkdir_p(root ++ "/src") == 0)
-    assert(write_file(root ++ "/src/main.with", "print(\"hi\")\n") == 0)
+    assert(mkdir_p(root ++ "/src").is_ok())
+    assert(write_file(root ++ "/src/main.with", "print(\"hi\")\n").is_ok())
     var target = empty_build_graph_target()
     target.kind = 0
     target.name = "game"
     target.entry = "src/main.with"
     let bin = build_graph_output_path(root, &target, "", 0)
-    assert(mkdir_p(root ++ "/out/bin") == 0)
-    assert(write_file(bin, "binary") == 0)
+    assert(mkdir_p(root ++ "/out/bin").is_ok())
+    assert(write_file(bin, "binary").is_ok())
     let empty: List[str] = List.new()
     build_cache_record(root, &target, &empty, &empty)
     let reason = build_cache_freshness_reason(root, &target, false)
     if reason != "fresh": print(reason)
     assert(reason == "fresh")
-    assert(remove_file(bin) == 0)
+    assert(remove_file(bin).is_ok())
     build_cache_forget_fingerprints()
     let missing = build_cache_freshness_reason(root, &target, false)
     if not missing.starts_with("stale: output missing:"): print(missing)
     assert(missing.starts_with("stale: output missing:"))
-    assert(remove_tree(root) == 0)
+    assert(remove_tree(root).is_ok())
     print("ok")

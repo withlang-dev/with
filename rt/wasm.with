@@ -36,6 +36,8 @@ extern fn with_memcpy(dst: *mut u8, src: *const u8, len: i64) -> *mut u8
 extern fn with_memset(dst: *mut u8, val: i32, len: i64) -> *mut u8
 extern fn with_str_from_cstr(s: *const c_char) -> str
 extern fn with_str_from_bytes(s: *const u8, len: i64) -> str
+extern fn with_vec_append_raw_bytes(v: *mut u8, ptr: *const u8, n: i64) -> Unit
+extern fn with_vec_push_byte(v: *mut u8, b: u8) -> Unit
 
 // ── WASI preview1 imports ─────────────────────────────────────────────
 
@@ -970,6 +972,54 @@ pub fn rt_list_dir(path: *const c_char) -> str:
     with_free(names)
     rt_list_finish(&acc as *mut [3]i64 as *mut i64)
 
+fn rt_list_files_walk_raw(path: *const u8, out_vec: *mut u8) -> i32:
+    if not wasm_lstat_is_dir(path):
+        let mode = rt_file_mode(path as *const c_char)
+        if mode < 0:
+            return mode
+        with_vec_append_raw_bytes(out_vec, path, wasm_cstr_len(path))
+        with_vec_push_byte(out_vec, 0u8)
+        return 0
+    var names_len: i64 = 0
+    let names = wasm_read_dir_names(path, &raw mut names_len)
+    if names as i64 == 0:
+        return -wasm_errno
+    var at: i64 = 0
+    var first_err: i32 = 0
+    while at < names_len:
+        let name = (names as i64 + at) as *const u8
+        let nlen = wasm_cstr_len(name)
+        var child: [4096]u8 = [0 as u8; 4096]
+        let cb = (&raw mut child) as *mut [4096]u8 as *mut u8
+        if wasm_path_join(path, name, cb, WASM_PATH_MAX) == 0:
+            let rc = rt_list_files_walk_raw(cb as *const u8, out_vec)
+            if rc != 0 and first_err == 0:
+                first_err = rc
+        at = at + nlen + 1
+    with_free(names)
+    first_err
+
+pub fn rt_list_files_status(path: *const c_char, out_vec: *mut u8) -> i32:
+    rt_list_files_walk_raw(path as *const u8, out_vec)
+
+pub fn rt_list_dir_status(path: *const c_char, out_vec: *mut u8) -> i32:
+    if not wasm_lstat_is_dir(path as *const u8):
+        let mode = rt_file_mode(path)
+        return if mode < 0: mode else: -20  // ENOTDIR
+    var names_len: i64 = 0
+    let names = wasm_read_dir_names(path as *const u8, &raw mut names_len)
+    if names as i64 == 0:
+        return -wasm_errno
+    var at: i64 = 0
+    while at < names_len:
+        let name = (names as i64 + at) as *const u8
+        let nlen = wasm_cstr_len(name)
+        with_vec_append_raw_bytes(out_vec, name, nlen)
+        with_vec_push_byte(out_vec, 0u8)
+        at = at + nlen + 1
+    with_free(names)
+    0
+
 pub fn rt_remove_tree(path: *const c_char) -> i32:
     if not wasm_lstat_is_dir(path as *const u8):
         return rt_unlink(path)
@@ -1292,8 +1342,14 @@ pub fn with_net_sock_port(sock: i32) -> i32:
 pub fn with_net_send(sock: i32, data: &str) -> i64:
     wasm_fail(WASI_ENOSYS) as i64
 
+pub fn with_net_send_bytes(sock: i32, ptr: *const u8, len: i64) -> i64:
+    wasm_fail(WASI_ENOSYS) as i64
+
 pub fn with_net_recv(sock: i32, max_len: i64) -> str:
     rt_net_empty_str()
+
+pub fn with_net_recv_bytes_out(sock: i32, max_len: i64, out_vec: *mut u8) -> i64:
+    wasm_fail(WASI_ENOSYS) as i64
 
 pub fn with_net_close(sock: i32) -> i32:
     rt_close(sock)

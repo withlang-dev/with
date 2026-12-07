@@ -12,7 +12,7 @@ use pre_d_build_runner
 fn main:
     let root = p7_prepare_case("migrate_extern_global_is_raw", "externglobal")
     p7_write(root, "c/p.c", "extern int counter;\nint bump(void) { counter = counter + 1; return counter; }\nextern const unsigned char tab[];\nint look(int i) { return tab[i]; }\nextern const int limit;\nint cap(void) { return limit; }\nstatic int own = 3;\nint mine(void) { own = own + 1; return own; }\n")
-    assert(mkdir_p(root ++ "/w") == 0)
+    assert(mkdir_p(root ++ "/w").is_ok())
     let migrated = p7_run(root, "migrate", p7_argv_append(p7_argv_append(p7_argv_append(p7_argv_append("", "migrate"), "c/p.c"), "-o"), "w/p.with"))
     let said = migrated.stdout ++ migrated.stderr
     if said.contains("does not check"): print(said)

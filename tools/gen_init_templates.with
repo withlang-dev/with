@@ -48,7 +48,7 @@ let out =
     "// Generated from docs/spec/guide/with_for_ai.md by tools/gen_init_templates.with;\n" ++
     "// rerun that tool whenever the guide changes.\n\n" ++
     "fn init_ai_guide_template -> str:\n" ++ body ++ "\n"
-if write_file("src/InitTemplates.with", out) != 0:
+if write_file("src/InitTemplates.with", out).is_err():
     eprint("error: could not write src/InitTemplates.with")
     exit_code(1)
 print(f"wrote src/InitTemplates.with ({doc.len()} bytes embedded)")

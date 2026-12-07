@@ -1,39 +1,75 @@
-use std.fs
+// Binary gzip helper compiled by both the pinned seed and the release compiler.
+use std.libc
 use std.process
 use std.string
 use std.zlib
 
-fn bytes_from_str(data: &str) -> List[u8]:
-    let out: List[u8] = List.new()
-    var i: i64 = 0
-    while i < data.len():
-        out.push(data[i])
-        i = i + 1
-    out
+type BinaryFile { handle: *mut c_void }
 
-fn bytes_to_str(data: List[u8]):
-    var out = StringBuilder.with_capacity(data.len())
-    for b in data: out.push_byte(b)
-    out.to_str()
+impl BinaryFile:
+    mut fn close():
+        if self.handle == null: return 0
+        let file: *mut c_void = self.handle
+        self.handle = null
+        fclose(file)
+
+impl Drop for BinaryFile:
+    move fn drop():
+        if self.handle != null: fclose(self.handle)
+
+fn read_all_file(path: &str) -> Result[List[u8], str]:
+    let cpath = match path.to_cstring():
+        Ok(c) => c
+        Err(_) => return Err("input path contains interior NUL")
+    let handle = fopen(cpath.as_cstr().ptr(), c"rb".ptr)
+    if handle == null: return Err("could not open input tar")
+    var file = BinaryFile { handle }
+    var out = []
+    var buf: [u8; 65536] = [0u8; 65536]
+    while true:
+        let n = fread(&raw mut buf[0] as *mut c_void, 1, 65536, file.handle)
+        if n == 0: break
+        var i: u64 = 0
+        while i < n:
+            out.push(buf[i as isize])
+            i = i + 1
+    file.close()
+    Ok(out)
+
+fn write_all_file(path: &str, bytes: &List[u8]) -> bool:
+    let cpath = match path.to_cstring():
+        Ok(c) => c
+        Err(_) => return false
+    let handle = fopen(cpath.as_cstr().ptr(), c"wb".ptr)
+    if handle == null: return false
+    var file = BinaryFile { handle }
+    var written: i64 = 0
+    while written < bytes.len():
+        let remaining = bytes.len() - written
+        let n = fwrite(&raw const bytes[written] as *const c_void, 1, remaining as u64, file.handle)
+        if n == 0:
+            file.close()
+            return false
+        written = written + n as i64
+    file.close() == 0
 
 fn main -> i32:
     let argv = args()
     if argv.len() < 3:
         print("usage: zlib_gzip <input.tar> <output.tar.gz>")
         return 2
-    let input = match read_file(argv[1]):
-        Ok(text) => text
-        Err(err) => {
-            print("could not read input tar: " ++ err.message())
+    let input_bytes = match read_all_file(argv[1]):
+        Ok(bytes) => bytes
+        Err(msg) => {
+            print("could not read input tar: " ++ msg)
             return 1
         }
-    if input.len() == 0:
+    if input_bytes.len() == 0:
         print("input tar is empty")
         return 1
-    let input_bytes = bytes_from_str(input)
     match compress_gzip(&input_bytes):
         Ok(gzip_bytes) => {
-            if write_file(argv[2], bytes_to_str(gzip_bytes)) != 0:
+            if not write_all_file(argv[2], &gzip_bytes):
                 print("could not write gzip output")
                 return 1
         }

@@ -107,7 +107,7 @@ let argv = args()
 if argv.len() != 2:
     eprint("usage: with run tools/unit_return_review.with BASE")
     exit_code(2)
-assert(mkdir_p("out/unit-return-review") == 0)
+assert(mkdir_p("out/unit-return-review").is_ok())
 let reviews = read_file("docs/unit-return-reviews.tsv").unwrap()
 let git_probe = run_to_files(&["git", "--version"], "out/unit-return-review/git-version.stdout", "out/unit-return-review/git-version.stderr", 10000)
 let missing = if git_probe.code == 0 and file_exists(".git"):

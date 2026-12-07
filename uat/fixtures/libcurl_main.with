@@ -75,7 +75,7 @@ fn main:
 
     let path = "/tmp/with-libcurl-uat.txt"
     let body = "libcurl UAT body\n"
-    if write_file(path, body) != 0:
+    if write_file(path, body).is_err():
         print("libcurl UAT could not write its file")
         curl_global_cleanup()
         return 1

@@ -93,7 +93,8 @@ fn client_worker() -> i32:
 
     let payload = "hello libuv echo!"
     let _ = send(fd, payload)
-    let echoed = recv(fd, 128)
+    let echoed_bytes = recv(fd, 128)
+    let echoed = str.from_utf8(echoed_bytes).unwrap()
     socket_close(fd)
     if echoed == payload:
         g_client_ok.store(1, Order.SeqCst)

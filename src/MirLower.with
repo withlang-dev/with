@@ -13702,7 +13702,10 @@ impl MirBuilder:
             expected_type = saved_expected
             return bytes
         if sema.slice_coerce_args.contains(arg_node):
-            let sc_place = lower_expr_place(arg_node)
+            var sc_place = lower_expr_place(arg_node)
+            let sc_place_ty = place_local_type(sc_place)
+            if sc_place_ty != 0 and sema.get_type_kind(sema.resolve_alias(sc_place_ty as TypeId)) == TypeKind.TY_REF:
+                sc_place = new_deref_place(sc_place)
             if (sema.slice_coerce_args.get(arg_node).copied() ?? 0) >= 2:
                 make_unique_before_mutation(sc_place)
             let sc_start = int_const_operand(0, sema.ty_i64)

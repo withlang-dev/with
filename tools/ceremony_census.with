@@ -111,13 +111,34 @@ fn git_listing(args: &List[str], out_name: &str) -> List[str]:
             eprint("ceremony-census: git listing failed")
             exit_code(2)
 
+trait CcFsOk:
+    fn cc_fs_ok(self: &Self) -> bool
+
+impl CcFsOk for i32:
+    fn cc_fs_ok() -> bool: self == 0
+
+impl[T, E] CcFsOk for Result[T, E]:
+    fn cc_fs_ok() -> bool: self.is_ok()
+
+trait CcFsText:
+    fn cc_fs_text(self: &Self) -> str
+
+impl CcFsText for str:
+    fn cc_fs_text() -> str: self.to_owned()
+
+impl[E] CcFsText for Result[str, E]:
+    fn cc_fs_text() -> str:
+        match self:
+            Ok(s) => s.to_owned()
+            Err(_) => ""
+
 // #1915: walk the counted source trees directly when `git` is not installed
 // (e.g. a clean Windows VM or source archive), skipping build/dependency scratch.
 fn walk_repo_files() -> List[str]:
     let listing = []
     if file_exists("build.with"): listing.push("build.with")
     for root in ["src", "lib", "rt", "tools", "build", "examples"]:
-        for raw in list_files_text(root).split("\n"):
+        for raw in list_files_text(root).cc_fs_text().split("\n"):
             if raw.len() == 0: continue
             let path = raw.replace("\\", "/")
             if path.contains("/.with/") or path.contains("/out/"): continue
@@ -440,7 +461,7 @@ fn main:
         for (key, n) in census.counts: out.push_str(f"{key}\t{n}\n")
         // The sites follow the counts, five columns to the counts' three.
         for site in sites: out.push_str(f"site\t{site.key}\t{site.path}\t{site.text}\n")
-        if write_file(record_bar_to, out.to_str()) != 0:
+        if not write_file(record_bar_to, out.to_str()).cc_fs_ok():
             eprint(f"ceremony-census: could not write {record_bar_to}")
             exit_code(2)
         print(f"ceremony-census: wrote the bar to {record_bar_to} ({census.counts.len()} counts)")

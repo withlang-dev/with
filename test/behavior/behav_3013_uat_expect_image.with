@@ -18,7 +18,7 @@ fn make_solid(w: u32, h: u32, r: u8, g: u8, b: u8) -> Image:
 
 fn main:
     let case_dir = p7_prepare_case("uat_3013_expect_image", "uat_img")
-    assert(mkdir_p(p7_join(case_dir, "uat/fixtures")) == 0)
+    assert(mkdir_p(p7_join(case_dir, "uat/fixtures")).is_ok())
 
     write_rgba(p7_join(case_dir, "uat/fixtures/ref.png"), &make_solid(4, 4, 100, 150, 200)).unwrap()
     write_rgba(p7_join(case_dir, "uat/fixtures/near.png"), &make_solid(4, 4, 108, 158, 208)).unwrap()

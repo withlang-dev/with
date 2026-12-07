@@ -15,19 +15,19 @@ fn main:
     let src = root ++ "/src"
     let build = root ++ "/build"
     let registry = root ++ "/registry"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
-    assert(mkdir_p(registry ++ "/registry/c/nodes") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/nodes").is_ok())
     let header = "typedef struct Node { struct Node *child; int n; } Node;\nNode *node_new(void);\nvoid node_free(Node *n);\nNode *first_child(Node *n);\n"
-    assert(write_file(dep ++ "/include/nodes.h", header) == 0)
-    assert(write_file(src ++ "/nodes.h", header) == 0)
+    assert(write_file(dep ++ "/include/nodes.h", header).is_ok())
+    assert(write_file(src ++ "/nodes.h", header).is_ok())
     let unit = "#include <stdlib.h>\n#include \"nodes.h\"\nNode *node_new(void) { return calloc(1, sizeof(Node)); }\nvoid node_free(Node *n) { free(n); }\nNode *first_child(Node *n) { return n->child; }\n"
-    assert(write_file(src ++ "/nodes.c", unit) == 0)
+    assert(write_file(src ++ "/nodes.c", unit).is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c nodes.c\",\n  \"file\": \"nodes.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"nodes\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/nodes/facts.with", "facts nodes:\n    resource Tree wraps *mut Node\n        from first_child    // nodes.h 4: \"returns a new node the caller frees\"\n        drop node_free    // nodes.h 3: \"frees the node\"\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"nodes\"]}\n").is_ok())
+    assert(write_file(registry ++ "/registry/c/nodes/facts.with", "facts nodes:\n    resource Tree wraps *mut Node\n        from first_child    // nodes.h 4: \"returns a new node the caller frees\"\n        drop node_free    // nodes.h 3: \"frees the node\"\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ registry) == 0)
     conan_write_facade("nodes", "1.0", dep, src, build)
     let report = read_file(dep ++ "/contract-report.txt") ?? ""

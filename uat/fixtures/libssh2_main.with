@@ -8,7 +8,7 @@ use c_import("libssh2_sftp.h")
 use std.fs
 use std.net
 use std.process
-use std.string.StringBuilder
+use std.string
 use std.time
 
 fn find_first_existing(paths: &List[str]) -> str:
@@ -29,8 +29,8 @@ fn main:
 
     let work = f"/tmp/with-libssh2-uat-{pid()}"
     let _ = remove_tree(work)
-    assert(mkdir_p(work) == 0)
-    assert(chmod(work, 448) == 0)
+    assert(mkdir_p(work).is_ok())
+    assert(chmod(work, 448).is_ok())
 
     let host_key = f"{work}/host_ed25519"
     let user_key = f"{work}/user_ed25519"
@@ -42,9 +42,9 @@ fn main:
     assert(run(&["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", host_key]) == 0)
     assert(run(&["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", user_key]) == 0)
     let pub_text = read_file(user_pub).unwrap()
-    assert(write_file(auth_keys, pub_text) == 0)
-    assert(chmod(auth_keys, 384) == 0)
-    assert(chmod(user_key, 384) == 0)
+    assert(write_file(auth_keys, pub_text).is_ok())
+    assert(chmod(auth_keys, 384).is_ok())
+    assert(chmod(user_key, 384).is_ok())
 
     let probe = tcp_listen(0)
     assert(probe >= 0)
@@ -53,7 +53,7 @@ fn main:
     assert(port > 0)
 
     let cfg = f"ListenAddress 127.0.0.1:{port}\nHostKey {host_key}\nPidFile {pid_file}\nAuthorizedKeysFile {auth_keys}\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes no\nSubsystem sftp {sftp_srv}\n"
-    assert(write_file(cfg_file, cfg) == 0)
+    assert(write_file(cfg_file, cfg).is_ok())
     assert(run(&[sshd_bin, "-f", cfg_file]) == 0)
     let wait_start = Instant.now()
     var sshd_pid = ""
@@ -100,18 +100,18 @@ fn main:
         {
             let ch = session.open_ex("session" as []u8, LIBSSH2_CHANNEL_WINDOW_DEFAULT as u32, LIBSSH2_CHANNEL_PACKET_DEFAULT as u32).unwrap()
             assert(ch.process_startup("exec" as []u8, "printf libssh2-exec-ok" as []u8) == 0)
-            let out_sb = StringBuilder.new()
+            var out_bytes: List[u8] = []
             var rbuf: [u8; 256] = [0 as u8; 256]
             while true:
                 let n = ch.read_ex(0, rbuf)
                 if n <= 0:
                     break
                 for i in 0..n:
-                    out_sb.push_byte(rbuf[i as isize])
+                    out_bytes.push(rbuf[i as isize])
             assert(ch.close() == 0)
             assert(ch.wait_closed() == 0)
             assert(ch.get_exit_status() == 0)
-            exec_out = out_sb.to_str()
+            exec_out = str.from_utf8(out_bytes).unwrap()
             assert(exec_out == "libssh2-exec-ok")
         }
 
@@ -132,10 +132,7 @@ fn main:
                 var sbuf: [u8; 128] = [0 as u8; 128]
                 let got = rh.read(sbuf)
                 assert(got == payload.len() as i64)
-                let sb = StringBuilder.new()
-                for i in 0..got:
-                    sb.push_byte(sbuf[i as isize])
-                sftp_out = sb.to_str()
+                sftp_out = str.from_utf8(sbuf[0..got as isize]).unwrap()
                 assert(sftp_out == payload)
                 let (fstat_rc, attrs) = rh.fstat_ex(0)
                 assert(fstat_rc == 0)
