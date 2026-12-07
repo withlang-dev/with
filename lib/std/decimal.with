@@ -272,7 +272,7 @@ impl Decimal:
     pub fn format() -> str:
         let sb = StringBuilder.new()
         if self.is_negative():
-            sb.push_byte('-')
+            sb.push_str("-")
         let digits = []
         var v = self.mantissa
         if v == (0 as u128):
@@ -286,18 +286,18 @@ impl Decimal:
         if scale_i == 0:
             var i = total_digits - 1
             while i >= 0:
-                sb.push_byte(digits[i])
+                sb.push_char(digits[i] as u32)
                 i = i - 1
             return sb.to_str()
         if total_digits <= scale_i:
             sb.push_str("0.")
             var zeros = scale_i - total_digits
             while zeros > 0:
-                sb.push_byte('0')
+                sb.push_str("0")
                 zeros = zeros - 1
             var i = total_digits - 1
             while i >= 0:
-                sb.push_byte(digits[i])
+                sb.push_char(digits[i] as u32)
                 i = i - 1
             return sb.to_str()
         let int_digits = total_digits - scale_i
@@ -305,8 +305,8 @@ impl Decimal:
         var emitted: i64 = 0
         while i >= 0:
             if emitted == int_digits:
-                sb.push_byte('.')
-            sb.push_byte(digits[i])
+                sb.push_str(".")
+            sb.push_char(digits[i] as u32)
             emitted = emitted + 1
             i = i - 1
         sb.to_str()

@@ -483,9 +483,9 @@ fn tool_safe_label(text: &str) -> str:
         let ch = text[i]
         let keep = (ch >= 48 and ch <= 57) or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 45 or ch == 46 or ch == 95
         if keep:
-            out.push_byte(ch)
+            out.push_char(ch as u32)
         else:
-            out.push_byte(95)
+            out.push_str("_")
     let result = out.to_str()
     if result.len() == 0:
         return "unknown"
@@ -1051,15 +1051,12 @@ impl ToolFs:
     pub fn read_binary(path: &str) -> List[u8]:
         let resolved = self.resolve_path(path)
         self.record_read(resolved)
-        var status: i32 = 0
-        let data = with_fs_read_file_status(resolved, &raw mut status as *mut i32)
+        var result: List[u8] = []
+        let status = with_fs_read_bytes_out(resolved, &raw mut result as *mut u8)
         if status != 0:
             let site = "read_binary: " ++ resolved ++ ": "
             let err: IoError = .Os(0 - status, resolved)
             panic(site ++ err.message())
-        let result: List[u8] = []
-        for i in 0..data.len():
-            result.push(data[i] as u8)
         result
 
     pub fn list_files(path: &str) -> List[str]:
@@ -1109,10 +1106,8 @@ impl ToolFs:
     pub fn write_binary(path: &str, bytes: List[u8]) -> i32:
         if tool_fs_writes_suppressed(): return 0
         self.require_write_file_allowed(path)
-        let out = StringBuilder.with_capacity(bytes.len())
-        for byte in bytes:
-            out.push_byte(byte)
-        with_fs_write_file(self.resolve_path(path), out.to_str())
+        let ptr: *const u8 = if bytes.len() > 0: bytes.as_ptr() else: null
+        with_fs_write_bytes(self.resolve_path(path), ptr, bytes.len())
 
 fn tool_tar_append_zeroes(out: List[u8], count: i64) -> List[u8]:
     var i: i64 = 0
@@ -1143,14 +1138,14 @@ fn tool_tar_octal_digits(value: i64) -> str:
     var v = value
     let rev = StringBuilder.new()
     while v > 0:
-        rev.push_byte((48 + (v % 8) as i32) as u8)
+        rev.push_char((48 + (v % 8) as i32) as u32)
         v = v / 8
     let reversed = rev.to_str()
     let out = StringBuilder.with_capacity(reversed.len())
     var i = reversed.len()
     while i > 0:
         i = i - 1
-        out.push_byte(reversed[i] as u8)
+        out.push_char(reversed[i] as u32)
     out.to_str()
 
 fn tool_tar_append_octal_nul(out: List[u8], value: i64, width: i64) -> List[u8]:
@@ -1533,15 +1528,10 @@ fn tool_tar_block_is_zero(bytes: &List[u8], offset: i64) -> bool:
     true
 
 fn tool_tar_field_str(bytes: &List[u8], offset: i64, width: i64) -> str:
-    let out = StringBuilder.new()
     var i: i64 = 0
-    while i < width:
-        let b = bytes[offset + i]
-        if b == 0 as u8:
-            return out.to_str()
-        out.push_byte(b)
+    while i < width and bytes[offset + i] != 0 as u8:
         i = i + 1
-    out.to_str()
+    str.from_utf8_lossy(bytes[offset..(offset + i)])
 
 fn tool_tar_parse_octal(bytes: &List[u8], offset: i64, width: i64) -> i64:
     var value: i64 = 0
@@ -1594,12 +1584,7 @@ fn tool_tar_header_name(bytes: &List[u8], offset: i64) -> str:
     prefix ++ "/" ++ name
 
 fn tool_tar_payload_text(bytes: &List[u8], offset: i64, size: i64) -> str:
-    let out = StringBuilder.with_capacity(size)
-    var i: i64 = 0
-    while i < size:
-        out.push_byte(bytes[offset + i])
-        i = i + 1
-    out.to_str()
+    str.from_utf8_lossy(bytes[offset..(offset + size)])
 
 fn tool_tar_trim_payload_name(text: &str) -> str:
     var end = text.len()
@@ -1849,7 +1834,7 @@ fn tool_process_argv(args: &List[str]) -> str:
     let out = StringBuilder.new()
     for arg in args:
         out.push_str(arg)
-        out.push_byte(0)
+        out.push_char(0u32)
     out.to_str()
 
 type ToolProcessEnv {
@@ -1906,18 +1891,17 @@ fn tool_process_restore_env(saved: SavedProcessEnv):
 
 fn tool_effect_escape(text: &str) -> str:
     let out = StringBuilder.with_capacity(text.len())
+    var start: isize = 0
     for i in 0..text.len():
         let ch = text[i]
-        if ch == 92:
-            out.push_str("\\\\")
-        else if ch == 9:
-            out.push_str("\\t")
-        else if ch == 10:
-            out.push_str("\\n")
-        else if ch == 13:
-            out.push_str("\\r")
-        else:
-            out.push_byte(ch as u8)
+        if ch == 92 or ch == 9 or ch == 10 or ch == 13:
+            if i > start: out.push_str(text.slice(start, i))
+            if ch == 92: out.push_str("\\\\")
+            else if ch == 9: out.push_str("\\t")
+            else if ch == 10: out.push_str("\\n")
+            else: out.push_str("\\r")
+            start = i + 1
+    if start < text.len(): out.push_str(text.slice(start, text.len()))
     out.to_str()
 
 fn tool_effect_join_argv(parts: &List[str]) -> str:
@@ -2312,18 +2296,17 @@ impl ActionCtx:
 
 fn build_graph_escape(value: &str) -> str:
     let out = StringBuilder.with_capacity(value.len())
+    var start: isize = 0
     for i in 0..value.len():
         let ch = value[i]
-        if ch == 92:
-            out.push_str("\\\\")
-        else if ch == 9:
-            out.push_str("\\t")
-        else if ch == 10:
-            out.push_str("\\n")
-        else if ch == 13:
-            out.push_str("\\r")
-        else:
-            out.push_byte(ch as u8)
+        if ch == 92 or ch == 9 or ch == 10 or ch == 13:
+            if i > start: out.push_str(value.slice(start, i))
+            if ch == 92: out.push_str("\\\\")
+            else if ch == 9: out.push_str("\\t")
+            else if ch == 10: out.push_str("\\n")
+            else: out.push_str("\\r")
+            start = i + 1
+    if start < value.len(): out.push_str(value.slice(start, value.len()))
     out.to_str()
 
 pub fn new_build(package: Package) -> Build:
@@ -2802,38 +2785,25 @@ impl ActionCtx:
 fn build_zlib_gunzip_source() -> str:
     "use std.fs\n" ++
     "use std.process\n" ++
-    "use std.zlib\n" ++
-    // D29 (#750): a generated helper is a synthesized program and carries
-    // its imports; StringBuilder is import-gated under the §18.2 prelude.
-    "use std.string.StringBuilder\n\n" ++
+    "use std.zlib\n\n" ++
     "const MAX_OUTPUT: i64 = 8589934592\n\n" ++
-    "fn bytes_from_str(data: str) -> List[u8]:\n" ++
-    "    let out: List[u8] = List.new()\n" ++
-    "    var i: i64 = 0\n" ++
-    "    while i < data.len():\n" ++
-    "        out.push(data[i])\n" ++
-    "        i = i + 1\n" ++
-    "    out\n\n" ++
-    "fn bytes_to_str(data: &List[u8]) -> str:\n" ++
-    "    var out = StringBuilder.with_capacity(data.len())\n" ++
-    "    var i: i64 = 0\n" ++
-    "    while i < data.len():\n" ++
-    "        out.push_byte(data[i])\n" ++
-    "        i = i + 1\n" ++
-    "    out.to_str()\n\n" ++
     "fn main -> i32:\n" ++
     "    let argv = args()\n" ++
     "    if argv.len() < 3:\n" ++
     "        print(\"usage: zlib_gunzip <input.tar.gz> <output.tar>\")\n" ++
     "        return 2\n" ++
-    "    let input = read_file(argv[1]) ?? \"\"\n" ++
-    "    if input.len() == 0:\n" ++
+    "    let input_bytes = match read_bytes(argv[1]):\n" ++
+    "        Ok(b) => b\n" ++
+    "        Err(_) => {\n" ++
+    "            print(\"could not read input archive\")\n" ++
+    "            return 1\n" ++
+    "        }\n" ++
+    "    if input_bytes.len() == 0:\n" ++
     "        print(\"could not read input archive\")\n" ++
     "        return 1\n" ++
-    "    let input_bytes = bytes_from_str(input)\n" ++
     "    match decompress_gzip_with_limit(&input_bytes, MAX_OUTPUT):\n" ++
     "        Ok(tar_bytes) => {\n" ++
-    "            if write_file(argv[2], bytes_to_str(&tar_bytes)) != 0:\n" ++
+    "            if write_bytes(argv[2], tar_bytes).is_err():\n" ++
     "                print(\"could not write output tar\")\n" ++
     "                return 1\n" ++
     "        }\n" ++

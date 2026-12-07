@@ -115,15 +115,9 @@ pub fn encode_rgba(width: u32, height: u32, rgba: &List[u8]) -> Result[List[u8],
 
 /// Read and decode a PNG file from disk into 8-bit RGBA pixels.
 pub fn read_rgba(path: &str) -> Result[Image, PngError]:
-    let raw = match read_file(path):
-        Ok(text) => text
+    let bytes = match read_bytes(path):
+        Ok(b) => b
         Err(err) => return Err(png_error(-1, f"could not read {path}: {err.message()}"))
-    let bytes = []
-    var i: i64 = 0
-    let raw_len = raw.len()
-    while i < raw_len:
-        bytes.push(raw[i] as u8)
-        i = i + 1
     decode_rgba(bytes)
 
 /// Encode an 8-bit RGBA image and write the PNG file to disk.
@@ -131,8 +125,6 @@ pub fn write_rgba(path: &str, image: &Image) -> Result[Unit, PngError]:
     let encoded = match encode_rgba(image.width, image.height, image.rgba):
         Ok(b) => b
         Err(err) => return Err(err)
-    let encoded_len = encoded.len()
-    let blob = with_str_from_bytes(encoded.ptr as *const u8, encoded_len)
-    if write_file(path, blob) != 0:
-        return Err(png_error(-1, f"could not write PNG file {path}"))
-    Ok(())
+    match write_bytes(path, encoded):
+        Ok(()) => Ok(())
+        Err(err) => Err(png_error(-1, f"could not write PNG file {path}: {err.message()}"))

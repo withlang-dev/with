@@ -159,7 +159,7 @@ use std.engines.bearssl.ssl_hs_client
 use std.engines.bearssl.ssl_hs_server
 use std.engines.bearssl.ssl_hashes
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
@@ -316,7 +316,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -532,7 +532,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -898,7 +898,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -910,7 +910,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1242,3 +1242,12 @@ unsafe fn br_ssl_engine_has_pld_to_send(__param_rc: *const br_ssl_engine_context
 let P384_N: List[u8] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 199, 99, 77, 129, 244, 55, 45, 223, 88, 26, 13, 178, 72, 176, 167, 122, 236, 236, 25, 106, 204, 197, 41, 115]
 let P384_G: List[u8] = [4, 170, 135, 202, 34, 190, 139, 5, 55, 142, 177, 199, 30, 243, 32, 173, 116, 110, 29, 59, 98, 139, 167, 155, 152, 89, 247, 65, 224, 130, 84, 42, 56, 85, 2, 242, 93, 191, 85, 41, 108, 58, 84, 94, 56, 114, 118, 10, 183, 54, 23, 222, 74, 150, 38, 44, 111, 93, 158, 152, 191, 146, 146, 220, 41, 248, 244, 29, 189, 40, 154, 20, 124, 233, 218, 49, 19, 181, 240, 184, 192, 10, 96, 177, 206, 29, 126, 129, 157, 122, 67, 29, 124, 144, 234, 14, 95]
 pub let br_secp384r1: br_ec_curve_def = br_ec_curve_def { curve: 24, order: (&raw const P384_N[0] as *const u8), order_len: (48 * (sizeof[u8]() as usize)), generator: (&raw const P384_G[0] as *const u8), generator_len: (97 * (sizeof[u8]() as usize)) }
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}

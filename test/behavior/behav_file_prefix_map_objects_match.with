@@ -11,7 +11,7 @@ use std.process
 // different objects, and nothing built in one worktree could be shared with
 // another. Mapped, the objects are identical; unmapped, they differ, which is
 // what makes the first half mean something.
-fn build_object(case_dir: &str, label: &str, mapped: bool) -> str:
+fn build_object(case_dir: &str, label: &str, mapped: bool) -> List[u8]:
     p7_write(case_dir, "src/helper.with", "pub fn triple(x: i32) -> i32: x * 3\nfn hidden(x: i32) -> i32: x + 1\npub fn bump(x: i32) -> i32: hidden(x)\n")
     p7_write(case_dir, "src/main.with", "use helper\nfn local_only(x: i32) -> i32: x - 2\nfn main:\n    print(f\"{bump(triple(local_only(9)))}\")\n")
     var mapping = ""
@@ -19,7 +19,7 @@ fn build_object(case_dir: &str, label: &str, mapped: bool) -> str:
     assert(set_env("WITH_FILE_PREFIX_MAP", mapping) == 0)
     let built = p7_run(case_dir, label, "build\0src/helper.with\0--emit-obj\0-o\0out/helper.o\0")
     p7_assert_success(built, label)
-    read_file(p7_join(case_dir, "out/helper.o")).unwrap()
+    read_bytes(p7_join(case_dir, "out/helper.o")).unwrap()
 
 fn main:
     let previous = env("WITH_FILE_PREFIX_MAP")
@@ -30,7 +30,7 @@ fn main:
     let mapped_second = build_object(second, "prefix_map_second", true)
     assert(mapped_first.len() > 0)
     assert(mapped_first == mapped_second)
-    assert(not mapped_first.contains("file_prefix_map_first"))
+    assert(not str.from_utf8_lossy(mapped_first).contains("file_prefix_map_first"))
 
     let plain_first = build_object(first, "prefix_plain_first", false)
     let plain_second = build_object(second, "prefix_plain_second", false)

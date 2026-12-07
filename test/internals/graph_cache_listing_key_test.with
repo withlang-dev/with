@@ -10,19 +10,19 @@ use std.fs
 fn main:
     let root = "out/tmp/graph_cache_listing_key_test"
     let src = root ++ "/src"
-    assert(mkdir_p(src) == 0)
-    assert(write_file(src ++ "/a.txt", "a\n") == 0)
-    assert(write_file(src ++ "/b.txt", "b\n") == 0)
+    assert(mkdir_p(src).is_ok())
+    assert(write_file(src ++ "/a.txt", "a\n").is_ok())
+    assert(write_file(src ++ "/b.txt", "b\n").is_ok())
     let effects = build_cache_build_effects_path(root)
-    assert(mkdir_p(build_cache_state_dir(root)) == 0)
-    assert(write_file(effects, "list\t" ++ src ++ "\n") == 0)
+    assert(mkdir_p(build_cache_state_dir(root)).is_ok())
+    assert(write_file(effects, "list\t" ++ src ++ "\n").is_ok())
     let both = build_cache_graph_env_fingerprint(root)
-    assert(remove_file(src ++ "/b.txt") == 0)
+    assert(remove_file(src ++ "/b.txt").is_ok())
     let one = build_cache_graph_env_fingerprint(root)
     assert(one != both)
     // The listing is the input, not file contents: editing a file keeps it.
-    assert(write_file(src ++ "/a.txt", "a changed\n") == 0)
+    assert(write_file(src ++ "/a.txt", "a changed\n").is_ok())
     assert(build_cache_graph_env_fingerprint(root) == one)
-    assert(write_file(src ++ "/b.txt", "b\n") == 0)
+    assert(write_file(src ++ "/b.txt", "b\n").is_ok())
     assert(build_cache_graph_env_fingerprint(root) == both)
     print("ok")

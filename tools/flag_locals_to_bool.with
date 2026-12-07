@@ -17,9 +17,9 @@ var files: List[str] = List.new()
 if argv.len() > 1:
     for i in 1..argv.len(): files.push(argv[i])
 else:
-    for p in list_files_text("src").split("\n"):
+    for p in (list_files_text("src") ?? "").split("\n"):
         if p.ends_with(".with"): files.push(p)
-    for p in list_files_text("src/compiler").split("\n"):
+    for p in (list_files_text("src/compiler") ?? "").split("\n"):
         if p.ends_with(".with"): files.push(p)
 
 fn indent_of(line: &str) -> isize:
@@ -127,7 +127,7 @@ for path in files:
     if changed:
         var out = ""
         for k in 0..lines.len(): out = out ++ lines[k] ++ (if k + 1 < lines.len(): "\n" else: "")
-        if write_file(path, out) != 0:
+        if write_file(path, out).is_err():
             eprint(f"flag_locals_to_bool: cannot write {path}")
             exit_code(1)
 print(f"rewrote {decls} flag local(s) to bool with {uses} use line(s); {ints} counted local(s) read their flag `as i32`")

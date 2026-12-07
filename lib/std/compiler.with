@@ -62,18 +62,17 @@ pub type SourceEmitter {
 
 fn compiler_hook_escape(value: &str) -> str:
     var out = StringBuilder.with_capacity(value.len())
+    var start: isize = 0
     for i in 0..value.len():
         let ch = value[i]
-        if ch == 92:
-            out.push_str("\\\\")
-        else if ch == 9:
-            out.push_str("\\t")
-        else if ch == 10:
-            out.push_str("\\n")
-        else if ch == 13:
-            out.push_str("\\r")
-        else:
-            out.push_byte(ch as u8)
+        if ch == 92 or ch == 9 or ch == 10 or ch == 13:
+            if i > start: out.push_str(value.slice(start, i))
+            if ch == 92: out.push_str("\\\\")
+            else if ch == 9: out.push_str("\\t")
+            else if ch == 10: out.push_str("\\n")
+            else: out.push_str("\\r")
+            start = i + 1
+    if start < value.len(): out.push_str(value.slice(start, value.len()))
     out.to_str()
 
 fn compiler_capability_valid(token: &str) -> bool:

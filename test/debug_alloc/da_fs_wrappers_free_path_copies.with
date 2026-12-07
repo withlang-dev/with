@@ -10,21 +10,21 @@ use std.os
 
 fn main:
     let dir = "out/tmp/da_fs_wrappers_" ++ f"{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let path = dir ++ "/probe.txt"
-    assert(write_file(path, "payload\n") == 0)
+    assert(write_file(path, "payload\n").is_ok())
     assert(file_exists(path))
     assert(file_exists(path))
     // bound before the compare: `read_file(p).unwrap() == x` leaks the
     // unwrapped temporary (#1039), which is not this fixture's subject
     let text = read_file(path).unwrap()
     assert(text == "payload\n")
-    assert(list_files_text(dir).len() > 0)
+    assert((list_files_text(dir) ?? "").len() > 0)
     let moved = dir ++ "/moved.txt"
-    assert(rename_file(path, moved) == 0)
-    assert(remove_file(moved) == 0)
-    assert(remove_dir(dir) == 0)
+    assert(rename_file(path, moved).is_ok())
+    assert(remove_file(moved).is_ok())
+    assert(remove_dir(dir).is_ok())
     // #951's short write needs a full device, which only Linux has: on
     // Windows `/dev/full` is `<drive>:\dev\full`, written as an ordinary
     // file when that folder exists (#2843), as behav_zlib_gunzip_owned guards.
-    if os() == "Linux": assert(write_file("/dev/full", "payload") != 0)
+    if os() == "Linux": assert(write_file("/dev/full", "payload").is_err())

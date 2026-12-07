@@ -67,7 +67,7 @@ fn sweep(path: &str, owner: &HashMap[str, str]) -> str:
 
 var total = 0
 for di in 2..argv.len():
-    for path in list_files_text(argv[di]).split("\n"):
+    for path in (list_files_text(argv[di]) ?? "").split("\n"):
         if not path.ends_with(".with"): continue
         if path.contains("/re/") or path.contains("/zl/") or path.contains("/tommyds/") or path.contains("/c_algorithms/"): continue
         let report = sweep(path, &owner)

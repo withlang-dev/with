@@ -26,22 +26,22 @@ fn draft(rel: &str, step: &str, platform: &str) -> str:
     let src = root ++ "/src"
     let build = root ++ "/build"
     let registry = root ++ "/registry"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
-    assert(mkdir_p(registry ++ "/registry/c/zs") == 0)
-    assert(mkdir_p(registry ++ "/registry/c/libc") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/zs").is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/libc").is_ok())
     let header = "typedef struct strm { unsigned char *next_in; unsigned avail_in; unsigned char *next_out; unsigned avail_out; void *state; } strm;\nint strm_init(strm *s);\nint strm_step(strm *s, int flush);\nint strm_end(strm *s);\n"
-    assert(write_file(dep ++ "/include/zs.h", header) == 0)
-    assert(write_file(src ++ "/zs.h", header) == 0)
-    assert(write_file(src ++ "/zs.c", "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include \"zs.h\"\nstatic unsigned sum(const unsigned char *p, unsigned n) { unsigned t = 0; while (n--) t += *p++; return t; }\nstatic unsigned peek(unsigned char *p) { return p[0]; }\nstatic void sneak(const unsigned char *p) { ((unsigned char *)p)[0] = 0; }\nvoid outside(const unsigned char *p);\nvoid elsewhere(const unsigned char *p);\nint strm_init(strm *s) { s->state = malloc(8); return s->state ? 0 : -4; }\nint strm_step(strm *s, int flush) { " ++ step ++ " return flush; }\nint strm_end(strm *s) { free(s->state); s->state = 0; return 0; }\n") == 0)
+    assert(write_file(dep ++ "/include/zs.h", header).is_ok())
+    assert(write_file(src ++ "/zs.h", header).is_ok())
+    assert(write_file(src ++ "/zs.c", "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include \"zs.h\"\nstatic unsigned sum(const unsigned char *p, unsigned n) { unsigned t = 0; while (n--) t += *p++; return t; }\nstatic unsigned peek(unsigned char *p) { return p[0]; }\nstatic void sneak(const unsigned char *p) { ((unsigned char *)p)[0] = 0; }\nvoid outside(const unsigned char *p);\nvoid elsewhere(const unsigned char *p);\nint strm_init(strm *s) { s->state = malloc(8); return s->state ? 0 : -4; }\nint strm_step(strm *s, int flush) { " ++ step ++ " return flush; }\nint strm_end(strm *s) { free(s->state); s->state = 0; return 0; }\n").is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c zs.c\",\n  \"file\": \"zs.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"zs\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/zs/facts.with", "facts zs:\n    resource Stream wraps strm\n        init strm_init(self), ok 0    // zs.h: returns 0 once the state is allocated\n        drop strm_end    // zs.h: frees the state\n    fn strm_step\n        of Stream    // zs.h: steps the stream strm_init set up\n        buffer field next_in remaining field avail_in reads    // zs.h: reads avail_in bytes at next_in\n        buffer field next_out remaining field avail_out    // zs.h: writes at most avail_out bytes at next_out\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"zs\"]}\n").is_ok())
+    assert(write_file(registry ++ "/registry/c/zs/facts.with", "facts zs:\n    resource Stream wraps strm\n        init strm_init(self), ok 0    // zs.h: returns 0 once the state is allocated\n        drop strm_end    // zs.h: frees the state\n    fn strm_step\n        of Stream    // zs.h: steps the stream strm_init set up\n        buffer field next_in remaining field avail_in reads    // zs.h: reads avail_in bytes at next_in\n        buffer field next_out remaining field avail_out    // zs.h: writes at most avail_out bytes at next_out\n").is_ok())
     // The platform C library's facts: the registry's own file, or a
     // doctored one.
-    assert(write_file(registry ++ "/registry/c/libc/facts.with", if platform.len() > 0: platform.to_owned() else: read_file("registry/c/libc/facts.with") ?? "") == 0)
+    assert(write_file(registry ++ "/registry/c/libc/facts.with", if platform.len() > 0: platform.to_owned() else: read_file("registry/c/libc/facts.with") ?? "").is_ok())
     assert(set_env("WITH_REGISTRY", "file://" ++ registry) == 0)
     conan_write_facade("zs", "1.0", dep, src, build)
     (read_file(dep ++ "/contract.with") ?? "") ++ "\n====\n" ++ (read_file(dep ++ "/contract-report.txt") ?? "")

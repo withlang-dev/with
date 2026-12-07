@@ -14,7 +14,7 @@ use std.sysinfo
 // `print` ends the line.
 const PROBE_OUTPUT: str = "install-probe\n"
 
-fn text(path: &str): read_file(path) ?? ""
+fn text(path: &str): build_graph_read_input("test", path) ?? ""
 
 fn hard_link(existing: &str, alias: &str) -> bool:
     var argv: List[str] = List.new()
@@ -27,8 +27,8 @@ fn hard_link(existing: &str, alias: &str) -> bool:
 // the old bytes. An in-place write would have changed them through the link.
 fn check_fresh_inode(root: &str):
     let dest = root ++ "/plain/artifact"
-    assert(write_file(root ++ "/first", "first payload") == 0)
-    assert(write_file(root ++ "/second", "second payload") == 0)
+    assert(write_file(root ++ "/first", "first payload").is_ok())
+    assert(write_file(root ++ "/second", "second payload").is_ok())
     assert(build_graph_install_path("plain", root ++ "/first", "first payload", dest, 0o644, "") == 0)
     let alias = root ++ "/plain-alias"
     assert(hard_link(dest, alias))
@@ -55,7 +55,7 @@ fn check_signed_executable_over_executed(root: &str, self_path: &str):
     assert(text(alias) == compiler_bytes)
     assert(text(dest) == self_bytes)
     assert(build_graph_install_verify_failure(dest, "version", PROBE_OUTPUT) == "")
-    assert(remove_file(alias) == 0)
+    assert(remove_file(alias).is_ok())
     assert(hard_link(dest, alias))
     assert(build_graph_install_path("signed", compiler, compiler_bytes, dest, 0o755, "version") == 0)
     assert(text(alias) == self_bytes)
@@ -65,8 +65,8 @@ fn check_signed_executable_over_executed(root: &str, self_path: &str):
 // exits non-zero, and one that prints something other than its source.
 fn check_verify_fails(root: &str, self_path: &str):
     let not_exec = root ++ "/not-exec"
-    assert(write_file(not_exec, "not a program") == 0)
-    assert(chmod(not_exec, 0o644) == 0)
+    assert(write_file(not_exec, "not a program").is_ok())
+    assert(chmod(not_exec, 0o644).is_ok())
     assert(build_graph_install_verify_failure(not_exec, "version", "").starts_with("exited "))
     assert(build_graph_install_verify_failure(self_path, "fail", "").starts_with("exited "))
     assert(build_graph_install_verify_failure(self_path, "version", "other\n").starts_with("printed "))
@@ -86,12 +86,12 @@ fn main:
         exit_code(3)
     let self_path = p7_abs(argv[0])
     let root = p7_abs(f"out/build-install-atomic-{pid()}")
-    assert(mkdir_p(root) == 0)
+    assert(mkdir_p(root).is_ok())
     // Hard links, and running this binary as an installed executable, are
     // POSIX-host checks; the code-signature kill they guard is Darwin's.
     if os() != "Windows":
         check_fresh_inode(root)
         check_signed_executable_over_executed(root, self_path)
         check_verify_fails(root, self_path)
-    assert(remove_tree(root) == 0)
+    assert(remove_tree(root).is_ok())
     print("ok")

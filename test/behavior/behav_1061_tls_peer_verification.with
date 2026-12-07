@@ -65,16 +65,24 @@ fn identity(cert_name: str, key_name: str) -> TlsIdentity:
 // mode 2 flips the first payload byte of the first record after the
 // server's ChangeCipherSpec (its encrypted Finished).
 
-fn flipped(bytes: str, at: isize) -> str:
-    var b = StringBuilder.new()
+fn slice_bytes(src: &List[u8], start: isize, end: isize) -> List[u8]:
+    var out: List[u8] = List[u8].with_capacity((end - start) as i64)
+    for i in start..end: out.push(src[i])
+    out
+
+fn append_bytes(mut dst: List[u8], src: &List[u8]):
+    for b in src: dst.push(b)
+
+fn flipped(bytes: &List[u8], at: isize) -> List[u8]:
+    var b: List[u8] = List[u8].with_capacity(bytes.len() as i64)
     for i in 0..bytes.len():
-        if i == at: b.push_byte((bytes[i] ^ 1) as u8) else: b.push_byte(bytes[i] as u8)
-    b.to_str()
+        if i == at: b.push((bytes[i] ^ 1u8) as u8) else: b.push(bytes[i])
+    b
 
 type Tamper  {
     mode: i32,
-    buf: str,
-    hs: str,
+    buf: List[u8],
+    hs: List[u8],
     hs_off: isize,
     done: bool,
     after_ccs: bool,
@@ -82,16 +90,16 @@ type Tamper  {
 
 impl Tamper:
     // Feed server→client bytes; returns the bytes to forward now.
-    mut fn feed(chunk: str) -> str:
-        self.buf = self.buf ++ chunk
-        var out = StringBuilder.new()
+    mut fn feed(chunk: &List[u8]) -> List[u8]:
+        append_bytes(self.buf, chunk)
+        var out: List[u8] = []
         while self.buf.len() >= 5:
             let rlen = (self.buf[3] as isize) * 256 + (self.buf[4] as isize)
             if self.buf.len() < 5 + rlen:
                 break
-            var record = self.buf.slice(0, 5 + rlen)
+            var record = slice_bytes(self.buf, 0, 5 + rlen)
             let rtype = self.buf[0] as i32
-            self.buf = self.buf.slice(5 + rlen, self.buf.len())
+            self.buf = slice_bytes(self.buf, 5 + rlen, self.buf.len())
             if self.mode == 2 and self.after_ccs and not self.done and rlen > 0:
                 record = flipped(record, 5)
                 self.done = true
@@ -99,7 +107,7 @@ impl Tamper:
                 self.after_ccs = true
             if self.mode == 1 and rtype == 22 and not self.done:
                 let hs_before = self.hs.len()
-                self.hs = self.hs ++ record.slice(5, record.len())
+                append_bytes(self.hs, slice_bytes(record, 5, record.len()))
                 while self.hs_off + 4 <= self.hs.len():
                     let mlen = (self.hs[self.hs_off + 1] as isize) * 65536 + (self.hs[self.hs_off + 2] as isize) * 256 + (self.hs[self.hs_off + 3] as isize)
                     if self.hs_off + 4 + mlen > self.hs.len():
@@ -110,9 +118,8 @@ impl Tamper:
                             record = flipped(record, 5 + rel)
                             self.done = true
                     self.hs_off = self.hs_off + 4 + mlen
-            for i in 0..record.len():
-                out.push_byte(record[i] as u8)
-        out.to_str()
+            append_bytes(out, record)
+        out
 
 fn pump_plain(src: i32, dst: i32) -> isize:
     var total: isize = 0
@@ -128,7 +135,7 @@ fn pump_plain(src: i32, dst: i32) -> isize:
     total
 
 fn pump_tamper(src: i32, dst: i32, mode: i32) -> isize:
-    var t = Tamper { mode, buf: "", hs: "", hs_off: 0, done: false, after_ccs: false }
+    var t = Tamper { mode, buf: [], hs: [], hs_off: 0, done: false, after_ccs: false }
     var total: isize = 0
     var go = true
     while go:

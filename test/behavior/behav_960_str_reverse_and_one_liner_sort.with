@@ -21,7 +21,7 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-960-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base) == 0)
+    assert(mkdir_p(base).is_ok())
     let ran = run_to_files(&[compiler, "-e", "var v: List[str] = [\"b\", \"c\", \"a\"]", "-e", "v.sort()", "-e", "print(v.join(\",\"))"], base ++ "/out", base ++ "/err", 120000)
     let raw = read_file(base ++ "/out") ?? ""
     if ran.code != 0 or raw.trim() != "a,b,c":

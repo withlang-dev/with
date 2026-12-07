@@ -53,7 +53,7 @@ fn tamper_manifest_source_sha(man_path: &str) -> str:
             tampered = tampered ++ "source-sha 0000000000000000000000000000000000000000000000000000000000000000\n"
         else if line.len() > 0:
             tampered = tampered ++ line ++ "\n"
-    assert(write_file(man_path, tampered) == 0)
+    assert(write_file(man_path, tampered).is_ok())
     orig
 
 fn main:
@@ -63,7 +63,7 @@ fn main:
     let proj_b = p7_join(base, "proj_b")
     let proj_missing = p7_join(base, "proj_missing")
     let cache_dir = p7_join(base, "pkg_cache")
-    assert(mkdir_p(cache_dir) == 0)
+    assert(mkdir_p(cache_dir).is_ok())
 
     let leaf_200 =
         "pub var LEAF_INIT_COUNT: i32 = 0\n" ++
@@ -144,7 +144,7 @@ fn main:
     assert(mid_k1.len() == 64)
     assert(not ra1.stderr.contains(" app_a "))
     assert(not ra1.stderr.contains("note: package"))
-    assert(list_dir_text(p7_join(cache_dir, "app_a")).len() == 0)
+    assert((list_dir_text(p7_join(cache_dir, "app_a")) ?? "").len() == 0)
     // D49/D50: cached bundle artifacts carry no checkout paths.
     let leaf_wi1 = read_file(p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.wi")).unwrap()
     let leaf_man1 = read_file(p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.manifest")).unwrap()
@@ -211,7 +211,7 @@ fn main:
     let r_d235_bad_leaf = p7_run_without_out_dir(proj_b, "d235-fetched-bad-leaf", "build\0--graph\0")
     assert(r_d235_bad_leaf.rc != 0)
     assert(r_d235_bad_leaf.stderr.contains("D235 source hash mismatch for package 'leaf'"))
-    assert(write_file(leaf_man_path, orig_leaf_man) == 0)
+    assert(write_file(leaf_man_path, orig_leaf_man).is_ok())
 
     // Tamper with direct `mid`'s cached manifest -> must also fail loudly.
     let mid_man_path = p7_join(cache_dir, "mid/" ++ mid_k1 ++ "/bundle.manifest")
@@ -220,7 +220,7 @@ fn main:
     let r_d235_bad_mid = p7_run_without_out_dir(proj_b, "d235-fetched-bad-mid", "build\0--graph\0")
     assert(r_d235_bad_mid.rc != 0)
     assert(r_d235_bad_mid.stderr.contains("D235 source hash mismatch for package 'mid'"))
-    assert(write_file(mid_man_path, orig_mid_man) == 0)
+    assert(write_file(mid_man_path, orig_mid_man).is_ok())
 
     // 5. Uninstalled `[deps]` With package still fails with registry-unavailable.
     p7_write(proj_missing, "with.toml", "[package]\nname = \"missingdep\"\nversion = \"0.1.0\"\n\n[deps]\njson = \"1.0\"\n")

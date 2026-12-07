@@ -88,7 +88,7 @@ impl ZipArchive:
     /// number of files written. An entry whose name would land outside
     /// `dest` fails the extraction.
     pub fn extract_all(dest: &str) -> Result[isize, ZipError]:
-        if mkdir_p(dest) != 0: return Err(zip_error(UNZ_ERRNO, "cannot create " ++ dest))
+        if mkdir_p(dest).is_err(): return Err(zip_error(UNZ_ERRNO, "cannot create " ++ dest))
         var written = 0
         var rc = unsafe { unzGoToFirstFile(handle) }
         while rc == UNZ_OK:
@@ -96,10 +96,10 @@ impl ZipArchive:
             if not zip_name_is_contained(entry.name): return Err(zip_error(UNZ_BADZIPFILE, "an entry escapes the destination: " ++ entry.name))
             let target = dest ++ "/" ++ entry.name
             if entry.is_dir:
-                if mkdir_p(target) != 0: return Err(zip_error(UNZ_ERRNO, "cannot create " ++ target))
+                if mkdir_p(target).is_err(): return Err(zip_error(UNZ_ERRNO, "cannot create " ++ target))
             else:
                 let slash = zip_last_slash(target)
-                if slash > 0 and mkdir_p(target.slice(0, slash)) != 0: return Err(zip_error(UNZ_ERRNO, "cannot create the directory of " ++ target))
+                if slash > 0 and mkdir_p(target.slice(0, slash)).is_err(): return Err(zip_error(UNZ_ERRNO, "cannot create the directory of " ++ target))
                 unsafe { zip_write_current(handle, target) }?
                 if (entry.mode & 0o111) != 0: chmod(target, entry.mode)
                 written = written + 1

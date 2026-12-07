@@ -17,22 +17,22 @@ fn main:
     let src = root ++ "/src"
     let build = root ++ "/build"
     let registry = root ++ "/registry-tree"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
-    assert(mkdir_p(registry ++ "/registry/c/errs") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/errs").is_ok())
     let header = "const char *err_text(int code);\nconst char *err_name(int code);\nint errs_count(const char *name);\nint errs_len(const char *text);\n"
-    assert(write_file(dep ++ "/include/errs.h", header) == 0)
-    assert(write_file(src ++ "/errs.h", header) == 0)
+    assert(write_file(dep ++ "/include/errs.h", header).is_ok())
+    assert(write_file(src ++ "/errs.h", header).is_ok())
     var unit = "#include \"errs.h\"\n"
     unit = unit ++ "const char *err_text(int code) { switch (code) { case 0: return \"no error\"; default: return \"unknown\"; } }\n"
     unit = unit ++ "const char *err_name(int code) { if (code == 7) return \"seven\"; return \"other\"; }\nint errs_count(const char *name) { int n = 0; while (name[n]) n++; return n; }\nint errs_len(const char *text) { int n = 0; while (text[n]) n++; return n; }\n"
-    assert(write_file(src ++ "/errs.c", unit) == 0)
+    assert(write_file(src ++ "/errs.c", unit).is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c errs.c\",\n  \"file\": \"errs.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"errs\"], \"package_id\": \"abc123\", \"package_revision\": \"def456\"}\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"errs\"], \"package_id\": \"abc123\", \"package_revision\": \"def456\"}\n").is_ok())
     // The registry speaks for errs_count; only the source speaks for errs_len.
-    assert(write_file(registry ++ "/registry/c/errs/facts.with", "facts errs:\n    fn errs_count\n        text param 0    // errs.h 3: the name is read to its NUL\n        lend    // errs.h 3: the name is not kept\n    fn err_name\n        nullable param 0    // errs.h 2: nothing presents err_name, so this line is not applied and the report says so\n") == 0)
+    assert(write_file(registry ++ "/registry/c/errs/facts.with", "facts errs:\n    fn errs_count\n        text param 0    // errs.h 3: the name is read to its NUL\n        lend    // errs.h 3: the name is not kept\n    fn err_name\n        nullable param 0    // errs.h 2: nothing presents err_name, so this line is not applied and the report says so\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ registry) == 0)
     conan_write_binary_contract("errs", "1.0", dep, src, build)
     let evidence = read_file(dep ++ "/contract-evidence.txt") ?? ""

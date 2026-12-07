@@ -10,14 +10,14 @@ use std.string
 // The link's deployment target is the newest macOS any input was built for;
 // the archives `-l` names resolve to are inputs, read member by member.
 
-fn u32le(values: List[i64]) -> str:
-    var b = StringBuilder.new()
+fn u32le(values: List[i64]) -> List[u8]:
+    var b = []
     for value in values:
         var v = value
         for _ in 0..4:
-            b.push_byte((v % 256) as u8)
+            b.push((v % 256) as u8)
             v = v / 256
-    b.to_str()
+    b
 
 fn field(text: &str, width: isize) -> str:
     var out = text.to_owned()
@@ -26,22 +26,32 @@ fn field(text: &str, width: isize) -> str:
 
 // A 64-bit Mach-O object whose one load command is LC_BUILD_VERSION for
 // macOS (platform 1) at `minos`.
-fn macho(minos: i64): u32le([0xfeedfacf, 0x0100000c, 0, 1, 1, 24, 0, 0, 0x32, 24, 1, minos, minos, 0])
+fn macho(minos: i64) -> List[u8]: u32le([0xfeedfacf, 0x0100000c, 0, 1, 1, 24, 0, 0, 0x32, 24, 1, minos, minos, 0])
+
+fn push_str_bytes(mut dst: List[u8], s: &str):
+    for b in s.bytes(): dst.push(b)
 
 // A BSD archive member: `#1/<n>` puts the n name bytes first in the body.
-fn member(name: &str, body: &str) -> str:
+fn append_member(mut dst: List[u8], name: &str, body: &List[u8]):
     let size = name.len() + body.len()
-    let pad = if size % 2 == 1: "\n" else: ""
-    field(f"#1/{name.len()}", 16) ++ field("0", 12) ++ field("0", 6) ++ field("0", 6) ++ field("100644", 8) ++ field(f"{size}", 10) ++ "`\n" ++ name ++ body ++ pad
+    push_str_bytes(dst, field(f"#1/{name.len()}", 16) ++ field("0", 12) ++ field("0", 6) ++ field("0", 6) ++ field("100644", 8) ++ field(f"{size}", 10) ++ "`\n" ++ name)
+    for b in body: dst.push(b)
+    if size % 2 == 1: dst.push('\n' as u8)
 
 fn main:
     let tmp = env("TMPDIR")
     let base = (if tmp.len() > 0: tmp else: "/tmp") ++ f"/with-link-minos-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base) == 0)
-    let ar = "!<arch>\n" ++ member("__.SYMDEF", "") ++ member("threads.c.o", macho(13 * 65536)) ++ member("tree.c.o", macho(12 * 65536))
-    assert(write_file(base ++ "/libpkg.a", ar) == 0)
-    assert(write_file(base ++ "/prog.o", macho(11 * 65536)) == 0)
+    assert(mkdir_p(base).is_ok())
+    var ar = []
+    push_str_bytes(ar, "!<arch>\n")
+    let empty_symdef: List[u8] = []
+    append_member(ar, "__.SYMDEF", empty_symdef)
+    append_member(ar, "threads.c.o", macho(13 * 65536))
+    append_member(ar, "tree.c.o", macho(12 * 65536))
+    assert(write_bytes(base ++ "/libpkg.a", ar).is_ok())
+    let prog_obj = macho(11 * 65536)
+    assert(write_bytes(base ++ "/prog.o", prog_obj).is_ok())
     let none: List[str] = List.new()
     var libs: List[str] = List.new()
     libs.push("pkg")

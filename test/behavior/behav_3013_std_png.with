@@ -32,7 +32,7 @@ fn main:
 
     // Disk write -> read binary round-trip (exercises NUL bytes in PNG header/chunks).
     let dir = f"out/tmp/std-png-3013-{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let png_path = dir ++ "/gradient.png"
     let img = Image { width, height, rgba: pixels }
     assert(write_rgba(png_path, img).is_ok())

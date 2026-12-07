@@ -11,13 +11,11 @@ use std.zip
 // exercises `zipAlreadyThere` (`setjmp` + `skipset`), appends entries, and reads
 // everything back byte-for-byte via `ZipArchive` and `extract`.
 fn bytes_to_str(bytes: &List[u8]) -> str:
-    let sb = StringBuilder.new()
-    for i in 0..bytes.len(): sb.push_byte(bytes[i])
-    sb.to_str()
+    str.from_utf8(bytes).unwrap()
 
 fn main:
     let dir = "out/tmp/behav_1217_zip_" ++ f"{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let archive_path = dir ++ "/out.zip"
 
     let sb = StringBuilder.new()
@@ -89,5 +87,5 @@ fn main:
     assert(read_file(dest ++ "/top/hello.txt").unwrap() == "hello writer\n")
     assert(read_file(dest ++ "/top/sub/big.txt").unwrap() == big)
     assert(read_file(dest ++ "/top/later.txt").unwrap() == "appended later\n")
-    assert(remove_tree(dir) == 0)
+    assert(remove_tree(dir).is_ok())
     print("ok")

@@ -224,16 +224,18 @@ type ResolveState ephemeral {
 
 fn resolve_normalize_source_text(text: &str):
     let out = StringBuilder.with_capacity(text.len())
-    var i = 0
+    var start: isize = 0
+    var i: isize = 0
     while i < text.len():
         let ch = text[i]
         if ch == 13:
+            if i > start: out.push_str(text.slice(start, i))
             if i + 1 < text.len() and text[(i + 1)] == 10:
                 i = i + 1
-            out.push_byte(10 as u8)
-        else:
-            out.push_byte(ch as u8)
+            out.push_str("\n")
+            start = i + 1
         i = i + 1
+    if start < text.len(): out.push_str(text.slice(start, text.len()))
     out.to_str()
 
 fn resolve_from_root_pool(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool):

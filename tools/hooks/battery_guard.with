@@ -61,7 +61,7 @@ fn runs_in(ts: &List[str], root: &str) -> bool:
         if (ts[i] == "cd" or ts[i] == "-C") and under(ts[i + 1], root): return true
     false
 
-let payload = read_all()
+let payload = read_all() ?? ""
 if payload.trim().len() == 0: exit_code(0)
 let doc = JsonDocument.parse(payload)
 let root = doc.root()

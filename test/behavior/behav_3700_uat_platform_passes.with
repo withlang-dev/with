@@ -28,10 +28,10 @@ fn main:
     assert(compiler.len() > 0)
     let work = f"{temp_root()}/with_3700_uat_passes_{pid()}"
     let _ = remove_tree(work)
-    assert(mkdir_p(f"{work}/uat") == 0)
+    assert(mkdir_p(f"{work}/uat").is_ok())
     let plat = host_plat()
     let uat_v1 = f"scenario: smoke\nplatforms: {plat}\nrun: with version\nexpect exit: 0\n"
-    assert(write_file(f"{work}/uat/smoke.uat", uat_v1) == 0)
+    assert(write_file(f"{work}/uat/smoke.uat", uat_v1).is_ok())
 
     // 1. Without a ledger, --check-platform-passes must fail.
     let c1 = run_to_files_in(work, &[compiler, "uat", "--check-platform-passes"], f"{work}/c1.out", f"{work}/c1.err")
@@ -50,13 +50,13 @@ fn main:
     // 3. Adding another platform without a recorded pass must fail.
     let other = if plat == "windows-x86_64": "darwin-aarch64" else: "windows-x86_64"
     let uat_v2 = f"scenario: smoke\nplatforms: {plat}, {other}\nrun: with version\nexpect exit: 0\n"
-    assert(write_file(f"{work}/uat/smoke.uat", uat_v2) == 0)
+    assert(write_file(f"{work}/uat/smoke.uat", uat_v2).is_ok())
     let c3 = run_to_files_in(work, &[compiler, "uat", "--check-platform-passes"], f"{work}/c3.out", f"{work}/c3.err")
     assert(c3.code != 0)
 
     // 4. Changing scenario content without re-recording must also fail.
     let uat_v3 = f"scenario: smoke updated\nplatforms: {plat}\nrun: with version\nexpect exit: 0\n"
-    assert(write_file(f"{work}/uat/smoke.uat", uat_v3) == 0)
+    assert(write_file(f"{work}/uat/smoke.uat", uat_v3).is_ok())
     let c4 = run_to_files_in(work, &[compiler, "uat", "--check-platform-passes"], f"{work}/c4.out", f"{work}/c4.err")
     assert(c4.code != 0)
 

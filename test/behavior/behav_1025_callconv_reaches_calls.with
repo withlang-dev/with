@@ -20,9 +20,9 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-1025-{pid()}"
     remove_tree(base)
-    assert(mkdir_p(base) == 0)
+    assert(mkdir_p(base).is_ok())
     let program = "@[callconv(\"thiscall\")]\nextern fn cc_this(x: i32) -> i32\n@[callconv(\"vectorcall\")]\nextern fn cc_vector(x: i32) -> i32\n@[callconv(\"aarch64_vfabi\")]\nextern fn cc_vfabi(x: i32) -> i32\nfn main:\n    print(unsafe { cc_this(1) + cc_vector(2) + cc_vfabi(3) })\n"
-    assert(write_file(base ++ "/cc.with", program) == 0)
+    assert(write_file(base ++ "/cc.with", program).is_ok())
     let ran = run_to_files(&[compiler, "ir", base ++ "/cc.with"], base ++ "/out", base ++ "/err", 120000)
     let ir = read_file(base ++ "/out") ?? ""
     var failed = ran.code != 0

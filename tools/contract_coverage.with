@@ -296,7 +296,7 @@ fn facade_line(path: &str) -> str:
 fn fetch(with_bin: &str, work: &str, lib: &str) -> str:
     let dir = work ++ "/" ++ lib
     remove_tree(dir)
-    if mkdir_p(dir) != 0: return "could not create " ++ dir
+    if mkdir_p(dir).is_err(): return "could not create " ++ dir
     let init = run_to_files_in(dir, &[with_bin.to_owned(), "init", "."], dir ++ ".init.out", dir ++ ".init.err")
     if init.code != 0: return f"with init exited {init.code}: " ++ last_line(dir ++ ".init.err")
     let got = run_to_files_in(dir, &[with_bin.to_owned(), "get", "c." ++ lib], dir ++ ".get.out", dir ++ ".get.err")
@@ -307,7 +307,7 @@ fn fetch(with_bin: &str, work: &str, lib: &str) -> str:
 // `with get` resolved.
 fn find_report(work: &str, lib: &str) -> (str, str):
     let deps = work ++ "/" ++ lib ++ "/.with/deps/c/" ++ lib
-    for version in list_dir_text(deps).split("\n"):
+    for version in (list_dir_text(deps) ?? "").split("\n"):
         if version.len() == 0: continue
         let path = deps ++ "/" ++ version ++ "/contract-report.txt"
         if file_exists(path): return (version.to_owned(), path)
@@ -394,7 +394,7 @@ while i < argv.len():
 if not (work.starts_with("/") or (work.len() > 1 and work.slice(1, 2) == ":")): work = current_dir() ++ "/" ++ work
 if out_path.len() == 0: out_path = work ++ "/coverage.md"
 let libs = if selected.len() > 0: selected else: libraries()
-assert(mkdir_p(work) == 0)
+assert(mkdir_p(work).is_ok())
 
 var rows = []
 var all = Clusters { kinds: [] }
@@ -431,8 +431,8 @@ for lib in libs:
     rows.push(row)
 all.sorted()
 let doc = markdown(rows, all, with_bin)
-assert(write_file(out_path, doc) == 0)
+assert(write_file(out_path, doc).is_ok())
 let tsv_path = out_path.slice(0, out_path.rfind(".")) ++ ".tsv"
-assert(write_file(tsv_path, tsv(rows)) == 0)
+assert(write_file(tsv_path, tsv(rows)).is_ok())
 print(doc.slice(0, doc.find("## Raw verdicts by kind")))
 print("contract_coverage: wrote " ++ out_path ++ " and " ++ tsv_path)

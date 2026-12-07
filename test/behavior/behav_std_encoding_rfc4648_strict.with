@@ -10,14 +10,6 @@ use std.encoding.base32hex
 use std.encoding.base64
 use std.encoding.base64url
 
-fn raw_text(bytes: []u8):
-    var out = StringBuilder.with_capacity(bytes.len())
-    var i: i64 = 0
-    while i < bytes.len():
-        out.push_byte(bytes[i])
-        i = i + 1
-    out.to_str()
-
 fn expect_invalid_length(result: Result[List[u8], DecodeError], length: i64):
     match result:
         Err(.InvalidLength(actual)) => assert(actual == length)
@@ -46,10 +38,8 @@ fn test_base16_rejection:
     expect_invalid_byte(base16_decode("GG"), 0, 71 as u8)
     expect_invalid_byte(base16_decode("=="), 0, 61 as u8)
     expect_invalid_byte(base16_decode("66\nF"), 2, 10 as u8)
-    let nul = [54 as u8, 54 as u8, 0 as u8, 70 as u8]
-    expect_invalid_byte(base16_decode(raw_text(nul)), 2, 0 as u8)
-    let non_ascii = [54 as u8, 54 as u8, 255 as u8, 70 as u8]
-    expect_invalid_byte(base16_decode(raw_text(non_ascii)), 2, 255 as u8)
+    expect_invalid_byte(base16_decode("66\0F"), 2, 0 as u8)
+    expect_invalid_byte(base16_decode("66\u{00E9}"), 2, 0xC3 as u8)
 
 fn test_base32_rejection:
     expect_invalid_length(base32_decode("MY"), 2)
@@ -59,16 +49,12 @@ fn test_base32_rejection:
     expect_invalid_byte(base32hex_decode("CW======"), 1, 87 as u8)
     expect_invalid_byte(base32_decode("M?======"), 1, 63 as u8)
     expect_invalid_byte(base32_decode("M\n======"), 1, 10 as u8)
-    let nul = [77 as u8, 0 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8]
-    expect_invalid_byte(base32_decode(raw_text(nul)), 1, 0 as u8)
-    let non_ascii = [77 as u8, 255 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8]
-    expect_invalid_byte(base32_decode(raw_text(non_ascii)), 1, 255 as u8)
+    expect_invalid_byte(base32_decode("M\0======"), 1, 0 as u8)
+    expect_invalid_byte(base32_decode("M\u{00E9}====="), 1, 0xC3 as u8)
     expect_invalid_byte(base32hex_decode("0?======"), 1, 63 as u8)
     expect_invalid_byte(base32hex_decode("0\n======"), 1, 10 as u8)
-    let hex_nul = [48 as u8, 0 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8]
-    expect_invalid_byte(base32hex_decode(raw_text(hex_nul)), 1, 0 as u8)
-    let hex_non_ascii = [48 as u8, 255 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8, 61 as u8]
-    expect_invalid_byte(base32hex_decode(raw_text(hex_non_ascii)), 1, 255 as u8)
+    expect_invalid_byte(base32hex_decode("0\0======"), 1, 0 as u8)
+    expect_invalid_byte(base32hex_decode("0\u{00E9}====="), 1, 0xC3 as u8)
 
 fn test_base32_padding:
     expect_invalid_padding(base32_decode("A======="), 1)
@@ -98,16 +84,12 @@ fn test_base64_rejection:
     expect_invalid_byte(base64_decode("AA?="), 2, 63 as u8)
     expect_invalid_byte(base64_decode("AA\n="), 2, 10 as u8)
     expect_invalid_byte(base64_decode("AA\r\n"), 2, 13 as u8)
-    let nul = [65 as u8, 65 as u8, 0 as u8, 61 as u8]
-    expect_invalid_byte(base64_decode(raw_text(nul)), 2, 0 as u8)
-    let non_ascii = [65 as u8, 65 as u8, 255 as u8, 61 as u8]
-    expect_invalid_byte(base64_decode(raw_text(non_ascii)), 2, 255 as u8)
+    expect_invalid_byte(base64_decode("AA\0="), 2, 0 as u8)
+    expect_invalid_byte(base64_decode("AA\u{00E9}"), 2, 0xC3 as u8)
     expect_invalid_byte(base64url_decode("AA?="), 2, 63 as u8)
     expect_invalid_byte(base64url_decode("AA\n="), 2, 10 as u8)
-    let url_nul = [65 as u8, 65 as u8, 0 as u8, 61 as u8]
-    expect_invalid_byte(base64url_decode(raw_text(url_nul)), 2, 0 as u8)
-    let url_non_ascii = [65 as u8, 65 as u8, 255 as u8, 61 as u8]
-    expect_invalid_byte(base64url_decode(raw_text(url_non_ascii)), 2, 255 as u8)
+    expect_invalid_byte(base64url_decode("AA\0="), 2, 0 as u8)
+    expect_invalid_byte(base64url_decode("AA\u{00E9}"), 2, 0xC3 as u8)
 
 fn test_base64_padding:
     expect_invalid_padding(base64_decode("A==="), 1)

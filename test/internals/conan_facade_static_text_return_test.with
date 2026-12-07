@@ -16,21 +16,21 @@ fn main:
     let dep = root ++ "/dep"
     let src = root ++ "/src"
     let build = root ++ "/build"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
     let header = "const char *err_text(int code);\nconst char *err_name(int code);\nconst char *lib_version(void);\nconst char *pick(const char *a);\n"
-    assert(write_file(dep ++ "/include/errs.h", header) == 0)
-    assert(write_file(src ++ "/errs.h", header) == 0)
+    assert(write_file(dep ++ "/include/errs.h", header).is_ok())
+    assert(write_file(src ++ "/errs.h", header).is_ok())
     var unit = "#include <stdio.h>\n#include \"errs.h\"\n"
     unit = unit ++ "const char *err_text(int code) { switch (code) { case 0: return \"no error\"; case 1: return \"out of memory\"; default: return code < 0 ? \"negative\" : \"unknown\"; } }\n"
     unit = unit ++ "const char *err_name(int code) { if (code == 7) return \"seven\"; return err_text(code); }\n"
     unit = unit ++ "const char *lib_version(void) { static char buf[32]; snprintf(buf, sizeof buf, \"errs %d\", 1); return buf; }\n"
     unit = unit ++ "const char *pick(const char *a) { return a; }\n"
-    assert(write_file(src ++ "/errs.c", unit) == 0)
+    assert(write_file(src ++ "/errs.c", unit).is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c errs.c\",\n  \"file\": \"errs.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"errs\"]}\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"errs\"]}\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file:///nonexistent-registry") == 0)
     conan_write_facade("errs", "1.0", dep, src, build)
     let report = read_file(dep ++ "/contract-report.txt") ?? ""

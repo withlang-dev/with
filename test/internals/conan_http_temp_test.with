@@ -16,16 +16,16 @@ fn main:
     if base.len() == 0: base = env("TEMP")
     if base.len() == 0: base = "/tmp"
     let root = base.replace("\\", "/") ++ f"/with conan transport {pid()}"
-    assert(mkdir_p(root) == 0)
+    assert(mkdir_p(root).is_ok())
     let payload = "{\"results\":[\"bzip2/1.0.8@_/_\"]}\n"
-    assert(write_file(root ++ "/payload.json", payload) == 0)
+    assert(write_file(root ++ "/payload.json", payload).is_ok())
     set_temp(root)
     let prefix = if root.starts_with("/"): "file://" else: "file:///"
     let url = prefix ++ root.replace(" ", "%20")
     assert(conan_http_get(url ++ "/payload.json") == payload)
-    assert(not list_files_text(root).contains("with-conan-http-"))
+    assert(not (list_files_text(root) ?? "").contains("with-conan-http-"))
     assert(conan_http_get(url ++ "/absent.json") == "")
-    assert(not list_files_text(root).contains("with-conan-http-"))
+    assert(not (list_files_text(root) ?? "").contains("with-conan-http-"))
     // A configured directory that is actually a file must fail loudly,
     // never silently fall back to another directory or report not-found.
     set_temp(root ++ "/payload.json")
@@ -33,5 +33,5 @@ fn main:
     if runtime_sysinfo_os() == "Windows":
         set_temp("")
         assert(conan_http_get(url ++ "/payload.json") == "")
-    assert(remove_tree(root) == 0)
+    assert(remove_tree(root).is_ok())
     print("ok")

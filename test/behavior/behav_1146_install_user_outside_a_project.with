@@ -18,7 +18,7 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-1146-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base ++ "/empty") == 0 and mkdir_p(base ++ "/home") == 0)
+    assert(mkdir_p(base ++ "/empty").is_ok() and mkdir_p(base ++ "/home").is_ok())
     assert(set_env("HOME", base ++ "/home") == 0)
     let ran = run_to_files_in(base ++ "/empty", &[compiler, "install-user"], base ++ "/stdout", base ++ "/stderr")
     let out = read_file(base ++ "/stdout") ?? ""

@@ -125,7 +125,7 @@ impl tommy_allocator_struct {
 
     }
 
-    pub mut fn tommy_allocator_done() {
+    pub mut fn tommy_allocator_done() -> Unit {
         let __param_alloc: *mut tommy_allocator_struct = self as *mut tommy_allocator_struct
         unsafe { allocator_reset(__param_alloc) }
 
@@ -174,7 +174,7 @@ impl tommy_allocator_struct {
 
             }
 
-            loop {
+            do {
                 var __local_free_block: *mut tommy_allocator_entry_struct = ((__local_data as *mut tommy_allocator_entry_struct))
 
                 ((unsafe *__local_free_block).next = (unsafe *__param_alloc).free_block)
@@ -185,10 +185,7 @@ impl tommy_allocator_struct {
 
                 (__local_size = (__local_size -% (unsafe *__param_alloc).block_size))
 
-                if not ((__local_size >= (unsafe *__param_alloc).block_size)) {
-                    break
-                }
-            }
+            } while (__local_size >= (unsafe *__param_alloc).block_size)
 
         }
 

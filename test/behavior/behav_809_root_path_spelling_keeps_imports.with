@@ -24,8 +24,8 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-809-root-{pid()}"
     remove_tree(base)
-    assert(mkdir_p(base ++ "/sub") == 0)
-    assert(write_file(base ++ "/sub/prog.with", "use std.thread\nfn w() -> i32: 7\nlet h = spawn_os(w)\nprint(__FILE__)\nprint(join(&h))\n") == 0)
+    assert(mkdir_p(base ++ "/sub").is_ok())
+    assert(write_file(base ++ "/sub/prog.with", "use std.thread\nfn w() -> i32: 7\nlet h = spawn_os(w)\nprint(__FILE__)\nprint(join(&h))\n").is_ok())
     var failed = 0
     for spelling in [base ++ "/sub/prog.with", base ++ "/sub/./prog.with", base ++ "/sub//prog.with"]:
         let ran = run_to_files(&[compiler, "run", spelling], base ++ "/out", base ++ "/err", 120000)
@@ -36,7 +36,10 @@ fn main:
         let obj = base ++ "/prog.o"
         remove_file(obj)
         let emitted = run_to_files(&[compiler, "build", spelling, "--emit-obj", "-o", obj], base ++ "/out", base ++ "/err", 120000)
-        if emitted.code != 0 or not (read_file(obj) ?? "").contains("main\0"):
+        let obj_bytes = match read_bytes(obj):
+            Ok(b) => b
+            Err(_) => List[u8].new()
+        if emitted.code != 0 or not str.from_utf8_lossy(obj_bytes).contains("main\0"):
             print(f"emit-obj {spelling}: code {emitted.code}, the object defines no main")
             failed = failed + 1
     remove_tree(base)

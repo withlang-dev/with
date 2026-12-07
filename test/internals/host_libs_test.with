@@ -10,10 +10,8 @@ fn elf(class: i32, machine: i32):
     head = head ++ (if class == 2: "\x02" else: "\x01") ++ "\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00"
     var mach = if machine == 62: ">\x00" else: "\x03\x00"
     if machine == 183:
-        var sb = StringBuilder.new()
-        sb.push_byte(183)
-        sb.push_byte(0)
-        mach = sb.to_str()
+        let raw = [183u8, 0u8]
+        mach = with_str_from_bytes(raw.as_ptr(), raw.len())
     head ++ mach ++ "\x01\x00\x00\x00"
 
 fn pad(text: &str, width: isize):

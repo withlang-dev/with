@@ -2,7 +2,7 @@
 use std.engines.tommyds.defs
 use std.engines.tommyds.tommyhash
 use std.engines.tommyds.tommylist
-use std.collections
+use std.collections.List
 
 fn tommy_ilog2_u32(__param_value: u32) -> u32 {
     return (((((__param_value as u32).clz() as i32) ^ (31 as i32)) as u32))
@@ -72,7 +72,7 @@ fn tommy_haszero_u32(__param_value: u32) -> i32 {
 }
 
 // contract: receiver-mut:tommy_hashlin_struct,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn tommy_hashlin_insert(__param_hashlin: *mut tommy_hashlin_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void, __param_hash: u64) {
+pub unsafe fn tommy_hashlin_insert(__param_hashlin: *mut tommy_hashlin_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void, __param_hash: u64) -> Unit {
     tommy_list_insert_tail(tommy_hashlin_bucket_ref(__param_hashlin, __param_hash), __param_node, __param_data)
 
     ((*__param_node).index = __param_hash)
@@ -175,7 +175,7 @@ pub unsafe fn tommy_hashlin_search(__param_hashlin: *mut tommy_hashlin_struct, _
 
 }
 
-// contract: receiver-mut:tommy_hashlin_struct,unproved:1:out-parameter read before the write
+// contract: receiver-mut:tommy_hashlin_struct,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn tommy_hashlin_remove_existing(__param_hashlin: *mut tommy_hashlin_struct, __param_node: *mut tommy_node_struct) -> *mut c_void {
     tommy_list_remove_existing(tommy_hashlin_bucket_ref(__param_hashlin, (*__param_node).index), __param_node)
 
@@ -228,7 +228,7 @@ unsafe fn tommy_hashlin_stable(__param_hashlin: *mut tommy_hashlin_struct) {
 
 }
 
-unsafe fn hashlin_grow_step(__param_hashlin: *mut tommy_hashlin_struct) {
+unsafe fn hashlin_grow_step(__param_hashlin: *mut tommy_hashlin_struct) -> Unit {
     var __ci_expr_logic_0: i32 = 0
 
     if ((*__param_hashlin).state != 1) {
@@ -314,7 +314,7 @@ unsafe fn hashlin_grow_step(__param_hashlin: *mut tommy_hashlin_struct) {
 
 }
 
-unsafe fn hashlin_shrink_step(__param_hashlin: *mut tommy_hashlin_struct) {
+unsafe fn hashlin_shrink_step(__param_hashlin: *mut tommy_hashlin_struct) -> Unit {
     var __ci_expr_logic_0: i32 = 0
 
     if ((*__param_hashlin).state != 2) {
@@ -379,7 +379,7 @@ unsafe fn hashlin_shrink_step(__param_hashlin: *mut tommy_hashlin_struct) {
 }
 
 impl tommy_hashlin_struct {
-    pub mut fn tommy_hashlin_init() {
+    pub mut fn tommy_hashlin_init() -> Unit {
         let __param_hashlin: *mut tommy_hashlin_struct = self as *mut tommy_hashlin_struct
         var __local_i: u32
 

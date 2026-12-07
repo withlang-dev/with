@@ -45,41 +45,45 @@ fn main:
         exit_code(2)
     let _clean = remove_tree(base)
     let keep = base ++ "\\keep"
-    assert(mkdir_p(keep) == 0)
-    assert(write_file(keep ++ "\\keep.txt", "must survive") == 0)
+    assert(mkdir_p(keep).is_ok())
+    assert(write_file(keep ++ "\\keep.txt", "must survive").is_ok())
     let tree = base ++ "\\tree"
-    assert(mkdir_p(tree ++ "\\sub") == 0)
-    assert(write_file(tree ++ "\\sub\\plain.txt", "plain") == 0)
+    assert(mkdir_p(tree ++ "\\sub").is_ok())
+    assert(write_file(tree ++ "\\sub\\plain.txt", "plain").is_ok())
     junction(tree ++ "\\link", keep)
     assert(read_file(tree ++ "\\link\\keep.txt").unwrap() == "must survive")
 
     // The listing holds the junction itself and nothing behind it.
-    let listed = list_files_text(tree)
+    let listed = list_files_text(tree).unwrap()
     assert(contains_line(listed, tree ++ "/sub/plain.txt"))
     assert(contains_line(listed, tree ++ "/link"))
     assert(not listed.contains("keep.txt"))
     // A listing of the junction itself is the junction, however the path ends.
-    assert(list_files_text(tree ++ "\\link") == tree ++ "\\link\n")
-    assert(list_files_text(tree ++ "\\link\\") == tree ++ "\\link\\\n")
+    assert(list_files_text(tree ++ "\\link").unwrap() == tree ++ "\\link\n")
+    assert(list_files_text(tree ++ "\\link\\").unwrap() == tree ++ "\\link\\\n")
 
     // A copy of the tree refuses the junction and never enters its target.
     let copied = base ++ "\\copy"
-    assert(copy_tree(tree, copied) == -336)
+    match copy_tree(tree, copied):
+        Err(.Os(code, _)) => assert(code == 336)
+        _ => assert(false)
     assert(not file_exists(copied ++ "\\link\\keep.txt"))
     assert(not file_exists(copied ++ "\\link"))
     assert(read_file(keep ++ "\\keep.txt").unwrap() == "must survive")
     // A copy of the junction itself is refused the same way.
-    assert(copy_tree(tree ++ "\\link", base ++ "\\copy2") == -336)
+    match copy_tree(tree ++ "\\link", base ++ "\\copy2"):
+        Err(.Os(code, _)) => assert(code == 336)
+        _ => assert(false)
     assert(not file_exists(base ++ "\\copy2"))
     assert(read_file(keep ++ "\\keep.txt").unwrap() == "must survive")
     // A tree without a link still copies whole.
     let plain = base ++ "\\plain"
-    assert(mkdir_p(plain ++ "\\a\\b") == 0)
-    assert(write_file(plain ++ "\\a\\b\\leaf.txt", "leaf") == 0)
-    assert(copy_tree(plain, base ++ "\\plain-copy") == 0)
+    assert(mkdir_p(plain ++ "\\a\\b").is_ok())
+    assert(write_file(plain ++ "\\a\\b\\leaf.txt", "leaf").is_ok())
+    assert(copy_tree(plain, base ++ "\\plain-copy").is_ok())
     assert(read_file(base ++ "\\plain-copy\\a\\b\\leaf.txt").unwrap() == "leaf")
 
-    assert(remove_tree(base) == 0)
+    assert(remove_tree(base).is_ok())
     assert(not file_exists(base))
     assert(read_file(keep ++ "\\keep.txt").is_err())
     print("ok")

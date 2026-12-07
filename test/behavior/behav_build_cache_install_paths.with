@@ -23,19 +23,19 @@ fn check_install(root: &str, destination: str):
         build_cache_forget_fingerprints()
         assert(build_cache_freshness_reason(root, target, false).starts_with("stale: output missing:"))
         assert(set_env("BINDIR", "installed/bin") == 0)
-    assert(write_file(path, "changed") == 0)
+    assert(write_file(path, "changed").is_ok())
     build_cache_forget_fingerprints()
     assert(build_cache_freshness_reason(root, target, false).starts_with("stale: output changed:"))
     assert(build_graph_install_file(root, target) == 0)
     build_cache_record(root, target, empty, empty)
-    assert(remove_file(path) == 0)
+    assert(remove_file(path).is_ok())
     build_cache_forget_fingerprints()
     assert(build_cache_freshness_reason(root, target, false).starts_with("stale: output missing:"))
 
 fn main:
     let root = f"out/build-cache-install-paths-{pid()}"
-    assert(mkdir_p(root) == 0)
-    assert(write_file(root ++ "/source", "installed payload") == 0)
+    assert(mkdir_p(root).is_ok())
+    assert(write_file(root ++ "/source", "installed payload").is_ok())
     assert(set_env("DESTDIR", "") == 0)
     assert(set_env("BINDIR", "installed/bin") == 0)
     check_install(root, "installed/plain")
@@ -44,5 +44,5 @@ fn main:
     if env("HOME").len() > 0:
         let home_dir = f".cache/with-install-paths-{pid()}"
         check_install(root, "$HOME/" ++ home_dir ++ "/artifact")
-        assert(remove_dir(env("HOME") ++ "/" ++ home_dir) == 0)
-    assert(remove_tree(root) == 0)
+        assert(remove_dir(env("HOME") ++ "/" ++ home_dir).is_ok())
+    assert(remove_tree(root).is_ok())

@@ -4,8 +4,11 @@
 // No c_import — uses with_* runtime functions.
 
 use std.collections
+use std.option
+use std.string
 use rt.rt_core
 use rt.compat_runtime
+use rt.panic_runtime
 
 // The vec RETAINS the pushed header — ownership transfers, unlike every
 // read-only str extern (§16.3d declared effect; the bit-copy default would
@@ -23,21 +26,50 @@ pub fn pid -> i32:
 pub fn process_alive(id: i32) -> bool:
     with_process_alive(id) != 0
 
-/// Get command-line arguments as a List of strings.
-pub fn args -> List[str]:
+/// Get command-line arguments as raw byte buffers without claiming UTF-8.
+pub fn args_bytes -> List[List[u8]]:
     let n = with_arg_count()
-    let out: List[str] = List{ ptr: 0, len: 0, cap: 0, start: 0 }
-    with_vec_new_out((&raw mut out) as *mut u8, 16)
-    var i = 0
-    while i < n:
-        with_vec_push_str((&raw mut out) as *mut u8, with_arg_at(i))
-        i = i + 1
+    var out = []
+    var i: isize = 0
+    while i < n as isize:
+        var item = List[u8].new()
+        with_arg_bytes_out(i, &raw mut item as *mut u8)
+        out.push(item)
+        i += 1
     out
 
-/// Get an environment variable. Returns "" if not set.
+/// Get command-line arguments as validated UTF-8 strings.
+/// Panics if any argument contains invalid UTF-8 (use `args_bytes()` for raw bytes).
+pub fn args -> List[str]:
+    let n = with_arg_count()
+    var out = []
+    var i: isize = 0
+    while i < n as isize:
+        var raw = List[u8].new()
+        with_arg_bytes_out(i, &raw mut raw as *mut u8)
+        match str.from_utf8(raw):
+            Ok(s) => out.push(s)
+            Err(.InvalidAt(offset)) => panic(f"std.process.args(): argument {i} contains invalid UTF-8 at byte {offset}; use args_bytes() for raw bytes")
+        i += 1
+    out
+
+/// Get an environment variable as raw bytes without claiming UTF-8.
+/// Returns `None` when unset, `Some(bytes)` when set (including empty).
+pub fn env_bytes(name: &str) -> Option[List[u8]]:
+    var out = List[u8].new()
+    if with_getenv_bytes_out(name, &raw mut out as *mut u8) == 0:
+        return None
+    Some(out)
+
+/// Get an environment variable as validated UTF-8 text. Returns "" if not set.
+/// Panics if the value contains invalid UTF-8 (use `env_bytes(name)` for raw bytes).
 pub fn env(name: &str) -> str:
-    let v = with_getenv_str(name)
-    if with_str_len(v) == 0: "" else: v
+    match env_bytes(name):
+        None => ""
+        Some(raw) =>
+            match str.from_utf8(raw):
+                Ok(s) => s
+                Err(.InvalidAt(offset)) => panic(f"std.process.env(\"{name}\"): invalid UTF-8 at byte {offset}; use env_bytes(\"{name}\") for raw bytes")
 
 /// Set an environment variable. Returns 0 on success.
 pub fn set_env(name: &str, value: &str) -> i32:
@@ -93,6 +125,12 @@ pub fn run_to_files(argv: &List[str], stdout_path: &str, stderr_path: &str, time
         if nap > 1000000: nap = 1000000
         with_nanosleep(nap)
     finished(-1, false)
+
+/// Run an argument vector with its stdin read from `stdin_path` and its stdout
+/// and stderr written to the named files. `timeout_ms` of 0 waits indefinitely.
+pub fn run_to_files_stdin(argv: &List[str], stdin_path: &str, stdout_path: &str, stderr_path: &str, timeout_ms: i32) -> Finished:
+    let code = with_exec_argv_capture_input(argv_blob(argv), stdout_path, stderr_path, timeout_ms, stdin_path)
+    finished(code, code == 124)
 
 /// Run an argument vector from the directory `cwd`, with its stdout and
 /// stderr written to the named files, and wait for it however long it runs.

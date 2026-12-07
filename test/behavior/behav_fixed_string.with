@@ -5,7 +5,7 @@ fn main:
     var s = FixedString[4].new()
     assert(s.is_empty())
     assert(s.capacity() == 4)
-    assert(s.push_byte(65 as u8))
+    assert(s.push_char(65))
     assert(s.push_str("BC"))
     assert(s.len() == 3)
     assert(s.len_i32() == 3)

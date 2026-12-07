@@ -159,7 +159,7 @@ use std.engines.bearssl.ssl_hs_client
 use std.engines.bearssl.ssl_hs_server
 use std.engines.bearssl.ssl_hashes
 use std.option
-use std.collections
+use std.collections.List
 
 pub unsafe fn br_sha384_init(__param_cc: *mut br_sha384_context) -> Unit {
     ((*__param_cc).vtable = ((&raw const br_sha384_vtable as *const br_hash_class_)))
@@ -368,7 +368,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -584,7 +584,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -950,7 +950,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -962,7 +962,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1499,7 +1499,7 @@ unsafe fn sha2big_round(__param_buf: *const u8, __param_val: *mut u64) {
 }
 
 // contract: receiver-mut:br_sha384_context,unproved:1:read only
-unsafe fn sha2big_update(__param_cc: *mut br_sha384_context, __param_data: *const c_void, __param_len: u64) {
+unsafe fn sha2big_update(__param_cc: *mut br_sha384_context, __param_data: *const c_void, __param_len: u64) -> Unit {
     var __local_len = __param_len
     var __local_buf: *const u8
 
@@ -1541,7 +1541,7 @@ unsafe fn sha2big_update(__param_cc: *mut br_sha384_context, __param_data: *cons
 }
 
 // contract: unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only
-unsafe fn sha2big_out(__param_cc: *const br_sha384_context, __param_dst: *mut c_void, __param_num: i32) {
+unsafe fn sha2big_out(__param_cc: *const br_sha384_context, __param_dst: *mut c_void, __param_num: i32) -> Unit {
     var __local_buf: List[u8] = [0; 128]
 
     var __local_val: List[u64] = [0; 8]
@@ -1588,3 +1588,12 @@ let IV512: List[u64] = [7640891576956012808, (-4942790177534073029 as u64), 4354
 let K: List[u64] = [4794697086780616226, 8158064640168781261, (-5349999486874862801 as u64), (-1606136188198331460 as u64), 4131703408338449720, 6480981068601479193, (-7908458776815382629 as u64), (-6116909921290321640 as u64), (-2880145864133508542 as u64), 1334009975649890238, 2608012711638119052, 6128411473006802146, 8268148722764581231, (-9160688886553864527 as u64), (-7215885187991268811 as u64), (-4495734319001033068 as u64), (-1973867731355612462 as u64), (-1171420211273849373 as u64), 1135362057144423861, 2597628984639134821, 3308224258029322869, 5365058923640841347, 6679025012923562964, 8573033837759648693, (-7476448914759557205 as u64), (-6327057829258317296 as u64), (-5763719355590565569 as u64), (-4658551843659510044 as u64), (-4116276920077217854 as u64), (-3051310485924567259 as u64), 489312712824947311, 1452737877330783856, 2861767655752347644, 3322285676063803686, 5560940570517711597, 5996557281743188959, 7280758554555802590, 8532644243296465576, (-9096487096722542874 as u64), (-7894198246740708037 as u64), (-6719396339535248540 as u64), (-6333637450476146687 as u64), (-4446306890439682159 as u64), (-4076793802049405392 as u64), (-3345356375505022440 as u64), (-2983346525034927856 as u64), (-860691631967231958 as u64), 1182934255886127544, 1847814050463011016, 2177327727835720531, 2830643537854262169, 3796741975233480872, 4115178125766777443, 5681478168544905931, 6601373596472566643, 7507060721942968483, 8399075790359081724, 8693463985226723168, (-8878714635349349518 as u64), (-8302665154208450068 as u64), (-8016688836872298968 as u64), (-6606660893046293015 as u64), (-4685533653050689259 as u64), (-4147400797238176981 as u64), (-3880063495543823972 as u64), (-3348786107499101689 as u64), (-1523767162380948706 as u64), (-757361751448694408 as u64), 500013540394364858, 748580250866718886, 1242879168328830382, 1977374033974150939, 2944078676154940804, 3659926193048069267, 4368137639120453308, 4836135668995329356, 5532061633213252278, 6448918945643986474, 6902733635092675308, 7801388544844847127]
 pub let br_sha384_vtable: br_hash_class_ = br_hash_class_ { context_size: (sizeof[br_sha384_context]() as usize), desc: (((((((((((((((5 as u32) << (0 as u32))) as u32) | ((((48 as u32) << (8 as u32))) as u32)) as u32) | ((((64 as u32) << (15 as u32))) as u32)) as u32) | ((((7 as u32) << (23 as u32))) as u32)) as u32) | ((((1 as u32) << (28 as u32))) as u32)) as u32) | ((((1 as u32) << (30 as u32))) as u32)) as u32) | ((((1 as u32) << (29 as u32))) as u32)), init: Some((br_sha384_init as unsafe extern "C" fn(*mut *const br_hash_class_) -> Unit)), update: Some((br_sha384_update as unsafe extern "C" fn(*mut *const br_hash_class_, *const c_void, u64) -> Unit)), out: Some((br_sha384_out as unsafe extern "C" fn(*const *const br_hash_class_, *mut c_void) -> Unit)), state: Some((br_sha384_state as unsafe extern "C" fn(*const *const br_hash_class_, *mut c_void) -> u64)), set_state: Some((br_sha384_set_state as unsafe extern "C" fn(*mut *const br_hash_class_, *const c_void, u64) -> Unit)) }
 pub let br_sha512_vtable: br_hash_class_ = br_hash_class_ { context_size: (sizeof[br_sha384_context]() as usize), desc: (((((((((((((((6 as u32) << (0 as u32))) as u32) | ((((64 as u32) << (8 as u32))) as u32)) as u32) | ((((64 as u32) << (15 as u32))) as u32)) as u32) | ((((7 as u32) << (23 as u32))) as u32)) as u32) | ((((1 as u32) << (28 as u32))) as u32)) as u32) | ((((1 as u32) << (30 as u32))) as u32)) as u32) | ((((1 as u32) << (29 as u32))) as u32)), init: Some((br_sha512_init as unsafe extern "C" fn(*mut *const br_hash_class_) -> Unit)), update: Some((br_sha384_update as unsafe extern "C" fn(*mut *const br_hash_class_, *const c_void, u64) -> Unit)), out: Some((br_sha512_out as unsafe extern "C" fn(*const *const br_hash_class_, *mut c_void) -> Unit)), state: Some((br_sha384_state as unsafe extern "C" fn(*const *const br_hash_class_, *mut c_void) -> u64)), set_state: Some((br_sha384_set_state as unsafe extern "C" fn(*mut *const br_hash_class_, *const c_void, u64) -> Unit)) }
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}

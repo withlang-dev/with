@@ -149,12 +149,10 @@ fn zlib_zip_roundtrip_source() -> str:
     "use std.string\n" ++
     "use std.zip\n\n" ++
     "fn bytes_to_str(bytes: &List[u8]) -> str:\n" ++
-    "    let sb = StringBuilder.new()\n" ++
-    "    for i in 0..bytes.len(): sb.push_byte(bytes[i])\n" ++
-    "    sb.to_str()\n\n" ++
+    "    str.from_utf8(bytes).unwrap()\n\n" ++
     "fn main:\n" ++
     "    let work = args()[1]\n" ++
-    "    assert(mkdir_p(work) == 0)\n" ++
+    "    assert(mkdir_p(work).is_ok())\n" ++
     "    let archive_path = work ++ \"/roundtrip.zip\"\n" ++
     "    let sb = StringBuilder.new()\n" ++
     "    for i in 0..250: sb.push_str(f\"line {i}: minizip writer round-trip payload\\n\")\n" ++

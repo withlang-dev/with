@@ -123,25 +123,31 @@ fn conan_https_fetch_to_file(url: &str, path: &str, timeout_ms: i32) -> str:
     // UAT batteries went red on it. The last answer is named: a transport
     // failure (no connection, no response) reads differently from a server
     // that answered with a status.
+    var last_reason = ""
     var last_status: i32 = -1
     for attempt in 1..6:
-        let response = https_get_response_timeout(url.to_owned(), 5, connect_ms, idle_ms)
-        if response.status == 200:
-            conan_replay_record(recorded, url, 200, response.body)
-            return if runtime_write_file(path, response.body) == 0: "" else: "could not write " ++ path
-        last_status = response.status
+        let why = https_download_reason(url.to_owned(), path.to_owned(), connect_ms, idle_ms)
+        if why.len() == 0:
+            if recorded.len() > 0:
+                conan_replay_record(recorded, url, 200, runtime_read_file(path))
+            return ""
+        last_reason = why
+        last_status = -1
+        if why.starts_with("HTTP ") and why.len() >= 8:
+            let c1 = why[5] as i32
+            let c2 = why[6] as i32
+            let c3 = why[7] as i32
+            if c1 >= 48 and c1 <= 57 and c2 >= 48 and c2 <= 57 and c3 >= 48 and c3 <= 57:
+                last_status = (c1 - 48) * 100 + (c2 - 48) * 10 + (c3 - 48)
         // #3169: a server that answered 5xx (GitHub's release assets 504
         // for a minute at a time) is given longer: 5, 10, 15, 20 s.
         let pause = if last_status >= 500: 5 * attempt else: 2 * attempt
         if attempt < 5: runtime_nanosleep(pause as i64 * 1000000000)
-    // Seed-bound: the pinned seed's std.http has no `reason` on a response;
-    // the transport's own words (`response.reason`) replace this text once a
-    // seed carries it.
     // A 4xx is the server's answer about the URL (a recipe with no such
     // file, a search with no such name): recorded, so a replay asks nobody.
     // A 5xx or a transport failure is about the moment, and is not.
     if last_status >= 400 and last_status < 500: conan_replay_record(recorded, url, last_status, "")
-    if last_status < 0: "no connection or no response in 5 attempts (a resolver, network or TLS failure)" else: f"the server answered status {last_status} in 5 attempts"
+    if last_reason.len() > 0: f"{last_reason} (after 5 attempts)" else: "no connection or no response in 5 attempts"
 
 // `WITH_GET_REPLAY=<dir>` (the UAT sets it): every HTTPS answer `with get`
 // receives is recorded under the directory, and a URL with a recording is
@@ -177,19 +183,19 @@ fn conan_replay_record(key: &str, url: &str, status: i32, body: &str):
 // drive path (file:///C:/…) without its leading slash.
 fn conan_file_url_path(url: &str) -> str:
     let raw = url.slice(7, url.len())
-    let decoded = StringBuilder.new()
+    var decoded = []
     var i = 0
     while i < raw.len():
         if raw[i] == '%' and i + 2 < raw.len():
             let hi = conan_hex_digit(raw[i + 1])
             let lo = conan_hex_digit(raw[i + 2])
             if hi >= 0 and lo >= 0:
-                decoded.push_byte((hi * 16 + lo) as u8)
+                decoded.push((hi * 16 + lo) as u8)
                 i = i + 3
                 continue
-        decoded.push_byte(raw[i])
+        decoded.push(raw[i])
         i = i + 1
-    let out = decoded.to_str()
+    let out = if decoded.len() == 0: "" else: with_str_from_bytes(decoded.as_ptr(), decoded.len())
     if out.len() > 2 and out[0] == '/' and out[2] == ':': return out.slice(1, out.len())
     out
 
@@ -1667,11 +1673,16 @@ fn conan_text_without_const(text: &str):
             if text.slice(i, j) != "const":
                 out.push_str(text.slice(i, j))
                 // Two words stay two words.
-                out.push_byte(' ')
+                out.push_str(" ")
             i = j
             continue
-        out.push_byte(c)
-        i += 1
+        if (c as i32) < 128:
+            out.push_char(c as u32)
+            i += 1
+        else:
+            // Preserve non-ASCII bytes deterministically without slicing mid-UTF-8.
+            out.push_str(f"\\x{(c as i32) & 255:02x}")
+            i += 1
     out.to_str()
 
 // §31.8.1: a `build define` reaches the library's build and not the
@@ -1748,9 +1759,9 @@ fn conan_cache_tree_digest(dir: &str) -> str:
     let sb = StringBuilder.new()
     for rel in rels:
         sb.push_str(rel)
-        sb.push_byte('\t')
+        sb.push_str("\t")
         sb.push_str(conan_sha256_file(prefix ++ rel))
-        sb.push_byte('\n')
+        sb.push_str("\n")
     conan_sha256_text(sb.to_str())
 
 // This executable, for the `cc` / `ar` / `ranlib` launchers.
@@ -2342,19 +2353,19 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
 type ConanCorpus { units: List[str], outputs: List[str], include_paths: List[str], defines: List[str] }
 
 fn conan_json_unescape(text: &str):
-    let out = StringBuilder.new()
+    var out = []
     var i = 0
     while i < text.len():
         if text[i] == '\\' and i + 1 < text.len():
             let next = text[i + 1]
-            if next == 'n': out.push_byte('\n')
-            else if next == 't': out.push_byte('\t')
-            else: out.push_byte(next)
+            if next == 'n': out.push('\n' as u8)
+            else if next == 't': out.push('\t' as u8)
+            else: out.push(next)
             i = i + 2
             continue
-        out.push_byte(text[i])
+        out.push(text[i])
         i = i + 1
-    out.to_str()
+    if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len())
 
 // The JSON string value of `  "key": "…"` on one line, "" for another line.
 fn conan_json_line_string(line: &str, key: &str) -> str:
@@ -2375,7 +2386,7 @@ fn conan_json_line_string(line: &str, key: &str) -> str:
 // quotes (CMake writes `-DSQLITE_API=__attribute__\(\(visibility\(\"default\"\)\)\)`).
 fn conan_shell_words(command: &str):
     let words: List[str] = []
-    var word = StringBuilder.new()
+    var word = []
     var in_word = false
     var quote = 0 as u8
     var i = 0
@@ -2383,13 +2394,13 @@ fn conan_shell_words(command: &str):
         let c = command[i]
         i = i + 1
         if quote != '\'' and c == '\\' and i < command.len():
-            word.push_byte(command[i])
+            word.push(command[i])
             i = i + 1
             in_word = true
             continue
         if quote != 0:
             if c == quote: quote = 0 as u8
-            else: word.push_byte(c)
+            else: word.push(c)
             continue
         if c == '"' or c == '\'':
             quote = c
@@ -2397,13 +2408,13 @@ fn conan_shell_words(command: &str):
             continue
         if c == ' ' or c == '\t':
             if in_word:
-                words.push(word.to_str())
-                word = StringBuilder.new()
+                words.push(if word.len() == 0: "" else: with_str_from_bytes(word.as_ptr(), word.len()))
+                word = []
                 in_word = false
             continue
-        word.push_byte(c)
+        word.push(c)
         in_word = true
-    if in_word: words.push(word.to_str())
+    if in_word: words.push(if word.len() == 0: "" else: with_str_from_bytes(word.as_ptr(), word.len()))
     words
 
 fn conan_corpus_absolute(directory: &str, path: &str) -> str:
@@ -2593,12 +2604,20 @@ fn conan_set_registry_commit(commit: &str):
 
 fn CONAN_REGISTRY_REPOSITORY: "withlang-dev/with"
 
+fn conan_https_get_text_timeout(url: &str, timeout_ms: i32) -> str:
+    let tmp = runtime_temp_dir() ++ f"/with-conan-commit-{runtime_getpid()}.json"
+    let _old = runtime_remove_file(tmp)
+    let why = https_download_reason(url.to_owned(), tmp.to_owned(), timeout_ms, timeout_ms)
+    let text = if why.len() == 0: runtime_read_file(tmp) else: ""
+    let _rm = runtime_remove_file(tmp)
+    text
+
 fn conan_registry_commit() -> str:
     if g_conan_registry_asked: return with_str_clone_ref(g_conan_registry_commit)
     g_conan_registry_asked = true
     if runtime_getenv("WITH_GET_OFFLINE").len() > 0: return ""
-    let response = https_get_response_timeout("https://api.github.com/repos/" ++ CONAN_REGISTRY_REPOSITORY() ++ "/commits/main", 5, 20000, 20000)
-    if response.status == 200: g_conan_registry_commit = json_extract_string(response.body, "sha")
+    let body = conan_https_get_text_timeout("https://api.github.com/repos/" ++ CONAN_REGISTRY_REPOSITORY() ++ "/commits/main", 20000)
+    if body.len() > 0: g_conan_registry_commit = json_extract_string(body, "sha")
     with_str_clone_ref(g_conan_registry_commit)
 
 // The compiler's own version (`v0.16.0`), which is its release's tag in the
@@ -2612,8 +2631,8 @@ fn conan_set_compiler_version(version: &str): g_conan_compiler_version = version
 // repository cannot be asked.
 fn conan_registry_release_commit() -> str:
     if g_conan_compiler_version.len() == 0: return ""
-    let response = https_get_response_timeout("https://api.github.com/repos/" ++ CONAN_REGISTRY_REPOSITORY() ++ "/commits/" ++ g_conan_compiler_version, 5, 20000, 20000)
-    if response.status == 200: json_extract_string(response.body, "sha") else: ""
+    let body = conan_https_get_text_timeout("https://api.github.com/repos/" ++ CONAN_REGISTRY_REPOSITORY() ++ "/commits/" ++ g_conan_compiler_version, 20000)
+    if body.len() > 0: json_extract_string(body, "sha") else: ""
 
 // The registry's main may state a fact in words a released compiler does not
 // read yet. That compiler's own release holds the newest facts it provably
@@ -2686,11 +2705,11 @@ fn conan_norm_header_path(path: &str) -> str:
     chosen.replace("\\", "/")
 
 fn conan_facade_umbrella_ident(name: &str) -> str:
-    let sb = StringBuilder.with_capacity(name.len())
+    var out = List[u8].with_capacity(name.len())
     for b in name.bytes():
         let ok = (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
-        sb.push_byte(if ok: b else: '_')
-    sb.to_str()
+        out.push(if ok: b else: '_' as u8)
+    if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len())
 
 // Drops any `use c_import("<rel>", ...)` line from a generated `contract.with`
 // whose header is already transitively included (verified by libclang under
@@ -2785,7 +2804,7 @@ fn conan_prune_redundant_contract_imports(name: &str, contract_path: &str, impor
     var first = true
     for (li, line) in lines.enumerate():
         if skip_line.contains(li as i32): continue
-        if not first: out.push_byte('\n')
+        if not first: out.push_str("\n")
         first = false
         if li as i32 == replace_line: out.push_str(umbrella_line)
         else: out.push_str(line)

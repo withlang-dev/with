@@ -22,7 +22,7 @@ fn census_files() -> List[str]:
     var files: List[str] = List.new()
     files.push("build.with")
     files.push("lib/std/build.with")
-    for name in list_files_text("build").split("\n"):
+    for name in (list_files_text("build") ?? "").split("\n"):
         if name.ends_with(".with"): files.push(name.clone())
     files
 
@@ -94,7 +94,7 @@ var user_defined: List[str] = List.new()
 // A stdlib method (IoError.message, CString.as_cstr) evaluates through the
 // same user-method path as a build-layer one.
 var stdlib_defined: List[str] = List.new()
-for path in list_files_text("lib/std").split("\n"):
+for path in (list_files_text("lib/std") ?? "").split("\n"):
     if not path.ends_with(".with"): continue
     for name in defined_fns(read_file(path).unwrap()):
         if not contains_name(&stdlib_defined, name): stdlib_defined.push(name.clone())

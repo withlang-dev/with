@@ -159,7 +159,7 @@ use std.engines.bearssl.ssl_hs_client
 use std.engines.bearssl.ssl_hs_server
 use std.engines.bearssl.ssl_hashes
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
@@ -316,7 +316,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -532,7 +532,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -750,7 +750,7 @@ pub unsafe fn br_ssl_session_cache_lru_init(__param_cc: *mut br_ssl_session_cach
 }
 
 // contract: unproved:0:mask_id may write through it,stored-unknown:1 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_session_cache_lru_forget(__param_cc: *mut br_ssl_session_cache_lru, __param_id: *const u8) {
+pub unsafe fn br_ssl_session_cache_lru_forget(__param_cc: *mut br_ssl_session_cache_lru, __param_id: *const u8) -> Unit {
     var __local_mid: List[u8] = [0; 32]
 
     var __local_addr: u32
@@ -940,7 +940,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -952,7 +952,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1286,7 +1286,7 @@ unsafe fn get_prev(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32) ->
 
 }
 
-unsafe fn set_prev(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32, __param_val: u32) {
+unsafe fn set_prev(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32, __param_val: u32) -> Unit {
     br_enc32be(((((*__param_cc).store + (__param_x as usize)) + ((84 as isize) as usize)) as *mut c_void), __param_val)
 
 }
@@ -1296,7 +1296,7 @@ unsafe fn get_next(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32) ->
 
 }
 
-unsafe fn set_next(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32, __param_val: u32) {
+unsafe fn set_next(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32, __param_val: u32) -> Unit {
     br_enc32be(((((*__param_cc).store + (__param_x as usize)) + ((88 as isize) as usize)) as *mut c_void), __param_val)
 
 }
@@ -1306,7 +1306,7 @@ unsafe fn get_left(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32) ->
 
 }
 
-unsafe fn set_left(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32, __param_val: u32) {
+unsafe fn set_left(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32, __param_val: u32) -> Unit {
     br_enc32be(((((*__param_cc).store + (__param_x as usize)) + ((92 as isize) as usize)) as *mut c_void), __param_val)
 
 }
@@ -1316,7 +1316,7 @@ unsafe fn get_right(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32) -
 
 }
 
-unsafe fn set_right(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32, __param_val: u32) {
+unsafe fn set_right(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32, __param_val: u32) -> Unit {
     br_enc32be(((((*__param_cc).store + (__param_x as usize)) + ((96 as isize) as usize)) as *mut c_void), __param_val)
 
 }
@@ -1461,7 +1461,7 @@ unsafe fn set_link(__param_cc: *mut br_ssl_session_cache_lru, __param_alx: u32, 
 
 }
 
-unsafe fn remove_node(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32) {
+unsafe fn remove_node(__param_cc: *mut br_ssl_session_cache_lru, __param_x: u32) -> Unit {
     var __local_alx: u32
 
     var __local_y: u32
@@ -1661,3 +1661,12 @@ unsafe fn lru_load(__param_ctx: *mut *const br_ssl_session_cache_class_, __param
 }
 
 let lru_class: br_ssl_session_cache_class_ = br_ssl_session_cache_class_ { context_size: (sizeof[br_ssl_session_cache_lru]() as usize), save: Some(lru_save), load: Some(lru_load) }
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}

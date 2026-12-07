@@ -159,7 +159,7 @@ use std.engines.bearssl.ssl_hs_client
 use std.engines.bearssl.ssl_hs_server
 use std.engines.bearssl.ssl_hashes
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
@@ -316,7 +316,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -532,7 +532,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -898,7 +898,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -910,7 +910,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1239,7 +1239,7 @@ unsafe fn br_ssl_engine_has_pld_to_send(__param_rc: *const br_ssl_engine_context
 
 }
 
-// contract: receiver-mut:br_sslrec_gcm_context,unproved:1:read only,stored-unknown:2,unproved:5:read only — stores an argument; ownership not modeled
+// contract: receiver-mut:br_sslrec_gcm_context,unproved:1:read only,unproved:2:read only,unproved:5:read only
 unsafe fn gen_gcm_init(__param_cc: *mut br_sslrec_gcm_context, __param_bc_impl: *const br_block_ctr_class_, __param_key: *const c_void, __param_key_len: u64, __param_gh_impl: Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit], __param_iv: *const c_void) -> Unit {
     var __local_tmp: List[u8] = [0; 12]
 
@@ -1259,7 +1259,7 @@ unsafe fn gen_gcm_init(__param_cc: *mut br_sslrec_gcm_context, __param_bc_impl: 
 
 }
 
-// contract: receiver-mut:br_sslrec_gcm_context,unproved:1:read only,stored-unknown:2,unproved:5:read only — stores an argument; ownership not modeled
+// contract: receiver-mut:br_sslrec_gcm_context,unproved:1:read only,unproved:2:read only,unproved:5:read only
 unsafe fn in_gcm_init(__param_cc: *mut br_sslrec_gcm_context, __param_bc_impl: *const br_block_ctr_class_, __param_key: *const c_void, __param_key_len: u64, __param_gh_impl: Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit], __param_iv: *const c_void) -> Unit {
     ((*__param_cc).vtable.in = ((&raw const br_sslrec_in_gcm_vtable as *const br_sslrec_in_gcm_class_)))
 
@@ -1281,7 +1281,7 @@ unsafe fn gcm_check_length(__param_cc: *const br_sslrec_gcm_context, __param_rle
 }
 
 // contract: receiver-mut:br_sslrec_gcm_context,stored-unknown:3,stored-unknown:5 — stores an argument; ownership not modeled
-unsafe fn do_tag(__param_cc: *mut br_sslrec_gcm_context, __param_record_type: i32, __param_version: u32, __param_data: *mut c_void, __param_len: u64, __param_tag: *mut c_void) {
+unsafe fn do_tag(__param_cc: *mut br_sslrec_gcm_context, __param_record_type: i32, __param_version: u32, __param_data: *mut c_void, __param_len: u64, __param_tag: *mut c_void) -> Unit {
     var __local_header: List[u8] = [0; 13]
 
     var __local_footer: List[u8] = [0; 16]
@@ -1313,7 +1313,7 @@ unsafe fn do_tag(__param_cc: *mut br_sslrec_gcm_context, __param_record_type: i3
 
 }
 
-// contract: unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only,stored-unknown:2,stored-unknown:4 — stores an argument; ownership not modeled
+// contract: unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only,unproved:2:read only,unproved:4:read only
 unsafe fn do_ctr(__param_cc: *mut br_sslrec_gcm_context, __param_nonce: *const c_void, __param_data: *mut c_void, __param_len: u64, __param_xortag: *mut c_void) -> Unit {
     var __local_iv: List[u8] = [0; 12]
 
@@ -1372,7 +1372,7 @@ unsafe fn gcm_decrypt(__param_cc: *mut br_sslrec_gcm_context, __param_record_typ
 
 }
 
-// contract: receiver-mut:br_sslrec_gcm_context,unproved:1:read only,stored-unknown:2,unproved:5:read only — stores an argument; ownership not modeled
+// contract: receiver-mut:br_sslrec_gcm_context,unproved:1:read only,unproved:2:read only,unproved:5:read only
 unsafe fn out_gcm_init(__param_cc: *mut br_sslrec_gcm_context, __param_bc_impl: *const br_block_ctr_class_, __param_key: *const c_void, __param_key_len: u64, __param_gh_impl: Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit], __param_iv: *const c_void) -> Unit {
     ((*__param_cc).vtable.out = ((&raw const br_sslrec_out_gcm_vtable as *const br_sslrec_out_gcm_class_)))
 
@@ -1450,3 +1450,12 @@ unsafe fn gcm_encrypt(__param_cc: *mut br_sslrec_gcm_context, __param_record_typ
 
 pub let br_sslrec_in_gcm_vtable: br_sslrec_in_gcm_class_ = br_sslrec_in_gcm_class_ { inner: br_sslrec_in_class_ { context_size: (sizeof[br_sslrec_gcm_context]() as usize), check_length: Some((gcm_check_length as unsafe extern "C" fn(*const *const br_sslrec_in_class_, u64) -> i32)), decrypt: Some((gcm_decrypt as unsafe extern "C" fn(*mut *const br_sslrec_in_class_, i32, u32, *mut c_void, *mut u64) -> *mut u8)) }, init: Some((in_gcm_init as unsafe extern "C" fn(*mut *const br_sslrec_in_gcm_class_, *const br_block_ctr_class_, *const c_void, u64, unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit, *const c_void) -> Unit)) }
 pub let br_sslrec_out_gcm_vtable: br_sslrec_out_gcm_class_ = br_sslrec_out_gcm_class_ { inner: br_sslrec_out_class_ { context_size: (sizeof[br_sslrec_gcm_context]() as usize), max_plaintext: Some((gcm_max_plaintext as unsafe extern "C" fn(*const *const br_sslrec_out_class_, *mut u64, *mut u64) -> Unit)), encrypt: Some((gcm_encrypt as unsafe extern "C" fn(*mut *const br_sslrec_out_class_, i32, u32, *mut c_void, *mut u64) -> *mut u8)) }, init: Some((out_gcm_init as unsafe extern "C" fn(*mut *const br_sslrec_out_gcm_class_, *const br_block_ctr_class_, *const c_void, u64, unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit, *const c_void) -> Unit)) }
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}

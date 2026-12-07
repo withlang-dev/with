@@ -31,11 +31,11 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-named-file-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base) == 0)
-    assert(write_file(base ++ "/hello.potato", "print(\"potato\")\n") == 0)
-    assert(write_file(base ++ "/plain", "print(\"plain\")\n") == 0)
-    assert(write_file(base ++ "/script", "#!/usr/bin/env with\nprint(\"script\")\n") == 0)
-    assert(write_file(base ++ "/wrong", "#!/usr/bin/env with\nprint(\"x\")\nlet n: i32 = \"text\"\n") == 0)
+    assert(mkdir_p(base).is_ok())
+    assert(write_file(base ++ "/hello.potato", "print(\"potato\")\n").is_ok())
+    assert(write_file(base ++ "/plain", "print(\"plain\")\n").is_ok())
+    assert(write_file(base ++ "/script", "#!/usr/bin/env with\nprint(\"script\")\n").is_ok())
+    assert(write_file(base ++ "/wrong", "#!/usr/bin/env with\nprint(\"x\")\nlet n: i32 = \"text\"\n").is_ok())
     // An unknown extension, under the bare form and every command.
     expect("bare potato", ran(compiler, base, ["hello.potato"]), "0", "potato")
     expect("run potato", ran(compiler, base, ["run", "hello.potato"]), "0", "potato")

@@ -13121,7 +13121,9 @@ impl Sema:
     // parameter; 0 for anything else. The coercion check and generic
     // inference (#1019) both read it.
     fn collection_slice_element(actual: TypeId) -> i32:
-        let act_r = resolve_alias(actual)
+        var act_r = resolve_alias(actual)
+        if get_type_kind(act_r) == TypeKind.TY_REF:
+            act_r = resolve_alias(get_type_d0(act_r) as TypeId)
         let act_k = get_type_kind(act_r)
         if act_k == TypeKind.TY_ARRAY:
             return get_type_d0(act_r)

@@ -2259,24 +2259,40 @@ fn run_debug_alloc_tests_action(ctx: ActionCtx) -> i32:
         ctx.diagnostics().error(f"debug-alloc-tests: driver build failed rc={br.rc}; stderr={berr}")
 
     let fixtures = fs.list_files("test/debug_alloc")
-    var check_args: List[str] = List.new()
-    check_args.push(driver_bin)
-    check_args.push("check")
-    check_args.push(compiler)
+    let cout = build_project_abs(root, build_project_join(out_dir, "check.stdout"))
+    let cerr = build_project_abs(root, build_project_join(out_dir, "check.stderr"))
+    // Batch fixture paths to stay well below Windows CreateProcess's 32767-char
+    // command-line limit (portable-limits) even in long worktree paths.
+    let budget: i64 = 16000
+    var batch = List[str].new()
+    batch.push(build_owned_text(driver_bin))
+    batch.push("check")
+    batch.push(build_owned_text(compiler))
+    var used: i64 = 0
+    var batch_count: i32 = 0
     for i in 0..fixtures.len():
         let p = fixtures[i]
         if p.ends_with(".with"):
-            check_args.push(build_project_abs(root, p))
-    let cout = build_project_abs(root, build_project_join(out_dir, "check.stdout"))
-    let cerr = build_project_abs(root, build_project_join(out_dir, "check.stderr"))
-    // The driver keeps a 60-second limit on each fixture. Give the whole
-    // sequential lane that same allowance per fixture plus startup time;
-    // a fixed lane limit can kill healthy progress as the corpus grows.
-    let fixture_count = check_args.len() as i32 - 3
-    let lane_timeout_ms = 60000 + fixture_count * 60000
-    let cr = ctx.process_runner().run_capture_cwd(check_args, cout, cerr, lane_timeout_ms, root)
-    if cr.rc != 0:
-        ctx.diagnostics().error(f"debug-alloc-tests: lane failed rc={cr.rc}\n" ++ cr.stdout)
+            let abs = build_project_abs(root, p)
+            if used > 0 and used + abs.len() + 3 > budget:
+                let lane_timeout_ms = 60000 + batch_count * 60000
+                let cr = ctx.process_runner().run_capture_cwd(batch, cout, cerr, lane_timeout_ms, root)
+                if cr.rc != 0:
+                    ctx.diagnostics().error(f"debug-alloc-tests: lane failed rc={cr.rc}\n" ++ cr.stdout)
+                batch = List[str].new()
+                batch.push(build_owned_text(driver_bin))
+                batch.push("check")
+                batch.push(build_owned_text(compiler))
+                used = 0
+                batch_count = 0
+            used = used + abs.len() + 3
+            batch.push(abs)
+            batch_count = batch_count + 1
+    if batch_count > 0:
+        let lane_timeout_ms = 60000 + batch_count * 60000
+        let cr = ctx.process_runner().run_capture_cwd(batch, cout, cerr, lane_timeout_ms, root)
+        if cr.rc != 0:
+            ctx.diagnostics().error(f"debug-alloc-tests: lane failed rc={cr.rc}\n" ++ cr.stdout)
     fs.write_text(build_project_join(out_dir, ".stamp"), "ok")
     0
 

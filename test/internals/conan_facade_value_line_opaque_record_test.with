@@ -18,20 +18,20 @@ fn main:
     let src = root ++ "/src"
     let build = root ++ "/build"
     let registry = root ++ "/registry"
-    assert(mkdir_p(dep ++ "/include") == 0 and mkdir_p(src) == 0 and mkdir_p(build) == 0)
-    assert(mkdir_p(registry ++ "/registry/c/ad") == 0 and mkdir_p(registry ++ "/registry/c/libc") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok() and mkdir_p(src).is_ok() and mkdir_p(build).is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/ad").is_ok() and mkdir_p(registry ++ "/registry/c/libc").is_ok())
     var header = "typedef struct { union { struct { unsigned zone : 28; unsigned level : 4; }; unsigned value; }; } ad_scope;\n"
     header = header ++ "struct ad_addr6 { unsigned short port; unsigned char addr[16]; union { unsigned scope_id; ad_scope scope; }; };\n"
     header = header ++ "struct ad_addr4 { unsigned short port; unsigned addr; };\n"
     header = header ++ "int ad_parse6(int port, struct ad_addr6 *out);\nint ad_port4(const struct ad_addr4 *a);\n"
-    assert(write_file(dep ++ "/include/ad.h", header) == 0)
-    assert(write_file(src ++ "/ad.h", header) == 0)
-    assert(write_file(src ++ "/ad.c", "#include \"ad.h\"\nint ad_parse6(int port, struct ad_addr6 *out) { out->port = (unsigned short)port; out->scope_id = 0; return 0; }\nint ad_port4(const struct ad_addr4 *a) { return a->port; }\n") == 0)
+    assert(write_file(dep ++ "/include/ad.h", header).is_ok())
+    assert(write_file(src ++ "/ad.h", header).is_ok())
+    assert(write_file(src ++ "/ad.c", "#include \"ad.h\"\nint ad_parse6(int port, struct ad_addr6 *out) { out->port = (unsigned short)port; out->scope_id = 0; return 0; }\nint ad_port4(const struct ad_addr4 *a) { return a->port; }\n").is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c ad.c\",\n  \"file\": \"ad.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"ad\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/ad/facts.with", "facts ad:\n    fn ad_parse6\n        lend    // ad.h: parses a port into the address\n        fills param 1    // ad.h: fills struct ad_addr6\n    fn ad_port4\n        lend    // ad.h: reads the port\n        reads param 0    // ad.h: reads struct ad_addr4\n") == 0)
-    assert(write_file(registry ++ "/registry/c/libc/facts.with", read_file("registry/c/libc/facts.with") ?? "") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"ad\"]}\n").is_ok())
+    assert(write_file(registry ++ "/registry/c/ad/facts.with", "facts ad:\n    fn ad_parse6\n        lend    // ad.h: parses a port into the address\n        fills param 1    // ad.h: fills struct ad_addr6\n    fn ad_port4\n        lend    // ad.h: reads the port\n        reads param 0    // ad.h: reads struct ad_addr4\n").is_ok())
+    assert(write_file(registry ++ "/registry/c/libc/facts.with", read_file("registry/c/libc/facts.with") ?? "").is_ok())
     assert(set_env("WITH_REGISTRY", "file://" ++ registry) == 0)
     conan_write_facade("ad", "1.0", dep, src, build)
     let facade = read_file(dep ++ "/contract.with") ?? ""

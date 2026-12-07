@@ -47,7 +47,7 @@ impl[T] FromVal[T] for Boxed[T]:
 impl FromVal[u8] for str:
     fn wrap(x: u8) -> str:
         let sb = StringBuilder.new()
-        sb.push_byte(x)
+        sb.push_char(x as u32)
         sb.to_str()
 
 fn convert[T, C: FromVal[T]](x: T) -> C:

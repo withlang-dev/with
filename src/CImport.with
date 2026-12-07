@@ -1190,9 +1190,9 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
             if struct_result.len() > 0:
                 let sname = with_cimport_decl_name(session, i)
                 if sname.len() > 0 and sname[0] != 95:
-                    translated_structs_sb.push_byte('|')
+                    translated_structs_sb.push_str("|")
                     translated_structs_sb.push_str(sname)
-                    translated_structs_sb.push_byte('|')
+                    translated_structs_sb.push_str("|")
                     translated_structs_dirty = true
                     // Emit struct_Foo alias when Foo has a typedef twin
                     if typedef_shadowed.contains(sname):
@@ -1214,9 +1214,9 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
             if td_result.len() > 0:
                 let td_name = with_cimport_decl_name(session, i)
                 if td_name.len() > 0 and td_name[0] != 95:
-                    translated_structs_sb.push_byte('|')
+                    translated_structs_sb.push_str("|")
                     translated_structs_sb.push_str(td_name)
-                    translated_structs_sb.push_byte('|')
+                    translated_structs_sb.push_str("|")
                     translated_structs_dirty = true
         else if kind == CK_STATIC_ASSERT:
             let sa_name = with_cimport_decl_name(session, i)
@@ -1366,9 +1366,9 @@ fn ci_prepopulate_names(session: i64, count: i32) -> str:
     let shadowed = ci_prepopulate_names_set(session, count)
     let sb = StringBuilder.new()
     for (name, _) in shadowed:
-        sb.push_byte('|')
+        sb.push_str("|")
         sb.push_str(name)
-        sb.push_byte('|')
+        sb.push_str("|")
     sb.to_str()
 
 fn ci_record_definition_exists(session: i64, name: &str, is_union: bool):
@@ -4515,7 +4515,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                         with_cimport_mark_name_emitted(name)
                         if not ci_migrate_shared_decl_add("fn", safe_name, r):
                             output.push_str(r)
-                            output.push_byte('\n')
+                            output.push_str("\n")
                         continue
                     // Build pipe-delimited param string: "|a|b|c|"
                     var param_names = ""
@@ -4555,7 +4555,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                             with_cimport_mark_name_emitted(name)
                             if not ci_migrate_shared_decl_add("fn", safe_name, r):
                                 output.push_str(r)
-                                output.push_byte('\n')
+                                output.push_str("\n")
                             continue
 
                     // DISCARD pattern: (void)(X) or ((void)(X)) — discard value
@@ -4577,7 +4577,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                                 with_cimport_mark_name_emitted(name)
                                 if not ci_migrate_shared_decl_add("fn", safe_name, r):
                                     output.push_str(r)
-                                    output.push_byte('\n')
+                                    output.push_str("\n")
                                 continue
                         ci_record_untranslated_fn_macro(session, i, name, "untranslated macro: stringification (`#param`)")
                         continue
@@ -4642,7 +4642,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                         with_cimport_mark_name_emitted(name)
                         if ci_migrate_text_names_unit_own(type_session, r) or not ci_migrate_shared_decl_add("fn", safe_name, r):
                             output.push_str(r)
-                            output.push_byte('\n')
+                            output.push_str("\n")
                         ci_known_map_put_first(g_ci_macro_returns_map, safe_name, inferred_ret)
                     else:
                         ci_record_untranslated_fn_macro(session, i, name, ci_untranslated_fn_macro_reason(work_value))
@@ -4701,7 +4701,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
             let let_line = "let " ++ safe_name ++ ": " ++ lit_ann ++ " = " ++ ci_render_int_value(clean_value)
             if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
                 output.push_str(let_line)
-                output.push_byte('\n')
+                output.push_str("\n")
         else if ci_is_char_literal(stripped):
             let char_val = ci_char_to_int(stripped)
             if char_val.len() > 0:
@@ -4711,7 +4711,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                 let let_line = "let " ++ safe_name ++ ": i32 = " ++ char_val
                 if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
                     output.push_str(let_line)
-                    output.push_byte('\n')
+                    output.push_str("\n")
         else if ci_is_float_literal(stripped) and ci_float_type_from_suffix(stripped) == "c_longdouble" and not ci_c_long_double_representable(with_cimport_target_triple()):
             // #2176: an `L` literal is a long double, which this target has
             // no With float for (the alias is not emitted); omit it as a
@@ -4725,7 +4725,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
             let let_line = "let " ++ safe_name ++ ": " ++ float_ty ++ " = " ++ clean_value
             if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
                 output.push_str(let_line)
-                output.push_byte('\n')
+                output.push_str("\n")
         else if ci_is_concatenated_string(stripped) or ci_is_string_literal(stripped):
             let safe_name = ci_escape_reserved(name)
             let concat_value = ci_concat_strings(stripped)
@@ -4733,7 +4733,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
             let let_line = "let " ++ safe_name ++ " = " ++ concat_value
             if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
                 output.push_str(let_line)
-                output.push_byte('\n')
+                output.push_str("\n")
         else:
             // A macro naming a declared type is a type alias, not a value:
             // MSVC's <stdlib.h> `#define onexit_t _onexit_t` must not become
@@ -4750,7 +4750,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     let type_line = "type " ++ safe_name ++ " = " ++ ci_escape_reserved(alias_target)
                     if not ci_migrate_shared_decl_add("type", safe_name, type_line):
                         output.push_str(type_line)
-                        output.push_byte('\n')
+                        output.push_str("\n")
                     with_cimport_mark_name_emitted(name)
                     ci_mark_type_name_emitted(name)
                 else:
@@ -4779,7 +4779,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     ci_record_int_const_type(name, ci_let_line_type(probe_result))
                     if not ci_macro_shared_let_add(unit_vars, ci_escape_reserved(name), probe_result):
                         output.push_str(probe_result)
-                        output.push_byte('\n')
+                        output.push_str("\n")
                     continue
             // Give constant macro invocations and offsetof their semantic
             // translation before rejecting calls with no constant value.
@@ -4844,7 +4844,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     let ref_line = "let " ++ safe_name ++ " = " ++ ref
                     if not ci_macro_shared_let_add(unit_vars, safe_name, ref_line):
                         output.push_str(ref_line)
-                        output.push_byte('\n')
+                        output.push_str("\n")
                     continue
                 ci_mark_macro_const_emitted(name)
                 // A C comparison or logical operator yields an int 0 or 1;
@@ -4873,7 +4873,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     let str_line = "let " ++ safe_name ++ " = " ++ ci_trim(macro_expr_result)
                     if not ci_macro_shared_let_add(unit_vars, safe_name, str_line):
                         output.push_str(str_line)
-                        output.push_byte('\n')
+                        output.push_str("\n")
                     continue
                 var mac_ann = cast_expr_ty ++ ""
                 if ci_is_int_literal(macro_expr_result) and ci_int_type_is_c_integer(cast_expr_ty):
@@ -4893,7 +4893,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                 let let_line = "let " ++ safe_name ++ ": " ++ mac_ann ++ " = " ++ mac_value
                 if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
                     output.push_str(let_line)
-                    output.push_byte('\n')
+                    output.push_str("\n")
             else:
                 let eval_result = ci_eval_const_expr_ctx(stripped, known_values)
                 if eval_result.len() > 0:
@@ -4909,7 +4909,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     let let_line = "let " ++ safe_name ++ ": " ++ ci_int_annotation_for_value(eval_result) ++ " = " ++ ci_render_int_value(eval_result)
                     if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
                         output.push_str(let_line)
-                        output.push_byte('\n')
+                        output.push_str("\n")
                 else:
                     // No typed translation and no constant value: the macro
                     // has no standalone With spelling (§16.2). A fallback here
@@ -16790,7 +16790,7 @@ fn ci_byte_to_hex_escape(value: i32):
 
 fn ci_quote_evaluated_c_string(s: &str):
     var sb = StringBuilder.new()
-    sb.push_byte(34)
+    sb.push_str("\"")
     var i = 0
     while i < s.len():
         let c = s[i]
@@ -16805,11 +16805,11 @@ fn ci_quote_evaluated_c_string(s: &str):
         else if c == 13:
             sb.push_str("\\r")
         else if c >= 32 and c <= 126:
-            sb.push_byte(c as u8)
+            sb.push_char(c as u32)
         else:
             sb.push_str(ci_byte_to_hex_escape(c))
         i = i + 1
-    sb.push_byte(34)
+    sb.push_str("\"")
     sb.to_str()
 
 fn ci_is_byte_array_element_type(elem_ty: &str):
@@ -17007,6 +17007,17 @@ fn ci_utf8_seq_len(s: &str, pos: i64) -> i64:
         return 4
     0
 
+fn ci_utf8_decode_scalar(s: &str, pos: i64, ulen: i64) -> u32:
+    if ulen == 1:
+        return s[pos] as u32
+    if ulen == 2:
+        return (((s[pos] as u32) & 0x1F) << 6) | ((s[pos + 1] as u32) & 0x3F)
+    if ulen == 3:
+        return (((s[pos] as u32) & 0x0F) << 12) | (((s[pos + 1] as u32) & 0x3F) << 6) | ((s[pos + 2] as u32) & 0x3F)
+    if ulen == 4:
+        return (((s[pos] as u32) & 0x07) << 18) | (((s[pos + 1] as u32) & 0x3F) << 12) | (((s[pos + 2] as u32) & 0x3F) << 6) | ((s[pos + 3] as u32) & 0x3F)
+    0xFFFD
+
 fn ci_concat_strings(s: &str):
     // Concatenate adjacent string literals "foo" "bar" -> "foobar".
     // Also normalizes C escape sequences With does not accept verbatim
@@ -17031,7 +17042,7 @@ fn ci_concat_strings(s: &str):
                 let cc = s[i]
                 if cc == 92:
                     if i + 1 >= slen:
-                        body_sb.push_byte(92)
+                        body_sb.push_str("\\")
                         decoded_bytes = decoded_bytes + 1
                         i = i + 1
                         continue
@@ -17081,22 +17092,19 @@ fn ci_concat_strings(s: &str):
                         i = i + 2
                         continue
                     if next == 63:
-                        body_sb.push_byte(63)
+                        body_sb.push_str("?")
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
-                    body_sb.push_byte(92)
+                    body_sb.push_str("\\")
                     if (next as i32) < 128:
-                        body_sb.push_byte(next as u8)
+                        body_sb.push_char(next as u32)
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                     else:
                         let ulen = ci_utf8_seq_len(s, i + 1)
                         if ulen > 0:
-                            var k: i64 = 0
-                            while k < ulen:
-                                body_sb.push_byte(s[i + 1 + k] as u8)
-                                k = k + 1
+                            body_sb.push_char(ci_utf8_decode_scalar(s, i + 1, ulen))
                             decoded_bytes = decoded_bytes + (ulen as i32)
                             i = i + 1 + ulen
                         else:
@@ -17109,16 +17117,13 @@ fn ci_concat_strings(s: &str):
                     i = i + 1
                     break
                 if (cc as i32) < 128:
-                    body_sb.push_byte(cc as u8)
+                    body_sb.push_char(cc as u32)
                     decoded_bytes = decoded_bytes + 1
                     i = i + 1
                 else:
                     let ulen = ci_utf8_seq_len(s, i)
                     if ulen > 0:
-                        var k: i64 = 0
-                        while k < ulen:
-                            body_sb.push_byte(s[i + k] as u8)
-                            k = k + 1
+                        body_sb.push_char(ci_utf8_decode_scalar(s, i, ulen))
                         decoded_bytes = decoded_bytes + (ulen as i32)
                         i = i + ulen
                     else:
@@ -17174,7 +17179,7 @@ fn ci_normalize_c_string_escapes(s: &str) -> str:
 
 // Whether a normalized quoted C string literal `"..."` contains a `\x80..\xFF`
 // escape or raw byte >= 0x80 that is not valid in a UTF-8 `str` literal (§29.7).
-pub fn ci_string_literal_has_non_ascii_hex(s: &str) -> bool:
+fn ci_string_literal_has_non_ascii_hex(s: &str) -> bool:
     let n = s.len()
     if n < 2 or s[0] != '"' or s[n - 1] != '"': return false
     var i: i64 = 1
@@ -17442,10 +17447,8 @@ fn ci_expand_macros_in_text_depth(session: i64, text: &str, depth: i32) -> str:
         let b = text[pos]
         if b == 34 or b == 39:
             let send = ci_matching_quote(text, pos) + 1
-            var k = pos
-            while k < send and k < tlen:
-                result.push_byte(text[k] as u8)
-                k = k + 1
+            let stop = if send < tlen: send else: tlen
+            result.push_str(text.slice(pos, stop))
             pos = send
             continue
         if ci_is_ident_start(b):
@@ -17483,8 +17486,17 @@ fn ci_expand_macros_in_text_depth(session: i64, text: &str, depth: i32) -> str:
                 result.push_str(ident)
             pos = end
         else:
-            result.push_byte(b as u8)
-            pos = pos + 1
+            if (b as i32) < 128:
+                result.push_char(b as u32)
+                pos = pos + 1
+            else:
+                let step = ci_utf8_seq_len(text, pos)
+                if step > 0:
+                    result.push_char(ci_utf8_decode_scalar(text, pos, step))
+                    pos = pos + step
+                else:
+                    result.push_char(0xFFFD)
+                    pos = pos + 1
     result.to_str()
 
 // The index of the closing parenthesis matching the one at `open`, -1 when
@@ -17537,10 +17549,8 @@ fn ci_substitute_fn_macro(session: i64, name: &str, args_text: &str) -> str:
         let b = body[pos]
         if b == 34 or b == 39:
             let close = ci_matching_quote(body, pos)
-            var k = pos
-            while k <= close and k < blen:
-                out.push_byte(body[k] as u8)
-                k = k + 1
+            let stop = if close + 1 < blen: close + 1 else: blen
+            out.push_str(body.slice(pos, stop))
             pos = close + 1
             continue
         if ci_is_ident_start(b):
@@ -17556,8 +17566,17 @@ fn ci_substitute_fn_macro(session: i64, name: &str, args_text: &str) -> str:
             if not replaced: out.push_str(ident)
             pos = end
             continue
-        out.push_byte(b as u8)
-        pos = pos + 1
+        if (b as i32) < 128:
+            out.push_char(b as u32)
+            pos = pos + 1
+        else:
+            let step = ci_utf8_seq_len(body, pos)
+            if step > 0:
+                out.push_char(ci_utf8_decode_scalar(body, pos, step))
+                pos = pos + step
+            else:
+                out.push_char(0xFFFD)
+                pos = pos + 1
     out.to_str()
 
 // The index of the quote closing the string or character literal opening
@@ -17742,8 +17761,18 @@ fn ci_expand_stringify_args(session: i64, args: &str):
                 result.push_str(ident)
             pos = end
         else:
-            result.push_byte(args[pos] as u8)
-            pos = pos + 1
+            let b = args[pos]
+            if (b as i32) < 128:
+                result.push_char(b as u32)
+                pos = pos + 1
+            else:
+                let step = ci_utf8_seq_len(args, pos)
+                if step > 0:
+                    result.push_char(ci_utf8_decode_scalar(args, pos, step))
+                    pos = pos + step
+                else:
+                    result.push_char(0xFFFD)
+                    pos = pos + 1
     result.to_str()
 
 // Try to expand a stringify macro call like XSTRING(MAJOR.MINOR DATE)
@@ -17943,14 +17972,14 @@ fn ci_translate_c_initializer_for_type(session: i64, init_src: &str, ty: &str):
     ci_translate_c_initializer_for_cursor_type(session, init_src, ty, -1, -1)
 
 fn ci_c_initializer_cast_type_is_void_ptr(cast_type: &str):
-    var compact_sb = StringBuilder.new()
+    var compact_bytes = []
     var i = 0
     while i < cast_type.len():
         let c = cast_type[i]
         if not ci_is_space(c):
-            compact_sb.push_byte(c as u8)
+            compact_bytes.push(c as u8)
         i = i + 1
-    let compact = compact_sb.to_str()
+    let compact = if compact_bytes.len() == 0: "" else: with_str_from_bytes(compact_bytes.as_ptr(), compact_bytes.len())
     compact == "void*" or compact == "constvoid*" or compact == "voidconst*" or compact == "volatilevoid*" or compact == "voidvolatile*" or compact == "constvolatilevoid*" or compact == "volatileconstvoid*"
 
 fn ci_c_initializer_is_null_pointer_cast(s: &str) -> bool:

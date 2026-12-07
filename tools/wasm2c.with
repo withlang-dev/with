@@ -210,7 +210,7 @@ fn hex_u32(v: u32) -> str:
     while true:
         let nib = ((v >> shift) & 15) as i64
         if nib != 0 or started:
-            sb.push_byte(digits[nib])
+            sb.push_char(digits[nib] as u32)
             started = true
         if shift == 0: break
         shift = shift - 4
@@ -225,7 +225,7 @@ fn hex_u64(v: u64) -> str:
     while true:
         let nib = ((v >> shift) & 15) as i64
         if nib != 0 or started:
-            sb.push_byte(digits[nib])
+            sb.push_char(digits[nib] as u32)
             started = true
         if shift == 0: break
         shift = shift - 4
@@ -245,7 +245,7 @@ fn sanitize_c_ident(name: &str) -> str:
         let is_alpha = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
         let is_digit = b >= 48 and b <= 57
         if is_alpha or is_digit or b == 95:
-            sb.push_byte(b as u8)
+            sb.push_char(b as u32)
         else:
             sb.push_str("_x")
             sb.push_str(hex_u8(b))
@@ -255,8 +255,8 @@ fn sanitize_c_ident(name: &str) -> str:
 
 // ── Binary reader ──────────────────────────────────────────────────────────
 
-type WasmReader:
-    data: str
+type WasmReader ephemeral:
+    data: []u8
     pos: i64
     end: i64
 
@@ -334,13 +334,15 @@ impl WasmReader:
         let len = read_leb_u32() as i64
         if pos + len > end:
             fail(f"name length {len} exceeds section bounds at byte {pos}")
-        var sb = StringBuilder.new()
+        var raw = []
         var k: i64 = 0
         while k < len:
-            sb.push_byte(data[pos + k] as u8)
+            raw.push(data[pos + k])
             k = k + 1
         pos = pos + len
-        sb.to_str()
+        match str.from_utf8(raw):
+            Ok(s) => s
+            Err(.InvalidAt(off)) => fail(f"invalid UTF-8 in wasm name at byte {pos - len + off}")
 
     mut fn skip(len: i64):
         if len < 0 or pos + len > end:
@@ -416,7 +418,7 @@ impl WasmReader:
 
 // ── Module decoder ─────────────────────────────────────────────────────────
 
-fn decode_module(bytes: &str) -> WasmModule:
+fn decode_module(bytes: []u8) -> WasmModule:
     if bytes.len() < 8:
         fail("input is shorter than the 8-byte WebAssembly header")
     var r = WasmReader { data: bytes, pos: 0, end: bytes.len() }
@@ -766,7 +768,7 @@ type Wasm2C:
     is_big_endian: bool
     header_source: str
     regen_cmd: str
-    bytes: str
+    bytes: List[u8]
     mod: WasmModule
     out: StringBuilder
 
@@ -1197,7 +1199,7 @@ impl Wasm2C:
         let res_count = mod.types[fn_tidx].results.len()
         let bstart = mod.bodies[func_i].start
         let bend = mod.bodies[func_i].end
-        var r = WasmReader { data: bytes, pos: bstart, end: bend }
+        var r = WasmReader { data: bytes[0..bytes.len()], pos: bstart, end: bend }
         var fg = func_gen_new()
 
         // 1. Parameters are locals 0..param_count-1.
@@ -1960,7 +1962,7 @@ impl Wasm2C:
 
 // ── Custom section stripper ────────────────────────────────────────────────
 
-fn strip_custom_sections(bytes: &str) -> str:
+fn strip_custom_sections(bytes: []u8) -> List[u8]:
     if bytes.len() < 8:
         fail("input is shorter than the 8-byte WebAssembly header")
     var r = WasmReader { data: bytes, pos: 0, end: bytes.len() }
@@ -1969,10 +1971,10 @@ fn strip_custom_sections(bytes: &str) -> str:
     let version = r.read_u32_le()
     if version != 1:
         fail(f"unsupported WebAssembly binary version {version} (expected 1)")
-    var sb = StringBuilder.new()
+    var out_bytes = []
     var k: i64 = 0
     while k < 8:
-        sb.push_byte(bytes[k] as u8)
+        out_bytes.push(bytes[k])
         k = k + 1
     while not r.at_end():
         let sec_start = r.pos
@@ -1984,10 +1986,10 @@ fn strip_custom_sections(bytes: &str) -> str:
         if sec_id != 0:
             var j = sec_start
             while j < sec_end:
-                sb.push_byte(bytes[j] as u8)
+                out_bytes.push(bytes[j])
                 j = j + 1
         r.pos = sec_end
-    sb.to_str()
+    out_bytes
 
 // ── Portable C99 WASI preview1 host runtime emitter ────────────────────────
 //
@@ -2851,7 +2853,7 @@ fn main:
         exit_code(1)
 
     let in_path = pos_args[0]
-    let read_res = read_file(in_path)
+    let read_res = read_bytes(in_path)
     let bytes = match read_res:
         Ok(b) => b
         Err(e) => fail("could not read " ++ in_path ++ ": " ++ e.message())
@@ -2860,7 +2862,7 @@ fn main:
 
     if strip_custom_path.len() > 0:
         let stripped = strip_custom_sections(bytes)
-        if write_file(strip_custom_path, stripped) != 0:
+        if write_bytes(strip_custom_path, stripped).is_err():
             fail("could not write stripped wasm: " ++ strip_custom_path)
         if check_only or pos_args.len() < 2:
             print(f"stripped: {in_path} -> {strip_custom_path} ({bytes.len()} -> {stripped.len()} bytes)")
@@ -2897,9 +2899,9 @@ fn main:
         tr.out.push_str("\n")
         tr.out.push_str(build_wasi_host_c(mod_prefix, true))
 
-    if write_file(out_path, tr.out.to_str()) != 0:
+    if write_file(out_path, tr.out.to_str()).is_err():
         fail("could not write output file: " ++ out_path)
 
     if emit_wasi_path.len() > 0:
-        if write_file(emit_wasi_path, build_wasi_host_c(mod_prefix, false)) != 0:
+        if write_file(emit_wasi_path, build_wasi_host_c(mod_prefix, false)).is_err():
             fail("could not write WASI host file: " ++ emit_wasi_path)

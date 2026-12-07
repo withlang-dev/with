@@ -6,16 +6,15 @@
 // compiler; all sixteen in one file took 127 s.
 use pre_d_build_runner
 use std.fs
-use std.string.StringBuilder
 
 fn exercise(method: &str, kind: &str, strict: bool):
     let label = f"binary_read_{method}_{kind}_{strict}"
     let root = p7_prepare_case(label, "binaryread")
-    var bytes = StringBuilder.new()
-    for byte in [0i32, 1, 10, 13, 26, 127, 128, 255]: bytes.push_byte(byte as u8)
-    let payload = if kind == "empty": "" else: bytes.to_str()
-    if kind == "binary" or kind == "empty": p7_write(root, "input.bin", payload)
-    if kind == "directory": assert(mkdir_p(root ++ "/input.bin") == 0)
+    var payload: List[u8] = []
+    if kind != "empty":
+        for byte in [0u8, 1, 10, 13, 26, 127, 128, 255]: payload.push(byte)
+    if kind == "binary" or kind == "empty": assert(write_bytes(root ++ "/input.bin", payload).is_ok())
+    if kind == "directory": assert(mkdir_p(root ++ "/input.bin").is_ok())
     p7_write(root, "out/result.bin", "preserve destination")
     var source = "use std.build\n\nfn action(ctx: ActionCtx) -> i32:\n"
     if method == "copy_file":
@@ -36,7 +35,9 @@ fn exercise(method: &str, kind: &str, strict: bool):
         assert(read_file(root ++ "/out/result.bin").unwrap() == "preserve destination")
     else:
         p7_assert_success(result, label)
-        assert(read_file(root ++ "/out/result.bin").unwrap() == payload)
+        let got = read_bytes(root ++ "/out/result.bin").unwrap()
+        assert(got.len() == payload.len())
+        for i in 0..payload.len(): assert(got[i] == payload[i])
 
 pub fn exercise_all(strict: bool, method: &str):
     for kind in ["missing", "directory", "empty", "binary"]:

@@ -54,7 +54,7 @@ impl SnapWriter:
     mut fn write_bool_list(xs: &List[bool]):
         write_len(xs.len())
         for v in xs:
-            sb.push_byte(if v: 1 as u8 else: 0 as u8)
+            buf.push(if v: 1 as u8 else: 0 as u8)
 
     mut fn write_map_i32_i32(m: &HashMap[i32, i32, Minted], key_is_sym: bool, val_is_sym: bool, base_syms: i32):
         var keys = []
@@ -561,11 +561,11 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     let payload = w.finish()
     let payload_hash = runtime_str_hash(payload)
     var hw = SnapWriter.with_capacity(64 + payload.len())
-    hw.sb.push_str(SEMA_PRELUDE_SNAP_MAGIC)
+    hw.write_raw_str(SEMA_PRELUDE_SNAP_MAGIC)
     hw.write_i32(SEMA_PRELUDE_SNAP_VERSION)
     hw.write_i64(payload.len())
     hw.write_i64(payload_hash)
-    hw.sb.push_str(payload)
+    hw.write_raw_str(payload)
     hw.finish()
 
 // ── Decode into a fresh Sema (after Sema.init) ───────────────────

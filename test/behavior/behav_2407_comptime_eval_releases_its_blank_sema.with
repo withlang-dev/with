@@ -13,7 +13,7 @@ fn main:
     let compiler = env("WITH_TEST_COMPILER")
     assert(compiler.len() > 0)
     let dir = f"out/tmp/comptime-blank-sema-{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     var src = "comptime fn twice(n: i32) -> i32: n + n\n\n"
     for i in 0..3000:
         src = src ++ f"fn filler_{i}(x: i32) -> i32: x + {i}\n"
@@ -21,7 +21,7 @@ fn main:
         src = src ++ f"const C_{i}: i32 = comptime twice({i})\n"
     src = src ++ "assert(C_399 == 798)\nassert(filler_7(1) == 8)\nprint(\"ok\")\n"
     let program = dir ++ "/many_evals.with"
-    assert(write_file(program, src) == 0)
+    assert(write_file(program, src).is_ok())
     let stdout_path = dir ++ "/stdout"
     let stderr_path = dir ++ "/stderr"
     let saved_limit = env("WITH_MEMORY_LIMIT_BYTES")
@@ -37,5 +37,5 @@ fn main:
     assert(not ran.timed_out)
     assert(ran.code == 0)
     assert(read_file(stdout_path).unwrap() == "ok\n")
-    assert(remove_tree(dir) == 0)
+    assert(remove_tree(dir).is_ok())
     print("ok")

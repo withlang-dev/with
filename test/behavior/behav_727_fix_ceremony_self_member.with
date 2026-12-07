@@ -12,7 +12,7 @@ fn main:
     let compiler = env("WITH_TEST_COMPILER")
     assert(compiler.len() > 0)
     let dir = f"out/tmp/fix-ceremony-self-member-727-{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
 
     let program = dir ++ "/main.with"
     let source =
@@ -54,7 +54,7 @@ fn main:
         "    let lbl = b.take_label()\n" ++
         "    let dl = lbl.doubled_len()\n" ++
         "    print(f\"{a} {c} {d} {e} {lbl} {b.label} {b.inner.text} {dl}\")\n"
-    assert(write_file(program, source) == 0)
+    assert(write_file(program, source).is_ok())
 
     // Baseline output before rewrite.
     let before_run = run_to_files(&[compiler, "run", program], dir ++ "/before.out", dir ++ "/before.err", 600000)

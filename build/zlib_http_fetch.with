@@ -1,6 +1,8 @@
+use std.collections
 use std.fs
 use std.net
 use std.process
+use std.string
 
 const ZLIB_MAX_DOWNLOAD_BYTES: i64 = 16 * 1024 * 1024
 
@@ -23,6 +25,15 @@ fn zlib_index_of(text: &str, needle: &str) -> i32:
         i = i + 1
     -1
 
+fn zlib_find_header_end(buf: &List[u8]) -> isize:
+    let n = buf.len()
+    var i: isize = 0
+    while i < n - 3:
+        if buf[i] == 13u8 and buf[i + 1] == 10u8 and buf[i + 2] == 13u8 and buf[i + 3] == 10u8:
+            return i
+        i += 1
+    -1
+
 fn http_host(url: &str) -> str:
     if not url.starts_with("http://"):
         return ""
@@ -41,7 +52,7 @@ fn http_path(url: &str) -> str:
         return "/"
     rest.slice(slash as i64, rest.len())
 
-fn http_get_body(url: &str) -> Result[str, str]:
+fn http_get_body(url: &str) -> Result[List[u8], str]:
     let host = http_host(url)
     let path = http_path(url)
     if host.len() == 0 or path.len() == 0:
@@ -53,21 +64,28 @@ fn http_get_body(url: &str) -> Result[str, str]:
     if send(fd, req) < req.len():
         let _close_send = socket_close(fd)
         return Err("could not send HTTP request")
-    var response = ""
+    var response = []
     while response.len() < ZLIB_MAX_DOWNLOAD_BYTES:
         let chunk = recv(fd, 65536)
         if chunk.len() == 0:
             break
-        response = response ++ chunk
+        for b in chunk:
+            response.push(b)
     let _close = socket_close(fd)
     if response.len() >= ZLIB_MAX_DOWNLOAD_BYTES:
         return Err("HTTP response exceeded maximum size")
-    if not response.starts_with("HTTP/1.1 200") and not response.starts_with("HTTP/1.0 200"):
-        return Err("HTTP server did not return 200")
-    let header_end = zlib_index_of(response, "\r\n\r\n")
+    let header_end = zlib_find_header_end(response)
     if header_end < 0:
         return Err("HTTP response did not contain a header terminator")
-    Ok(response.slice((header_end + 4) as i64, response.len()))
+    let header_text = str.from_utf8_lossy(response[0..header_end])
+    if not header_text.starts_with("HTTP/1.1 200") and not header_text.starts_with("HTTP/1.0 200"):
+        return Err("HTTP server did not return 200")
+    var body: List[u8] = List[u8].with_capacity((response.len() - header_end - 4) as i64)
+    var i = header_end + 4
+    while i < response.len():
+        body.push(response[i])
+        i += 1
+    Ok(body)
 
 fn main -> i32:
     let argv = args()
@@ -79,7 +97,7 @@ fn main -> i32:
             if body.len() == 0:
                 print("HTTP response body was empty")
                 return 1
-            if write_file(argv[2], body) != 0:
+            if write_bytes(argv[2], body).is_err():
                 print("could not write output archive")
                 return 1
         }

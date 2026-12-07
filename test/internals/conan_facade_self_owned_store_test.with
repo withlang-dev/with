@@ -19,9 +19,9 @@ fn main:
     let dep = root ++ "/dep"
     let src = root ++ "/src"
     let build = root ++ "/build"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
     var header = ""
     header = header ++ "typedef struct Handle Handle;\n"
     header = header ++ "Handle *handle_new(void);\n"
@@ -59,8 +59,8 @@ fn main:
     header = header ++ "void overwrite_free(Overwrite *o);\n"
     header = header ++ "void overwrite_replace(Overwrite *o);\n"
     header = header ++ "void overwrite_sync(Overwrite *o);\n"
-    assert(write_file(dep ++ "/include/ownstate.h", header) == 0)
-    assert(write_file(src ++ "/ownstate.h", header) == 0)
+    assert(write_file(dep ++ "/include/ownstate.h", header).is_ok())
+    assert(write_file(src ++ "/ownstate.h", header).is_ok())
 
     var unit = "#include <stdlib.h>\n#include \"ownstate.h\"\n"
     // 1. Positive: Handle owns `state` exclusively; freed by handle_free; never escapes.
@@ -167,10 +167,10 @@ fn main:
     unit = unit ++ "void overwrite_replace(Overwrite *o) { if (o) o->state = (struct OverwriteState *)malloc(sizeof(struct OverwriteState)); }\n"
     unit = unit ++ "void overwrite_sync(Overwrite *o) { if (o && o->state) o->state->owner = o; }\n"
 
-    assert(write_file(src ++ "/ownstate.c", unit) == 0)
+    assert(write_file(src ++ "/ownstate.c", unit).is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c ownstate.c\",\n  \"file\": \"ownstate.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"ownstate\"]}\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"ownstate\"]}\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file:///nonexistent-registry") == 0)
     conan_write_facade("ownstate", "1.0", dep, src, build)
     let report = read_file(dep ++ "/contract-report.txt") ?? ""

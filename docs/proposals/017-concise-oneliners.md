@@ -386,10 +386,15 @@ terminators the input used, or by NUL under `-0`. In-place editing is the
 one exception: it keeps each record's own terminator (§9). `print` is the
 ordinary `print`.
 
-**Failure.** Input that is not valid UTF-8, input that is not valid JSON
-where `json` was named, and any read or write error stop the program with a
-message naming the file and the position, and a non-zero exit status.
-Nothing is skipped or repaired silently.
+**Failure and `--lossy`.** Input that is not valid UTF-8, input that is not
+valid JSON where `json` was named, and any read or write error stop the program
+with a message naming the file and the position, and a non-zero exit status.
+Nothing is skipped or repaired silently. In default (strict) mode, invalid UTF-8
+on line `N` prints `error: invalid UTF-8 on line N (use --lossy to replace
+invalid bytes)` to standard error and exits 1 (a clean CLI error, not a panic).
+Passing `--lossy` opts in to replacing each ill-formed byte sequence with
+`U+FFFD` (`str.from_utf8_lossy`) so pipelines over mixed-encoding logs or
+binary-tainted text can proceed explicitly.
 
 ## 9. In-place editing
 
@@ -617,6 +622,7 @@ these, and each is tested as stated here:
 | `grep` | `grep` exits 1 when nothing matched. A With one-liner exits 0 unless it failed. |
 | `awk '{print $2, $1}'` | A tab between the parts, not a space. |
 | `jq` | `jq` yields `null` for a missing key or a wrong kind, where With stops the program. |
+| `grep`, `sed`, `awk`, `cut`, `tr`, `sort`, `uniq` (non-UTF-8 input) | POSIX byte-oriented tools pass arbitrary non-UTF-8 bytes through unchanged; With's `str` is strictly UTF-8, so one-liners reject invalid UTF-8 with exit 1 (`error: invalid UTF-8 on line N (use --lossy to replace invalid bytes)`). Pass `--lossy` to replace ill-formed sequences with `U+FFFD`. |
 
 ## 12. What this asks of the language and the library
 

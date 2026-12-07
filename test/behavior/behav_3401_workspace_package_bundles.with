@@ -39,7 +39,7 @@ fn main:
     let ws = p7_join(base, "ws_one")
     let ws2 = p7_join(base, "ws_relocated")
     let cache_dir = p7_join(base, "pkg_cache")
-    assert(mkdir_p(cache_dir) == 0)
+    assert(mkdir_p(cache_dir).is_ok())
 
     let leaf_v1 = "pub var LEAF_INIT_COUNT: i32 = 0\npub var INIT_LOG: str = init_leaf()\nvar PRIVATE_CALLS: i32 = 0\n\nfn init_leaf() -> str:\n    LEAF_INIT_COUNT += 1\n    \"leaf\"\n\nfn secret_scale() -> i32: 10\n\npub fn leaf_record(tag: &str) writes INIT_LOG:\n    INIT_LOG = INIT_LOG ++ \",\" ++ tag\n\npub fn leaf_tag(n: i32) -> i32: n * secret_scale()\n\npub fn leaf_value(x: i32):\n    PRIVATE_CALLS += 1\n    x * secret_scale()\n"
     let leaf_v2_private = "pub var LEAF_INIT_COUNT: i32 = 0\npub var INIT_LOG: str = init_leaf()\nvar PRIVATE_CALLS: i32 = 0\n\nfn init_leaf() -> str:\n    LEAF_INIT_COUNT += 1\n    \"leaf\"\n\nfn secret_scale() -> i32: 20\n\npub fn leaf_record(tag: &str) writes INIT_LOG:\n    INIT_LOG = INIT_LOG ++ \",\" ++ tag\n\npub fn leaf_tag(n: i32) -> i32: n * secret_scale()\n\npub fn leaf_value(x: i32):\n    PRIVATE_CALLS += 1\n    x * secret_scale()\n"
@@ -67,7 +67,7 @@ fn main:
     assert(mid_k1.len() == 64)
     assert(mid_b_k1.len() == 64)
     assert(not r1.stderr.contains(" app "))
-    assert(list_dir_text(p7_join(cache_dir, "app")).len() == 0)
+    assert((list_dir_text(p7_join(cache_dir, "app")) ?? "").len() == 0)
     assert(file_exists(p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.o")))
     assert(file_exists(p7_join(cache_dir, "mid/" ++ mid_k1 ++ "/bundle.o")))
     assert(file_exists(p7_join(cache_dir, "mid_b/" ++ mid_b_k1 ++ "/bundle.o")))
@@ -154,7 +154,7 @@ fn main:
             tampered = tampered ++ "source-sha 0000000000000000000000000000000000000000000000000000000000000000\n"
         else if line.len() > 0:
             tampered = tampered ++ line ++ "\n"
-    assert(write_file(leaf_man_path, tampered) == 0)
+    assert(write_file(leaf_man_path, tampered).is_ok())
     // Remove build-graph cache so `build.with` re-evaluates.
     let _rm_bg = remove_tree(p7_join(ws2, "out/.build-state"))
     let r7_bad = p7_run_without_out_dir(ws2, "d235-build-graph-mismatch", "build\0--graph\0")

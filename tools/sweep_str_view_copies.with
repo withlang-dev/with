@@ -98,7 +98,7 @@ for path in files:
         out = out.slice(0, name_end) ++ out.slice(e, out.len())
         count += 1
     if count > 0:
-        if write_file(path, out) != 0:
+        if write_file(path, out).is_err():
             eprint(f"sweep: cannot write {path}")
             exit_code(1)
         print(f"{path}: {count} removed")

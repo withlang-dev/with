@@ -111,7 +111,7 @@ if version.len() == 0:
     exit_code(2)
 var changed = 0
 var failed = 0
-for path in list_files_text(".github/workflows").split("\n"):
+for path in (list_files_text(".github/workflows") ?? "").split("\n"):
     if not path.ends_with(".yml"): continue
     let text = read_file(path) ?? ""
     let out = rewrite(path, text, lock)
@@ -119,7 +119,7 @@ for path in list_files_text(".github/workflows").split("\n"):
         failed = failed + 1
         continue
     if out != lf_text(text):
-        if write_file(path, out) != 0:
+        if write_file(path, out).is_err():
             eprint("could not write " ++ path)
             exit_code(1)
         print("bumped " ++ path)

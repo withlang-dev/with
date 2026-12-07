@@ -364,17 +364,21 @@ const _backend_eof_guard = 0
 
 fn backend_i32(n: i64) -> i32: n as i32
 
-fn backend_sb_u32_le(mut sb: StringBuilder, v: i32):
-    sb.push_byte((v & 0xff) as u8)
-    sb.push_byte(((v >> 8) & 0xff) as u8)
-    sb.push_byte(((v >> 16) & 0xff) as u8)
-    sb.push_byte(((v >> 24) & 0xff) as u8)
+fn backend_buf_push_str(mut buf: List[u8], s: &str):
+    for b in s.bytes():
+        buf.push(b)
 
-fn backend_sb_u32_be(mut sb: StringBuilder, v: i32):
-    sb.push_byte(((v >> 24) & 0xff) as u8)
-    sb.push_byte(((v >> 16) & 0xff) as u8)
-    sb.push_byte(((v >> 8) & 0xff) as u8)
-    sb.push_byte((v & 0xff) as u8)
+fn backend_buf_u32_le(mut buf: List[u8], v: i32):
+    buf.push((v & 0xff) as u8)
+    buf.push(((v >> 8) & 0xff) as u8)
+    buf.push(((v >> 16) & 0xff) as u8)
+    buf.push(((v >> 24) & 0xff) as u8)
+
+fn backend_buf_u32_be(mut buf: List[u8], v: i32):
+    buf.push(((v >> 24) & 0xff) as u8)
+    buf.push(((v >> 16) & 0xff) as u8)
+    buf.push(((v >> 8) & 0xff) as u8)
+    buf.push((v & 0xff) as u8)
 
 fn backend_ar_sym_le(a: &ArSymbol, b: &ArSymbol) -> bool:
     let cmp = ar_str_compare(a.name, b.name)
@@ -448,11 +452,11 @@ fn backend_pack_cgu_archive(output_path: &str, member_paths: &List[str]) -> bool
 
     let sorted = backend_sort_ar_symbols(all_symbols)
     if gnu_index:
-        var strtab = StringBuilder.with_capacity(sorted.len() * 32 + 64)
+        var strtab = List[u8].with_capacity(sorted.len() * 32 + 64)
         for sym in sorted:
-            strtab.push_str(sym.name)
-            strtab.push_byte(0 as u8)
-        let string_table = strtab.to_str()
+            backend_buf_push_str(strtab, sym.name)
+            strtab.push(0 as u8)
+        let string_table = if strtab.len() == 0: "" else: with_str_from_bytes(strtab.as_ptr(), strtab.len())
         let ranlib_count = backend_i32(sorted.len())
         let symtab_size: i64 = 4 + (ranlib_count as i64) * 4 + string_table.len()
 
@@ -475,41 +479,42 @@ fn backend_pack_cgu_archive(output_path: &str, member_paths: &List[str]) -> bool
             member_offsets.push(offset)
             offset = offset + ar_gnu_member_size(data.len())
 
-        var archive = StringBuilder.with_capacity(total_bytes + symtab_size + long_name_table.len() + 256)
-        archive.push_str("!<arch>\n")
-        archive.push_str(ar_gnu_member_header("/", symtab_size))
-        backend_sb_u32_be(archive, ranlib_count)
+        var archive = List[u8].with_capacity(total_bytes + symtab_size + long_name_table.len() + 256)
+        backend_buf_push_str(archive, "!<arch>\n")
+        backend_buf_push_str(archive, ar_gnu_member_header("/", symtab_size))
+        backend_buf_u32_be(archive, ranlib_count)
         for sym in sorted:
-            backend_sb_u32_be(archive, member_offsets[sym.member_index] as i32)
-        archive.push_str(string_table)
+            backend_buf_u32_be(archive, member_offsets[sym.member_index] as i32)
+        backend_buf_push_str(archive, string_table)
         if archive.len() % 2 != 0:
-            archive.push_byte('\n' as u8)
+            archive.push('\n' as u8)
         if long_name_table.len() > 0:
-            archive.push_str(ar_gnu_member_header("//", long_name_table.len()))
-            archive.push_str(long_name_table)
+            backend_buf_push_str(archive, ar_gnu_member_header("//", long_name_table.len()))
+            backend_buf_push_str(archive, long_name_table)
             if archive.len() % 2 != 0:
-                archive.push_byte('\n' as u8)
+                archive.push('\n' as u8)
         for (i, name) in member_names.enumerate():
             let data = member_data[i]
             let name_field = ar_gnu_member_name_field(name, long_name_offsets[i])
-            archive.push_str(ar_gnu_member_header(name_field, data.len()))
-            archive.push_str(data)
+            backend_buf_push_str(archive, ar_gnu_member_header(name_field, data.len()))
+            backend_buf_push_str(archive, data)
             if archive.len() % 2 != 0:
-                archive.push_byte('\n' as u8)
-        if runtime_write_file(output_path, archive.to_str()) != 0:
+                archive.push('\n' as u8)
+        let gnu_out = if archive.len() == 0: "" else: with_str_from_bytes(archive.as_ptr(), archive.len())
+        if runtime_write_file(output_path, gnu_out) != 0:
             runtime_eprint("error: archive: cannot write: " ++ output_path)
             return false
         return true
 
-    var strtab = StringBuilder.with_capacity(sorted.len() * 32 + 64)
+    var strtab = List[u8].with_capacity(sorted.len() * 32 + 64)
     let string_offsets = List[i32].with_capacity(sorted.len())
     for sym in sorted:
         string_offsets.push(backend_i32(strtab.len()))
-        strtab.push_str(sym.name)
-        strtab.push_byte(0 as u8)
+        backend_buf_push_str(strtab, sym.name)
+        strtab.push(0 as u8)
     while strtab.len() % 8 != 0:
-        strtab.push_byte(0 as u8)
-    let string_table = strtab.to_str()
+        strtab.push(0 as u8)
+    let string_table = if strtab.len() == 0: "" else: with_str_from_bytes(strtab.as_ptr(), strtab.len())
 
     let ranlib_count = backend_i32(sorted.len())
     let ranlib_array_size: i64 = (ranlib_count as i64) * 8
@@ -522,28 +527,29 @@ fn backend_pack_cgu_archive(output_path: &str, member_paths: &List[str]) -> bool
         member_offsets.push(offset)
         offset = offset + ar_member_size(name, member_data[i].len())
 
-    var archive = StringBuilder.with_capacity(total_bytes + symdef_content_size + 256)
-    archive.push_str("!<arch>\n")
-    archive.push_str(ar_member_header(symdef_name, symdef_content_size))
-    archive.push_str(ar_pad_right(symdef_name, backend_i32(ar_bsd_name_pad_len(symdef_name.len())), 0))
-    backend_sb_u32_le(archive, backend_i32(ranlib_array_size))
+    var archive = List[u8].with_capacity(total_bytes + symdef_content_size + 256)
+    backend_buf_push_str(archive, "!<arch>\n")
+    backend_buf_push_str(archive, ar_member_header(symdef_name, symdef_content_size))
+    backend_buf_push_str(archive, ar_pad_right(symdef_name, backend_i32(ar_bsd_name_pad_len(symdef_name.len())), 0))
+    backend_buf_u32_le(archive, backend_i32(ranlib_array_size))
     for (i, sym) in sorted.enumerate():
-        backend_sb_u32_le(archive, string_offsets[i])
-        backend_sb_u32_le(archive, backend_i32(member_offsets[sym.member_index]))
-    backend_sb_u32_le(archive, backend_i32(string_table.len()))
-    archive.push_str(string_table)
+        backend_buf_u32_le(archive, string_offsets[i])
+        backend_buf_u32_le(archive, backend_i32(member_offsets[sym.member_index]))
+    backend_buf_u32_le(archive, backend_i32(string_table.len()))
+    backend_buf_push_str(archive, string_table)
     while archive.len() % 8 != 0:
-        archive.push_byte(0 as u8)
+        archive.push(0 as u8)
 
     for (i, name) in member_names.enumerate():
         let data = member_data[i]
-        archive.push_str(ar_member_header(name, data.len()))
-        archive.push_str(ar_pad_right(name, backend_i32(ar_bsd_name_pad_len(name.len())), 0))
-        archive.push_str(data)
+        backend_buf_push_str(archive, ar_member_header(name, data.len()))
+        backend_buf_push_str(archive, ar_pad_right(name, backend_i32(ar_bsd_name_pad_len(name.len())), 0))
+        backend_buf_push_str(archive, data)
         while archive.len() % 8 != 0:
-            archive.push_byte(0 as u8)
+            archive.push(0 as u8)
 
-    if runtime_write_file(output_path, archive.to_str()) != 0:
+    let bsd_out = if archive.len() == 0: "" else: with_str_from_bytes(archive.as_ptr(), archive.len())
+    if runtime_write_file(output_path, bsd_out) != 0:
         runtime_eprint("error: archive: cannot write: " ++ output_path)
         return false
     true

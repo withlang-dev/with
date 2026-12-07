@@ -9,11 +9,11 @@ use std.fs
 fn main:
     let root = "out/tmp/behav_fs_remove_tree_read_only"
     let _before = remove_tree(root)
-    assert(mkdir_p(root ++ "/objects/ab") == 0)
-    assert(write_file(root ++ "/objects/ab/cdef", "blob") == 0)
-    assert(write_file(root ++ "/top.txt", "top") == 0)
-    assert(chmod(root ++ "/objects/ab/cdef", 0o444) == 0)
-    assert(chmod(root ++ "/top.txt", 0o444) == 0)
-    assert(remove_tree(root) == 0)
+    assert(mkdir_p(root ++ "/objects/ab").is_ok())
+    assert(write_file(root ++ "/objects/ab/cdef", "blob").is_ok())
+    assert(write_file(root ++ "/top.txt", "top").is_ok())
+    assert(chmod(root ++ "/objects/ab/cdef", 0o444).is_ok())
+    assert(chmod(root ++ "/top.txt", 0o444).is_ok())
+    assert(remove_tree(root).is_ok())
     assert(not file_exists(root ++ "/top.txt") and not file_exists(root ++ "/objects/ab/cdef"))
     print("ok")

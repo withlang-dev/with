@@ -13,7 +13,7 @@ for line in cases.split("\n"):
     let parts = line.split("\t")
     let want: str = parts[0]
     let payload: str = parts[1]
-    assert(write_file("out/guard-payload.json", payload) == 0)
+    assert(write_file("out/guard-payload.json", payload).is_ok())
     let got = run(&["sh", "-c", "with run tools/hooks/battery_guard.with < out/guard-payload.json 2>/dev/null"])
     n += 1
     if f"{got}" != want:

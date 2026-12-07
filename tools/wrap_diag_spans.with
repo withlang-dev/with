@@ -378,7 +378,7 @@ fn finalize_existing(path: &str) -> i32:
     text = text.replace("fn " ++ clone_fn ++ "(s: &str): unsafe { with_str_clone_ref(s) }", "fn " ++ clone_fn ++ "(s: &str): s ++ \"\"")
     text = text.replace("extern fn with_str_clone_ref(s: &str) -> str\n", "")
     text = ensure_decl(path, text)
-    if write_file(path ++ "", text) != 0: return -1
+    if write_file(path ++ "", text).is_err(): return -1
     print("finalized " ++ path)
     0
 
@@ -392,7 +392,7 @@ fn process_file(path: &str, sites: &List[Site], skips: &List[str], apply: i32) -
     if edit_count == 0 or apply == 0: return edit_count
     text = apply_edits(text, &plan)
     text = ensure_decl(path, text)
-    if write_file(path ++ "", text) != 0:
+    if write_file(path ++ "", text).is_err():
         print("wrap-diag-spans: write failed: " ++ path)
         return -1
     print("wrote " ++ path)

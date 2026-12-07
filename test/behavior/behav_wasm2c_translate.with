@@ -53,12 +53,6 @@ fn section(id: u8, payload: &List[u8]) -> List[u8]:
     out = append_bytes(out, payload)
     out
 
-fn bytes_to_str(bs: &List[u8]) -> str:
-    var sb = StringBuilder.new()
-    for b in bs:
-        sb.push_byte(b)
-    sb.to_str()
-
 fn wasm_header() -> List[u8]:
     [0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8]
 
@@ -84,7 +78,7 @@ fn encode_body(locals: &List[u8], code: &List[u8]) -> List[u8]:
 //       memory.copy, memory.fill, memory.grow, load/store, global.get/set
 //   f8: float_and_sat(x: f64) -> i64.trunc_sat_f64_s(f64.nearest(f64.max(x, -10.5)))
 //   f9: start_fn() -> sets global 0 = 42 at module init
-fn build_full_test_wasm() -> str:
+fn build_full_test_wasm() -> List[u8]:
     var w = wasm_header()
 
     // Section 1: Types
@@ -312,7 +306,7 @@ fn build_full_test_wasm() -> str:
     ]
     w = append_bytes(w, section(11u8, dsec))
 
-    bytes_to_str(w)
+    w
 
 fn main:
     let root = p7_repo_root()
@@ -328,7 +322,8 @@ fn main:
     let wasm_path = p7_join(case_dir, "suite.wasm")
     let c_path = p7_join(case_dir, "suite.c")
     let c_big_path = p7_join(case_dir, "suite_big.c")
-    assert(write_file(wasm_path, build_full_test_wasm()) == 0)
+    let full_wasm = build_full_test_wasm()
+    assert(write_bytes(wasm_path, full_wasm).is_ok())
 
     let chk = run_to_files_in(case_dir, &[tool_bin, wasm_path, "--check"], p7_join(case_dir, "chk.out"), p7_join(case_dir, "chk.err"))
     assert(chk.code == 0)
@@ -389,7 +384,7 @@ fn main:
         "    printf(\"all-pass\\n\");\n" ++
         "    return 0;\n" ++
         "}\n"
-    assert(write_file(driver_path, driver_src) == 0)
+    assert(write_file(driver_path, driver_src).is_ok())
 
     let exe_path = p7_join(case_dir, if os() == "Windows": "suite_native.exe" else: "suite_native")
     let cc_args = if os() == "Windows":
@@ -405,19 +400,21 @@ fn main:
 
     // 5. Verify loud failures (No Silent Fallbacks) on malformed wasm inputs.
     let bad_magic = p7_join(case_dir, "bad_magic.wasm")
-    assert(write_file(bad_magic, "not a wasm module") == 0)
+    assert(write_file(bad_magic, "not a wasm module").is_ok())
     let r1 = run_to_files_in(case_dir, &[tool_bin, bad_magic, "--check"], p7_join(case_dir, "r1.out"), p7_join(case_dir, "r1.err"))
     assert(r1.code != 0)
     assert((read_file(p7_join(case_dir, "r1.err")) ?? "").contains("missing \\0asm magic"))
 
     let bad_ver = p7_join(case_dir, "bad_ver.wasm")
-    assert(write_file(bad_ver, bytes_to_str([0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x02u8, 0x00u8, 0x00u8, 0x00u8])) == 0)
+    let bad_ver_bytes = [0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x02u8, 0x00u8, 0x00u8, 0x00u8]
+    assert(write_bytes(bad_ver, bad_ver_bytes).is_ok())
     let r2 = run_to_files_in(case_dir, &[tool_bin, bad_ver, "--check"], p7_join(case_dir, "r2.out"), p7_join(case_dir, "r2.err"))
     assert(r2.code != 0)
     assert((read_file(p7_join(case_dir, "r2.err")) ?? "").contains("unsupported WebAssembly binary version 2"))
 
     let bad_sec = p7_join(case_dir, "bad_sec.wasm")
-    assert(write_file(bad_sec, bytes_to_str([0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 99u8, 0u8])) == 0)
+    let bad_sec_bytes = [0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 99u8, 0u8]
+    assert(write_bytes(bad_sec, bad_sec_bytes).is_ok())
     let r3 = run_to_files_in(case_dir, &[tool_bin, bad_sec, "--check"], p7_join(case_dir, "r3.out"), p7_join(case_dir, "r3.err"))
     assert(r3.code != 0)
     assert((read_file(p7_join(case_dir, "r3.err")) ?? "").contains("unknown wasm section id 99"))
@@ -427,7 +424,7 @@ fn main:
     bad_op_bytes = append_bytes(bad_op_bytes, section(3u8, [1u8, 0u8]))
     bad_op_bytes = append_bytes(bad_op_bytes, section(10u8, [1u8, 3u8, 0u8, 0xFEu8, 0x0Bu8]))
     let bad_op = p7_join(case_dir, "bad_op.wasm")
-    assert(write_file(bad_op, bytes_to_str(bad_op_bytes)) == 0)
+    assert(write_bytes(bad_op, bad_op_bytes).is_ok())
     let r4 = run_to_files_in(case_dir, &[tool_bin, bad_op, p7_join(case_dir, "bad_op.c")], p7_join(case_dir, "r4.out"), p7_join(case_dir, "r4.err"))
     assert(r4.code != 0)
     assert((read_file(p7_join(case_dir, "r4.err")) ?? "").contains("unsupported wasm opcode 0xFE"))

@@ -34,7 +34,8 @@ fn client_worker() -> i32:
     if fd < 0: return 1
     set_timeout(fd, 2000)
     let _ = send(fd, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n")
-    let resp = recv(fd, 4096)
+    let resp_bytes = recv(fd, 4096)
+    let resp = str.from_utf8(resp_bytes).unwrap()
     socket_close(fd)
     if resp.contains("200 OK") and resp.contains("pong:/ping"):
         g_http_ok.store(1, Order.SeqCst)

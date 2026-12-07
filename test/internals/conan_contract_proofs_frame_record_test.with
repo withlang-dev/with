@@ -24,12 +24,12 @@ fn main:
     let dep = root ++ "/dep"
     let src = root ++ "/src"
     let build = root ++ "/build"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
     let header = "typedef struct Node { struct Node *child; int n; } Node;\ntypedef struct Pair { Node *a; Node *b; } Pair;\nint scratch(Node *n);\nint by_value(Pair p, Node *n);\nint through(Node *n);\nvoid keep_static(Node *n);\nvoid keep_in(Node *holder, Node *n);\nvoid keep_deep(Node *holder, Node *n);\nvoid copy_out(Pair *out, Node *n);\nPair give(Node *n);\nint by_address(Node *n);\n"
-    assert(write_file(dep ++ "/include/nodes.h", header) == 0)
-    assert(write_file(src ++ "/nodes.h", header) == 0)
+    assert(write_file(dep ++ "/include/nodes.h", header).is_ok())
+    assert(write_file(src ++ "/nodes.h", header).is_ok())
     var unit = "#include \"nodes.h\"\n"
     unit = unit ++ "int scratch(Node *n) { Pair work; work.a = n; work.b = 0; return work.a->n; }\n"
     unit = unit ++ "int by_value(Pair p, Node *n) { p.a = n; return p.a->n; }\n"
@@ -41,10 +41,10 @@ fn main:
     unit = unit ++ "Pair give(Node *n) { Pair work; work.a = n; work.b = 0; return work; }\n"
     unit = unit ++ "static int peek(const Pair *p) { return p->a->n; }\n"
     unit = unit ++ "int by_address(Node *n) { Pair work; work.a = n; work.b = 0; return peek(&work); }\n"
-    assert(write_file(src ++ "/nodes.c", unit) == 0)
+    assert(write_file(src ++ "/nodes.c", unit).is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c nodes.c\",\n  \"file\": \"nodes.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"nodes\"]}\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"nodes\"]}\n").is_ok())
     assert(set_env("WITH_REGISTRY", "file:///nonexistent-registry") == 0)
     conan_write_facade("nodes", "1.0", dep, src, build)
     let proofs = read_file(dep ++ "/contract-proofs.txt") ?? "<no contract-proofs.txt>"

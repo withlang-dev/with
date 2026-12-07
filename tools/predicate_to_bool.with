@@ -191,7 +191,7 @@ for path in files:
         decl = rebuilt
         out = out.slice(0, s) ++ decl ++ out.slice(e, out.len())
         decls += 1
-    if write_file(path, out) != 0:
+    if write_file(path, out).is_err():
         eprint(f"predicate_to_bool: cannot write {path}")
         exit_code(1)
 
@@ -248,7 +248,7 @@ for path in tracked:
                     changed = true
                     calls += 1
             at = close + 1
-    if changed and write_file(p, out) != 0:
+    if changed and write_file(p, out).is_err():
         eprint(f"predicate_to_bool: cannot write {p}")
         exit_code(1)
 print(f"rewrote {decls} declaration(s) to -> bool and {calls} call site(s); names: {rewritten.len()}")

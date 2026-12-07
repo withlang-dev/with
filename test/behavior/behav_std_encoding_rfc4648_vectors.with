@@ -82,7 +82,7 @@ fn ascii_lower(text: &str):
     var i: i64 = 0
     while i < text.len():
         let byte = text.byte_at(i)
-        out.push_byte((if byte >= 65 and byte <= 90: byte + 32 else: byte) as u8)
+        out.push_char((if byte >= 65 and byte <= 90: byte + 32 else: byte) as u32)
         i = i + 1
     out.to_str()
 

@@ -87,14 +87,14 @@ let with_bin = pos[0].to_owned()
 let out_dir = pos[1].to_owned()
 let source_dir = if pos.len() > 2: pos[2].to_owned() else: "test/compile_errors"
 let allowlist = if pos.len() > 3: pos[3].to_owned() else: "test/sema_order_allowlist.txt"
-assert(mkdir_p(out_dir) == 0)
+assert(mkdir_p(out_dir).is_ok())
 var allow = []
 for raw in read(allowlist).split("\n"):
     let line = raw.trim()
     if line.len() > 0 and not line.starts_with("#"):
         allow.push(line.to_owned())
 var all_sources = []
-for f in list_files_text(source_dir).split("\n"):
+for f in (list_files_text(source_dir) ?? "").split("\n"):
     if f.ends_with(".with"):
         all_sources.push(if f.starts_with(source_dir ++ "/") or f.starts_with("/"): f.to_owned() else: source_dir ++ "/" ++ base_name(f))
 all_sources = sort_strings(all_sources)
@@ -140,7 +140,7 @@ for si in 0..sources.len():
         if not allowed:
             unexpected = unexpected + 1
         report = report ++ (if allowed: "allowed " else: "DIFFERS ") ++ b ++ f" exit forward={forward_code} reverse={reverse_code}\n"
-assert(write_file(out_dir ++ "/report.txt", report) == 0)
+assert(write_file(out_dir ++ "/report.txt", report).is_ok())
 let scope = if sources.len() < total_sources: f" (sampled from {total_sources})" else: ""
 print(f"sema-order-check: {differing} of {sources.len()} fixtures{scope} differ under reverse body order, {unexpected} outside {allowlist}, {runner_failures} runner failures ({out_dir}/report.txt)")
 if unexpected != 0 or runner_failures != 0:

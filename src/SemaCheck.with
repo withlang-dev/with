@@ -14692,7 +14692,7 @@ fn sema_regex_hex_digit_value(ch: i32) -> i32:
     -1
 
 fn sema_regex_decode_literal_escapes(text: &str):
-    var out = StringBuilder.with_capacity(text.len())
+    var out = []
     let len = text.len()
     var i = 0
     while i < len:
@@ -14704,28 +14704,28 @@ fn sema_regex_decode_literal_escapes(text: &str):
                 let hi = sema_regex_hex_digit_value(text[i + 1])
                 let lo = sema_regex_hex_digit_value(text[i + 2])
                 if hi >= 0 and lo >= 0:
-                    out.push_byte((hi * 16 + lo) as u8)
+                    out.push((hi * 16 + lo) as u8)
                     i = i + 2
                 else:
-                    out.push_byte(esc as u8)
+                    out.push(esc as u8)
             else if esc == 110:
-                out.push_str("\n")
+                out.push(10 as u8)
             else if esc == 116:
-                out.push_str("\t")
+                out.push(9 as u8)
             else if esc == 114:
-                out.push_str("\r")
+                out.push(13 as u8)
             else if esc == 48:
-                out.push_byte(0 as u8)
+                out.push(0 as u8)
             else if esc == 92:
-                out.push_str("\\")
+                out.push(92 as u8)
             else if esc == 34:
-                out.push_str("\"")
+                out.push(34 as u8)
             else:
-                out.push_byte(esc as u8)
+                out.push(esc as u8)
         else:
-            out.push_byte(ch as u8)
+            out.push(ch as u8)
         i = i + 1
-    out.to_str()
+    if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len())
 
 impl Sema:
     mut fn validate_regex_literal(node: i32):
@@ -20295,7 +20295,7 @@ impl Sema:
             if chain.len() > 0:
                 let cc_name = pool_resolve(fn_sym)
                 let cc_msg = f"'{cc_name}' is not comptime-callable: it reaches " ++ chain ++ " (§17.1); a comptime fn may call only what runs at compile time"
-                if chain.contains("with_getenv"):
+                if chain.contains("with_getenv") or cc_name == "env":
                     emit_error_with_help(cc_msg, node, COMPTIME_ENV_HELP)
                 else:
                     emit_error(cc_msg, node)

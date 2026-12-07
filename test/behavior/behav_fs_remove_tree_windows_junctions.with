@@ -42,16 +42,16 @@ fn main:
         exit_code(2)
     let _clean = remove_tree(base)
     let keep = base ++ "\\keep"
-    assert(mkdir_p(keep) == 0)
-    assert(write_file(keep ++ "\\keep.txt", "must survive") == 0)
+    assert(mkdir_p(keep).is_ok())
+    assert(write_file(keep ++ "\\keep.txt", "must survive").is_ok())
 
     // A junction inside the tree: the tree goes, the target's files stay.
     let tree = base ++ "\\tree"
-    assert(mkdir_p(tree ++ "\\sub") == 0)
-    assert(write_file(tree ++ "\\sub\\plain.txt", "plain") == 0)
+    assert(mkdir_p(tree ++ "\\sub").is_ok())
+    assert(write_file(tree ++ "\\sub\\plain.txt", "plain").is_ok())
     junction(tree ++ "\\link", keep)
     assert(read_file(tree ++ "\\link\\keep.txt").unwrap() == "must survive")
-    assert(remove_tree(tree) == 0)
+    assert(remove_tree(tree).is_ok())
     assert(not file_exists(tree))
     assert(read_file(keep ++ "\\keep.txt").unwrap() == "must survive")
 
@@ -59,36 +59,36 @@ fn main:
     // the path ends.
     let link = base ++ "\\link"
     junction(link, keep)
-    assert(remove_tree(link) == 0)
+    assert(remove_tree(link).is_ok())
     assert(not file_exists(link))
     assert(read_file(keep ++ "\\keep.txt").unwrap() == "must survive")
     junction(link, keep)
-    assert(remove_tree(link ++ "\\") == 0)
+    assert(remove_tree(link ++ "\\").is_ok())
     assert(not file_exists(link))
     assert(read_file(keep ++ "\\keep.txt").unwrap() == "must survive")
 
     // Nested: a junction two levels down points at a directory that holds a
     // junction of its own. The walk enters neither target.
     let inner = base ++ "\\inner"
-    assert(mkdir_p(inner) == 0)
-    assert(write_file(inner ++ "\\inner.txt", "inner") == 0)
+    assert(mkdir_p(inner).is_ok())
+    assert(write_file(inner ++ "\\inner.txt", "inner").is_ok())
     let outer = base ++ "\\outer"
-    assert(mkdir_p(outer) == 0)
-    assert(write_file(outer ++ "\\outer.txt", "outer") == 0)
+    assert(mkdir_p(outer).is_ok())
+    assert(write_file(outer ++ "\\outer.txt", "outer").is_ok())
     junction(outer ++ "\\to-inner", inner)
     let nested = base ++ "\\nested"
-    assert(mkdir_p(nested ++ "\\a\\b") == 0)
-    assert(write_file(nested ++ "\\a\\b\\leaf.txt", "leaf") == 0)
+    assert(mkdir_p(nested ++ "\\a\\b").is_ok())
+    assert(write_file(nested ++ "\\a\\b\\leaf.txt", "leaf").is_ok())
     junction(nested ++ "\\a\\b\\to-outer", outer)
     assert(read_file(nested ++ "\\a\\b\\to-outer\\to-inner\\inner.txt").unwrap() == "inner")
-    assert(remove_tree(nested) == 0)
+    assert(remove_tree(nested).is_ok())
     assert(not file_exists(nested))
     assert(read_file(outer ++ "\\outer.txt").unwrap() == "outer")
     assert(read_file(outer ++ "\\to-inner\\inner.txt").unwrap() == "inner")
-    assert(remove_tree(outer) == 0)
+    assert(remove_tree(outer).is_ok())
     assert(not file_exists(outer))
     assert(read_file(inner ++ "\\inner.txt").unwrap() == "inner")
 
-    assert(remove_tree(base) == 0)
+    assert(remove_tree(base).is_ok())
     assert(not file_exists(base))
     print("ok")

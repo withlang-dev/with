@@ -1685,9 +1685,9 @@ pub fn run_cli_selfhost_one_liner_action(ctx: ActionCtx) -> i32:
     rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-e-uniq-count", bs_one_liner_args("-e", "let lines = stdin.lines()\nvar counts: HashMap[str, i32] = HashMap.new()\nfor l in lines: counts.insert(l.clone(), counts.get(l).unwrap_or(0) + 1)\nfor l in lines: if l == \"alpha 10 x\": print(f\"{l} {counts.get(l).unwrap_or(0)}\")"), parity_in, "alpha 10 x 2\nalpha 10 x 2")
     if rc != 0: return rc
     let parity_json = "{\"a\": 1, \"b\": {\"c\": \"hi\"}, \"xs\": [1, 2, 3]}\n"
-    rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-jq-scalar", bs_one_liner_args("-e", "use std.json\nprint(JsonDocument.parse(read_all()).root().field(\"a\").raw())"), parity_json, "1")
+    rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-jq-scalar", bs_one_liner_args("-e", "use std.json\nprint(JsonDocument.parse(read_all().unwrap()).root().field(\"a\").raw())"), parity_json, "1")
     if rc != 0: return rc
-    rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-jq-nested", bs_one_liner_args("-e", "use std.json\nprint(JsonDocument.parse(read_all()).root().field(\"b\").field(\"c\").raw())"), parity_json, "hi")
+    rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-jq-nested", bs_one_liner_args("-e", "use std.json\nprint(JsonDocument.parse(read_all().unwrap()).root().field(\"b\").field(\"c\").raw())"), parity_json, "hi")
     if rc != 0: return rc
 
     // #2015: a one-liner imports a std module beyond the ambient header, in
@@ -9613,7 +9613,7 @@ fn bs_check_build_w_generated_source(ctx: &ActionCtx, compiler_path: &str, base_
     // overflowed its stack walking that link on the next build. With a seed
     // carrying the fixed rt_symlink, ctx.fs().symlink is enough again.
     let link_root = ctx.project_info().project_root()
-    let link_program = "use std.fs\nassert(symlink(\"" ++ bs_abs(link_root, gen_link_other) ++ "\", \"" ++ bs_abs(link_root, bs_join(gen_link_dir, "out/gen")) ++ "\") == 0)\n"
+    let link_program = "use std.fs\nassert(symlink(\"" ++ bs_abs(link_root, gen_link_other) ++ "\", \"" ++ bs_abs(link_root, bs_join(gen_link_dir, "out/gen")) ++ "\").is_ok())\n"
     var link_args: List[str] = List.new()
     link_args.push("-e")
     link_args.push(link_program)
@@ -9629,7 +9629,7 @@ fn bs_check_build_w_generated_source(ctx: &ActionCtx, compiler_path: &str, base_
     // the case outputs on the next build until the stack overflowed (#811's
     // rt_file_mode fix). The link has served; remove it, a directory link by
     // RemoveDirectoryW on Windows, a file on POSIX.
-    let unlink_program = "use std.fs\nlet p = \"" ++ bs_abs(link_root, bs_join(gen_link_dir, "out/gen")) ++ "\"\nif remove_file(p) != 0: assert(remove_dir(p) == 0)\n"
+    let unlink_program = "use std.fs\nlet p = \"" ++ bs_abs(link_root, bs_join(gen_link_dir, "out/gen")) ++ "\"\nif remove_file(p).is_err(): assert(remove_dir(p).is_ok())\n"
     var unlink_args: List[str] = List.new()
     unlink_args.push("-e")
     unlink_args.push(unlink_program)

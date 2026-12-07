@@ -512,16 +512,18 @@ impl BundleEmitter:
             return "\"" ++ text ++ "\""
         let out = StringBuilder.new()
         out.push_str("\"")
+        var start: isize = 0
         for i in 0..text.len():
             let b = text[i]
             let escaped = bx_string_escape_byte(b)
             if escaped.len() > 0:
+                if i > start: out.push_str(text.slice(start, i))
                 out.push_str(escaped)
+                start = i + 1
             else if b < 32:
                 refuse(f"string constant holds control byte {b}, which has no literal spelling")
                 return ""
-            else:
-                out.push_byte(b as u8)
+        if start < text.len(): out.push_str(text.slice(start, text.len()))
         out.push_str("\"")
         out.to_str()
 

@@ -535,40 +535,41 @@ fn comptime_tool_split_nonempty_lines(text: &str):
     lines
 
 fn comptime_tar_zeroes(count: i64):
-    let out = StringBuilder.with_capacity(count)
+    if count <= 0: return ""
+    var out = List[u8].with_capacity(count)
     var i: i64 = 0
     while i < count:
-        out.push_byte(0 as u8)
+        out.push(0 as u8)
         i = i + 1
-    out.to_str()
+    with_str_from_bytes(out.as_ptr(), out.len())
 
 fn comptime_tar_padded_str(value: &str, width: i64) -> str:
     if value.len() > width:
         return ""
-    let out = StringBuilder.with_capacity(width)
+    if width <= 0: return ""
+    var out = List[u8].with_capacity(width)
     for i in 0..value.len():
-        out.push_byte(value[i] as u8)
+        out.push(value[i] as u8)
     var pad = value.len()
     while pad < width:
-        out.push_byte(0 as u8)
+        out.push(0 as u8)
         pad = pad + 1
-    out.to_str()
+    with_str_from_bytes(out.as_ptr(), out.len())
 
 fn comptime_tar_octal_digits(value: i64) -> str:
     if value == 0:
         return "0"
     var v = value
-    let rev = StringBuilder.new()
+    var rev = []
     while v > 0:
-        rev.push_byte((48 + (v % 8) as i32) as u8)
+        rev.push((48 + (v % 8) as i32) as u8)
         v = v / 8
-    let reversed = rev.to_str()
-    let out = StringBuilder.with_capacity(reversed.len())
-    var i = reversed.len()
+    var out = List[u8].with_capacity(rev.len())
+    var i = rev.len()
     while i > 0:
         i = i - 1
-        out.push_byte(reversed[i] as u8)
-    out.to_str()
+        out.push(rev[i])
+    with_str_from_bytes(out.as_ptr(), out.len())
 
 fn comptime_tar_octal_nul(value: i64, width: i64) -> str:
     if value < 0:
@@ -576,30 +577,30 @@ fn comptime_tar_octal_nul(value: i64, width: i64) -> str:
     let digits = comptime_tar_octal_digits(value)
     if digits.len() + 1 > width:
         return ""
-    let out = StringBuilder.with_capacity(width)
+    var out = List[u8].with_capacity(width)
     var pad = digits.len() + 1
     while pad < width:
-        out.push_byte(48 as u8)
+        out.push(48 as u8)
         pad = pad + 1
     for i in 0..digits.len():
-        out.push_byte(digits[i] as u8)
-    out.push_byte(0 as u8)
-    out.to_str()
+        out.push(digits[i] as u8)
+    out.push(0 as u8)
+    with_str_from_bytes(out.as_ptr(), out.len())
 
 fn comptime_tar_checksum_field(checksum: i64) -> str:
     let digits = comptime_tar_octal_digits(checksum)
     if digits.len() > 6:
         return ""
-    let out = StringBuilder.with_capacity(8)
+    var out = List[u8].with_capacity(8)
     var pad = digits.len()
     while pad < 6:
-        out.push_byte(48 as u8)
+        out.push(48 as u8)
         pad = pad + 1
     for i in 0..digits.len():
-        out.push_byte(digits[i] as u8)
-    out.push_byte(0 as u8)
-    out.push_byte(32 as u8)
-    out.to_str()
+        out.push(digits[i] as u8)
+    out.push(0 as u8)
+    out.push(32 as u8)
+    with_str_from_bytes(out.as_ptr(), out.len())
 
 fn comptime_tar_sum(data: &str):
     var sum: i64 = 0
@@ -616,10 +617,7 @@ fn comptime_gzip_deflate(data: &str) -> str:
     let bytes: List[u8] = List.with_capacity(data.len())
     for i in 0..data.len(): bytes.push(data[i] as u8)
     match compress_gzip(bytes):
-        .Ok(packed) =>
-            let out = StringBuilder.with_capacity(packed.len())
-            for packed_item in packed: out.push_byte(packed_item)
-            out.to_str()
+        .Ok(packed) => if packed.len() == 0: "" else: with_str_from_bytes(packed.as_ptr(), packed.len())
         .Err(_) => ""
 
 fn comptime_tar_entry_name(path: &str, directory: bool) -> str:
@@ -823,15 +821,15 @@ unsafe fn comptime_tar_ptr_block_is_zero(ptr: *const u8) -> bool:
     true
 
 unsafe fn comptime_tar_ptr_field_str(ptr: *const u8, offset: i64, width: i64) -> str:
-    let out = StringBuilder.new()
+    var out = []
     var i: i64 = 0
     while i < width:
         let b = comptime_tar_ptr_byte(ptr, offset + i)
         if b == 0:
-            return out.to_str()
-        out.push_byte(b as u8)
+            return if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len())
+        out.push(b as u8)
         i = i + 1
-    out.to_str()
+    if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len())
 
 unsafe fn comptime_tar_ptr_parse_octal(ptr: *const u8, offset: i64, width: i64) -> i64:
     var value: i64 = 0
@@ -885,7 +883,7 @@ unsafe fn comptime_tar_read_payload_text(fd: i32, size: i64) -> ComptimeTarPaylo
     let buf = with_alloc(buf_size)
     if buf as i64 == 0:
         return ComptimeTarPayloadText { ok: false, text: "" }
-    let out = StringBuilder.new()
+    var out = []
     var remaining = size
     while remaining > 0:
         let chunk = if remaining > buf_size: buf_size else: remaining
@@ -894,11 +892,11 @@ unsafe fn comptime_tar_read_payload_text(fd: i32, size: i64) -> ComptimeTarPaylo
             return ComptimeTarPayloadText { ok: false, text: "" }
         var i: i64 = 0
         while i < chunk:
-            out.push_byte(comptime_tar_ptr_byte(buf as *const u8, i) as u8)
+            out.push(comptime_tar_ptr_byte(buf as *const u8, i) as u8)
             i = i + 1
         remaining = remaining - chunk
     with_free(buf)
-    ComptimeTarPayloadText { ok: true, text: out.to_str() }
+    ComptimeTarPayloadText { ok: true, text: if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len()) }
 
 unsafe fn comptime_tar_extract_file_payload(fd: i32, resolved_file: &str, output_path: &str, size: i64) -> i32:
     let out_fd = comptime_open_path(resolved_file, COMPTIME_O_WRONLY | COMPTIME_O_CREAT | COMPTIME_O_TRUNC, 0o644)
@@ -2505,12 +2503,15 @@ impl ComptimeEvaluator:
             if reserve_string_bytes(node, bytes_value.extra_count) == 0:
                 return comptime_value_invalid()
             let builder = empty_string_builder_value(value.type_id, bytes_value.extra_count)
+            var raw = List[u8].with_capacity(bytes_value.extra_count)
             for i in 0..bytes_value.extra_count:
                 let elem = extra_value_at((bytes_value.extra_start + i))
                 if comptime_value_is_intlike(elem) == false:
                     fail(node, "StringBuilder bytes field must contain u8 values")
                     return comptime_value_invalid()
-                builders[builder.extra_start].push_byte(comptime_value_intlike(elem) as u8)
+                raw.push(comptime_value_intlike(elem) as u8)
+            if raw.len() > 0:
+                builders[builder.extra_start].push_str(with_str_from_bytes(raw.as_ptr(), raw.len()))
             return comptime_value_string_builder(builder.type_id, builder.extra_start, string_builder_len(builder))
         if bytes_value.kind == ComptimeValueKind.CV_INVALID:
             fail(node, "StringBuilder comptime value is missing its bytes field")
@@ -7904,20 +7905,20 @@ impl ComptimeEvaluator:
             if arg_values.len() != 0:
                 return fail(node, "with_getpid takes no arguments")
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), with_getpid()))
-        if fn_name == "with_fs_symlink":
+        if fn_name == "with_fs_symlink" or fn_name == "with_fs_symlink_errno":
             if arg_values.len() != 2:
-                return fail(node, "with_fs_symlink takes two arguments")
+                return fail(node, fn_name ++ " takes two arguments")
             let target = arg_values[0]
             let link_path = arg_values[1]
             if target.kind != ComptimeValueKind.CV_STR or link_path.kind != ComptimeValueKind.CV_STR:
-                return fail(node, "with_fs_symlink expects string arguments")
+                return fail(node, fn_name ++ " expects string arguments")
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), with_fs_symlink(target.text, link_path.text)))
-        if fn_name == "with_fs_remove_file":
+        if fn_name == "with_fs_remove_file" or fn_name == "with_fs_remove_file_errno":
             if arg_values.len() != 1:
-                return fail(node, "with_fs_remove_file takes one argument")
+                return fail(node, fn_name ++ " takes one argument")
             let path = arg_values[0]
             if path.kind != ComptimeValueKind.CV_STR:
-                return fail(node, "with_fs_remove_file argument must be a string")
+                return fail(node, fn_name ++ " argument must be a string")
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), with_fs_remove_file(path.text)))
         if fn_name == "with_sysinfo_os" or fn_name == "with_sysinfo_arch" or fn_name == "with_sysinfo_hostname":
             if arg_values.len() != 0:
@@ -8044,6 +8045,15 @@ impl ComptimeEvaluator:
             return fail(node, "cannot evaluate '" ++ fn_name ++ "' at comptime: an interface declaration has no body (D39)")
         if fn_node != 0:
             let fn_decl_path = decl_path(fn_node)
+            if fn_decl_path.ends_with("process.with") and fn_name == "env" and allow_runtime_calls != 0:
+                if arg_values.len() != 1:
+                    return fail(node, "env takes one argument")
+                let name = arg_values[0]
+                if name.kind != ComptimeValueKind.CV_STR:
+                    return fail(node, "env argument must be a string")
+                if strict_effects != 0:
+                    return fail(node, "environment variable '" ++ name.text ++ "' affects build output but is not a declared build input; use ctx.env_input(\"" ++ name.text ++ "\")")
+                return comptime_control_value(comptime_value_str(with_getenv_str(name.text)))
             if fn_decl_path.ends_with("string.with"):
                 if fn_name == "new" or fn_name == "with_capacity":
                     let result_type_from_node = resolve_string_builder_result_type(node)

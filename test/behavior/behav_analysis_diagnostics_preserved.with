@@ -9,7 +9,7 @@ fn main:
     let compiler = env("WITH_TEST_COMPILER")
     assert(compiler.len() > 0)
     let dir = f"out/tmp/analysis-diagnostics-{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     for reverse in [false, true]:
         var argv: List[str] = List.new()
         argv.push(compiler)
@@ -26,5 +26,5 @@ fn main:
         assert(report.contains("enforce_receiver_modes"))
         assert(report.contains("origin-node-file=0"))
         assert(report.contains("compilation failed"))
-    assert(remove_tree(dir) == 0)
+    assert(remove_tree(dir).is_ok())
     print("ok")

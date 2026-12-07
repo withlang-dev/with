@@ -159,7 +159,7 @@ use std.engines.bearssl.ssl_hs_client
 use std.engines.bearssl.ssl_hs_server
 use std.engines.bearssl.ssl_hashes
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
@@ -316,7 +316,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -491,7 +491,7 @@ unsafe fn br_ssl_engine_set_versions(__param_cc: *mut br_ssl_engine_context, __p
 }
 
 // contract: receiver-mut:br_ssl_engine_context,unproved:1:read only
-pub unsafe fn br_ssl_engine_set_suites(__param_cc: *mut br_ssl_engine_context, __param_suites: *const u16, __param_suites_num: u64) {
+pub unsafe fn br_ssl_engine_set_suites(__param_cc: *mut br_ssl_engine_context, __param_suites: *const u16, __param_suites_num: u64) -> Unit {
     if (((__param_suites_num as u64) *% (sizeof[u16]() as u64)) > (48 * (sizeof[u16]() as usize))) {
         (*__param_cc).br_ssl_engine_fail((1 as i32))
 
@@ -547,7 +547,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -681,7 +681,7 @@ unsafe fn br_ssl_engine_get_ecdsa(__param_cc: *mut br_ssl_engine_context) -> Opt
 }
 
 // contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_engine_set_buffer(__param_rc: *mut br_ssl_engine_context, __param_buf: *mut c_void, __param_buf_len: u64, __param_bidi: i32) {
+pub unsafe fn br_ssl_engine_set_buffer(__param_rc: *mut br_ssl_engine_context, __param_buf: *mut c_void, __param_buf_len: u64, __param_bidi: i32) -> Unit {
     if (__param_buf == null) {
         br_ssl_engine_set_buffers_bidi(__param_rc, null, (0 as u64), null, (0 as u64))
 
@@ -717,7 +717,7 @@ pub unsafe fn br_ssl_engine_set_buffer(__param_rc: *mut br_ssl_engine_context, _
 }
 
 // contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:3 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_engine_set_buffers_bidi(__param_rc: *mut br_ssl_engine_context, __param_ibuf: *mut c_void, __param_ibuf_len: u64, __param_obuf: *mut c_void, __param_obuf_len: u64) {
+pub unsafe fn br_ssl_engine_set_buffers_bidi(__param_rc: *mut br_ssl_engine_context, __param_ibuf: *mut c_void, __param_ibuf_len: u64, __param_obuf: *mut c_void, __param_obuf_len: u64) -> Unit {
     var __local_obuf = __param_obuf
     var __local_obuf_len = __param_obuf_len
     ((*__param_rc).iomode = ((3 as u8)))
@@ -1103,7 +1103,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1115,7 +1115,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1456,8 +1456,8 @@ pub unsafe fn br_ssl_engine_compute_master(__param_cc: *mut br_ssl_engine_contex
 
 }
 
-// contract: receiver-mut:br_ssl_engine_context,stored-unknown:4 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_engine_switch_cbc_in(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_mac_id: i32, __param_bc_impl: *const br_block_cbcdec_class_, __param_cipher_key_len: u64) {
+// contract: receiver-mut:br_ssl_engine_context,unproved:4:read only
+pub unsafe fn br_ssl_engine_switch_cbc_in(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_mac_id: i32, __param_bc_impl: *const br_block_cbcdec_class_, __param_cipher_key_len: u64) -> Unit {
     var __local_kb: List[u8] = [0; 192]
 
     var __local_cipher_key: *mut u8
@@ -1519,8 +1519,8 @@ pub unsafe fn br_ssl_engine_switch_cbc_in(__param_cc: *mut br_ssl_engine_context
 
 }
 
-// contract: unproved:0:compute_key_block may write through it,stored-unknown:4 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_engine_switch_cbc_out(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_mac_id: i32, __param_bc_impl: *const br_block_cbcenc_class_, __param_cipher_key_len: u64) {
+// contract: unproved:0:compute_key_block may write through it,unproved:4:read only
+pub unsafe fn br_ssl_engine_switch_cbc_out(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_mac_id: i32, __param_bc_impl: *const br_block_cbcenc_class_, __param_cipher_key_len: u64) -> Unit {
     var __local_kb: List[u8] = [0; 192]
 
     var __local_cipher_key: *mut u8
@@ -1580,8 +1580,8 @@ pub unsafe fn br_ssl_engine_switch_cbc_out(__param_cc: *mut br_ssl_engine_contex
 
 }
 
-// contract: receiver-mut:br_ssl_engine_context,stored-unknown:3 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_engine_switch_gcm_in(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_bc_impl: *const br_block_ctr_class_, __param_cipher_key_len: u64) {
+// contract: receiver-mut:br_ssl_engine_context,unproved:3:read only
+pub unsafe fn br_ssl_engine_switch_gcm_in(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_bc_impl: *const br_block_ctr_class_, __param_cipher_key_len: u64) -> Unit {
     var __local_kb: List[u8] = [0; 72]
 
     var __local_cipher_key: *mut u8
@@ -1609,8 +1609,8 @@ pub unsafe fn br_ssl_engine_switch_gcm_in(__param_cc: *mut br_ssl_engine_context
 
 }
 
-// contract: unproved:0:compute_key_block may write through it,stored-unknown:3 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_engine_switch_gcm_out(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_bc_impl: *const br_block_ctr_class_, __param_cipher_key_len: u64) {
+// contract: unproved:0:compute_key_block may write through it,unproved:3:read only
+pub unsafe fn br_ssl_engine_switch_gcm_out(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_bc_impl: *const br_block_ctr_class_, __param_cipher_key_len: u64) -> Unit {
     var __local_kb: List[u8] = [0; 72]
 
     var __local_cipher_key: *mut u8
@@ -1637,7 +1637,7 @@ pub unsafe fn br_ssl_engine_switch_gcm_out(__param_cc: *mut br_ssl_engine_contex
 }
 
 // contract: unproved:0:compute_key_block may write through it
-pub unsafe fn br_ssl_engine_switch_chapol_out(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32) {
+pub unsafe fn br_ssl_engine_switch_chapol_out(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32) -> Unit {
     var __local_kb: List[u8] = [0; 88]
 
     var __local_cipher_key: *mut u8
@@ -1663,8 +1663,8 @@ pub unsafe fn br_ssl_engine_switch_chapol_out(__param_cc: *mut br_ssl_engine_con
 
 }
 
-// contract: receiver-mut:br_ssl_engine_context,stored-unknown:3 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_engine_switch_ccm_in(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_bc_impl: *const br_block_ctrcbc_class_, __param_cipher_key_len: u64, __param_tag_len: u64) {
+// contract: receiver-mut:br_ssl_engine_context,unproved:3:read only
+pub unsafe fn br_ssl_engine_switch_ccm_in(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_bc_impl: *const br_block_ctrcbc_class_, __param_cipher_key_len: u64, __param_tag_len: u64) -> Unit {
     var __local_kb: List[u8] = [0; 72]
 
     var __local_cipher_key: *mut u8
@@ -1692,8 +1692,8 @@ pub unsafe fn br_ssl_engine_switch_ccm_in(__param_cc: *mut br_ssl_engine_context
 
 }
 
-// contract: unproved:0:compute_key_block may write through it,stored-unknown:3 — stores an argument; ownership not modeled
-pub unsafe fn br_ssl_engine_switch_ccm_out(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_bc_impl: *const br_block_ctrcbc_class_, __param_cipher_key_len: u64, __param_tag_len: u64) {
+// contract: unproved:0:compute_key_block may write through it,unproved:3:read only
+pub unsafe fn br_ssl_engine_switch_ccm_out(__param_cc: *mut br_ssl_engine_context, __param_is_client: i32, __param_prf_id: i32, __param_bc_impl: *const br_block_ctrcbc_class_, __param_cipher_key_len: u64, __param_tag_len: u64) -> Unit {
     var __local_kb: List[u8] = [0; 72]
 
     var __local_cipher_key: *mut u8
@@ -1764,7 +1764,7 @@ unsafe fn make_ready_out(__param_rc: *mut br_ssl_engine_context) {
 
 }
 
-unsafe fn engine_clearbuf(__param_rc: *mut br_ssl_engine_context) {
+unsafe fn engine_clearbuf(__param_rc: *mut br_ssl_engine_context) -> Unit {
     make_ready_in(__param_rc)
 
     make_ready_out(__param_rc)
@@ -1863,7 +1863,7 @@ unsafe fn recvrec_buf(__param_rc: *const br_ssl_engine_context, __param_len: *mu
 
 }
 
-unsafe fn recvrec_ack(__param_rc: *mut br_ssl_engine_context, __param_len: u64) {
+unsafe fn recvrec_ack(__param_rc: *mut br_ssl_engine_context, __param_len: u64) -> Unit {
     var __local_pbuf: *mut u8
 
     var __local_pbuf_len: u64
@@ -2027,7 +2027,7 @@ unsafe fn recvpld_buf(__param_rc: *const br_ssl_engine_context, __param_len: *mu
 
 }
 
-unsafe fn recvpld_ack(__param_rc: *mut br_ssl_engine_context, __param_len: u64) {
+unsafe fn recvpld_ack(__param_rc: *mut br_ssl_engine_context, __param_len: u64) -> Unit {
     ((*__param_rc).ixa = ((*__param_rc).ixa +% __param_len))
 
     if ((*__param_rc).ixa == (*__param_rc).ixb) {
@@ -2106,7 +2106,7 @@ unsafe fn sendpld_flush(__param_rc: *mut br_ssl_engine_context, __param_force: i
 
 }
 
-unsafe fn sendpld_ack(__param_rc: *mut br_ssl_engine_context, __param_len: u64) {
+unsafe fn sendpld_ack(__param_rc: *mut br_ssl_engine_context, __param_len: u64) -> Unit {
     var __ci_expr_logic_0: i32 = 0
 
     if ((*__param_rc).iomode == 3) {
@@ -2162,7 +2162,7 @@ unsafe fn sendrec_buf(__param_rc: *const br_ssl_engine_context, __param_len: *mu
 
 }
 
-unsafe fn sendrec_ack(__param_rc: *mut br_ssl_engine_context, __param_len: u64) {
+unsafe fn sendrec_ack(__param_rc: *mut br_ssl_engine_context, __param_len: u64) -> Unit {
     ((*__param_rc).oxa = ((*__param_rc).oxa +% __param_len))
 
     ((*__param_rc).oxb = (*__param_rc).oxa)
@@ -2220,7 +2220,7 @@ unsafe fn clear_encrypt(__param_cc: *mut br_sslrec_out_clear_context, __param_re
 
 }
 
-unsafe fn jump_handshake(__param_cc: *mut br_ssl_engine_context, __param_action: i32) {
+unsafe fn jump_handshake(__param_cc: *mut br_ssl_engine_context, __param_action: i32) -> Unit {
     var __local_action = __param_action
     while true {
         var __local_hlen_in: u64
@@ -2345,19 +2345,19 @@ impl br_ssl_engine_context {
 
     }
 
-    pub mut fn br_ssl_engine_sendapp_ack(__param_len: u64) {
+    pub mut fn br_ssl_engine_sendapp_ack(__param_len: u64) -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         unsafe { sendpld_ack(__param_cc, __param_len) }
 
     }
 
-    pub mut fn br_ssl_engine_recvapp_ack(__param_len: u64) {
+    pub mut fn br_ssl_engine_recvapp_ack(__param_len: u64) -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         unsafe { recvpld_ack(__param_cc, __param_len) }
 
     }
 
-    pub mut fn br_ssl_engine_sendrec_ack(__param_len: u64) {
+    pub mut fn br_ssl_engine_sendrec_ack(__param_len: u64) -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         unsafe { sendrec_ack(__param_cc, __param_len) }
 
@@ -2390,7 +2390,7 @@ impl br_ssl_engine_context {
 
     }
 
-    pub mut fn br_ssl_engine_recvrec_ack(__param_len: u64) {
+    pub mut fn br_ssl_engine_recvrec_ack(__param_len: u64) -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         var __local_buf: *mut u8
 
@@ -2444,7 +2444,7 @@ impl br_ssl_engine_context {
 
     }
 
-    pub mut fn br_ssl_engine_flush(__param_force: i32) {
+    pub mut fn br_ssl_engine_flush(__param_force: i32) -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         var __ci_expr_logic_0: i32 = 0
 
@@ -2460,7 +2460,7 @@ impl br_ssl_engine_context {
 
     }
 
-    pub mut fn br_ssl_engine_close() {
+    pub mut fn br_ssl_engine_close() -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         if (not unsafe { br_ssl_engine_closed((__param_cc as *const br_ssl_engine_context)) }) {
             unsafe { jump_handshake(__param_cc, (1 as i32)) }
@@ -2582,7 +2582,7 @@ impl br_ssl_engine_context {
 
     }
 
-    pub mut fn br_ssl_engine_flush_record() {
+    pub mut fn br_ssl_engine_flush_record() -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         if ((unsafe *__param_cc).hbuf_out != (unsafe *__param_cc).saved_hbuf_out) {
             unsafe { sendpld_ack(__param_cc, ((((((*__param_cc).hbuf_out as usize) -% ((*__param_cc).saved_hbuf_out as usize)) as i64) / (sizeof[u8]() as i64)) as u64)) }
@@ -2640,7 +2640,7 @@ impl br_ssl_engine_context {
 
     }
 
-    pub mut fn br_ssl_engine_hs_reset(__param_hsinit: unsafe extern "C" fn(*mut c_void) -> Unit, __param_hsrun: Option[unsafe extern "C" fn(*mut c_void) -> Unit]) {
+    pub mut fn br_ssl_engine_hs_reset(__param_hsinit: unsafe extern "C" fn(*mut c_void) -> Unit, __param_hsrun: Option[unsafe extern "C" fn(*mut c_void) -> Unit]) -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         unsafe { engine_clearbuf(__param_cc) }
 
@@ -2678,7 +2678,7 @@ impl br_ssl_engine_context {
 
     }
 
-    pub mut fn br_ssl_engine_switch_chapol_in(__param_is_client: i32, __param_prf_id: i32) {
+    pub mut fn br_ssl_engine_switch_chapol_in(__param_is_client: i32, __param_prf_id: i32) -> Unit {
         let __param_cc: *mut br_ssl_engine_context = self as *mut br_ssl_engine_context
         var __local_kb: List[u8] = [0; 88]
 
@@ -2710,3 +2710,12 @@ impl br_ssl_engine_context {
 }
 
 pub let br_sslrec_out_clear_vtable: br_sslrec_out_class_ = br_sslrec_out_class_ { context_size: (sizeof[br_sslrec_out_clear_context]() as usize), max_plaintext: Some((clear_max_plaintext as unsafe extern "C" fn(*const *const br_sslrec_out_class_, *mut u64, *mut u64) -> Unit)), encrypt: Some((clear_encrypt as unsafe extern "C" fn(*mut *const br_sslrec_out_class_, i32, u32, *mut c_void, *mut u64) -> *mut u8)) }
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}

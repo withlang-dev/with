@@ -98,7 +98,7 @@ pub unsafe fn tommy_array_get(__param_array: *mut tommy_array_struct, __param_po
 }
 
 // contract: receiver-mut:tommy_array_struct,stored-unknown:1 — stores an argument; ownership not modeled
-pub unsafe fn tommy_array_insert(__param_array: *mut tommy_array_struct, __param_element: *mut c_void) {
+pub unsafe fn tommy_array_insert(__param_array: *mut tommy_array_struct, __param_element: *mut c_void) -> Unit {
     var __local_pos: u64 = (*__param_array).count
 
     (*__param_array).tommy_array_grow((((__local_pos as u64) +% (1 as u64)) as u64))

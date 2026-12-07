@@ -14,7 +14,7 @@ use std.fs
 use std.process
 
 fn capture(argv: &List[str], name: &str) -> str:
-    assert(mkdir_p("out/stack-status") == 0)
+    assert(mkdir_p("out/stack-status").is_ok())
     let done = run_to_files_in(".", argv, f"out/stack-status/{name}.txt", f"out/stack-status/{name}.err")
     if done.code != 0: return ""
     read_file(f"out/stack-status/{name}.txt") ?? ""

@@ -14,7 +14,7 @@ fn main:
     p7_assert_success(p7_run(dir, "rss_configured", "build\0"), "explicit compiler-sized budget")
     // Changing only the budget must invalidate the previously successful
     // target. Failure must block its dependent and remain a failure on retry.
-    assert(remove_file(p7_join(dir, "out/consumer")) == 0)
+    assert(remove_file(p7_join(dir, "out/consumer")).is_ok())
     p7_write(dir, "build.with", rss_build_source(".rss_limit(1)"))
     for label in ["rss_too_small", "rss_too_small_again"]:
         let result = p7_run(dir, label, "build\0")

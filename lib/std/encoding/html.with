@@ -139,14 +139,18 @@ pub fn encode_entities(text: &str) -> str:
     if not needs_escape:
         return text.to_owned()
     let sb = StringBuilder.with_capacity(n + 16)
+    var start: i64 = 0
     i = 0
     while i < n:
         let b = text[i]
-        if b == 38: sb.push_str("&amp;")
-        else if b == 60: sb.push_str("&lt;")
-        else if b == 62: sb.push_str("&gt;")
-        else if b == 34: sb.push_str("&quot;")
-        else if b == 39: sb.push_str("&#39;")
-        else: sb.push_byte(b as u8)
+        if b == 38 or b == 60 or b == 62 or b == 34 or b == 39:
+            if i > start: sb.push_str(text.slice(start, i))
+            if b == 38: sb.push_str("&amp;")
+            else if b == 60: sb.push_str("&lt;")
+            else if b == 62: sb.push_str("&gt;")
+            else if b == 34: sb.push_str("&quot;")
+            else: sb.push_str("&#39;")
+            start = i + 1
         i = i + 1
+    if start < n: sb.push_str(text.slice(start, n))
     sb.to_str()

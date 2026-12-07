@@ -4,80 +4,158 @@
 // No c_import — all operations go through with_fs_* runtime functions
 // which are backed by rt_* platform calls.
 
+use std.collections
 use std.result
+use std.string
 use rt.rt_core
+
+/// A filesystem failure: either an OS error or invalid UTF-8 in text I/O.
+pub error IoError =
+    | Os(code: i32, path: str)
+    | InvalidUtf8(offset: i64, path: str)
+
+impl IoError:
+    /// Human-readable description of the error:
+    /// - `.Os(code, _)`: the platform's text, e.g. `No such file or directory (os error 2)`
+    /// - `.InvalidUtf8(offset, path)`: `invalid UTF-8 at byte {offset} in {path}`
+    pub fn message() -> str:
+        match self:
+            .Os(code, _) => with_os_error_text(code) ++ f" (os error {code})"
+            .InvalidUtf8(offset, path) => f"invalid UTF-8 at byte {offset} in {path}"
+
+fn fs_unit_result(rc: i32, path: &str) -> Result[Unit, IoError]:
+    if rc != 0:
+        let code = if rc < 0: 0 - rc else: rc
+        return Err(.Os(code, path.to_owned()))
+    Ok(())
+
+fn fs_split_nul_entries(raw: &List[u8]) -> List[List[u8]]:
+    var out = []
+    var start: i64 = 0
+    let n = raw.len()
+    var i: i64 = 0
+    while i < n:
+        if raw[i] == 0u8:
+            var entry = List[u8].with_capacity(i - start)
+            var j = start
+            while j < i:
+                entry.push(raw[j])
+                j += 1
+            out.push(entry)
+            start = i + 1
+        i += 1
+    out
+
+fn fs_nul_entries_to_text(raw: &List[u8], path: &str) -> Result[str, IoError]:
+    let n = raw.len()
+    if n == 0: return Ok("")
+    var joined = List[u8].with_capacity(n)
+    var i: i64 = 0
+    while i < n:
+        let b = raw[i]
+        joined.push(if b == 0u8: 10u8 else: b)
+        i += 1
+    match str.from_utf8(joined):
+        Ok(text) => Ok(text)
+        Err(.InvalidAt(offset)) => Err(.InvalidUtf8(offset, path.to_owned()))
 
 /// Check if a file exists at the given path.
 pub fn file_exists(path: &str) -> bool:
     with_fs_file_exists(path) != 0
 
-/// Remove a file. Returns 0 on success.
-pub fn remove_file(path: &str) -> i32:
-    with_fs_remove_file(path)
+/// Remove a file.
+pub fn remove_file(path: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_remove_file(path), path)
 
-/// Rename or move a file. Returns 0 on success.
-pub fn rename_file(old_path: &str, new_path: &str) -> i32:
-    with_fs_rename_file(old_path, new_path)
+/// Rename or move a file.
+pub fn rename_file(old_path: &str, new_path: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_rename_file(old_path, new_path), old_path)
 
-/// Create a directory (mode 0755). Returns 0 on success.
-pub fn create_dir(path: &str) -> i32:
-    with_fs_create_dir(path)
+/// Create a directory (mode 0755).
+pub fn create_dir(path: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_create_dir(path), path)
 
-/// Remove an empty directory. Returns 0 on success.
-pub fn remove_dir(path: &str) -> i32:
-    with_fs_remove_dir(path)
+/// Remove an empty directory.
+pub fn remove_dir(path: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_remove_dir(path), path)
 
-/// Remove a file or directory tree recursively. Returns 0 on success.
-pub fn remove_tree(path: &str) -> i32:
-    with_fs_remove_tree(path)
+/// Remove a file or directory tree recursively.
+pub fn remove_tree(path: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_remove_tree(path), path)
 
-/// Copy a file or directory tree recursively. Returns 0 on success.
-pub fn copy_tree(src: &str, dst: &str) -> i32:
-    with_fs_copy_tree(src, dst)
+/// Copy a file or directory tree recursively.
+pub fn copy_tree(src: &str, dst: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_copy_tree(src, dst), src)
 
-/// Create a symbolic link. Returns 0 on success.
-pub fn symlink(target: &str, link_path: &str) -> i32:
-    with_fs_symlink(target, link_path)
+/// Create a symbolic link.
+pub fn symlink(target: &str, link_path: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_symlink(target, link_path), link_path)
 
-/// List files recursively under a path as newline-separated paths.
-pub fn list_files_text(path: &str) -> str:
-    with_fs_list_files(path)
+/// List files recursively under a path as newline-separated UTF-8 paths.
+/// Returns `Err(.Os(...))` on OS error or `Err(.InvalidUtf8(...))` if any entry is not valid UTF-8.
+pub fn list_files_text(path: &str) -> Result[str, IoError]:
+    var raw = List[u8].new()
+    let rc = with_fs_list_files_raw(path, &raw mut raw as *mut u8)
+    if rc != 0:
+        return Err(.Os(if rc < 0: 0 - rc else: rc, path.to_owned()))
+    fs_nul_entries_to_text(raw, path)
 
-/// The names in a directory, newline-separated, without descending; "" when
-/// the path is not a directory.
-pub fn list_dir_text(path: &str) -> str:
-    with_fs_list_dir(path)
+/// List files recursively under a path as raw byte entries without claiming UTF-8.
+pub fn list_files_bytes(path: &str) -> Result[List[List[u8]], IoError]:
+    var raw = List[u8].new()
+    let rc = with_fs_list_files_raw(path, &raw mut raw as *mut u8)
+    if rc != 0:
+        return Err(.Os(if rc < 0: 0 - rc else: rc, path.to_owned()))
+    Ok(fs_split_nul_entries(raw))
 
-/// Write a string to a file, replacing its contents. Returns 0 on success.
-pub fn write_file(path: &str, data: &str) -> i32:
-    with_fs_write_file(path, data)
+/// The names in a directory, newline-separated, without descending.
+/// Returns `Err(.Os(...))` if the path cannot be opened as a directory, or
+/// `Err(.InvalidUtf8(...))` if any entry name is not valid UTF-8.
+pub fn list_dir_text(path: &str) -> Result[str, IoError]:
+    var raw = List[u8].new()
+    let rc = with_fs_list_dir_raw(path, &raw mut raw as *mut u8)
+    if rc != 0:
+        return Err(.Os(if rc < 0: 0 - rc else: rc, path.to_owned()))
+    fs_nul_entries_to_text(raw, path)
 
-/// A filesystem failure: the OS error number and the path it concerned.
-pub error IoError =
-    | Os(code: i32, path: str)
+/// The names in a directory as raw byte entries without descending or claiming UTF-8.
+pub fn list_dir_bytes(path: &str) -> Result[List[List[u8]], IoError]:
+    var raw = List[u8].new()
+    let rc = with_fs_list_dir_raw(path, &raw mut raw as *mut u8)
+    if rc != 0:
+        return Err(.Os(if rc < 0: 0 - rc else: rc, path.to_owned()))
+    Ok(fs_split_nul_entries(raw))
 
-impl IoError:
-    /// The platform's text for the error, in the spec's shape:
-    /// `No such file or directory (os error 2)`. The code is the platform's own
-    /// (an errno on POSIX, a Win32 error on Windows), and so is its text.
-    pub fn message() -> str:
-        match self:
-            .Os(code, _) => with_os_error_text(code) ++ f" (os error {code})"
+/// Write UTF-8 text to a file, replacing its contents.
+pub fn write_file(path: &str, data: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_write_file(path, data), path)
 
-/// Read an entire file. `Err` carries the OS error (a missing path, a
-/// directory, a permission failure, a short read); an empty file is `Ok("")`.
+/// Write raw bytes to a file, replacing its contents.
+pub fn write_bytes(path: &str, data: []u8) -> Result[Unit, IoError]:
+    let ptr: *const u8 = if data.len() > 0: data.as_ptr() else: null
+    fs_unit_result(with_fs_write_bytes(path, ptr, data.len()), path)
+
+/// Read an entire file as raw bytes without claiming UTF-8.
+pub fn read_bytes(path: &str) -> Result[List[u8], IoError]:
+    var out = List[u8].new()
+    let rc = with_fs_read_bytes_out(path, &raw mut out as *mut u8)
+    if rc != 0:
+        return Err(.Os(if rc < 0: 0 - rc else: rc, path.to_owned()))
+    Ok(out)
+
+/// Read an entire file as validated RFC 3629 UTF-8 text. `Err(.Os(...))`
+/// carries OS failures; `Err(.InvalidUtf8(offset, path))` reports invalid UTF-8;
+/// an empty file is `Ok("")`.
 pub fn read_file(path: &str) -> Result[str, IoError]:
-    var status: i32 = 0
-    let text = with_fs_read_file_status(path, &raw mut status as *mut i32)
-    if status != 0:
-        return Err(.Os(0 - status, path))
-    text
+    let bytes = read_bytes(path)?
+    match str.from_utf8(bytes):
+        Ok(text) => Ok(text)
+        Err(.InvalidAt(offset)) => Err(.InvalidUtf8(offset, path.to_owned()))
 
 /// Set a file's permission bits (a no-op where the platform has none).
-/// Returns 0 on success.
-pub fn chmod(path: &str, mode: i32) -> i32:
-    with_fs_chmod(path, mode)
+pub fn chmod(path: &str, mode: i32) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_chmod(path, mode), path)
 
-/// Create directories recursively (like mkdir -p). Returns 0 on success.
-pub fn mkdir_p(path: &str) -> i32:
-    with_fs_mkdir_p(path)
+/// Create directories recursively (like mkdir -p).
+pub fn mkdir_p(path: &str) -> Result[Unit, IoError]:
+    fs_unit_result(with_fs_mkdir_p(path), path)

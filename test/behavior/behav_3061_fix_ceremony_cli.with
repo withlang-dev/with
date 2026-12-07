@@ -10,7 +10,7 @@ fn main:
     let compiler = env("WITH_TEST_COMPILER")
     assert(compiler.len() > 0)
     let dir = f"out/tmp/fix-ceremony-help-{pid()}"
-    assert(mkdir_p(dir) == 0)
+    assert(mkdir_p(dir).is_ok())
     let help = run_to_files(&[compiler, "fix-ceremony", "--help"], dir ++ "/help.out", dir ++ "/help.err", 600000)
     assert(help.code == 0)
     let text = read_file(dir ++ "/help.out").unwrap()
@@ -20,7 +20,7 @@ fn main:
     assert(read_file(dir ++ "/bad.err").unwrap().contains("no option `--nope`"))
     // Item 8: a run of numbered constants is reported, never rewritten.
     let program = dir ++ "/kinds.with"
-    assert(write_file(program, "let KIND_A: i32 = 1\nlet KIND_B: i32 = 2\nlet KIND_C: i32 = 3\nlet OTHER: i32 = 9\n\nfn main:\n    print(KIND_A + KIND_B + KIND_C + OTHER)\n") == 0)
+    assert(write_file(program, "let KIND_A: i32 = 1\nlet KIND_B: i32 = 2\nlet KIND_C: i32 = 3\nlet OTHER: i32 = 9\n\nfn main:\n    print(KIND_A + KIND_B + KIND_C + OTHER)\n").is_ok())
     let report = run_to_files(&[compiler, "fix-ceremony", "--report", program], dir ++ "/report.out", dir ++ "/report.err", 600000)
     assert(report.code == 0)
     let listed = read_file(dir ++ "/report.out").unwrap()
@@ -31,7 +31,7 @@ fn main:
     // or an argument demands its type becomes the empty literal, and the
     // program still runs.
     let bag = dir ++ "/bag.with"
-    assert(write_file(bag, "use std.collections.HashMap\n\ntype Bag {\n    items: List[i32],\n    index: HashMap[str, i32],\n}\n\nfn total(xs: List[i32]) -> i32:\n    var s = 0\n    for x in xs: s = s + x\n    s\n\nfn main:\n    var b = Bag { items: List.new(), index: HashMap.new() }\n    b.items = List.new()\n    b.items.push(3)\n    b.index.insert(\"a\", 1)\n    print(total(List.new()) + total(b.items))\n") == 0)
+    assert(write_file(bag, "use std.collections.HashMap\n\ntype Bag {\n    items: List[i32],\n    index: HashMap[str, i32],\n}\n\nfn total(xs: List[i32]) -> i32:\n    var s = 0\n    for x in xs: s = s + x\n    s\n\nfn main:\n    var b = Bag { items: List.new(), index: HashMap.new() }\n    b.items = List.new()\n    b.items.push(3)\n    b.index.insert(\"a\", 1)\n    print(total(List.new()) + total(b.items))\n").is_ok())
     let applied = run_to_files(&[compiler, "fix-ceremony", "--apply", bag], dir ++ "/apply.out", dir ++ "/apply.err", 600000)
     assert(applied.code == 0)
     let after = read_file(bag).unwrap()
@@ -44,7 +44,7 @@ fn main:
     // literal tail, a widening, an `Option` demand, an early `return`, a
     // function that calls itself and a `pub` signature keep theirs.
     let rets = dir ++ "/rets.with"
-    assert(write_file(rets, "pub type P \{ n: i64, name: str, items: List[i64] }\n\nfn area(w: i64, h: i64) -> i64: w * h\n\nfn label(p: &P) -> str: p.name\n\nfn lit() -> i64: 1\n\nfn widened(x: i32) -> i64: x\n\nfn maybe(flag: bool) -> Option[i64]:\n    if flag: 1 else: None\n\nfn both(flag: bool, a: i64) -> i64:\n    if flag: return a\n    a + a\n\nfn fact(n: i64) -> i64:\n    if n <= 1: 1 else: n * fact(n - 1)\n\npub fn shown(w: i64) -> i64: w + w\n\nfn items_of(p: &P) -> List[i64]: p.items\n\nfn count(p: &P) -> isize: p.items.len()\n\nimpl P:\n    fn twice() -> i64: self.n + self.n\n    pub fn open() -> i64: self.n\n\nfn main:\n    let p = P \{ n: 3, name: \"p\", items: [1, 2] }\n    print(f\"\{area(2, 3)} \{label(p)} \{lit()} \{widened(4)} \{maybe(true) ?? 0} \{both(true, 5)} \{fact(4)} \{shown(2)} \{items_of(p).len()} \{count(p)} \{p.twice()} \{p.open()}\")\n") == 0)
+    assert(write_file(rets, "pub type P \{ n: i64, name: str, items: List[i64] }\n\nfn area(w: i64, h: i64) -> i64: w * h\n\nfn label(p: &P) -> str: p.name\n\nfn lit() -> i64: 1\n\nfn widened(x: i32) -> i64: x\n\nfn maybe(flag: bool) -> Option[i64]:\n    if flag: 1 else: None\n\nfn both(flag: bool, a: i64) -> i64:\n    if flag: return a\n    a + a\n\nfn fact(n: i64) -> i64:\n    if n <= 1: 1 else: n * fact(n - 1)\n\npub fn shown(w: i64) -> i64: w + w\n\nfn items_of(p: &P) -> List[i64]: p.items\n\nfn count(p: &P) -> isize: p.items.len()\n\nimpl P:\n    fn twice() -> i64: self.n + self.n\n    pub fn open() -> i64: self.n\n\nfn main:\n    let p = P \{ n: 3, name: \"p\", items: [1, 2] }\n    print(f\"\{area(2, 3)} \{label(p)} \{lit()} \{widened(4)} \{maybe(true) ?? 0} \{both(true, 5)} \{fact(4)} \{shown(2)} \{items_of(p).len()} \{count(p)} \{p.twice()} \{p.open()}\")\n").is_ok())
     let rets_run = run_to_files(&[compiler, "fix-ceremony", "--apply", rets], dir ++ "/rets.out", dir ++ "/rets.err", 600000)
     assert(rets_run.code == 0)
     let rets_after = read_file(rets).unwrap()
@@ -58,11 +58,11 @@ fn main:
     // and a function beside them that needs none still loses its own.
     let cycle = dir ++ "/cycle.with"
     let cycle_text = "fn ping(n: i64) -> i64: pong(n)\n\nfn pong(n: i64) -> i64: ping(n)\n\nfn area(w: i64, h: i64) -> i64: w * h\n\nfn main:\n    var keep = 0\n    keep = keep + area(2, 3)\n    if keep < 0: print(ping(1))\n    print(keep)\n"
-    assert(write_file(cycle, cycle_text) == 0)
+    assert(write_file(cycle, cycle_text).is_ok())
     let cycle_run = run_to_files(&[compiler, "fix-ceremony", "--apply", cycle], dir ++ "/cycle.out", dir ++ "/cycle.err", 600000)
     assert(cycle_run.code == 0)
     assert(read_file(cycle).unwrap() == cycle_text.replace("fn area(w: i64, h: i64) -> i64: w * h", "fn area(w: i64, h: i64): w * h"))
     let cycle_said = read_file(dir ++ "/cycle.out").unwrap()
     assert(cycle_said.contains("2 return type(s) kept as written") and cycle_said.contains("`ping`") and cycle_said.contains("`pong`"))
-    assert(remove_tree(dir) == 0)
+    assert(remove_tree(dir).is_ok())
     print("ok")

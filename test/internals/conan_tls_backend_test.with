@@ -117,7 +117,7 @@ fn main:
 
     let tmp = "out/tmp/conan_tls_backend_test"
     let _rm = remove_tree(tmp)
-    assert(mkdir_p(tmp) == 0)
+    assert(mkdir_p(tmp).is_ok())
     var mac_entry = lock_entry_none()
     mac_entry.name = "c.libcurl"
     mac_entry.source = "built"

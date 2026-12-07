@@ -10,8 +10,21 @@ use std.libc.fseek
 use std.libc.fread
 use std.libc.fclose
 use std.os
+use std.result
 use std.string.StringBuilder
 use std.zlib
+
+trait GitFsText:
+    fn git_fs_text(self: &Self) -> str
+
+impl GitFsText for str:
+    fn git_fs_text() -> str: self.to_owned()
+
+impl[E] GitFsText for Result[str, E]:
+    fn git_fs_text() -> str:
+        match self:
+            Ok(s) => s.to_owned()
+            Err(_) => ""
 
 pub type GitObject {
     pub kind: str,
@@ -26,7 +39,7 @@ pub type GitTreeEntry {
 }
 
 type GitPackIndex {
-    idx_bytes: str,
+    idx_bytes: List[u8],
     pack_path: str,
     obj_count: i64,
 }
@@ -112,23 +125,29 @@ fn hex40_to_bytes(hex: &str) -> List[u8]:
         i += 2
     out
 
-fn read_be_u32_str(s: &str, off: i64) -> u32:
+fn read_be_u32_bytes(s: &List[u8], off: i64) -> u32:
     let b0 = s[off] as u32
     let b1 = s[off + 1] as u32
     let b2 = s[off + 2] as u32
     let b3 = s[off + 3] as u32
     (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
 
-fn read_be_u64_str(s: &str, off: i64) -> i64:
-    let hi = read_be_u32_str(s, off) as i64
-    let lo = read_be_u32_str(s, off + 4) as i64
+fn read_be_u64_bytes(s: &List[u8], off: i64) -> i64:
+    let hi = read_be_u32_bytes(s, off) as i64
+    let lo = read_be_u32_bytes(s, off + 4) as i64
     (hi << 32) | lo
 
+fn list_slice_to_str(bytes: &List[u8], start: i64, end: i64) -> str:
+    if end <= start: return ""
+    var seg = List[u8].with_capacity(end - start)
+    var i = start
+    while i < end:
+        seg.push(bytes[i])
+        i += 1
+    with_str_from_bytes(seg.as_ptr(), seg.len())
+
 fn list_to_str(bytes: &List[u8]) -> str:
-    if bytes.len() == 0: return ""
-    var sb = StringBuilder.with_capacity(bytes.len())
-    for b in bytes: sb.push_byte(b)
-    sb.to_str()
+    list_slice_to_str(bytes, 0, bytes.len())
 
 fn str_to_bytes(s: &str) -> List[u8]:
     let out = []
@@ -223,6 +242,17 @@ impl Sha1:
                 pos = 0
             i += 1
 
+    mut fn update_bytes(bytes: &List[u8]):
+        var i = 0
+        while i < bytes.len():
+            buf[pos] = bytes[i]
+            pos += 1
+            total += 1
+            if pos == 64:
+                compress_block()
+                pos = 0
+            i += 1
+
     mut fn finish_hex() -> str:
         let bits = total * 8
         buf[pos] = 0x80 as u8
@@ -258,6 +288,41 @@ pub fn git_blob_sha1(content: &str) -> str:
     hasher.update(f"blob {content.len()}\0")
     hasher.update(content)
     hasher.finish_hex()
+
+fn git_blob_sha1_bytes(content: &List[u8]) -> str:
+    var hasher = Sha1.new()
+    hasher.update(f"blob {content.len()}\0")
+    hasher.update_bytes(content)
+    hasher.finish_hex()
+
+fn strip_crlf_bytes(content: &List[u8]) -> List[u8]:
+    var out: List[u8] = List.with_capacity(content.len())
+    var i: i64 = 0
+    while i < content.len():
+        if content[i] == 13u8 and i + 1 < content.len() and content[i + 1] == 10u8:
+            i += 1
+            continue
+        out.push(content[i])
+        i += 1
+    out
+
+fn read_file_all_bytes(path: &str) -> Option[List[u8]]:
+    let cpath = match path.to_cstring():
+        Ok(c) => c
+        Err(_) => return None
+    let stream = fopen(cpath.as_cstr().ptr(), c"rb".ptr)
+    if stream == null: return None
+    var buf = []
+    var raw: [u8; 16384] = [0 as u8; 16384]
+    while true:
+        let got = fread(&raw mut raw[0] as *mut c_void, 1, 16384, stream) as i64
+        if got <= 0: break
+        var i: i64 = 0
+        while i < got:
+            buf.push(raw[i])
+            i += 1
+    fclose(stream)
+    buf
 
 // ── File slice reading (for large .pack files) ──────────────────────────────
 
@@ -356,7 +421,7 @@ fn apply_git_delta(base: &List[u8], delta: &List[u8]) -> Option[List[u8]]:
     if out.len() != result_size: return None
     out
 
-fn compare_sha20(idx: &str, off: i64, target: &List[u8]) -> i32:
+fn compare_sha20(idx: &List[u8], off: i64, target: &List[u8]) -> i32:
     var i = 0
     while i < 20:
         let a = idx[off + i] as i32
@@ -369,8 +434,8 @@ fn find_in_pack_idx(pack: &GitPackIndex, target: &List[u8]) -> i64:
     let idx = &pack.idx_bytes
     if idx.len() < 1032: return -1
     let first = target[0] as i64
-    let lo_start = if first == 0: 0 else: read_be_u32_str(idx, 8 + (first - 1) * 4) as i64
-    let hi_end = read_be_u32_str(idx, 8 + first * 4) as i64
+    let lo_start = if first == 0: 0 else: read_be_u32_bytes(idx, 8 + (first - 1) * 4) as i64
+    let hi_end = read_be_u32_bytes(idx, 8 + first * 4) as i64
     let sha_table = 8 + 256 * 4
     var lo = lo_start
     var hi = hi_end
@@ -379,12 +444,12 @@ fn find_in_pack_idx(pack: &GitPackIndex, target: &List[u8]) -> i64:
         let cmp = compare_sha20(idx, sha_table + mid * 20, target)
         if cmp == 0:
             let off_table = sha_table + pack.obj_count * 20 + pack.obj_count * 4
-            let raw_off = read_be_u32_str(idx, off_table + mid * 4)
+            let raw_off = read_be_u32_bytes(idx, off_table + mid * 4)
             if (raw_off & 0x80000000 as u32) == 0:
                 return raw_off as i64
             let large_idx = (raw_off & 0x7fffffff as u32) as i64
             let large_table = off_table + pack.obj_count * 4
-            return read_be_u64_str(idx, large_table + large_idx * 8)
+            return read_be_u64_bytes(idx, large_table + large_idx * 8)
         else if cmp < 0:
             lo = mid + 1
         else:
@@ -420,20 +485,20 @@ fn pack_type_name(kind_id: i32) -> str:
 fn load_pack_indices(common_dir: &str) -> List[GitPackIndex]:
     let pack_dir = path_join(common_dir, "objects/pack")
     let out = []
-    let names = list_dir_text(pack_dir)
+    let names = list_dir_text(pack_dir).git_fs_text()
     if names.len() == 0: return out
     for name in names.split("\n"):
         if not name.ends_with(".idx"): continue
         let idx_path = path_join(pack_dir, name)
         let pack_path = idx_path.slice(0, idx_path.len() - 4) ++ ".pack"
         if not file_exists(pack_path): continue
-        let idx_bytes = match read_file(idx_path):
-            Ok(b) => b
-            Err(_) => continue
+        let idx_bytes = match read_file_all_bytes(idx_path):
+            Some(b) => b
+            None => continue
         if idx_bytes.len() < 1032: continue
         if idx_bytes[0] != 255 or idx_bytes[1] != 116 or idx_bytes[2] != 79 or idx_bytes[3] != 99: continue
-        if read_be_u32_str(idx_bytes, 4) != 2: continue
-        let obj_count = read_be_u32_str(idx_bytes, 8 + 255 * 4) as i64
+        if read_be_u32_bytes(idx_bytes, 4) != 2: continue
+        let obj_count = read_be_u32_bytes(idx_bytes, 8 + 255 * 4) as i64
         out.push(GitPackIndex { idx_bytes, pack_path, obj_count })
     out
 
@@ -609,10 +674,9 @@ impl GitRepo:
         if depth > 64 or not is_hex40(sha): return None
         let loose_path = path_join(common_dir, "objects/" ++ sha.slice(0, 2) ++ "/" ++ sha.slice(2, 40))
         if file_exists(loose_path):
-            let raw = match read_file(loose_path):
-                Ok(r) => r
-                Err(_) => return None
-            let raw_bytes = str_to_bytes(raw)
+            let raw_bytes = match read_file_all_bytes(loose_path):
+                Some(r) => r
+                None => return None
             let inflated = match decompress(raw_bytes):
                 Ok(d) => d
                 Err(_) => return None
@@ -632,17 +696,13 @@ impl GitRepo:
                     break
                 j += 1
             if sp <= 0: return None
-            var kind_sb = StringBuilder.with_capacity(sp)
-            var k = 0
-            while k < sp:
-                kind_sb.push_byte(inflated[k])
-                k += 1
+            let kind = list_slice_to_str(inflated, 0, sp)
             let body = []
             var m = nul + 1
             while m < inflated.len():
                 body.push(inflated[m])
                 m += 1
-            return GitObject { kind: kind_sb.to_str(), data: body }
+            return GitObject { kind, data: body }
         let target = hex40_to_bytes(sha)
         for pack in packs:
             let off = find_in_pack_idx(pack, target)
@@ -700,24 +760,15 @@ impl GitRepo:
             var sp = pos
             while sp < data.len() and data[sp] != ' ': sp += 1
             if sp >= data.len(): return None
-            var mode_sb = StringBuilder.with_capacity(6)
-            var m = pos
-            while m < sp:
-                mode_sb.push_byte(data[m])
-                m += 1
-            let raw_mode = mode_sb.to_str()
+            let raw_mode = list_slice_to_str(data, pos, sp)
             let mode = if raw_mode.len() == 5: "0" ++ raw_mode else: raw_mode
             var nul = sp + 1
             while nul < data.len() and data[nul] != 0: nul += 1
             if nul + 21 > data.len(): return None
-            var name_sb = StringBuilder.with_capacity(nul - sp - 1)
-            var n = sp + 1
-            while n < nul:
-                name_sb.push_byte(data[n])
-                n += 1
+            let name = list_slice_to_str(data, sp + 1, nul)
             let entry_sha = list_bytes_to_hex(data, nul + 1, 20)
             let entry_kind = if mode == "040000": "tree" else if mode == "160000": "commit" else: "blob"
-            entries.push(GitTreeEntry { mode, kind: entry_kind, sha: entry_sha, name: name_sb.to_str() })
+            entries.push(GitTreeEntry { mode, kind: entry_kind, sha: entry_sha, name })
             pos = nul + 21
         entries
 
@@ -769,14 +820,14 @@ impl GitRepo:
 
     fn read_index_entries() -> Option[List[GitIndexEntry]]:
         let idx_path = path_join(git_dir, "index")
-        let raw = match read_file(idx_path):
-            Ok(b) => b
-            Err(_) => return None
+        let raw = match read_file_all_bytes(idx_path):
+            Some(b) => b
+            None => return None
         if raw.len() < 12: return None
         if raw[0] != 'D' or raw[1] != 'I' or raw[2] != 'R' or raw[3] != 'C': return None
-        let version = read_be_u32_str(raw, 4)
+        let version = read_be_u32_bytes(raw, 4)
         if version < 2 or version > 4: return None
-        let count = read_be_u32_str(raw, 8) as i64
+        let count = read_be_u32_bytes(raw, 8) as i64
         let entries = []
         var pos: i64 = 12
         var prev_path = ""
@@ -784,8 +835,8 @@ impl GitRepo:
         while idx < count:
             let entry_start = pos
             if pos + 62 > raw.len(): return None
-            let stat_size = read_be_u32_str(raw, pos + 36) as i64
-            let sha = bytes_to_hex_slice(raw, pos + 40, 20)
+            let stat_size = read_be_u32_bytes(raw, pos + 36) as i64
+            let sha = list_bytes_to_hex(raw, pos + 40, 20)
             let flags = ((raw[pos + 60] as u32) << 8) | (raw[pos + 61] as u32)
             let extended = (flags & 0x4000 as u32) != 0
             pos += 62
@@ -808,13 +859,13 @@ impl GitRepo:
                 if nul >= raw.len(): return None
                 let keep = prev_path.len() - strip
                 if keep < 0: return None
-                path = prev_path.slice(0, keep) ++ raw.slice(pos, nul)
+                path = prev_path.slice(0, keep) ++ list_slice_to_str(raw, pos, nul)
                 pos = nul + 1
             else:
                 var nul = pos
                 while nul < raw.len() and raw[nul] != 0: nul += 1
                 if nul >= raw.len(): return None
-                path = raw.slice(pos, nul)
+                path = list_slice_to_str(raw, pos, nul)
                 let entry_len = (nul - entry_start) + 1
                 let rem = entry_len % 8
                 let pad = if rem == 0: 0 else: 8 - rem
@@ -846,11 +897,11 @@ impl GitRepo:
                     if hsha != entry.sha: return Ok(false)
                 None => return Ok(false)
             let disk_path = path_join(root, entry.path)
-            let content = match read_file(disk_path):
-                Ok(c) => c
-                Err(_) => return Ok(false)
-            if git_blob_sha1(content) != entry.sha:
-                if is_win and content.len() == entry.stat_size and git_blob_sha1(content.replace("\r\n", "\n")) == entry.sha:
+            let content = match read_file_all_bytes(disk_path):
+                Some(c) => c
+                None => return Ok(false)
+            if git_blob_sha1_bytes(content) != entry.sha:
+                if is_win and content.len() == entry.stat_size and git_blob_sha1_bytes(strip_crlf_bytes(content)) == entry.sha:
                     continue
                 return Ok(false)
         for (hpath, _) in head_blobs:
@@ -972,22 +1023,21 @@ type PathWalker {
 impl PathWalker:
     mut fn walk(root: &str, rel_dir: &str, rules: &List[IgnoreRule], suffix: &str):
         let full_dir = if rel_dir.len() == 0: root.to_owned() else: path_join(root, rel_dir)
-        let listing = list_dir_text(full_dir)
+        let listing = list_dir_text(full_dir).git_fs_text()
         if listing.len() == 0: return
         for name in listing.split("\n"):
             if name.len() == 0 or name == "." or name == "..": continue
             let rel = if rel_dir.len() == 0: name.to_owned() else: rel_dir ++ "/" ++ name
             let full = path_join(root, rel)
-            let sub = list_dir_text(full)
+            let sub = list_dir_text(full).git_fs_text()
             if sub.len() > 0:
                 if is_ignored_path(rel, true, rules): continue
                 walk(root, rel, rules, suffix)
             else:
                 if is_ignored_path(rel, false, rules): continue
                 if suffix.len() == 0 or rel.ends_with(suffix):
-                    match read_file(full):
-                        Ok(_) => files.push(rel)
-                        Err(_) => continue
+                    if file_exists(full):
+                        files.push(rel)
 
 fn walk_worktree_files(root: &str, rules: &List[IgnoreRule]) -> List[str]:
     var walker = PathWalker { files: [] }

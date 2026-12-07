@@ -16,18 +16,18 @@ fn draft(root: &str, facts: &str, extra_source: &str) -> str:
     let src = root ++ "/src"
     let build = root ++ "/build"
     let registry = root ++ "/registry"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
-    assert(mkdir_p(registry ++ "/registry/c/traced") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/traced").is_ok())
     let header = "typedef struct handle handle;\ntypedef void (*trace_fn)(handle *h, const char *text);\nhandle *handle_new(void);\nvoid handle_free(handle *h);\nvoid handle_set_trace(handle *h, trace_fn f);\nint handle_run(handle *h);\nvoid handle_reset(handle *h);\nhandle *handle_dup(const handle *h);\n"
-    assert(write_file(dep ++ "/include/traced.h", header) == 0)
-    assert(write_file(src ++ "/traced.h", header) == 0)
-    assert(write_file(src ++ "/traced.c", "#include <stdlib.h>\n#include \"traced.h\"\nstruct handle { trace_fn trace; int n; };\nhandle *handle_new(void) { handle *h = malloc(sizeof(handle)); if (!h) return 0; h->trace = 0; h->n = 0; return h; }\nvoid handle_free(handle *h) { free(h); }\nvoid handle_set_trace(handle *h, trace_fn f) { h->trace = f; }\nint handle_run(handle *h) { if (h->trace) h->trace(h, \"run\"); h->n = h->n + 1; return h->n; }\nvoid handle_reset(handle *h) { h->trace = 0; h->n = 0; }\nhandle *handle_dup(const handle *h) { handle *d = malloc(sizeof(handle)); if (!d) return 0; *d = *h; return d; }\n" ++ extra_source) == 0)
+    assert(write_file(dep ++ "/include/traced.h", header).is_ok())
+    assert(write_file(src ++ "/traced.h", header).is_ok())
+    assert(write_file(src ++ "/traced.c", "#include <stdlib.h>\n#include \"traced.h\"\nstruct handle { trace_fn trace; int n; };\nhandle *handle_new(void) { handle *h = malloc(sizeof(handle)); if (!h) return 0; h->trace = 0; h->n = 0; return h; }\nvoid handle_free(handle *h) { free(h); }\nvoid handle_set_trace(handle *h, trace_fn f) { h->trace = f; }\nint handle_run(handle *h) { if (h->trace) h->trace(h, \"run\"); h->n = h->n + 1; return h->n; }\nvoid handle_reset(handle *h) { h->trace = 0; h->n = 0; }\nhandle *handle_dup(const handle *h) { handle *d = malloc(sizeof(handle)); if (!d) return 0; *d = *h; return d; }\n" ++ extra_source).is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c traced.c\",\n  \"file\": \"traced.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"traced\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/traced/facts.with", "facts traced:\n" ++ facts) == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"traced\"]}\n").is_ok())
+    assert(write_file(registry ++ "/registry/c/traced/facts.with", "facts traced:\n" ++ facts).is_ok())
     assert(set_env("WITH_REGISTRY", if facts.len() > 0: "file://" ++ current_dir() ++ "/" ++ registry else: "file:///nonexistent-registry") == 0)
     conan_write_facade("traced", "1.0", dep, src, build)
     (read_file(dep ++ "/contract.with") ?? "") ++ "\n====\n" ++ (read_file(dep ++ "/contract-report.txt") ?? "")

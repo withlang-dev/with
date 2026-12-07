@@ -1,7 +1,17 @@
 use std.fs
 use std.net
 use std.process
+use std.result
 use std.time
+
+trait SlFsOk:
+    fn sl_fs_ok(self: &Self) -> bool
+
+impl SlFsOk for i32:
+    fn sl_fs_ok() -> bool: self == 0
+
+impl[T, E] SlFsOk for Result[T, E]:
+    fn sl_fs_ok() -> bool: self.is_ok()
 
 // `with build :source-fetch-tests`: a server that accepts a connection and
 // never answers (build/source_fetch.with's stalled-source case).
@@ -25,7 +35,7 @@ fn main -> i32:
         print("could not listen")
         return 1
     let port = sock_port(fd)
-    if port <= 0 or write_file(argv[1], f"{port}\n") != 0:
+    if port <= 0 or not write_file(argv[1], f"{port}\n").sl_fs_ok():
         print("could not write the port")
         return 1
     sleep_secs(12)

@@ -31,7 +31,7 @@ fn main:
         print(f"WITH named '{named}', which is not a file")
         exit_code(1)
     let base = p7_join(root, "versions")
-    assert(mkdir_p(base) == 0)
+    assert(mkdir_p(base).is_ok())
     let v1 = run_to_files_in(root, &[compiler, "version"], p7_join(base, "driver.out"), p7_join(base, "driver.err"))
     let v2 = run_to_files_in(root, &[named, "version"], p7_join(base, "named.out"), p7_join(base, "named.err"))
     let driver_version: str = (read_file(p7_join(base, "driver.out")) ?? "").trim()

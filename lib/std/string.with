@@ -85,7 +85,7 @@ impl StringBuilder:
     pub comptime mut fn try_push_char(cp: u32) -> bool:
         if (cp >= 0xD800 and cp <= 0xDFFF) or cp > 0x10FFFF:
             return false
-        self.push_char(cp)
+        push_char(cp)
         true
 
     /// Number of bytes appended so far.
@@ -223,20 +223,21 @@ unsafe fn utf8_first_invalid(p: *const u8, n: i64) -> i64:
 /// Copy `p[0..len]` into an owned `str`, replacing every ill-formed UTF-8
 /// sequence with U+FFFD (0xEF 0xBF 0xBD).
 unsafe fn utf8_bytes_to_str_lossy(p: *const u8, len: i64) -> str:
-    var sb = StringBuilder.new()
+    if len <= 0: return ""
+    var out = List[u8].with_capacity(len)
     var i: i64 = 0
     while i < len:
         let n = utf8_sequence_len(p, i, len)
         if n == 0:
-            sb.push_byte(0xEF as u8)
-            sb.push_byte(0xBF as u8)
-            sb.push_byte(0xBD as u8)
+            out.push(0xEF as u8)
+            out.push(0xBF as u8)
+            out.push(0xBD as u8)
             i = i + 1
         else:
             for k in 0..n:
-                sb.push_byte(p[i + k])
+                out.push(p[i + k])
             i = i + n
-    sb.to_str()
+    with_str_from_bytes(out.as_ptr(), out.len())
 
 /// Validate `bytes` as RFC 3629 UTF-8 and copy them into an owned `str` (§15.1, D274).
 pub fn str.from_utf8(bytes: []u8) -> Result[str, Utf8Error]:
@@ -347,8 +348,7 @@ impl str:
     /// Copy a `StrView` (or any `&str`) into a fresh owned `str`.
     pub comptime fn to_owned() -> str:
         var sb = StringBuilder.new()
-        for i in 0..self.len():
-            sb.push_byte(self[i] as u8)
+        sb.push_str(self)
         sb.to_str()
 
     /// The byte index of the first occurrence of `needle` at or after

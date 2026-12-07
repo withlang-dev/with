@@ -17,6 +17,19 @@
 // tree sits.
 use std.fs
 use std.process
+use std.result
+
+trait PlFsText:
+    fn pl_fs_text(self: &Self) -> str
+
+impl PlFsText for str:
+    fn pl_fs_text() -> str: self.to_owned()
+
+impl[E] PlFsText for Result[str, E]:
+    fn pl_fs_text() -> str:
+        match self:
+            Ok(s) => s.to_owned()
+            Err(_) => ""
 
 let WINDOWS_COMMAND_LINE_BUDGET: isize = 30000
 
@@ -34,7 +47,7 @@ fn target_field(line: &str) -> str:
 // One line per command over the budget, in `dir`'s effects files.
 fn over_budget(dir: &str) -> List[str]:
     let found = []
-    for path in list_files_text(dir).split("\n"):
+    for path in list_files_text(dir).pl_fs_text().split("\n"):
         if not path.ends_with(".effects"): continue
         for line in (read_file(path) ?? "").split("\n"):
             if not line.starts_with("process\t"): continue

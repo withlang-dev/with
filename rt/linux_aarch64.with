@@ -808,6 +808,56 @@ pub fn rt_list_dir(path: *const c_char) -> str:
     let _close = rt_libc_closedir(dir)
     rt_list_finish(&acc as *mut [3]i64 as *mut i64)
 
+fn rt_list_files_walk_raw(path: *const c_char, out_vec: *mut u8) -> i32:
+    var mode: i32 = 0
+    let stat_rc = rt_lstat_mode(path, &mode as *mut i32)
+    if stat_rc != 0:
+        return stat_rc
+    if (mode & RT_S_IFMT) != RT_S_IFDIR:
+        with_vec_append_raw_bytes(out_vec, path as *const u8, rt_cstr_len(path))
+        with_vec_push_byte(out_vec, 0u8)
+        return 0
+    let dir = rt_libc_opendir(path)
+    if dir as i64 == 0:
+        return -get_errno()
+    var first_err: i32 = 0
+    while true:
+        let ent = rt_libc_readdir(dir)
+        if ent as i64 == 0:
+            break
+        let name = rt_dirent_name(ent)
+        if rt_dirent_is_dot_or_dotdot(name):
+            continue
+        var child: [4096]u8 = [0 as u8; 4096]
+        let join_rc = rt_path_join(path, name, &child as *mut [4096]u8 as *mut c_char, RT_PATH_MAX)
+        if join_rc != 0:
+            if first_err == 0: first_err = join_rc
+            continue
+        let child_rc = rt_list_files_walk_raw(&child as *const [4096]u8 as *const c_char, out_vec)
+        if child_rc != 0 and first_err == 0:
+            first_err = child_rc
+    let _close = rt_libc_closedir(dir)
+    first_err
+
+pub fn rt_list_files_status(path: *const c_char, out_vec: *mut u8) -> i32:
+    rt_list_files_walk_raw(path, out_vec)
+
+pub fn rt_list_dir_status(path: *const c_char, out_vec: *mut u8) -> i32:
+    let dir = rt_libc_opendir(path)
+    if dir as i64 == 0:
+        return -get_errno()
+    while true:
+        let ent = rt_libc_readdir(dir)
+        if ent as i64 == 0:
+            break
+        let name = rt_dirent_name(ent)
+        if rt_dirent_is_dot_or_dotdot(name):
+            continue
+        with_vec_append_raw_bytes(out_vec, name as *const u8, rt_cstr_len(name))
+        with_vec_push_byte(out_vec, 0u8)
+    let _close = rt_libc_closedir(dir)
+    0
+
 pub fn rt_access(path: *const c_char, mode: i32) -> i32:
     let r = rt_libc_access(path, mode)
     if r < 0:
@@ -837,6 +887,8 @@ extern fn rt_libc_getaddrinfo(node: *const u8, service: *const u8, hints: *const
 @[link_name("freeaddrinfo")]
 extern fn rt_libc_freeaddrinfo(res: *mut LinuxAddrInfo) -> Unit
 extern fn with_str_from_bytes(s: *const u8, len: i64) -> str
+extern fn with_vec_append_raw_bytes(v: *mut u8, ptr: *const u8, n: i64)
+extern fn with_vec_push_byte(v: *mut u8, b: u8)
 extern fn with_free(ptr: *mut c_void)
 
 type LinuxAddrInfo:
@@ -1010,8 +1062,9 @@ pub fn with_net_sock_port(sock: i32) -> i32:
     ((sa[2] as i32) << 8) | (sa[3] as i32)
 
 pub fn with_net_send(sock: i32, data: &str) -> i64:
-    let ptr = rt_str_data(data)
-    let len = rt_str_len(data)
+    with_net_send_bytes(sock, rt_str_data(data), rt_str_len(data))
+
+pub fn with_net_send_bytes(sock: i32, ptr: *const u8, len: i64) -> i64:
     var written: i64 = 0
     while written < len:
         var r: i64 = 0
@@ -1043,6 +1096,24 @@ pub fn with_net_recv(sock: i32, max_len: i64) -> str:
     let out = with_str_from_bytes(buf as *const u8, r)
     with_free(buf)
     out
+
+pub fn with_net_recv_bytes_out(sock: i32, max_len: i64, out_vec: *mut u8) -> i64:
+    if max_len <= 0:
+        return 0
+    let buf = with_alloc(max_len)
+    if buf as i64 == 0:
+        return 0
+    var r: i64 = 0
+    loop:
+        r = rt_libc_recv(sock, buf, max_len as u64, 0)
+        if r >= 0 or get_errno() != 4:
+            break
+    if r <= 0:
+        with_free(buf)
+        return r
+    with_vec_append_raw_bytes(out_vec, buf as *const u8, r)
+    with_free(buf)
+    r
 
 pub fn with_net_close(sock: i32) -> i32:
     rt_close(sock)

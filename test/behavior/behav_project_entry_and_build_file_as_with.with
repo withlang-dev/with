@@ -24,10 +24,10 @@ fn main:
     assert(compiler.len() > 0)
     let base = temp_root() ++ f"/with-behav-project-entry-{pid()}"
     let _clean = remove_tree(base)
-    assert(mkdir_p(base ++ "/src") == 0)
-    assert(write_file(base ++ "/with.toml", "[package]\nname = \"entry\"\n") == 0)
-    assert(write_file(base ++ "/src/main.with", "fn main:\n    print(\"from src/main.with\")\n") == 0)
-    assert(write_file(base ++ "/build.with", "use std.build\n\ncomptime with BuildCtx as ctx:\npub fn build -> Build:\n    var out = ctx.new_build().executable(\"entry\", \"src/main.with\")\n    out.default(\"entry\")\n") == 0)
+    assert(mkdir_p(base ++ "/src").is_ok())
+    assert(write_file(base ++ "/with.toml", "[package]\nname = \"entry\"\n").is_ok())
+    assert(write_file(base ++ "/src/main.with", "fn main:\n    print(\"from src/main.with\")\n").is_ok())
+    assert(write_file(base ++ "/build.with", "use std.build\n\ncomptime with BuildCtx as ctx:\npub fn build -> Build:\n    var out = ctx.new_build().executable(\"entry\", \"src/main.with\")\n    out.default(\"entry\")\n").is_ok())
     // `with run` with no file finds the project's build file.
     let entry = ran(compiler, base, ["run"])
     if not entry.starts_with("0|") or not entry.contains("from src/main.with"):

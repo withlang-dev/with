@@ -116,7 +116,6 @@ resulting byte sequence is well-formed UTF-8 and supports:
 - ASCII hex escape: `\xNN` (`0x00` through `0x7F`); `\x80` through `\xFF` is a
   compile-time error in `str` literals (use `\u{...}` for Unicode scalar
   values, `[0x80u8, ...]` for raw byte sequences, or `c"..."` for raw C bytes)
-  *(status: enforcement flips on with `bearssl`/`tommyds` D112 re-promotion)*
 - Unicode scalar escape: `\u{H...}` (1 to 6 hexadecimal digits naming a Unicode
   scalar value, `0x0000`–`0xD7FF` or `0xE000`–`0x10FFFF`)
 

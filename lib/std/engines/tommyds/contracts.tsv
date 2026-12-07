@@ -26,7 +26,7 @@ test_hashdyn	plain
 test_hashlin	plain
 test_hashtable	plain
 test_list	plain
-test_list_order	stored-unknown:0
+test_list_order	receiver:tommy_node_struct
 test_tree	plain
 test_trie	plain
 test_trie_inplace	plain
@@ -83,7 +83,7 @@ tommy_hashdyn_init	receiver-mut:tommy_hashdyn_struct
 tommy_hashdyn_insert	receiver-mut:tommy_hashdyn_struct,stored-unknown:1,stored-unknown:2
 tommy_hashdyn_memory_usage	receiver:tommy_hashdyn_struct
 tommy_hashdyn_remove	receiver-mut:tommy_hashdyn_struct,stored-unknown:2
-tommy_hashdyn_remove_existing	receiver-mut:tommy_hashdyn_struct,unproved:1:out-parameter read before the write
+tommy_hashdyn_remove_existing	receiver-mut:tommy_hashdyn_struct,stored-unknown:1
 tommy_hashdyn_resize	receiver-mut:tommy_hashdyn_struct
 tommy_hashdyn_search	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:2
 tommy_hashlin_bucket	unproved:0:returns a pointer the receiver's view cannot carry
@@ -97,7 +97,7 @@ tommy_hashlin_insert	receiver-mut:tommy_hashlin_struct,stored-unknown:1,stored-u
 tommy_hashlin_memory_usage	receiver:tommy_hashlin_struct
 tommy_hashlin_pos	unproved:0:returns a pointer the receiver's view cannot carry
 tommy_hashlin_remove	receiver-mut:tommy_hashlin_struct,stored-unknown:2
-tommy_hashlin_remove_existing	receiver-mut:tommy_hashlin_struct,unproved:1:out-parameter read before the write
+tommy_hashlin_remove_existing	receiver-mut:tommy_hashlin_struct,stored-unknown:1
 tommy_hashlin_search	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:2
 tommy_hashlin_stable	receiver-mut:tommy_hashlin_struct
 tommy_hashtable_bucket	unproved:0:returns a pointer the receiver's view cannot carry
@@ -109,7 +109,7 @@ tommy_hashtable_init	receiver-mut:tommy_hashtable_struct
 tommy_hashtable_insert	receiver-mut:tommy_hashtable_struct,stored-unknown:1,stored-unknown:2
 tommy_hashtable_memory_usage	receiver:tommy_hashtable_struct
 tommy_hashtable_remove	receiver-mut:tommy_hashtable_struct,stored-unknown:2
-tommy_hashtable_remove_existing	receiver-mut:tommy_hashtable_struct,unproved:1:out-parameter read before the write
+tommy_hashtable_remove_existing	receiver-mut:tommy_hashtable_struct,stored-unknown:1
 tommy_hashtable_search	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:2
 tommy_haszero_u32	plain
 tommy_ilog2_u32	plain
@@ -130,7 +130,7 @@ tommy_list_insert_head_not_empty	unproved:0:out-parameter read before the write,
 tommy_list_insert_tail	unproved:0:out-parameter read before the write,stored-unknown:1,stored-unknown:2
 tommy_list_insert_tail_not_empty	receiver-mut:tommy_node_struct,stored-unknown:1
 tommy_list_remove_existing	unproved:0:out-parameter read before the write,unproved:1:out-parameter read before the write
-tommy_list_set	unproved:0:mutated through a pointer to no corpus record,stored-unknown:1,stored-unknown:2
+tommy_list_set	unproved:0:mutated through a pointer to no corpus record,unproved:1:out-parameter read before the write,stored-unknown:2
 tommy_list_sort	unproved:0:out-parameter written conditionally
 tommy_list_tail	unproved:0:returns a pointer loaded from the parameter
 tommy_roundup_pow2_u32	plain
@@ -145,12 +145,12 @@ tommy_tree_foreach_arg_node	unproved:0:tommy_tree_foreach_arg_node may write thr
 tommy_tree_foreach_node	unproved:0:tommy_tree_foreach_node may write through it
 tommy_tree_init	receiver-mut:tommy_tree_struct
 tommy_tree_insert	receiver-mut:tommy_tree_struct,stored-unknown:1,stored-unknown:2
-tommy_tree_insert_node	stored-unknown:1,unproved:2:out-parameter written conditionally
+tommy_tree_insert_node	unproved:1:out-parameter written conditionally,unproved:2:out-parameter written conditionally
 tommy_tree_memory_usage	receiver:tommy_tree_struct
 tommy_tree_move_right	unproved:0:NULL is an accepted argument,unproved:1:read only
 tommy_tree_remove	receiver-mut:tommy_tree_struct,stored-unknown:1
 tommy_tree_remove_existing	receiver-mut:tommy_tree_struct,unproved:1:read only
-tommy_tree_remove_node	stored-unknown:1,stored-unknown:2,unproved:3:out-parameter a return before the write
+tommy_tree_remove_node	unproved:1:out-parameter written conditionally,stored-unknown:2,unproved:3:out-parameter a return before the write
 tommy_tree_rotate_left	receiver-mut:tommy_node_struct
 tommy_tree_rotate_right	receiver-mut:tommy_node_struct
 tommy_tree_search	unproved:0:tommy_tree_search_node may write through it,stored-unknown:1
@@ -173,9 +173,9 @@ tommy_trie_inplace_search	unproved:0:returns a pointer the receiver's view canno
 tommy_trie_insert	receiver-mut:tommy_trie_struct,stored-unknown:1,stored-unknown:2
 tommy_trie_memory_usage	receiver:tommy_trie_struct
 tommy_trie_remove	receiver-mut:tommy_trie_struct
-tommy_trie_remove_existing	receiver-mut:tommy_trie_struct,unproved:1:out-parameter read before the write
+tommy_trie_remove_existing	receiver-mut:tommy_trie_struct,stored-unknown:1
 tommy_trie_search	unproved:0:returns a pointer the receiver's view cannot carry
 trie_bucket_insert	receiver-mut:tommy_trie_struct,unproved:2:out-parameter read before the write,stored-unknown:3
 trie_bucket_remove_existing	receiver-mut:tommy_trie_struct,stored-unknown:2,unproved:3:returns a pointer loaded from the parameter
 trie_inplace_bucket_insert	unproved:1:out-parameter read before the write,stored-unknown:2
-trie_inplace_bucket_remove	unproved:1:out-parameter read before the write,stored-unknown:2
+trie_inplace_bucket_remove	unproved:1:out-parameter read before the write,unproved:2:returns a pointer loaded from the parameter

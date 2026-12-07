@@ -115,7 +115,7 @@ impl tommy_arrayblkof_struct {
 
     }
 
-    pub mut fn tommy_arrayblkof_grow(__param_count: u64) {
+    pub mut fn tommy_arrayblkof_grow(__param_count: u64) -> Unit {
         let __param_array: *mut tommy_arrayblkof_struct = self as *mut tommy_arrayblkof_struct
         var __local_block_max: u64
 

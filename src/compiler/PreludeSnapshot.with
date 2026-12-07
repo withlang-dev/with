@@ -216,37 +216,41 @@ fn prelude_snapshot_paths_all_embedded(imported: &List[str], decl_paths: &List[s
 // ── Binary encoder / decoder ──────────────────────────────────────
 
 type SnapWriter {
-    sb: StringBuilder,
+    buf: List[u8],
 }
 
 fn SnapWriter.with_capacity(cap: i64) -> SnapWriter:
-    SnapWriter { sb: StringBuilder.with_capacity(cap) }
+    SnapWriter { buf: List[u8].with_capacity(cap) }
 
 impl SnapWriter:
+    mut fn write_raw_str(s: &str):
+        for b in s.bytes():
+            buf.push(b)
+
     mut fn write_i32(v: i32):
-        sb.push_byte((v & 0xFF) as u8)
-        sb.push_byte(((v >> 8) & 0xFF) as u8)
-        sb.push_byte(((v >> 16) & 0xFF) as u8)
-        sb.push_byte(((v >> 24) & 0xFF) as u8)
+        buf.push((v & 0xFF) as u8)
+        buf.push(((v >> 8) & 0xFF) as u8)
+        buf.push(((v >> 16) & 0xFF) as u8)
+        buf.push(((v >> 24) & 0xFF) as u8)
 
     mut fn write_len(n: isize):
         write_i32(snap_i32(n))
 
     mut fn write_i64(v: i64):
-        sb.push_byte((v & 0xFF) as u8)
-        sb.push_byte(((v >> 8) & 0xFF) as u8)
-        sb.push_byte(((v >> 16) & 0xFF) as u8)
-        sb.push_byte(((v >> 24) & 0xFF) as u8)
-        sb.push_byte(((v >> 32) & 0xFF) as u8)
-        sb.push_byte(((v >> 40) & 0xFF) as u8)
-        sb.push_byte(((v >> 48) & 0xFF) as u8)
-        sb.push_byte(((v >> 56) & 0xFF) as u8)
+        buf.push((v & 0xFF) as u8)
+        buf.push(((v >> 8) & 0xFF) as u8)
+        buf.push(((v >> 16) & 0xFF) as u8)
+        buf.push(((v >> 24) & 0xFF) as u8)
+        buf.push(((v >> 32) & 0xFF) as u8)
+        buf.push(((v >> 40) & 0xFF) as u8)
+        buf.push(((v >> 48) & 0xFF) as u8)
+        buf.push(((v >> 56) & 0xFF) as u8)
 
     mut fn write_str(s: &str):
         let n = s.len()
         write_i32(n as i32)
         if n > 0:
-            sb.push_str(s)
+            write_raw_str(s)
 
     mut fn write_i32_list(xs: &List[i32]):
         write_len(xs.len())
@@ -269,7 +273,7 @@ impl SnapWriter:
             write_i32(fid as i32)
 
     fn finish() -> str:
-        sb.to_str()
+        if buf.len() == 0: "" else: with_str_from_bytes(buf.as_ptr(), buf.len())
 
 type SnapReader {
     data: str,
@@ -1151,12 +1155,12 @@ fn prelude_snapshot_encode_v2(fingerprint: &str, intern: &InternPool, ast: &AstP
     let payload_hash = runtime_str_hash(payload)
 
     var hw = SnapWriter.with_capacity(128 + payload.len())
-    hw.sb.push_str(PRELUDE_SNAPSHOT_MAGIC)
+    hw.write_raw_str(PRELUDE_SNAPSHOT_MAGIC)
     hw.write_i32(PRELUDE_SNAPSHOT_FORMAT_VERSION)
     hw.write_str(fingerprint)
     hw.write_i64(payload.len())
     hw.write_i64(payload_hash)
-    hw.sb.push_str(payload)
+    hw.write_raw_str(payload)
     hw.finish()
 
 fn prelude_snapshot_encode(fingerprint: &str, intern: &InternPool, ast: &AstPool, prelude_prefix_decls: i32, prelude_prefix_non_use: i32, next_file_id: i32, imported_paths: &List[str], decl_source_paths: &List[str], decl_source_file_ids: &List[FileId], decl_is_c_import: &List[i32], source_text_file_ids: &List[FileId], source_text_names: &List[str], source_texts: &List[str], pending_iface_paths: &List[str], pending_iface_texts: &List[str], resolve_cache: &ResolvePreludeCache) -> str:

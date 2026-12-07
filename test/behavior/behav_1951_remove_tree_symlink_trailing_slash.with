@@ -12,40 +12,40 @@ fn main:
     let base = "out/tmp/behav_1951"
     let _clean = remove_tree(base)
     let keep = base ++ "/keep"
-    assert(mkdir_p(keep) == 0)
-    assert(write_file(keep ++ "/keep.txt", "must survive") == 0)
+    assert(mkdir_p(keep).is_ok())
+    assert(write_file(keep ++ "/keep.txt", "must survive").is_ok())
 
     // A symlink to a directory, removed with and without a trailing slash.
     let link = base ++ "/link"
-    assert(symlink("keep", link) == 0)
+    assert(symlink("keep", link).is_ok())
     assert(read_file(link ++ "/keep.txt").unwrap() == "must survive")
-    assert(remove_tree(link ++ "/") == 0)
+    assert(remove_tree(link ++ "/").is_ok())
     assert(not file_exists(link))
     assert(read_file(keep ++ "/keep.txt").unwrap() == "must survive")
 
-    assert(symlink("keep", link) == 0)
-    assert(remove_tree(link ++ "//") == 0)
+    assert(symlink("keep", link).is_ok())
+    assert(remove_tree(link ++ "//").is_ok())
     assert(not file_exists(link))
     assert(read_file(keep ++ "/keep.txt").unwrap() == "must survive")
 
-    assert(symlink("keep", link) == 0)
-    assert(remove_tree(link) == 0)
+    assert(symlink("keep", link).is_ok())
+    assert(remove_tree(link).is_ok())
     assert(not file_exists(link))
     assert(read_file(keep ++ "/keep.txt").unwrap() == "must survive")
 
     // A symlink inside a tree, the tree removed with a trailing slash: the
     // link goes with the tree, the target stays.
     let tree = base ++ "/tree"
-    assert(mkdir_p(tree ++ "/sub") == 0)
-    assert(write_file(tree ++ "/sub/plain.txt", "plain") == 0)
-    assert(symlink("../keep", tree ++ "/link") == 0)
-    assert(remove_tree(tree ++ "/") == 0)
+    assert(mkdir_p(tree ++ "/sub").is_ok())
+    assert(write_file(tree ++ "/sub/plain.txt", "plain").is_ok())
+    assert(symlink("../keep", tree ++ "/link").is_ok())
+    assert(remove_tree(tree ++ "/").is_ok())
     assert(not file_exists(tree))
     assert(read_file(keep ++ "/keep.txt").unwrap() == "must survive")
 
     // A trailing slash on a plain directory still removes the directory.
-    assert(remove_tree(keep ++ "/") == 0)
+    assert(remove_tree(keep ++ "/").is_ok())
     assert(not file_exists(keep))
-    assert(remove_tree(base) == 0)
+    assert(remove_tree(base).is_ok())
     assert(not file_exists(base))
     print("ok")

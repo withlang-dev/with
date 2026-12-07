@@ -77,7 +77,7 @@ pub unsafe fn tommy_hashdyn_done(__param_hashdyn: *mut tommy_hashdyn_struct) {
 }
 
 // contract: receiver-mut:tommy_hashdyn_struct,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn tommy_hashdyn_insert(__param_hashdyn: *mut tommy_hashdyn_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void, __param_hash: u64) {
+pub unsafe fn tommy_hashdyn_insert(__param_hashdyn: *mut tommy_hashdyn_struct, __param_node: *mut tommy_node_struct, __param_data: *mut c_void, __param_hash: u64) -> Unit {
     var __local_pos: u64 = ((((__param_hash as u64) & ((*__param_hashdyn).bucket_mask as u64)) as u64))
 
     tommy_list_insert_tail(((&raw const ((*__param_hashdyn).bucket[__local_pos]) as *const *mut tommy_node_struct) as *mut *mut tommy_node_struct), __param_node, __param_data)
@@ -153,7 +153,7 @@ pub unsafe fn tommy_hashdyn_search(__param_hashdyn: *mut tommy_hashdyn_struct, _
 
 }
 
-// contract: receiver-mut:tommy_hashdyn_struct,unproved:1:out-parameter read before the write
+// contract: receiver-mut:tommy_hashdyn_struct,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn tommy_hashdyn_remove_existing(__param_hashdyn: *mut tommy_hashdyn_struct, __param_node: *mut tommy_node_struct) -> *mut c_void {
     var __local_pos: u64 = (((((*__param_node).index as u64) & ((*__param_hashdyn).bucket_mask as u64)) as u64))
 
@@ -197,7 +197,7 @@ pub unsafe fn tommy_hashdyn_foreach_arg(__param_hashdyn: *mut tommy_hashdyn_stru
 
 }
 
-unsafe fn tommy_hashdyn_resize(__param_hashdyn: *mut tommy_hashdyn_struct, __param_new_bucket_bit: u32) {
+unsafe fn tommy_hashdyn_resize(__param_hashdyn: *mut tommy_hashdyn_struct, __param_new_bucket_bit: u32) -> Unit {
     var __local_bucket_bit: u64
 
     var __local_bucket_max: u64
@@ -283,14 +283,14 @@ unsafe fn tommy_hashdyn_resize(__param_hashdyn: *mut tommy_hashdyn_struct, __par
 
 }
 
-unsafe fn hashdyn_grow_step(__param_hashdyn: *mut tommy_hashdyn_struct) {
+unsafe fn hashdyn_grow_step(__param_hashdyn: *mut tommy_hashdyn_struct) -> Unit {
     if ((*__param_hashdyn).count >= (((*__param_hashdyn).bucket_max as u64) / (2 as u64))) {
         tommy_hashdyn_resize(__param_hashdyn, ((((*__param_hashdyn).bucket_bit as u32) +% (1 as u32)) as u32))
     }
 
 }
 
-unsafe fn hashdyn_shrink_step(__param_hashdyn: *mut tommy_hashdyn_struct) {
+unsafe fn hashdyn_shrink_step(__param_hashdyn: *mut tommy_hashdyn_struct) -> Unit {
     var __ci_expr_logic_0: i32 = 0
 
     if ((*__param_hashdyn).count <= (((*__param_hashdyn).bucket_max as u64) / (8 as u64))) {

@@ -342,29 +342,31 @@ fn tds_ascii_or_latin1_to_str(bytes: &List[u8]) -> str:
     while i < bytes.len():
         let b = bytes[i]
         if b < 0x80:
-            sb.push_byte(b)
+            sb.push_char(b as u32)
         else:
             // Preserve UTF-8 multi-byte sequences when valid, else ISO-8859-1.
             if (b & 0xE0) == 0xC0 and i + 1 < bytes.len() and (bytes[i + 1] & 0xC0) == 0x80:
-                sb.push_byte(b)
-                sb.push_byte(bytes[i + 1])
-                i = i + 2
-                continue
+                match str.from_utf8(bytes[i..i + 2]):
+                    Ok(seg) =>
+                        sb.push_str(seg)
+                        i = i + 2
+                        continue
+                    Err(_) => {}
             if (b & 0xF0) == 0xE0 and i + 2 < bytes.len() and (bytes[i + 1] & 0xC0) == 0x80 and (bytes[i + 2] & 0xC0) == 0x80:
-                sb.push_byte(b)
-                sb.push_byte(bytes[i + 1])
-                sb.push_byte(bytes[i + 2])
-                i = i + 3
-                continue
+                match str.from_utf8(bytes[i..i + 3]):
+                    Ok(seg) =>
+                        sb.push_str(seg)
+                        i = i + 3
+                        continue
+                    Err(_) => {}
             if (b & 0xF8) == 0xF0 and i + 3 < bytes.len() and (bytes[i + 1] & 0xC0) == 0x80 and (bytes[i + 2] & 0xC0) == 0x80 and (bytes[i + 3] & 0xC0) == 0x80:
-                sb.push_byte(b)
-                sb.push_byte(bytes[i + 1])
-                sb.push_byte(bytes[i + 2])
-                sb.push_byte(bytes[i + 3])
-                i = i + 4
-                continue
-            sb.push_byte((0xC0 | ((b as u32) >> 6)) as u8)
-            sb.push_byte((0x80 | ((b as u32) & 0x3F)) as u8)
+                match str.from_utf8(bytes[i..i + 4]):
+                    Ok(seg) =>
+                        sb.push_str(seg)
+                        i = i + 4
+                        continue
+                    Err(_) => {}
+            sb.push_char(b as u32)
         i = i + 1
     sb.to_str()
 

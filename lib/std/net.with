@@ -7,6 +7,7 @@
 // (EBADF is -9; on Windows the number is Winsock's, WSAENOTSOCK is -10038),
 // never just -1.
 
+use std.collections
 use rt.platform
 
 /// Create a TCP listener on the given port (0 picks an ephemeral port;
@@ -30,20 +31,25 @@ pub fn tcp_connect_timeout(host: &str, port: i32, timeout_ms: i32) -> i32:
     with_net_tcp_connect_timeout(host, port, timeout_ms)
 
 /// Set a socket's inactivity timeout: a send or recv that makes no progress
-/// for `timeout_ms` fails (recv returns "", send returns what it had sent or
+/// for `timeout_ms` fails (recv returns empty, send returns what it had sent or
 /// a negative error) instead of blocking. 0 waits forever again. Returns 0,
 /// or -errno.
 pub fn set_timeout(fd: i32, timeout_ms: i32) -> i32:
     with_net_set_timeout(fd, timeout_ms)
 
-/// Send data over a socket. Returns the bytes sent, which may be fewer than
+/// Send raw bytes over a socket. Returns the bytes sent, which may be fewer than
 /// `data` holds, or -errno (#1011: never -1 alone; check `< 0`).
-pub fn send(fd: i32, data: &str) -> i64:
-    with_net_send(fd, data)
+/// Accepts `str` directly via §3.8 read-only `[]u8` coercion.
+pub fn send(fd: i32, data: []u8) -> i64:
+    let ptr: *const u8 = if data.len() > 0: data.as_ptr() else: null
+    with_net_send_bytes(fd, ptr, data.len())
 
-/// Receive up to `max_len` bytes from a socket. Returns "" on error or EOF.
-pub fn recv(fd: i32, max_len: i64) -> str:
-    with_net_recv(fd, max_len)
+/// Receive up to `max_len` raw bytes from a socket. Returns an empty `List[u8]`
+/// on error or EOF.
+pub fn recv(fd: i32, max_len: i64) -> List[u8]:
+    var out = List[u8].new()
+    with_net_recv_bytes_out(fd, max_len, &raw mut out as *mut u8)
+    out
 
 /// Close a socket. Returns 0, or -errno.
 pub fn socket_close(fd: i32) -> i32:

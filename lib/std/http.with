@@ -7,10 +7,12 @@
 // what a connection checks, what it does not, and which parts are still
 // this project's own code.
 
+use std.collections
+use std.fs
+use std.result
 use std.string
 use std.tls
 use std.net
-use std.internal.str_abi
 use rt.rt_core
 
 
@@ -19,18 +21,27 @@ pub type HttpUrl { host: str, path: str, port: i32 }
 pub type HttpResponse {
     pub status: i32,
     pub headers: str,
-    pub body: str,
+    pub body: List[u8],
     pub location: str,
     /// Why there is no response (`status` -1): the step that failed, named.
     /// `""` when the server answered.
     pub reason: str,
 }
 
+impl HttpResponse:
+    /// Decode the response body as validated UTF-8 text.
+    pub fn text() -> Result[str, Utf8Error]:
+        str.from_utf8(body)
+
+    /// Decode the response body as UTF-8 text, replacing invalid bytes with U+FFFD.
+    pub fn text_lossy() -> str:
+        str.from_utf8_lossy(body)
+
 fn http_empty_response(status: i32) -> HttpResponse:
-    HttpResponse { status, headers: "", body: "", location: "", reason: "" }
+    HttpResponse { status, headers: "", body: [], location: "", reason: "" }
 
 fn http_failed(reason: str) -> HttpResponse:
-    HttpResponse { status: -1, headers: "", body: "", location: "", reason }
+    HttpResponse { status: -1, headers: "", body: [], location: "", reason }
 
 fn http_parse_url(url: &str) -> HttpUrl:
     var host = ""
@@ -76,14 +87,21 @@ fn http_build_get(host: &str, path: &str) -> str:
         "Accept: */*\r\n" ++
         "Connection: close\r\n\r\n"
 
-fn http_find_header_end(data: &str) -> isize:
+fn http_find_header_end_bytes(data: &List[u8]) -> isize:
     let len = data.len()
-    var i = 0
+    var i: isize = 0
     while i < len - 3:
-        if data[i] == 13 and data[(i + 1)] == 10 and data[(i + 2)] == 13 and data[(i + 3)] == 10:
+        if data[i] == 13u8 and data[i + 1] == 10u8 and data[i + 2] == 13u8 and data[i + 3] == 10u8:
             return i + 4
         i = i + 1
     -1
+
+fn http_slice_bytes(data: &List[u8], start: isize, end: isize) -> List[u8]:
+    let n = if end > start: end - start else: 0
+    var out: List[u8] = List[u8].with_capacity(n as i64)
+    if n > 0:
+        with_vec_append_raw_bytes(&raw mut out as *mut u8, (data.as_ptr() as i64 + start as i64) as *const u8, n as i64)
+    out
 
 fn http_status(headers: &str) -> i32:
     if headers.len() < 12:
@@ -150,37 +168,38 @@ fn http_is_chunked(headers: &str) -> bool:
     let value = http_header_value(headers, "Transfer-Encoding")
     value.contains("chunked") or value.contains("Chunked")
 
-fn http_decode_chunked(data: &str) -> str:
-    let result = StringBuilder.new()
+fn http_decode_chunked_bytes(data: &List[u8]) -> List[u8]:
+    var result = List[u8].new()
     let dlen = data.len()
-    var pos = 0
+    var pos: isize = 0
     while pos < dlen:
-        var chunk_size = 0
+        var chunk_size: isize = 0
         while pos < dlen:
             let c = data[pos] as i32
             if c >= 48 and c <= 57:
-                chunk_size = chunk_size * 16 + (c - 48)
+                chunk_size = chunk_size * 16 + (c - 48) as isize
             else if c >= 97 and c <= 102:
-                chunk_size = chunk_size * 16 + (c - 97 + 10)
+                chunk_size = chunk_size * 16 + (c - 97 + 10) as isize
             else if c >= 65 and c <= 70:
-                chunk_size = chunk_size * 16 + (c - 65 + 10)
+                chunk_size = chunk_size * 16 + (c - 65 + 10) as isize
             else:
                 break
             pos = pos + 1
-        while pos < dlen and data[pos] != 10:
+        while pos < dlen and data[pos] != 10u8:
             pos = pos + 1
         if pos < dlen:
             pos = pos + 1
         if chunk_size == 0:
             break
         let end = if pos + chunk_size > dlen: dlen else: pos + chunk_size
-        result.push_str(data.slice(pos, end))
+        if end > pos:
+            with_vec_append_raw_bytes(&raw mut result as *mut u8, (data.as_ptr() as i64 + pos as i64) as *const u8, (end - pos) as i64)
         pos = end
-        if pos < dlen and data[pos] == 13:
+        if pos < dlen and data[pos] == 13u8:
             pos = pos + 1
-        if pos < dlen and data[pos] == 10:
+        if pos < dlen and data[pos] == 10u8:
             pos = pos + 1
-    result.to_str()
+    result
 
 fn http_resolve_redirect(current_url: &str, location: str) -> str:
     if location.starts_with("https://"):
@@ -221,28 +240,30 @@ fn https_get_once(url: &str, connect_ms: i32, idle_ms: i32) -> HttpResponse:
         conn.close()
         return http_failed(f"the request to {parsed.host} was not sent (TLS write failed)")
 
-    let response = StringBuilder.new()
-    var chunk = conn.read(16640)
+    var raw = List[u8].new()
+    var chunk = conn.read_bytes(16640)
     while chunk.len() > 0:
-        response.push_str(chunk)
-        chunk = conn.read(16640)
+        let cn = chunk.len()
+        with_vec_append_raw_bytes(&raw mut raw as *mut u8, chunk.as_ptr(), cn)
+        chunk = conn.read_bytes(16640)
     conn.close()
 
-    let raw = response.to_str()
-    let hdr_end = http_find_header_end(raw)
+    let hdr_end = http_find_header_end_bytes(raw)
     if hdr_end < 0:
         return http_failed(f"{parsed.host} closed the connection after {raw.len()} byte(s), before the response headers ended")
 
-    let headers = raw.slice(0, hdr_end)
+    let header_bytes = http_slice_bytes(raw, 0, hdr_end)
+    let headers = str.from_utf8_lossy(header_bytes)
     let status = http_status(headers)
-    var body = raw.slice(hdr_end, raw.len())
+    var body = http_slice_bytes(raw, hdr_end, raw.len())
     if http_is_chunked(headers):
-        body = http_decode_chunked(body)
+        body = http_decode_chunked_bytes(body)
     else:
         // A connection that ended (closed, reset, or timed out) before the
         // body the server declared is a failed response, never a short 200.
         let declared = http_content_length(headers)
-        if declared >= 0 and body.len() < declared:
+        let body_len: i64 = body.len()
+        if declared >= 0 and body_len < declared:
             return http_failed(f"the connection to {parsed.host} ended after {body.len()} of the {declared} body bytes it declared (HTTP {status})")
     let location = http_header_value(headers, "Location")
     HttpResponse { status, headers, body, location, reason: "" }
@@ -268,10 +289,10 @@ pub fn https_get_response_timeout(url: str, max_redirects: i32, connect_ms: i32,
     http_failed("unreachable")
 
 pub fn https_get(url: str) -> str:
-    var response = https_get_response(url, 5)
+    let response = https_get_response(url, 5)
     if response.status != 200:
         return ""
-    return move response.body
+    response.text_lossy()
 
 pub fn https_download(url: str, dest_path: str) -> i32: https_download_timeout(url, dest_path, 20000, 30000)
 
@@ -287,5 +308,6 @@ pub fn https_download_reason(url: str, dest_path: str, connect_ms: i32, idle_ms:
     let response = https_get_response_timeout(url, 5, connect_ms, idle_ms)
     if response.status == -1: return response.reason
     if response.status != 200: return f"HTTP {response.status} for {url}"
-    if with_fs_write_file(dest_path, response.body) != 0: return f"could not write {dest_path}"
-    ""
+    match write_bytes(dest_path, response.body):
+        Ok(()) => ""
+        Err(err) => f"could not write {dest_path}: {err.message()}"

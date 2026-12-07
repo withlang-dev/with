@@ -59,13 +59,13 @@ document does not redefine them; each module's header comment does.
 | `box`, `rc` | `Box[T]` single-owner heap cell; `Rc[T]` explicit reference counting |
 | `string`, `str`, `fixed_string`, `internal/str_abi` | String methods (ASCII classifiers), UTF-8 `StringBuilder` (`push_str`, `push_char`, `try_push_char`); `str` shim; UTF-8 `FixedString[N]` (`push_str`, `push_char`, `try_push_char`) for core/no_std; raw-pointer bridge |
 | `fmt` | fmt_int, fmt_float, fmt_bool |
-| `io` | read_line, read_bytes, read_all, print_str, print_line, print_int, write_raw, flush, `Stdin.lines` |
-| `fs` | file_exists, read_file, write_file, create_dir, mkdir_p, remove_file, rename_file, remove_dir, remove_tree, copy_tree, symlink, list_files_text, list_dir_text, chmod, `IoError` |
+| `io` | `read_line() -> Result[str, IoError]`, `read_all() -> Result[str, IoError]`, `read_bytes(i32) -> List[u8]`, `read_all_bytes() -> List[u8]`, `write_bytes([]u8)`, print_str, print_line, print_int, write_raw, flush, `Stdin.lines` / `lines_lossy` / `lines_bytes` |
+| `fs` | file_exists, `read_file` / `read_bytes`, `write_file` / `write_bytes`, `list_files_text` / `list_files_bytes`, `list_dir_text` / `list_dir_bytes`, create_dir, mkdir_p, remove_file, rename_file, remove_dir, remove_tree, copy_tree, symlink, chmod (all fallible ops return `Result[_, IoError]`), `IoError` (`Os`, `InvalidUtf8`) |
 | `mem` | alloc, free_mem, mem_copy, mem_move, mem_set, mem_cmp |
 | `alloc` | Arena, Pool |
 | `hash` | Hasher, DefaultHasher, hash_str, hash_i64, combine |
 | `math` | Seven helpers; transcendentals are width-generic compiler builtins (D42, `src/MathBuiltins.with`) |
-| `process` | args, env, set_env, exit_code, pid, run, Command |
+| `process` | `args` / `args_bytes`, `env` / `env_bytes`, set_env, exit_code, pid, run, Command |
 | `sys`, `sysinfo`, `os` | cpu_count, total_memory, page_size; os, arch, hostname; Layer-1 wrapper (os_kind, arch_kind, env, set_env, has_env, path_exists, posix_*) |
 | `signal` | sigint, sigterm, sigkill, raise_signal |
 | `random` | xorshift64 PRNG — seed, seed_now, `next()` and `range(lo, hi)` drawing the demanded type through the `Random` trait (D162), chance |
@@ -75,8 +75,8 @@ document does not redefine them; each module's header comment does.
 | `task` | Task[T], await_all, await_first, await_any, await_settled, with_concurrency (`lib/std/async/*.md`) |
 | `channel` | Sender[T] (`Clone`, close on last sender, `Send` iff `T: Send`), Receiver[T], chan[T](capacity) |
 | `context` | Ambient execution record: TraceId, CancellationToken, `trait Logger`, NoopLogger, `Context` (ephemeral), default_context — *not* the cancellation tree of §2.5 |
-| `net` | tcp_listen, tcp_accept, tcp_connect, udp_bind, udp_connect, send, recv, socket_close, sock_port |
-| `http`, `tls` | https_get, https_download (private URL parsing); TlsConn, tls_connect/send/recv (TLS 1.2) |
+| `net` | tcp_listen, tcp_accept, tcp_connect, udp_bind, udp_connect, `send(fd, []u8)`, `recv(fd, i64) -> List[u8]`, socket_close, sock_port |
+| `http`, `tls` | `HttpResponse` (`body: List[u8]`, `.text()`, `.text_lossy()`), https_get, https_download; TlsConn, tls_connect/send/recv (TLS 1.2) |
 | `json` | JsonParser, json_parse, json_find, json_str, json_int, json_skip |
 | `encoding`, `encoding/*` | `DecodeError`; base64, base64url, base16, base32, base32hex (RFC 4648); `encoding/xml` strict tree reader (`XmlDocument`, `XmlElement`, D135) |
 | `crypto/*` | SHA-256, HMAC-SHA256, AES-128, AES-GCM, EC P-256, ECDSA, RSA PKCS#1 v1.5 verify, X.509, ChaCha20, Poly1305, ChaCha20-Poly1305, endian (private) |

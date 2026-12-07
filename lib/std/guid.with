@@ -138,10 +138,10 @@ impl Guid:
         var i: i64 = 0
         while i < 16:
             if i == 4 or i == 6 or i == 8 or i == 10:
-                sb.push_byte('-')
+                sb.push_str("-")
             let b = self.bytes[i]
-            sb.push_byte(guid_hex_char((b >> 4) & (15 as u8)))
-            sb.push_byte(guid_hex_char(b & (15 as u8)))
+            sb.push_char(guid_hex_char((b >> 4) & (15 as u8)) as u32)
+            sb.push_char(guid_hex_char(b & (15 as u8)) as u32)
             i = i + 1
         sb.to_str()
 

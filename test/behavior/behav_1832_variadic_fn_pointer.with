@@ -14,10 +14,7 @@ use c_import("int snprintf(char *buf, unsigned long n, const char *fmt, ...);\nt
 type Formatter { f: extern "C" fn(*mut c_char, c_ulong, *const c_char, ...) -> c_int }
 
 fn show(n: c_int, buf: &[16]u8) -> str:
-    var out = StringBuilder.new()
-    for i in 0..n:
-        out.push_byte(buf[i])
-    out.to_str()
+    str.from_utf8(buf[0..n]).unwrap()
 
 fn narrow(x: i8) -> i8: x
 

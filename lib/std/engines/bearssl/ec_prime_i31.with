@@ -159,7 +159,7 @@ use std.engines.bearssl.ssl_hs_client
 use std.engines.bearssl.ssl_hs_server
 use std.engines.bearssl.ssl_hashes
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
@@ -316,7 +316,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -532,7 +532,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -898,7 +898,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -910,7 +910,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1512,7 +1512,7 @@ unsafe fn point_decode(__param_P: *mut jacobian, __param_src: *const c_void, __p
 }
 
 // contract: unproved:0:out-parameter read before the write,unproved:1:read only,unproved:2:read only
-unsafe fn point_encode(__param_dst: *mut c_void, __param_P: *const jacobian, __param_cc: *const curve_params) {
+unsafe fn point_encode(__param_dst: *mut c_void, __param_P: *const jacobian, __param_cc: *const curve_params) -> Unit {
     var __local_buf: *mut u8
 
     var __local_xbl: u32
@@ -1697,3 +1697,12 @@ let code_add: List[u16] = [((((0x3000 + (8 << 8)) + (5 << 4)) + 5) as u16), ((((
 let code_check: List[u16] = [((((0x3000 + (6 << 8)) + (0 << 4)) + 3) as u16), ((((0x3000 + (7 << 8)) + (1 << 4)) + 3) as u16), (((0x0000 + (0 << 8)) + (6 << 4)) as u16), (((0x0000 + (1 << 8)) + (7 << 4)) as u16), ((((0x3000 + (7 << 8)) + (0 << 4)) + 0) as u16), ((((0x3000 + (6 << 8)) + (0 << 4)) + 7) as u16), (((0x2000 + (6 << 8)) + (0 << 4)) as u16), (((0x2000 + (6 << 8)) + (0 << 4)) as u16), (((0x2000 + (6 << 8)) + (0 << 4)) as u16), (((0x1000 + (6 << 8)) + (4 << 4)) as u16), ((((0x3000 + (7 << 8)) + (1 << 4)) + 1) as u16), (((0x2000 + (6 << 8)) + (7 << 4)) as u16), ((0x5000 + (6 << 8)) as u16), ((((0x3000 + (2 << 8)) + (3 << 4)) + 5) as u16), 0]
 let code_affine: List[u16] = [(((0x0000 + (6 << 8)) + (2 << 4)) as u16), ((((0x3000 + (7 << 8)) + (2 << 4)) + 2) as u16), ((((0x3000 + (8 << 8)) + (2 << 4)) + 7) as u16), ((((0x3000 + (7 << 8)) + (8 << 4)) + 5) as u16), ((((0x4000 + (7 << 8)) + (8 << 4)) + 9) as u16), (((0x0000 + (8 << 8)) + (1 << 4)) as u16), ((((0x3000 + (1 << 8)) + (7 << 4)) + 8) as u16), ((((0x3000 + (8 << 8)) + (7 << 4)) + 6) as u16), (((0x0000 + (7 << 8)) + (0 << 4)) as u16), ((((0x3000 + (0 << 8)) + (7 << 4)) + 8) as u16), 0]
 pub let br_ec_prime_i31: br_ec_impl = br_ec_impl { supported_curves: (58720256 as u32), generator: Some(api_generator), order: Some(api_order), xoff: Some(api_xoff), mul: Some(api_mul), mulgen: Some(api_mulgen), muladd: Some(api_muladd) }
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}

@@ -11,9 +11,9 @@ use std.sysinfo
 fn exercise_linux:
     let root = p7_prepare_case("linux_platform_linker", "platformlinker")
     let bin = root ++ "/tools"
-    assert(mkdir_p(bin) == 0)
+    assert(mkdir_p(bin).is_ok())
     for name in ["cc", "as", "ld", "nm"]:
-        assert(symlink("/usr/bin/" ++ name, bin ++ "/" ++ name) == 0)
+        assert(symlink("/usr/bin/" ++ name, bin ++ "/" ++ name).is_ok())
     p7_write(root, "src/main.with", "fn main:\n    print(\"platform link ok\")\n")
     // Behavior fixtures run in separate processes; this environment belongs
     // only to this fixture and its synchronous child.

@@ -159,7 +159,7 @@ use std.engines.bearssl.ssl_hs_client
 use std.engines.bearssl.ssl_hs_server
 use std.engines.bearssl.ssl_hashes
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
@@ -276,7 +276,7 @@ unsafe fn br_hmac_drbg_get_hash(__param_ctx: *const br_hmac_drbg_context) -> *co
 }
 
 // contract: receiver-mut:br_eax_context,stored-unknown:1 — stores an argument; ownership not modeled
-pub unsafe fn br_eax_init(__param_ctx: *mut br_eax_context, __param_bctx: *mut *const br_block_ctrcbc_class_) {
+pub unsafe fn br_eax_init(__param_ctx: *mut br_eax_context, __param_bctx: *mut *const br_block_ctrcbc_class_) -> Unit {
     var __local_tmp: List[u8] = [0; 16]
 
     var __local_iv: List[u8] = [0; 16]
@@ -323,7 +323,7 @@ pub unsafe fn br_eax_capture(__param_ctx: *const br_eax_context, __param_st: *mu
 
 }
 
-// contract: receiver-mut:br_eax_context,stored-unknown:1 — stores an argument; ownership not modeled
+// contract: receiver-mut:br_eax_context,unproved:1:read only
 pub unsafe fn br_eax_reset(__param_ctx: *mut br_eax_context, __param_nonce: *const c_void, __param_len: u64) -> Unit {
     omac_start(__param_ctx, (0 as u32))
 
@@ -339,8 +339,8 @@ pub unsafe fn br_eax_reset(__param_ctx: *mut br_eax_context, __param_nonce: *con
 
 }
 
-// contract: receiver-mut:br_eax_context,unproved:1:read only,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn br_eax_reset_pre_aad(__param_ctx: *mut br_eax_context, __param_st: *const br_eax_state, __param_nonce: *const c_void, __param_len: u64) {
+// contract: receiver-mut:br_eax_context,unproved:1:read only,unproved:2:read only
+pub unsafe fn br_eax_reset_pre_aad(__param_ctx: *mut br_eax_context, __param_st: *const br_eax_state, __param_nonce: *const c_void, __param_len: u64) -> Unit {
     if (__param_len == 0) {
         omac_start(__param_ctx, (0 as u32))
 
@@ -367,8 +367,8 @@ pub unsafe fn br_eax_reset_pre_aad(__param_ctx: *mut br_eax_context, __param_st:
 
 }
 
-// contract: receiver-mut:br_eax_context,unproved:1:read only,stored-unknown:2 — stores an argument; ownership not modeled
-pub unsafe fn br_eax_reset_post_aad(__param_ctx: *mut br_eax_context, __param_st: *const br_eax_state, __param_nonce: *const c_void, __param_len: u64) {
+// contract: receiver-mut:br_eax_context,unproved:1:read only,unproved:2:read only
+pub unsafe fn br_eax_reset_post_aad(__param_ctx: *mut br_eax_context, __param_st: *const br_eax_state, __param_nonce: *const c_void, __param_len: u64) -> Unit {
     if (__param_len == 0) {
         omac_start(__param_ctx, (0 as u32))
 
@@ -395,7 +395,7 @@ pub unsafe fn br_eax_reset_post_aad(__param_ctx: *mut br_eax_context, __param_st
 
 }
 
-// contract: receiver-mut:br_eax_context,stored-unknown:1 — stores an argument; ownership not modeled
+// contract: receiver-mut:br_eax_context,unproved:1:read only
 pub unsafe fn br_eax_aad_inject(__param_ctx: *mut br_eax_context, __param_data: *const c_void, __param_len: u64) -> Unit {
     var __local_data = __param_data
     var __local_len = __param_len
@@ -458,7 +458,7 @@ unsafe fn br_eax_get_aad_mac(__param_ctx: *const br_eax_context, __param_st: *mu
 
 }
 
-// contract: receiver-mut:br_eax_context,stored-unknown:2 — stores an argument; ownership not modeled
+// contract: receiver-mut:br_eax_context,unproved:2:out-parameter a return before the write
 pub unsafe fn br_eax_run(__param_ctx: *mut br_eax_context, __param_encrypt: i32, __param_data: *mut c_void, __param_len: u64) -> Unit {
     var __local_len = __param_len
     var __local_dbuf: *mut u8
@@ -708,7 +708,7 @@ extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *c
 extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
 // contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -924,7 +924,7 @@ unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_co
 }
 
 // contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
-unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) -> Unit {
     br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
 
 }
@@ -1290,7 +1290,7 @@ unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1302,7 +1302,7 @@ unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
 }
 
 // contract: unproved:0:read only
-unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) -> Unit {
     var __local_buf: *mut u8
 
     (__local_buf = ((__param_dst as *mut u8)))
@@ -1711,7 +1711,7 @@ unsafe fn do_pad(__param_ctx: *mut br_eax_context) {
 
 }
 
-// contract: receiver-mut:br_eax_context,stored-unknown:1 — stores an argument; ownership not modeled
+// contract: receiver-mut:br_eax_context,unproved:1:read only
 unsafe fn do_cbcmac_chunk(__param_ctx: *mut br_eax_context, __param_data: *const c_void, __param_len: u64) {
     var __local_len = __param_len
     var __local_ptr: u64
@@ -1746,7 +1746,7 @@ unsafe fn do_cbcmac_chunk(__param_ctx: *mut br_eax_context, __param_data: *const
 
 }
 
-unsafe fn do_final(__param_ctx: *mut br_eax_context) {
+unsafe fn do_final(__param_ctx: *mut br_eax_context) -> Unit {
     var __local_u: u64
 
     do_pad(__param_ctx)
@@ -1765,3 +1765,12 @@ unsafe fn do_final(__param_ctx: *mut br_eax_context) {
 }
 
 pub let br_eax_vtable: br_aead_class_ = br_aead_class_ { tag_size: 16, reset: Some((br_eax_reset as unsafe extern "C" fn(*mut *const br_aead_class_, *const c_void, u64) -> Unit)), aad_inject: Some((br_eax_aad_inject as unsafe extern "C" fn(*mut *const br_aead_class_, *const c_void, u64) -> Unit)), flip: Some((br_eax_flip as unsafe extern "C" fn(*mut *const br_aead_class_) -> Unit)), run: Some((br_eax_run as unsafe extern "C" fn(*mut *const br_aead_class_, i32, *mut c_void, u64) -> Unit)), get_tag: Some((br_eax_get_tag as unsafe extern "C" fn(*mut *const br_aead_class_, *mut c_void) -> Unit)), check_tag: Some((br_eax_check_tag as unsafe extern "C" fn(*mut *const br_aead_class_, *const c_void) -> u32)), get_tag_trunc: Some((br_eax_get_tag_trunc as unsafe extern "C" fn(*mut *const br_aead_class_, *mut c_void, u64) -> Unit)), check_tag_trunc: Some((br_eax_check_tag_trunc as unsafe extern "C" fn(*mut *const br_aead_class_, *const c_void, u64) -> u32)) }
+fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}

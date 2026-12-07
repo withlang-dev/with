@@ -27,8 +27,10 @@ fn main:
     for target in [":linked", ":plain"]:
         let result = p7_run(root, target, p7_build_target_args(target))
         p7_assert_success(result, target)
-    let linked = read_file(p7_join(root, "out/linked")).unwrap()
-    let plain = read_file(p7_join(root, "out/plain")).unwrap()
+    let linked_bytes = read_bytes(p7_join(root, "out/linked")).unwrap()
+    let plain_bytes = read_bytes(p7_join(root, "out/plain")).unwrap()
+    let linked = str.from_utf8_lossy(linked_bytes)
+    let plain = str.from_utf8_lossy(plain_bytes)
     if os() == "Macos" or os() == "Linux":
         assert(linked.contains("$ORIGIN/native libs"))
         assert(linked.contains("@executable_path/native libs"))
@@ -43,5 +45,6 @@ fn main:
     let manifest = p7_run(root, "link-path-manifest", p7_build_target_args(":plain"))
     p7_assert_success(manifest, "manifest runtime paths")
     if os() == "Macos" or os() == "Linux":
-        assert(read_file(p7_join(root, "out/plain")).unwrap().contains("$ORIGIN/manifest space"))
+        let plain2_bytes = read_bytes(p7_join(root, "out/plain")).unwrap()
+        assert(str.from_utf8_lossy(plain2_bytes).contains("$ORIGIN/manifest space"))
     print("ok")

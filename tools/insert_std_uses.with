@@ -120,7 +120,7 @@ for fi in 0..pair_paths.len():
         continue
     let at = header_insert_offset(text)
     let updated = text.slice(0, at) ++ to_insert ++ text.slice(at, text.len())
-    if write_file(path, updated) != 0:
+    if write_file(path, updated).is_err():
         eprint("insert-std-uses: cannot write " ++ path)
         exit_code(1)
     for line in to_insert.split("\n"):

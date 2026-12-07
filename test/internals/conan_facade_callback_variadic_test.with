@@ -26,20 +26,20 @@ fn draft(rel: &str, cases: bool, through: &str, extra: &str) -> str:
     let src = root ++ "/src"
     let build = root ++ "/build"
     let registry = root ++ "/registry"
-    assert(mkdir_p(dep ++ "/include") == 0)
-    assert(mkdir_p(src) == 0)
-    assert(mkdir_p(build) == 0)
-    assert(mkdir_p(registry ++ "/registry/c/traced") == 0)
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(mkdir_p(registry ++ "/registry/c/traced").is_ok())
     let header = "typedef struct handle handle;\ntypedef void (*trace_fn)(handle *h, const char *text, void *user);\nenum { OPT_TRACE = 1, OPT_TRACE_DATA = 2, OPT_COUNT = 3 };\nhandle *handle_new(void);\nvoid handle_free(handle *h);\nvoid handle_setopt(handle *h, int opt, ...);\nvoid handle_direct(handle *h, int opt, ...);\nint handle_run(handle *h);\n"
-    assert(write_file(dep ++ "/include/traced.h", header) == 0)
-    assert(write_file(src ++ "/traced.h", header) == 0)
-    assert(write_file(src ++ "/traced.c", "#include <stdarg.h>\n#include <stdlib.h>\n#include \"traced.h\"\nstruct handle { trace_fn trace; void *trace_data; int n; };\nhandle *handle_new(void) { handle *h = malloc(sizeof(handle)); if (!h) return 0; h->trace = 0; h->trace_data = 0; h->n = 0; return h; }\nvoid handle_free(handle *h) { free(h); }\nstatic void vset(handle *h, int opt, va_list ap) { switch (opt) { case OPT_TRACE: h->trace = va_arg(ap, trace_fn); break; case OPT_TRACE_DATA: h->trace_data = va_arg(ap, void *); break; default: break; } }\nstatic void vsetopt(handle *h, int opt, va_list ap) { if (opt == OPT_COUNT) { h->n = va_arg(ap, int); return; } " ++ through ++ " vset(h, opt, ap); }\nvoid handle_setopt(handle *h, int opt, ...) { va_list ap; va_start(ap, opt); vsetopt(h, opt, ap); va_end(ap); }\nint handle_run(handle *h) { if (h->trace) h->trace(h, \"run\", h->trace_data); h->n = h->n + 1; return h->n; }\n" ++ extra) == 0)
+    assert(write_file(dep ++ "/include/traced.h", header).is_ok())
+    assert(write_file(src ++ "/traced.h", header).is_ok())
+    assert(write_file(src ++ "/traced.c", "#include <stdarg.h>\n#include <stdlib.h>\n#include \"traced.h\"\nstruct handle { trace_fn trace; void *trace_data; int n; };\nhandle *handle_new(void) { handle *h = malloc(sizeof(handle)); if (!h) return 0; h->trace = 0; h->trace_data = 0; h->n = 0; return h; }\nvoid handle_free(handle *h) { free(h); }\nstatic void vset(handle *h, int opt, va_list ap) { switch (opt) { case OPT_TRACE: h->trace = va_arg(ap, trace_fn); break; case OPT_TRACE_DATA: h->trace_data = va_arg(ap, void *); break; default: break; } }\nstatic void vsetopt(handle *h, int opt, va_list ap) { if (opt == OPT_COUNT) { h->n = va_arg(ap, int); return; } " ++ through ++ " vset(h, opt, ap); }\nvoid handle_setopt(handle *h, int opt, ...) { va_list ap; va_start(ap, opt); vsetopt(h, opt, ap); va_end(ap); }\nint handle_run(handle *h) { if (h->trace) h->trace(h, \"run\", h->trace_data); h->n = h->n + 1; return h->n; }\n" ++ extra).is_ok())
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c traced.c\",\n  \"file\": \"traced.c\"\n}\n]\n"
-    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
-    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"traced\"]}\n") == 0)
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"traced\"]}\n").is_ok())
     let role = "    field trace of handle is callback    // traced.h: the trace function is the program's, set with handle_setopt\n"
     let stated = "    fn handle_setopt\n        variadic param 2 selected by param 1:    // traced.h: the option says what the argument is\n            case OPT_TRACE: callback param 2 as trace_fn userdata param OPT_TRACE_DATA    // traced.h: called with the handle, a message and the trace data\n            case OPT_TRACE_DATA: *mut c_void retains by param 0    // traced.c: stored in the handle\n        callback_thread registering    // traced.c: called from handle_run, on the caller's thread\n    fn handle_direct\n        variadic param 2 selected by param 1:    // traced.h: the option says what the argument is\n            case OPT_TRACE: callback param 2 as trace_fn userdata param OPT_TRACE_DATA    // traced.h: the same callback\n        callback_thread registering    // traced.c: called from handle_run\n"
-    assert(write_file(registry ++ "/registry/c/traced/facts.with", "facts traced:\n" ++ role ++ (if cases: stated else: "")) == 0)
+    assert(write_file(registry ++ "/registry/c/traced/facts.with", "facts traced:\n" ++ role ++ (if cases: stated else: "")).is_ok())
     assert(set_env("WITH_REGISTRY", "file://" ++ registry) == 0)
     conan_write_facade("traced", "1.0", dep, src, build)
     (read_file(dep ++ "/contract.with") ?? "") ++ "\n====\n" ++ (read_file(dep ++ "/contract-report.txt") ?? "")

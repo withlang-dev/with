@@ -10,8 +10,8 @@ use std.fs
 
 fn read(text: &str) -> Result[Facts, str]:
     let path = "out/tmp/facts_settings_test.with"
-    assert(mkdir_p("out/tmp") == 0)
-    assert(write_file(path, text) == 0)
+    assert(mkdir_p("out/tmp").is_ok())
+    assert(write_file(path, text).is_ok())
     facts_read_file(path)
 
 fn main:

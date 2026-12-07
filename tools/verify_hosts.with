@@ -97,11 +97,11 @@ fn main:
         i = i + 1
 
     let probe_dir = "out/host-verify"
-    assert(mkdir_p(probe_dir) == 0)
+    assert(mkdir_p(probe_dir).is_ok())
     let sha = resolve_git_sha(git_ref, probe_dir)
     let short_sha = if sha.len() > 9: sha.slice(0, 9) else: sha.to_owned()
     let out_dir = if out_override.len() > 0: out_override else: f"out/host-verify/{short_sha}"
-    assert(mkdir_p(out_dir) == 0)
+    assert(mkdir_p(out_dir).is_ok())
 
     var summary = "host\tcommit\trc\twall_s\tlog\n"
     var failures = 0
@@ -123,7 +123,7 @@ fn main:
         if rc != 0: failures = failures + 1
 
     let summary_path = f"{out_dir}/summary.tsv"
-    assert(write_file(summary_path, summary) == 0)
+    assert(write_file(summary_path, summary).is_ok())
     print(f"verify_hosts: wrote {summary_path} ({failures} failure(s))")
     if failures > 0: exit_code(1)
     exit_code(0)

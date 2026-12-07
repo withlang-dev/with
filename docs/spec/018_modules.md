@@ -276,6 +276,12 @@ half written; a file that ended without a newline still does. `-i` with
 with -p -i 'line = line.replace("old", "new")' notes.txt
 ```
 
+**`--lossy` (D276).** By default, `-n` and `-p` validate each input line as
+UTF-8; an invalid byte sequence prints `error: invalid UTF-8 on line N (use
+--lossy to replace invalid bytes)` to stderr and exits with code 1. With
+`--lossy`, invalid UTF-8 sequences in input lines are replaced with `U+FFFD`
+(`str.from_utf8_lossy`).
+
 #### 18.5b.4 `-p`
 
 `-p CODE` is like `-n`, but prints `line` after `CODE` runs. `line` is a

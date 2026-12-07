@@ -28,5 +28,5 @@ fn main:
     let ran = p7_run(case_dir, "1884-home-unset", p7_build_args())
     p7_assert_success(ran, "install under $HOME with HOME unset")
     assert(read_file(dest_dir ++ "\\payload.txt").unwrap() == "payload\n")
-    assert(remove_tree(dest_dir) == 0)
+    assert(remove_tree(dest_dir).is_ok())
     print("ok")

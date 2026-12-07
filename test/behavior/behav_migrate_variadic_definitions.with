@@ -12,7 +12,7 @@ use std.fs
 
 fn main:
     let case_dir = p7_prepare_case("migrate_variadic_definitions", "va_defs")
-    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
+    assert(mkdir_p(p7_join(case_dir, "lib")).is_ok())
     p7_write(case_dir, "input.c", "#include <stdarg.h>\n#include <stdio.h>\n\nint sum(int n, ...) {\n    va_list ap;\n    int total = 0;\n    va_start(ap, n);\n    for (int i = 0; i < n; i++)\n        total += va_arg(ap, int);\n    va_end(ap);\n    return total;\n}\n\ndouble mean(int n, ...) {\n    va_list ap;\n    va_start(ap, n);\n    double total = 0;\n    for (int i = 0; i < n; i++)\n        total += va_arg(ap, double);\n    va_end(ap);\n    return n ? total / n : 0;\n}\n\nlong long pick(int which, ...) {\n    va_list args;\n    long long found = -1;\n    va_start(args, which);\n    for (int i = 0; i <= which; i++) {\n        const char *label = va_arg(args, const char *);\n        long long value = va_arg(args, long long);\n        if (i == which && label[0] != 0) found = value;\n    }\n    va_end(args);\n    va_start(args, which);\n    const char *first = va_arg(args, const char *);\n    va_end(args);\n    return found * 10 + (first[0] == 'a');\n}\n\nint format_into(char *buffer, int size, const char *format, ...) {\n    va_list ap;\n    va_start(ap, format);\n    int written = vsnprintf(buffer, size, format, ap);\n    va_end(ap);\n    return written;\n}\n\nint calls;\nvoid stop() { calls++; }\n")
     let migrated = p7_run(case_dir, "va_defs_migrate", "migrate\0input.c\0--no-c-export\0-o\0lib/va_defs.with\0")
     p7_assert_success(migrated, "migrate variadic definitions")

@@ -30,6 +30,7 @@ use std.fs
 use std.process
 use std.internal.str_abi
 use rt.rt_core
+use rt.platform
 use std.engines.bearssl.defs
 use std.engines.bearssl.ssl_engine
 use std.engines.bearssl.ssl_client
@@ -431,7 +432,7 @@ unsafe fn tls_setup(conn: *mut TlsConn, hostname: &str) -> bool:
 unsafe fn tls_send_records(fd: i32, engine: *mut br_ssl_engine_context) -> bool:
     var len: u64 = 0
     let out = br_ssl_engine_sendrec_buf(engine as *const br_ssl_engine_context, &raw mut len)
-    let sent = send(fd, with_str_from_bytes(out as *const u8, len as i64))
+    let sent = with_net_send_bytes(fd, out as *const u8, len as i64)
     if sent <= 0: return false
     (*engine).br_ssl_engine_sendrec_ack(sent as u64)
     true
@@ -453,10 +454,9 @@ unsafe fn tls_run_until(fd: i32, engine: *mut br_ssl_engine_context, want: i32) 
             let into = br_ssl_engine_recvrec_buf(engine as *const br_ssl_engine_context, &raw mut room)
             let chunk = recv(fd, room as i64)
             if chunk.len() == 0: return -1
-            let received = str_copy_bytes(chunk)
-            with_memcpy(into, received as *const u8, chunk.len())
-            str_free_bytes(received)
-            (*engine).br_ssl_engine_recvrec_ack(chunk.len() as u64)
+            let cn = chunk.len()
+            with_memcpy(into, chunk.as_ptr(), cn)
+            (*engine).br_ssl_engine_recvrec_ack(cn as u64)
             continue
         return -1
     -1

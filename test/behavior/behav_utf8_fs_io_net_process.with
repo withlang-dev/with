@@ -1,0 +1,245 @@
+//! expect-stdout: ok
+//! skip-on: windows-aarch64 #876 loopback TCP exchange on windows-11-arm CI runner
+
+// Wave 6A2 (D274): OS I/O text/bytes split across std.fs, std.process, std.io,
+// std.net, and the one-liner driver (-n/-p/-e with --lossy).
+
+use std.fs
+use std.net
+use std.process
+use std.string
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn test_fs(base: &str):
+    // mkdir_p / create_dir / remove_dir / remove_tree / copy_tree / rename_file / remove_file / chmod / symlink -> Result[Unit, IoError]
+    let sub = base ++ "/sub"
+    assert(mkdir_p(sub).is_ok())
+
+    // write_bytes accepts str directly without cast (§3.8)
+    let text_path = sub ++ "/hello.txt"
+    assert(write_bytes(text_path, "hello UTF-8 \u{00E9}").is_ok())
+    let read_ok = read_file(text_path)
+    assert(read_ok.is_ok())
+    assert(read_ok.unwrap() == "hello UTF-8 \u{00E9}")
+
+    // write_bytes / read_bytes roundtrip arbitrary invalid-UTF-8 bytes
+    let bin_path = sub ++ "/raw.bin"
+    let raw: [u8; 4] = [0x00u8, 0xFFu8, 0xFEu8, 0x80u8]
+    assert(write_bytes(bin_path, raw).is_ok())
+    let got_bytes = read_bytes(bin_path).unwrap()
+    assert(got_bytes.len() == 4)
+    assert(got_bytes[0] == 0x00u8 and got_bytes[1] == 0xFFu8 and got_bytes[2] == 0xFEu8 and got_bytes[3] == 0x80u8)
+
+    // read_file rejects invalid UTF-8 with IoError.InvalidUtf8(offset, path)
+    let invalid_path = sub ++ "/bad.txt"
+    let bad_bytes: [u8; 5] = ['a' as u8, 'b' as u8, 0xFFu8, 'c' as u8, '\n' as u8]
+    assert(write_bytes(invalid_path, bad_bytes).is_ok())
+    match read_file(invalid_path):
+        Ok(_) => assert(false)
+        Err(err) =>
+            match err:
+                .InvalidUtf8(offset, p) =>
+                    assert(offset == 2)
+                    assert(p == invalid_path)
+                    assert(err.message() == f"invalid UTF-8 at byte 2 in {invalid_path}")
+                .Os(_, _) => assert(false)
+
+    // write_file / chmod / rename_file / remove_file / copy_tree / create_dir / remove_dir
+    let f1 = sub ++ "/f1.txt"
+    let f2 = sub ++ "/f2.txt"
+    assert(write_file(f1, "line1\n").is_ok())
+    assert(chmod(f1, 0o644).is_ok())
+    assert(rename_file(f1, f2).is_ok())
+    assert(not file_exists(f1) and file_exists(f2))
+
+    let d1 = base ++ "/d1"
+    let d2 = base ++ "/d2"
+    assert(create_dir(d1).is_ok())
+    assert(copy_tree(sub, d2).is_ok())
+    assert(file_exists(d2 ++ "/f2.txt"))
+
+    // list_dir_text / list_dir_bytes / list_files_text / list_files_bytes
+    let dir_txt = list_dir_text(sub).unwrap()
+    assert(dir_txt.contains("hello.txt") and dir_txt.contains("f2.txt"))
+    let dir_b = list_dir_bytes(sub).unwrap()
+    assert(dir_b.len() >= 4)
+    let files_txt = list_files_text(sub).unwrap()
+    assert(files_txt.contains("hello.txt"))
+    let files_b = list_files_bytes(sub).unwrap()
+    assert(files_b.len() >= 4)
+
+    // Missing / invalid paths yield real IoError.Os(code, path) with code > 0
+    let missing = base ++ "/does-not-exist-xyz"
+    match read_file(missing):
+        Ok(_) => assert(false)
+        Err(.Os(code, p)) => assert(code > 0 and p == missing)
+        Err(_) => assert(false)
+    match write_file(missing ++ "/nested/file.txt", "x"):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+    match write_bytes(missing ++ "/nested/file.bin", "x"):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+    match remove_file(missing):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+    match rename_file(missing, base ++ "/moved"):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+    match remove_dir(missing):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+    match list_dir_text(missing):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+    match list_dir_bytes(missing):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+    match list_files_text(missing):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+    match list_files_bytes(missing):
+        Ok(_) => assert(false)
+        Err(.Os(code, _)) => assert(code > 0)
+        Err(_) => assert(false)
+
+    assert(remove_file(f2).is_ok())
+    assert(remove_dir(d1).is_ok())
+    assert(remove_tree(d2).is_ok())
+
+fn test_process():
+    let argv = args()
+    let argv_b = args_bytes()
+    assert(argv.len() == argv_b.len() and argv.len() >= 1)
+    assert(str.from_utf8(argv_b[0]).unwrap() == argv[0])
+
+    let key = f"WITH_TEST_ENV_BYTES_{pid()}"
+    assert(env_bytes(key).is_none())
+    assert(set_env(key, "hello-env") == 0)
+    assert(env(key) == "hello-env")
+    let got = env_bytes(key).unwrap()
+    assert(str.from_utf8(got).unwrap() == "hello-env")
+
+fn test_net():
+    let lfd = tcp_listen(0)
+    assert(lfd >= 0)
+    let port = sock_port(lfd)
+    assert(port > 0)
+    let cfd = tcp_connect("127.0.0.1", port)
+    assert(cfd >= 0)
+    let afd = tcp_accept(lfd)
+    assert(afd >= 0)
+
+    // send accepts str without cast (§3.8), recv returns List[u8]
+    assert(send(cfd, "hello") == 5)
+    let got_txt = recv(afd, 16)
+    assert(str.from_utf8(got_txt).unwrap() == "hello")
+
+    // arbitrary binary bytes over TCP
+    let payload: [u8; 4] = [0x00u8, 0xFFu8, 0x80u8, 0xFEu8]
+    assert(send(afd, payload) == 4)
+    let got_bin = recv(cfd, 16)
+    assert(got_bin.len() == 4)
+    assert(got_bin[0] == 0x00u8 and got_bin[1] == 0xFFu8 and got_bin[2] == 0x80u8 and got_bin[3] == 0xFEu8)
+
+    assert(socket_close(cfd) == 0)
+    assert(socket_close(afd) == 0)
+    assert(socket_close(lfd) == 0)
+
+fn test_io_and_oneliners(base: &str):
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+
+    // Valid UTF-8 stdin file for read_line / read_all / read_bytes / read_all_bytes / stdin.lines
+    let valid_in = base ++ "/valid_in.txt"
+    assert(write_bytes(valid_in, "alpha\nbeta\n").is_ok())
+
+    let r_line = run_to_files_stdin(&[compiler, "-e", "let a = read_line().unwrap()\nlet b = read_line().unwrap()\nprint(a ++ \":\" ++ b)"], valid_in, base ++ "/o1", base ++ "/e1", 120000)
+    assert(r_line.code == 0)
+    assert(read_file(base ++ "/o1").unwrap() == "alpha:beta\n")
+
+    let r_all = run_to_files_stdin(&[compiler, "-e", "print(read_all().unwrap())"], valid_in, base ++ "/o2", base ++ "/e2", 120000)
+    assert(r_all.code == 0)
+    assert(read_file(base ++ "/o2").unwrap() == "alpha\nbeta\n\n")
+
+    let r_bytes = run_to_files_stdin(&[compiler, "-e", "let b = read_bytes(5)\nlet rest = read_all_bytes()\nwrite_bytes(b)\nwrite_bytes(rest)"], valid_in, base ++ "/o3", base ++ "/e3", 120000)
+    assert(r_bytes.code == 0)
+    assert(read_file(base ++ "/o3").unwrap() == "alpha\nbeta\n")
+
+    // Invalid UTF-8 stdin file: line 1 valid, line 2 invalid byte 0xFF
+    let bad_in = base ++ "/bad_in.bin"
+    let bad_data: [u8; 10] = ['o' as u8, 'k' as u8, '\n' as u8, 'x' as u8, 0xFFu8, 'y' as u8, '\n' as u8, 'z' as u8, '\n' as u8, 0xFEu8]
+    assert(write_bytes(bad_in, bad_data).is_ok())
+
+    // io.read_all() returns Err(.InvalidUtf8) on invalid UTF-8 stdin
+    let r_bad_all = run_to_files_stdin(&[compiler, "-e", "match read_all():\n    Ok(_) => exit_code(9)\n    Err(.InvalidUtf8(off, _)) => print(f\"bad:{off}\")\n    Err(_) => exit_code(8)"], bad_in, base ++ "/o4", base ++ "/e4", 120000)
+    assert(r_bad_all.code == 0)
+    assert(read_file(base ++ "/o4").unwrap() == "bad:4\n")
+
+    // io.read_line() returns Ok on line 1, Err(.InvalidUtf8) on line 2
+    let r_bad_line = run_to_files_stdin(&[compiler, "-e", "assert(read_line().unwrap() == \"ok\")\nmatch read_line():\n    Ok(_) => exit_code(9)\n    Err(.InvalidUtf8(off, _)) => print(f\"linebad:{off}\")\n    Err(_) => exit_code(8)"], bad_in, base ++ "/o5", base ++ "/e5", 120000)
+    assert(r_bad_line.code == 0)
+    assert(read_file(base ++ "/o5").unwrap() == "linebad:1\n")
+
+    // stdin.lines() panics naming lines_lossy() and lines_bytes()
+    let r_panic = run_to_files_stdin(&[compiler, "-e", "let _ = stdin.lines()"], bad_in, base ++ "/o6", base ++ "/e6", 120000)
+    assert(r_panic.code != 0)
+    let err6 = read_file(base ++ "/e6") ?? ""
+    assert(err6.contains("lines_lossy()") and err6.contains("lines_bytes()"))
+
+    // stdin.lines_lossy() and stdin.lines_bytes() succeed on invalid UTF-8
+    let r_lossy_api = run_to_files_stdin(&[compiler, "-e", "let ls = stdin.lines_lossy()\nprint(f\"{ls.len()}:{ls[0]}:{ls[1]}\")"], bad_in, base ++ "/o7", base ++ "/e7", 120000)
+    assert(r_lossy_api.code == 0)
+    assert(read_file(base ++ "/o7").unwrap() == "4:ok:x\u{FFFD}y\n")
+
+    let r_bytes_api = run_to_files_stdin(&[compiler, "-e", "let lb = stdin.lines_bytes()\nprint(f\"{lb.len()}:{lb[1][1]}\")"], bad_in, base ++ "/o8", base ++ "/e8", 120000)
+    assert(r_bytes_api.code == 0)
+    assert(read_file(base ++ "/o8").unwrap() == "4:255\n")
+
+    // One-liner -n strict mode: clean exit 1 with line number and --lossy hint (NO panic)
+    let r_n_strict = run_to_files_stdin(&[compiler, "-n", "print(line)"], bad_in, base ++ "/o9", base ++ "/e9", 120000)
+    assert(r_n_strict.code == 1)
+    let err9 = read_file(base ++ "/e9") ?? ""
+    assert(err9.contains("error: invalid UTF-8 on line 2 (use --lossy to replace invalid bytes)"))
+    assert(not err9.contains("panic"))
+
+    // One-liner -n --lossy mode: succeeds with U+FFFD replacement
+    let r_n_lossy = run_to_files_stdin(&[compiler, "--lossy", "-n", "print(f\"{nr}:{line}\")"], bad_in, base ++ "/o10", base ++ "/e10", 120000)
+    assert(r_n_lossy.code == 0)
+    assert(read_file(base ++ "/o10").unwrap() == "1:ok\n2:x\u{FFFD}y\n3:z\n4:\u{FFFD}\n")
+
+    // One-liner -p strict mode & --lossy mode on file operand
+    let r_p_strict = run_to_files(&[compiler, "-p", "line = line", bad_in], base ++ "/o11", base ++ "/e11", 120000)
+    assert(r_p_strict.code == 1)
+    let err11 = read_file(base ++ "/e11") ?? ""
+    assert(err11.contains("error: invalid UTF-8 on line 2 (use --lossy to replace invalid bytes)"))
+    assert(not err11.contains("panic"))
+
+    let r_p_lossy = run_to_files(&[compiler, "--lossy", "-p", "line = f\"{nr}:{line}\"" , bad_in], base ++ "/o12", base ++ "/e12", 120000)
+    assert(r_p_lossy.code == 0)
+    assert(read_file(base ++ "/o12").unwrap() == "1:ok\n2:x\u{FFFD}y\n3:z\n4:\u{FFFD}\n")
+
+fn main:
+    let base = temp_root() ++ f"/with-behav-utf8-io-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+    test_fs(base)
+    test_process()
+    test_net()
+    test_io_and_oneliners(base)
+    let _done = remove_tree(base)
+    print("ok")

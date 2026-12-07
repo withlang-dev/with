@@ -62,17 +62,17 @@ fn fail(message: &str) -> Never:
     exit_code(1)
 
 fn ensure_dir(path: &str):
-    if mkdir_p(path) != 0: fail("cannot create " ++ path)
+    if mkdir_p(path).is_err(): fail("cannot create " ++ path)
 
 fn reset_dir(path: &str):
-    if file_exists(path) and remove_tree(path) != 0: fail("cannot remove " ++ path)
+    if file_exists(path) and remove_tree(path).is_err(): fail("cannot remove " ++ path)
     ensure_dir(path)
 
 /// The entries of a directory as absolute paths (list_files_text prints one
 /// per line, with or without the directory).
 fn entries(dir: &str) -> List[str]:
     var out: List[str] = List.new()
-    for line in list_files_text(dir).split("\n"):
+    for line in (list_files_text(dir) ?? "").split("\n"):
         let name = line.trim()
         if name.len() == 0: continue
         out.push(if name.contains("/"): name else: dir ++ "/" ++ name)
@@ -87,7 +87,7 @@ fn copy_w_files(src_dir: &str, dst_dir: &str):
     var copied = 0
     for path in entries(src_dir):
         if not path.ends_with(".with"): continue
-        if copy_tree(path, dst_dir ++ "/" ++ basename(path)) != 0: fail("cannot copy " ++ path)
+        if copy_tree(path, dst_dir ++ "/" ++ basename(path)).is_err(): fail("cannot copy " ++ path)
         copied += 1
     if copied == 0: fail("no modules under " ++ src_dir)
 
@@ -208,7 +208,7 @@ fn bench_zlib(root: &str, compiler: &str, before_dir: &str, after_dir: &str, run
     cc(work, &c_args, c_bin)
     let (before, after) = build_with_pair(compiler, work, "std/engines/zlib", before_dir, after_dir, "minigzip.with", &List.new())
     let input = work ++ "/input.txt"
-    if write_file(input, zlib_text()) != 0: fail("cannot write " ++ input)
+    if write_file(input, zlib_text()).is_err(): fail("cannot write " ++ input)
     var compress = Row { corpus: "zlib", workload: "minigzip compress 32 MiB", c: 0.0, before: 0.0, after: 0.0 }
     var decompress = Row { corpus: "zlib", workload: "minigzip decompress", c: 0.0, before: 0.0, after: 0.0 }
     for (label, bin) in [("c", c_bin), ("before", before), ("after", after)]:
@@ -216,7 +216,7 @@ fn bench_zlib(root: &str, compiler: &str, before_dir: &str, after_dir: &str, run
         let gz = work ++ "/" ++ label ++ ".gz"
         // `-c` writes the compressed stream to stdout, captured as the .gz.
         let c_wall = time_runs(work, &[bin, "-c", input], gz.slice(0, gz.len() - 3), runs)
-        if copy_tree(gz.slice(0, gz.len() - 3) ++ ".stdout", gz) != 0: fail("cannot keep " ++ gz)
+        if copy_tree(gz.slice(0, gz.len() - 3) ++ ".stdout", gz).is_err(): fail("cannot keep " ++ gz)
         let d_wall = time_runs(work, &[bin, "-d", "-c", gz], work ++ "/" ++ label ++ "_decompress", runs)
         if label == "c":
             compress.c = c_wall
@@ -373,4 +373,4 @@ for name in corpora:
 var table = "| corpus | workload | C (s) | With before (s) | With after (s) | before/C | after/C | after/before |\n|---|---|---|---|---|---|---|---|\n"
 for r in rows: table = table ++ row_text(r) ++ "\n"
 print(table)
-if write_file(root ++ "/out/corpus_bench/results.md", f"Median of {runs} runs, host clang -O2 against the With compiler as the corpus test lanes build each harness.\n\n" ++ table) != 0: fail("cannot write results.md")
+if write_file(root ++ "/out/corpus_bench/results.md", f"Median of {runs} runs, host clang -O2 against the With compiler as the corpus test lanes build each harness.\n\n" ++ table).is_err(): fail("cannot write results.md")

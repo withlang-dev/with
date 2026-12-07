@@ -49,6 +49,6 @@ fn main:
     // Every run removed its own directory: binary, object and report. (The
     // extracted runtime objects under out/tmp/with_runtime stay.)
     let out_dir = p7_join(dir, "out")
-    for path in list_files_text(out_dir).split("\n"):
+    for path in (list_files_text(out_dir) ?? "").split("\n"):
         if path.starts_with(out_dir): assert(not path.slice(out_dir.len(), path.len()).contains("prog"))
     print("ok")

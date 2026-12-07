@@ -32,7 +32,7 @@ fn find_compiler(cwd: &str) -> str:
     ""
 
 fn put(path: &str, text: &str):
-    assert(write_file(path, text) == 0)
+    assert(write_file(path, text).is_ok())
 
 type ByteBuf {
     data: List[u8],
@@ -138,11 +138,6 @@ fn sha1_hex(data: &List[u8]) -> str:
             s -= 4
     sb.to_str()
 
-fn bytes_to_str(bytes: &List[u8]) -> str:
-    var sb = StringBuilder.with_capacity(bytes.len())
-    for b in bytes: sb.push_byte(b)
-    sb.to_str()
-
 fn write_loose_object(git_dir: &str, kind: &str, body: &List[u8]) -> str:
     var full = ByteBuf { data: [] }
     full.push_str(kind ++ f" {body.len()}\0")
@@ -150,8 +145,8 @@ fn write_loose_object(git_dir: &str, kind: &str, body: &List[u8]) -> str:
     let sha = sha1_hex(full.data)
     let compressed = compress(full.data).unwrap()
     let obj_dir = git_dir ++ "/objects/" ++ sha.slice(0, 2)
-    assert(mkdir_p(obj_dir) == 0)
-    put(obj_dir ++ "/" ++ sha.slice(2, 40), bytes_to_str(compressed))
+    assert(mkdir_p(obj_dir).is_ok())
+    assert(write_bytes(obj_dir ++ "/" ++ sha.slice(2, 40), compressed).is_ok())
     sha
 
 fn write_blob_object(git_dir: &str, text: &str) -> str:
@@ -188,7 +183,7 @@ fn write_index_v2(git_dir: &str, entries: &List[(str, str, i64)]):
         raw.push_str(path)
         raw.push_u8(0 as u8)
         while ((raw.data.len() - start) % 8) != 0: raw.push_u8(0 as u8)
-    put(git_dir ++ "/index", bytes_to_str(raw.data))
+    assert(write_bytes(git_dir ++ "/index", raw.data).is_ok())
 
 fn capture(cwd: &str, argv: &List[str], tag: &str, scratch: &str) -> (i32, str, str):
     let outp = scratch ++ "/" ++ tag ++ ".stdout"
@@ -202,7 +197,7 @@ fn main:
     let scratch = abs_path(cwd, f"out/test-scratch/git-free-gates-{pid()}")
     remove_tree(scratch)
     let bin_dir = scratch ++ "/bin"
-    assert(mkdir_p(bin_dir) == 0)
+    assert(mkdir_p(bin_dir).is_ok())
 
     // Compile the two tools once so all sub-invocations run in milliseconds.
     let git_read_bin = bin_dir ++ "/git_read" ++ exe_suffix()
@@ -263,11 +258,11 @@ fn main:
     // 2. Hermetic synthetic `.git` repository (runs even on a zero-git host!).
     let repo = scratch ++ "/repo"
     let git_dir = repo ++ "/.git"
-    assert(mkdir_p(repo ++ "/src") == 0)
-    assert(mkdir_p(repo ++ "/docs") == 0)
-    assert(mkdir_p(repo ++ "/benchmarks/goose") == 0)
-    assert(mkdir_p(git_dir ++ "/refs/heads") == 0)
-    assert(mkdir_p(git_dir ++ "/refs/remotes/origin") == 0)
+    assert(mkdir_p(repo ++ "/src").is_ok())
+    assert(mkdir_p(repo ++ "/docs").is_ok())
+    assert(mkdir_p(repo ++ "/benchmarks/goose").is_ok())
+    assert(mkdir_p(git_dir ++ "/refs/heads").is_ok())
+    assert(mkdir_p(git_dir ++ "/refs/remotes/origin").is_ok())
 
     let gitignore_txt = "out/\n*.tmp\n"
     let readme_txt = "readme\n"
@@ -332,7 +327,7 @@ fn main:
     // 2b. Non-input changes (README.md, docs/, untracked examples/) keep tree clean (D49/D50).
     put(repo ++ "/README.md", "edited readme\n")
     put(repo ++ "/docs/extra.txt", "new doc\n")
-    assert(mkdir_p(repo ++ "/examples") == 0)
+    assert(mkdir_p(repo ++ "/examples").is_ok())
     put(repo ++ "/examples/scratch.with", "fn main: print(\"hi\")\n")
     let (c2, _, _) = capture(repo, &[git_read_bin, "is-clean"], "syn-docs-clean", scratch)
     assert(c2 == 0)
@@ -377,8 +372,8 @@ fn main:
 
     // 3. Tarball directory (NO `.git` at all) with ZERO git on PATH.
     let tarball = scratch ++ "/tarball"
-    assert(mkdir_p(tarball ++ "/src") == 0)
-    assert(mkdir_p(tarball ++ "/docs") == 0)
+    assert(mkdir_p(tarball ++ "/src").is_ok())
+    assert(mkdir_p(tarball ++ "/docs").is_ok())
     put(tarball ++ "/docs/unit-return-reviews.tsv", reviews_txt)
     put(tarball ++ "/src/app.with", "fn allowed() -> Unit: ()\n")
 

@@ -61,7 +61,7 @@ fn exercise(mode: &str, args: &str, first: &str, second: &str):
     // A directory there: the action fails, and the entry never replaced the
     // output already on disk.
     let c = project(mode, "c")
-    assert(mkdir_p(p7_join(c, "input.txt")) == 0)
+    assert(mkdir_p(p7_join(c, "input.txt")).is_ok())
     p7_write(c, "out/result.txt", "kept")
     let failed = p7_run(c, mode ++ "-c", args)
     p7_assert_failure_contains(failed, "input.txt", mode ++ " c")

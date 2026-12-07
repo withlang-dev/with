@@ -195,7 +195,7 @@ fn migrate_file(path: &str, sites: &List[OwnershipSite], apply: bool, liveness_t
         chunks.push("move ")
         cursor = offset
     chunks.push(slice(text, cursor, text.len()))
-    if write_file(path, chunks.join("")) != 0:
+    if write_file(path, chunks.join("")).is_err():
         print("migrate-method-arg-moves: failed to write " ++ path)
         exit_code(1)
     offsets.len() as i32
