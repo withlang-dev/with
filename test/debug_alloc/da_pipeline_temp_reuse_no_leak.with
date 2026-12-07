@@ -30,8 +30,9 @@ fn main:
     let w3 = make_words() |> shuffled
     assert(w3.len() == 3)
 
-    // Non-Copy temporary List reversed in place cleanly drops each element once.
-    let items = make_items() |> reversed
+    // Non-Copy temporary List consumed via `.into_iter()` reuses its buffer
+    // in place and cleanly drops each element once (#3803, D273 Stage C).
+    let items = make_items().into_iter() |> reversed
     assert(items[0].id == 3 and items[2].id == 1)
 
     print("ok")

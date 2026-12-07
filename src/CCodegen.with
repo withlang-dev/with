@@ -83,6 +83,8 @@ enum CcBuiltin: i32:
 
     LIST_REMOVE
     LIST_MAKE_UNIQUE
+    LIST_CAN_STEAL
+    LIST_STEAL
     MAP_MAKE_UNIQUE
     MAP_NEW
     MAP_INSERT
@@ -156,6 +158,8 @@ fn cc_builtin_uses_list_receiver(kind: CcBuiltin) -> bool:
     if kind == CcBuiltin.LIST_LEN: return true
     if kind == CcBuiltin.LIST_REMOVE: return true
     if kind == CcBuiltin.LIST_MAKE_UNIQUE: return true
+    if kind == CcBuiltin.LIST_CAN_STEAL: return true
+    if kind == CcBuiltin.LIST_STEAL: return true
     if kind == CcBuiltin.MAP_MAKE_UNIQUE: return true
     if kind == CcBuiltin.LIST_EXTEND: return true
     if kind == CcBuiltin.LIST_TAKE_FRONT: return true
@@ -6618,6 +6622,8 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
 
     if intrinsic == MirIntrinsic.LIST_REMOVE: return CcBuiltin.LIST_REMOVE
     if intrinsic == MirIntrinsic.LIST_MAKE_UNIQUE: return CcBuiltin.LIST_MAKE_UNIQUE
+    if intrinsic == MirIntrinsic.LIST_CAN_STEAL: return CcBuiltin.LIST_CAN_STEAL
+    if intrinsic == MirIntrinsic.LIST_STEAL: return CcBuiltin.LIST_STEAL
     if intrinsic == MirIntrinsic.MAP_MAKE_UNIQUE: return CcBuiltin.MAP_MAKE_UNIQUE
     if intrinsic == MirIntrinsic.MAP_NEW: return CcBuiltin.MAP_NEW
     if intrinsic == MirIntrinsic.MAP_INSERT: return CcBuiltin.MAP_INSERT
@@ -6788,6 +6794,29 @@ impl CCodegen:
             let recv_ptr = list_recv_ptr_text(body, args_id)
             let elem = list_element_tid(recv_value_tid(body, args_id))
             return list_make_unique_text(recv_ptr, elem) ++ f"    goto bb{next_bb};"
+
+        if kind == CcBuiltin.LIST_CAN_STEAL:
+            if argc < 1:
+                fail("list can-steal expects one argument")
+                return "    abort();"
+            let recv_ptr = list_recv_ptr_text(body, args_id)
+            let es = list_recv_elem_sizeof_text(body, args_id)
+            var out = "    " ++ cc_lbrace() ++ " with_vec* __sv = " ++ recv_ptr ++ ";"
+            if has_ret != 0:
+                out = out ++ " " ++ place_text(body, dest_place) ++ " = (__sv != NULL && __sv->start >= 0 && __sv->ptr != NULL && __sv->cap > 0 && with_vec_is_unique((uint8_t*)__sv, (int64_t)" ++ es ++ ") != 0);"
+            out = out ++ " " ++ cc_rbrace() ++ "\n"
+            return out ++ f"    goto bb{next_bb};"
+
+        if kind == CcBuiltin.LIST_STEAL:
+            if argc < 1:
+                fail("list steal expects one argument")
+                return "    abort();"
+            let recv_ptr = list_recv_ptr_text(body, args_id)
+            var out = "    " ++ cc_lbrace() ++ " with_vec* __sv = " ++ recv_ptr ++ ";"
+            if has_ret != 0:
+                out = out ++ " " ++ place_text(body, dest_place) ++ " = *__sv;"
+            out = out ++ " __sv->ptr = NULL; __sv->len = 0; __sv->cap = 0; __sv->start = 0; " ++ cc_rbrace() ++ "\n"
+            return out ++ f"    goto bb{next_bb};"
 
         if kind == CcBuiltin.MAP_MAKE_UNIQUE:
             // D120 stage 2: the same before a mutation of a value HashMap or

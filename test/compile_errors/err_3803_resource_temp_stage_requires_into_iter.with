@@ -1,0 +1,16 @@
+//! expect-check-fail: .into_iter()
+
+// #3803 (D273 Stage C, D174): observing a non-Copy temporary List through a
+// pipeline stage (`reversed`) yields views that cannot outlive the statement
+// temporary; callers must explicitly write `.into_iter()` to consume it.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn make_items() -> List[Res]:
+    [Res { id: 1 }, Res { id: 2 }]
+
+fn main:
+    let r = make_items() |> reversed
+    print(f"{r.len()}")

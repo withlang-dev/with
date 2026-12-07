@@ -20219,13 +20219,15 @@ fn mir_mark_stack_literals(sema: &Sema, body: MirBody) -> MirBody:
     let call_block: List[i32] = []
     let holds: List[i32] = []
     let fwd: List[i32] = []
-    let disqualified: List[i32] = []
-    let written: List[i32] = []
+    let disqualified = []
+    let written = []
+    let ref_escaped = []
     for _ in 0..local_count:
         holds.push(0)
         fwd.push(-1)
         disqualified.push(0)
         written.push(0)
+        ref_escaped.push(0)
     for bb in 0..out.block_count():
         if out.term_kind(bb) != TermKind.TK_CALL:
             continue
@@ -20313,6 +20315,15 @@ fn mir_mark_stack_literals(sema: &Sema, body: MirBody) -> MirBody:
             if kind == MirIntrinsic.LIST_SET: written[local] = 1
             if dest > 0 and dest < local_count and sema.get_type_kind(sema.resolve_alias(out.local_type_ids[dest] as TypeId)) == TypeKind.TY_PTR: written[local] = 1
             if local != direct:
+                // #3803 (D120): a Copy `List[T]` passed by `&List[T]` to a
+                // non-intrinsic call can be copied out via `*xs`. Static
+                // constant tables (`MIR_LITERAL_STATIC`, no drop glue) remain
+                // safe to share, but stack-frame storage (`MIR_LITERAL_STACK`)
+                // cannot survive a `*xs` copy (which would escape the frame or
+                // double-drop elements with drop glue).
+                if kind == MirIntrinsic.NONE or kind == MirIntrinsic.GENERIC_CALL or kind == MirIntrinsic.DYN_CALL:
+                    if sema.is_copy_frozen(out.local_type_ids[local] as TypeId) != 0:
+                        ref_escaped[local] = 1
                 continue
             let reads = if kind != MirIntrinsic.NONE: stack_literal_reads(kind)
                 else if sig < 0: false
@@ -20409,11 +20420,16 @@ fn mir_mark_stack_literals(sema: &Sema, body: MirBody) -> MirBody:
         var constant = sema.is_copy_frozen(elem_ty as TypeId) != 0 and sema.type_needs_drop_frozen(elem_ty) == 0
         for ai in 0..out.call_arg_counts[call_ids[ci]]:
             if out.operand_kinds[out.call_arg_operands[out.call_arg_starts[call_ids[ci]] + ai]] != OperandKind.OK_CONSTANT: constant = false
+        var escaped_ref = false
         var at_holder = call_dest[ci]
-        while at_holder >= 0 and constant:
+        while at_holder >= 0:
             if written[at_holder] != 0: constant = false
+            if ref_escaped[at_holder] != 0: escaped_ref = true
             at_holder = fwd[at_holder]
-        out.set_stack_literal_call(call_ids[ci], if constant: MIR_LITERAL_STATIC else: MIR_LITERAL_STACK)
+        if constant:
+            out.set_stack_literal_call(call_ids[ci], MIR_LITERAL_STATIC)
+        else if not escaped_ref:
+            out.set_stack_literal_call(call_ids[ci], MIR_LITERAL_STACK)
     out
 
 // What lowering a function's body reads of its declaration. A declared
@@ -21506,12 +21522,1497 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
             out.push(lower_fn_shape(builder, sig_idx, FnLowerShape { flags: 0, body: body_node, has_params: true, param_start, param_count, drop_body: false, pattern_node: 0, start: ast_pool.get_start(body_node as NodeId), end: ast_pool.get_end(body_node as NodeId) }))
     out
 
+// ── #3803: Structural MIR temporary-List buffer reuse ─────────────────────────
+//
+// Reuses the backing heap buffer of a dying, uniquely-owned temporary `List[T]`
+// across observing `ListIter[T]` (`T: Copy`) pipelines and owning `ListIntoIter[T]`
+// drains (both stdlib stages like `sorted`/`sorted_by`/`sorted_with`/`reversed`/
+// `shuffled` and arbitrary user `extend[T] Iter[T]:` stages) with zero function-
+// name dispatch:
+//   1. Leaf A (ListIntoIter identity drain in `from_gen`): moves `List[T]` out
+//      of `ListIntoIter[T]` in O(1) for both Copy and non-Copy element types.
+//   2. Leaf B (`from_gen` over `IterAsGen[T, AdaptedIter[&T, T, ListIter[T]]]`)
+//      and Leaf C (direct `next() -> LIST_PUSH` loop over `ListIter[T]`):
+//      marked steal-ready on the iterator parameter; in a `$temp_reuse` clone,
+//      guards on `idx == 0` and `LIST_CAN_STEAL` (`cap > 0`, `start >= 0`,
+//      `with_vec_is_unique == 1`) before stealing via `LIST_STEAL`, falling
+//      back to the original loop if shared, empty, stack-backed, or advanced.
+//   3. Transitive fixpoint: any concrete specialization forwarding a `ListIter`
+//      parameter to a steal-ready callee without post-call or side-effecting
+//      uses becomes steal-ready on that parameter.
+//   4. Dead-temp caller rewrite: redirects calls whose `ListIter[T]` argument
+//      observes an unnamed compiler-temporary `List[T]` that is immediately
+//      dropped after the call to the `$temp_reuse` clone.
+
+type TempIterUnwrap {
+    kind: i32,                  // 0=none, 1=ListIter(Copy T), 2=ListIntoIter(any T)
+    elem_ty: i32,
+    list_ty: i32,
+    list_ref_ty: i32,
+    iter_ty: i32,
+    wrapper_owner_tys: List[i32],
+    wrapper_field_syms: List[i32],
+    wrapper_field_tys: List[i32],
+}
+
+type TempReusePlan {
+    kind: i32,                  // 1=LeafB(from_gen), 2=LeafC(direct_loop), 3=Transitive
+    param_idx: i32,
+    out_local: i32,
+    exit_bb: i32,
+    call_bb: i32,
+    call_id: i32,
+    callee_mono_sym: i32,
+    callee_param_idx: i32,
+}
+
+type TempLoopMatch {
+    matched: bool,
+    param_idx: i32,
+    iter_kind: i32,
+    out_local: i32,
+    exit_bb: i32,
+}
+
+fn mir_temp_reuse_key(fn_sym: i32, param_idx: i32) -> i64:
+    (fn_sym as i64) * 1024 + (param_idx as i64)
+
+fn mir_clone_body(src: &MirBody, new_fn_sym: i32) -> MirBody:
+    MirBody {
+        fn_sym: new_fn_sym,
+        lowering_failed: src.lowering_failed,
+        anonymous_type: src.anonymous_type,
+        anonymous_capture_count: src.anonymous_capture_count,
+        anonymous_capture_sources: src.anonymous_capture_sources,
+        anonymous_capture_kinds: src.anonymous_capture_kinds,
+        is_callable_adapter: src.is_callable_adapter,
+        callable_adapter_owned: src.callable_adapter_owned,
+        local_type_ids: src.local_type_ids,
+        local_mutables: src.local_mutables,
+        local_names: src.local_names,
+        local_is_user_var: src.local_is_user_var,
+        local_is_global: src.local_is_global,
+        local_is_caller_place: src.local_is_caller_place,
+        owned_cleanup_locals: src.owned_cleanup_locals,
+        consumed_match_subjects: src.consumed_match_subjects,
+        n_params: src.n_params,
+        mutual_tail_bbs: src.mutual_tail_bbs,
+        bb_stmt_starts: src.bb_stmt_starts,
+        bb_stmt_counts: src.bb_stmt_counts,
+        bb_term_kinds: src.bb_term_kinds,
+        bb_term_d0: src.bb_term_d0,
+        bb_term_d1: src.bb_term_d1,
+        bb_term_d2: src.bb_term_d2,
+        bb_term_d3: src.bb_term_d3,
+        bb_is_cleanup: src.bb_is_cleanup,
+        bb_term_spans: src.bb_term_spans,
+        bb_no_suspend_nodes: src.bb_no_suspend_nodes,
+        stmt_kinds: src.stmt_kinds,
+        stmt_d0: src.stmt_d0,
+        stmt_d1: src.stmt_d1,
+        stmt_spans: src.stmt_spans,
+        place_locals: src.place_locals,
+        place_sema_types: src.place_sema_types,
+        place_proj_starts: src.place_proj_starts,
+        place_proj_counts: src.place_proj_counts,
+        proj_kinds: src.proj_kinds,
+        proj_d0: src.proj_d0,
+        proj_decl: src.proj_decl,
+        rval_kinds: src.rval_kinds,
+        rval_d0: src.rval_d0,
+        rval_d1: src.rval_d1,
+        rval_d2: src.rval_d2,
+        operand_kinds: src.operand_kinds,
+        operand_d0: src.operand_d0,
+        const_kinds: src.const_kinds,
+        const_d0: src.const_d0,
+        const_d1: src.const_d1,
+        const_d2: src.const_d2,
+        const_types: src.const_types,
+        switch_table_starts: src.switch_table_starts,
+        switch_table_counts: src.switch_table_counts,
+        switch_table_vals: src.switch_table_vals,
+        switch_table_targets: src.switch_table_targets,
+        agg_field_starts: src.agg_field_starts,
+        agg_field_counts: src.agg_field_counts,
+        agg_field_operands: src.agg_field_operands,
+        agg_field_name_syms: src.agg_field_name_syms,
+        call_arg_starts: src.call_arg_starts,
+        call_arg_counts: src.call_arg_counts,
+        call_arg_operands: src.call_arg_operands,
+        call_intrinsic_kinds: src.call_intrinsic_kinds,
+        operand_holds: src.operand_holds,
+        stack_literal_calls: src.stack_literal_calls,
+        static_const_locals: src.static_const_locals,
+        call_math_fn_ids: src.call_math_fn_ids,
+        call_ast_nodes: src.call_ast_nodes,
+        call_sig_indices: src.call_sig_indices,
+        call_mono_syms: src.call_mono_syms,
+        call_contract_required: src.call_contract_required,
+        unwritten_at_return_bbs: src.unwritten_at_return_bbs,
+        unwritten_at_return_locals: src.unwritten_at_return_locals,
+        call_pipeline_receiver_places: src.call_pipeline_receiver_places,
+        call_machinery_dispatch: src.call_machinery_dispatch,
+        elided_call_nodes: src.elided_call_nodes,
+        field_place_nodes: src.field_place_nodes,
+        field_place_places: src.field_place_places,
+        field_place_bases: src.field_place_bases,
+        let_binding_nodes: src.let_binding_nodes,
+        expr_operand_nodes: src.expr_operand_nodes,
+        expr_operand_sema_types: src.expr_operand_sema_types,
+        expr_operand_mir_types: src.expr_operand_mir_types,
+        let_binding_aliases: src.let_binding_aliases,
+        let_binding_places: src.let_binding_places,
+        index_place_nodes: src.index_place_nodes,
+        index_place_places: src.index_place_places,
+        index_place_bases: src.index_place_bases,
+        instance_sym: src.instance_sym,
+        ever_moved_locals: src.ever_moved_locals,
+    }
+
+fn mir_unwrap_temp_iter_type(sema: &Sema, tid: i32) -> TempIterUnwrap:
+    let empty = TempIterUnwrap {
+        kind: 0, elem_ty: 0, list_ty: 0, list_ref_ty: 0, iter_ty: 0,
+        wrapper_owner_tys: [], wrapper_field_syms: [], wrapper_field_tys: [],
+    }
+    if tid <= 0:
+        return empty
+    var cur = sema.resolve_alias(tid as TypeId) as i32
+    let owner_tys = []
+    let field_syms = []
+    let field_tys = []
+    var depth = 0
+    while cur > 0 and depth < 4:
+        let sg = sema.std_generic_of(cur)
+        if sg == StdGeneric.IterAsGen or sg == StdGeneric.AdaptedIter:
+            if sema.type_reflection_field_count(cur) != 1:
+                return empty
+            let fsym = sema.type_reflection_field_name(cur, 0)
+            let fty = sema.type_reflection_field_type_frozen(cur, 0)
+            if fty <= 0:
+                return empty
+            owner_tys.push(cur)
+            field_syms.push(fsym)
+            field_tys.push(fty)
+            cur = sema.resolve_alias(fty as TypeId) as i32
+            depth = depth + 1
+            continue
+        if sg == StdGeneric.ListIter:
+            if sema.get_generic_inst_arg_count(cur) < 1 or sema.type_reflection_field_count(cur) < 2:
+                return empty
+            let elem_ty = sema.get_generic_inst_arg(cur, 0)
+            if elem_ty <= 0 or sema.is_copy_frozen(elem_ty as TypeId) == 0:
+                return empty
+            let list_ref_ty = sema.type_reflection_field_type_frozen(cur, 0)
+            let ref_res = sema.resolve_alias(list_ref_ty as TypeId)
+            if sema.get_type_kind(ref_res) != TypeKind.TY_REF:
+                return empty
+            let list_ty = sema.get_type_d0(ref_res)
+            if sema.std_generic_of(list_ty) != StdGeneric.List:
+                return empty
+            return TempIterUnwrap {
+                kind: 1, elem_ty, list_ty, list_ref_ty, iter_ty: cur,
+                wrapper_owner_tys: owner_tys, wrapper_field_syms: field_syms, wrapper_field_tys: field_tys,
+            }
+        if sg == StdGeneric.ListIntoIter:
+            if sema.get_generic_inst_arg_count(cur) < 1 or sema.type_reflection_field_count(cur) < 1:
+                return empty
+            let elem_ty = sema.get_generic_inst_arg(cur, 0)
+            if elem_ty <= 0:
+                return empty
+            let list_ty = sema.type_reflection_field_type_frozen(cur, 0)
+            if sema.std_generic_of(list_ty) != StdGeneric.List:
+                return empty
+            return TempIterUnwrap {
+                kind: 2, elem_ty, list_ty, list_ref_ty: 0, iter_ty: cur,
+                wrapper_owner_tys: owner_tys, wrapper_field_syms: field_syms, wrapper_field_tys: field_tys,
+            }
+        break
+    empty
+
+fn mir_temp_list_elem_ty(sema: &Sema, tid: i32) -> i32:
+    if tid <= 0:
+        return 0
+    let res = sema.resolve_alias(tid as TypeId) as i32
+    if sema.std_generic_of(res) != StdGeneric.List or sema.get_generic_inst_arg_count(res) < 1:
+        return 0
+    sema.get_generic_inst_arg(res, 0)
+
+fn mir_is_pure_list_iter_ctor(sema: &Sema, body: &MirBody) -> bool:
+    if body.n_params != 1 or body.block_count() != 1:
+        return false
+    if sema.std_generic_of(body.local_type_ids[0]) != StdGeneric.ListIter:
+        return false
+    let p1_res = sema.resolve_alias(body.local_type_ids[1] as TypeId)
+    if sema.get_type_kind(p1_res) != TypeKind.TY_REF:
+        return false
+    if sema.std_generic_of(sema.get_type_d0(p1_res)) != StdGeneric.List:
+        return false
+    if body.term_kind(0) != TermKind.TK_RETURN:
+        return false
+    var agg_local: i32 = -1
+    var ret_ok = false
+    let s0 = body.bb_stmt_starts[0]
+    let c0 = body.bb_stmt_counts[0]
+    for si in 0..c0:
+        let st = s0 + si
+        let sk = body.stmt_kind(st)
+        if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
+            continue
+        if sk != StmtKind.Assign:
+            return false
+        let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+        let rv = body.stmt_data1(st)
+        if lhs < 0 or rv < 0 or rv >= body.rval_kinds.len():
+            return false
+        let rk = body.rval_kinds[rv]
+        if rk == RvalueKind.RK_AGGREGATE and body.rval_d0[rv] == 0:
+            let af = body.rval_d2[rv]
+            if af < 0 or af >= body.agg_field_counts.len() or body.agg_field_counts[af] != 2:
+                return false
+            let f0 = body.agg_field_operands[body.agg_field_starts[af]]
+            let f1 = body.agg_field_operands[body.agg_field_starts[af] + 1]
+            let f0_loc = if body.operand_kinds[f0] == OperandKind.OK_COPY or body.operand_kinds[f0] == OperandKind.OK_MOVE: suspend_direct_place_local(body, body.operand_d0[f0]) else: -1
+            if f0_loc != 1:
+                return false
+            if body.operand_kinds[f1] != OperandKind.OK_CONSTANT:
+                return false
+            let cid = body.operand_d0[f1]
+            if cid < 0 or cid >= body.const_kinds.len() or (body.const_kinds[cid] != ConstKind.CK_INT and body.const_kinds[cid] != ConstKind.CK_INT_EXACT):
+                return false
+            if mir_const_int_value(body, cid) != 0:
+                return false
+            agg_local = lhs
+            if lhs == 0:
+                ret_ok = true
+        else if rk == RvalueKind.RK_USE and lhs == 0:
+            let op = body.rval_d0[rv]
+            let src = if body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE: suspend_direct_place_local(body, body.operand_d0[op]) else: -1
+            if src != agg_local:
+                return false
+            ret_ok = true
+        else:
+            return false
+    ret_ok
+
+fn mir_call_is_list_new(sema: &Sema, body: &MirBody, call_id: i32) -> bool:
+    if body.call_intrinsic(call_id) == MirIntrinsic.LIST_NEW:
+        return true
+    let sig = if call_id >= 0 and call_id < body.call_sig_indices.len(): body.call_sig_indices[call_id] else: -1
+    if sig < 0 or sig >= sema.sig_names.len():
+        return false
+    let spec = sema.concrete_specialization_by_sym.get(sema.sig_names[sig])
+    if spec.is_none():
+        return false
+    let fn_node = sema.concrete_specialization_nodes[spec.unwrap()]
+    sema.static_constructor_method_intrinsic(fn_node, sig) == MirIntrinsic.LIST_NEW
+
+fn mir_call_is_list_push(sema: &Sema, body: &MirBody, call_id: i32, recv_local: i32) -> bool:
+    if body.call_intrinsic(call_id) == MirIntrinsic.LIST_PUSH:
+        return true
+    if recv_local < 0 or recv_local >= body.local_type_ids.len():
+        return false
+    let recv_ty = body.local_type_ids[recv_local]
+    let mono = body.call_mono_sym(call_id)
+    if mono != 0 and sema.is_std_list_push_mono(mono, recv_ty):
+        return true
+    false
+
+// Structurally verify that a `$genloop$` closure body ONLY pushes its element
+// argument into capture local `_1` (the `out: List[T]`) and returns `true`.
+fn mir_closure_is_identity_list_push(sema: &Sema, child: &MirBody) -> bool:
+    if child.anonymous_capture_count < 1 or child.n_params <= child.anonymous_capture_count:
+        return false
+    let elem_param = child.n_params
+    let elem_aliases = cow_fill_i32(child.local_count(), 0)
+    elem_aliases[elem_param] = 1
+    var cur: i32 = 0
+    var steps = 0
+    var saw_push = false
+    let visited = cow_fill_i32(child.block_count(), 0)
+    while cur >= 0 and cur < child.block_count() and steps < 16:
+        if visited[cur] != 0:
+            return false
+        visited[cur] = 1
+        steps = steps + 1
+        let s0 = child.bb_stmt_starts[cur]
+        let c0 = child.bb_stmt_counts[cur]
+        for si in 0..c0:
+            let st = s0 + si
+            let sk = child.stmt_kind(st)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
+                continue
+            if sk == StmtKind.Drop:
+                let dloc = suspend_direct_place_local(child, child.stmt_data0(st))
+                if dloc < 0 or dloc >= elem_aliases.len() or elem_aliases[dloc] == 0:
+                    return false
+                continue
+            if sk != StmtKind.Assign:
+                return false
+            let lhs = suspend_direct_place_local(child, child.stmt_data0(st))
+            let rv = child.stmt_data1(st)
+            if lhs < 0 or rv < 0 or rv >= child.rval_kinds.len() or child.rval_kinds[rv] != RvalueKind.RK_USE:
+                return false
+            let op = child.rval_d0[rv]
+            let ok = child.operand_kinds[op]
+            if ok == OperandKind.OK_CONSTANT:
+                let cid = child.operand_d0[op]
+                if lhs == 0 and cid >= 0 and cid < child.const_kinds.len() and child.const_kinds[cid] == ConstKind.CK_BOOL and child.const_d0[cid] != 0:
+                    continue
+                if cid >= 0 and cid < child.const_kinds.len() and child.const_kinds[cid] == ConstKind.CK_ZERO_SIZED and lhs < elem_aliases.len() and elem_aliases[lhs] != 0:
+                    continue
+                return false
+            let src = suspend_direct_place_local(child, child.operand_d0[op])
+            if src >= 0 and src < elem_aliases.len() and elem_aliases[src] != 0 and lhs > child.anonymous_capture_count:
+                elem_aliases[lhs] = 1
+                continue
+            return false
+        let tk = child.term_kind(cur)
+        if tk == TermKind.TK_GOTO:
+            cur = child.term_data0(cur)
+            continue
+        if tk == TermKind.TK_CALL:
+            if saw_push:
+                return false
+            let cid = child.term_data1(cur)
+            let ops = suspend_call_operands(child, cid)
+            if ops.len() != 2:
+                return false
+            let arg0 = suspend_direct_place_local(child, child.operand_d0[ops[0]])
+            let arg1 = suspend_direct_place_local(child, child.operand_d0[ops[1]])
+            if arg0 != 1 or arg1 < 0 or arg1 >= elem_aliases.len() or elem_aliases[arg1] == 0:
+                return false
+            if not mir_call_is_list_push(sema, child, cid, arg0):
+                return false
+            saw_push = true
+            cur = child.term_data3(cur)
+            continue
+        if tk == TermKind.TK_RETURN:
+            return saw_push
+        return false
+    false
+
+// Leaf A (kind=2: ListIntoIter) & Leaf B (kind=1: ListIter via IterAsGen+AdaptedIter):
+// detects `var out = List.new(); for x in g: out.push(x); out` structurally.
+fn mir_detect_from_gen_identity_drain(sema: &Sema, mir_mod: &MirModule, body: &MirBody) -> i32:
+    if body.n_params != 1 or body.block_count() < 2 or body.anonymous_capture_count > 0:
+        return 0
+    let ret_elem = mir_temp_list_elem_ty(sema, body.local_type_ids[0])
+    if ret_elem <= 0:
+        return 0
+    let unwrap = mir_unwrap_temp_iter_type(sema, body.local_type_ids[1])
+    if unwrap.kind == 0 or unwrap.wrapper_owner_tys.len() == 0:
+        return 0
+    if not sema.types_identical(ret_elem, unwrap.elem_ty):
+        return 0
+    if unwrap.kind == 1:
+        if unwrap.wrapper_owner_tys.len() != 2:
+            return 0
+        if sema.std_generic_of(unwrap.wrapper_owner_tys[0]) != StdGeneric.IterAsGen or sema.std_generic_of(unwrap.wrapper_owner_tys[1]) != StdGeneric.AdaptedIter:
+            return 0
+    else if unwrap.kind == 2:
+        if unwrap.wrapper_owner_tys.len() != 1 or sema.std_generic_of(unwrap.wrapper_owner_tys[0]) != StdGeneric.IterAsGen:
+            return 0
+    let (_, preds) = cow_compute_reachable_and_preds(body)
+    if preds[0].len() != 0:
+        return 0
+    // bb0 must only StorageLive and end in TK_CALL(LIST_NEW) -> tmp, next bb1.
+    let s0 = body.bb_stmt_starts[0]
+    let c0 = body.bb_stmt_counts[0]
+    for si in 0..c0:
+        let sk = body.stmt_kind(s0 + si)
+        if sk != StmtKind.StorageLive and sk != StmtKind.Nop:
+            return 0
+    if body.term_kind(0) != TermKind.TK_CALL:
+        return 0
+    let new_cid = body.term_data1(0)
+    if not mir_call_is_list_new(sema, body, new_cid):
+        return 0
+    let new_tmp = suspend_direct_place_local(body, body.term_data2(0))
+    let bb1 = body.term_data3(0)
+    if new_tmp <= 1 or bb1 <= 0 or bb1 >= body.block_count():
+        return 0
+    // bb1 moves new_tmp into out_local, binds closure_local = const closure(child),
+    // and calls each(_1, closure_local).
+    var out_local: i32 = new_tmp
+    var closure_local: i32 = -1
+    var child_sym: i32 = 0
+    let s1 = body.bb_stmt_starts[bb1]
+    let c1 = body.bb_stmt_counts[bb1]
+    for si in 0..c1:
+        let st = s1 + si
+        let sk = body.stmt_kind(st)
+        if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
+            continue
+        if sk != StmtKind.Assign:
+            return 0
+        let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+        let rv = body.stmt_data1(st)
+        if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+            return 0
+        let op = body.rval_d0[rv]
+        let ok = body.operand_kinds[op]
+        if ok == OperandKind.OK_MOVE or ok == OperandKind.OK_COPY:
+            let src = suspend_direct_place_local(body, body.operand_d0[op])
+            if src == out_local:
+                out_local = lhs
+                continue
+            return 0
+        if ok == OperandKind.OK_CONSTANT:
+            let cid = body.operand_d0[op]
+            if cid >= 0 and cid < body.const_kinds.len():
+                let ck = body.const_kinds[cid]
+                if ck == ConstKind.CK_ZERO_SIZED or ck == ConstKind.CK_INT or ck == ConstKind.CK_INT_EXACT:
+                    continue
+                if ck == ConstKind.CK_CLOSURE:
+                    closure_local = lhs
+                    child_sym = body.const_d1[cid]
+                    continue
+        return 0
+    if closure_local < 0 or child_sym == 0:
+        return 0
+    if body.term_kind(bb1) != TermKind.TK_CALL:
+        return 0
+    let each_cid = body.term_data1(bb1)
+    let each_ops = suspend_call_operands(body, each_cid)
+    if each_ops.len() != 2:
+        return 0
+    let e_arg0 = suspend_direct_place_local(body, body.operand_d0[each_ops[0]])
+    let e_arg1 = suspend_direct_place_local(body, body.operand_d0[each_ops[1]])
+    if e_arg0 != 1 or e_arg1 != closure_local:
+        return 0
+    let child_idx = mir_mod.find_body(child_sym)
+    if child_idx < 0:
+        return 0
+    let child = &mir_mod.bodies[child_idx]
+    if child.anonymous_capture_count < 1 or child.anonymous_capture_sources[0] != out_local:
+        return 0
+    if not mir_closure_is_identity_list_push(sema, child):
+        return 0
+    // Post-each blocks must lead cleanly to returning out_local without any calls or writes.
+    var cur = body.term_data3(bb1)
+    var ret_local = out_local
+    var ret_ok = false
+    var steps = 0
+    while cur >= 0 and cur < body.block_count() and steps < 8:
+        steps = steps + 1
+        let sb = body.bb_stmt_starts[cur]
+        let cb = body.bb_stmt_counts[cur]
+        for si in 0..cb:
+            let st = sb + si
+            let sk = body.stmt_kind(st)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
+                continue
+            if sk != StmtKind.Assign:
+                return 0
+            let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+            let rv = body.stmt_data1(st)
+            if lhs < 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+                return 0
+            let op = body.rval_d0[rv]
+            let ok = body.operand_kinds[op]
+            if ok == OperandKind.OK_CONSTANT:
+                let cid = body.operand_d0[op]
+                if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED:
+                    continue
+                return 0
+            let src = suspend_direct_place_local(body, body.operand_d0[op])
+            if src == ret_local:
+                ret_local = lhs
+                if lhs == 0:
+                    ret_ok = true
+                continue
+            return 0
+        let tk = body.term_kind(cur)
+        if tk == TermKind.TK_GOTO:
+            cur = body.term_data0(cur)
+            continue
+        if tk == TermKind.TK_SWITCH_INT:
+            let tbl = body.term_data1(cur)
+            if tbl >= 0 and tbl < body.switch_table_counts.len() and body.switch_table_counts[tbl] == 0:
+                cur = body.term_data2(cur)
+                continue
+            return 0
+        if tk == TermKind.TK_RETURN:
+            if ret_ok:
+                return unwrap.kind
+            return 0
+        return 0
+    0
+
+// Extract every root local referenced by any operand or place inside rvalue `rv`.
+fn mir_rvalue_root_locals(body: &MirBody, rv: i32) -> List[i32]:
+    let out = []
+    if rv < 0 or rv >= body.rval_kinds.len():
+        return out
+    let rk = body.rval_kinds[rv]
+    let d0 = body.rval_d0[rv]
+    let d1 = body.rval_d1[rv]
+    let d2 = body.rval_d2[rv]
+    if rk == RvalueKind.RK_USE or rk == RvalueKind.RK_CAST:
+        if d0 >= 0 and d0 < body.operand_kinds.len() and (body.operand_kinds[d0] == OperandKind.OK_COPY or body.operand_kinds[d0] == OperandKind.OK_MOVE):
+            out.push(suspend_place_root_local(body, body.operand_d0[d0]))
+        return out
+    if rk == RvalueKind.RK_UN_OP:
+        if d1 >= 0 and d1 < body.operand_kinds.len() and (body.operand_kinds[d1] == OperandKind.OK_COPY or body.operand_kinds[d1] == OperandKind.OK_MOVE):
+            out.push(suspend_place_root_local(body, body.operand_d0[d1]))
+        return out
+    if rk == RvalueKind.RK_BIN_OP:
+        if d1 >= 0 and d1 < body.operand_kinds.len() and (body.operand_kinds[d1] == OperandKind.OK_COPY or body.operand_kinds[d1] == OperandKind.OK_MOVE):
+            out.push(suspend_place_root_local(body, body.operand_d0[d1]))
+        if d2 >= 0 and d2 < body.operand_kinds.len() and (body.operand_kinds[d2] == OperandKind.OK_COPY or body.operand_kinds[d2] == OperandKind.OK_MOVE):
+            out.push(suspend_place_root_local(body, body.operand_d0[d2]))
+        return out
+    if rk == RvalueKind.RK_REF:
+        out.push(suspend_place_root_local(body, d1))
+        return out
+    if rk == RvalueKind.RK_ADDR_OF or rk == RvalueKind.RK_DISCRIMINANT or rk == RvalueKind.RK_LEN:
+        out.push(suspend_place_root_local(body, d0))
+        return out
+    if rk == RvalueKind.RK_AGGREGATE or rk == RvalueKind.RK_STR_CONCAT_N:
+        let af = if rk == RvalueKind.RK_AGGREGATE: d2 else: d0
+        if af >= 0 and af < body.agg_field_counts.len():
+            let st = body.agg_field_starts[af]
+            let cnt = body.agg_field_counts[af]
+            for i in 0..cnt:
+                let op = body.agg_field_operands[st + i]
+                if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+                    out.push(suspend_place_root_local(body, body.operand_d0[op]))
+        return out
+    if rk == RvalueKind.RK_ARRAY_FILL:
+        if d0 >= 0 and d0 < body.operand_kinds.len() and (body.operand_kinds[d0] == OperandKind.OK_COPY or body.operand_kinds[d0] == OperandKind.OK_MOVE):
+            out.push(suspend_place_root_local(body, body.operand_d0[d0]))
+        return out
+    if rk == RvalueKind.RK_SLICE:
+        out.push(suspend_place_root_local(body, d0))
+        if d1 >= 0 and d1 < body.operand_kinds.len() and (body.operand_kinds[d1] == OperandKind.OK_COPY or body.operand_kinds[d1] == OperandKind.OK_MOVE):
+            out.push(suspend_place_root_local(body, body.operand_d0[d1]))
+        if d2 >= 0 and d2 < body.operand_kinds.len() and (body.operand_kinds[d2] == OperandKind.OK_COPY or body.operand_kinds[d2] == OperandKind.OK_MOVE):
+            out.push(suspend_place_root_local(body, body.operand_d0[d2]))
+        return out
+    out
+
+// Helper: does any statement or terminator in `bb` reference any local marked in `local_set`?
+fn mir_block_uses_any_local(body: &MirBody, bb: i32, local_set: &List[i32], ignore_cleanup_ops: bool) -> bool:
+    let sb = body.bb_stmt_starts[bb]
+    let cb = body.bb_stmt_counts[bb]
+    for si in 0..cb:
+        let st = sb + si
+        let sk = body.stmt_kind(st)
+        if sk == StmtKind.Nop or sk == StmtKind.StorageLive:
+            continue
+        if sk == StmtKind.StorageDead:
+            if not ignore_cleanup_ops:
+                let dl = body.stmt_data0(st)
+                if dl >= 0 and dl < local_set.len() and local_set[dl] != 0:
+                    return true
+            continue
+        if sk == StmtKind.Drop:
+            if not ignore_cleanup_ops:
+                let dl = suspend_place_root_local(body, body.stmt_data0(st))
+                if dl >= 0 and dl < local_set.len() and local_set[dl] != 0:
+                    return true
+            continue
+        if sk == StmtKind.Assign:
+            let lhs = suspend_place_root_local(body, body.stmt_data0(st))
+            let rv = body.stmt_data1(st)
+            if ignore_cleanup_ops and rv >= 0 and rv < body.rval_kinds.len() and body.rval_kinds[rv] == RvalueKind.RK_USE:
+                let op = body.rval_d0[rv]
+                if op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_CONSTANT:
+                    let cid = body.operand_d0[op]
+                    if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED:
+                        continue
+            if lhs >= 0 and lhs < local_set.len() and local_set[lhs] != 0:
+                return true
+            for loc in mir_rvalue_root_locals(body, rv):
+                if loc >= 0 and loc < local_set.len() and local_set[loc] != 0:
+                    return true
+    let tk = body.term_kind(bb)
+    if tk == TermKind.TK_DROP_AND_GOTO:
+        if not ignore_cleanup_ops:
+            let dl = suspend_place_root_local(body, body.term_data0(bb))
+            if dl >= 0 and dl < local_set.len() and local_set[dl] != 0:
+                return true
+        return false
+    if tk == TermKind.TK_SWITCH_INT:
+        let op = body.term_data0(bb)
+        if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+            let loc = suspend_place_root_local(body, body.operand_d0[op])
+            if loc >= 0 and loc < local_set.len() and local_set[loc] != 0:
+                return true
+    if tk == TermKind.TK_CALL:
+        let fn_op = body.term_data0(bb)
+        if fn_op >= 0 and fn_op < body.operand_kinds.len() and (body.operand_kinds[fn_op] == OperandKind.OK_COPY or body.operand_kinds[fn_op] == OperandKind.OK_MOVE):
+            let loc = suspend_place_root_local(body, body.operand_d0[fn_op])
+            if loc >= 0 and loc < local_set.len() and local_set[loc] != 0:
+                return true
+        let dst = suspend_place_root_local(body, body.term_data2(bb))
+        if dst >= 0 and dst < local_set.len() and local_set[dst] != 0:
+            return true
+        for op in suspend_call_operands(body, body.term_data1(bb)):
+            if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+                let loc = suspend_place_root_local(body, body.operand_d0[op])
+                if loc >= 0 and loc < local_set.len() and local_set[loc] != 0:
+                    return true
+    false
+
+// Leaf C: detects a direct `var out = List.new(); for x in self: out.push(x)`
+// loop over a `ListIter[T]` (`T: Copy`) parameter inside any user stage.
+fn mir_detect_direct_loop_drain(sema: &Sema, body: &MirBody) -> TempLoopMatch:
+    let no = TempLoopMatch { matched: false, param_idx: 0, iter_kind: 0, out_local: -1, exit_bb: -1 }
+    if body.n_params < 1 or body.block_count() < 5 or body.anonymous_capture_count > 0:
+        return no
+    let (_, preds) = cow_compute_reachable_and_preds(body)
+    if preds[0].len() != 0:
+        return no
+    let s0 = body.bb_stmt_starts[0]
+    let c0 = body.bb_stmt_counts[0]
+    for si in 0..c0:
+        let sk = body.stmt_kind(s0 + si)
+        if sk != StmtKind.StorageLive and sk != StmtKind.Nop:
+            return no
+    if body.term_kind(0) != TermKind.TK_CALL or not mir_call_is_list_new(sema, body, body.term_data1(0)):
+        return no
+    let new_tmp = suspend_direct_place_local(body, body.term_data2(0))
+    let bb1 = body.term_data3(0)
+    if new_tmp <= body.n_params or bb1 <= 0 or bb1 >= body.block_count() or body.term_kind(bb1) != TermKind.TK_GOTO:
+        return no
+    let out_elem = mir_temp_list_elem_ty(sema, body.local_type_ids[new_tmp])
+    if out_elem <= 0:
+        return no
+    var out_local = new_tmp
+    var iter_param: i32 = 0
+    var iter_local: i32 = -1
+    let s1 = body.bb_stmt_starts[bb1]
+    let c1 = body.bb_stmt_counts[bb1]
+    for si in 0..c1:
+        let st = s1 + si
+        let sk = body.stmt_kind(st)
+        if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
+            continue
+        if sk != StmtKind.Assign:
+            return no
+        let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+        let rv = body.stmt_data1(st)
+        if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+            return no
+        let op = body.rval_d0[rv]
+        let ok = body.operand_kinds[op]
+        if ok == OperandKind.OK_CONSTANT:
+            let cid = body.operand_d0[op]
+            if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED:
+                continue
+            return no
+        let src = suspend_direct_place_local(body, body.operand_d0[op])
+        if src == out_local:
+            out_local = lhs
+            continue
+        if src >= 1 and src <= body.n_params and iter_param == 0:
+            iter_param = src
+            iter_local = lhs
+            continue
+        return no
+    if iter_param <= 0 or iter_local <= 0:
+        return no
+    let unwrap = mir_unwrap_temp_iter_type(sema, body.local_type_ids[iter_param])
+    if unwrap.kind != 1 or unwrap.wrapper_owner_tys.len() != 0:
+        return no
+    if not sema.types_identical(out_elem, unwrap.elem_ty):
+        return no
+    // Check bb_hdr: calls next(iter_local) -> opt_local, next bb_disc.
+    let bb_hdr = body.term_data0(bb1)
+    if bb_hdr <= 0 or bb_hdr >= body.block_count() or body.bb_stmt_counts[bb_hdr] != 0 or body.term_kind(bb_hdr) != TermKind.TK_CALL:
+        return no
+    let next_cid = body.term_data1(bb_hdr)
+    let next_ops = suspend_call_operands(body, next_cid)
+    if next_ops.len() != 1 or suspend_direct_place_local(body, body.operand_d0[next_ops[0]]) != iter_local:
+        return no
+    let opt_local = suspend_direct_place_local(body, body.term_data2(bb_hdr))
+    let bb_disc = body.term_data3(bb_hdr)
+    if opt_local <= 0 or bb_disc <= 0 or bb_disc >= body.block_count() or body.term_kind(bb_disc) != TermKind.TK_SWITCH_INT:
+        return no
+    if sema.std_generic_of(body.local_type_ids[opt_local]) != StdGeneric.Option:
+        return no
+    // Verify bb_disc computes disc = discriminant(opt_local) and switches on [1: bb_some, otherwise: bb_exit].
+    var disc_local: i32 = -1
+    let sd = body.bb_stmt_starts[bb_disc]
+    let cd = body.bb_stmt_counts[bb_disc]
+    for si in 0..cd:
+        let st = sd + si
+        let sk = body.stmt_kind(st)
+        if sk == StmtKind.Nop:
+            continue
+        if sk != StmtKind.Assign:
+            return no
+        let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+        let rv = body.stmt_data1(st)
+        if rv >= 0 and rv < body.rval_kinds.len() and body.rval_kinds[rv] == RvalueKind.RK_DISCRIMINANT and suspend_direct_place_local(body, body.rval_d0[rv]) == opt_local:
+            disc_local = lhs
+            continue
+        return no
+    let sw_op = body.term_data0(bb_disc)
+    if disc_local < 0 or suspend_direct_place_local(body, body.operand_d0[sw_op]) != disc_local:
+        return no
+    let sw_tbl = body.term_data1(bb_disc)
+    if sw_tbl < 0 or sw_tbl >= body.switch_table_counts.len() or body.switch_table_counts[sw_tbl] != 1:
+        return no
+    let sw_start = body.switch_table_starts[sw_tbl]
+    if body.switch_table_vals[sw_start] != 1:
+        return no
+    let bb_some = body.switch_table_targets[sw_start]
+    let bb_exit = body.term_data2(bb_disc)
+    if bb_some <= 0 or bb_some >= body.block_count() or bb_exit <= 0 or bb_exit >= body.block_count():
+        return no
+    // Walk the loop body from bb_some back to bb_hdr: must ONLY extract payload,
+    // deref-copy to elem, call LIST_PUSH(out_local, elem), and jump back to bb_hdr.
+    let ref_locals = cow_fill_i32(body.local_count(), 0)
+    let elem_locals = cow_fill_i32(body.local_count(), 0)
+    var cur = bb_some
+    var saw_push = false
+    var steps = 0
+    while cur >= 0 and cur < body.block_count() and steps < 12:
+        steps = steps + 1
+        let sb = body.bb_stmt_starts[cur]
+        let cb = body.bb_stmt_counts[cur]
+        for si in 0..cb:
+            let st = sb + si
+            let sk = body.stmt_kind(st)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
+                continue
+            if sk == StmtKind.Drop:
+                let dl = suspend_direct_place_local(body, body.stmt_data0(st))
+                if dl >= 0 and dl < elem_locals.len() and elem_locals[dl] != 0:
+                    continue
+                return no
+            if sk != StmtKind.Assign:
+                return no
+            let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+            let rv = body.stmt_data1(st)
+            if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+                return no
+            let op = body.rval_d0[rv]
+            let ok = body.operand_kinds[op]
+            if ok == OperandKind.OK_CONSTANT:
+                let cid = body.operand_d0[op]
+                if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED and lhs < elem_locals.len() and elem_locals[lhs] != 0:
+                    continue
+                return no
+            let pl = body.operand_d0[op]
+            let pl_loc = body.place_locals[pl]
+            let pc = body.place_proj_counts[pl]
+            let ps = body.place_proj_starts[pl]
+            // Extract payload: opt_local<as v1>.f0 -> ref_local
+            if pl_loc == opt_local and pc == 2 and body.proj_kinds[ps] == ProjKind.PK_DOWNCAST and body.proj_d0[ps] == 1 and body.proj_kinds[ps + 1] == ProjKind.PK_FIELD and body.proj_d0[ps + 1] == 0:
+                ref_locals[lhs] = 1
+                continue
+            // Deref ref_local.* -> elem_local
+            if pl_loc >= 0 and pl_loc < ref_locals.len() and ref_locals[pl_loc] != 0 and pc == 1 and body.proj_kinds[ps] == ProjKind.PK_DEREF:
+                elem_locals[lhs] = 1
+                continue
+            // Copy/move of ref_local or elem_local
+            if pc == 0 and pl_loc >= 0 and pl_loc < ref_locals.len() and ref_locals[pl_loc] != 0:
+                ref_locals[lhs] = 1
+                continue
+            if pc == 0 and pl_loc >= 0 and pl_loc < elem_locals.len() and elem_locals[pl_loc] != 0:
+                elem_locals[lhs] = 1
+                continue
+            return no
+        let tk = body.term_kind(cur)
+        if tk == TermKind.TK_GOTO:
+            let nxt = body.term_data0(cur)
+            if nxt == bb_hdr:
+                if not saw_push:
+                    return no
+                break
+            cur = nxt
+            continue
+        if tk == TermKind.TK_CALL:
+            if saw_push:
+                return no
+            let cid = body.term_data1(cur)
+            let pops = suspend_call_operands(body, cid)
+            if pops.len() != 2:
+                return no
+            if suspend_direct_place_local(body, body.operand_d0[pops[0]]) != out_local:
+                return no
+            let p1 = suspend_direct_place_local(body, body.operand_d0[pops[1]])
+            if p1 < 0 or p1 >= elem_locals.len() or elem_locals[p1] == 0:
+                return no
+            if not mir_call_is_list_push(sema, body, cid, out_local):
+                return no
+            saw_push = true
+            let nxt = body.term_data3(cur)
+            if nxt == bb_hdr:
+                break
+            cur = nxt
+            continue
+        return no
+    if not saw_push:
+        return no
+    // Ensure iter_param and iter_local are never used in any block reachable from bb_exit.
+    let iter_set = cow_fill_i32(body.local_count(), 0)
+    iter_set[iter_param] = 1
+    iter_set[iter_local] = 1
+    let seen = cow_fill_i32(body.block_count(), 0)
+    let work = [bb_exit]
+    seen[bb_exit] = 1
+    while work.len() > 0:
+        let b = work.pop().unwrap()
+        if mir_block_uses_any_local(body, b, iter_set, true):
+            return no
+        for s in last_use_successors(body, b):
+            if s >= 0 and s < body.block_count() and seen[s] == 0:
+                seen[s] = 1
+                work.push(s)
+    TempLoopMatch { matched: true, param_idx: iter_param, iter_kind: 1, out_local, exit_bb: bb_exit }
+
+// Rewrite Leaf A (`from_gen` on `IterAsGen[T, ListIntoIter[T]]`) in place:
+// moves the owned `List[T]` directly out of `_1.inner.list` in O(1).
+fn mir_rewrite_list_into_iter_from_gen(sema: &Sema, body: MirBody) -> MirBody:
+    var out = body
+    let unwrap = mir_unwrap_temp_iter_type(sema, out.local_type_ids[1])
+    if unwrap.kind != 2 or unwrap.wrapper_owner_tys.len() != 1:
+        return out
+    let inner_ty = unwrap.wrapper_field_tys[0]
+    let inner_fsym = unwrap.wrapper_field_syms[0]
+    let list_fsym = sema.type_reflection_field_name(unwrap.iter_ty, 0)
+    let list_ty = unwrap.list_ty
+    let p1_place = out.new_place(1)
+    let p1_inner_place = out.new_named_field_place(p1_place, inner_fsym, 0, inner_ty)
+    let p1_list_place = out.new_named_field_place(p1_inner_place, list_fsym, 0, list_ty)
+    let ret_place = out.new_place(0)
+    let move_list_op = out.new_operand(OperandKind.OK_MOVE, p1_list_place)
+    let move_list_rv = out.new_rvalue(RvalueKind.RK_USE, move_list_op, 0, 0)
+    let zst_list_c = out.new_const(ConstKind.CK_ZERO_SIZED, 0, 0, 0, list_ty)
+    let zst_list_op = out.new_operand(OperandKind.OK_CONSTANT, zst_list_c)
+    let zst_list_rv = out.new_rvalue(RvalueKind.RK_USE, zst_list_op, 0, 0)
+    out.bb_stmt_counts[0] = 0
+    out.push_stmt(0, StmtKind.StorageLive as i32, 1, 0, 0)
+    out.push_stmt(0, StmtKind.Assign as i32, ret_place, move_list_rv, 0)
+    out.push_stmt(0, StmtKind.Assign as i32, p1_list_place, zst_list_rv, 0)
+    out.push_stmt(0, StmtKind.StorageDead as i32, 1, 0, 0)
+    out.set_terminator(0, TermKind.TK_RETURN as i32, 0, 0, 0, 0, 0)
+    out.mark_local_ever_moved(1)
+    out
+
+// Prepend the runtime-checked O(1) steal prologue to a Leaf B (`from_gen`) or
+// Leaf C (direct loop) `$temp_reuse` clone.
+fn mir_prepend_list_steal_prologue(sema: &Sema, body: MirBody, plan: &TempReusePlan) -> MirBody:
+    var out = body
+    let p_idx = plan.param_idx
+    let unwrap = mir_unwrap_temp_iter_type(sema, out.local_type_ids[p_idx])
+    if unwrap.kind != 1:
+        return out
+    // Preserve original bb0 as bb_orig_0 (keeping leading StorageLives in bb0).
+    let old_start = out.bb_stmt_starts[0]
+    let old_count = out.bb_stmt_counts[0]
+    let old_tk = out.bb_term_kinds[0]
+    let old_d0 = out.bb_term_d0[0]
+    let old_d1 = out.bb_term_d1[0]
+    let old_d2 = out.bb_term_d2[0]
+    let old_d3 = out.bb_term_d3[0]
+    let old_span = out.bb_term_spans[0]
+    let old_ns = out.bb_no_suspend_nodes[0]
+    let bb_orig_0 = out.new_block() as i32
+    out.bb_stmt_starts[bb_orig_0] = old_start
+    out.bb_stmt_counts[bb_orig_0] = old_count
+    out.set_terminator(bb_orig_0, old_tk, old_d0, old_d1, old_d2, old_d3, old_span)
+    out.set_term_no_suspend_node(bb_orig_0, old_ns)
+    // Skip leading StorageLive statements that we emit once in bb0.
+    let kept_lives = []
+    var skip = 0
+    while skip < old_count and out.stmt_kind(old_start + skip) == StmtKind.StorageLive:
+        let lv = out.stmt_data0(old_start + skip)
+        // For Leaf B, only keep param StorageLives in bb0 (so `_2` is untouched on steal path).
+        // For Leaf C, keep all leading StorageLives (including `out_local`).
+        if plan.kind == 1 and lv > out.n_params:
+            break
+        kept_lives.push(lv)
+        skip = skip + 1
+    out.bb_stmt_starts[bb_orig_0] = old_start + skip
+    out.bb_stmt_counts[bb_orig_0] = old_count - skip
+
+    // Build projected places: param -> (inner)* -> .idx and .list
+    var base_place = out.new_place(p_idx)
+    let wrap_count = unwrap.wrapper_owner_tys.len()
+    for wi in 0..wrap_count:
+        base_place = out.new_named_field_place(base_place, unwrap.wrapper_field_syms[wi], 0, unwrap.wrapper_field_tys[wi])
+    let list_fsym = sema.type_reflection_field_name(unwrap.iter_ty, 0)
+    let idx_fsym = sema.type_reflection_field_name(unwrap.iter_ty, 1)
+    let idx_ty = sema.type_reflection_field_type_frozen(unwrap.iter_ty, 1)
+    let idx_field_place = out.new_named_field_place(base_place, idx_fsym, 1, idx_ty)
+    let list_field_place = out.new_named_field_place(base_place, list_fsym, 0, unwrap.list_ref_ty)
+
+    let idx_tmp = out.new_temp(idx_ty)
+    let at_zero_tmp = out.new_temp(sema.ty_bool as i32)
+    let list_ref_tmp = out.new_temp(unwrap.list_ref_ty)
+    let can_tmp = out.new_temp(sema.ty_bool as i32)
+
+    let bb_can = out.new_block() as i32
+    let bb_branch = out.new_block() as i32
+    let bb_steal = out.new_block() as i32
+    let bb_steal_next = if plan.kind == 1: out.new_block() as i32 else: plan.exit_bb
+
+    // bb0: kept StorageLives, idx == 0 check -> [1: bb_can, otherwise: bb_orig_0]
+    out.bb_stmt_counts[0] = 0
+    for lv in kept_lives:
+        out.push_stmt(0, StmtKind.StorageLive as i32, lv, 0, 0)
+    let idx_place = out.new_place(idx_tmp)
+    let copy_idx_field_op = out.new_operand(OperandKind.OK_COPY, idx_field_place)
+    let copy_idx_rv = out.new_rvalue(RvalueKind.RK_USE, copy_idx_field_op, 0, 0)
+    out.push_stmt(0, StmtKind.Assign as i32, idx_place, copy_idx_rv, 0)
+    let zero_c = out.new_const(ConstKind.CK_INT, 0, 0, 0, idx_ty)
+    let zero_op = out.new_operand(OperandKind.OK_CONSTANT, zero_c)
+    let idx_op = out.new_operand(OperandKind.OK_COPY, idx_place)
+    let eq_rv = out.new_rvalue(RvalueKind.RK_BIN_OP, BinaryOp.OP_EQ as i32, idx_op, zero_op)
+    let at_zero_place = out.new_place(at_zero_tmp)
+    out.push_stmt(0, StmtKind.Assign as i32, at_zero_place, eq_rv, 0)
+    let at_zero_op = out.new_operand(OperandKind.OK_COPY, at_zero_place)
+    let sw1 = out.new_switch_table([1], [bb_can])
+    out.set_terminator(0, TermKind.TK_SWITCH_INT as i32, at_zero_op, sw1, bb_orig_0, 0, 0)
+
+    // bb_can: list_ref = copy base.list; call LIST_CAN_STEAL(list_ref) -> can_tmp, next bb_branch
+    let list_ref_place = out.new_place(list_ref_tmp)
+    let copy_list_field_op = out.new_operand(OperandKind.OK_COPY, list_field_place)
+    let copy_list_ref_rv = out.new_rvalue(RvalueKind.RK_USE, copy_list_field_op, 0, 0)
+    out.push_stmt(bb_can, StmtKind.Assign as i32, list_ref_place, copy_list_ref_rv, 0)
+    let fn_const = out.new_const(ConstKind.CK_FN, 0, 0, 0, sema.ty_void as i32)
+    let fn_op = out.new_operand(OperandKind.OK_CONSTANT, fn_const)
+    let ref_op1 = out.new_operand(OperandKind.OK_COPY, list_ref_place)
+    let can_args = out.new_call_args([ref_op1])
+    out.set_call_intrinsic(can_args, MirIntrinsic.LIST_CAN_STEAL)
+    let can_place = out.new_place(can_tmp)
+    out.set_terminator(bb_can, TermKind.TK_CALL as i32, fn_op, can_args, can_place, bb_branch, 0)
+
+    // bb_branch: switchInt(can_tmp) -> [1: bb_steal, otherwise: bb_orig_0]
+    let can_op = out.new_operand(OperandKind.OK_COPY, can_place)
+    let sw2 = out.new_switch_table([1], [bb_steal])
+    out.set_terminator(bb_branch, TermKind.TK_SWITCH_INT as i32, can_op, sw2, bb_orig_0, 0, 0)
+
+    // bb_steal: call LIST_STEAL(list_ref) -> dest, next bb_steal_next
+    let ref_op2 = out.new_operand(OperandKind.OK_COPY, list_ref_place)
+    let steal_args = out.new_call_args([ref_op2])
+    out.set_call_intrinsic(steal_args, MirIntrinsic.LIST_STEAL)
+    let steal_dest_local = if plan.kind == 1: 0 else: plan.out_local
+    let steal_dest_place = out.new_place(steal_dest_local)
+    out.set_terminator(bb_steal, TermKind.TK_CALL as i32, fn_op, steal_args, steal_dest_place, bb_steal_next, 0)
+
+    if plan.kind == 1:
+        out.set_terminator(bb_steal_next, TermKind.TK_RETURN as i32, 0, 0, 0, 0, 0)
+    out
+
+// Analyze whether body `B` forwards parameter `p` (`ListIter` or wrapper)
+// exclusively to a single steal-ready call without any post-call or other use.
+fn mir_detect_transitive_steal_plan(sema: &Sema, body: &MirBody, p: i32, steal_ready: &HashMap[i64, TempReusePlan, Minted]) -> TempReusePlan:
+    let none = TempReusePlan { kind: 0, param_idx: 0, out_local: -1, exit_bb: -1, call_bb: -1, call_id: -1, callee_mono_sym: 0, callee_param_idx: 0 }
+    if p < 1 or p > body.n_params or body.anonymous_capture_count > 0:
+        return none
+    let unwrap = mir_unwrap_temp_iter_type(sema, body.local_type_ids[p])
+    if unwrap.kind != 1:
+        return none
+    let local_count = body.local_count()
+    let aliases = cow_fill_i32(local_count, 0)
+    aliases[p] = 1
+    // Propagate simple copies/moves and 1-field IterAsGen/AdaptedIter wrappers from `p`.
+    let total_stmts = body.stmt_kinds.len()
+    var changed = true
+    while changed:
+        changed = false
+        for st in 0..total_stmts:
+            if body.stmt_kind(st) != StmtKind.Assign:
+                continue
+            let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+            if lhs <= 0 or lhs >= local_count or aliases[lhs] != 0:
+                continue
+            let rv = body.stmt_data1(st)
+            if rv < 0 or rv >= body.rval_kinds.len():
+                continue
+            let rk = body.rval_kinds[rv]
+            if rk == RvalueKind.RK_USE:
+                let op = body.rval_d0[rv]
+                if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+                    let src = suspend_direct_place_local(body, body.operand_d0[op])
+                    if src > 0 and src < local_count and aliases[src] != 0:
+                        aliases[lhs] = 1
+                        changed = true
+            else if rk == RvalueKind.RK_AGGREGATE and body.rval_d0[rv] == 0:
+                let sg = sema.std_generic_of(body.local_type_ids[lhs])
+                if sg == StdGeneric.IterAsGen or sg == StdGeneric.AdaptedIter:
+                    let af = body.rval_d2[rv]
+                    if af >= 0 and af < body.agg_field_counts.len() and body.agg_field_counts[af] == 1:
+                        let fop = body.agg_field_operands[body.agg_field_starts[af]]
+                        if fop >= 0 and fop < body.operand_kinds.len() and (body.operand_kinds[fop] == OperandKind.OK_COPY or body.operand_kinds[fop] == OperandKind.OK_MOVE):
+                            let src = suspend_direct_place_local(body, body.operand_d0[fop])
+                            if src > 0 and src < local_count and aliases[src] != 0:
+                                aliases[lhs] = 1
+                                changed = true
+    // Every non-trivial use of `aliases` must be ONLY:
+    //  - alias-building assignments above, and
+    //  - ONE single TK_CALL passing an alias as arg `ai` to a steal-ready callee!
+    var target_bb: i32 = -1
+    var target_cid: i32 = -1
+    var target_mono: i32 = 0
+    var target_param: i32 = 0
+    for bb in 0..body.block_count():
+        let sb = body.bb_stmt_starts[bb]
+        let cb = body.bb_stmt_counts[bb]
+        for si in 0..cb:
+            let st = sb + si
+            let sk = body.stmt_kind(st)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop or sk == StmtKind.Drop:
+                continue
+            if sk == StmtKind.Assign:
+                let lhs = suspend_place_root_local(body, body.stmt_data0(st))
+                let rv = body.stmt_data1(st)
+                var uses_alias = false
+                for loc in mir_rvalue_root_locals(body, rv):
+                    if loc >= 0 and loc < local_count and aliases[loc] != 0:
+                        uses_alias = true
+                        break
+                if uses_alias:
+                    if lhs <= 0 or lhs >= local_count or aliases[lhs] == 0 or body.place_proj_counts[body.stmt_data0(st)] != 0:
+                        return none
+                else if lhs >= 0 and lhs < local_count and aliases[lhs] != 0:
+                    // Only allow zst blanking on an alias local.
+                    if rv >= 0 and rv < body.rval_kinds.len() and body.rval_kinds[rv] == RvalueKind.RK_USE:
+                        let op = body.rval_d0[rv]
+                        if op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_CONSTANT and body.const_kinds[body.operand_d0[op]] == ConstKind.CK_ZERO_SIZED:
+                            continue
+                    return none
+        let tk = body.term_kind(bb)
+        if tk == TermKind.TK_SWITCH_INT:
+            let op = body.term_data0(bb)
+            if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+                let loc = suspend_place_root_local(body, body.operand_d0[op])
+                if loc >= 0 and loc < local_count and aliases[loc] != 0:
+                    return none
+        if tk == TermKind.TK_CALL:
+            let cid = body.term_data1(bb)
+            let ops = suspend_call_operands(body, cid)
+            var matched_arg: i32 = -1
+            var ai: i32 = 0
+            for op in ops:
+                if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+                    let root = suspend_place_root_local(body, body.operand_d0[op])
+                    if root >= 0 and root < local_count and aliases[root] != 0:
+                        if body.place_proj_counts[body.operand_d0[op]] != 0 or matched_arg >= 0:
+                            return none
+                        matched_arg = ai
+                ai = ai + 1
+            let dst = suspend_place_root_local(body, body.term_data2(bb))
+            if dst >= 0 and dst < local_count and aliases[dst] != 0:
+                return none
+            if matched_arg >= 0:
+                if target_bb >= 0:
+                    return none
+                if not body.call_requires_contract(cid):
+                    return none
+                let c_mono = body.call_mono_sym(cid)
+                if c_mono == 0 or c_mono == body.fn_sym:
+                    return none
+                let c_key = mir_temp_reuse_key(c_mono, matched_arg + 1)
+                if not steal_ready.contains(c_key):
+                    return none
+                target_bb = bb as i32
+                target_cid = cid
+                target_mono = c_mono
+                target_param = matched_arg + 1
+    if target_bb < 0:
+        return none
+    // Also reject if any alias is captured by a closure in this body.
+    for ck in body.const_kinds:
+        if ck == ConstKind.CK_CLOSURE or ck == ConstKind.CK_ASYNC_BLOCK:
+            return none
+    TempReusePlan {
+        kind: 3, param_idx: p, out_local: -1, exit_bb: -1,
+        call_bb: target_bb, call_id: target_cid, callee_mono_sym: target_mono, callee_param_idx: target_param,
+    }
+
+// Materialize (or fetch cached) `$temp_reuse` clone chain for `(orig_mono_sym, param_idx)`.
+fn mir_materialize_steal_clone(
+    sema: Sema,
+    pool: &InternPool,
+    mir_mod: MirModule,
+    orig_mono_sym: i32,
+    param_idx: i32,
+    steal_ready: &HashMap[i64, TempReusePlan, Minted],
+    clone_syms: HashMap[i64, i32, Minted],
+    clone_sigs: HashMap[i64, i32, Minted],
+) -> (Sema, MirModule, HashMap[i64, i32, Minted], HashMap[i64, i32, Minted], i32, i32):
+    let key = mir_temp_reuse_key(orig_mono_sym, param_idx)
+    if clone_syms.contains(key):
+        return (sema, mir_mod, clone_syms, clone_sigs, clone_syms.get(key).unwrap(), clone_sigs.get(key).unwrap())
+    let plan_opt = steal_ready.get(key)
+    if plan_opt.is_none():
+        return (sema, mir_mod, clone_syms, clone_sigs, 0, -1)
+    let plan = plan_opt.unwrap()
+    let orig_idx = mir_mod.find_body(orig_mono_sym)
+    let orig_sig = sema.get_sig(orig_mono_sym)
+    if orig_idx < 0 or orig_sig < 0:
+        return (sema, mir_mod, clone_syms, clone_sigs, 0, -1)
+    var s = sema
+    var mm = mir_mod
+    var c_syms = clone_syms
+    var c_sigs = clone_sigs
+    let orig_name = with_str_clone_ref(s.pool_resolve(orig_mono_sym))
+    let new_name = orig_name ++ f"$temp_reuse${param_idx}"
+    let new_mono = s.pool_intern(new_name)
+    pool.intern(new_name)
+    let new_sig = s.clone_concrete_specialization_for_mir(orig_mono_sym, orig_sig, new_mono)
+    if new_sig < 0:
+        return (s, mm, c_syms, c_sigs, 0, -1)
+    c_syms.insert(key, new_mono)
+    c_sigs.insert(key, new_sig)
+    var cloned = mir_clone_body(mm.bodies[orig_idx], new_mono)
+    if plan.kind == 1 or plan.kind == 2:
+        cloned = mir_prepend_list_steal_prologue(s, cloned, plan)
+    else if plan.kind == 3:
+        let (s2, mm2, cs2, cg2, child_mono, child_sig) = mir_materialize_steal_clone(s, pool, mm, plan.callee_mono_sym, plan.callee_param_idx, steal_ready, c_syms, c_sigs)
+        s = s2
+        mm = mm2
+        c_syms = cs2
+        c_sigs = cg2
+        if child_mono == 0 or child_sig < 0:
+            return (s, mm, c_syms, c_sigs, 0, -1)
+        cloned.set_call_contract(plan.call_id, child_sig, child_mono)
+    mm.add_body(cloned)
+    (s, mm, c_syms, c_sigs, new_mono, new_sig)
+
+// Check whether `list_local` is a dead compiler temporary observed solely by
+// `ref_local -> iter_local -> call_bb(arg ai)` and dropped right after `call_bb`.
+fn mir_find_dead_temp_list_for_call(
+    sema: &Sema,
+    mir_mod: &MirModule,
+    body: &MirBody,
+    call_bb: i32,
+    call_id: i32,
+    arg_idx: i32,
+) -> i32:
+    let ops = suspend_call_operands(body, call_id)
+    if arg_idx < 0 or arg_idx >= ops.len():
+        return -1
+    let arg_op = ops[arg_idx]
+    if arg_op < 0 or arg_op >= body.operand_kinds.len():
+        return -1
+    let aok = body.operand_kinds[arg_op]
+    if aok != OperandKind.OK_COPY and aok != OperandKind.OK_MOVE:
+        return -1
+    var iter_local = suspend_direct_place_local(body, body.operand_d0[arg_op])
+    if iter_local <= body.n_params:
+        return -1
+    // Follow simple single-def copy/move aliases back to the ListIter constructor call.
+    var iter_def_bb: i32 = -1
+    var ref_local: i32 = -1
+    var hops = 0
+    while hops < 4:
+        hops = hops + 1
+        var def_count = 0
+        var found_src: i32 = -1
+        var found_ref: i32 = -1
+        var found_bb: i32 = -1
+        for bb in 0..body.block_count():
+            let sb = body.bb_stmt_starts[bb]
+            let cb = body.bb_stmt_counts[bb]
+            for si in 0..cb:
+                let st = sb + si
+                if body.stmt_kind(st) != StmtKind.Assign:
+                    continue
+                if suspend_direct_place_local(body, body.stmt_data0(st)) != iter_local:
+                    continue
+                let rv = body.stmt_data1(st)
+                if rv >= 0 and rv < body.rval_kinds.len() and body.rval_kinds[rv] == RvalueKind.RK_USE:
+                    let op = body.rval_d0[rv]
+                    if body.operand_kinds[op] == OperandKind.OK_CONSTANT and body.const_kinds[body.operand_d0[op]] == ConstKind.CK_ZERO_SIZED:
+                        continue
+                    def_count = def_count + 1
+                    if body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE:
+                        found_src = suspend_direct_place_local(body, body.operand_d0[op])
+                else if rv >= 0 and rv < body.rval_kinds.len() and body.rval_kinds[rv] == RvalueKind.RK_AGGREGATE and body.rval_d0[rv] == 0:
+                    def_count = def_count + 1
+                    let af = body.rval_d2[rv]
+                    if af >= 0 and af < body.agg_field_counts.len() and body.agg_field_counts[af] == 2:
+                        let f0 = body.agg_field_operands[body.agg_field_starts[af]]
+                        let f1 = body.agg_field_operands[body.agg_field_starts[af] + 1]
+                        if (body.operand_kinds[f0] == OperandKind.OK_COPY or body.operand_kinds[f0] == OperandKind.OK_MOVE) and body.operand_kinds[f1] == OperandKind.OK_CONSTANT:
+                            let cid = body.operand_d0[f1]
+                            if cid >= 0 and cid < body.const_kinds.len() and (body.const_kinds[cid] == ConstKind.CK_INT or body.const_kinds[cid] == ConstKind.CK_INT_EXACT) and mir_const_int_value(body, cid) == 0:
+                                found_ref = suspend_direct_place_local(body, body.operand_d0[f0])
+                                found_bb = bb as i32
+                else:
+                    def_count = def_count + 1
+            if body.term_kind(bb) == TermKind.TK_CALL and suspend_direct_place_local(body, body.term_data2(bb)) == iter_local:
+                def_count = def_count + 1
+                let ctor_cid = body.term_data1(bb)
+                let ctor_ops = suspend_call_operands(body, ctor_cid)
+                var ctor_sym = body.call_mono_sym(ctor_cid)
+                if ctor_sym == 0:
+                    ctor_sym = mir_body_extract_callee_sym(body, body.term_data0(bb))
+                let ctor_idx = mir_mod.find_body(ctor_sym)
+                if ctor_ops.len() == 1 and ctor_idx >= 0 and mir_is_pure_list_iter_ctor(sema, mir_mod.bodies[ctor_idx]):
+                    let cop = ctor_ops[0]
+                    if body.operand_kinds[cop] == OperandKind.OK_COPY or body.operand_kinds[cop] == OperandKind.OK_MOVE:
+                        found_ref = suspend_direct_place_local(body, body.operand_d0[cop])
+                        found_bb = bb as i32
+        if def_count != 1:
+            return -1
+        if found_ref > 0:
+            ref_local = found_ref
+            iter_def_bb = found_bb
+            break
+        if found_src > body.n_params:
+            iter_local = found_src
+            continue
+        return -1
+    if ref_local <= body.n_params or iter_def_bb < 0:
+        return -1
+    // Trace `ref_local` to its unique `ref(shared, list_local)` definition.
+    var list_local: i32 = -1
+    var ref_def_count = 0
+    var ref_def_bb: i32 = -1
+    var ref_def_stmt: i32 = -1
+    for bb in 0..body.block_count():
+        let sb = body.bb_stmt_starts[bb]
+        let cb = body.bb_stmt_counts[bb]
+        for si in 0..cb:
+            let st = sb + si
+            if body.stmt_kind(st) != StmtKind.Assign:
+                continue
+            if suspend_direct_place_local(body, body.stmt_data0(st)) != ref_local:
+                continue
+            ref_def_count = ref_def_count + 1
+            let rv = body.stmt_data1(st)
+            if rv >= 0 and rv < body.rval_kinds.len() and body.rval_kinds[rv] == RvalueKind.RK_REF and body.rval_d0[rv] == 0:
+                list_local = suspend_direct_place_local(body, body.rval_d1[rv])
+                ref_def_bb = bb as i32
+                ref_def_stmt = st
+    if ref_def_count != 1 or list_local <= body.n_params or ref_def_bb < 0:
+        return -1
+    // `list_local` must be an unnamed compiler temporary List[Copy T].
+    if body.local_is_user_var[list_local] != 0 or body.local_is_global[list_local] != 0 or body.local_is_caller_place[list_local] != 0:
+        return -1
+    let elem_ty = mir_temp_list_elem_ty(sema, body.local_type_ids[list_local])
+    if elem_ty <= 0 or sema.is_copy_frozen(elem_ty as TypeId) == 0:
+        return -1
+    // Never steal a local captured by any closure/async block in this body.
+    var ci: isize = 0
+    for ck in body.const_kinds:
+        if ck == ConstKind.CK_CLOSURE or ck == ConstKind.CK_ASYNC_BLOCK:
+            let ch_idx = mir_mod.find_body(body.const_d1[ci])
+            if ch_idx >= 0:
+                let ch = &mir_mod.bodies[ch_idx]
+                for cap_src in ch.anonymous_capture_sources:
+                    if cap_src == list_local:
+                        return -1
+        ci = ci + 1
+    // Verify `list_local` is dropped in the linear post-call statement cleanup chain
+    // (following chained pipeline stage calls like `make() |> sorted |> reversed`
+    // where all temporaries of the statement drop together at statement exit).
+    let next_bb = body.term_data3(call_bb)
+    var cur = next_bb
+    var saw_drop = false
+    var steps = 0
+    while cur >= 0 and cur < body.block_count() and steps < 16:
+        steps = steps + 1
+        let sb = body.bb_stmt_starts[cur]
+        let cb = body.bb_stmt_counts[cur]
+        for si in 0..cb:
+            let st = sb + si
+            let sk = body.stmt_kind(st)
+            if sk == StmtKind.Drop and suspend_direct_place_local(body, body.stmt_data0(st)) == list_local:
+                saw_drop = true
+                break
+            // If anything reads or mutates list_local before its drop, abort!
+            if sk == StmtKind.Assign:
+                let lhs = suspend_place_root_local(body, body.stmt_data0(st))
+                if lhs == list_local:
+                    return -1
+                for loc in mir_rvalue_root_locals(body, body.stmt_data1(st)):
+                    if loc == list_local:
+                        return -1
+        if saw_drop:
+            break
+        let tk = body.term_kind(cur)
+        if tk == TermKind.TK_DROP_AND_GOTO and suspend_direct_place_local(body, body.term_data0(cur)) == list_local:
+            saw_drop = true
+            break
+        if tk == TermKind.TK_GOTO:
+            cur = body.term_data0(cur)
+            continue
+        if tk == TermKind.TK_CALL:
+            cur = body.term_data3(cur)
+            continue
+        break
+    if not saw_drop:
+        return -1
+    // Verify `list_local` is ONLY used by its single ref_def_stmt (and its
+    // original creation before ref_def_stmt) and drop/StorageDead/zst-blanking,
+    // and NEVER referenced in any block reachable from `ref_def_bb` except
+    // `ref_def_stmt` and post-call cleanup!
+    let list_set = cow_fill_i32(body.local_count(), 0)
+    list_set[list_local] = 1
+    let seen = cow_fill_i32(body.block_count(), 0)
+    let work = []
+    // First check remaining statements in ref_def_bb after ref_def_stmt.
+    let r_end = body.bb_stmt_starts[ref_def_bb] + body.bb_stmt_counts[ref_def_bb]
+    for st in (ref_def_stmt + 1)..r_end:
+        let sk = body.stmt_kind(st)
+        if sk == StmtKind.Assign:
+            let lhs = suspend_place_root_local(body, body.stmt_data0(st))
+            if lhs == list_local:
+                return -1
+            for loc in mir_rvalue_root_locals(body, body.stmt_data1(st)):
+                if loc == list_local:
+                    return -1
+    // Check terminator of ref_def_bb does not use list_local directly.
+    if body.term_kind(ref_def_bb) == TermKind.TK_CALL:
+        for op in suspend_call_operands(body, body.term_data1(ref_def_bb)):
+            if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+                if suspend_place_root_local(body, body.operand_d0[op]) == list_local:
+                    return -1
+    for s in last_use_successors(body, ref_def_bb):
+        if s >= 0 and s < body.block_count() and seen[s] == 0:
+            seen[s] = 1
+            work.push(s)
+    while work.len() > 0:
+        let b = work.pop().unwrap()
+        if mir_block_uses_any_local(body, b, list_set, true):
+            return -1
+        for s in last_use_successors(body, b):
+            if s >= 0 and s < body.block_count() and seen[s] == 0:
+                seen[s] = 1
+                work.push(s)
+    list_local
+
+fn mir_clear_stack_literal_for_local(body: MirBody, target_local: i32) -> MirBody:
+    var out = body
+    if out.stack_literal_calls.len() == 0:
+        return out
+    var cur = target_local
+    var hops = 0
+    while cur > 0 and hops < 4:
+        hops = hops + 1
+        var next_src: i32 = -1
+        for bb in 0..out.block_count():
+            if out.term_kind(bb) == TermKind.TK_CALL and suspend_direct_place_local(out, out.term_data2(bb)) == cur:
+                let cid = out.term_data1(bb)
+                if out.stack_literal_calls.contains(cid):
+                    out.stack_literal_calls.remove(cid)
+            let sb = out.bb_stmt_starts[bb]
+            let cb = out.bb_stmt_counts[bb]
+            for si in 0..cb:
+                let st = sb + si
+                if out.stmt_kind(st) == StmtKind.Assign and suspend_direct_place_local(out, out.stmt_data0(st)) == cur:
+                    let rv = out.stmt_data1(st)
+                    if rv >= 0 and rv < out.rval_kinds.len() and out.rval_kinds[rv] == RvalueKind.RK_USE:
+                        let op = out.rval_d0[rv]
+                        if out.operand_kinds[op] == OperandKind.OK_MOVE or out.operand_kinds[op] == OperandKind.OK_COPY:
+                            next_src = suspend_direct_place_local(out, out.operand_d0[op])
+        cur = next_src
+    out
+
+fn mir_optimize_temp_list_reuse(input_sema: Sema, pool: &InternPool, input_mod: MirModule) -> (Sema, MirModule):
+    var sema = input_sema
+    var mir_mod = input_mod
+    let trace = with_getenv_str("WITH_TRACE_TEMP_REUSE").len() > 0
+    var steal_ready = HashMap[i64, TempReusePlan, Minted].new()
+    // Phase 1: Rewrite Leaf A (ListIntoIter identity drains) in place and
+    // seed steal_ready with Leaf B (from_gen on ListIter) and Leaf C (direct loop).
+    let init_bodies = mir_mod.bodies.len()
+    for bi in 0..init_bodies:
+        let fn_sym = mir_mod.bodies[bi].fn_sym
+        let fg_kind = mir_detect_from_gen_identity_drain(sema, mir_mod, mir_mod.bodies[bi])
+        if fg_kind == 2:
+            if trace:
+                with_eprint(f"[temp-reuse] leaf-into-iter fn={sema.pool_resolve(fn_sym)}")
+            with mir_mod.bodies.slot(bi) as mut slot:
+                let orig = slot.get()
+                slot.set(mir_rewrite_list_into_iter_from_gen(sema, orig))
+            continue
+        if fg_kind == 1 and sema.concrete_specialization_by_sym.contains(fn_sym):
+            if trace:
+                with_eprint(f"[temp-reuse] leaf-from-gen fn={sema.pool_resolve(fn_sym)}")
+            steal_ready.insert(mir_temp_reuse_key(fn_sym, 1), TempReusePlan {
+                kind: 1, param_idx: 1, out_local: -1, exit_bb: -1,
+                call_bb: -1, call_id: -1, callee_mono_sym: 0, callee_param_idx: 0,
+            })
+            continue
+        if sema.concrete_specialization_by_sym.contains(fn_sym):
+            let lm = mir_detect_direct_loop_drain(sema, mir_mod.bodies[bi])
+            if lm.matched:
+                if trace:
+                    with_eprint(f"[temp-reuse] leaf-loop fn={sema.pool_resolve(fn_sym)} p={lm.param_idx}")
+                steal_ready.insert(mir_temp_reuse_key(fn_sym, lm.param_idx), TempReusePlan {
+                    kind: 2, param_idx: lm.param_idx, out_local: lm.out_local, exit_bb: lm.exit_bb,
+                    call_bb: -1, call_id: -1, callee_mono_sym: 0, callee_param_idx: 0,
+                })
+    if steal_ready.len() == 0:
+        return (sema, mir_mod)
+    // Phase 2: Bottom-up fixpoint for transitive ListIter-forwarding stages.
+    var changed = true
+    while changed:
+        changed = false
+        for bi in 0..init_bodies:
+            let fn_sym = mir_mod.bodies[bi].fn_sym
+            if not sema.concrete_specialization_by_sym.contains(fn_sym):
+                continue
+            let np = mir_mod.bodies[bi].n_params
+            for p in 1..(np + 1):
+                let key = mir_temp_reuse_key(fn_sym, p)
+                if steal_ready.contains(key):
+                    continue
+                let plan = mir_detect_transitive_steal_plan(sema, mir_mod.bodies[bi], p, steal_ready)
+                if plan.kind == 3:
+                    if trace:
+                        with_eprint(f"[temp-reuse] transitive fn={sema.pool_resolve(fn_sym)} p={p} -> {sema.pool_resolve(plan.callee_mono_sym)}")
+                    steal_ready.insert(key, plan)
+                    changed = true
+    // Phase 3: Rewrite dead-temporary call sites across every body in the module
+    // (including newly materialized `$temp_reuse` clones so multi-stage helpers chain).
+    var clone_syms = HashMap[i64, i32, Minted].new()
+    var clone_sigs = HashMap[i64, i32, Minted].new()
+    var bi: isize = 0
+    while bi < mir_mod.bodies.len():
+        let bb_count = mir_mod.bodies[bi].block_count()
+        for bb in 0..bb_count:
+            if mir_mod.bodies[bi].term_kind(bb) != TermKind.TK_CALL:
+                continue
+            let cid = mir_mod.bodies[bi].term_data1(bb)
+            if not mir_mod.bodies[bi].call_requires_contract(cid):
+                continue
+            let c_mono = mir_mod.bodies[bi].call_mono_sym(cid)
+            if c_mono == 0:
+                continue
+            let argc = mir_mod.bodies[bi].call_arg_counts[cid]
+            for ai in 0..argc:
+                let key = mir_temp_reuse_key(c_mono, ai + 1)
+                if not steal_ready.contains(key):
+                    continue
+                let dead_list = mir_find_dead_temp_list_for_call(sema, mir_mod, mir_mod.bodies[bi], bb as i32, cid, ai)
+                if dead_list < 0:
+                    continue
+                let (s2, mm2, cs2, cg2, new_mono, new_sig) = mir_materialize_steal_clone(sema, pool, mir_mod, c_mono, ai + 1, steal_ready, clone_syms, clone_sigs)
+                sema = s2
+                mir_mod = mm2
+                clone_syms = cs2
+                clone_sigs = cg2
+                if new_mono != 0 and new_sig >= 0:
+                    if trace:
+                        with_eprint(f"[temp-reuse] rewrite caller={sema.pool_resolve(mir_mod.bodies[bi].fn_sym)} bb={bb} list=_{dead_list} -> {sema.pool_resolve(new_mono)}")
+                    with mir_mod.bodies.slot(bi) as mut slot:
+                        var b_upd = slot.get()
+                        b_upd.set_call_contract(cid, new_sig, new_mono)
+                        b_upd = mir_clear_stack_literal_for_local(b_upd, dead_list)
+                        slot.set(b_upd)
+                break
+        bi = bi + 1
+    (sema, mir_mod)
+
 fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirLowerResult:
     var sema = input_sema
     sema.prepare_source_line_offsets()
     // #916: lowering a call reads whether its callee may suspend.
     sema.settle_may_suspend_facts()
-    let mir_mod = MirModule.init()
+    var mir_mod = MirModule.init()
 
     for di in 0..ast_pool.decl_count():
         let decl = ast_pool.get_decl(di)
@@ -21604,6 +23105,12 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirL
     for entry in 0..sema.debug_fmt_tids.len():
         if sema.debug_fmt_kinds[entry] == DebugFmtKind.SYNTH as i32:
             mir_mod.add_body(lower_debug_formatter(sema, ast_pool, pool, entry as i32))
+
+    // #3803: Structural MIR temporary-List buffer reuse across observing
+    // ListIter[Copy T] pipelines and owning ListIntoIter[T] drains.
+    let (reuse_sema, reuse_mod) = mir_optimize_temp_list_reuse(sema, pool, mir_mod)
+    sema = reuse_sema
+    mir_mod = reuse_mod
 
     mir_mod.unreached_fns = mir_unreached_functions(sema, ast_pool, pool, mir_mod)
 
