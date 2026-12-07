@@ -4,7 +4,10 @@ use std.fs
 
 fn read_text(path: &str) -> str: read_file(path) ?? ""
 
-fn write_text(path: &str, text: &str) -> i32: write_file(path, text)
+fn write_text(path: &str, text: &str) -> i32:
+    match write_file(path, text):
+        Ok(_) => 0
+        Err(_) => -1
 
 fn main:
     let root = "out/tmp/conan_patch_test"

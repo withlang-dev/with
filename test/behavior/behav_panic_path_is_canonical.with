@@ -21,8 +21,9 @@ fn main:
     if run.rc != 0:
         eprint(run.stderr)
         assert(false)
-    let obj = read_file(case_dir ++ "/out/main.o") ?? ""
-    assert(obj.len() > 0)
+    let obj_bytes = read_bytes(case_dir ++ "/out/main.o").unwrap()
+    assert(obj_bytes.len() > 0)
+    let obj = str.from_utf8_lossy(obj_bytes)
     assert(obj.contains("/mapped/src/main.with:3:"))
     assert(not obj.contains(case_dir ++ "/src/main.with"))
     print("ok")

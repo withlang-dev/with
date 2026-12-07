@@ -7905,20 +7905,20 @@ impl ComptimeEvaluator:
             if arg_values.len() != 0:
                 return fail(node, "with_getpid takes no arguments")
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), with_getpid()))
-        if fn_name == "with_fs_symlink":
+        if fn_name == "with_fs_symlink" or fn_name == "with_fs_symlink_errno":
             if arg_values.len() != 2:
-                return fail(node, "with_fs_symlink takes two arguments")
+                return fail(node, fn_name ++ " takes two arguments")
             let target = arg_values[0]
             let link_path = arg_values[1]
             if target.kind != ComptimeValueKind.CV_STR or link_path.kind != ComptimeValueKind.CV_STR:
-                return fail(node, "with_fs_symlink expects string arguments")
+                return fail(node, fn_name ++ " expects string arguments")
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), with_fs_symlink(target.text, link_path.text)))
-        if fn_name == "with_fs_remove_file":
+        if fn_name == "with_fs_remove_file" or fn_name == "with_fs_remove_file_errno":
             if arg_values.len() != 1:
-                return fail(node, "with_fs_remove_file takes one argument")
+                return fail(node, fn_name ++ " takes one argument")
             let path = arg_values[0]
             if path.kind != ComptimeValueKind.CV_STR:
-                return fail(node, "with_fs_remove_file argument must be a string")
+                return fail(node, fn_name ++ " argument must be a string")
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), with_fs_remove_file(path.text)))
         if fn_name == "with_sysinfo_os" or fn_name == "with_sysinfo_arch" or fn_name == "with_sysinfo_hostname":
             if arg_values.len() != 0:
@@ -8045,6 +8045,15 @@ impl ComptimeEvaluator:
             return fail(node, "cannot evaluate '" ++ fn_name ++ "' at comptime: an interface declaration has no body (D39)")
         if fn_node != 0:
             let fn_decl_path = decl_path(fn_node)
+            if fn_decl_path.ends_with("process.with") and fn_name == "env" and allow_runtime_calls != 0:
+                if arg_values.len() != 1:
+                    return fail(node, "env takes one argument")
+                let name = arg_values[0]
+                if name.kind != ComptimeValueKind.CV_STR:
+                    return fail(node, "env argument must be a string")
+                if strict_effects != 0:
+                    return fail(node, "environment variable '" ++ name.text ++ "' affects build output but is not a declared build input; use ctx.env_input(\"" ++ name.text ++ "\")")
+                return comptime_control_value(comptime_value_str(with_getenv_str(name.text)))
             if fn_decl_path.ends_with("string.with"):
                 if fn_name == "new" or fn_name == "with_capacity":
                     let result_type_from_node = resolve_string_builder_result_type(node)

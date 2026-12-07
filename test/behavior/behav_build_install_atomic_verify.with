@@ -14,7 +14,7 @@ use std.sysinfo
 // `print` ends the line.
 const PROBE_OUTPUT: str = "install-probe\n"
 
-fn text(path: &str): read_file(path) ?? ""
+fn text(path: &str): build_graph_read_input("test", path) ?? ""
 
 fn hard_link(existing: &str, alias: &str) -> bool:
     var argv: List[str] = List.new()

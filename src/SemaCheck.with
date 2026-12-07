@@ -20295,7 +20295,7 @@ impl Sema:
             if chain.len() > 0:
                 let cc_name = pool_resolve(fn_sym)
                 let cc_msg = f"'{cc_name}' is not comptime-callable: it reaches " ++ chain ++ " (§17.1); a comptime fn may call only what runs at compile time"
-                if chain.contains("with_getenv"):
+                if chain.contains("with_getenv") or cc_name == "env":
                     emit_error_with_help(cc_msg, node, COMPTIME_ENV_HELP)
                 else:
                     emit_error(cc_msg, node)
