@@ -1182,9 +1182,10 @@ let evens = [x for x in 0..100 if x % 2 == 0]
 let coords = [(x, y) for x in 0..3 for y in 0..3 if x != y]
 // List[(i32, i32)]: [(0,1), (0,2), (1,0), (1,2), (2,0), (2,1)]
 
-// Expected type selects the target collection:
+// Expected type selects any FromIter target — built-in or user-defined:
 let words: HashSet[str] = [w.clone() for w in tokens]
 let ordered: BTreeSet[i32] = [x for x in xs if x > 0]
+let r: Ring[i32] = [x * 2 for x in xs]
 
 // Map form: key-colon-value builds a map (HashMap by default)
 let index = [w.clone(): i for (i, w) in vocab.enumerate()]
@@ -1215,19 +1216,21 @@ the allocation is inherent to what you're asking for, and the syntax
 makes it clear.
 
 Comprehensions are pure sugar over the pipeline operations of §13.3
-and `collect[C]` — the same machinery, three altitudes: literals
-(§4.3c) for known elements, comprehensions for shaped iteration,
-pipelines for everything else. For lazy evaluation, use pipeline
-syntax with iterators directly. Unlike bare `collect()` (§13.2b, D274), which
-has no default target, bracket comprehensions keep `List` (element form) and
-`HashMap` (map form) as their defaults because the bracket syntax already
-names the collection-literal family (§4.3c, D113).
-
-*Status (D274):* The compiler currently lowers comprehensions directly for the
-five built-in collection targets (`List`, `HashSet`, `BTreeSet`, `HashMap`,
-`BTreeMap`) rather than dispatching through arbitrary user `FromIter`
-implementations; collecting into a user `FromIter` type uses `collect[MyColl]()`
-or demand-typed `collect()`.
+and `FromIter` (`C.from_gen(...)`, matching `collect[C]`) — the same
+machinery, three altitudes: literals (§4.3c) for known elements,
+comprehensions for shaped iteration, pipelines for everything else. For
+lazy evaluation, use pipeline syntax with iterators directly. Element
+comprehensions resolve the expected target type `C` against
+`FromIter[Elem]` and map comprehensions resolve `C` against
+`FromIter[(K, V)]` (with `Materialized` adaptation for views, D139).
+When no outer target is demanded, element comprehensions default to
+`List` and map comprehensions default to `HashMap` because the bracket
+syntax already names the collection-literal family (§4.3c, D113),
+unlike bare `collect()` (§13.2b, D274), which has no default target.
+Any stdlib or user type implementing `FromIter` for the yielded element
+or `(K, V)` pair is a valid target; if a demanded target type does not
+implement `FromIter` for that element type, compilation fails with a
+diagnostic naming `FromIter`.
 
 For duplicate keys in a map comprehension, later elements win
 (last-write semantics, matching repeated `insert`).
