@@ -1,4 +1,4 @@
-//! expect-check-fail: cannot mutate `xs` while `r4` is a live view into it
+//! expect-check-fail: 'xs' is moved while 'r4' still views it
 
 // Consuming a non-Copy `List[Res]` via `xs.into_iter()` (implicit move) while
 // `r4: Ring[&Res]` holds live views into `xs` must be rejected (§21.1 Rule 2).

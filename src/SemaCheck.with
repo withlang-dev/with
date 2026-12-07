@@ -31193,7 +31193,14 @@ impl Sema:
                             continue
                         let meta = ast.find_type_bound_args(pos + 2 + bi)
                         if meta >= 0:
-                            bind_type_params_from_trait_args(tsym, ast.type_bound_arg_nodes(meta), concrete_tid, tp_start, tp_count, err_node)
+                            let bargs = ast.type_bound_arg_nodes(meta)
+                            var has_unbound_arg = false
+                            for ban in bargs:
+                                if not type_node_all_tps_known_in(ban, generic_subst_param_syms, tp_start, tp_count, 0, 0):
+                                    has_unbound_arg = true
+                                    break
+                            if has_unbound_arg:
+                                bind_type_params_from_trait_args(tsym, bargs, concrete_tid, tp_start, tp_count, err_node)
                 pos = pos + 2 + bc
             if where_node != 0:
                 let widx = ast.find_where_meta(where_node as NodeId)
@@ -31213,7 +31220,14 @@ impl Sema:
                                         continue
                                     let meta = ast.find_type_bound_args(wpos + 2 + bi)
                                     if meta >= 0:
-                                        bind_type_params_from_trait_args(tsym, ast.type_bound_arg_nodes(meta), concrete_tid, tp_start, tp_count, err_node)
+                                        let wbargs = ast.type_bound_arg_nodes(meta)
+                                        var has_unbound_warg = false
+                                        for wban in wbargs:
+                                            if not type_node_all_tps_known_in(wban, generic_subst_param_syms, tp_start, tp_count, 0, 0):
+                                                has_unbound_warg = true
+                                                break
+                                        if has_unbound_warg:
+                                            bind_type_params_from_trait_args(tsym, wbargs, concrete_tid, tp_start, tp_count, err_node)
                         wpos = wpos + 2 + wbc
             if generic_subst_param_syms.len() == before:
                 break
@@ -31241,12 +31255,24 @@ impl Sema:
         let bound_indices = []
         if explicit_args.len() == 0:
             return bound_indices
+        var has_iter_gen_param = false
+        for pi in 0..param_count:
+            if param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi).kind != 0:
+                has_iter_gen_param = true
+                break
+        if not has_iter_gen_param:
+            return bound_indices
         let result_only_syms = []
         var pos = tp_start
         for _ in 0..tp_count:
             let tp_sym = ast.get_extra(pos)
             let bc = ast.get_extra(pos + 1)
-            if lookup_generic_subst(tp_sym) == 0 and not tp_mentioned_in_iter_gen_param_bounds(fn_node, param_start, param_count, tp_start, tp_count, tp_sym):
+            var in_param_type = false
+            for pi in 0..param_count:
+                if type_node_mentions_sym(ast.fn_param_type(param_start, pi), tp_sym):
+                    in_param_type = true
+                    break
+            if lookup_generic_subst(tp_sym) == 0 and not in_param_type and not tp_mentioned_in_iter_gen_param_bounds(fn_node, param_start, param_count, tp_start, tp_count, tp_sym):
                 result_only_syms.push(tp_sym)
             pos = pos + 2 + bc
         if explicit_args.len() != result_only_syms.len():
@@ -48585,17 +48611,18 @@ impl Sema:
                         return
                     if reject_move_out_of_global(node, tid):
                         return
-                    if marking_explicit_move == 0:
-                        check_mutation_against_views(node, node)
                     if sema_debug_move_enabled():
                         let resolved = resolve_alias(tid as TypeId)
                         let name = pool_resolve(sym)
                         with_eprint(
                             f"[move] sym={name} tid={tid} resolved={resolved as i32} kind={get_type_kind(resolved)}"
                         )
+                    let move_errs_before = diags.count_by_severity(DiagSeverity.Error)
                     move_site_node = node
                     scope_set_state(sym, VarState.MOVED)
                     move_site_node = 0
+                    if marking_explicit_move == 0 and diags.count_by_severity(DiagSeverity.Error) == move_errs_before:
+                        check_mutation_against_views(node, node)
                     effect_note_origin_node = node
                     note_param_effect(sym, EFF_CONSUME)
                     effect_note_origin_node = 0
