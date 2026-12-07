@@ -1676,8 +1676,13 @@ fn conan_text_without_const(text: &str):
                 out.push_str(" ")
             i = j
             continue
-        out.push_str(text.slice(i, i + 1))
-        i += 1
+        if (c as i32) < 128:
+            out.push_char(c as u32)
+            i += 1
+        else:
+            // Preserve non-ASCII bytes deterministically without slicing mid-UTF-8.
+            out.push_str(f"\\x{(c as i32) & 255:02x}")
+            i += 1
     out.to_str()
 
 // §31.8.1: a `build define` reaches the library's build and not the

@@ -30,6 +30,7 @@ are never combined:
 | `-n CODE` | Loop over stdin lines and run `CODE` for each line |
 | `-p CODE` | Like `-n`, then print the current `line` after `CODE` |
 | `-i` | With `-p` and input files: write each file back in place of printing |
+| `--lossy` | With `-n` or `-p`: replace invalid UTF-8 bytes in input lines with `U+FFFD` instead of exiting with an error |
 
 Multiple flags of the same mode are allowed and concatenate as separate
 generated lines:

@@ -3194,13 +3194,13 @@ impl AstPool:
 
 // ── Unified string literal validation & escape decoding (§29.7, §15.3) ───
 
-pub fn ast_hex_digit_value(ch: i32) -> i32:
+fn ast_hex_digit_value(ch: i32) -> i32:
     if ch >= 48 and ch <= 57: return ch - 48
     if ch >= 97 and ch <= 102: return ch - 87
     if ch >= 65 and ch <= 70: return ch - 55
     -1
 
-pub fn ast_push_utf8_scalar(mut out: List[u8], cp: u32):
+fn ast_push_utf8_scalar(mut out: List[u8], cp: u32):
     if cp <= 0x7Fu32:
         out.push(cp as u8)
     else if cp <= 0x7FFu32:
@@ -3217,7 +3217,7 @@ pub fn ast_push_utf8_scalar(mut out: List[u8], cp: u32):
         out.push((0x80u32 | (cp & 0x3Fu32)) as u8)
 
 // RFC 3629 UTF-8 sequence length at byte `i` of `text`, or 0 if invalid.
-pub fn ast_utf8_seq_len(text: &str, i: i64) -> i64:
+fn ast_utf8_seq_len(text: &str, i: i64) -> i64:
     let n = text.len()
     if i < 0 or i >= n: return 0
     let b0 = text[i] as i32
@@ -3255,7 +3255,7 @@ pub fn ast_utf8_seq_len(text: &str, i: i64) -> i64:
         k += 1
     need + 1
 
-pub fn ast_utf8_first_invalid(text: &str) -> i64:
+fn ast_utf8_first_invalid(text: &str) -> i64:
     let n = text.len()
     var i: i64 = 0
     while i < n:
@@ -3266,7 +3266,7 @@ pub fn ast_utf8_first_invalid(text: &str) -> i64:
 
 // Front-end single-source validation for all string literal forms (§29.7, §15.3).
 // Returns "" when valid, or a diagnostic message on the first invalid escape / byte.
-pub fn ast_validate_string_literal(content: &str, is_fstring: bool, is_cstr: bool, is_raw: bool) -> str:
+fn ast_validate_string_literal(content: &str, is_fstring: bool, is_cstr: bool, is_raw: bool) -> str:
     if is_raw:
         let bad_raw = ast_utf8_first_invalid(content)
         if bad_raw >= 0:
@@ -3344,7 +3344,7 @@ pub fn ast_validate_string_literal(content: &str, is_fstring: bool, is_cstr: boo
 
 // Single source of truth for decoding string and C-string literal escapes
 // across LLVM codegen, C codegen, comptime, Sema, and c_import.
-pub fn ast_decode_string_escapes(text: &str) -> str:
+fn ast_decode_string_escapes(text: &str) -> str:
     let len = text.len()
     if len == 0: return ""
     var out: List[u8] = List.with_capacity(len)
@@ -3399,7 +3399,7 @@ pub fn ast_decode_string_escapes(text: &str) -> str:
     if out.len() == 0: return ""
     with_str_from_bytes(&out[0] as *const u8, out.len())
 
-pub fn ast_decode_string_payload(raw: &str) -> str:
+fn ast_decode_string_payload(raw: &str) -> str:
     if raw.len() >= 5 and raw[0] == 1 and raw[1] == 114 and raw[2] == 97 and raw[3] == 119 and raw[4] == 1:
         return raw.slice(5, raw.len())
     ast_decode_string_escapes(raw)

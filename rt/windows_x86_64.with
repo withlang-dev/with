@@ -2238,8 +2238,8 @@ extern fn setsockopt(s: i64, level: i32, optname: i32, optval: *const u8, optlen
 extern fn getaddrinfo(node: *const u8, service: *const u8, hints: *const WindowsAddrInfo, res: *mut *mut WindowsAddrInfo) -> i32
 extern fn freeaddrinfo(res: *mut WindowsAddrInfo) -> Unit
 extern fn with_str_from_bytes(s: *const u8, len: i64) -> str
-extern fn with_vec_append_raw_bytes(v: *mut u8, ptr: *const u8, n: i64) -> Unit
-extern fn with_vec_push_byte(v: *mut u8, b: u8) -> Unit
+extern fn with_vec_append_raw_bytes(v: *mut u8, ptr: *const u8, n: i64)
+extern fn with_vec_push_byte(v: *mut u8, b: u8)
 
 // Win64 ADDRINFOA (ws2def.h): ai_addrlen is size_t (u64) and ai_canonname
 // precedes ai_addr — both differ from the Linux struct addrinfo layout.

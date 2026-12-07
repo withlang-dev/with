@@ -85,7 +85,7 @@ impl StringBuilder:
     pub comptime mut fn try_push_char(cp: u32) -> bool:
         if (cp >= 0xD800 and cp <= 0xDFFF) or cp > 0x10FFFF:
             return false
-        self.push_char(cp)
+        push_char(cp)
         true
 
     /// Number of bytes appended so far.

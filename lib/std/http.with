@@ -31,11 +31,11 @@ pub type HttpResponse {
 impl HttpResponse:
     /// Decode the response body as validated UTF-8 text.
     pub fn text() -> Result[str, Utf8Error]:
-        str.from_utf8(self.body)
+        str.from_utf8(body)
 
     /// Decode the response body as UTF-8 text, replacing invalid bytes with U+FFFD.
     pub fn text_lossy() -> str:
-        str.from_utf8_lossy(self.body)
+        str.from_utf8_lossy(body)
 
 fn http_empty_response(status: i32) -> HttpResponse:
     HttpResponse { status, headers: "", body: [], location: "", reason: "" }

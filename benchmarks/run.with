@@ -324,7 +324,7 @@ fn with_unique_comment(source: &str, work: &str) -> str:
     mkdir_p(work)
     let copied = work ++ "/" ++ basename(source)
     let text = read_file(source) ?? ""
-    assert(write_file(copied, f"{text}\n// bench-{now_ns()}\n") == 0)
+    assert(write_file(copied, f"{text}\n// bench-{now_ns()}\n").is_ok())
     copied
 
 type Compiled {
@@ -349,12 +349,14 @@ fn compile_once(key: &str, level: &str, source: &str, work: &str) -> Compiled:
 
 fn strip_binary(path: &str) -> i64:
     let stripped = path ++ ".stripped"
-    assert(copy_tree(path, stripped) == 0)
+    assert(copy_tree(path, stripped).is_ok())
     var argv: List[str] = List.new()
     argv.push("strip")
     argv.push(stripped.clone())
     run_to_files(&argv, "/dev/null", "/dev/null", 0)
-    (read_file(stripped) ?? "").len()
+    match read_bytes(stripped):
+        Ok(b) => b.len()
+        Err(_) => 0
 
 type RunResult {
     /// "" when the run finished and exited 0; else the timeout or failure.
@@ -703,7 +705,7 @@ let root = here()
 var options = parse_options()
 
 var all_workloads: List[str] = List.new()
-for path in list_files_text(root ++ "/workloads").split("\n"):
+for path in (list_files_text(root ++ "/workloads") ?? "").split("\n"):
     // workloads/<name>/<file>: the directory names, sorted.
     let parts = path.split("/")
     if parts.len() < 3: continue
@@ -721,7 +723,7 @@ if options.languages.len() == 0: options.languages = language_keys()
 
 let tmp_base = if env("TMPDIR").len() > 0: env("TMPDIR") else: "/tmp"
 let work_root = (if tmp_base.ends_with("/"): tmp_base else: tmp_base ++ "/") ++ f"with-bench-{pid()}-{now_ns()}"
-assert(mkdir_p(work_root) == 0)
+assert(mkdir_p(work_root).is_ok())
 
 var toolchains: List[str] = List.new()
 var versions: List[str] = List.new()
@@ -760,9 +762,9 @@ if options.output.len() > 0:
     let md = with_suffix(options.output, ".md")
     let csv = with_suffix(options.output, ".csv")
     let json = with_suffix(options.output, ".json")
-    assert(write_file(md, report) == 0)
-    assert(write_file(csv, csv_report(&cells)) == 0)
-    assert(write_file(json, json_report(&cells, &toolchains, &versions)) == 0)
+    assert(write_file(md, report).is_ok())
+    assert(write_file(csv, csv_report(&cells)).is_ok())
+    assert(write_file(json, json_report(&cells, &toolchains, &versions)).is_ok())
     eprint(f"wrote {md}, {csv}, {json}")
 print(report)
 if options.keep: eprint(f"build directory kept: {work_root}")

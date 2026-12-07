@@ -94,7 +94,7 @@ impl Stdin:
 
     /// Read stdin as newline-stripped lines, replacing invalid UTF-8 with U+FFFD.
     pub fn lines_lossy() -> List[str]:
-        let raw_lines = self.lines_bytes()
+        let raw_lines = lines_bytes()
         var out = List[str].with_capacity(raw_lines.len())
         for raw_line in raw_lines:
             out.push(str.from_utf8_lossy(raw_line))
@@ -109,7 +109,7 @@ impl Stdin:
             Err(.InvalidAt(offset)) => panic(f"stdin.lines(): invalid UTF-8 at byte {offset}; use lines_lossy() to replace invalid bytes or lines_bytes() for raw bytes")
 
 /// Write raw bytes to stdout (no newline, no flush).
-pub fn write_bytes(data: []u8) -> Unit:
+pub fn write_bytes(data: []u8):
     let ptr: *const u8 = if data.len() > 0: data.as_ptr() else: null
     with_write_stdout_bytes(ptr, data.len())
 

@@ -16805,7 +16805,7 @@ fn ci_quote_evaluated_c_string(s: &str):
         else if c == 13:
             sb.push_str("\\r")
         else if c >= 32 and c <= 126:
-            sb.push_str(s.slice(i, i + 1))
+            sb.push_char(c as u32)
         else:
             sb.push_str(ci_byte_to_hex_escape(c))
         i = i + 1
@@ -17007,6 +17007,17 @@ fn ci_utf8_seq_len(s: &str, pos: i64) -> i64:
         return 4
     0
 
+fn ci_utf8_decode_scalar(s: &str, pos: i64, ulen: i64) -> u32:
+    if ulen == 1:
+        return s[pos] as u32
+    if ulen == 2:
+        return (((s[pos] as u32) & 0x1F) << 6) | ((s[pos + 1] as u32) & 0x3F)
+    if ulen == 3:
+        return (((s[pos] as u32) & 0x0F) << 12) | (((s[pos + 1] as u32) & 0x3F) << 6) | ((s[pos + 2] as u32) & 0x3F)
+    if ulen == 4:
+        return (((s[pos] as u32) & 0x07) << 18) | (((s[pos + 1] as u32) & 0x3F) << 12) | (((s[pos + 2] as u32) & 0x3F) << 6) | ((s[pos + 3] as u32) & 0x3F)
+    0xFFFD
+
 fn ci_concat_strings(s: &str):
     // Concatenate adjacent string literals "foo" "bar" -> "foobar".
     // Also normalizes C escape sequences With does not accept verbatim
@@ -17087,13 +17098,13 @@ fn ci_concat_strings(s: &str):
                         continue
                     body_sb.push_str("\\")
                     if (next as i32) < 128:
-                        body_sb.push_str(s.slice(i + 1, i + 2))
+                        body_sb.push_char(next as u32)
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                     else:
                         let ulen = ci_utf8_seq_len(s, i + 1)
                         if ulen > 0:
-                            body_sb.push_str(s.slice(i + 1, i + 1 + ulen))
+                            body_sb.push_char(ci_utf8_decode_scalar(s, i + 1, ulen))
                             decoded_bytes = decoded_bytes + (ulen as i32)
                             i = i + 1 + ulen
                         else:
@@ -17106,13 +17117,13 @@ fn ci_concat_strings(s: &str):
                     i = i + 1
                     break
                 if (cc as i32) < 128:
-                    body_sb.push_str(s.slice(i, i + 1))
+                    body_sb.push_char(cc as u32)
                     decoded_bytes = decoded_bytes + 1
                     i = i + 1
                 else:
                     let ulen = ci_utf8_seq_len(s, i)
                     if ulen > 0:
-                        body_sb.push_str(s.slice(i, i + ulen))
+                        body_sb.push_char(ci_utf8_decode_scalar(s, i, ulen))
                         decoded_bytes = decoded_bytes + (ulen as i32)
                         i = i + ulen
                     else:
@@ -17168,7 +17179,7 @@ fn ci_normalize_c_string_escapes(s: &str) -> str:
 
 // Whether a normalized quoted C string literal `"..."` contains a `\x80..\xFF`
 // escape or raw byte >= 0x80 that is not valid in a UTF-8 `str` literal (§29.7).
-pub fn ci_string_literal_has_non_ascii_hex(s: &str) -> bool:
+fn ci_string_literal_has_non_ascii_hex(s: &str) -> bool:
     let n = s.len()
     if n < 2 or s[0] != '"' or s[n - 1] != '"': return false
     var i: i64 = 1
@@ -17475,10 +17486,17 @@ fn ci_expand_macros_in_text_depth(session: i64, text: &str, depth: i32) -> str:
                 result.push_str(ident)
             pos = end
         else:
-            let step = if b < 128: 1 else: ci_utf8_seq_len(text, pos)
-            let n = if step > 0: step else: 1
-            result.push_str(text.slice(pos, pos + n))
-            pos = pos + n
+            if (b as i32) < 128:
+                result.push_char(b as u32)
+                pos = pos + 1
+            else:
+                let step = ci_utf8_seq_len(text, pos)
+                if step > 0:
+                    result.push_char(ci_utf8_decode_scalar(text, pos, step))
+                    pos = pos + step
+                else:
+                    result.push_char(0xFFFD)
+                    pos = pos + 1
     result.to_str()
 
 // The index of the closing parenthesis matching the one at `open`, -1 when
@@ -17548,10 +17566,17 @@ fn ci_substitute_fn_macro(session: i64, name: &str, args_text: &str) -> str:
             if not replaced: out.push_str(ident)
             pos = end
             continue
-        let step = if b < 128: 1 else: ci_utf8_seq_len(body, pos)
-        let n = if step > 0: step else: 1
-        out.push_str(body.slice(pos, pos + n))
-        pos = pos + n
+        if (b as i32) < 128:
+            out.push_char(b as u32)
+            pos = pos + 1
+        else:
+            let step = ci_utf8_seq_len(body, pos)
+            if step > 0:
+                out.push_char(ci_utf8_decode_scalar(body, pos, step))
+                pos = pos + step
+            else:
+                out.push_char(0xFFFD)
+                pos = pos + 1
     out.to_str()
 
 // The index of the quote closing the string or character literal opening
@@ -17736,10 +17761,18 @@ fn ci_expand_stringify_args(session: i64, args: &str):
                 result.push_str(ident)
             pos = end
         else:
-            let step = if args[pos] < 128: 1 else: ci_utf8_seq_len(args, pos)
-            let n = if step > 0: step else: 1
-            result.push_str(args.slice(pos, pos + n))
-            pos = pos + n
+            let b = args[pos]
+            if (b as i32) < 128:
+                result.push_char(b as u32)
+                pos = pos + 1
+            else:
+                let step = ci_utf8_seq_len(args, pos)
+                if step > 0:
+                    result.push_char(ci_utf8_decode_scalar(args, pos, step))
+                    pos = pos + step
+                else:
+                    result.push_char(0xFFFD)
+                    pos = pos + 1
     result.to_str()
 
 // Try to expand a stringify macro call like XSTRING(MAJOR.MINOR DATE)

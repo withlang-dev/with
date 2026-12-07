@@ -4382,7 +4382,7 @@ pub fn with_vec_append_bytes(v: *mut u8, s: &str) -> Unit:
     rt_memcpy(dst, str_data(s), n)
     list_set_len(v, vlen + n)
 
-pub fn with_vec_append_raw_bytes(v: *mut u8, ptr: *const u8, n: i64) -> Unit:
+pub fn with_vec_append_raw_bytes(v: *mut u8, ptr: *const u8, n: i64):
     if n <= 0 or ptr as i64 == 0:
         return
     let vlen = list_get_len(v)
@@ -4394,7 +4394,7 @@ pub fn with_vec_append_raw_bytes(v: *mut u8, ptr: *const u8, n: i64) -> Unit:
     rt_memcpy(dst, ptr, n)
     list_set_len(v, vlen + n)
 
-pub fn with_vec_push_byte(v: *mut u8, b: u8) -> Unit:
+pub fn with_vec_push_byte(v: *mut u8, b: u8):
     let vlen = list_get_len(v)
     let vcap = list_get_cap(v)
     if vlen >= vcap:
