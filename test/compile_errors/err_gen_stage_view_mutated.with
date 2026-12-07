@@ -3,7 +3,6 @@
 // D69 (§13.4, #1737): a stage chain over a generator whose argument is a
 // view keeps that view live while the chain runs, so the viewed place
 // cannot be written by a stage's closure nor before the chain is consumed.
-use std.generators.{map, collect}
 
 gen fn over(xs: &List[i64]) -> &i64:
     for x in xs:

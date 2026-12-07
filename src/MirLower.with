@@ -6104,7 +6104,7 @@ impl MirBuilder:
         // contract (behav_box_drop: field access through Box[T] hit the
         // generic-contract validator).
         // When a generic body is specialized at two shapes (e.g. `p: (&A, &B)`
-        // vs `p: &(A, B)` in `iter_collect_hashmap`), `autoderef_step_counts`
+        // vs `p: &(A, B)` in a generic tuple consumer), `autoderef_step_counts`
         // is keyed by AST node rather than specialization, so check whether
         // the physical place in THIS specialization already has `field` or
         // whether the recorded step is compatible with its physical type.
@@ -17048,8 +17048,8 @@ impl MirBuilder:
                 let carrier_kind = if sema.is_copy_frozen(recv_ty as TypeId) != 0: OperandKind.OK_COPY else: OperandKind.OK_MOVE
                 return body.new_operand(carrier_kind, recv_place)
             return lower_method_call(lhs_expr, method_sym, args_start, args_count, node)
-        // `collect[List]()`: Sema resolved the stage to the generic function
-        // the bracketed callee names (check_generic_pipeline_call).
+        // §11.2b bracketed generic pipeline stage (e.g. `xs |> into_coll[Ring]()`):
+        // Sema resolved the stage to the generic function named by the base ident.
         let stage_expr = if fn_expr != 0 and (ast.kind(fn_expr as NodeId) == NodeKind.NK_INDEX or ast.kind(fn_expr as NodeId) == NodeKind.NK_MULTI_INDEX) and sema.comp_resolved.contains(node): ast.get_data0(fn_expr as NodeId) else: fn_expr
         let is_callable_stage = sema.call_callable_types.contains(node)
         var fn_op =

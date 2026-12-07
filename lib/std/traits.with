@@ -201,6 +201,33 @@ impl[T, I: Iter[T]] IntoIter[T] for I:
 pub trait Gen[T]:
     move fn each(body: fn(T) -> bool)
 
+// Package-private adapter bridging any pull `Iter[T]` to push `Gen[T]` for
+// `FromIter`'s default `from_iter` method (§13.2b, D274).
+type __IterAsGen[T, I] {
+    inner: I,
+}
+
+impl[T, I: Iter[T]] Gen[T] for __IterAsGen[T, I]:
+    move fn each(body: fn(T) -> bool):
+        let { inner } = self
+        var cur = inner
+        loop:
+            match cur.next():
+                Some(x) =>
+                    if not body(x):
+                        break
+                None => break
+
+/// Collection construction protocol (§13.2b, D274). Push-first: implement
+/// `from_gen` once to support `collect[Self]()`, demand-typed `collect()`,
+/// `Self.from_gen(...)`, and `Self.from_iter(...)` across both `Gen[T]` and
+/// `Iter[T]` with zero fiber allocation.
+pub trait FromIter[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Self
+    fn from_iter[I: Iter[T]](iter: I) -> Self:
+        let wrapped: __IterAsGen[T, I] = __IterAsGen { inner: iter }
+        Self.from_gen(wrapped)
+
 /// Membership test. Implement to enable `x in collection` and
 /// `x not in collection`.
 pub trait Contains[T]:
@@ -1058,3 +1085,54 @@ extend[T] Iter[T]:
                         return Some(n)
                     n += 1
         None
+
+    /// `it.collect[C]()` / `let c: C = it.collect()` (§13.2b, D274).
+    pub move fn collect[C: FromIter[Materialized[T]]]() -> C:
+        C.from_iter(self)
+
+// ── Pipeline stages over any Gen[T] (§13.3, §13.4, #3813) ────────────────
+
+/// `g |> map(f)`: each element of `g` passed through `f`.
+pub type MapStage[G, T, U] { g: G, f: fn(T) -> U }
+
+impl[G: Gen[T], T, U] Gen[U] for MapStage[G, T, U]:
+    move fn each(body: fn(U) -> bool):
+        let { g, f } = self
+        g.each(x => body(f(x)))
+
+/// `g |> filter(p)`: the elements of `g` for which `p` holds.
+pub type FilterStage[G, T] { g: G, pred: fn(&T) -> bool }
+
+impl[G: Gen[T], T] Gen[T] for FilterStage[G, T]:
+    move fn each(body: fn(T) -> bool):
+        let { g, pred } = self
+        g.each(x => if pred(&x): body(x) else: true)
+
+/// `g |> take(n)`: the first `n` elements of `g`; the generator stops at the
+/// yield of the n-th.
+pub type TakeStage[G, T] { g: G, n: i64 }
+
+impl[G: Gen[T], T] Gen[T] for TakeStage[G, T]:
+    move fn each(body: fn(T) -> bool):
+        let { g, n } = self
+        take_each(g, n, body)
+
+fn take_each[T](g: impl Gen[T], n: i64, body: fn(T) -> bool):
+    if n <= 0:
+        return
+    var left = n
+    g.each(x => {
+        left -= 1
+        body(x) and left > 0
+    })
+
+extend[T] Gen[T]:
+    pub move fn map[U](f: fn(T) -> U) -> MapStage[Self, T, U]: MapStage { g: self, f }
+
+    pub move fn filter(pred: fn(&T) -> bool) -> FilterStage[Self, T]: FilterStage { g: self, pred }
+
+    pub move fn take(n: i64) -> TakeStage[Self, T]: TakeStage { g: self, n }
+
+    /// `g.collect[C]()` / `let c: C = g.collect()` (§13.2b, §13.4, #3813).
+    pub move fn collect[C: FromIter[Materialized[T]]]() -> C:
+        C.from_gen(self)

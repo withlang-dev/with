@@ -1,0 +1,6 @@
+//! expect-check-fail: cannot infer
+// Wave 5B3 (§13.2b, D274): undemanded bare collect() on Iter[T] has no silent List default.
+
+fn main:
+    let xs: List[i32] = [1, 2, 3]
+    let _bad = xs |> collect()

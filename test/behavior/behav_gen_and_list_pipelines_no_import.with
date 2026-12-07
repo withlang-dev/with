@@ -1,0 +1,32 @@
+//! expect-stdout: gen_list=2:4,8 gen_demand=2:4,8 gen_set=2 gen_ring=2:4,8 list_pipe=2:4,8 list_ring=2:4,8
+// Sweep Item 3 (§13.4, #3813): zero imports in file; both Gen[T] and List/Iter[T]
+// pipelines (`map`, `filter`, `take`, `collect`) coexist seamlessly in the prelude.
+
+type Ring[T] { items: List[T] }
+
+impl[T] FromIter[T] for Ring[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Ring[T]:
+        var out: List[T] = []
+        for x in g:
+            out.push(x)
+        Ring { items: out }
+
+gen fn seq() -> i32:
+    yield 1
+    yield 2
+    yield 3
+    yield 4
+    yield 5
+
+fn main:
+    let xs: List[i32] = [1, 2, 3, 4, 5]
+
+    let gl = seq() |> filter(it % 2 == 0) |> map(it * 2) |> take(2) |> collect[List]()
+    let gd: List[i32] = (seq() |> filter(it % 2 == 0) |> map(it * 2) |> take(2)).collect()
+    let gs = seq() |> filter(it % 2 == 0) |> map(it * 2) |> take(2) |> collect[HashSet]()
+    let gr = seq() |> filter(it % 2 == 0) |> map(it * 2) |> take(2) |> collect[Ring]()
+
+    let ll = xs |> filter(*it % 2 == 0) |> map(it * 2) |> take(2) |> collect[List]()
+    let lr = xs |> filter(*it % 2 == 0) |> map(it * 2) |> take(2) |> collect[Ring]()
+
+    print(f"gen_list={gl.len()}:{gl[0]},{gl[1]} gen_demand={gd.len()}:{gd[0]},{gd[1]} gen_set={gs.len()} gen_ring={gr.items.len()}:{gr.items[0]},{gr.items[1]} list_pipe={ll.len()}:{ll[0]},{ll[1]} list_ring={lr.items.len()}:{lr.items[0]},{lr.items[1]}")

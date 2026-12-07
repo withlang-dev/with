@@ -1,0 +1,27 @@
+//! args: --no-runtime
+//! expect-stdout: no_rt=ok
+// Wave 5B3 (§13.2b, §13.4): push-first FromIter & Gen.collect require zero
+// fibers and work cleanly under --no-runtime.
+
+type Ring[T] { items: List[T] }
+
+impl[T] FromIter[T] for Ring[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Ring[T]:
+        var out: List[T] = []
+        for x in g:
+            out.push(x)
+        Ring { items: out }
+
+gen fn count_up(n: i32) -> i32:
+    for i in 0..n:
+        yield i * 10
+
+fn main:
+    let a = count_up(4) |> filter(it > 0) |> map(it + 1) |> take(2) |> collect[List]()
+    let b = count_up(3) |> collect[Ring]()
+    let xs: List[i32] = [1, 2, 3]
+    let c = xs |> map(it * 2) |> collect[Ring]()
+    assert(a.len() == 2 and a[0] == 11 and a[1] == 21)
+    assert(b.items.len() == 3 and b.items[2] == 20)
+    assert(c.items.len() == 3 and c.items[2] == 6)
+    print("no_rt=ok")

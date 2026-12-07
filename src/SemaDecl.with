@@ -4832,6 +4832,7 @@ impl Sema:
         let owner = pool_resolve_symbol(get_type_d0(ret_ty as TypeId))
         let name = fn_node_short_name(fn_node)
         if owner == "List":
+            if name == "new": return MirIntrinsic.LIST_NEW
             if name == "with_capacity": return MirIntrinsic.LIST_WITH_CAPACITY
             if name == "new_in": return MirIntrinsic.LIST_NEW_IN
         if (owner == "HashMap" or owner == "HashSet") and name == "new":

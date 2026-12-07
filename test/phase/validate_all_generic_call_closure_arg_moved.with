@@ -6,7 +6,6 @@
 // moves into the callee. The temp that held it kept its scope-exit drop
 // ("drop of _4 after a path reaching it moved it out"); only language
 // machinery (`s.spawn(..)`, D63) had its move registered.
-use std.generators.{take, collect}
 
 gen fn nums -> i32:
     var i = 0

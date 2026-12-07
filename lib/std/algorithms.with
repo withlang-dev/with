@@ -245,27 +245,27 @@ impl[T] List[T]:
 extend[T] Iter[T]:
     /// `it.sorted()`: the elements as a List, ascending by `Ord`.
     pub move fn sorted() -> List[Materialized[T]] where T: Ord:
-        let out = iter_collect(self)
+        let out = self.collect[List]()
         out.sort()
         out
 
     /// `it.sorted_by(key)`: the elements as a List, ascending by `key` (`K: Ord`).
     /// `T` itself need not implement `Ord`. (D268)
     pub move fn sorted_by[K: Ord](key: fn(&Materialized[T]) -> K) -> List[Materialized[T]]:
-        let out = iter_collect(self)
+        let out = self.collect[List]()
         out.sort_by(key)
         out
 
     /// `it.sorted_with(cmp)`: the elements as a List, ordered by comparator `cmp`
     /// (negative: a before b). (D268)
     pub move fn sorted_with(cmp: fn(&Materialized[T], &Materialized[T]) -> i32) -> List[Materialized[T]]:
-        let out = iter_collect(self)
+        let out = self.collect[List]()
         out.sort_with(cmp)
         out
 
     /// `it.reversed()`: the elements as a List, in reverse order.
     pub move fn reversed() -> List[Materialized[T]]:
-        let out = iter_collect(self)
+        let out = self.collect[List]()
         out.reverse()
         out
 

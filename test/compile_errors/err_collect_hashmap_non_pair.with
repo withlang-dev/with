@@ -1,4 +1,4 @@
-//! expect-check-fail: collect[HashMap[K, V]] requires iterator elements of type (K, V)
+//! expect-check-fail: type 'HashMap[i32, i32]' does not implement trait 'FromIter[i32]' required by bound 'C: FromIter[i32]'
 use std.collections.HashMap
 
 fn main:

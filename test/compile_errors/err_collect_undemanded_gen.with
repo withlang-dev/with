@@ -1,0 +1,9 @@
+//! expect-check-fail: cannot infer
+// Wave 5B3 (§13.2b, §13.4, D274): undemanded bare collect() on Gen[T] has no silent List default.
+
+gen fn nums() -> i32:
+    yield 1
+    yield 2
+
+fn main:
+    let _bad = nums() |> collect()

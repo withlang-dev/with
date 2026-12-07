@@ -64,8 +64,10 @@ fn main:
     assert(pin_hmap_str_i32(c_hmap) == 3)
     let c_bmap = words.iter().zip(nums.iter()) |> collect[BTreeMap]()
     assert(pin_bmap_str_i32(c_bmap) == 3)
-    let c_str = bytes.iter() |> collect[String]()
-    assert(pin_str(c_str) == 3)
+    let c_str = words.iter() |> collect[String]()
+    assert(pin_str(c_str) == 7)
+    let c_bytes = bytes.iter() |> collect[List]()
+    assert(str.from_utf8(c_bytes).unwrap() == "ABC")
 
     // sum / product
     let s_val = nums.iter() |> sum()

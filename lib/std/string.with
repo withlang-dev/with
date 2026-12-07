@@ -120,20 +120,7 @@ impl CStr:
     /// An owned copy with every ill-formed sequence replaced by U+FFFD, the
     /// replacement character — repair spelled out (D51 §41).
     pub fn to_str_lossy() -> str:
-        var sb = StringBuilder.new()
-        var i: i64 = 0
-        while i < self.len:
-            let n = unsafe { utf8_sequence_len(self.ptr as *const u8, i, self.len) }
-            if n == 0:
-                sb.push_byte(0xEF as u8)
-                sb.push_byte(0xBF as u8)
-                sb.push_byte(0xBD as u8)
-                i = i + 1
-            else:
-                for k in 0..n:
-                    sb.push_byte(unsafe { self.ptr[i + k] } as u8)
-                i = i + n
-        sb.to_str()
+        unsafe { utf8_bytes_to_str_lossy(self.ptr as *const u8, self.len) }
 
 /// The view of a nullable foreign string a facade presents (D51 §32, §41;
 /// spec §16.2b.8): `None` for NULL, else the `CStr` over the bytes. The
@@ -193,6 +180,51 @@ unsafe fn utf8_first_invalid(p: *const u8, n: i64) -> i64:
         if k == 0: return i
         i = i + k
     -1
+
+/// Copy `p[0..len]` into an owned `str`, replacing every ill-formed UTF-8
+/// sequence with U+FFFD (0xEF 0xBF 0xBD).
+unsafe fn utf8_bytes_to_str_lossy(p: *const u8, len: i64) -> str:
+    var sb = StringBuilder.new()
+    var i: i64 = 0
+    while i < len:
+        let n = utf8_sequence_len(p, i, len)
+        if n == 0:
+            sb.push_byte(0xEF as u8)
+            sb.push_byte(0xBF as u8)
+            sb.push_byte(0xBD as u8)
+            i = i + 1
+        else:
+            for k in 0..n:
+                sb.push_byte(p[i + k])
+            i = i + n
+    sb.to_str()
+
+/// Validate `bytes` as RFC 3629 UTF-8 and copy them into an owned `str` (§15.1, D274).
+pub fn str.from_utf8(bytes: []u8) -> Result[str, Utf8Error]:
+    let n: i64 = bytes.len()
+    if n == 0: return Ok("")
+    let ptr = bytes.as_ptr()
+    let bad = unsafe { utf8_first_invalid(ptr, n) }
+    if bad >= 0: return Err(.InvalidAt(bad))
+    Ok(with_str_from_bytes(ptr, n))
+
+/// Validate `bytes` as RFC 3629 UTF-8 and return a zero-copy `&str` view tied
+/// to `bytes` (§15.1, §21.1, D274).
+pub fn str.from_utf8_view(bytes: []u8) -> Result[&str, Utf8Error] from bytes:
+    let n: i64 = bytes.len()
+    if n == 0: return Ok("")
+    let ptr = bytes.as_ptr()
+    let bad = unsafe { utf8_first_invalid(ptr, n) }
+    if bad >= 0: return Err(.InvalidAt(bad))
+    let raw: [2]i64 = [ptr as i64, n]
+    Ok(unsafe { *(&raw const raw as *const &str) })
+
+/// Copy `bytes` into an owned `str`, replacing every ill-formed UTF-8 sequence
+/// with U+FFFD (§15.1, D274).
+pub fn str.from_utf8_lossy(bytes: []u8) -> str:
+    let n: i64 = bytes.len()
+    if n == 0: return ""
+    unsafe { utf8_bytes_to_str_lossy(bytes.as_ptr(), n) }
 
 /// View the NUL-terminated string C handed back (§16.1). The caller vouches
 /// that `ptr` is non-null, NUL-terminated, and stays valid while the view is
@@ -787,12 +819,12 @@ impl Parse for f32:
         value
     fn parse_failure(text: &str, base: i32) -> str: overflow_text(parse_float(text).0)
 
-/// `it.collect[String]()` over bytes (§13.3): the bytes in order, one str.
-pub fn iter_collect_string[T, I: Iter[T]](iter: I) -> str:
-    var i = iter
-    var out = StringBuilder.new()
-    while true:
-        match i.next():
-            None => break
-            Some(b) => out.push_byte(b)
-    out.to_str()
+/// §13.2b / §15.1 (D274): `str` (and its alias `String`) implements
+/// `FromIter[str]` only, joining valid UTF-8 strings in order without
+/// accepting unvalidated raw bytes.
+impl FromIter[str] for str:
+    fn from_gen[G: Gen[str]](g: G) -> str:
+        var out = StringBuilder.new()
+        for s in g:
+            out.push_str(s)
+        out.to_str()

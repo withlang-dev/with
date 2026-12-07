@@ -17,7 +17,6 @@
 // receiver like any other argument: a borrowed receiver (`fn`, `mut fn`) as
 // a view of the caller's place, so the producer reads and writes the
 // caller's value; a `move fn` receiver as an owned argument.
-use std.generators.{map, take, collect}
 
 gen fn twice[T: Clone](x: T) -> T:
     yield x
