@@ -2969,11 +2969,11 @@ impl Codegen:
     fn get_memcmp_fn_type() -> i64:
         let i32_ty = wl_i32_type(context)
         let ptr_ty = wl_ptr_type(context)
-        let i64_ty = wl_i64_type(context)
+        let size_ty = if target_spec_is_wasm(): i32_ty else: wl_i64_type(context)
         let param_types: List[i64] = []
         param_types.push(ptr_ty)
         param_types.push(ptr_ty)
-        param_types.push(i64_ty)
+        param_types.push(size_ty)
         wl_function_type(i32_ty, list_data_i64(param_types), 3, 0)
 
     fn ensure_memcmp_declared() -> i64:
@@ -3065,7 +3065,8 @@ impl Codegen:
         let args: List[i64] = []
         args.push(lhs_ptr)
         args.push(rhs_ptr)
-        args.push(wl_const_int(wl_i64_type(context), byte_size, 0))
+        let size_ty = if target_spec_is_wasm(): wl_i32_type(context) else: wl_i64_type(context)
+        args.push(wl_const_int(size_ty, byte_size, 0))
 
         let memcmp_fn = ensure_memcmp_declared()
         let memcmp_ty = get_memcmp_fn_type()

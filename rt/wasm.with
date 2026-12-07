@@ -1607,12 +1607,13 @@ pub fn memchr(s: *const u8, c: i32, n: i64) -> *mut u8:
         i = i + 1
     0 as *mut u8
 
-// LLVM's wasm32 TargetLibraryInfo lowers C-string loops to `strlen(ptr) -> i32`
-// (32-bit `size_t` on wasm32), matching `memcmp`/`memcpy`/`memset`.
-// Iterating in checked i64 keeps LLVM from folding `strlen` itself into a
-// recursive call.
-pub fn strlen(s: *const u8) -> i32:
-    wasm_cstr_len(s) as i32
+// Migrated LP64 corpora (D156, lib/std/engines/*/defs.with) declare
+// `extern fn strlen(s: *const c_char) -> u64`, matching `memchr(..., n: i64)`
+// above and `malloc(size: i64)`. LlvmBridge attaches `no-builtin-strlen` on
+// wasm32 so LLVM's TargetLibraryInfo never synthesizes a conflicting 32-bit
+// `(i32) -> i32` call.
+pub fn strlen(s: *const u8) -> u64:
+    wasm_cstr_len(s) as u64
 
 // ── Foreign-state domain rows (ruling §52, spec §16.2b.14) ────────────────
 // Every WASI import above is described here; the `runtime-domain-audit`
