@@ -268,7 +268,7 @@ let body = http.get(url).await?.read_body().await?
 // Chain with |> for pipelines
 let users = fetch_all(ids).await?
     |> filter(u => u.active)
-    |> collect()
+    |> collect[List]()
 ```
 
 ### 14.6 `async:` Blocks

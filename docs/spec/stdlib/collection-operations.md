@@ -38,7 +38,7 @@ vocabulary, not exotica — and everything funnels through the same
 
 | Operation | Description |
 |-----------|-------------|
-| `collect[C]()` | Build a collection |
+| `collect[C]()` / `collect()` | Build any `C: FromIter[Materialized[T]]` (§13.2b); bare `collect()` requires an expected type (no silent `List` default, D274); concrete `C` is checked in full and bare generic constructors complete via §11.2b |
 | `reduce(fn(T, T) -> T)` | Reduce with first element as initial |
 | `fold(init, fn(U, T) -> U)` | Fold with explicit initial |
 | `sum()` / `product()` | Arithmetic aggregation |
@@ -186,7 +186,9 @@ let sorted = ages.keys() |> collect[List]() |> sorted()          // ephemeral Li
 
 A typed binding does not collect: `let ks: List[K] = m.keys()` is a type
 error, not a request to clone. §3.8 materializes `Copy` because a copy is
-free; it never turns an annotation into an allocation.
+free; it never turns an annotation into an allocation. When `collect()` is
+explicitly spelled (`let ks: List[str] = m.keys().collect()`), the annotation
+selects the `FromIter` target (§13.2b, D274) without violating this rule.
 
 **HashMap convenience methods:**
 
