@@ -1426,7 +1426,7 @@ fn mir_mark_last_use_holds(sema: &Sema, body: MirBody) -> MirBody:
         if root <= 0 or root >= local_count:
             continue
         if out.operand_hold(oi as i32) == MIR_HOLD_RETAIN and out.place_proj_counts[place] == 0:
-            if out.local_is_global[root] == 0 and out.local_is_caller_place[root] == 0:
+            if out.local_is_global[root] == 0 and out.local_is_caller_place[root] == 0 and root > out.anonymous_capture_count:
                 held[root] = 1
                 any_held = true
         else:

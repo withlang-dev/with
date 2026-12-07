@@ -8943,7 +8943,7 @@ impl MirBuilder:
         child.pop_scope_inline()
         child.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
         child.verify_goto_labels()
-        child.body = mir_mark_stack_literals(child.sema, mir_prove_cow_uniqueness(child.sema, mir_mark_last_use_holds(child.sema, child.body)))
+        child.body = mir_mark_last_use_holds(child.sema, child.body)
         var finished = LoweredFunction { body: child.body, anonymous_bodies: child.anonymous_bodies }
         anonymous_bodies.push(finished.body)
         while finished.anonymous_bodies.len() > 0:
@@ -9129,7 +9129,7 @@ impl MirBuilder:
         let used_codes = child.gen_loop_used_codes
         let exit_labels = mir_clone_i32_list(child.gen_loop_exit_labels)
         let exit_kinds = mir_clone_i32_list(child.gen_loop_exit_kinds)
-        child.body = mir_mark_stack_literals(child.sema, mir_prove_cow_uniqueness(child.sema, mir_mark_last_use_holds(child.sema, move child.body)))
+        child.body = mir_mark_last_use_holds(child.sema, move child.body)
         var finished = LoweredFunction { body: move child.body, anonymous_bodies: move child.anonymous_bodies }
         anonymous_bodies.push(move finished.body)
         while finished.anonymous_bodies.len() > 0:
@@ -17217,7 +17217,7 @@ impl MirBuilder:
         child.pop_scope_inline()
         child.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
         child.verify_goto_labels()
-        child.body = mir_mark_stack_literals(child.sema, mir_prove_cow_uniqueness(child.sema, mir_mark_last_use_holds(child.sema, child.body)))
+        child.body = mir_mark_last_use_holds(child.sema, child.body)
         var finished = LoweredFunction { body: child.body, anonymous_bodies: child.anonymous_bodies }
         anonymous_bodies.push(finished.body)
         while finished.anonymous_bodies.len() > 0:
@@ -18834,6 +18834,18 @@ fn cow_collection_of_sema(sema: &Sema, ty: i32) -> StdGeneric:
 fn cow_intrinsic_creates_unique(kind: MirIntrinsic):
     kind == MirIntrinsic.LIST_NEW or kind == MirIntrinsic.LIST_WITH_CAPACITY or kind == MirIntrinsic.LIST_NEW_IN or kind == MirIntrinsic.MAP_NEW or kind == MirIntrinsic.COLLECTION_LITERAL or kind == MirIntrinsic.MAP_LITERAL or kind == MirIntrinsic.LIST_CONCAT
 
+fn cow_call_creates_unique(sema: &Sema, body: &MirBody, call_id: i32, intr: MirIntrinsic) -> bool:
+    if cow_intrinsic_creates_unique(intr):
+        return true
+    let sig = if call_id >= 0 and call_id < body.call_sig_indices.len(): body.call_sig_indices[call_id] else: -1
+    if sig < 0 or sig >= sema.sig_names.len():
+        return false
+    let spec = sema.concrete_specialization_by_sym.get(sema.sig_names[sig])
+    if spec.is_none():
+        return false
+    let fn_node = sema.concrete_specialization_nodes[spec.unwrap()]
+    cow_intrinsic_creates_unique(sema.static_constructor_method_intrinsic(fn_node, sig))
+
 fn cow_local_of_operand(body: &MirBody, ref_root: &List[i32], op: i32) -> i32:
     if op < 0 or op >= body.operand_kinds.len():
         return -1
@@ -18857,7 +18869,336 @@ fn cow_arg_preserves_uniqueness(sema: &Sema, body: &MirBody, call_id: i32, intr:
             return true
     false
 
-fn cow_transfer_stmt(body: &MirBody, candidates: &List[i32], ref_root: &List[i32], stmt_id: i32, state_in: List[i32]) -> List[i32]:
+type CowClosureSites {
+    const_confined_bb: List[i32],
+    const_confined_arg: List[i32],
+    const_child_idx: List[i32],
+    const_kills_starts: List[isize],
+    const_kills_counts: List[isize],
+    const_kills_locals: List[i32],
+}
+
+fn cow_empty_closure_sites() -> CowClosureSites:
+    CowClosureSites {
+        const_confined_bb: [],
+        const_confined_arg: [],
+        const_child_idx: [],
+        const_kills_starts: [],
+        const_kills_counts: [],
+        const_kills_locals: [],
+    }
+
+fn cow_closure_const_of_stmt(body: &MirBody, stmt_id: i32) -> i32:
+    if body.stmt_kind(stmt_id) != StmtKind.Assign:
+        return -1
+    let rv = body.stmt_data1(stmt_id)
+    if rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+        return -1
+    let op = body.rval_d0[rv]
+    if op < 0 or op >= body.operand_kinds.len() or body.operand_kinds[op] != OperandKind.OK_CONSTANT:
+        return -1
+    let cid = body.operand_d0[op]
+    if cid < 0 or cid >= body.const_kinds.len():
+        return -1
+    let ck = body.const_kinds[cid]
+    if ck == ConstKind.CK_CLOSURE or ck == ConstKind.CK_ASYNC_BLOCK: cid else: -1
+
+fn cow_fill_i32(n: isize, val: i32) -> List[i32]:
+    let out = List.with_capacity(n)
+    for _ in 0..n:
+        out.push(val)
+    out
+
+fn cow_compute_ref_roots(body: &MirBody) -> List[i32]:
+    let local_count = body.local_count()
+    let ref_root = cow_fill_i32(local_count, -1)
+    for bb in 0..body.block_count():
+        for si in 0..body.bb_stmt_counts[bb]:
+            let stmt_id = body.bb_stmt_starts[bb] + si
+            if body.stmt_kind(stmt_id) != StmtKind.Assign:
+                continue
+            let dst = suspend_direct_place_local(body, body.stmt_data0(stmt_id))
+            let rval = body.stmt_data1(stmt_id)
+            if dst > 0 and dst < local_count and rval >= 0 and rval < body.rval_kinds.len():
+                let rk = body.rval_kinds[rval]
+                let b = if rk == RvalueKind.RK_REF: body.rval_d1[rval] else: if rk == RvalueKind.RK_ADDR_OF: body.rval_d0[rval] else: -1
+                let root = suspend_place_root_local(body, b)
+                if root > 0 and root < local_count:
+                    ref_root[dst] = root
+    var changed = true
+    while changed:
+        changed = false
+        for bb in 0..body.block_count():
+            for si in 0..body.bb_stmt_counts[bb]:
+                let stmt_id = body.bb_stmt_starts[bb] + si
+                if body.stmt_kind(stmt_id) != StmtKind.Assign:
+                    continue
+                let dst = suspend_direct_place_local(body, body.stmt_data0(stmt_id))
+                let rval = body.stmt_data1(stmt_id)
+                if dst <= 0 or dst >= local_count or ref_root[dst] >= 0 or rval < 0 or rval >= body.rval_kinds.len():
+                    continue
+                if body.rval_kinds[rval] != RvalueKind.RK_USE:
+                    continue
+                let op = body.rval_d0[rval]
+                if op < 0 or op >= body.operand_kinds.len():
+                    continue
+                let ok = body.operand_kinds[op]
+                if ok != OperandKind.OK_COPY and ok != OperandKind.OK_MOVE:
+                    continue
+                let src = suspend_direct_place_local(body, body.operand_d0[op])
+                if src > 0 and src < local_count and ref_root[src] >= 0:
+                    ref_root[dst] = ref_root[src]
+                    changed = true
+    ref_root
+
+fn cow_operand_uses_const(body: &MirBody, op: i32, const_id: i32) -> bool:
+    op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_CONSTANT and body.operand_d0[op] == const_id
+
+fn cow_stmt_is_zst_reset(body: &MirBody, stmt_id: i32) -> bool:
+    let rv = body.stmt_data1(stmt_id)
+    if rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+        return false
+    let op = body.rval_d0[rv]
+    if op < 0 or op >= body.operand_kinds.len() or body.operand_kinds[op] != OperandKind.OK_CONSTANT:
+        return false
+    let cid = body.operand_d0[op]
+    cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED
+
+fn cow_chain_index(chain: &List[i32], local: i32) -> i32:
+    var idx: i32 = 0
+    for item in chain:
+        if item == local:
+            return idx
+        idx = idx + 1
+    -1
+
+fn cow_closure_is_confined(sema: &Sema, body: &MirBody, reachable: &List[i32], const_id: i32, child: &MirBody) -> (i32, i32):
+    if child.is_callable_adapter or child.anonymous_capture_count <= 0:
+        return (-1, -1)
+    let child_sym = body.const_d1[const_id]
+    for cj in 0..body.const_kinds.len():
+        if cj != const_id and body.const_kinds[cj] == ConstKind.CK_CLOSURE and body.const_d1[cj] == child_sym:
+            return (-1, -1)
+    let local_count = body.local_count()
+    var bb_mk: i32 = -1
+    var si_mk: i32 = -1
+    var c_local: i32 = -1
+    for bb in 0..body.block_count():
+        for si in 0..body.bb_stmt_counts[bb]:
+            let sid = body.bb_stmt_starts[bb] + si
+            if body.stmt_kind(sid) != StmtKind.Assign:
+                continue
+            let rv = body.stmt_data1(sid)
+            if rv < 0 or rv >= body.rval_kinds.len():
+                continue
+            let ops = suspend_rvalue_operands(body, rv)
+            var uses_c = false
+            for op in ops:
+                if cow_operand_uses_const(body, op, const_id):
+                    uses_c = true
+                    break
+            if not uses_c:
+                continue
+            if bb_mk >= 0 or body.rval_kinds[rv] != RvalueKind.RK_USE:
+                return (-1, -1)
+            let dst = suspend_direct_place_local(body, body.stmt_data0(sid))
+            if dst <= body.n_params or dst >= local_count or body.local_is_global[dst] != 0:
+                return (-1, -1)
+            bb_mk = bb as i32
+            si_mk = si as i32
+            c_local = dst
+        let tk = body.term_kind(bb)
+        if tk == TermKind.TK_CALL:
+            if cow_operand_uses_const(body, body.term_data0(bb), const_id):
+                return (-1, -1)
+            for op in suspend_call_operands(body, body.term_data1(bb)):
+                if cow_operand_uses_const(body, op, const_id):
+                    return (-1, -1)
+        else if tk == TermKind.TK_SWITCH_INT:
+            if cow_operand_uses_const(body, body.term_data0(bb), const_id):
+                return (-1, -1)
+    if bb_mk < 0 or bb_mk >= reachable.len() or reachable[bb_mk] == 0:
+        return (-1, -1)
+    if body.term_kind(bb_mk) != TermKind.TK_CALL:
+        return (-1, -1)
+    let chain = [c_local]
+    let chain_def_si = [si_mk]
+    var cur = c_local
+    for si in si_mk + 1..body.bb_stmt_counts[bb_mk]:
+        let sid = body.bb_stmt_starts[bb_mk] + si
+        if body.stmt_kind(sid) != StmtKind.Assign:
+            continue
+        let rv = body.stmt_data1(sid)
+        if rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+            continue
+        let op = body.rval_d0[rv]
+        if op < 0 or op >= body.operand_kinds.len():
+            continue
+        let ok = body.operand_kinds[op]
+        if (ok == OperandKind.OK_MOVE or (ok == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_TAKE)) and suspend_direct_place_local(body, body.operand_d0[op]) == cur:
+            let dst = suspend_direct_place_local(body, body.stmt_data0(sid))
+            if dst > body.n_params and dst < local_count and body.local_is_global[dst] == 0 and cow_chain_index(chain, dst) < 0:
+                chain.push(dst)
+                chain_def_si.push(si as i32)
+                cur = dst
+    for bb in 0..body.block_count():
+        for si in 0..body.bb_stmt_counts[bb]:
+            let sid = body.bb_stmt_starts[bb] + si
+            let sk = body.stmt_kind(sid)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Drop:
+                continue
+            if sk != StmtKind.Assign:
+                continue
+            let lhs_root = suspend_place_root_local(body, body.stmt_data0(sid))
+            let lhs_ci = cow_chain_index(chain, lhs_root)
+            if lhs_ci >= 0:
+                if suspend_direct_place_local(body, body.stmt_data0(sid)) != lhs_root:
+                    return (-1, -1)
+                let is_def = bb == bb_mk and si == chain_def_si[lhs_ci]
+                if not is_def and not cow_stmt_is_zst_reset(body, sid):
+                    return (-1, -1)
+            let rv = body.stmt_data1(sid)
+            if rv < 0 or rv >= body.rval_kinds.len():
+                continue
+            let rk = body.rval_kinds[rv]
+            if rk == RvalueKind.RK_REF:
+                if cow_chain_index(chain, suspend_place_root_local(body, body.rval_d1[rv])) >= 0:
+                    return (-1, -1)
+            else if rk == RvalueKind.RK_ADDR_OF or rk == RvalueKind.RK_SLICE:
+                if cow_chain_index(chain, suspend_place_root_local(body, body.rval_d0[rv])) >= 0:
+                    return (-1, -1)
+            for op in suspend_rvalue_operands(body, rv):
+                if op < 0 or op >= body.operand_kinds.len():
+                    continue
+                let ok = body.operand_kinds[op]
+                if ok != OperandKind.OK_COPY and ok != OperandKind.OK_MOVE:
+                    continue
+                let r_ci = cow_chain_index(chain, suspend_place_root_local(body, body.operand_d0[op]))
+                if r_ci >= 0:
+                    let is_forward = bb == bb_mk and r_ci + 1 < chain.len() and si == chain_def_si[r_ci + 1]
+                    if not is_forward:
+                        return (-1, -1)
+        let tk = body.term_kind(bb)
+        if bb != bb_mk:
+            if tk == TermKind.TK_DROP_AND_GOTO:
+                continue
+            if tk == TermKind.TK_SWITCH_INT:
+                let op = body.term_data0(bb)
+                if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+                    if cow_chain_index(chain, suspend_place_root_local(body, body.operand_d0[op])) >= 0:
+                        return (-1, -1)
+            else if tk == TermKind.TK_CALL:
+                if cow_chain_index(chain, suspend_place_root_local(body, body.term_data2(bb))) >= 0:
+                    return (-1, -1)
+                let fn_op = body.term_data0(bb)
+                if fn_op >= 0 and fn_op < body.operand_kinds.len() and (body.operand_kinds[fn_op] == OperandKind.OK_COPY or body.operand_kinds[fn_op] == OperandKind.OK_MOVE):
+                    if cow_chain_index(chain, suspend_place_root_local(body, body.operand_d0[fn_op])) >= 0:
+                        return (-1, -1)
+                for op in suspend_call_operands(body, body.term_data1(bb)):
+                    if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
+                        if cow_chain_index(chain, suspend_place_root_local(body, body.operand_d0[op])) >= 0:
+                            return (-1, -1)
+    if cow_chain_index(chain, suspend_place_root_local(body, body.term_data2(bb_mk))) >= 0:
+        return (-1, -1)
+    let fn_op = body.term_data0(bb_mk)
+    var callee_is_cur = false
+    if fn_op >= 0 and fn_op < body.operand_kinds.len() and (body.operand_kinds[fn_op] == OperandKind.OK_COPY or body.operand_kinds[fn_op] == OperandKind.OK_MOVE):
+        let fn_ci = cow_chain_index(chain, suspend_place_root_local(body, body.operand_d0[fn_op]))
+        if fn_ci >= 0:
+            if fn_ci != chain.len() - 1 or suspend_direct_place_local(body, body.operand_d0[fn_op]) != cur:
+                return (-1, -1)
+            callee_is_cur = true
+    let call_id = body.term_data1(bb_mk)
+    let ops = suspend_call_operands(body, call_id)
+    var arg_idx: i32 = -1
+    var arg_hits = 0
+    var oi: i32 = 0
+    for op in ops:
+        if op >= 0 and op < body.operand_kinds.len():
+            let ok = body.operand_kinds[op]
+            if ok == OperandKind.OK_COPY or ok == OperandKind.OK_MOVE:
+                let a_ci = cow_chain_index(chain, suspend_place_root_local(body, body.operand_d0[op]))
+                if a_ci >= 0:
+                    if a_ci != chain.len() - 1 or suspend_direct_place_local(body, body.operand_d0[op]) != cur:
+                        return (-1, -1)
+                    arg_idx = oi
+                    arg_hits = arg_hits + 1
+        oi = oi + 1
+    if callee_is_cur:
+        if arg_hits != 0:
+            return (-1, -1)
+        return (bb_mk, -1)
+    if arg_hits != 1:
+        return (-1, -1)
+    let intr = body.call_intrinsic(call_id)
+    if intr == MirIntrinsic.DYN_CALL:
+        return (-1, -1)
+    let sig = if call_id >= 0 and call_id < body.call_sig_indices.len(): body.call_sig_indices[call_id] else: -1
+    if sig < 0 or sig >= sema.sig_names.len():
+        return (-1, -1)
+    let callee_sym = sema.sig_names[sig]
+    if sema.extern_fn_names.contains(callee_sym) or sema.task_fns.contains(callee_sym):
+        return (-1, -1)
+    if (sema.sig_param_effect(sig, arg_idx) & (EFF_ESCAPE_VALUE | EFF_ESCAPE_VIEW | EFF_STORE_IN_RECEIVER)) != 0:
+        return (-1, -1)
+    (bb_mk, arg_idx)
+
+fn cow_analyze_closures(sema: &Sema, body: &MirBody, reachable: &List[i32], anon_bodies: &List[MirBody], anon_by_sym: &HashMap[i32, i32, Minted], preserves_cap: &List[List[i32]]) -> CowClosureSites:
+    let n_consts = body.const_kinds.len()
+    var has_any = false
+    for ck in body.const_kinds:
+        if ck == ConstKind.CK_CLOSURE or ck == ConstKind.CK_ASYNC_BLOCK:
+            has_any = true
+            break
+    if not has_any:
+        return cow_empty_closure_sites()
+    let const_confined_bb = []
+    let const_confined_arg = []
+    let const_child_idx = []
+    let const_kills_starts = []
+    let const_kills_counts = []
+    let const_kills_locals = []
+    for cid in 0..n_consts:
+        let ck = body.const_kinds[cid]
+        let k_start = const_kills_locals.len()
+        var conf_bb: i32 = -1
+        var conf_arg: i32 = -1
+        var child_idx: i32 = -1
+        if ck == ConstKind.CK_CLOSURE or ck == ConstKind.CK_ASYNC_BLOCK:
+            let child_sym = body.const_d1[cid]
+            child_idx = anon_by_sym.get(child_sym) ?? -1
+            if child_idx >= 0:
+                let child = &anon_bodies[child_idx]
+                if ck == ConstKind.CK_CLOSURE:
+                    let (bb_mk, c_arg) = cow_closure_is_confined(sema, body, reachable, cid as i32, child)
+                    conf_bb = bb_mk
+                    conf_arg = c_arg
+                    let node = body.const_d0[cid]
+                    for cap_i in 0..child.anonymous_capture_count:
+                        let src = child.anonymous_capture_sources[cap_i]
+                        let cap_kind = if cap_i < child.anonymous_capture_kinds.len(): child.anonymous_capture_kinds[cap_i] else: MIR_CAPTURE_LOCAL
+                        let by_place = cap_kind == MIR_CAPTURE_PROTOCOL or (cap_kind == MIR_CAPTURE_LOCAL and sema.closure_capture_by_place(node, cap_i))
+                        let safe = conf_bb >= 0 and not child.is_callable_adapter and by_place and (cap_i + 1) < preserves_cap[child_idx].len() and preserves_cap[child_idx][cap_i + 1] != 0
+                        if not safe:
+                            const_kills_locals.push(src)
+                else:
+                    for src in child.anonymous_capture_sources:
+                        const_kills_locals.push(src)
+        const_confined_bb.push(conf_bb)
+        const_confined_arg.push(conf_arg)
+        const_child_idx.push(child_idx)
+        const_kills_starts.push(k_start)
+        const_kills_counts.push(const_kills_locals.len() - k_start)
+    CowClosureSites {
+        const_confined_bb,
+        const_confined_arg,
+        const_child_idx,
+        const_kills_starts,
+        const_kills_counts,
+        const_kills_locals,
+    }
+
+fn cow_transfer_stmt(body: &MirBody, candidates: &List[i32], ref_root: &List[i32], sites: &CowClosureSites, stmt_id: i32, state_in: List[i32]) -> List[i32]:
     let state = state_in
     let kind = body.stmt_kind(stmt_id)
     let d0 = body.stmt_data0(stmt_id)
@@ -18872,22 +19213,48 @@ fn cow_transfer_stmt(body: &MirBody, candidates: &List[i32], ref_root: &List[i32
             state[direct] = 0
         return state
     if kind == StmtKind.Assign:
+        let closure_cid = cow_closure_const_of_stmt(body, stmt_id)
+        if closure_cid >= 0 and closure_cid < sites.const_kills_counts.len():
+            let ks = sites.const_kills_starts[closure_cid]
+            let kc = sites.const_kills_counts[closure_cid]
+            for ki in 0..kc:
+                let src = sites.const_kills_locals[ks + ki]
+                if src >= 0 and src < candidates.len() and candidates[src] != 0:
+                    state[src] = 0
         if d1 >= 0 and d1 < body.rval_kinds.len():
             let rk = body.rval_kinds[d1]
-            if rk == RvalueKind.RK_USE or rk == RvalueKind.RK_CAST or rk == RvalueKind.RK_ARRAY_FILL:
+            if rk == RvalueKind.RK_ADDR_OF:
+                let root = suspend_place_root_local(body, body.rval_d0[d1])
+                if root >= 0 and root < candidates.len() and candidates[root] != 0:
+                    state[root] = 0
+            else if rk == RvalueKind.RK_USE or rk == RvalueKind.RK_CAST or rk == RvalueKind.RK_ARRAY_FILL:
                 let op = body.rval_d0[d1]
-                if op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_RETAIN:
+                if op >= 0 and op < body.operand_kinds.len():
+                    let ok = body.operand_kinds[op]
                     let root = cow_local_of_operand(body, ref_root, op)
                     if root >= 0 and root < candidates.len() and candidates[root] != 0:
-                        state[root] = 0
+                        if ok == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_RETAIN:
+                            state[root] = 0
+                        else if (ok == OperandKind.OK_MOVE or (ok == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_TAKE)) and root <= body.anonymous_capture_count:
+                            state[root] = 0
+                        else if (ok == OperandKind.OK_COPY or ok == OperandKind.OK_MOVE) and suspend_direct_place_local(body, d0) < 0:
+                            let raw_root = suspend_place_root_local(body, body.operand_d0[op])
+                            if raw_root >= 0 and raw_root < ref_root.len() and ref_root[raw_root] == root:
+                                state[root] = 0
             else if rk == RvalueKind.RK_AGGREGATE:
-                let ops = suspend_rvalue_operands(body, d1)
-                for oi in 0..ops.len():
-                    let op = ops[oi]
-                    if op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_RETAIN:
+                for op in suspend_rvalue_operands(body, d1):
+                    if op >= 0 and op < body.operand_kinds.len():
+                        let ok = body.operand_kinds[op]
                         let root = cow_local_of_operand(body, ref_root, op)
                         if root >= 0 and root < candidates.len() and candidates[root] != 0:
-                            state[root] = 0
+                            if ok == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_RETAIN:
+                                state[root] = 0
+                            else if (ok == OperandKind.OK_MOVE or (ok == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_TAKE)) and root <= body.anonymous_capture_count:
+                                state[root] = 0
+                            else if ok == OperandKind.OK_COPY or ok == OperandKind.OK_MOVE:
+                                let raw_root = suspend_place_root_local(body, body.operand_d0[op])
+                                if raw_root >= 0 and raw_root < ref_root.len() and ref_root[raw_root] == root:
+                                    state[root] = 0
         let dst = suspend_direct_place_local(body, d0)
         if dst >= 0 and dst < candidates.len() and candidates[dst] != 0:
             var dst_unique: i32 = 0
@@ -18933,11 +19300,12 @@ fn cow_transfer_term(sema: &Sema, body: &MirBody, candidates: &List[i32], ref_ro
                 continue
             let root = cow_local_of_operand(body, ref_root, op)
             if root >= 0 and root < candidates.len() and candidates[root] != 0:
-                if (ok == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_RETAIN) or not cow_arg_preserves_uniqueness(sema, body, call_id, intr, oi as i32):
+                let capture_moved = (ok == OperandKind.OK_MOVE or (ok == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_TAKE)) and root <= body.anonymous_capture_count
+                if capture_moved or (ok == OperandKind.OK_COPY and body.operand_hold(op) == MIR_HOLD_RETAIN) or not cow_arg_preserves_uniqueness(sema, body, call_id, intr, oi as i32):
                     state[root] = 0
         let dst = suspend_direct_place_local(body, body.term_data2(bb))
         if dst >= 0 and dst < candidates.len() and candidates[dst] != 0:
-            state[dst] = (cow_intrinsic_creates_unique(intr)) as i32
+            state[dst] = (cow_call_creates_unique(sema, body, call_id, intr)) as i32
     state
 
 fn cow_compute_reachable_and_preds(body: &MirBody) -> (List[i32], List[List[i32]]):
@@ -18963,7 +19331,7 @@ fn cow_compute_reachable_and_preds(body: &MirBody) -> (List[i32], List[List[i32]
                     work.push(s)
     (reachable, preds)
 
-fn cow_compute_unique_dataflow(sema: &Sema, body: &MirBody, candidates: &List[i32], cand_locals: &List[i32], ref_root: &List[i32], reachable: &List[i32], preds: &List[List[i32]]) -> (List[i32], List[i32]):
+fn cow_compute_unique_dataflow(sema: &Sema, body: &MirBody, candidates: &List[i32], cand_locals: &List[i32], ref_root: &List[i32], sites: &CowClosureSites, seed_unique: &List[i32], reachable: &List[i32], preds: &List[List[i32]]) -> (List[i32], List[i32]):
     // One bit per (block, candidate): bb_count x cand_count, never x
     // local_count (that was block-count x local-count words per body, most
     // of a self-check's large-allocation traffic).
@@ -18997,10 +19365,12 @@ fn cow_compute_unique_dataflow(sema: &Sema, body: &MirBody, candidates: &List[i3
                         if unique_out[p * cand_count + ci] == 0:
                             u = 0
                             break
+                else if bb == 0 and l < seed_unique.len() and seed_unique[l] != 0:
+                    u = 1
                 state[l] = u
                 unique_in[bb * cand_count + ci] = u
             for si in 0..body.bb_stmt_counts[bb]:
-                state = cow_transfer_stmt(body, candidates, ref_root, body.bb_stmt_starts[bb] + si, state)
+                state = cow_transfer_stmt(body, candidates, ref_root, sites, body.bb_stmt_starts[bb] + si, state)
             state = cow_transfer_term(sema, body, candidates, ref_root, bb, state)
             for ci in 0..cand_locals.len():
                 let l = cand_locals[ci]
@@ -19010,7 +19380,7 @@ fn cow_compute_unique_dataflow(sema: &Sema, body: &MirBody, candidates: &List[i3
                     changed = true
     (unique_in, unique_out)
 
-fn cow_local_is_loop_invariant(sema: &Sema, body: &MirBody, in_loop: &List[i32], ref_root: &List[i32], local: i32) -> bool:
+fn cow_local_is_loop_invariant(sema: &Sema, body: &MirBody, in_loop: &List[i32], ref_root: &List[i32], sites: &CowClosureSites, local: i32) -> bool:
     for bb in 0..body.block_count():
         if bb >= in_loop.len() or in_loop[bb] == 0:
             continue
@@ -19024,8 +19394,18 @@ fn cow_local_is_loop_invariant(sema: &Sema, body: &MirBody, in_loop: &List[i32],
             if kind == StmtKind.Drop and suspend_direct_place_local(body, d0) == local:
                 return false
             if kind == StmtKind.Assign:
+                let closure_cid = cow_closure_const_of_stmt(body, stmt_id)
+                if closure_cid >= 0 and closure_cid < sites.const_kills_counts.len():
+                    let ks = sites.const_kills_starts[closure_cid]
+                    let kc = sites.const_kills_counts[closure_cid]
+                    for ki in 0..kc:
+                        if sites.const_kills_locals[ks + ki] == local:
+                            return false
                 if suspend_direct_place_local(body, d0) == local:
                     return false
+                if d1 >= 0 and d1 < body.rval_kinds.len() and body.rval_kinds[d1] == RvalueKind.RK_ADDR_OF:
+                    if suspend_place_root_local(body, body.rval_d0[d1]) == local:
+                        return false
                 let ops = suspend_rvalue_operands(body, d1)
                 for oi in 0..ops.len():
                     let op = ops[oi]
@@ -19088,13 +19468,160 @@ fn cow_natural_loop_for_header(body: &MirBody, reachable: &List[i32], preds: &Li
         return []
     in_loop
 
-fn mir_prove_cow_uniqueness(sema: &Sema, body: MirBody) -> MirBody:
+fn cow_body_preserves_captures(sema: &Sema, body: &MirBody, anon_bodies: &List[MirBody], anon_by_sym: &HashMap[i32, i32, Minted], preserves_cap: &List[List[i32]]) -> List[i32]:
+    let n_caps = body.anonymous_capture_count
+    let result = cow_fill_i32(n_caps + 1, 0)
+    if body.is_callable_adapter or n_caps <= 0:
+        return result
+    let local_count = body.local_count()
+    let candidates = cow_fill_i32(local_count, 0)
+    let cand_locals = []
+    let seed_unique = cow_fill_i32(local_count, 0)
+    var any_cow_cap = false
+    for l in 0..local_count:
+        let is_cap = l >= 1 and l <= n_caps
+        let is_cow = body.local_is_global[l] == 0 and body.local_is_caller_place[l] == 0 and cow_collection_of_sema(sema, body.local_type_ids[l]) != StdGeneric.None
+        if (l > body.n_params or is_cap) and is_cow:
+            candidates[l] = 1
+            cand_locals.push(l)
+            if is_cap:
+                seed_unique[l] = 1
+                any_cow_cap = true
+    if not any_cow_cap:
+        return result
+    let (reachable, preds) = cow_compute_reachable_and_preds(body)
+    let sites = cow_analyze_closures(sema, body, reachable, anon_bodies, anon_by_sym, preserves_cap)
+    let ref_root = cow_compute_ref_roots(body)
+    let (unique_in, _) = cow_compute_unique_dataflow(sema, body, candidates, cand_locals, ref_root, sites, seed_unique, reachable, preds)
+    let preserved = cow_fill_i32(n_caps + 1, 0)
+    for l in 1..n_caps + 1:
+        preserved[l] = (l < seed_unique.len() and seed_unique[l] != 0) as i32
+    var state = cow_fill_i32(local_count, 0)
+    for bb in 0..body.block_count():
+        if bb >= reachable.len() or reachable[bb] == 0:
+            continue
+        var ci: isize = 0
+        for l in cand_locals:
+            let u = unique_in[bb * cand_locals.len() + ci]
+            state[l] = u
+            if l >= 1 and l <= n_caps and u == 0:
+                preserved[l] = 0
+            ci = ci + 1
+        for si in 0..body.bb_stmt_counts[bb]:
+            state = cow_transfer_stmt(body, candidates, ref_root, sites, body.bb_stmt_starts[bb] + si, state)
+            for k in 1..n_caps + 1:
+                if preserved[k] != 0 and state[k] == 0:
+                    preserved[k] = 0
+        state = cow_transfer_term(sema, body, candidates, ref_root, bb, state)
+        for k in 1..n_caps + 1:
+            if preserved[k] != 0 and state[k] == 0:
+                preserved[k] = 0
+    preserved
+
+fn cow_seed_child_closures_from_parent(sema: &Sema, body: &MirBody, sites: &CowClosureSites, seed_unique: &List[i32], anon_bodies: &List[MirBody], preserves_cap: &List[List[i32]], mut seed_for_anon: List[List[i32]], mut discovered: List[i32]):
+    let n_consts = sites.const_confined_bb.len()
+    if n_consts == 0:
+        return
+    var has_confined = false
+    for cid in 0..n_consts:
+        if sites.const_confined_bb[cid] >= 0 and sites.const_child_idx[cid] >= 0:
+            has_confined = true
+            break
+    if not has_confined:
+        return
+    let local_count = body.local_count()
+    let candidates = cow_fill_i32(local_count, 0)
+    let cand_locals = []
+    for l in 0..local_count:
+        let seeded = l > 0 and l < seed_unique.len() and seed_unique[l] != 0
+        if (l > body.n_params or seeded) and body.local_is_global[l] == 0 and body.local_is_caller_place[l] == 0 and cow_collection_of_sema(sema, body.local_type_ids[l]) != StdGeneric.None:
+            candidates[l] = 1
+            cand_locals.push(l)
+    if cand_locals.len() == 0:
+        return
+    let (reachable, preds) = cow_compute_reachable_and_preds(body)
+    let ref_root = cow_compute_ref_roots(body)
+    let (unique_in, _) = cow_compute_unique_dataflow(sema, body, candidates, cand_locals, ref_root, sites, seed_unique, reachable, preds)
+    let trace_cow = with_getenv_str("WITH_TRACE_COW").len() > 0
+    for cid in 0..n_consts:
+        let bb_mk = sites.const_confined_bb[cid]
+        let child_idx = sites.const_child_idx[cid]
+        if bb_mk < 0 or child_idx < 0:
+            continue
+        let child = &anon_bodies[child_idx]
+        if child.is_callable_adapter or child.anonymous_capture_count <= 0:
+            continue
+        let c_arg_idx = sites.const_confined_arg[cid]
+        let node = body.const_d0[cid]
+        var state = cow_fill_i32(local_count, 0)
+        var ci: isize = 0
+        for l in cand_locals:
+            state[l] = unique_in[bb_mk * cand_locals.len() + ci]
+            ci = ci + 1
+        for si in 0..body.bb_stmt_counts[bb_mk]:
+            state = cow_transfer_stmt(body, candidates, ref_root, sites, body.bb_stmt_starts[bb_mk] + si, state)
+        let call_id = body.term_data1(bb_mk)
+        let call_ops = suspend_call_operands(body, call_id)
+        let fn_op = body.term_data0(bb_mk)
+        var seeded_any = false
+        for cap_i in 0..child.anonymous_capture_count:
+            let cap_local = cap_i + 1
+            if cap_local >= preserves_cap[child_idx].len() or preserves_cap[child_idx][cap_local] == 0:
+                continue
+            let cap_kind = if cap_i < child.anonymous_capture_kinds.len(): child.anonymous_capture_kinds[cap_i] else: MIR_CAPTURE_LOCAL
+            let by_place = cap_kind == MIR_CAPTURE_PROTOCOL or (cap_kind == MIR_CAPTURE_LOCAL and sema.closure_capture_by_place(node, cap_i))
+            if not by_place:
+                continue
+            let src = child.anonymous_capture_sources[cap_i]
+            if src <= 0 or src >= local_count or candidates[src] == 0 or state[src] == 0:
+                continue
+            var aliased_in_call = false
+            if c_arg_idx >= 0 and cow_local_of_operand(body, ref_root, fn_op) == src:
+                aliased_in_call = true
+            var oi: i32 = 0
+            for call_op in call_ops:
+                if oi != c_arg_idx and cow_local_of_operand(body, ref_root, call_op) == src:
+                    aliased_in_call = true
+                    break
+                oi = oi + 1
+            if aliased_in_call:
+                continue
+            var sibling_conflict = false
+            for cj in 0..n_consts:
+                if cj == cid:
+                    continue
+                let other_idx = sites.const_child_idx[cj]
+                if other_idx < 0:
+                    continue
+                let other = &anon_bodies[other_idx]
+                var captures_src = false
+                for oc in other.anonymous_capture_sources:
+                    if oc == src:
+                        captures_src = true
+                        break
+                if not captures_src:
+                    continue
+                if body.const_kinds[cj] == ConstKind.CK_ASYNC_BLOCK or sites.const_confined_bb[cj] < 0 or sites.const_confined_bb[cj] == bb_mk:
+                    sibling_conflict = true
+                    break
+            if sibling_conflict:
+                continue
+            if cap_local < seed_for_anon[child_idx].len():
+                seed_for_anon[child_idx][cap_local] = 1
+                seeded_any = true
+                if trace_cow:
+                    with_eprint(f"[cow] seed-closure parent={body.fn_sym} child={child.fn_sym} src={src} cap={cap_local}")
+        if seeded_any:
+            discovered.push(child_idx)
+
+fn mir_prove_cow_uniqueness_core(sema: &Sema, body: MirBody, seed_unique: &List[i32], sites: &CowClosureSites) -> MirBody:
     let out = body
     let local_count = out.local_count()
     let candidates: List[i32] = []
     let cand_locals: List[i32] = []
     for l in 0..local_count:
-        if l > out.n_params and out.local_is_global[l] == 0 and out.local_is_caller_place[l] == 0 and cow_collection_of_sema(sema, out.local_type_ids[l]) != StdGeneric.None:
+        let seeded = l > 0 and l < seed_unique.len() and seed_unique[l] != 0
+        if (l > out.n_params or seeded) and out.local_is_global[l] == 0 and out.local_is_caller_place[l] == 0 and cow_collection_of_sema(sema, out.local_type_ids[l]) != StdGeneric.None:
             candidates.push(1)
             cand_locals.push(l)
         else:
@@ -19115,26 +19642,11 @@ fn mir_prove_cow_uniqueness(sema: &Sema, body: MirBody) -> MirBody:
                         break
     if not has_make_unique:
         return out
-    let ref_root: List[i32] = []
-    for _ in 0..local_count:
-        ref_root.push(-1)
-    for bb in 0..out.block_count():
-        for si in 0..out.bb_stmt_counts[bb]:
-            let stmt_id = out.bb_stmt_starts[bb] + si
-            if out.stmt_kind(stmt_id) != StmtKind.Assign:
-                continue
-            let dst = suspend_direct_place_local(out, out.stmt_data0(stmt_id))
-            let rval = out.stmt_data1(stmt_id)
-            if dst > 0 and dst < local_count and rval >= 0 and rval < out.rval_kinds.len():
-                let rk = out.rval_kinds[rval]
-                let b = if rk == RvalueKind.RK_REF: out.rval_d1[rval] else: if rk == RvalueKind.RK_ADDR_OF: out.rval_d0[rval] else: -1
-                let root = suspend_place_root_local(out, b)
-                if root > 0 and root < local_count:
-                    ref_root[dst] = root
+    let ref_root = cow_compute_ref_roots(out)
     let trace_cow = with_getenv_str("WITH_TRACE_COW").len() > 0
     let orig_bb_count = out.block_count()
     var (reachable, preds) = cow_compute_reachable_and_preds(out)
-    var (unique_in, unique_out) = cow_compute_unique_dataflow(sema, out, candidates, cand_locals, ref_root, reachable, preds)
+    var (unique_in, unique_out) = cow_compute_unique_dataflow(sema, out, candidates, cand_locals, ref_root, sites, seed_unique, reachable, preds)
     for h in 1..orig_bb_count:
         if reachable[h] == 0:
             continue
@@ -19162,7 +19674,7 @@ fn mir_prove_cow_uniqueness(sema: &Sema, body: MirBody) -> MirBody:
         var hoisted_any = false
         for ci in 0..cand_locals.len():
             let local = cand_locals[ci]
-            if unique_out[orig_pre_bb * cand_locals.len() + ci] != 0:
+            if local <= out.n_params or unique_out[orig_pre_bb * cand_locals.len() + ci] != 0:
                 continue
             var mu_bb: i32 = -1
             for bb in 0..cur_bb_count:
@@ -19178,7 +19690,7 @@ fn mir_prove_cow_uniqueness(sema: &Sema, body: MirBody) -> MirBody:
                     break
             if mu_bb < 0:
                 continue
-            if not cow_local_is_loop_invariant(sema, out, in_loop, ref_root, local):
+            if not cow_local_is_loop_invariant(sema, out, in_loop, ref_root, sites, local):
                 continue
             let drop_live = last_use_live_in(out, local, true)
             if h >= drop_live.len() or drop_live[h] == 0:
@@ -19204,7 +19716,7 @@ fn mir_prove_cow_uniqueness(sema: &Sema, body: MirBody) -> MirBody:
             let (next_reach, next_preds) = cow_compute_reachable_and_preds(out)
             reachable = next_reach
             preds = next_preds
-            let (next_in, next_out) = cow_compute_unique_dataflow(sema, out, candidates, cand_locals, ref_root, reachable, preds)
+            let (next_in, next_out) = cow_compute_unique_dataflow(sema, out, candidates, cand_locals, ref_root, sites, seed_unique, reachable, preds)
             unique_in = next_in
             unique_out = next_out
     for bb in 0..out.block_count():
@@ -19218,7 +19730,7 @@ fn mir_prove_cow_uniqueness(sema: &Sema, body: MirBody) -> MirBody:
         if ops.len() == 0:
             continue
         let target = suspend_direct_place_local(out, out.operand_d0[ops[0]])
-        if target <= out.n_params or target >= local_count or candidates[target] == 0:
+        if target <= 0 or target >= local_count or candidates[target] == 0:
             continue
         var state: List[i32] = []
         for _ in 0..local_count:
@@ -19226,13 +19738,78 @@ fn mir_prove_cow_uniqueness(sema: &Sema, body: MirBody) -> MirBody:
         for ci in 0..cand_locals.len():
             state[cand_locals[ci]] = unique_in[bb * cand_locals.len() + ci]
         for si in 0..out.bb_stmt_counts[bb]:
-            state = cow_transfer_stmt(out, candidates, ref_root, out.bb_stmt_starts[bb] + si, state)
+            state = cow_transfer_stmt(out, candidates, ref_root, sites, out.bb_stmt_starts[bb] + si, state)
         if state[target] != 0:
             if trace_cow:
                 with_eprint(f"[cow] elide local={target} bb={bb}")
             let next_bb = out.term_data3(bb)
             out.set_terminator(bb, TermKind.TK_GOTO as i32, next_bb, 0, 0, 0, 0)
     out
+
+fn mir_prove_cow_uniqueness(sema: &Sema, body: MirBody) -> MirBody:
+    let empty_sites = cow_empty_closure_sites()
+    mir_prove_cow_uniqueness_core(sema, body, [], empty_sites)
+
+fn mir_prove_function_cow_uniqueness(sema: &Sema, root_body: MirBody, anon_bodies: List[MirBody]) -> LoweredFunction:
+    if anon_bodies.len() == 0:
+        let root_done = mir_mark_stack_literals(sema, mir_prove_cow_uniqueness(sema, root_body))
+        return LoweredFunction { body: root_done, anonymous_bodies: [] }
+    let anon_count = anon_bodies.len()
+    let anon_by_sym = HashMap[i32, i32, Minted].new()
+    for i in 0..anon_count:
+        anon_by_sym.insert(anon_bodies[i].fn_sym, i as i32)
+    // Phase 1 (bottom-up): prove which by-place closure captures preserve
+    // uniqueness across every execution path of each closure body.
+    let preserves_cap = []
+    for i in 0..anon_count:
+        preserves_cap.push(cow_fill_i32(anon_bodies[i].anonymous_capture_count + 1, 0))
+    var changed = true
+    while changed:
+        changed = false
+        for i in 0..anon_count:
+            let next = cow_body_preserves_captures(sema, anon_bodies[i], anon_bodies, anon_by_sym, preserves_cap)
+            var k: isize = 0
+            for val in next:
+                if k < preserves_cap[i].len() and preserves_cap[i][k] != val:
+                    preserves_cap[i][k] = val
+                    changed = true
+                k = k + 1
+    // Phase 2 (top-down): analyze closure sites in root and each closure,
+    // and propagate proven-unique captures into confined non-escaping closures.
+    let (root_reach, _) = cow_compute_reachable_and_preds(root_body)
+    let root_sites = cow_analyze_closures(sema, root_body, root_reach, anon_bodies, anon_by_sym, preserves_cap)
+    let anon_sites = []
+    var seed_for_anon = []
+    for i in 0..anon_count:
+        let (a_reach, _) = cow_compute_reachable_and_preds(anon_bodies[i])
+        anon_sites.push(cow_analyze_closures(sema, anon_bodies[i], a_reach, anon_bodies, anon_by_sym, preserves_cap))
+        seed_for_anon.push(cow_fill_i32(anon_bodies[i].local_count(), 0))
+    var work = []
+    cow_seed_child_closures_from_parent(sema, root_body, root_sites, [], anon_bodies, preserves_cap, seed_for_anon, work)
+    let visited = cow_fill_i32(anon_count, 0)
+    var wi = 0
+    while wi < work.len():
+        let ci = work[wi]
+        wi = wi + 1
+        if ci < 0 or ci >= anon_count or visited[ci] != 0:
+            continue
+        visited[ci] = 1
+        cow_seed_child_closures_from_parent(sema, anon_bodies[ci], anon_sites[ci], seed_for_anon[ci], anon_bodies, preserves_cap, seed_for_anon, work)
+    // Phase 3: run CoW uniqueness elision and stack-literal marking on root
+    // and every anonymous body using the precomputed sites and seeds.
+    let root_done = mir_mark_stack_literals(sema, mir_prove_cow_uniqueness_core(sema, root_body, [], root_sites))
+    var raw_anons = anon_bodies
+    let rev_anons = []
+    while raw_anons.len() > 0:
+        rev_anons.push(raw_anons.pop().unwrap())
+    let out_anons = []
+    var ai = 0
+    while rev_anons.len() > 0:
+        let ab = rev_anons.pop().unwrap()
+        let ab_done = mir_mark_stack_literals(sema, mir_prove_cow_uniqueness_core(sema, ab, seed_for_anon[ai], anon_sites[ai]))
+        out_anons.push(ab_done)
+        ai = ai + 1
+    LoweredFunction { body: root_done, anonymous_bodies: out_anons }
 
 fn cow_unwrap_ref_place(body: &MirBody, place_id: i32):
     var cur = place_id
@@ -19360,6 +19937,7 @@ fn mir_body_cow_check_reason(sema: &Sema, body: &MirBody, bb: i32) -> str:
                 let root = suspend_place_root_local(body, base_pl)
                 if root > 0 and root < local_count:
                     ref_root[dst] = root
+    let empty_sites = cow_empty_closure_sites()
     let bb_count = body.block_count()
     for h in 1..bb_count:
         if reachable[h] == 0:
@@ -19367,7 +19945,7 @@ fn mir_body_cow_check_reason(sema: &Sema, body: &MirBody, bb: i32) -> str:
         let in_loop = cow_natural_loop_for_header(body, reachable, preds, h)
         if in_loop.len() == 0:
             continue
-        if in_loop[bb] != 0 and not cow_local_is_loop_invariant(sema, body, in_loop, ref_root, local):
+        if in_loop[bb] != 0 and not cow_local_is_loop_invariant(sema, body, in_loop, ref_root, empty_sites, local):
             return "copied in the loop"
     "copied before mutation"
 
@@ -19861,8 +20439,8 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
     // D32: field vacates need a mutable path — rebind the owned param.
     var owned_builder = builder
     owned_builder.verify_goto_labels()
-    owned_builder.body = mir_mark_stack_literals(owned_builder.sema, mir_prove_cow_uniqueness(owned_builder.sema, mir_mark_last_use_holds(owned_builder.sema, move owned_builder.body)))
-    LoweredFunction { body: move owned_builder.body, anonymous_bodies: move owned_builder.anonymous_bodies }
+    owned_builder.body = mir_mark_last_use_holds(owned_builder.sema, move owned_builder.body)
+    mir_prove_function_cow_uniqueness(owned_builder.sema, move owned_builder.body, move owned_builder.anonymous_bodies)
 
 fn lower_fn_clause_dispatcher(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, group: i32) -> MirBody:
     let dispatch_sym = sema.fn_clause_group_name(group)
@@ -20741,7 +21319,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirL
         var builder = MirBuilder.init(sema, ast_pool, pool, init_sym)
         builder.lower_global_initializer(value, tid)
         mir_mod.global_init_body_syms.insert(value, init_sym)
-        mir_mod.add_lowered_function(LoweredFunction { body: move builder.body, anonymous_bodies: move builder.anonymous_bodies })
+        mir_mod.add_lowered_function(mir_prove_function_cow_uniqueness(sema, move builder.body, move builder.anonymous_bodies))
 
     for inherited in lower_default_trait_method_bodies(sema, ast_pool, pool, mir_mod): mir_mod.add_lowered_function(inherited)
 
