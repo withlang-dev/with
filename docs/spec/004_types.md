@@ -1265,7 +1265,7 @@ let name = token.as_tstr_ref()?.to_upper()
 let strings = tokens.iter()
     |> filter(t => t.is_tstr())
     |> map(t => t.as_tstr_ref().unwrap())
-    |> collect()
+    |> collect[List]()
 ```
 
 For variants with multiple fields, `.as_variant()` returns

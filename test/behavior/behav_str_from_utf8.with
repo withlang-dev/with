@@ -1,0 +1,96 @@
+//! expect-stdout: valid=ok
+//! expect-stdout: invalid=ok
+//! expect-stdout: lossy=ok
+//! expect-stdout: view=ok
+// Wave 5B3 (§15.1, D274): str.from_utf8, str.from_utf8_view, str.from_utf8_lossy.
+
+fn assert_invalid_at(bs: []u8, expected_offset: i64):
+    match str.from_utf8(bs):
+        Ok(_) => assert(false)
+        Err(.InvalidAt(off)) => assert(off == expected_offset)
+    match str.from_utf8_view(bs):
+        Ok(_) => assert(false)
+        Err(.InvalidAt(off)) => assert(off == expected_offset)
+
+fn main:
+    // 1. Valid ASCII, empty, 2-byte, 3-byte, 4-byte UTF-8
+    let empty: List[u8] = []
+    assert(str.from_utf8(empty).unwrap() == "")
+    assert(str.from_utf8_view(empty).unwrap() == "")
+    assert(str.from_utf8_lossy(empty) == "")
+
+    let ascii: List[u8] = [65, 66, 67]
+    assert(str.from_utf8(ascii).unwrap() == "ABC")
+    assert(String.from_utf8(ascii).unwrap() == "ABC")
+
+    // 2-byte U+00E9 ("é"): C3 A9
+    let b2: List[u8] = [0xC3, 0xA9]
+    assert(str.from_utf8(b2).unwrap() == "é")
+
+    // 3-byte U+20AC ("€"): E2 82 AC
+    let b3: List[u8] = [0xE2, 0x82, 0xAC]
+    assert(str.from_utf8(b3).unwrap() == "€")
+
+    // 4-byte U+1F600 ("😀"): F0 9F 98 80
+    let b4: List[u8] = [0xF0, 0x9F, 0x98, 0x80]
+    assert(str.from_utf8(b4).unwrap() == "😀")
+
+    // Mixed valid multi-byte
+    let mixed: List[u8] = [65, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80, 90]
+    assert(str.from_utf8(mixed).unwrap() == "Aé€😀Z")
+    print("valid=ok")
+
+    // 2. Invalid RFC 3629 sequences
+    // Overlong encodings
+    let ov2: List[u8] = [0xC0, 0xAF]
+    let ov3: List[u8] = [0xE0, 0x80, 0xAF]
+    let ov4: List[u8] = [0xF0, 0x80, 0x80, 0xAF]
+    assert_invalid_at(ov2, 0)
+    assert_invalid_at(ov3, 0)
+    assert_invalid_at(ov4, 0)
+
+    // UTF-16 surrogates U+D800..U+DFFF
+    let sur_lo: List[u8] = [0xED, 0xA0, 0x80]
+    let sur_hi: List[u8] = [0xED, 0xBF, 0xBF]
+    assert_invalid_at(sur_lo, 0)
+    assert_invalid_at(sur_hi, 0)
+
+    // Above U+10FFFF
+    let above1: List[u8] = [0xF4, 0x90, 0x80, 0x80]
+    let above2: List[u8] = [0xF5, 0x80, 0x80, 0x80]
+    assert_invalid_at(above1, 0)
+    assert_invalid_at(above2, 0)
+
+    // Truncated multi-byte sequences
+    let tr2: List[u8] = [0xC3]
+    let tr3: List[u8] = [0xE2, 0x82]
+    let tr4: List[u8] = [0xF0, 0x9F, 0x98]
+    let tr_after: List[u8] = [65, 0xE2, 0x82]
+    assert_invalid_at(tr2, 0)
+    assert_invalid_at(tr3, 0)
+    assert_invalid_at(tr4, 0)
+    assert_invalid_at(tr_after, 1)
+
+    // Stray continuations
+    let stray0: List[u8] = [0x80]
+    let stray1: List[u8] = [65, 0xBF, 66]
+    assert_invalid_at(stray0, 0)
+    assert_invalid_at(stray1, 1)
+    print("invalid=ok")
+
+    // 3. str.from_utf8_lossy replaces ill-formed sequences with U+FFFD (EF BF BD)
+    let bad_mid: List[u8] = [65, 0x80, 66]
+    let repaired = str.from_utf8_lossy(bad_mid)
+    assert(repaired.len() == 5)
+    assert(repaired[0] == 65 and repaired[1] == 0xEF and repaired[2] == 0xBF and repaired[3] == 0xBD and repaired[4] == 66)
+
+    let bad_mix: List[u8] = [0xC3, 0xA9, 0xED, 0xA0, 0x80, 33]
+    let rep2 = str.from_utf8_lossy(bad_mix)
+    assert(rep2 == "é\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD!")
+    print("lossy=ok")
+
+    // 4. str.from_utf8_view returns zero-copy &str view over bytes
+    let buf: List[u8] = [104, 101, 108, 108, 111]
+    let v: &str = str.from_utf8_view(buf).unwrap()
+    assert(v == "hello" and v.len() == 5)
+    print("view=ok")

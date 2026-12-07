@@ -147,7 +147,7 @@ impl[T] List[T]:
 /// std.random (call `std.random.seed(value)` for a reproducible order).
 extend[T] Iter[T]:
     pub move fn shuffled() -> List[Materialized[T]]:
-        let out = iter_collect(self)
+        let out = self.collect[List]()
         out.shuffle()
         out
 

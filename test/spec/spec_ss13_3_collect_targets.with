@@ -72,9 +72,12 @@ fn test_collect_btreemap:
     assert(keys[1] == "b")
 
 fn test_collect_string:
-    let xs = bytes()
-    let text: str = xs.iter() |> collect[String]()
-    assert(text == "ABC")
+    let parts: List[str] = ["A", "B", "C"]
+    let text: str = parts.iter() |> collect[String]()
+    let text2: str = parts.iter() |> collect[str]()
+    assert(text == "ABC" and text2 == "ABC")
+    let raw: List[u8] = bytes().iter() |> collect[List]()
+    assert(str.from_utf8(raw).unwrap() == "ABC")
 
 fn main:
     test_collect_list()

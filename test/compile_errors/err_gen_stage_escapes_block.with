@@ -4,7 +4,6 @@
 // block-local place is as ephemeral as that generator value: it cannot
 // leave the block. The inner block's tail is an ephemeral VALUE, judged
 // exactly as a tail view is.
-use std.generators.{map, collect}
 
 gen fn over(xs: &List[i64]) -> &i64:
     for x in xs:

@@ -545,6 +545,8 @@ arbitrary statements and `goto` (§13.5a, §13.5b).
 - [§13. Iteration and Collection Operations](013_iteration.md)
   - [§13.1 Iterators Over Borrowed Data Are Ephemeral](013_iteration.md#131-iterators-over-borrowed-data-are-ephemeral)
   - [§13.2 The Iterator Trait](013_iteration.md#132-the-iterator-trait)
+  - [§13.2a The `IntoIter` Trait](013_iteration.md#132a-the-intoiter-trait)
+  - [§13.2b `FromIter[T]` and `collect`](013_iteration.md#132b-fromitert-and-collect)
   - [§13.3 Collection Operations (Standard Library)](stdlib/collection-operations.md)
   - [§13.4 Generators (`yield`)](013_iteration.md#134-generators-yield)
   - [§13.5 For-In Loops](013_iteration.md#135-for-in-loops)

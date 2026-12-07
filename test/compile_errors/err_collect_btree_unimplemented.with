@@ -1,4 +1,4 @@
-//! expect-check-fail: collect[BTreeSet[T]] element type must implement Ord
+//! expect-check-fail: type 'BTreeSet[Key]' does not implement trait 'FromIter' required by bound 'C: FromIter'
 use std.collections.BTreeSet
 
 type Key { value: i32 }

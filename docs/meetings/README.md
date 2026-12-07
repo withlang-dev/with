@@ -12,6 +12,8 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D275 — Campaign-scoped delegation protocol (Protocols A–E + stop list) and 2026-12-06 UTF-8 / `FromIter` sweep rulings (ruled; extends D98, D237, D274)](2026-12-06-D275-campaign-scoped-delegation-and-utf8-rulings.md)
+- [D274 — Push-first `FromIter[T]`, §11.2b bare-constructor completion, prelude `Gen[T]` stages, element adaptation (`#3804`), and `str` UTF-8 invariant (ruled; extends D44, D69, D134, D204, D272, D273; `#3747`, `#3804`, `#3813`)](2026-12-06-D274-from-iter-gen-collect-element-adaptation-and-str-utf8.md)
 - [D273 — Associated types, view-type trait impls, `IntoIter[T]`, and unified observing iteration (Stages A–C; ruled; extends D33, D142, D186, D266; amends D267)](2026-12-06-D273-into-iter-and-observing-iteration.md)
 - [D272 — `Materialized[T]` built-in type operator and §3.8 componentwise conversion of built-in structural carriers (ruled; extends D139, D142, D179, D271)](2026-12-06-D272-materialized-type-operator-and-carrier-d139.md)
 - [D271 — Callable parameter adaptation by D139 and forbidding `==`, `!=`, ordering, and `Key` on `fn(A) -> R` while keeping `extern "C" fn` (ruled; extends D96, D139)](2026-12-06-D271-callable-parameter-adaptation-and-fn-identity.md)

@@ -12,6 +12,27 @@
 That's it. `str` for owning, `&str` for borrowing. Everything else
 is an implementation detail or FFI-specific.
 
+**UTF-8 invariant (D274):** Every `str` and `&str` holds valid UTF-8
+(RFC 3629: no overlong encodings, no UTF-16 surrogates U+D800–U+DFFF, no code
+points above U+10FFFF, no truncated or stray continuation bytes). Safe With
+code cannot construct an invalid-UTF-8 `str` or `&str`. Operations that produce
+a `str` from valid text (literals, f-strings, `++`, `join`, `collect[str]()`
+over `str`/`&str` via `impl FromIter[str] for str`, §13.2b) preserve the
+invariant without runtime re-validation; `str` does **not** implement
+`FromIter[u8]` or `FromIter[u32]`. Operations that enter `str` from arbitrary
+bytes (`[]u8`, `List[u8]`, `CStr`, foreign C strings) spell the encoding
+boundary explicitly:
+
+- `str.from_utf8(bytes: []u8) -> Result[str, Utf8Error]` validates RFC 3629
+  UTF-8 and copies into an owned `str`, or returns `Err(.InvalidAt(offset))`
+  naming the first ill-formed byte.
+- `str.from_utf8_view(bytes: []u8) -> Result[&str, Utf8Error] from bytes`
+  validates RFC 3629 UTF-8 and returns a zero-copy `&str` view tied to
+  `bytes`, or `Err(.InvalidAt(offset))`.
+- `str.from_utf8_lossy(bytes: []u8) -> str` explicitly replaces each
+  ill-formed sequence with U+FFFD into an owned `str`.
+- Raw byte buffers without a UTF-8 guarantee use `List[u8]` / `[]u8`.
+
 ```
 type User { name: str, email: str }    // owned strings in structs
 fn greet(name: &str): print(f"Hello, {name}")  // borrowed for reading
@@ -119,8 +140,9 @@ strings, construct a `CString` from an owned `str`.
 
 `CStr` makes no UTF-8 claim. Its conversions to With text are explicit:
 `to_str()` validates and returns an error on invalid UTF-8, `to_str_lossy()`
-repairs, and `to_owned()` allocates an owned copy. No `CStr` becomes a `str`
-silently.
+repairs with U+FFFD, and no `CStr` becomes a `str` silently. (`to_owned()`
+must not bypass UTF-8 validation to produce a `str`; an owned validated copy is
+`cstr.to_str()?.to_owned()`.)
 
 ### 15.4 Formatted String Interpolation (F-Strings)
 

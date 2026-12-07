@@ -1,8 +1,6 @@
 //! expect-check-fail: returned ephemeral value may outlive its origin 'rs'
-// A2 / D272: `generators.collect` over `gen fn -> &Res` yields `List[&Res]`
+// A2 / D272: `Gen.collect` over `gen fn -> &Res` yields `List[&Res]`
 // tied to `rs`; returning it past local `rs` is rejected statically.
-
-use std.generators
 
 type Res { id: i32 }
 impl Drop for Res:
@@ -15,7 +13,7 @@ gen fn yield_res(rs: &List[Res]) -> &Res:
 fn bad() -> List[&Res]:
     var rs: List[Res] = []
     rs.push(Res { id: 1 })
-    std.generators.collect(yield_res(&rs))
+    yield_res(&rs) |> collect()
 
 fn main:
     let _ = bad()

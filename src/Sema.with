@@ -2817,9 +2817,6 @@ type Sema {
     // `for` loop's iterable over a List (iterable node -> receiver node):
     // MirLower lowers those as the implicit form's counter loop.
     for_list_iter_recvs: HashMap[i32, i32, Minted],
-    // The collection `collect[C]()` names while its Iter[T]-implementor
-    // call is checked (List, HashSet or BTreeSet; 0 outside one).
-    user_collect_target: i32,
     // #2511 (§14.3 INVARIANT 5): a callable parameter's may_suspend is what
     // its callers hand it. callable_param_keys: a callable parameter's
     // ident node -> (its fn's node, its index) key; callable_param_fn_nodes:
@@ -4993,7 +4990,6 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         untyped_callee_calls: [],
         bodies_checked_on_demand: [:],
         for_list_iter_recvs: [:],
-        user_collect_target: 0,
         callable_param_keys: [:],
         callable_param_fn_nodes: [:],
         callable_param_may_suspend: [:],

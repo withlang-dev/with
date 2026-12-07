@@ -1,0 +1,167 @@
+//! expect-stdout: targets=ok
+//! expect-stdout: from_iter_direct=ok
+//! expect-stdout: ring=ok
+//! expect-stdout: gen_special=ok
+// Wave 5B3 (§13.2b, §13.4, D274): unified push-first FromIter[T] & collect
+// across all 6 stdlib targets + user Ring[T] (implementing ONLY from_gen).
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+type Ring[T] { items: List[T] }
+
+impl[T] FromIter[T] for Ring[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Ring[T]:
+        var out: List[T] = []
+        for x in g:
+            out.push(x)
+        Ring { items: out }
+
+fn pin_list_ref_i32(xs: List[&i32]) -> isize: xs.len()
+fn pin_list_i32(xs: List[i32]) -> isize: xs.len()
+fn pin_ring_ref_i32(r: Ring[&i32]) -> isize: r.items.len()
+fn pin_ring_i32(r: Ring[i32]) -> isize: r.items.len()
+
+gen fn nums_gen() -> i32:
+    yield 10
+    yield 20
+    yield 10
+    yield 30
+
+gen fn words_gen() -> str:
+    yield "hi"
+    yield "-"
+    yield "with"
+
+gen fn pairs_gen() -> (str, i32):
+    yield ("b", 2)
+    yield ("a", 1)
+    yield ("b", 20)
+
+gen fn labels(count: i32) -> &str:
+    var buf = ""
+    for i in 0..count:
+        buf = f"item-{i}"
+        yield &buf
+
+gen fn yield_res(rs: &List[Res]) -> &Res:
+    for r in rs.iter():
+        yield r
+
+async fn async_step(v: i32) -> i32:
+    v
+
+gen fn async_nums() -> i32:
+    let a = async_step(10).await
+    yield a
+    let b = async_step(20).await
+    yield b
+
+async fn run_async_collect() -> i32:
+    let xs = async_nums() |> collect[List]()
+    let r: Ring[i32] = async_nums() |> collect()
+    xs[0] + xs[1] + r.items[0] + r.items[1]
+
+fn main:
+    // 1. All 6 stdlib targets via |>, ., demand-typed collect(), concrete target, and Gen
+    let nums: List[i32] = [10, 20, 10, 30]
+    let words: List[str] = ["hi", "-", "with"]
+    let pairs: List[(str, i32)] = [("b", 2), ("a", 1), ("b", 20)]
+
+    let l_pipe = nums |> collect[List]()
+    let l_dot = nums.iter().collect[List]()
+    let l_demand: List[i32] = nums |> collect()
+    let l_conc = nums.iter() |> collect[List[i32]]()
+    let l_gen = nums_gen() |> collect[List]()
+    assert(l_pipe.len() == 4 and l_dot.len() == 4 and l_demand.len() == 4 and l_conc.len() == 4 and l_gen.len() == 4)
+
+    let hs_pipe = nums |> collect[HashSet]()
+    let hs_dot = nums.iter().collect[HashSet]()
+    let hs_demand: HashSet[i32] = nums |> collect()
+    let hs_gen = nums_gen() |> collect[HashSet]()
+    assert(hs_pipe.len() == 3 and hs_dot.len() == 3 and hs_demand.len() == 3 and hs_gen.len() == 3)
+    assert(hs_gen.contains(20) and not hs_gen.contains(99))
+
+    let bts_pipe = nums |> collect[BTreeSet]()
+    let bts_dot = nums.iter().collect[BTreeSet]()
+    let bts_demand: BTreeSet[i32] = nums |> collect()
+    let bts_gen = nums_gen() |> collect[BTreeSet]()
+    assert(bts_pipe.len() == 3 and bts_dot.len() == 3 and bts_demand.len() == 3 and bts_gen.len() == 3)
+    assert(bts_gen.items()[0] == 10 and bts_gen.items()[2] == 30)
+
+    let hm_pipe = pairs |> collect[HashMap]()
+    let hm_dot = pairs.iter().collect[HashMap]()
+    let hm_demand: HashMap[str, i32] = pairs |> collect()
+    let hm_gen = pairs_gen() |> collect[HashMap]()
+    assert(hm_pipe.len() == 2 and hm_dot.len() == 2 and hm_demand.len() == 2 and hm_gen.len() == 2)
+    assert(hm_gen.get("b").unwrap() == 20 and hm_gen.get("a").unwrap() == 1)
+
+    let btm_pipe = pairs |> collect[BTreeMap]()
+    let btm_dot = pairs.iter().collect[BTreeMap]()
+    let btm_demand: BTreeMap[str, i32] = pairs |> collect()
+    let btm_gen = pairs_gen() |> collect[BTreeMap]()
+    assert(btm_pipe.len() == 2 and btm_dot.len() == 2 and btm_demand.len() == 2 and btm_gen.len() == 2)
+    assert(btm_gen.get("b").unwrap() == 20 and btm_gen.first().unwrap().0 == "a")
+
+    let s_pipe = words |> collect[str]()
+    let s_alias = words |> collect[String]()
+    let s_dot = words.iter().collect[str]()
+    let s_demand: str = words |> collect()
+    let s_gen = words_gen() |> collect[str]()
+    let s_gen_alias = words_gen().collect[String]()
+    assert(s_pipe == "hi-with" and s_alias == "hi-with" and s_dot == "hi-with")
+    assert(s_demand == "hi-with" and s_gen == "hi-with" and s_gen_alias == "hi-with")
+    print("targets=ok")
+
+    // 2. Direct from_iter / from_gen + Phase 1 views vs Phase 2 adapted owned
+    let direct_views = List.from_iter(nums)
+    assert(pin_list_ref_i32(direct_views) == 4 and nums.len() == 4)
+    let direct_owned = List[i32].from_iter(nums)
+    assert(pin_list_i32(direct_owned) == 4 and direct_owned[1] == 20 and nums.len() == 4)
+    let direct_gen_list = List.from_gen(nums_gen())
+    assert(pin_list_i32(direct_gen_list) == 4)
+    let direct_hs = HashSet[i32].from_iter(nums)
+    assert(direct_hs.len() == 3)
+    let direct_bts = BTreeSet[i32].from_gen(nums_gen())
+    assert(direct_bts.len() == 3)
+    let direct_hm = HashMap[str, i32].from_iter(pairs)
+    assert(direct_hm.len() == 2 and direct_hm.get("b").unwrap() == 20)
+    let direct_btm = BTreeMap[str, i32].from_gen(pairs_gen())
+    assert(direct_btm.len() == 2 and direct_btm.get("a").unwrap() == 1)
+    let direct_str = str.from_iter(words)
+    let direct_str_gen = str.from_gen(words_gen())
+    assert(direct_str == "hi-with" and direct_str_gen == "hi-with")
+    print("from_iter_direct=ok")
+
+    // 3. User Ring[T] implementing ONLY from_gen works for BOTH Iter and Gen
+    let r_iter_pipe = nums |> collect[Ring]()
+    let r_iter_dot = nums.iter().collect[Ring]()
+    let r_iter_demand: Ring[i32] = nums |> collect()
+    let r_iter_views = Ring.from_iter(nums)
+    let r_iter_owned = Ring[i32].from_iter(nums)
+    assert(r_iter_pipe.items.len() == 4 and r_iter_dot.items.len() == 4 and r_iter_demand.items.len() == 4)
+    assert(pin_ring_ref_i32(r_iter_views) == 4 and pin_ring_i32(r_iter_owned) == 4 and nums.len() == 4)
+
+    let r_gen_pipe = nums_gen() |> collect[Ring]()
+    let r_gen_dot = nums_gen().collect[Ring]()
+    let r_gen_demand: Ring[i32] = nums_gen() |> collect()
+    let r_gen_direct = Ring.from_gen(nums_gen())
+    assert(r_gen_pipe.items.len() == 4 and r_gen_dot.items.len() == 4 and r_gen_demand.items.len() == 4 and r_gen_direct.items.len() == 4)
+    print("ring=ok")
+
+    // 4. Local-view generator, resource-view generator, and suspending .await generator
+    let lbl_list = labels(3) |> collect[List]()
+    let lbl_set = labels(3) |> collect[HashSet]()
+    assert(lbl_list.len() == 3 and lbl_list[0] == "item-0" and lbl_list[2] == "item-2")
+    assert(lbl_set.len() == 3 and lbl_set.contains("item-1"))
+
+    var rs: List[Res] = []
+    rs.push(Res { id: 7 })
+    rs.push(Res { id: 9 })
+    let r_views: List[&Res] = yield_res(&rs) |> collect()
+    assert(r_views.len() == 2 and r_views[0].id == 7 and r_views[1].id == 9)
+
+    let async_sum = run_async_collect().await
+    assert(async_sum == 60)
+    print("gen_special=ok")

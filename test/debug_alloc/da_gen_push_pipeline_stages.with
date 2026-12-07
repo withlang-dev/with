@@ -12,7 +12,6 @@
 // chain at the generator's yield — its defer runs, its owned elements drop
 // once. A stage's closure parameter is typed from the element (`it` is an
 // i64 here, a str there).
-use std.generators.{map, filter, take, collect}
 
 gen fn fibonacci -> i64:
     var a: i64 = 0

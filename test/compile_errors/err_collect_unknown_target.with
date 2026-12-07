@@ -1,4 +1,4 @@
-//! expect-check-fail: unsupported collect target
+//! expect-check-fail: type 'Option[i32]' does not implement trait 'FromIter' required by bound 'C: FromIter'
 
 fn main:
     let xs: List[i32] = List.new()

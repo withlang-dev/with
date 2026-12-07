@@ -134,6 +134,132 @@ shorthand, without compiler magic.
   `Option[T]`/`Result[T, E]` carriers (§13.6a), and channel receivers
   (`Receiver[T]`, §14) remain outside `IntoIter`.
 
+### 13.2b `FromIter[T]` and `collect`
+
+```
+pub trait FromIter[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Self
+    fn from_iter[I: Iter[T]](iter: I) -> Self:
+        let wrapped: __IterAsGen[T, I] = __IterAsGen { inner: iter }
+        Self.from_gen(wrapped)
+```
+
+`FromIter[T]` is the single, user-extensible, push-first protocol for building
+a collection or target type from either a push generator (`Gen[T]`, §13.4) or
+a pull iterator (`Iter[T]`, §13.2) of `T` elements (D274). Any library or
+application type may implement `FromIter[T]` without compiler registration by
+supplying `from_gen` alone, and immediately participates in `collect` (§13.3,
+§13.4), direct `Target.from_gen(...)`, and direct `Target.from_iter(...)` calls
+with zero fiber allocation. The pull-to-push bridge `__IterAsGen[T, I]` is
+package-private to `std.traits`; with closure CoW uniqueness propagation and
+inlining at `-O1`, `from_iter`'s default forwarding matches a hand-written
+`next()` loop, so none of the six standard library implementations override
+`from_iter`.
+
+**Multiple implementations permitted:** Unlike `Iter[T]` (§13.2) and
+`IntoIter[T]` (§13.2a), a type may implement `FromIter[T]` for more than one
+element type `T` (subject to ordinary coherence, §11.4), provided any
+bare-constructor completion at a call site still resolves uniquely (§11.2b).
+
+**Direct `from_iter` and `from_gen` preserve exact element types:** Calling
+`Target.from_iter(iter)` or `Target.from_gen(g)` directly does **not**
+materialize views in Phase 1 — it passes the sequence's exact element type `T`
+unchanged. When a concrete target fixes an owned element type
+(`List[i32].from_iter(xs)`), §13.5 element adaptation adapts `Iter[&i32]` to
+`Iter[i32]` in Phase 2 while still observing `xs`:
+
+```
+let xs: List[i32] = [1, 2, 3]
+let views = List.from_iter(xs)              // Phase 1: observes xs -> List[&i32]; xs stays usable
+let owned = List[i32].from_iter(xs)         // Phase 2: observes xs & adapts -> List[i32]; xs stays usable
+let moved = List.from_iter(xs.into_iter())  // consumes xs -> List[i32]
+// returning `views` from the function is rejected: ephemeral value borrowing `xs` (§22.1)
+```
+
+**`collect` is a symmetric 1-line prelude trait extension on both `Iter[T]` and `Gen[T]`:**
+
+```
+extend[T] Iter[T]:
+    pub move fn collect[C: FromIter[Materialized[T]]]() -> C:
+        C.from_iter(self)
+
+extend[T] Gen[T]:
+    pub move fn collect[C: FromIter[Materialized[T]]]() -> C:
+        C.from_gen(self)
+```
+
+Element materialization (`&Copy -> Copy`, preserving `&Resource` views) flows
+through §13.5's general iterator/generator element adaptation — requiring no
+`MaterializingIter` or `MaterializingGen` wrapper, no compiler magic, and no
+hardcoded list of target collections. Both `Iter[T]` and `Gen[T]` obey
+identical rules (dot calls and `|>` pipelines, with no `std.generators` import
+required):
+
+- **Bare generic constructor (`collect[List]()`, `collect[HashSet]()`,
+  `collect[HashMap]()`, `collect[Ring]()`):** Completed by the general
+  bare-constructor completion rule (§11.2b) from `C: FromIter[Materialized[T]]`,
+  with all `impl` bounds (`Key`, `Ord`, etc.) checked eagerly at the call site.
+- **Concrete target (`collect[List[i32]]()`, `collect[HashMap[str, i64]]()`,
+  `collect[str]()`, `collect[String]()`, `collect[Ring[i32]]()`):** Checked in
+  full against `C: FromIter[Materialized[T]]` — including all concrete type
+  arguments of `C` — eagerly at the call site.
+- **Bare `collect()` (demand-driven, no silent default — D274):** When no
+  explicit type argument is written (`seq.collect()`, `seq |> collect()`,
+  `seq |> collect`), `C` is inferred solely from an independently established
+  expected type on the call's result (`let s: HashSet[str] = xs |> collect()`,
+  `let xs: List[i64] = fibonacci() |> take(10) |> collect()`). When no expected
+  type determines `C`, bare `collect()` is a compile error on **both**
+  iterators and generators — it never silently defaults to `List`. Because
+  `collect()` is explicitly spelled, this is consistent with D44 (§13.3): a
+  typed binding alone still never collects (`let ks: List[K] = m.keys()`
+  remains a type error).
+- **Push-generator guarantees preserved:** Collecting a `Gen[T]` runs directly
+  through `each` (never `pull()`), allocates no fiber stack, works in
+  `no_runtime` builds, propagates may-suspend effects for generators whose body
+  `.await`s (§14.3), materializes `Copy` views of a generator's own locals
+  (e.g., `labels(3) |> collect[List]()` produces owned `List[str]`), and
+  preserves full view-origin escape checking for non-`Copy` resource views.
+
+**Standard library `FromIter` implementations (all push-first via `from_gen` only):**
+
+| Target type | Implementation | Bounds / notes |
+|-------------|----------------|----------------|
+| `List[T]` | `impl[T] FromIter[T] for List[T]` | Preserves element order |
+| `HashSet[T]` | `impl[T: Key] FromIter[T] for HashSet[T]` | Insertion order; duplicate elements keep first position |
+| `BTreeSet[T]` | `impl[T: Ord] FromIter[T] for BTreeSet[T]` | Ascending `Ord` order |
+| `HashMap[K, V]` | `impl[K: Key, V] FromIter[(K, V)] for HashMap[K, V]` | Insertion order; later duplicate keys overwrite value in place |
+| `BTreeMap[K, V]` | `impl[K: Ord, V] FromIter[(K, V)] for BTreeMap[K, V]` | Ascending `Ord` key order; later duplicate keys overwrite value |
+| `str` (`String`) | `impl FromIter[str] for str` | Joins valid UTF-8 strings in order (`String` is an alias for `str`, §15.1); `str` does **not** implement `FromIter[u8]` or `FromIter[u32]` |
+
+**Collecting into `str` and byte buffers:** `str` guarantees valid RFC 3629
+UTF-8 (§15.1), so it implements `FromIter[str]` only. Collecting raw `u8`
+bytes or `u32` code points directly into `str` or `String` is a compile-time
+error: collect raw bytes into `List[u8]` (`collect[List]()`) and decode
+explicitly with `str.from_utf8(bytes)` (`Result[str, Utf8Error]`),
+`str.from_utf8_view(bytes)` (`Result[&str, Utf8Error]`), or
+`str.from_utf8_lossy(bytes)` (`str`), or build via `StringBuilder.push_char`.
+
+**User collections:** Any user type implements `from_gen` once and gets
+`collect[MyColl]()`, `collect[MyColl[T]]()`, demand-typed `collect()`,
+`MyColl.from_iter(...)`, and `MyColl.from_gen(...)` automatically for both
+iterators and push generators:
+
+```
+type Ring[T] { items: List[T] }
+
+impl[T] FromIter[T] for Ring[T]:
+    fn from_gen[G: Gen[T]](g: G) -> Ring[T]:
+        var out: List[T] = []
+        for x in g:
+            out.push(x)
+        Ring { items: out }
+
+let r1 = [1, 2, 3] |> map(it * 2) |> collect[Ring]()       // Ring[isize] (pull Iter)
+let r2: Ring[i32] = [1i32, 2i32] |> collect()              // Ring[i32] (demand-typed Iter)
+let r3 = fibonacci() |> take(5) |> collect[Ring]()         // Ring[i64] (zero-fiber push Gen)
+let r4: Ring[i64] = fibonacci() |> take(5) |> collect()    // Ring[i64] (demand-typed Gen)
+```
+
 **Iterators just work — for every library, not just the stdlib.**
 The mechanism is the `@[iter_of_self]` attribute on an
 iterator-returning method: it declares that the returned iterator
@@ -206,11 +332,19 @@ trait Gen[T]:
 
 `each` calls `body` once per element, in order, and stops as soon as
 `body` returns `false`. `for x in g:` consumes `g` through `each`. The
-pipeline stages of §13.3 that visit elements in order (`map`, `filter`,
-`take`, `collect`, and the like) accept a `Gen[T]`; a stage that steps a
-sequence itself (`zip`, `peekable`, a bare `next()`) takes an `Iter[T]`
-(see **Pulling** below). Application code never writes
-`each`; implementing `Gen[T]` by hand is library-maintainer work.
+ordered pipeline stages `map`, `filter`, `take`, and `collect` are provided
+directly on `Gen[T]` in the prelude (`extend[T] Gen[T]:` in `std.traits`,
+requiring no `use std.generators` import), so generator pipelines and
+iterator pipelines coexist seamlessly in the same file. `collect` dispatches
+through `FromIter[Materialized[T]]` (§13.2b), so `g |> collect[Target]()`,
+`g.collect[Target]()`, and demand-typed `g |> collect()` work for every
+standard or user-defined `FromIter` target directly over `each` with zero
+fiber allocation, work in `no_runtime` builds, materialize local-view `Copy`
+yields, propagate `.await` suspension effects, and reject undemanded bare
+`collect()` (no silent `List` default). A stage that steps a sequence itself
+(`zip`, `peekable`, a bare `next()`) takes an `Iter[T]` (see **Pulling**
+below). Application code never writes `each`; implementing `Gen[T]` by hand
+is library-maintainer work.
 
 **`yield`.** `yield e` hands `e` to the consumer and continues after
 the consumer's body has run. When the consumer has stopped — `break`,
@@ -1084,7 +1218,16 @@ Comprehensions are pure sugar over the pipeline operations of §13.3
 and `collect[C]` — the same machinery, three altitudes: literals
 (§4.3c) for known elements, comprehensions for shaped iteration,
 pipelines for everything else. For lazy evaluation, use pipeline
-syntax with iterators directly.
+syntax with iterators directly. Unlike bare `collect()` (§13.2b, D274), which
+has no default target, bracket comprehensions keep `List` (element form) and
+`HashMap` (map form) as their defaults because the bracket syntax already
+names the collection-literal family (§4.3c, D113).
+
+*Status (D274):* The compiler currently lowers comprehensions directly for the
+five built-in collection targets (`List`, `HashSet`, `BTreeSet`, `HashMap`,
+`BTreeMap`) rather than dispatching through arbitrary user `FromIter`
+implementations; collecting into a user `FromIter` type uses `collect[MyColl]()`
+or demand-typed `collect()`.
 
 For duplicate keys in a map comprehension, later elements win
 (last-write semantics, matching repeated `insert`).

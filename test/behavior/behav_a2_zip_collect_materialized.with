@@ -18,7 +18,6 @@
 //   and `List[&Res]` over `gen fn -> &Res`.
 
 use std.collections.{HashMap, BTreeMap}
-use std.generators
 
 type Res { id: i32, name: str }
 impl Drop for Res:
@@ -49,7 +48,7 @@ gen fn yield_res(rs: &List[Res]) -> &Res:
 
 fn collect_gen_strs() -> List[str]:
     let local: List[str] = [f"hello", f"world"]
-    std.generators.collect(yield_strs(&local))
+    yield_strs(&local) |> collect()
 
 fn main:
     // 1. Owned, detached zip |> collect[List]()
@@ -101,7 +100,7 @@ fn main:
     let gs_esc: List[str] = collect_gen_strs()
     assert(gs_esc.len() == 2 and gs_esc[0] == "hello")
     var src_s: List[str] = [f"hello", f"world"]
-    let gs: List[str] = std.generators.collect(yield_strs(&src_s))
+    let gs: List[str] = yield_strs(&src_s) |> collect()
     src_s.push(f"extra")
-    let gr: List[&Res] = std.generators.collect(yield_res(&rs))
+    let gr: List[&Res] = yield_res(&rs) |> collect()
     print(f"gen_collect={gs.len()} first={gs[0]} src={src_s.len()} res={gr.len()}")

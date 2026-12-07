@@ -5,15 +5,13 @@
 // spelling never marked it moved, so the loop below ran over the blanked
 // value and printed nothing.
 
-use std.generators.{take, collect}
-
 gen fn words(all: List[str]) -> str:
     for s in all:
         yield s
 
 fn main:
     let g = words(["a".clone(), "b".clone()])
-    let v = g |> take(1) |> collect()
+    let v = g |> take(1) |> collect[List]()
     print(v.len())
     for x in g:
         print(x)

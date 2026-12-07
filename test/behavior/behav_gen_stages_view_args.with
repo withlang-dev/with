@@ -4,7 +4,6 @@
 // D69 (§13.3, §13.4, #1737): the pipeline stages accept a generator whose
 // arguments are views. A stage holds the generator, so it is as ephemeral
 // as the generator value; the chain is consumed where the views are live.
-use std.generators.{map, filter, take, collect}
 
 gen fn over(xs: &List[i64]) -> &i64:
     for x in xs:

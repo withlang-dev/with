@@ -1659,61 +1659,43 @@ impl[A, B, T] Iter[T] for ChainIter[A, B, T]:
 impl[I, T] Iter[T] for StepByIter[I, T]:
     mut fn next() -> Option[T]: self.next()
 
-// §13.3 (#1746): `it.collect[List]()` on any Iter[T] implementor, the one
-// adapter that builds a collection, so it lives with List rather than in
-// std.traits (which the core prelude, List-less, also loads).
-/// `it.collect[List]()`: every element, in order (materializing Copy views per D142/D272).
-pub fn iter_collect[T, I: Iter[T]](iter: I) -> List[Materialized[T]]:
-    var i = iter
-    var out: List[Materialized[T]] = List.new()
-    while true:
-        match i.next():
-            None => break
-            Some(x) => out.push(x)
-    out
+// §13.2b (D274): standard library FromIter implementations (push-first,
+// implementing only `from_gen` — `from_iter` inherits the zero-overhead
+// default via `__IterAsGen`).
+impl[T] FromIter[T] for List[T]:
+    fn from_gen[G: Gen[T]](g: G) -> List[T]:
+        var out: List[T] = List.new()
+        for x in g:
+            out.push(x)
+        out
 
-// #2220 step 2 (§13.3, D272): the terminal operations over any Iter[T]
-// implementor, as With bodies using `Materialized[T]` (§3.8b).
-/// `it.collect[HashSet]()`.
-pub fn iter_collect_hashset[T, I: Iter[T]](iter: I) -> HashSet[Materialized[T]] where Materialized[T]: Key:
-    var i = iter
-    var out: HashSet[Materialized[T]] = HashSet.new()
-    while true:
-        match i.next():
-            None => break
-            Some(x) => out.insert(x)
-    out
+impl[T: Key] FromIter[T] for HashSet[T]:
+    fn from_gen[G: Gen[T]](g: G) -> HashSet[T]:
+        var out: HashSet[T] = HashSet.new()
+        for x in g:
+            out.insert(x)
+        out
 
-/// `it.collect[BTreeSet]()`.
-pub fn iter_collect_btreeset[T, I: Iter[T]](iter: I) -> BTreeSet[Materialized[T]] where Materialized[T]: Ord:
-    var i = iter
-    var out: BTreeSet[Materialized[T]] = BTreeSet.new()
-    while true:
-        match i.next():
-            None => break
-            Some(x) => out.insert(x)
-    out
+impl[T: Ord] FromIter[T] for BTreeSet[T]:
+    fn from_gen[G: Gen[T]](g: G) -> BTreeSet[T]:
+        var out: BTreeSet[T] = BTreeSet.new()
+        for x in g:
+            out.insert(x)
+        out
 
-/// `it.collect[HashMap]()` over `(K, V)` pairs: each pair stored, a later
-/// key replacing an earlier one.
-pub fn iter_collect_hashmap[K, V, I: Iter[(K, V)]](iter: I) -> HashMap[Materialized[K], Materialized[V]] where Materialized[K]: Key:
-    var i = iter
-    var out: HashMap[Materialized[K], Materialized[V]] = HashMap.new()
-    while true:
-        match i.next():
-            None => break
-            Some(p) => out.insert(p.0, p.1)
-    out
+impl[K: Key, V] FromIter[(K, V)] for HashMap[K, V]:
+    fn from_gen[G: Gen[(K, V)]](g: G) -> HashMap[K, V]:
+        var out: HashMap[K, V] = HashMap.new()
+        for (k, v) in g:
+            out.insert(k, v)
+        out
 
-/// `it.collect[BTreeMap]()` over `(K, V)` pairs, in key order.
-pub fn iter_collect_btreemap[K, V, I: Iter[(K, V)]](iter: I) -> BTreeMap[Materialized[K], Materialized[V]] where Materialized[K]: Ord:
-    var i = iter
-    var out: BTreeMap[Materialized[K], Materialized[V]] = BTreeMap.new()
-    while true:
-        match i.next():
-            None => break
-            Some(p) => out.insert(p.0, p.1)
-    out
+impl[K: Ord, V] FromIter[(K, V)] for BTreeMap[K, V]:
+    fn from_gen[G: Gen[(K, V)]](g: G) -> BTreeMap[K, V]:
+        var out: BTreeMap[K, V] = BTreeMap.new()
+        for (k, v) in g:
+            out.insert(k, v)
+        out
 
 /// `it.flat_map(f)`: each element through `f`, which yields any `IntoIter[U]`
 /// (an iterator, a collection, or a view of a collection), those elements in order.

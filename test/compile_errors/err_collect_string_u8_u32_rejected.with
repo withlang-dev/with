@@ -1,0 +1,16 @@
+//! expect-check-fail: FromIter[u8]
+//! expect-check-fail: List[u8]
+//! expect-check-fail: str.from_utf8
+//! expect-check-fail: FromIter[u32]
+//! expect-check-fail: StringBuilder.push_char
+// Wave 5B3 (Sweep Item 2, §13.2b, §15.1, D274): collecting raw u8 or u32 into
+// str / String is rejected with a tailored diagnostic naming List[u8] with
+// str.from_utf8 and StringBuilder.push_char.
+
+fn main:
+    let bytes: List[u8] = [65, 66, 67]
+    let _a = bytes |> collect[str]()
+    let _b = bytes |> collect[String]()
+    let cps: List[u32] = [65, 66, 67]
+    let _c = cps |> collect[str]()
+    let _d = cps |> collect[String]()

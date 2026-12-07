@@ -1,4 +1,4 @@
-//! expect-check-fail: collect[String]() currently supports u8 iterator elements
+//! expect-check-fail: type 'str' does not implement trait 'FromIter[i32]' required by bound 'C: FromIter[i32]'
 
 fn main:
     let xs: List[i32] = List.new()
