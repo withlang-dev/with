@@ -22,8 +22,8 @@ pub fn base16_encode(data: []u8) -> str:
     var i: i64 = 0
     while i < data.len():
         let byte = data[i] as i32
-        out.push_byte(BASE16_ALPHABET[(byte >> 4)] as u8)
-        out.push_byte(BASE16_ALPHABET[(byte & 15)] as u8)
+        out.push_char(BASE16_ALPHABET[(byte >> 4)] as u32)
+        out.push_char(BASE16_ALPHABET[(byte & 15)] as u32)
         i = i + 1
     out.to_str()
 

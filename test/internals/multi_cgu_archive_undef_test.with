@@ -7,77 +7,78 @@
 use Archive
 use compiler.Link
 use compiler.Runtime
-use std.string.StringBuilder
+use std.fs
 
-fn push_u16_le(mut sb: StringBuilder, v: i32):
-    sb.push_byte((v & 0xff) as u8)
-    sb.push_byte(((v >> 8) & 0xff) as u8)
+fn push_str_bytes(mut buf: List[u8], s: &str):
+    for b in s.bytes(): buf.push(b)
 
-fn push_u32_le(mut sb: StringBuilder, v: i32):
-    sb.push_byte((v & 0xff) as u8)
-    sb.push_byte(((v >> 8) & 0xff) as u8)
-    sb.push_byte(((v >> 16) & 0xff) as u8)
-    sb.push_byte(((v >> 24) & 0xff) as u8)
+fn push_u16_le(mut buf: List[u8], v: i32):
+    buf.push((v & 0xff) as u8)
+    buf.push(((v >> 8) & 0xff) as u8)
 
-fn push_u64_le(mut sb: StringBuilder, v: i64):
-    push_u32_le(sb, (v & 0xffffffff) as i32)
-    push_u32_le(sb, ((v >> 32) & 0xffffffff) as i32)
+fn push_u32_le(mut buf: List[u8], v: i32):
+    buf.push((v & 0xff) as u8)
+    buf.push(((v >> 8) & 0xff) as u8)
+    buf.push(((v >> 16) & 0xff) as u8)
+    buf.push(((v >> 24) & 0xff) as u8)
 
-fn push_shdr(mut sb: StringBuilder, sh_type: i32, sh_offset: i64, sh_size: i64, sh_link: i32, sh_entsize: i64):
-    push_u32_le(sb, 0)          // sh_name
-    push_u32_le(sb, sh_type)    // sh_type
-    push_u64_le(sb, 0)          // sh_flags
-    push_u64_le(sb, 0)          // sh_addr
-    push_u64_le(sb, sh_offset)  // sh_offset
-    push_u64_le(sb, sh_size)    // sh_size
-    push_u32_le(sb, sh_link)    // sh_link
-    push_u32_le(sb, 0)          // sh_info
-    push_u64_le(sb, 1)          // sh_addralign
-    push_u64_le(sb, sh_entsize) // sh_entsize
+fn push_u64_le(mut buf: List[u8], v: i64):
+    push_u32_le(buf, (v & 0xffffffff) as i32)
+    push_u32_le(buf, ((v >> 32) & 0xffffffff) as i32)
 
-fn push_sym(mut sb: StringBuilder, st_name: i32, st_info: i32, st_shndx: i32):
-    push_u32_le(sb, st_name)
-    sb.push_byte(st_info as u8)
-    sb.push_byte(0 as u8)
-    push_u16_le(sb, st_shndx)
-    push_u64_le(sb, 0)
-    push_u64_le(sb, 0)
+fn push_shdr(mut buf: List[u8], sh_type: i32, sh_offset: i64, sh_size: i64, sh_link: i32, sh_entsize: i64):
+    push_u32_le(buf, 0)          // sh_name
+    push_u32_le(buf, sh_type)    // sh_type
+    push_u64_le(buf, 0)          // sh_flags
+    push_u64_le(buf, 0)          // sh_addr
+    push_u64_le(buf, sh_offset)  // sh_offset
+    push_u64_le(buf, sh_size)    // sh_size
+    push_u32_le(buf, sh_link)    // sh_link
+    push_u32_le(buf, 0)          // sh_info
+    push_u64_le(buf, 1)          // sh_addralign
+    push_u64_le(buf, sh_entsize) // sh_entsize
+
+fn push_sym(mut buf: List[u8], st_name: i32, st_info: i32, st_shndx: i32):
+    push_u32_le(buf, st_name)
+    buf.push(st_info as u8)
+    buf.push(0 as u8)
+    push_u16_le(buf, st_shndx)
+    push_u64_le(buf, 0)
+    push_u64_le(buf, 0)
 
 // Build a minimal 64-bit little-endian ELF relocatable object with one
 // defined global symbol and two undefined global symbols.
-fn make_elf_obj(def_name: &str, undef1: &str, undef2: &str) -> str:
-    let strtab = StringBuilder.new()
-    strtab.push_byte(0 as u8)
+fn make_elf_obj(def_name: &str, undef1: &str, undef2: &str) -> List[u8]:
+    var strtab = []
+    strtab.push(0 as u8)
     let off_def = strtab.len() as i32
-    strtab.push_str(def_name)
-    strtab.push_byte(0 as u8)
+    push_str_bytes(strtab, def_name)
+    strtab.push(0 as u8)
     let off_u1 = strtab.len() as i32
-    strtab.push_str(undef1)
-    strtab.push_byte(0 as u8)
+    push_str_bytes(strtab, undef1)
+    strtab.push(0 as u8)
     let off_u2 = strtab.len() as i32
-    strtab.push_str(undef2)
-    strtab.push_byte(0 as u8)
-    let strtab_bytes = strtab.to_str()
+    push_str_bytes(strtab, undef2)
+    strtab.push(0 as u8)
 
-    var symtab = StringBuilder.new()
+    var symtab = []
     push_sym(symtab, 0, 0, 0)             // null symbol
     push_sym(symtab, off_def, 0x12, 1)    // STB_GLOBAL | STT_FUNC, defined in sec 1
     push_sym(symtab, off_u1, 0x10, 0)     // STB_GLOBAL, SHN_UNDEF
     push_sym(symtab, off_u2, 0x10, 0)     // STB_GLOBAL, SHN_UNDEF
-    let symtab_bytes = symtab.to_str()
 
     let sym_off: i64 = 64
-    let str_off: i64 = sym_off + symtab_bytes.len()
-    let sh_off: i64 = str_off + strtab_bytes.len()
+    let str_off: i64 = sym_off + symtab.len()
+    let sh_off: i64 = str_off + strtab.len()
 
-    var out = StringBuilder.new()
+    var out = []
     // ELF64 LE header (64 bytes)
-    out.push_byte(0x7f as u8)
-    out.push_str("ELF")
-    out.push_byte(2 as u8) // ELFCLASS64
-    out.push_byte(1 as u8) // ELFDATA2LSB
-    out.push_byte(1 as u8) // EV_CURRENT
-    for _ in 0..9: out.push_byte(0 as u8)
+    out.push(0x7f as u8)
+    push_str_bytes(out, "ELF")
+    out.push(2 as u8) // ELFCLASS64
+    out.push(1 as u8) // ELFDATA2LSB
+    out.push(1 as u8) // EV_CURRENT
+    for _ in 0..9: out.push(0 as u8)
     push_u16_le(out, 1)    // ET_REL
     push_u16_le(out, 62)   // EM_X86_64
     push_u32_le(out, 1)    // EV_CURRENT
@@ -91,13 +92,13 @@ fn make_elf_obj(def_name: &str, undef1: &str, undef2: &str) -> str:
     push_u16_le(out, 64)   // e_shentsize
     push_u16_le(out, 4)    // e_shnum: null, .text, .symtab, .strtab
     push_u16_le(out, 0)    // e_shstrndx
-    out.push_str(symtab_bytes)
-    out.push_str(strtab_bytes)
-    push_shdr(out, 0, 0, 0, 0, 0)                         // [0] SHT_NULL
-    push_shdr(out, 1, 0, 0, 0, 0)                         // [1] SHT_PROGBITS
-    push_shdr(out, 2, sym_off, symtab_bytes.len(), 3, 24) // [2] SHT_SYMTAB -> [3]
-    push_shdr(out, 3, str_off, strtab_bytes.len(), 0, 0)  // [3] SHT_STRTAB
-    out.to_str()
+    for b in symtab: out.push(b)
+    for b in strtab: out.push(b)
+    push_shdr(out, 0, 0, 0, 0, 0)                   // [0] SHT_NULL
+    push_shdr(out, 1, 0, 0, 0, 0)                   // [1] SHT_PROGBITS
+    push_shdr(out, 2, sym_off, symtab.len(), 3, 24) // [2] SHT_SYMTAB -> [3]
+    push_shdr(out, 3, str_off, strtab.len(), 0, 0)  // [3] SHT_STRTAB
+    out
 
 fn main:
     let tmp = runtime_temp_dir() ++ f"/with-multi-cgu-undef-{runtime_getpid()}"
@@ -108,8 +109,10 @@ fn main:
     let u1 = tmp ++ "/u1.o"
     let ar = tmp ++ "/bundle.o"
     let ar_copy = tmp ++ "/bundle.a"
-    assert(runtime_write_file(u0, make_elf_obj("__with_mod_abc__fn0", "__with_mod_abc__fn1", "ext_runtime_a")) == 0)
-    assert(runtime_write_file(u1, make_elf_obj("__with_mod_abc__fn1", "__with_mod_abc__fn0", "ext_runtime_b")) == 0)
+    let u0_bytes = make_elf_obj("__with_mod_abc__fn0", "__with_mod_abc__fn1", "ext_runtime_a")
+    let u1_bytes = make_elf_obj("__with_mod_abc__fn1", "__with_mod_abc__fn0", "ext_runtime_b")
+    assert(write_bytes(u0, u0_bytes).is_ok())
+    assert(write_bytes(u1, u1_bytes).is_ok())
     assert(create_static_archive(ar, [u0, u1]) == 0)
 
     // Cross-CGU references (__with_mod_abc__fn0/fn1) are defined inside the

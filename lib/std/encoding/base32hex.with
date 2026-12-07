@@ -70,14 +70,14 @@ pub fn base32hex_encode(data: []u8) -> str:
         let v5 = (b3 >> 2) & 31
         let v6 = ((b3 & 3) << 3) | (b4 >> 5)
         let v7 = b4 & 31
-        out.push_byte(BASE32HEX_ALPHABET[v0] as u8)
-        out.push_byte(BASE32HEX_ALPHABET[v1] as u8)
-        if symbols > 2: out.push_byte(BASE32HEX_ALPHABET[v2] as u8) else: out.push_byte(61 as u8)
-        if symbols > 3: out.push_byte(BASE32HEX_ALPHABET[v3] as u8) else: out.push_byte(61 as u8)
-        if symbols > 4: out.push_byte(BASE32HEX_ALPHABET[v4] as u8) else: out.push_byte(61 as u8)
-        if symbols > 5: out.push_byte(BASE32HEX_ALPHABET[v5] as u8) else: out.push_byte(61 as u8)
-        if symbols > 6: out.push_byte(BASE32HEX_ALPHABET[v6] as u8) else: out.push_byte(61 as u8)
-        if symbols > 7: out.push_byte(BASE32HEX_ALPHABET[v7] as u8) else: out.push_byte(61 as u8)
+        out.push_char(BASE32HEX_ALPHABET[v0] as u32)
+        out.push_char(BASE32HEX_ALPHABET[v1] as u32)
+        if symbols > 2: out.push_char(BASE32HEX_ALPHABET[v2] as u32) else: out.push_str("=")
+        if symbols > 3: out.push_char(BASE32HEX_ALPHABET[v3] as u32) else: out.push_str("=")
+        if symbols > 4: out.push_char(BASE32HEX_ALPHABET[v4] as u32) else: out.push_str("=")
+        if symbols > 5: out.push_char(BASE32HEX_ALPHABET[v5] as u32) else: out.push_str("=")
+        if symbols > 6: out.push_char(BASE32HEX_ALPHABET[v6] as u32) else: out.push_str("=")
+        if symbols > 7: out.push_char(BASE32HEX_ALPHABET[v7] as u32) else: out.push_str("=")
         offset = offset + count
     out.to_str()
 

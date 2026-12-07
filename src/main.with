@@ -845,9 +845,9 @@ fn c_header_guard_for(h_path: &str):
     while j < h_path.len():
         let c = h_path[j]
         if (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122):
-            g.push_byte(c as u8)
+            g.push_str(h_path.slice(j, j + 1))
         else:
-            g.push_byte(95 as u8)
+            g.push_str("_")
         j = j + 1
     g.push_str("_")
     g.to_str()

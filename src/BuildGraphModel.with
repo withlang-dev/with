@@ -120,44 +120,43 @@ fn build_graph_split_nonempty_lines(text: &str):
 
 fn build_graph_split_fields(line: &str):
     let fields: List[str] = []
-    var cur = StringBuilder.new()
+    var cur = []
     var escaped = false
     for i in 0..line.len():
         let ch = line[i]
         if escaped:
             if ch == 110:
-                cur.push_byte(10 as u8)
+                cur.push(10 as u8)
             else if ch == 116:
-                cur.push_byte(9 as u8)
+                cur.push(9 as u8)
             else if ch == 114:
-                cur.push_byte(13 as u8)
+                cur.push(13 as u8)
             else:
-                cur.push_byte(ch as u8)
+                cur.push(ch as u8)
             escaped = false
         else if ch == 92:
             escaped = true
         else if ch == 9:
-            fields.push(cur.to_str())
-            cur = StringBuilder.new()
+            fields.push(if cur.len() == 0: "" else: with_str_from_bytes(cur.as_ptr(), cur.len()))
+            cur = []
         else:
-            cur.push_byte(ch as u8)
-    fields.push(cur.to_str())
+            cur.push(ch as u8)
+    fields.push(if cur.len() == 0: "" else: with_str_from_bytes(cur.as_ptr(), cur.len()))
     fields
 
 fn build_graph_escape(value: &str):
     var out = StringBuilder.with_capacity(value.len())
+    var start: isize = 0
     for i in 0..value.len():
         let ch = value[i]
-        if ch == 92:
-            out.push_str("\\\\")
-        else if ch == 9:
-            out.push_str("\\t")
-        else if ch == 10:
-            out.push_str("\\n")
-        else if ch == 13:
-            out.push_str("\\r")
-        else:
-            out.push_byte(ch as u8)
+        if ch == 92 or ch == 9 or ch == 10 or ch == 13:
+            if i > start: out.push_str(value.slice(start, i))
+            if ch == 92: out.push_str("\\\\")
+            else if ch == 9: out.push_str("\\t")
+            else if ch == 10: out.push_str("\\n")
+            else: out.push_str("\\r")
+            start = i + 1
+    if start < value.len(): out.push_str(value.slice(start, value.len()))
     out.to_str()
 
 fn build_graph_emit(graph: &BuildGraph):

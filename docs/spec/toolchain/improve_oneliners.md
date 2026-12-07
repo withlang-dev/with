@@ -374,10 +374,10 @@ with -e 'fn p(s:str,r:str){if r=="":print(s);for i in 0..r.len32(){p(s++r.slice(
 with -e 'for m in 0..8{var s="";for i in 0..3{if m&(1<<i as u32)!=0:s=s++f"{i+1}"};print(s)}'
 
 # Generate a random ten-character lowercase string
-with -e 'use std.random;var s=FixedString[10].new();for _ in 0..10:s.push_byte(range(97,123));write(s.as_view())'
+with -e 'use std.random;var s=FixedString[10].new();for _ in 0..10:s.push_char(range(97,123) as u32);write(s.as_view())'
 
 # Generate a random fifteen-character ASCII password
-with -e 'use std.random;var s=FixedString[15].new();for _ in 0..15:s.push_byte(range(48,123));write(s.as_view())'
+with -e 'use std.random;var s=FixedString[15].new();for _ in 0..15:s.push_char(range(48,123) as u32);write(s.as_view())'
 
 # Pick five random words from every line
 with -e 'use std.random;for line in stdin.lines(){var a=/\s+/.split(line);var i=a.len32();while i>1{i-=1;let j=range(0,i+1);let x=a[i];a[i]=a[j];a[j]=x};let p=[a[j] for j in 0..min(5,a.len32())];print(p.join(" "))}' <example.txt
@@ -593,13 +593,13 @@ Affected one-liners (8):
 with -e 'fn c(t:str,n:i32):t.slice(n,n+1);let t="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";for s in stdin.lines(){var o="";var i=0;while i<s.len32(){let a=s.byte_at(i);let h=i+1<s.len32();let b=if h:s.byte_at(i+1) else:0;let k=i+2<s.len32();let d=if k:s.byte_at(i+2) else:0;o=o++c(t,a>>2)++c(t,(a&3)<<4|b>>4)++(if h:c(t,(b&15)<<2|d>>6) else:"=")++(if k:c(t,d&63) else:"=");i+=3};print(o)}' <example.txt
 
 # Base64-decode each line
-with -e 'fn v(c:i32):if c<65:c+4 else if c<91:c-65 else if c<97:c/4+50 else:c-71;for s in stdin.lines(){var o=StringBuilder.new();var i=0;while i<s.len32(){let a=v(s.byte_at(i));let b=v(s.byte_at(i+1));let c=s.byte_at(i+2);let d=s.byte_at(i+3);o.push_byte((a<<2|b>>4) as u8);if c!=61:o.push_byte((b<<4|v(c)>>2) as u8);if d!=61:o.push_byte((v(c)<<6|v(d)) as u8);i+=4};print(o.to_str())}' <base64.txt
+with -e 'fn v(c:i32):if c<65:c+4 else if c<91:c-65 else if c<97:c/4+50 else:c-71;for s in stdin.lines(){var o:List[u8]=[];var i=0;while i<s.len32(){let a=v(s.byte_at(i));let b=v(s.byte_at(i+1));let c=s.byte_at(i+2);let d=s.byte_at(i+3);o.push((a<<2|b>>4) as u8);if c!=61:o.push((b<<4|v(c)>>2) as u8);if d!=61:o.push((v(c)<<6|v(d)) as u8);i+=4};print(str.from_utf8(o).unwrap())}' <base64.txt
 
 # URL-escape a string
-with -e 'let s="a b/c?d=é";var o=StringBuilder.new();for i in 0..s.len32(){let c=s.byte_at(i);if is_alnum(c) or c==45 or c==46 or c==95 or c==126:o.push_byte(c as u8) else:o.push_str(f"%{c:02X}")};print(o.to_str())'
+with -e 'let s="a b/c?d=é";var o=StringBuilder.new();for i in 0..s.len32(){let c=s.byte_at(i);if is_alnum(c) or c==45 or c==46 or c==95 or c==126:o.push_char(c as u32) else:o.push_str(f"%{c:02X}")};print(o.to_str())'
 
 # URL-unescape a string
-with -e 'fn h(c:i32):if c<58:c-48 else:c%32+9;let s="a%20b%2Fc%3Fd%3D%C3%A9";var o=StringBuilder.new();var i=0;while i<s.len32(){if s.byte_at(i)==37{o.push_byte((h(s.byte_at(i+1))*16+h(s.byte_at(i+2))) as u8);i+=3}else{o.push_byte(s.byte_at(i) as u8);i+=1}};print(o.to_str())'
+with -e 'fn h(c:i32):if c<58:c-48 else:c%32+9;let s="a%20b%2Fc%3Fd%3D%C3%A9";var o:List[u8]=[];var i=0;while i<s.len32(){if s.byte_at(i)==37{o.push((h(s.byte_at(i+1))*16+h(s.byte_at(i+2))) as u8);i+=3}else{o.push(s.byte_at(i) as u8);i+=1}};print(str.from_utf8(o).unwrap())'
 
 # HTML-encode a string
 with -e 'let s="<a href=\"x\">Tom & Sue</a>";print(s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("\x27","&#39;"))'

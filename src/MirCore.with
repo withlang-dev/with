@@ -3331,10 +3331,12 @@ fn validate_use_after_kill(body: &MirBody, pool: &InternPool):
 // function. Each `fn sym<N>` gains its name, as --dump-mir prints it.
 fn mir_name_fn_syms(text: &str, pool: &InternPool):
     let out = StringBuilder.new()
-    var i = 0
+    var start: isize = 0
+    var i: isize = 0
     let n = text.len()
     while i < n:
         if i + 6 <= n and text[i] == 'f' and text[i + 1] == 'n' and text[i + 2] == ' ' and text[i + 3] == 's' and text[i + 4] == 'y' and text[i + 5] == 'm':
+            if i > start: out.push_str(text.slice(start, i))
             var j = i + 6
             var sym: i32 = 0
             while j < n and text[j] >= '0' and text[j] <= '9':
@@ -3345,9 +3347,10 @@ fn mir_name_fn_syms(text: &str, pool: &InternPool):
                 out.push_str(text.slice(i + 6, j))
                 out.push_str(f"({pool.resolve(sym as Symbol)})")
             i = j
+            start = j
             continue
-        out.push_byte(text[i])
         i += 1
+    if start < n: out.push_str(text.slice(start, n))
     out.to_str()
 
 fn validate_all_mir_module(mir_mod: &MirModule) -> str:

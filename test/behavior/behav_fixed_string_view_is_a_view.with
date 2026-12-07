@@ -20,6 +20,6 @@ fn main:
     s.clear()
     let _ = s.push_str("SECOND")
     var t = FixedString[8].new()
-    assert(t.push_str("abc") and t.push_byte(100 as u8))
+    assert(t.push_str("abc") and t.push_char(100))
     assert(not t.push_str("12345"))
     print(f"{kept} {label()} {count(t.as_view())} {t.as_view()} {t.equals("abcd")} {t.equals("abcx")} {t.equals("abc")}")

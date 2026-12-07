@@ -447,20 +447,7 @@ pub fn utf8_to_utf16le(text: &str) -> List[u8]:
     out
 
 fn push_utf8_codepoint(mut sb: StringBuilder, cp: u32):
-    if cp <= 0x7F:
-        sb.push_byte(cp as u8)
-    else if cp <= 0x7FF:
-        sb.push_byte((0xC0 | (cp >> 6)) as u8)
-        sb.push_byte((0x80 | (cp & 0x3F)) as u8)
-    else if cp <= 0xFFFF:
-        sb.push_byte((0xE0 | (cp >> 12)) as u8)
-        sb.push_byte((0x80 | ((cp >> 6) & 0x3F)) as u8)
-        sb.push_byte((0x80 | (cp & 0x3F)) as u8)
-    else:
-        sb.push_byte((0xF0 | (cp >> 18)) as u8)
-        sb.push_byte((0x80 | ((cp >> 12) & 0x3F)) as u8)
-        sb.push_byte((0x80 | ((cp >> 6) & 0x3F)) as u8)
-        sb.push_byte((0x80 | (cp & 0x3F)) as u8)
+    sb.push_char(cp)
 
 /// Decode UTF-16LE bytes into a UTF-8 `str` (handling surrogate pairs).
 pub fn utf16le_to_utf8(bytes: &List[u8]) -> Result[str, TdsPacketError]:

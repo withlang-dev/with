@@ -529,14 +529,15 @@ fn cc_escape_c_string(text: &str):
         // Octal escapes for non-ASCII bytes: no hex continuation ambiguity.
         // (`b` is the u8 byte; the old byte_at returned bytes > 127 as a
         // negative i32 and needed a +256 fixup here.)
+        let oct = "01234567"
         let ub = b as i32
         let d2 = ub / 64
         let d1 = (ub % 64) / 8
         let d0 = ub % 8
-        out.push_byte(92 as u8)
-        out.push_byte((48 + d2) as u8)
-        out.push_byte((48 + d1) as u8)
-        out.push_byte((48 + d0) as u8)
+        out.push_str("\\")
+        out.push_str(oct.slice(d2, d2 + 1))
+        out.push_str(oct.slice(d1, d1 + 1))
+        out.push_str(oct.slice(d0, d0 + 1))
     out.to_str()
 
 fn cc_decode_with_string_escapes(text: &str): ast_decode_string_escapes(text)
@@ -1002,15 +1003,7 @@ impl CCodegen:
     fn decl_source_text(decl: NodeId) -> str:
         source_text_for_path(decl_source_path(decl))
 
-fn cc_path_with_slashes(path: &str):
-    let out = StringBuilder.with_capacity(path.len())
-    for i in 0..path.len():
-        let ch = path[i]
-        if ch == 92:
-            out.push_byte(47 as u8)
-        else:
-            out.push_byte(ch as u8)
-    out.to_str()
+fn cc_path_with_slashes(path: &str): path.replace("\\", "/")
 
 fn cc_path_find(text: &str, needle: &str) -> isize:
     if needle.len() == 0 or text.len() < needle.len():

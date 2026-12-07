@@ -2902,17 +2902,17 @@ impl Sema:
         let start = ast.get_start(node as NodeId)
         let end = ast.get_end(node as NodeId)
         if start < 0 or end > source.len() or start >= end: return ""
-        var out = StringBuilder.with_capacity(end - start)
+        var out = []
         var space = false
         for i in start..end:
             let c = source[i]
             if c == ' ' or c == '\t' or c == '\n' or c == '\r':
                 space = out.len() > 0
             else:
-                if space: out.push_str(" ")
+                if space: out.push(' ' as u8)
                 space = false
-                out.push_byte(c as u8)
-        out.to_str()
+                out.push(c as u8)
+        if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len())
 
     mut fn facade_fn_sig(sym: i32, at: i32) -> i32:
         let sig = get_sig(sym)

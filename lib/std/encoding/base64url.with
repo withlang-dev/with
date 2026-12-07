@@ -66,10 +66,10 @@ pub fn base64url_encode(data: []u8) -> str:
         let v1 = ((b0 & 3) << 4) | (b1 >> 4)
         let v2 = ((b1 & 15) << 2) | (b2 >> 6)
         let v3 = b2 & 63
-        out.push_byte(BASE64URL_ALPHABET[v0] as u8)
-        out.push_byte(BASE64URL_ALPHABET[v1] as u8)
-        if count > 1: out.push_byte(BASE64URL_ALPHABET[v2] as u8) else: out.push_byte(61 as u8)
-        if count > 2: out.push_byte(BASE64URL_ALPHABET[v3] as u8) else: out.push_byte(61 as u8)
+        out.push_char(BASE64URL_ALPHABET[v0] as u32)
+        out.push_char(BASE64URL_ALPHABET[v1] as u32)
+        if count > 1: out.push_char(BASE64URL_ALPHABET[v2] as u32) else: out.push_str("=")
+        if count > 2: out.push_char(BASE64URL_ALPHABET[v3] as u32) else: out.push_str("=")
         offset = offset + count
     out.to_str()
 

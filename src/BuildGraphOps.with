@@ -110,13 +110,16 @@ fn build_graph_response_arg_valid(arg: &str) -> bool:
 
 fn build_graph_quote_response_arg(arg: &str):
     var out = StringBuilder.with_capacity(arg.len() + 2)
-    out.push_byte(34 as u8)
+    out.push_str("\"")
+    var start: isize = 0
     for i in 0..arg.len():
         let ch = arg[i]
         if ch == 92 or ch == 34:
-            out.push_byte(92 as u8)
-        out.push_byte(ch as u8)
-    out.push_byte(34 as u8)
+            if i > start: out.push_str(arg.slice(start, i))
+            out.push_str(if ch == 92: "\\\\" else: "\\\"")
+            start = i + 1
+    if start < arg.len(): out.push_str(arg.slice(start, arg.len()))
+    out.push_str("\"")
     out.to_str()
 
 fn build_graph_write_response_file(root: &str, target: &BuildGraphTarget) -> i32:
@@ -287,13 +290,13 @@ fn build_graph_asm_directive_path(line: &str) -> str:
     var j: i64 = directive_len
     while j < rest.len() and (rest[j] == ' ' or rest[j] == '\t'): j = j + 1
     if j >= rest.len() or rest[j] != '"': return ""
-    var path = StringBuilder.new()
+    var path = []
     j = j + 1
     while j < rest.len() and rest[j] != '"':
         if rest[j] == '\\' and j + 1 < rest.len(): j = j + 1
-        path.push_byte(rest[j] as u8)
+        path.push(rest[j] as u8)
         j = j + 1
-    path.to_str()
+    if path.len() == 0: "" else: with_str_from_bytes(path.as_ptr(), path.len())
 
 fn build_graph_compile_ir_to_object(root: &str, target: &BuildGraphTarget) -> i32:
     if target.entry.len() == 0 or target.output.len() == 0:
@@ -363,13 +366,16 @@ fn build_graph_create_archive(root: &str, target: &BuildGraphTarget) -> i32:
 
 fn build_graph_asm_quote_path(path: &str):
     var out = StringBuilder.with_capacity(path.len() + 2)
-    out.push_byte(34 as u8)
+    out.push_str("\"")
+    var start: isize = 0
     for i in 0..path.len():
         let ch = path[i]
         if ch == 92 or ch == 34:
-            out.push_byte(92 as u8)
-        out.push_byte(ch as u8)
-    out.push_byte(34 as u8)
+            if i > start: out.push_str(path.slice(start, i))
+            out.push_str(if ch == 92: "\\\\" else: "\\\"")
+            start = i + 1
+    if start < path.len(): out.push_str(path.slice(start, path.len()))
+    out.push_str("\"")
     out.to_str()
 
 fn build_graph_symbol_char_ok(ch: i32) -> bool:

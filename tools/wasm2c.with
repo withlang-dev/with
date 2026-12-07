@@ -210,7 +210,7 @@ fn hex_u32(v: u32) -> str:
     while true:
         let nib = ((v >> shift) & 15) as i64
         if nib != 0 or started:
-            sb.push_byte(digits[nib])
+            sb.push_char(digits[nib] as u32)
             started = true
         if shift == 0: break
         shift = shift - 4
@@ -225,7 +225,7 @@ fn hex_u64(v: u64) -> str:
     while true:
         let nib = ((v >> shift) & 15) as i64
         if nib != 0 or started:
-            sb.push_byte(digits[nib])
+            sb.push_char(digits[nib] as u32)
             started = true
         if shift == 0: break
         shift = shift - 4
@@ -245,7 +245,7 @@ fn sanitize_c_ident(name: &str) -> str:
         let is_alpha = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
         let is_digit = b >= 48 and b <= 57
         if is_alpha or is_digit or b == 95:
-            sb.push_byte(b as u8)
+            sb.push_char(b as u32)
         else:
             sb.push_str("_x")
             sb.push_str(hex_u8(b))

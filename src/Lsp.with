@@ -313,46 +313,46 @@ fn json_unescape(s: &str) -> str:
     if not s.contains("\\"):
         return with_str_clone_ref(s)
     var out = StringBuilder.with_capacity(s.len())
-    var i = 0
+    var start: isize = 0
+    var i: isize = 0
     while i < s.len():
         let ch = s[i]
         if ch == 92 and i + 1 < s.len():
+            if i > start: out.push_str(s.slice(start, i))
             let next = s[(i + 1)]
             if next == 110:
-                out.push_byte(10 as u8)
+                out.push_str("\n")
             else if next == 116:
-                out.push_byte(9 as u8)
+                out.push_str("\t")
             else if next == 114:
-                out.push_byte(13 as u8)
+                out.push_str("\r")
             else if next == 34:
-                out.push_byte(34 as u8)
+                out.push_str("\"")
             else if next == 92:
-                out.push_byte(92 as u8)
+                out.push_str("\\")
             else:
-                out.push_byte(ch as u8)
-                out.push_byte(next as u8)
+                out.push_str(s.slice(i, i + 2))
             i = i + 2
+            start = i
         else:
-            out.push_byte(ch as u8)
             i = i + 1
+    if start < s.len(): out.push_str(s.slice(start, s.len()))
     out.to_str()
 
 fn json_escape(s: &str):
     var out = StringBuilder.with_capacity(s.len())
+    var start: isize = 0
     for i in 0..s.len():
         let ch = s[i]
-        if ch == 34:
-            out.push_str("\\\"")
-        else if ch == 92:
-            out.push_str("\\\\")
-        else if ch == 10:
-            out.push_str("\\n")
-        else if ch == 13:
-            out.push_str("\\r")
-        else if ch == 9:
-            out.push_str("\\t")
-        else:
-            out.push_byte(ch as u8)
+        if ch == 34 or ch == 92 or ch == 10 or ch == 13 or ch == 9:
+            if i > start: out.push_str(s.slice(start, i))
+            if ch == 34: out.push_str("\\\"")
+            else if ch == 92: out.push_str("\\\\")
+            else if ch == 10: out.push_str("\\n")
+            else if ch == 13: out.push_str("\\r")
+            else: out.push_str("\\t")
+            start = i + 1
+    if start < s.len(): out.push_str(s.slice(start, s.len()))
     out.to_str()
 
 fn lsp_find_substr(haystack: &str, needle: &str) -> i32:

@@ -169,7 +169,7 @@ fn http_is_chunked(headers: &str) -> bool:
     value.contains("chunked") or value.contains("Chunked")
 
 fn http_decode_chunked_bytes(data: &List[u8]) -> List[u8]:
-    var result = []
+    var result = List[u8].new()
     let dlen = data.len()
     var pos: isize = 0
     while pos < dlen:

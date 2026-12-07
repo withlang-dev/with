@@ -58,7 +58,7 @@ impl MyFromIter[u8] for str:
         let sb = StringBuilder.new()
         while true:
             match cur.next():
-                Some(b) => sb.push_byte(b)
+                Some(b) => sb.push_char(b as u32)
                 None => break
         sb.to_str()
 

@@ -578,10 +578,12 @@ const CI_MIGRATE_HELPER_LOCALS: [15]str = ["a", "b", "c", "out", "result", "a_hi
 
 fn ci_migrate_hygienic(text: &str):
     let out = StringBuilder.new()
-    var i = 0
+    var start: isize = 0
+    var i: isize = 0
     while i < text.len():
         let ch = text[i]
         if ci_is_ident_start(ch):
+            if i > start: out.push_str(text.slice(start, i))
             var end = i + 1
             while end < text.len() and ci_is_ident_char(text[end]): end += 1
             let word = text.slice(i, end)
@@ -591,9 +593,10 @@ fn ci_migrate_hygienic(text: &str):
                     break
             out.push_str(word)
             i = end
+            start = end
         else:
-            out.push_byte(ch as u8)
             i += 1
+    if start < text.len(): out.push_str(text.slice(start, text.len()))
     out.to_str()
 
 fn ci_migrate_render_preamble_fn(signature: &str, colon_expr: &str, brace_expr: &str) -> str:
@@ -2213,33 +2216,41 @@ fn migrate_c_facade(input_arg: &str, facade_name: &str, exclude_basenames: &str,
 
 fn ci_shard_esc(s: &str) -> str:
     var out = StringBuilder.with_capacity(s.len())
-    for c in s.bytes():
-        if c == 92: out.push_str("\\\\")
-        else if c == 9: out.push_str("\\t")
-        else if c == 10: out.push_str("\\n")
-        else if c == 13: out.push_str("\\r")
-        else: out.push_byte(c)
+    var start: isize = 0
+    var i: isize = 0
+    while i < s.len():
+        let c = s[i]
+        if c == 92 or c == 9 or c == 10 or c == 13:
+            if i > start: out.push_str(s.slice(start, i))
+            if c == 92: out.push_str("\\\\")
+            else if c == 9: out.push_str("\\t")
+            else if c == 10: out.push_str("\\n")
+            else: out.push_str("\\r")
+            start = i + 1
+        i += 1
+    if start < s.len(): out.push_str(s.slice(start, s.len()))
     out.to_str()
 
 fn ci_shard_unesc(s: &str) -> str:
     if not s.contains("\\"): return s.to_owned()
     var out = StringBuilder.with_capacity(s.len())
+    var start: isize = 0
     var i: isize = 0
     while i < s.len():
         let c = s[i]
         if c == 92 and i + 1 < s.len():
+            if i > start: out.push_str(s.slice(start, i))
             let n = s[i + 1]
-            if n == 110: out.push_byte(10)
-            else if n == 116: out.push_byte(9)
-            else if n == 114: out.push_byte(13)
-            else if n == 92: out.push_byte(92)
-            else:
-                out.push_byte(92)
-                out.push_byte(n)
+            if n == 110: out.push_str("\n")
+            else if n == 116: out.push_str("\t")
+            else if n == 114: out.push_str("\r")
+            else if n == 92: out.push_str("\\")
+            else: out.push_str(s.slice(i, i + 2))
             i += 2
+            start = i
         else:
-            out.push_byte(c)
             i += 1
+    if start < s.len(): out.push_str(s.slice(start, s.len()))
     out.to_str()
 
 fn ci_shard_parse_i32(s: &str) -> i32:

@@ -138,11 +138,6 @@ fn sha1_hex(data: &List[u8]) -> str:
             s -= 4
     sb.to_str()
 
-fn bytes_to_str(bytes: &List[u8]) -> str:
-    var sb = StringBuilder.with_capacity(bytes.len())
-    for b in bytes: sb.push_byte(b)
-    sb.to_str()
-
 fn write_loose_object(git_dir: &str, kind: &str, body: &List[u8]) -> str:
     var full = ByteBuf { data: [] }
     full.push_str(kind ++ f" {body.len()}\0")
@@ -151,7 +146,7 @@ fn write_loose_object(git_dir: &str, kind: &str, body: &List[u8]) -> str:
     let compressed = compress(full.data).unwrap()
     let obj_dir = git_dir ++ "/objects/" ++ sha.slice(0, 2)
     assert(mkdir_p(obj_dir).is_ok())
-    put(obj_dir ++ "/" ++ sha.slice(2, 40), bytes_to_str(compressed))
+    assert(write_bytes(obj_dir ++ "/" ++ sha.slice(2, 40), compressed).is_ok())
     sha
 
 fn write_blob_object(git_dir: &str, text: &str) -> str:
@@ -188,7 +183,7 @@ fn write_index_v2(git_dir: &str, entries: &List[(str, str, i64)]):
         raw.push_str(path)
         raw.push_u8(0 as u8)
         while ((raw.data.len() - start) % 8) != 0: raw.push_u8(0 as u8)
-    put(git_dir ++ "/index", bytes_to_str(raw.data))
+    assert(write_bytes(git_dir ++ "/index", raw.data).is_ok())
 
 fn capture(cwd: &str, argv: &List[str], tag: &str, scratch: &str) -> (i32, str, str):
     let outp = scratch ++ "/" ++ tag ++ ".stdout"

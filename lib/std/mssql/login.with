@@ -189,12 +189,10 @@ pub fn tds_decode_prelogin(payload: &List[u8]) -> Result[PreloginPacket, TdsPack
         else if opt == PRELOGIN_OPT_ENCRYPTION and len >= 1:
             encryption = payload[off]
         else if opt == PRELOGIN_OPT_INSTOPT and len >= 1:
-            let sb = StringBuilder.new()
             var k: i64 = 0
             while k < len and payload[off + k] != 0:
-                sb.push_byte(payload[off + k])
                 k = k + 1
-            instance_name = sb.to_str()
+            instance_name = str.from_utf8_lossy(payload[off..(off + k)])
         else if opt == PRELOGIN_OPT_THREADID and len >= 4:
             thread_id = ((payload[off] as u32) << 24) | ((payload[off + 1] as u32) << 16) | ((payload[off + 2] as u32) << 8) | (payload[off + 3] as u32)
         else if opt == PRELOGIN_OPT_MARS and len >= 1:
@@ -438,9 +436,9 @@ pub fn tds_encode_sp_executesql(sql: &str, params: &List[Param], tx_descriptor: 
                 decl.push_str(", ")
             let pname = params[i].name
             if not pname.starts_with("@"):
-                decl.push_byte('@')
+                decl.push_str("@")
             decl.push_str(pname)
-            decl.push_byte(' ')
+            decl.push_str(" ")
             decl.push_str(tds_sql_type_declaration(params[i].value))
             if params[i].is_output:
                 decl.push_str(" output")

@@ -346,12 +346,12 @@ Percent encode an integer
 
 Generate a random 10-character lowercase ASCII string
 
-    with -e 'use std.random;var s=FixedString[10].new();for _ in 0..10:s.push_byte(range(97,123));write(s.as_view())'
+    with -e 'use std.random;var s=FixedString[10].new();for _ in 0..10:s.push_char(range(97,123) as u32);write(s.as_view())'
     POSSIBLE_IMPROVE
 
 Generate a random 15-character ASCII password
 
-    with -e 'use std.random;var s=FixedString[15].new();for _ in 0..15:s.push_byte(range(48,123));write(s.as_view())'
+    with -e 'use std.random;var s=FixedString[15].new();for _ in 0..15:s.push_char(range(48,123) as u32);write(s.as_view())'
     POSSIBLE_IMPROVE
 
 Create a string of a specific length
@@ -386,17 +386,17 @@ Base64 encode each line
 
 Base64 decode each line
 
-    with -e 'fn v(c:i32):if c<65:c+4 else if c<91:c-65 else if c<97:c/4+50 else:c-71;for s in stdin.lines(){var o=StringBuilder.new();var i=0;while i<s.len32(){let a=v(s.byte_at(i));let b=v(s.byte_at(i+1));let c=s.byte_at(i+2);let d=s.byte_at(i+3);o.push_byte((a<<2|b>>4) as u8);if c!=61:o.push_byte((b<<4|v(c)>>2) as u8);if d!=61:o.push_byte((v(c)<<6|v(d)) as u8);i+=4};print(o.to_str())}' <base64.txt
+    with -e 'fn v(c:i32):if c<65:c+4 else if c<91:c-65 else if c<97:c/4+50 else:c-71;for s in stdin.lines(){var o:List[u8]=[];var i=0;while i<s.len32(){let a=v(s.byte_at(i));let b=v(s.byte_at(i+1));let c=s.byte_at(i+2);let d=s.byte_at(i+3);o.push((a<<2|b>>4) as u8);if c!=61:o.push((b<<4|v(c)>>2) as u8);if d!=61:o.push((v(c)<<6|v(d)) as u8);i+=4};print(str.from_utf8(o).unwrap())}' <base64.txt
     POSSIBLE_IMPROVE
 
 URL-escape a string
 
-    with -e 'let s="a b/c?d=é";var o=StringBuilder.new();for i in 0..s.len32(){let c=s.byte_at(i);if is_alnum(c) or c==45 or c==46 or c==95 or c==126:o.push_byte(c as u8) else:o.push_str(f"%{c:02X}")};print(o.to_str())'
+    with -e 'let s="a b/c?d=é";var o=StringBuilder.new();for i in 0..s.len32(){let c=s.byte_at(i);if is_alnum(c) or c==45 or c==46 or c==95 or c==126:o.push_char(c as u32) else:o.push_str(f"%{c:02X}")};print(o.to_str())'
     POSSIBLE_IMPROVE
 
 URL-unescape a string
 
-    with -e 'fn h(c:i32):if c<58:c-48 else:c%32+9;let s="a%20b%2Fc%3Fd%3D%C3%A9";var o=StringBuilder.new();var i=0;while i<s.len32(){if s.byte_at(i)==37{o.push_byte((h(s.byte_at(i+1))*16+h(s.byte_at(i+2))) as u8);i+=3}else{o.push_byte(s.byte_at(i) as u8);i+=1}};print(o.to_str())'
+    with -e 'fn h(c:i32):if c<58:c-48 else:c%32+9;let s="a%20b%2Fc%3Fd%3D%C3%A9";var o:List[u8]=[];var i=0;while i<s.len32(){if s.byte_at(i)==37{o.push((h(s.byte_at(i+1))*16+h(s.byte_at(i+2))) as u8);i+=3}else{o.push(s.byte_at(i) as u8);i+=1}};print(str.from_utf8(o).unwrap())'
     POSSIBLE_IMPROVE
 
 HTML-encode a string

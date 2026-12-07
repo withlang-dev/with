@@ -139,12 +139,12 @@ fn read_be_u64_bytes(s: &List[u8], off: i64) -> i64:
 
 fn list_slice_to_str(bytes: &List[u8], start: i64, end: i64) -> str:
     if end <= start: return ""
-    var sb = StringBuilder.with_capacity(end - start)
+    var seg = List[u8].with_capacity(end - start)
     var i = start
     while i < end:
-        sb.push_byte(bytes[i])
+        seg.push(bytes[i])
         i += 1
-    sb.to_str()
+    with_str_from_bytes(seg.as_ptr(), seg.len())
 
 fn list_to_str(bytes: &List[u8]) -> str:
     list_slice_to_str(bytes, 0, bytes.len())
@@ -696,17 +696,13 @@ impl GitRepo:
                     break
                 j += 1
             if sp <= 0: return None
-            var kind_sb = StringBuilder.with_capacity(sp)
-            var k = 0
-            while k < sp:
-                kind_sb.push_byte(inflated[k])
-                k += 1
+            let kind = list_slice_to_str(inflated, 0, sp)
             let body = []
             var m = nul + 1
             while m < inflated.len():
                 body.push(inflated[m])
                 m += 1
-            return GitObject { kind: kind_sb.to_str(), data: body }
+            return GitObject { kind, data: body }
         let target = hex40_to_bytes(sha)
         for pack in packs:
             let off = find_in_pack_idx(pack, target)
@@ -764,24 +760,15 @@ impl GitRepo:
             var sp = pos
             while sp < data.len() and data[sp] != ' ': sp += 1
             if sp >= data.len(): return None
-            var mode_sb = StringBuilder.with_capacity(6)
-            var m = pos
-            while m < sp:
-                mode_sb.push_byte(data[m])
-                m += 1
-            let raw_mode = mode_sb.to_str()
+            let raw_mode = list_slice_to_str(data, pos, sp)
             let mode = if raw_mode.len() == 5: "0" ++ raw_mode else: raw_mode
             var nul = sp + 1
             while nul < data.len() and data[nul] != 0: nul += 1
             if nul + 21 > data.len(): return None
-            var name_sb = StringBuilder.with_capacity(nul - sp - 1)
-            var n = sp + 1
-            while n < nul:
-                name_sb.push_byte(data[n])
-                n += 1
+            let name = list_slice_to_str(data, sp + 1, nul)
             let entry_sha = list_bytes_to_hex(data, nul + 1, 20)
             let entry_kind = if mode == "040000": "tree" else if mode == "160000": "commit" else: "blob"
-            entries.push(GitTreeEntry { mode, kind: entry_kind, sha: entry_sha, name: name_sb.to_str() })
+            entries.push(GitTreeEntry { mode, kind: entry_kind, sha: entry_sha, name })
             pos = nul + 21
         entries
 

@@ -151,7 +151,7 @@ fn time_pad(value: i64, width: i64) -> str:
     var rem = if value < 0: -value else: value
     while div > 0:
         let d = (rem / div) % 10
-        sb.push_byte(('0' as u8) + (d as u8))
+        sb.push_char((('0' as u32) + (d as u32)))
         div = div / 10
     sb.to_str()
 

@@ -36,12 +36,7 @@ fn section(id: u8, payload: &List[u8]) -> List[u8]:
     out = append_bytes(out, uleb(payload.len() as i32))
     append_bytes(out, payload)
 
-fn bytes_to_str(bs: &List[u8]) -> str:
-    var sb = StringBuilder.new()
-    for b in bs: sb.push_byte(b)
-    sb.to_str()
-
-fn build_wasm_with_custom() -> str:
+fn build_wasm_with_custom() -> List[u8]:
     // Minimal module: () -> () exported as _start, plus a custom "name" section.
     var w = [0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8]
     w = append_bytes(w, section(1u8, [1u8, 0x60u8, 0u8, 0u8]))
@@ -51,7 +46,7 @@ fn build_wasm_with_custom() -> str:
     w = append_bytes(w, section(10u8, [1u8, 2u8, 0u8, 0x0Bu8]))
     // Custom section id=0, name="name", dummy payload
     w = append_bytes(w, section(0u8, [4u8, 110u8, 97u8, 109u8, 101u8, 1u8, 2u8, 3u8, 4u8]))
-    bytes_to_str(w)
+    w
 
 fn provenance_field(text: &str, key: &str) -> str:
     let prefix = key ++ "="
@@ -59,6 +54,12 @@ fn provenance_field(text: &str, key: &str) -> str:
         if line.starts_with(prefix):
             return line.slice(prefix.len(), line.len()).trim()
     ""
+
+fn sha256_bytes(data: []u8) -> str:
+    var digest: [32]u8 = [0u8; 32]
+    let ptr: *const u8 = if data.len() > 0: data.as_ptr() else: null
+    sha256_hash(ptr, data.len() as i32, &raw mut digest[0])
+    sha256_hex(&raw const digest[0])
 
 fn sha256_text(s: &str) -> str:
     var digest: [32]u8 = [0u8; 32]
@@ -79,7 +80,8 @@ fn main:
     let stripped_wasm = p7_join(case_dir, "mini_stripped.wasm")
     let raw_c = p7_join(case_dir, "mini_raw.c")
     let stripped_c = p7_join(case_dir, "mini_stripped.c")
-    assert(write_file(raw_wasm, build_wasm_with_custom()).is_ok())
+    let raw_bytes = build_wasm_with_custom()
+    assert(write_bytes(raw_wasm, raw_bytes).is_ok())
 
     let sec_res = run_to_files_in(case_dir, &[tool_bin, raw_wasm, "--check", "--sections"], p7_join(case_dir, "sec.out"), p7_join(case_dir, "sec.err"))
     assert(sec_res.code == 0)
@@ -89,9 +91,9 @@ fn main:
 
     let strip_res = run_to_files_in(case_dir, &[tool_bin, raw_wasm, "--strip-custom=" ++ stripped_wasm], p7_join(case_dir, "strip.out"), p7_join(case_dir, "strip.err"))
     assert(strip_res.code == 0)
-    let raw_bytes = read_file(raw_wasm) ?? ""
-    let stripped_bytes = read_file(stripped_wasm) ?? ""
-    assert(stripped_bytes.len() < raw_bytes.len())
+    let raw_disk = read_bytes(raw_wasm).unwrap()
+    let stripped_bytes = read_bytes(stripped_wasm).unwrap()
+    assert(stripped_bytes.len() < raw_disk.len())
 
     let strip_chk = run_to_files_in(case_dir, &[tool_bin, stripped_wasm, "--check", "--sections"], p7_join(case_dir, "schk.out"), p7_join(case_dir, "schk.err"))
     assert(strip_chk.code == 0)
@@ -147,11 +149,11 @@ fn main:
     assert(bs_c_text.starts_with("/* GENERATED FILE -- DO NOT EDIT BY HAND.\n * Source: tools/wasm2c.with\n * Regenerate: with build :bootstrap-update\n"))
     assert(sha256_text(bs_c_text) == provenance_field(prov_text, "bootstrap_wasm2c_c_sha256"))
 
-    let bs_wasm_bytes = read_file(bs_wasm) ?? ""
+    let bs_wasm_bytes = read_bytes(bs_wasm).unwrap()
     // Must be raw uncompressed WebAssembly (\0asm version 1).
     assert(bs_wasm_bytes.len() >= 8)
     assert(bs_wasm_bytes[0] == 0x00 and bs_wasm_bytes[1] == 0x61 and bs_wasm_bytes[2] == 0x73 and bs_wasm_bytes[3] == 0x6D)
-    assert(sha256_text(bs_wasm_bytes) == provenance_field(prov_text, "bootstrap_with1_wasm_sha256"))
+    assert(sha256_bytes(bs_wasm_bytes) == provenance_field(prov_text, "bootstrap_with1_wasm_sha256"))
 
     let bs_chk = run_to_files_in(case_dir, &[tool_bin, bs_wasm, "--check", "--sections"], p7_join(case_dir, "bs_chk.out"), p7_join(case_dir, "bs_chk.err"))
     assert(bs_chk.code == 0)

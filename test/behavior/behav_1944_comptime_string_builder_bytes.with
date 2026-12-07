@@ -8,7 +8,7 @@ use std.process
 // the comptime evaluator: the forced action worker, the path a build takes
 // before the native runner exists (#1944).
 fn bytes_build_source(count: i32):
-    "use std.build\nuse std.string.StringBuilder\nfn write_bytes(ctx: ActionCtx) -> i32:\n" ++ f"    var out = StringBuilder.with_capacity({count})\n    for i in 0..{count}:\n" ++ "        out.push_byte((97 + i % 26) as u8)\n" ++ f"    if out.len() != {count}: return 1\n" ++ "    ctx.fs().write_text(ctx.output(), out.to_str())\npub fn build(ctx: BuildCtx) -> Build:\n    var bytes = target_new(.Action, \"bytes\", \"\").output(\"out/bytes.txt\")\n    bytes.action = write_bytes\n    ctx.new_build().add_target(bytes).default(\"bytes\")\n"
+    "use std.build\nuse std.string.StringBuilder\nfn write_bytes(ctx: ActionCtx) -> i32:\n" ++ f"    var out = StringBuilder.with_capacity({count})\n    for i in 0..{count}:\n" ++ "        out.push_char((97 + i % 26) as u32)\n" ++ f"    if out.len() != {count}: return 1\n" ++ "    ctx.fs().write_text(ctx.output(), out.to_str())\npub fn build(ctx: BuildCtx) -> Build:\n    var bytes = target_new(.Action, \"bytes\", \"\").output(\"out/bytes.txt\")\n    bytes.action = write_bytes\n    ctx.new_build().add_target(bytes).default(\"bytes\")\n"
 
 // Peak RSS of the evaluator worker running the action for `count` bytes.
 fn worker_peak_rss(dir: &str, count: i32) -> i64:

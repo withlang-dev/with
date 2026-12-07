@@ -99,15 +99,17 @@ fn parse_port_str(s: &str) -> Option[i32]:
     Some(v)
 
 fn ascii_lower(s: &str) -> str:
-    let sb = StringBuilder.new()
-    var i: i64 = 0
+    let sb = StringBuilder.with_capacity(s.len())
+    var start: isize = 0
+    var i: isize = 0
     while i < s.len():
         let b = s[i]
         if b >= 'A' and b <= 'Z':
-            sb.push_byte(b + 32)
-        else:
-            sb.push_byte(b)
+            if i > start: sb.push_str(s.slice(start, i))
+            sb.push_char((b + 32) as u32)
+            start = i + 1
         i = i + 1
+    if start < s.len(): sb.push_str(s.slice(start, s.len()))
     sb.to_str()
 
 /// Parse a standard ADO.NET / ODBC-style SQL Server connection string, e.g.:
