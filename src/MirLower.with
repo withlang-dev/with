@@ -974,7 +974,7 @@ impl MirBuilder:
                 return true
         false
 
-    mut fn clear_settled_moved_fields_for_place(place: i32) -> Unit:
+    mut fn clear_settled_moved_fields_for_place(place: i32):
         if moved_field_base_locals.len() == 0:
             return
         let path_count = place_field_projection_count(place)
@@ -990,7 +990,7 @@ impl MirBuilder:
                     remove_moved_field_entry(idx)
             i = i - 1
 
-    mut fn clear_settled_moved_fields_after_call(args_id: i32) -> Unit:
+    mut fn clear_settled_moved_fields_after_call(args_id: i32):
         if moved_field_base_locals.len() == 0:
             return
         // Any global may be re-initialized by a callee.
