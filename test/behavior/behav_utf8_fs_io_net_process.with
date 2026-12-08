@@ -1,5 +1,4 @@
 //! expect-stdout: ok
-//! skip-on: windows-aarch64 #876 loopback TCP exchange on windows-11-arm CI runner
 
 // Wave 6A2 (D274): OS I/O text/bytes split across std.fs, std.process, std.io,
 // std.net, and the one-liner driver (-n/-p/-e with --lossy).

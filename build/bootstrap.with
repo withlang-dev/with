@@ -1003,20 +1003,27 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
 
     // 4. with0_stage builds its own native rt bundle, cimport_stubs.o, and all
     //    host engine .wo bundles -> relink final self-contained with0.
-    rc = bs_seed_compile_rt(ctx, with0_stage, work_dir, "with0_rt", base_env)
+    //    Write the rt bundle as `with0-rt/rt.{o,wi,manifest}` and point
+    //    WITH_RUNTIME_ROOT at `with0-rt` so corpus builds find this generation's
+    //    `rt.manifest` even on a cold checkout with no `out/lib/rt.manifest`.
+    let with0_rt_dir = bs_join(work_dir, "with0-rt")
+    if fs.mkdir_all(with0_rt_dir) != 0:
+        return bs_fail(ctx, "could not create " ++ with0_rt_dir)
+    rc = bs_seed_compile_rt(ctx, with0_stage, with0_rt_dir, "rt", base_env)
     if rc != 0: return rc
     let wo_dir = bs_join(work_dir, "wo")
-    rc = bs_seed_compile_host_corpora(ctx, with0_stage, wo_dir, base_env)
+    let corpora_env = base_env.set("WITH_RUNTIME_ROOT", bs_abs(root, with0_rt_dir))
+    rc = bs_seed_compile_host_corpora(ctx, with0_stage, wo_dir, corpora_env)
     if rc != 0: return rc
     let final_asm = bs_join(work_dir, "with0_embedded.s")
     let final_emb_o = bs_join(work_dir, "with0_embedded.o")
     rc = bs_seed_write_embedded_asm(
         ctx,
-        bs_join(work_dir, "with0_rt_cimport_stubs.o"),
+        bs_join(with0_rt_dir, "rt_cimport_stubs.o"),
         "out/bootstrap-lib/fiber_asm.o",
-        bs_join(work_dir, "with0_rt.o"),
-        bs_join(work_dir, "with0_rt.manifest"),
-        bs_join(work_dir, "with0_rt.wi"),
+        bs_join(with0_rt_dir, "rt.o"),
+        bs_join(with0_rt_dir, "rt.manifest"),
+        bs_join(with0_rt_dir, "rt.wi"),
         wo_dir,
         final_asm,
     )
@@ -1036,9 +1043,9 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         ctx,
         &cc_argv,
         compiler_o,
-        bs_join(work_dir, "with0_rt.o"),
+        bs_join(with0_rt_dir, "rt.o"),
         "out/bootstrap-lib/fiber_asm.o",
-        bs_join(work_dir, "with0_rt_cimport_stubs.o"),
+        bs_join(with0_rt_dir, "rt_cimport_stubs.o"),
         final_emb_o,
         "out/seed-bootstrap/llvm_link.rsp",
         with0_unstamped,

@@ -1,5 +1,4 @@
 //! expect-stdout: ok
-//! skip-on: windows-aarch64 #876 loopback TCP/UDP exchange exits 134 only on the windows-11-arm CI runner (byte-identical net runtime to the green x64 lane)
 
 // #2062: a socket has an inactivity timeout. A peer that accepts and then
 // says nothing ends a recv after the timeout instead of holding it forever

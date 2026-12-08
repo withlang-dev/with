@@ -56,6 +56,128 @@ extern fn FindNextFileW(handle: i64, data: *mut u8) -> i32
 extern fn FindClose(handle: i64) -> i32
 extern fn CreateSymbolicLinkW(link_path: *const u16, target: *const u16, flags: u32) -> i8
 extern fn DeviceIoControl(device: i64, code: u32, in_buf: *mut u8, in_size: u32, out_buf: *mut u8, out_size: u32, returned: *mut u32, overlapped: *mut u8) -> i32
+extern fn RtlCaptureStackBackTrace(frames_to_skip: u32, frames_to_capture: u32, back_trace: *mut i64, back_trace_hash: *mut u32) -> u16
+extern fn GetModuleFileNameW(module: i64, filename: *mut u16, size: u32) -> u32
+extern fn SymSetOptions(options: u32) -> u32
+extern fn SymInitializeW(process: i64, search_path: *const u16, invade_process: i32) -> i32
+extern fn SymCleanup(process: i64) -> i32
+extern fn SymFromAddr(process: i64, address: u64, displacement: *mut u64, symbol: *mut u8) -> i32
+extern fn SymGetLineFromAddr64(process: i64, address: u64, displacement: *mut u32, line: *mut u8) -> i32
+
+// ── Panic backtrace ────────────────────────────────────────────────
+// ARM64 Windows carries .pdata/.xdata unwind tables like x64, so
+// RtlCaptureStackBackTrace + dbghelp resolve panic frames against the PDB.
+fn bt_put(s: *const u8, n: i64) -> Unit:
+    rt_write(2, s, n)
+
+fn bt_put_str(s: &str) -> Unit:
+    rt_write(2, unsafe *(s as *const str as *const *const u8), rt_str_len(s))
+
+fn bt_cstr_len(p: *const u8) -> i64:
+    var n: i64 = 0
+    while (unsafe *((p as i64 + n) as *const u8)) != 0:
+        n = n + 1
+    n
+
+fn bt_put_hex(v: i64):
+    let digits = "0123456789abcdef" as *const u8
+    var buf: [16]u8 = [0 as u8; 16]
+    var x = v as u64
+    var i: i32 = 16
+    if x == 0:
+        i = 15
+        buf[15] = 48 as u8
+    while x != 0:
+        i = i - 1
+        buf[i] = unsafe *((digits as i64 + ((x & 15) as i64)) as *const u8)
+        x = x >> 4
+    bt_put_str("0x")
+    bt_put((&buf as *const u8 as i64 + i as i64) as *const u8, (16 - i) as i64)
+
+fn bt_put_dec(v: i64):
+    var buf: [20]u8 = [0 as u8; 20]
+    var x = v
+    var i: i32 = 20
+    if x == 0:
+        i = 19
+        buf[19] = 48 as u8
+    while x > 0:
+        i = i - 1
+        buf[i] = ((x % 10) + 48) as u8
+        x = x / 10
+    bt_put((&buf as *const u8 as i64 + i as i64) as *const u8, (20 - i) as i64)
+
+// #1014: the debug allocator's free sites are captured on Darwin only so
+// far; here its reports name the drop tag, and a panic names its own chain.
+pub fn rt_backtrace_capture(buf: *mut i64, cap: i32) -> i32: 0
+
+pub fn rt_backtrace_print_frames(buf: *const i64, n: i32) {}
+
+pub fn rt_backtrace_print() -> Unit:
+    var frames: [64]i64 = [0 as i64; 64]
+    let n = RtlCaptureStackBackTrace(0 as u32, 64 as u32, &frames as *mut i64, 0 as *mut u32) as i32
+    if n == 0:
+        return
+    let process = GetCurrentProcess()
+    // SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES
+    let _opts = SymSetOptions(22 as u32)
+    var exe_dir: [1024]u16 = [0 as u16; 1024]
+    let exe_len = GetModuleFileNameW(0, &exe_dir as *mut u16, 1024 as u32) as i32
+    var search_path: *const u16 = 0 as *const u16
+    if exe_len > 0 and exe_len < 1024:
+        var last_sep: i32 = -1
+        var k: i32 = 0
+        while k < exe_len:
+            let ch = exe_dir[k]
+            if ch == 92 as u16 or ch == 47 as u16:
+                last_sep = k
+            k = k + 1
+        if last_sep > 0:
+            if last_sep == 2 and exe_dir[1] == 58 as u16:
+                exe_dir[3] = 0 as u16
+            else:
+                exe_dir[last_sep] = 0 as u16
+            search_path = &exe_dir as *const u16
+    let symbols = SymInitializeW(process, search_path, 1)
+    bt_put_str("backtrace:\n")
+    // SYMBOL_INFO: SizeOfStruct at 0 (88), NameLen at 76, MaxNameLen at 80, Name at 84.
+    var sym: [600]u8 = [0 as u8; 600]
+    // IMAGEHLP_LINE64: SizeOfStruct at 0 (40), LineNumber at 16, FileName at 24.
+    var line: [40]u8 = [0 as u8; 40]
+    var i: i32 = 0
+    while i < n:
+        let addr = frames[i]
+        bt_put_str("  #")
+        bt_put_dec(i as i64)
+        bt_put_str(" ")
+        bt_put_hex(addr)
+        if symbols != 0:
+            let sym_base = &sym as *const u8 as i64
+            unsafe *(sym_base as *mut u32) = 88 as u32
+            unsafe *((sym_base + 76) as *mut u32) = 0 as u32
+            unsafe *((sym_base + 80) as *mut u32) = 512 as u32
+            var disp: u64 = 0
+            if SymFromAddr(process, addr as u64, &raw mut disp, &sym as *mut u8) != 0:
+                let name = (sym_base + 84) as *const u8
+                bt_put_str(" ")
+                bt_put(name, bt_cstr_len(name))
+                bt_put_str("+")
+                bt_put_hex(disp as i64)
+            let line_base = &line as *const u8 as i64
+            unsafe *(line_base as *mut u32) = 40 as u32
+            var line_disp: u32 = 0
+            if SymGetLineFromAddr64(process, addr as u64, &raw mut line_disp, &line as *mut u8) != 0:
+                let file = unsafe *((line_base + 24) as *const *const u8)
+                let number = unsafe *((line_base + 16) as *const u32)
+                bt_put_str(" (")
+                bt_put(file, bt_cstr_len(file))
+                bt_put_str(":")
+                bt_put_dec(number as i64)
+                bt_put_str(")")
+        bt_put_str("\n")
+        i = i + 1
+    if symbols != 0:
+        let _cleaned = SymCleanup(process)
 extern fn GetSystemInfo(info: *mut u8) -> Unit
 extern fn GlobalMemoryStatusEx(info: *mut u8) -> i32
 extern fn GetComputerNameW(buf: *mut u16, size: *mut u32) -> i32
@@ -625,16 +747,6 @@ pub fn rt_nanosleep(ns: i64) -> i32:
     Sleep(ms)
     0
 
-// No in-process backtrace on this backend yet (see windows_x86_64.with).
-pub fn rt_backtrace_print() -> Unit:
-    return
-
-// #1014: no in-process unwinder on this backend, so the debug allocator
-// records no free site here and its reports name the drop tag only.
-pub fn rt_backtrace_capture(buf: *mut i64, cap: i32) -> i32: 0
-
-pub fn rt_backtrace_print_frames(buf: *const i64, n: i32) {}
-
 pub fn rt_getpid() -> i32:
     GetCurrentProcessId()
 
@@ -829,6 +941,8 @@ pub fn rt_rename(old_path: *const c_char, new_path: *const c_char) -> i32:
 // A link is removed itself and never entered (#1798); `child` holds the
 // pattern first, then each child (see windows_x86_64.with).
 fn win_remove_tree_w(wpath: *const u16, attrs: u32, tag: u32) -> i32:
+    if (attrs & FILE_ATTRIBUTE_READONLY) != 0:
+        SetFileAttributesW(wpath, attrs & ~FILE_ATTRIBUTE_READONLY)
     if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0:
         return win_unlink_w(wpath)
     if win_is_link(attrs, tag):
@@ -1868,14 +1982,19 @@ fn win_spawn_argv(args: &str, stdout_path: &str, stderr_path: &str, stdin_path: 
         unsafe *((startup_base + 80) as *mut i64) = stdin_h
         unsafe *((startup_base + 88) as *mut i64) = stdout_h
         unsafe *((startup_base + 96) as *mut i64) = stderr_h
-    // PWD follows the child's directory (#1082; see windows_x86_64.with).
+    // PWD follows the child's directory (#1082, #3166; see windows_x86_64.with).
     var old_pwd = ""
     var pwd_set = false
     if rt_str_len(cwd) > 0:
         let prev = rt_getenv(c"PWD".ptr)
         if prev as i64 != 0:
             old_pwd = with_str_from_cstr(prev)
-        let _pwd = win_setenv("PWD", cwd)
+        let cwd_c = with_str_to_cstr_ref(cwd)
+        var full: [1024]u8 = [0 as u8; 1024]
+        let resolved = win_realpath(cwd_c as *const c_char, &raw mut full[0] as *mut u8 as *mut c_char)
+        let pwd = if resolved as i64 != 0: with_str_from_cstr(resolved as *const c_char) else: cwd
+        with_free(cwd_c as *mut c_void)
+        let _pwd = win_setenv("PWD", pwd)
         pwd_set = true
     // CREATE_SUSPENDED: the child joins its job before it runs a line, so
     // nothing it spawns escapes the job (POSIX: setpgid in the forked child
@@ -2381,6 +2500,13 @@ c contract win32:
     fn FindClose
     fn CreateSymbolicLinkW
     fn DeviceIoControl
+    fn RtlCaptureStackBackTrace
+    fn GetModuleFileNameW
+    fn SymSetOptions
+    fn SymInitializeW
+    fn SymCleanup
+    fn SymFromAddr
+    fn SymGetLineFromAddr64
     fn GetSystemInfo
     fn GlobalMemoryStatusEx
     fn GetComputerNameW
