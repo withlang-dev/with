@@ -926,6 +926,20 @@ fn earliest_wake_if_all_asleep(own: i64) -> i64:
             if wake < earliest: earliest = wake
     earliest
 
+// True when another queued sleeping fiber has an earlier deadline that is
+// already due (`0 < wake < own` and `wake <= now`). Caller holds the scheduler
+// lock. Prevents an overdue longer sleeper from finishing ahead of an overdue
+// shorter sleeper after an OS thread stall (#2914).
+fn has_earlier_due_sleeper(own: i64, now: i64) -> bool:
+    for worker in 0..active_worker_count:
+        let head = worker_queue_head(worker)
+        for k in 0..worker_queue_count(worker):
+            let queued = load_i64_index(worker_queue_base(), worker_queue_slot(worker, head + k))
+            if queued == 0: continue
+            let wake = fiber_wake_at(queued)
+            if wake > 0 and wake < own and wake <= now: return true
+    false
+
 /// Suspend the current fiber until the monotonic clock reads `wake_at`, or
 /// until its cancellation is requested. Returns 0 at the wake time and -1
 /// when cut short. Outside a fiber the thread sleeps.
@@ -938,7 +952,19 @@ pub fn with_fiber_sleep_until(wake_at: i64) -> i32:
     while true:
         if fiber_cancel_requested(current) != 0: return -1
         let now = rt_clock_ns()
-        if now >= wake_at: return 0
+        if now >= wake_at:
+            scheduler_lock()
+            let yield_for_earlier = has_earlier_due_sleeper(wake_at, now)
+            if yield_for_earlier:
+                fiber_set_wake_at(current, wake_at)
+            scheduler_unlock()
+            if not yield_for_earlier:
+                return 0
+            with_fiber_yield()
+            scheduler_lock()
+            fiber_set_wake_at(current, 0)
+            scheduler_unlock()
+            continue
         scheduler_lock()
         fiber_set_wake_at(current, wake_at)
         let earliest = earliest_wake_if_all_asleep(wake_at)
@@ -946,6 +972,20 @@ pub fn with_fiber_sleep_until(wake_at: i64) -> i32:
         if earliest > now:
             let idle = earliest - now
             rt_nanosleep(if idle < FIBER_SLEEP_SLICE_NS: idle else: FIBER_SLEEP_SLICE_NS)
+            if fiber_cancel_requested(current) != 0:
+                scheduler_lock()
+                fiber_set_wake_at(current, 0)
+                scheduler_unlock()
+                return -1
+            let after = rt_clock_ns()
+            if after >= wake_at:
+                scheduler_lock()
+                let yield_for_earlier = has_earlier_due_sleeper(wake_at, after)
+                if not yield_for_earlier:
+                    fiber_set_wake_at(current, 0)
+                scheduler_unlock()
+                if not yield_for_earlier:
+                    return 0
         with_fiber_yield()
         scheduler_lock()
         fiber_set_wake_at(current, 0)
