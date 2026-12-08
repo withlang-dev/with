@@ -33,7 +33,7 @@ use std.process
 
 type Source { label: str, first_line: i32, text: str }
 
-type Candidate { line: i32, kind: str, replacement: str, detail: str }
+type Candidate { line: isize, kind: str, replacement: str, detail: str }
 
 fn dump_of(compiler: &str, path: &str, dir: &str) -> Option[str]:
     let out = f"{dir}/dump.out"
@@ -125,14 +125,14 @@ fn accumulator_at(lines: &List[str], i: i32) -> str:
 
 fn candidates(lines: &List[str]) -> List[Candidate]:
     var out: List[Candidate] = List.new()
-    for i in 0..lines.len() as i32:
+    for i in 0..lines.len():
         let shorter = without_return_type(lines[i])
         if shorter.len() > 0: out.push(Candidate { line: i, kind: "return-type", replacement: shorter, detail: "the body decides the return type" })
         let bare = without_annotation(lines[i])
         if bare.len() > 0: out.push(Candidate { line: i, kind: "annotation", replacement: bare, detail: "the initializer decides the type" })
     out
 
-fn with_line(lines: &List[str], at: i32, replacement: &str) -> str:
+fn with_line(lines: &List[str], at: isize, replacement: &str) -> str:
     var out: List[str] = List.new()
     for i in 0..lines.len(): out.push(if i == at: replacement.clone() else: lines[i].clone())
     out.join("\n")

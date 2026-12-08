@@ -138,7 +138,7 @@ fn bcm_parse_i64(s: &str) -> i64:
         i = i + 1
     out
 
-fn migrate_file(path: &str, sites: &List[OwnershipSite], apply: bool, liveness_tsv: &str) -> i32:
+fn migrate_file(path: &str, sites: &List[OwnershipSite], apply: bool, liveness_tsv: &str) -> isize:
     let text = read_file(path).unwrap_or("".clone())
     if text.len() == 0:
         print("migrate-method-arg-moves: cannot read " ++ path)
@@ -186,7 +186,7 @@ fn migrate_file(path: &str, sites: &List[OwnershipSite], apply: bool, liveness_t
 
     for oi in 0..offsets.len():
         print(f"{path}\t{offsets[oi]}\t{labels[oi]}")
-    if not apply or offsets.len() == 0: return offsets.len() as i32
+    if not apply or offsets.len() == 0: return offsets.len()
     let chunks: List[str] = List.new()
     var cursor = 0
     for oi in 0..offsets.len():
@@ -198,7 +198,7 @@ fn migrate_file(path: &str, sites: &List[OwnershipSite], apply: bool, liveness_t
     if write_file(path, chunks.join("")).is_err():
         print("migrate-method-arg-moves: failed to write " ++ path)
         exit_code(1)
-    offsets.len() as i32
+    offsets.len()
 
 fn main:
     let argv = args()
@@ -250,7 +250,7 @@ fn main:
         for fi in 0..files.len():
             if files[fi] == path: seen = true
         if not seen: files.push(path.clone())
-    var total = 0
+    var total: isize = 0
     for i in 0..files.len():
         total = total + migrate_file(files[i], &sites, apply, liveness_tsv)
     print(f"migrate-method-arg-moves: files={files.len()} sites={total} mode=" ++ if apply: "apply" else: "dry-run")

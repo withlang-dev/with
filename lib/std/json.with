@@ -200,7 +200,7 @@ unsafe fn fill_token(tokens: *mut JsonToken, idx: i32, tok_type: i32, start: i32
     tok.size = 0
 
 // Parse a primitive (number, boolean, null).
-unsafe fn parse_primitive(parser: *mut JsonParser, js: &str, len: i32, tokens: *mut JsonToken, num_tokens: i32) -> i32:
+unsafe fn parse_primitive(parser: *mut JsonParser, js: &str, len: isize, tokens: *mut JsonToken, num_tokens: i32) -> i32:
     let start = parser.pos
     while parser.pos < len:
         let c = js[parser.pos] as i32
@@ -224,7 +224,7 @@ unsafe fn parse_primitive(parser: *mut JsonParser, js: &str, len: i32, tokens: *
     0
 
 // Parse a JSON string with escape handling.
-unsafe fn parse_string(parser: *mut JsonParser, js: &str, len: i32, tokens: *mut JsonToken, num_tokens: i32) -> i32:
+unsafe fn parse_string(parser: *mut JsonParser, js: &str, len: isize, tokens: *mut JsonToken, num_tokens: i32) -> i32:
     let start = parser.pos
     // Skip opening quote
     parser.pos = parser.pos + 1
@@ -271,7 +271,7 @@ unsafe fn parse_string(parser: *mut JsonParser, js: &str, len: i32, tokens: *mut
 
 // Parse JSON string into tokens.
 // Returns token count on success, negative error code on failure.
-unsafe fn json_parse_impl(parser: *mut JsonParser, js: &str, len: i32, tokens: *mut JsonToken, num_tokens: i32) -> i32:
+unsafe fn json_parse_impl(parser: *mut JsonParser, js: &str, len: isize, tokens: *mut JsonToken, num_tokens: i32) -> i32:
     var count = parser.toknext
 
     while parser.pos < len:
@@ -369,8 +369,7 @@ unsafe fn json_parse_impl(parser: *mut JsonParser, js: &str, len: i32, tokens: *
 /// Parse a JSON string into tokens. Returns token count on success,
 /// or a negative error code (JSON_ERROR_NOMEM, JSON_ERROR_INVAL, JSON_ERROR_PART).
 pub unsafe fn json_parse(parser: *mut JsonParser, js: &str, tokens: *mut JsonToken, num_tokens: i32) -> i32:
-    let len = js.len() as i32
-    json_parse_impl(parser, js, len, tokens, num_tokens)
+    json_parse_impl(parser, js, js.len(), tokens, num_tokens)
 
 fn json_panic(msg: str) -> Unit:
     with_panic(msg, "", 0)

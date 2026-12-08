@@ -101,8 +101,8 @@ unsafe fn sha256_compress(ctx: *mut Sha256):
     ctx.state[7] +%= h
 
 // Update hash with input data
-unsafe fn sha256_update(ctx: *mut Sha256, data: *const u8, len: i32):
-    var off = 0
+unsafe fn sha256_update(ctx: *mut Sha256, data: *const u8, len: isize):
+    var off: isize = 0
     var bp = (ctx.count % 64 as u64) as i32
     ctx.count = ctx.count + len as u64
     while off < len:
@@ -139,31 +139,31 @@ unsafe fn sha256_finish(ctx: *mut Sha256, out: *mut u8):
         u32_to_be(out, i * 4, ctx.state[i])
 
 // Convenience: hash a byte buffer and return 32-byte digest
-pub fn sha256_hash(data: *const u8, len: i32, out: *mut u8) -> Unit:
+pub fn sha256_hash(data: *const u8, len: isize, out: *mut u8):
     var ctx = Sha256.new()
     let p = &raw mut ctx as *mut Sha256
     unsafe { sha256_update(p, data, len) }
     unsafe { sha256_finish(p, out) }
 
 // Convenience: hash a string (observer — reads, never retains; D5)
-pub fn sha256_hash_str(s: &str, out: *mut u8) -> Unit:
+pub fn sha256_hash_str(s: &str, out: *mut u8):
     unsafe:
         let bytes = str_copy_bytes(s)
-        sha256_hash(bytes as *const u8, s.len() as i32, out)
+        sha256_hash(bytes as *const u8, s.len(), out)
         str_free_bytes(bytes)
 
 // Hash the concatenation a ++ b without materializing it. Digest-identical to
 // sha256_hash_str(a ++ b) — callers with a large payload use this so the
 // payload never enters a `++` chain.
-pub fn sha256_hash_str_pair(a: &str, b: &str, out: *mut u8) -> Unit:
+pub fn sha256_hash_str_pair(a: &str, b: &str, out: *mut u8):
     var ctx = Sha256.new()
     let p = &raw mut ctx as *mut Sha256
     unsafe:
         let ab = str_copy_bytes(a)
-        sha256_update(p, ab as *const u8, a.len() as i32)
+        sha256_update(p, ab as *const u8, a.len())
         str_free_bytes(ab)
         let bb = str_copy_bytes(b)
-        sha256_update(p, bb as *const u8, b.len() as i32)
+        sha256_update(p, bb as *const u8, b.len())
         str_free_bytes(bb)
         sha256_finish(p, out)
 

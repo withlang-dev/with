@@ -21561,9 +21561,9 @@ impl CiStackEmitContext:
             i = i + 1
         stmts.from_flat_ids(ids)
 
-    mut fn children(tree: &StackifyTree, start: i32, count: i32, stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool) -> CiStmtId:
+    mut fn children(tree: &StackifyTree, start: isize, count: isize, stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool) -> CiStmtId:
         let ids: List[i32] = []
-        var i = 0
+        var i: isize = 0
         while i < count and ok:
             let node_id = tree.children[(start + i)]
             let stmt_id = node(tree, node_id, stmts, exprs, types)
@@ -21595,7 +21595,7 @@ impl CiStackEmitContext:
         fail("stackify emitter: multiple return values are not supported")
         0 as CiStmtId
 
-    mut fn node(tree: &StackifyTree, node_id: i32, stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool) -> CiStmtId:
+    mut fn node(tree: &StackifyTree, node_id: isize, stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool) -> CiStmtId:
         if not ok:
             return 0
         let node = tree.nodes[node_id]

@@ -9,7 +9,7 @@ type HmacSha256  {
     outer_key: [u8; 64],
 }
 
-unsafe fn HmacSha256.new(key: *const u8, key_len: i32) -> HmacSha256:
+unsafe fn HmacSha256.new(key: *const u8, key_len: isize) -> HmacSha256:
     let padded_key: [u8; 64] = [0 as u8; 64]
     if key_len > 64:
         var key_hash: [u8; 32] = [0 as u8; 32]
@@ -32,7 +32,7 @@ unsafe fn HmacSha256.new(key: *const u8, key_len: i32) -> HmacSha256:
 
     HmacSha256 { inner, outer_key }
 
-unsafe fn hmac_update(ctx: *mut HmacSha256, data: *const u8, len: i32):
+unsafe fn hmac_update(ctx: *mut HmacSha256, data: *const u8, len: isize):
     // Copy inner state, update, copy back
     var inner = ctx.inner
     let ip = &raw mut inner as *mut Sha256
@@ -59,7 +59,7 @@ unsafe fn hmac_finish(ctx: *mut HmacSha256, out: *mut u8):
     sha256_update(op, idp as *const u8, 32)
     sha256_finish(op, out)
 
-unsafe fn hmac_sha256(key: *const u8, key_len: i32, data: *const u8, data_len: i32, out: *mut u8):
+unsafe fn hmac_sha256(key: *const u8, key_len: isize, data: *const u8, data_len: isize, out: *mut u8):
     var ctx = HmacSha256.new(key, key_len)
     let p = &raw mut ctx as *mut HmacSha256
     unsafe { hmac_update(p, data, data_len) }
@@ -69,7 +69,7 @@ fn hmac_sha256_str(key: str, data: str, out: *mut u8):
     unsafe:
         let key_bytes = str_copy_bytes(key)
         let data_bytes = str_copy_bytes(data)
-        hmac_sha256(key_bytes as *const u8, key.len() as i32, data_bytes as *const u8, data.len() as i32, out)
+        hmac_sha256(key_bytes as *const u8, key.len(), data_bytes as *const u8, data.len(), out)
         str_free_bytes(data_bytes)
         str_free_bytes(key_bytes)
 
