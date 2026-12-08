@@ -675,11 +675,12 @@ fn bs_seed_write_embedded_asm(ctx: &ActionCtx, cimport_stubs_o: &str, fiber_asm_
             else if sym == "wo_rt_wi": path = bs_owned(rt_wi)
             else: path = bs_seed_wo_slot_file(fs, wo_dir, sym)
             asm_text = asm_text ++ bs_seed_emit_symbol(sym, path)
-    let darwin_pack = if os() == "Macos" and fs.exists("out/gen/darwin-sysroot.pack"): "out/gen/darwin-sysroot.pack" else: ""
+    let darwin_pack = if rt_o.len() > 0 and os() == "Macos" and fs.exists("out/gen/darwin-sysroot.pack"): "out/gen/darwin-sysroot.pack" else: ""
+    let linux_pack = if rt_o.len() > 0 and os() == "Linux" and fs.exists("out/gen/linux-link.pack"): "out/gen/linux-link.pack" else: ""
     asm_text = asm_text ++ bs_seed_emit_symbol("darwin_sysroot", darwin_pack)
     asm_text = asm_text ++ bs_seed_emit_symbol("sdk_tools", "")
     asm_text = asm_text ++ bs_seed_emit_symbol("windows_sysroot", "")
-    asm_text = asm_text ++ bs_seed_emit_symbol("linux_sysroot", "")
+    asm_text = asm_text ++ bs_seed_emit_symbol("linux_sysroot", linux_pack)
     for cross_rt in ["rt_darwin_aarch64_o", "rt_linux_x86_64_o", "rt_linux_aarch64_o", "rt_windows_x86_64_o", "rt_windows_aarch64_o"]:
         asm_text = asm_text ++ bs_seed_emit_symbol(cross_rt, "")
     if fs.write_text(out_s, asm_text) != 0:

@@ -5998,7 +5998,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     seed = seed.dep("seed-llvm-link-metadata")
     seed = seed.dep("bootstrap-fiber-asm-object")
     seed = seed.dep("darwin-sysroot")
-    if os() == "Linux": seed = seed.dep("linux-sysroot")
+    if os() == "Linux": seed = seed.dep("linux-link-pack")
     seed = seed.write_scope("out/seed-bootstrap")
     seed = seed.write_scope("out/tmp")
     seed = seed.write_scope("out/command/seed")
