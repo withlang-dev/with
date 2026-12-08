@@ -1092,13 +1092,13 @@ fn comp_spec_subsection(text: &str, heading: &str) -> str:
     var i = start + 1
     while i < text.len():
         if text[i] == 10:
-            if i + 3 < text.len() and text.slice((i + 1) as i64, (i + 3) as i64) == "# ":
+            if i + 3 < text.len() and text[i + 1] == '#' and text[i + 2] == ' ':
                 end = i
                 break
-            if i + 4 < text.len() and text.slice((i + 1) as i64, (i + 4) as i64) == "## ":
+            if i + 4 < text.len() and text[i + 1] == '#' and text[i + 2] == '#' and text[i + 3] == ' ':
                 end = i
                 break
-            if i + 5 < text.len() and text.slice((i + 1) as i64, (i + 5) as i64) == "### ":
+            if i + 5 < text.len() and text[i + 1] == '#' and text[i + 2] == '#' and text[i + 3] == '#' and text[i + 4] == ' ':
                 end = i
                 break
         i = i + 1
@@ -1954,7 +1954,7 @@ fn comp_doc_paths_in(line: &str) -> List[str]:
     var found: List[str] = List.new()
     var at = 0
     while at + 5 <= line.len():
-        if line.slice(at, at + 5) != "docs/":
+        if line[at] != 'd' or line[at + 1] != 'o' or line[at + 2] != 'c' or line[at + 3] != 's' or line[at + 4] != '/':
             at = at + 1
             continue
         if at > 0 and (line[at - 1] == '_' or (line[at - 1] >= 'a' and line[at - 1] <= 'z') or (line[at - 1] >= 'A' and line[at - 1] <= 'Z') or (line[at - 1] >= '0' and line[at - 1] <= '9')):
@@ -2553,20 +2553,27 @@ fn comp_debug_lines_check_vars(ctx: &ActionCtx, tool_path: &str, dwarf_path: &st
 
 fn comp_json_escape(text: &str) -> str:
     var out = ""
+    var seg_start = 0
     for i in 0..text.len():
         let ch = text[i]
+        var esc = ""
         if ch == 34:
-            out = out ++ "\\\""
+            esc = "\\\""
         else if ch == 92:
-            out = out ++ "\\\\"
+            esc = "\\\\"
         else if ch == 10:
-            out = out ++ "\\n"
+            esc = "\\n"
         else if ch == 13:
-            out = out ++ "\\r"
+            esc = "\\r"
         else if ch == 9:
-            out = out ++ "\\t"
-        else:
-            out = out ++ text.slice(i as i64, (i + 1) as i64)
+            esc = "\\t"
+        if esc.len() > 0:
+            if i > seg_start:
+                out = out ++ text.slice(seg_start as i64, i as i64)
+            out = out ++ esc
+            seg_start = i + 1
+    if seg_start < text.len():
+        out = out ++ text.slice(seg_start as i64, text.len())
     out
 
 fn comp_resolve_command_file(ctx: &ActionCtx, capture_dir: &str, path: &str) -> str:
