@@ -174,13 +174,16 @@ fn add_compiler_layer_targets(out0: Build, ctx: &BuildCtx, stage_name: &str, com
         var t = target_new(.Action, build_owned_text(tname), "").output(prefix ++ ".o")
         t.action = run_compiler_layer_build_action
         t = t.compiler(compiler_bin)
-        t = t.input(build_owned_text(compiler_bin))
-        t = t.dep(build_owned_text(compiler_dep))
+        if compiler_bin != "seed":
+            t = t.input(build_owned_text(compiler_bin))
+        if compiler_dep.len() > 0:
+            t = t.dep(build_owned_text(compiler_dep))
         t = t.dep(build_owned_text(runtime_dep))
         t = t.dep("compiler-layer-roots")
         t = t.input(build_owned_text(root_path))
         t = t.input(runtime_root ++ "/.producer")
-        t = t.input(runtime_root ++ "/rt.wi").input(runtime_root ++ "/rt.manifest")
+        if stage_name != "stage1":
+            t = t.input(runtime_root ++ "/rt.wi").input(runtime_root ++ "/rt.manifest")
         t = t.arg("compiler=" ++ compiler_bin)
         t = t.arg("name=" ++ layer.name)
         t = t.arg("tree-root=" ++ layer.root)
@@ -4185,13 +4188,18 @@ pub fn build(ctx: BuildCtx) -> Build:
     llvm_link_metadata = llvm_link_metadata.dep("clang-bridge-object")
     out = out.add_target(llvm_link_metadata)
 
+    // #684 Phase 3: per-layer separate compilation for stage1 (:dev, by seed).
+    out = out.add_target(compiler_layer_roots_target())
+    let stage1_no_corpora = []
+    out = add_compiler_layer_targets(out, &ctx, "stage1", "seed", "prepare-bootstrap-link-root", "out/bootstrap-lib", "bootstrap-runtime-producer", &stage1_no_corpora)
+
     var stage1 = target_new(.Action, "stage1", "").output(bootstrap_compiler_bin("with-stage1"))
     stage1 = target_with_dsym(stage1, &ctx, bootstrap_compiler_bin("with-stage1"))
     stage1.action = run_with_compiler_build_action
     stage1 = stage1.compiler("seed")
     stage1 = stage1.dep("sdk-clang-main")
     stage1 = stage1.input("out/gen/main.with")
-    stage1 = target_with_compiler_source_inputs(stage1, ctx)
+    stage1 = target_with_compiler_layer_bundles(stage1, &ctx, "stage1")
     stage1 = stage1.arg("-O1")
     stage1 = stage1.extra_output("out/command/stage1")
     stage1 = stage1.extra_output("out/.build-state/seed-input.json")
@@ -4264,7 +4272,6 @@ pub fn build(ctx: BuildCtx) -> Build:
 
     // #684 Phase 2: per-layer separate compilation for stage2 (by with-stage1)
     // and stage3/link-compiler (by with-stage2).
-    out = out.add_target(compiler_layer_roots_target())
     out = add_compiler_layer_targets(out, &ctx, "stage2", bootstrap_compiler_bin("with-stage1"), "stage1", "out/bootstrap/lib", "stage1-runtime", &corpus_plans)
     out = add_compiler_layer_targets(out, &ctx, "stage3", stage_compiler_bin("with-stage2"), "stage2", "out/lib", "runtime-producer", &corpus_plans)
 

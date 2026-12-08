@@ -161,7 +161,9 @@ pub fn compiler_layer_non_driver_modules() -> List[str]:
     cl_split_csv("Check.with,Diag.with,Migrate.with,MirOpt.with,MirValidationTests.with,Scaffold.with,Types.with,UnitReturnReview.with,bootstrap_main.with,compiler/BootstrapCompilation.with,compiler/foundation/Arena.with,compiler/foundation/Diagnostic.with,compiler/foundation/DiagnosticRender.with,compiler/foundation/Mod.with,compiler/foundation/Source.with,compiler/foundation/SourceMap.with,compiler/foundation/Span.with")
 
 pub fn compiler_layer_dir(stage_name: &str) -> str:
-    if stage_name == "stage3": "out/stage/compiler-layers-stage3" else: "out/stage/compiler-layers"
+    if stage_name == "stage3": "out/stage/compiler-layers-stage3"
+    else if stage_name == "stage1": "out/bootstrap/compiler-layers"
+    else: "out/stage/compiler-layers"
 
 pub fn compiler_layer_subdir(stage_name: &str, layer_name: &str) -> str:
     compiler_layer_dir(stage_name) ++ "/" ++ layer_name
@@ -268,8 +270,13 @@ pub fn run_compiler_layer_build_action(ctx: ActionCtx) -> i32:
     let tmp_obj = tmp_dir ++ "/" ++ name ++ ".o"
     let tmp_wi = tmp_dir ++ "/" ++ name ++ ".wi"
     let tmp_manifest = tmp_dir ++ "/" ++ name ++ ".manifest"
+    let compiler_cmd = if compiler == "seed":
+        let resolved = compiler_resolve_seed(ctx)
+        if resolved == "with": "with" else: cl_abs(root, resolved)
+    else:
+        cl_abs(root, compiler)
     let argv = [
-        cl_abs(root, compiler),
+        compiler_cmd,
         "build",
         cl_abs(root, root_path),
         "--emit-obj",
