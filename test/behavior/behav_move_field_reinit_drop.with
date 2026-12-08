@@ -1,0 +1,97 @@
+//! expect-stdout: ok
+
+var g_drops: i32 = 0
+
+type Token:
+    id: i32
+
+impl Drop for Token:
+    move fn drop():
+        if id != 0:
+            g_drops = g_drops + 1
+
+type Holder:
+    tok: Token
+    label: str
+
+extend Holder:
+    mut fn replace_tok(new_id: i32):
+        tok = Token { id: new_id }
+
+    mut fn replace_label(s: str):
+        label = s
+
+    fn inspect_label() -> i64:
+        label.len()
+
+    mut fn scoped_restore(n: i32):
+        let saved_tok = move self.tok
+        let saved_lbl = move self.label
+        replace_tok(n)
+        replace_label(f"temp-{n}-payload-0123456789")
+        tok = saved_tok
+        label = saved_lbl
+
+    mut fn scoped_no_reinit():
+        let saved_tok = move self.tok
+        let saved_lbl = move self.label
+        let _ = inspect_label()
+        tok = saved_tok
+        label = saved_lbl
+
+fn mutate_via_mut_param(mut h: Holder, n: i32):
+    h.tok = Token { id: n }
+    h.label = f"ref-{n}-payload-0123456789"
+
+fn test_mut_self_save_reinit_restore():
+    g_drops = 0
+    let before = g_drops
+    var h = Holder { tok: Token { id: 1 }, label: f"init-{1}-0123456789" }
+    h.scoped_restore(2)
+    // Token(2) must have been dropped when `tok = saved_tok` overwrote it.
+    assert(g_drops == before + 1)
+    assert(h.tok.id == 1)
+    assert(h.label == "init-1-0123456789")
+
+fn test_mut_self_no_reinit_no_double_drop():
+    g_drops = 0
+    var h = Holder { tok: Token { id: 10 }, label: f"keep-{10}-0123456789" }
+    h.scoped_no_reinit()
+    // Blanked slot was never re-initialized; restore must not double-drop.
+    assert(g_drops == 0)
+    assert(h.tok.id == 10)
+    assert(h.label == "keep-10-0123456789")
+
+fn test_local_scope_exit_after_reinit():
+    g_drops = 0
+    if true:
+        var h = Holder { tok: Token { id: 3 }, label: f"a-{3}-0123456789" }
+        let saved_tok = move h.tok
+        let saved_lbl = move h.label
+        h.replace_tok(4)
+        h.replace_label(f"b-{4}-0123456789")
+        assert(saved_tok.id == 3)
+        assert(saved_lbl == "a-3-0123456789")
+    // Both Token(3) (saved_tok) and Token(4) (re-initialized h.tok) drop.
+    assert(g_drops == 2)
+
+fn test_mut_param_reinit():
+    g_drops = 0
+    if true:
+        var h = Holder { tok: Token { id: 5 }, label: f"x-{5}-0123456789" }
+        let saved_tok = move h.tok
+        let saved_lbl = move h.label
+        mutate_via_mut_param(h, 6)
+        h.tok = saved_tok
+        h.label = saved_lbl
+        assert(g_drops == 1)
+    assert(g_drops == 2)
+
+fn main():
+    test_mut_self_save_reinit_restore()
+    assert(g_drops == 2)
+    test_mut_self_no_reinit_no_double_drop()
+    assert(g_drops == 1)
+    test_local_scope_exit_after_reinit()
+    test_mut_param_reinit()
+    print("ok")

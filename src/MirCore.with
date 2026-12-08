@@ -1522,6 +1522,49 @@ impl MirDropStateMap:
         else if kind == RvalueKind.RK_SLICE:
             note_operand(keys, body, d1)
             note_operand(keys, body, d2)
+        else if kind == RvalueKind.RK_REF and d0 == BorrowKind.EXCLUSIVE:
+            promote_reset_children_for_place(keys, body, d1)
+
+    // A call taking a place (such as `mut self`) or an exclusive borrow may
+    // re-initialize any blanked (Reset) field inside it; Reset joined with
+    // Init is Init, so drop-state reflects the possible live value.
+    mut fn promote_reset_children_for_place(keys: &MirDropStateKeys, body: &MirBody, place_id: i32):
+        if place_id < 0 or place_id >= keys.place_key.len():
+            return
+        let id: i32 = keys.place_key[place_id]
+        let base: i32 = keys.base_local[id]
+        if base < 0 or base >= keys.child_starts.len() - 1:
+            return
+        if body.place_proj_counts[place_id] == 0:
+            for i in keys.child_starts[base]..keys.child_starts[base + 1]:
+                let child: i32 = keys.children[i]
+                if get(keys, child) == MirDropState.Reset:
+                    set(keys, child, MirDropState.Init)
+            return
+        if get(keys, id) == MirDropState.Reset:
+            set(keys, id, MirDropState.Init)
+        for i in keys.child_starts[base]..keys.child_starts[base + 1]:
+            let child: i32 = keys.children[i]
+            if child != id and get(keys, child) == MirDropState.Reset and mir_drop_state_key_is_descendant(keys.names[child], keys.names[id]):
+                set(keys, child, MirDropState.Init)
+
+    mut fn promote_reset_children_after_call(keys: &MirDropStateKeys, body: &MirBody, args_id: i32):
+        var li: isize = 0
+        for is_g in body.local_is_global:
+            if is_g != 0 and li < keys.child_starts.len() - 1:
+                for ci in keys.child_starts[li]..keys.child_starts[li + 1]:
+                    let child: i32 = keys.children[ci]
+                    if get(keys, child) == MirDropState.Reset:
+                        set(keys, child, MirDropState.Init)
+            li = li + 1
+        if args_id < 0 or args_id >= body.call_arg_starts.len():
+            return
+        let start: i32 = body.call_arg_starts[args_id]
+        let count: i32 = body.call_arg_counts[args_id]
+        for ai in 0..count:
+            let op: i32 = body.call_arg_operands[start + ai]
+            if op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_COPY:
+                promote_reset_children_for_place(keys, body, body.operand_d0[op])
 
     mut fn transfer_stmt(keys: &MirDropStateKeys, body: &MirBody, stmt_id: i32):
         let kind = body.stmt_kind(stmt_id)
@@ -1564,6 +1607,7 @@ impl MirDropStateMap:
         else if kind == TermKind.TK_CALL:
             note_operand(keys, body, d0)
             note_call_args(keys, body, d1)
+            promote_reset_children_after_call(keys, body, d1)
             mark_place(keys, body, d2, MirDropState.Init)
         else if kind == TermKind.TK_DROP_AND_GOTO:
             mark_place(keys, body, d0, MirDropState.Uninit)
