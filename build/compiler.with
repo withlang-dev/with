@@ -2939,7 +2939,8 @@ pub fn comp_patch_version_binary(ctx: &ActionCtx, input_path: &str, output_path:
     for off in s_offs:
         patches.push(CompStampPatch { off, rep: self_id ++ "\0" })
     // Select patches in ascending byte-offset order without list-index
-    // assignment (comptime evaluation supports `.push()` on Lists, not `list[i] = ...`).
+    // assignment so pre-#3826 cold-CI bootstrap drivers (e.g. nightly-20261204)
+    // can evaluate `:seed` in comptime.
     var sorted = []
     var last_off: i64 = -1
     var emitted = 0

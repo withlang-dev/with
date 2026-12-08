@@ -273,14 +273,6 @@ jobs:
             echo "WITH_VERSION=$src" >> "$GITHUB_ENV"
           fi
 
-      - name: Bootstrap verified seed
-        uses: ./.github/actions/bootstrap-seed
-        with:
-          output: src/main
-
-      - name: Verify bootstrap seed version
-        run: src/main version
-
       - name: Fetch verified static LLVM SDK
         run: |
           set -euo pipefail
@@ -309,10 +301,19 @@ jobs:
           fi
           "$LLVM_PREFIX/bin/clang" --version
           "$LLVM_PREFIX/bin/cmake" --version
-          export PATH="$LLVM_PREFIX/bin:$PATH"
+          printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+
+      - name: Bootstrap verified seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main
+
+      - name: Verify bootstrap seed version
+        run: |
+          set -euo pipefail
+          src/main version
           symbol="$("$LLVM_PREFIX/bin/llvm-nm" -g "$LLVM_PREFIX/lib/libclang.a" | ./src/main -n 'if line.ends_with("clang_createIndex"): print(line)')"
           test -n "$symbol"
-          printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
 
       - name: Verify dependency graph
         env:
@@ -565,14 +566,6 @@ jobs:
             echo "WITH_VERSION=$src" >> "$GITHUB_ENV"
           fi
 
-      - name: Bootstrap verified seed
-        uses: ./.github/actions/bootstrap-seed
-        with:
-          output: src/main
-
-      - name: Verify bootstrap seed version
-        run: src/main version
-
       - name: Fetch verified static LLVM SDK
         run: |
           set -euo pipefail
@@ -601,10 +594,19 @@ jobs:
           fi
           "$LLVM_PREFIX/bin/clang" --version
           "$LLVM_PREFIX/bin/cmake" --version
-          export PATH="$LLVM_PREFIX/bin:$PATH"
+          printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+
+      - name: Bootstrap verified seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main
+
+      - name: Verify bootstrap seed version
+        run: |
+          set -euo pipefail
+          src/main version
           symbol="$("$LLVM_PREFIX/bin/llvm-nm" -g "$LLVM_PREFIX/lib/libclang.a" | ./src/main -n 'if line.ends_with("clang_createIndex"): print(line)')"
           test -n "$symbol"
-          printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
 
       - name: Verify dependency graph
         env:
@@ -846,14 +848,6 @@ jobs:
           test -f "$prefix/bin/lld-link.exe" || { echo "SDK lld-link.exe missing"; exit 1; }
           test -f "$prefix/libc/windows/include/stdio.h" || { echo "SDK C runtime missing"; exit 1; }
 
-      - name: Bootstrap verified Windows seed
-        uses: ./.github/actions/bootstrap-seed
-        with:
-          output: src/main.exe
-
-      - name: Verify bootstrap seed version
-        run: ./src/main.exe version
-
       - name: Configure native toolchain env
         run: |
           set -euo pipefail
@@ -865,6 +859,14 @@ jobs:
           # The C runtime and every import library come from the SDK (#1915);
           # nothing here names Visual Studio or a Windows SDK.
           echo "$PWD/.deps/llvm-22.1.6-windows-x86_64-msvc/bin" >> "$GITHUB_PATH"
+
+      - name: Bootstrap verified Windows seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main.exe
+
+      - name: Verify bootstrap seed version
+        run: ./src/main.exe version
 
       - name: Build seed to release compiler
         run: ./src/main.exe build
