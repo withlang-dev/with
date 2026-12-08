@@ -3,12 +3,12 @@
 # Note: :bootstrap-regen-check verifies deterministic consistency with the
 # generating compiler, not independent verification. Independent trust comes
 # from :bootstrap-parity-check and stage2 == stage3 fixpoint convergence.
-source_commit_sha=04da13a75b9f26c2a503be84dc4b4d03c9a7f42c
+source_commit_sha=81c1e5f2cc065a97b4a688e85f233e302ce0abb5
 generating_compiler_version=v0.16.0.8
 generating_compiler_path=out/bootstrap/bin/with-stage1
-generating_compiler_sha256=44d927aa474858a805beb3dc959213ce03969ae6ce5127767af39f5b228c45bf
+generating_compiler_sha256=eeafeaa30781a9f0d30a37fb7468470be78f1bf0403871166cdafe01d6c1a63d
 wasm2c_generating_compiler_path=out/release/bin/with
-wasm2c_generating_compiler_sha256=825bc753d5078a731cb60177f69669284df7661402e2a9c56a639a42de68fd2d
+wasm2c_generating_compiler_sha256=01103a95241f4cfa32603f477fd490027ef843deb8419fff3bbba245b7e5bf7c
 build_host=Macos-aarch64
 build_target=wasm32
 build_config=with1.wasm: --target=wasm32 -O1 -g0 + --strip-custom (uncompressed raw wasm); wasm2c.c: tools/wasm2c.with --target=wasm32 -O1 -g0 -> --standalone (POSIX+Win32 C99 WASI)
@@ -16,7 +16,7 @@ sdk_asset=with-llvm-sdk-22.1.6-darwin-aarch64.tar.gz
 sdk_version=nightly-sdk-20261004-8b0595267bb0
 sdk_sha256=d3abcdfd6f6ccc8094929e4053a15c28c45d1672108d5755460cd51607bd9406
 sdk_llvm_version=clang version 22.1.6 (git@github.com:withlang-dev/with.git 8cc883a7d7f323b3d710775b3ddbbd8c6af0aa5a)
-bootstrap_wasm2c_c_bytes=2549280
-bootstrap_wasm2c_c_sha256=8d0f954f0b3d3974ab2b85304a8000aa3514aa38c598b5d00cdff499703b521d
-bootstrap_with1_wasm_bytes=13094086
-bootstrap_with1_wasm_sha256=f16eced6734ccaf186317ba515e66fa12f24f89b231b839a4bd8129bfebbe1a0
+bootstrap_wasm2c_c_bytes=2626175
+bootstrap_wasm2c_c_sha256=41bdab2389301bc5b88400de4acb8b3490f04e0cd72f022e681cd2ea55e4ed83
+bootstrap_with1_wasm_bytes=13935050
+bootstrap_with1_wasm_sha256=549193e86fb7ee911a527206b13d4b1295ddb6893a0bde47342b9f38e09b30f4

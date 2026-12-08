@@ -1,4 +1,4 @@
-//! expect-check-fail: expected
+//! expect-check-fail: return type mismatch
 // Regression test: returning a tuple whose element does not match the demanded
 // tuple element type must fail type checking rather than silently adopting the
 // expected tuple type.
