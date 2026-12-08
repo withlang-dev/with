@@ -2888,7 +2888,7 @@ impl Sema:
                 args.push(arg_ty)
             if not validate_generic_arity(base_sym, base_tid, args, node): return 0
             // `as i32`: the pinned seed predates D183's range-checked narrowing.
-            return ensure_generic_inst_type_for_template(base_sym, base_tid, args, args.len() as i32) as i32
+            return ensure_generic_inst_type_for_template(base_sym, base_tid, args, args.len()) as i32
         if kind == NodeKind.NK_INDEX:
             let base = ast.get_data0(node as NodeId)
             if ast.kind(base as NodeId) != NodeKind.NK_IDENT:
@@ -21715,7 +21715,7 @@ impl Sema:
     // contract says `runs no threads` or `preserves domain D`; otherwise the
     // call is raw. A thread domain's state is each thread's own. The
     // rendering's own call of the C function is not the program's.
-    mut fn note_domain_writer_call(fx: i32, call_node: i32):
+    mut fn note_domain_writer_call(fx: isize, call_node: i32):
         if current_file_is_generated("<facade "): return
         for domain in facade_call_effects[fx].touch_domains:
             if pool_resolve(facade_domain_list[domain].kind) != "process" or not facade_domain_is_viewed(domain): continue
@@ -21982,7 +21982,7 @@ impl Sema:
     // (emit_facade_invalidated_view_error). A binding that holds a resource
     // — a dependent child, a reference to the resource — is not a view of
     // its memory and is left alone (§27 is lifetime, not invalidation).
-    mut fn facade_apply_call_touches(fx: i32, call_node: i32, sig_idx: i32, param_offset: i32, recv_node: i32, extra_start: i32, arg_count: i32, has_resolved: bool):
+    mut fn facade_apply_call_touches(fx: isize, call_node: i32, sig_idx: i32, param_offset: i32, recv_node: i32, extra_start: i32, arg_count: i32, has_resolved: bool):
         let mask = facade_call_effects[fx].touch_params
         let param_count = sig_get_param_count(sig_idx)
         for pi in 0..param_count:
@@ -22023,7 +22023,7 @@ impl Sema:
             let d: i32 = facade_call_effects[fx].touch_domains[di]
             facade_poison_foreign_views(facade_domain_list[d].origin_sym, call_node, fx, -1)
 
-    mut fn facade_poison_foreign_views(origin_sym: i32, call_node: i32, fx: i32, pi: i32):
+    mut fn facade_poison_foreign_views(origin_sym: i32, call_node: i32, fx: isize, pi: i32):
         if origin_sym == 0:
             return
         for bi in 0..bind_names.len():
@@ -29208,7 +29208,7 @@ impl Sema:
                         for ci in rest..rest + elem_count - (t_count - 1):
                             covered.push(pattern_child_subject_type(subject_type, type_extra[(elem_start + ci)]))
                         // Nothing covered binds `()` (§4.8 unit), typed like `()` itself.
-                        let rest_ty = if covered.len() == 0: ty_void as i32 else: ensure_tuple_type(covered, covered.len() as i32) as i32
+                        let rest_ty = if covered.len() == 0: ty_void as i32 else: ensure_tuple_type(covered, covered.len()) as i32
                         typed_expr_types.insert(elem_pat, rest_ty)
                         typed_binding_types.insert(elem_pat, rest_ty)
                         scope_put_at(rest_name, rest_ty, pattern_bind_mut, elem_pat)
@@ -35211,7 +35211,7 @@ impl Sema:
                 if get_type_kind(tuple) != TypeKind.TY_TUPLE or pos >= get_type_d1(tuple): continue
                 let elems: List[i32] = []
                 for ei in 0..get_type_d1(tuple): elems.push(if ei == pos: want else: type_extra[get_type_d0(tuple) + ei])
-                elem = ensure_tuple_type(elems, elems.len() as i32) as i32
+                elem = ensure_tuple_type(elems, elems.len()) as i32
             let args: List[i32] = []
             args.push(elem)
             let decided = ensure_generic_inst_type(syms.list, args, 1) as i32

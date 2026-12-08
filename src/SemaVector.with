@@ -47,7 +47,7 @@ impl Sema:
                 let n = total / w
                 register_prim(f"m{w}x{n}", mask_type(w, n))
 
-    mut fn vector_type(lane: i32, n: i32) -> i32: ensure_exact_type(TypeKind.TY_VECTOR, lane, n, 0) as i32
+    mut fn vector_type(lane: i32, n: isize) -> i32: ensure_exact_type(TypeKind.TY_VECTOR, lane, n, 0) as i32
 
     mut fn mask_type(w: i32, n: i32) -> i32: ensure_exact_type(TypeKind.TY_MASK, w, n, 0) as i32
 
@@ -489,13 +489,13 @@ impl Sema:
                 return 0
         vector_swizzles.insert(node, lanes)
         let lane_ty = vector_lane_type(recv_ty)
-        let out = if name.len() == 1: lane_ty else: vector_type(lane_ty, name.len() as i32)
+        let out = if name.len() == 1: lane_ty else: vector_type(lane_ty, name.len())
         record_vector_op(node, VectorOp.SWIZZLE, out)
 
     // How many lanes the swizzle at `node` names (0 when none).
-    fn vector_swizzle_width(node: i32) -> i32:
+    fn vector_swizzle_width(node: i32) -> isize:
         if not vector_swizzles.contains(node): return 0
-        vector_swizzles.get(node).unwrap().len() as i32
+        vector_swizzles.get(node).unwrap().len()
 
     // `v[i]`: lane i, a value of the lane type. A constant index is checked
     // here (§4.3a's array rule); a runtime one panics out of range.

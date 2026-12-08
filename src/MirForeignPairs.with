@@ -51,7 +51,7 @@ type PairsStepSite {
     bb: i32,
     stmt: i32,       // the statement, or -1 for the block's terminator
     key: i32,        // the place key the report names
-    op: i32,         // the FacadePairOp index, or -1
+    op: isize,         // the FacadePairOp index, or -1
 }
 impl Copy for PairsStepSite
 
@@ -95,7 +95,7 @@ fn pairs_block(action: i32, ty: i32, origin: i32, guard: i32, can_fail: bool, in
 
 // D194: a retained pointer setter holds `origin` under `slot`; any pair
 // operation may release the slots its contract lists (`until`).
-fn pairs_retain_block(slot: i32, origin: i32, guard: i32, releases: i64, invokes: bool):
+fn pairs_retain_block(slot: isize, origin: i32, guard: i32, releases: i64, invokes: bool):
     ForeignPairBlock { action: FOREIGN_PAIR_RETAIN, ty: 0, origin, guard, can_fail: false, preserves_on_failure: false, invokes, slot, releases }
 
 // A release by an operation with a status (`ok`) is decided on the branch
@@ -112,7 +112,7 @@ fn pairs_keep(): pairs_block(FOREIGN_PAIR_KEEP, 0, -1, -1, false, false)
 fn pairs_step(action: i32, place: i32, source: i32, block: ForeignPairBlock) -> ForeignPairStep:
     ForeignPairStep { action, place, source, contract: block }
 
-fn pairs_site(kind: PairsSiteKind, bb: i32, stmt: i32, key: i32, op: i32) -> PairsStepSite:
+fn pairs_site(kind: PairsSiteKind, bb: i32, stmt: i32, key: i32, op: isize) -> PairsStepSite:
     PairsStepSite { kind, bb, stmt, key, op }
 
 // The value a switch's `otherwise` arm stands for when the switch is on a
@@ -126,6 +126,8 @@ fn pairs_switch_otherwise_value(body: &MirBody, table: i32) -> i64:
     (has_zero) as i32
 
 fn pairs_list_i32(count: i32, value: i32): [value for _ in 0..count]
+
+fn pairs_list_isize(count: i32, value: isize): [value for _ in 0..count]
 
 fn pairs_list_i64(count: isize, value: i64): [value for _ in 0..count]
 
@@ -143,7 +145,7 @@ type PairsBody {
     keys: MirDropStateKeys,
     // Per key: the pair resource an owned place is, or -1; 1 when the key
     // is a reference to one.
-    key_resource: List[i32],
+    key_resource: List[isize],
     // A projection through a reference local (`(*h).x`, the receiver of a
     // call on `h: &Handle`) is that local: its key, or -1.
     key_alias: List[i32],
@@ -182,7 +184,7 @@ type PairsBody {
 fn pairs_body_new(body: &MirBody) -> PairsBody:
     let keys = mir_drop_state_keys_new(body)
     let width = keys.len() as i32
-    PairsBody { keys: keys, key_resource: pairs_list_i32(width, -1), key_alias: pairs_list_i32(width, -1), key_is_ref: pairs_list_i32(width, 0), ref_origin: pairs_list_i32(width, -2), origin_key: pairs_list_i32(width, 0), origin_is_resource: pairs_list_i32(width, 0), origin_bb: pairs_list_i32(width, -1), guard_alias: pairs_list_i32(width, -1), guard_ok: pairs_list_i64(width, -1), guard_err: pairs_list_i64(width, -1), cond_guard: pairs_list_i32(width, -1), cond_is_eq: pairs_list_i32(width, 1), steps: [], sites: [], starts: [], counts: [], edges: [] }
+    PairsBody { keys: keys, key_resource: pairs_list_isize(width, -1), key_alias: pairs_list_i32(width, -1), key_is_ref: pairs_list_i32(width, 0), ref_origin: pairs_list_i32(width, -2), origin_key: pairs_list_i32(width, 0), origin_is_resource: pairs_list_i32(width, 0), origin_bb: pairs_list_i32(width, -1), guard_alias: pairs_list_i32(width, -1), guard_ok: pairs_list_i64(width, -1), guard_err: pairs_list_i64(width, -1), cond_guard: pairs_list_i32(width, -1), cond_is_eq: pairs_list_i32(width, 1), steps: [], sites: [], starts: [], counts: [], edges: [] }
 
 impl PairsBody:
     fn width(): key_resource.len()
@@ -208,7 +210,7 @@ impl PairsBody:
         "this value"
 
     fn resource_name(sema: &Sema, key: i32) -> str:
-        var ri: i32 = -1
+        var ri: isize = -1
         if key >= 0 and key < width():
             ri = key_resource[key]
             if ri < 0 and is_ref(key) and ref_origin[key] >= 0: ri = key_resource[ref_origin[key]]
@@ -709,7 +711,7 @@ fn pairs_site_span(ast: &AstPool, body: &MirBody, pb: &PairsBody, site: PairsSte
     if start < 0: start = 0
     (start, start + 1)
 
-fn pairs_op_name(sema: &Sema, op: i32) -> str:
+fn pairs_op_name(sema: &Sema, op: isize) -> str:
     if op < 0:
         return "destroying it"
     sema.facade_pair_op_display(op)

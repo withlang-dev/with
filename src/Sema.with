@@ -682,7 +682,7 @@ enum FacadeVariadicKind:
 type ForeignVariadicSlot {
     case_index: i32,
     clause: i32,
-    resource: i32,
+    resource: isize,
     retainer_param: i32,
     callback_type: i32,       // resolved C callable type, or 0 for retained data
     callback_userdata: i32,   // argument within that callable, or -1
@@ -714,7 +714,7 @@ enum FacadeRetainedForm:
 // (-1: none typed), for the checks the rendered generic method cannot state
 // itself: the userdata type is Send and Sync under `callback_thread any`.
 type FacadeCallbackMethod {
-    contract: i32,
+    contract: isize,
     receiver_params: i32,
     userdata_param: i32,
     callback_param: i32,
@@ -753,10 +753,10 @@ type ContractPreserve { facade: i32, domain: i32 }
 // facade_note_pair_op_sig). MIR proves the pair's state per place along
 // every path (MirForeignPairs.with); Sema decides what each call means.
 type FacadePairOp {
-    contract: i32,      // foreign_contracts index
-    resource: i32,      // facade_resources index
+    contract: isize,      // foreign_contracts index
+    resource: isize,      // facade_resources index
     action: i32,        // FOREIGN_PAIR_CALLBACK / _USERDATA / _RESET / _DESTROY / _INVOKE (ForeignPairState.with)
-    slot: i32,          // the contract's variadic slot a callback or userdata setter serves, the case index a retained pointer setter holds under (D194), or -1
+    slot: isize,          // the contract's variadic slot a callback or userdata setter serves, the case index a retained pointer setter holds under (D194), or -1
     userdata_tid: i32,  // the concrete `U` a setter installs (the specialization's), or 0
     guard_ok: i64,      // the setter's success status (`ok CONST` on the operation), or -1: uninterpreted
     invokes: i32,       // 1 unless the operation is `callbacks none`
@@ -802,10 +802,10 @@ type FacadeDomain {
 type FacadeCallEffect {
     sig: i32,
     fn_sym: i32,             // the C function (its facade fn item is `contract`)
-    contract: i32,           // foreign_contracts index, or -1
+    contract: isize,           // foreign_contracts index, or -1
     touch_params: i32,
     touch_domains: List[i32], // facade_domain_list indices
-    borrow_domain: i32,      // facade_domain_list index, or -1
+    borrow_domain: isize,      // facade_domain_list index, or -1
     borrow_params: List[i32], // #3022 / D187: a presented call's origin parameters (`from param N` / `from params N, M`)
     // A producer sig's C parameter per presented one (its out slot gone, an
     // init's preinit parameters ahead), as the mask was projected; empty for
@@ -2324,9 +2324,9 @@ type Sema {
     fn_callable_values: HashMap[i32, i32, Minted],
 
     // D51 stage 2: facade facts (SemaContract.with).
-    facade_resource_index: HashMap[i32, i32, Minted],   // resource sym -> facade_resources index
+    facade_resource_index: HashMap[i32, isize, Minted],   // resource sym -> facade_resources index
     facade_resources: List[FacadeResource],
-    foreign_contract_index: HashMap[i32, i32, Minted],  // fn sym -> foreign_contracts index
+    foreign_contract_index: HashMap[i32, isize, Minted],  // fn sym -> foreign_contracts index
     foreign_contracts: List[ForeignContract],
     facade_domains: HashMap[i32, i32, Minted],          // domain sym -> kind sym
     facade_program_domains: HashMap[i32, i32, Minted],  // the domains a program facade declares (D30)
@@ -2339,11 +2339,11 @@ type Sema {
     // records the call and the parameter or domain it came through, for
     // the diagnostic at its next use.
     facade_domain_list: List[FacadeDomain],
-    facade_domain_index: HashMap[i32, i32, Minted],     // domain sym -> facade_domain_list index
-    facade_domain_origin_index: HashMap[i32, i32, Minted], // origin sym -> facade_domain_list index
+    facade_domain_index: HashMap[i32, isize, Minted],     // domain sym -> facade_domain_list index
+    facade_domain_origin_index: HashMap[i32, isize, Minted], // origin sym -> facade_domain_list index
     facade_call_effects: List[FacadeCallEffect],
-    facade_call_effect_index: HashMap[i32, i32, Minted],   // sig -> facade_call_effects index
-    facade_touch_nodes: HashMap[i32, i32, Minted],         // call node -> facade_call_effects index
+    facade_call_effect_index: HashMap[i32, isize, Minted],   // sig -> facade_call_effects index
+    facade_touch_nodes: HashMap[i32, isize, Minted],         // call node -> facade_call_effects index
     facade_touch_hit_params: HashMap[i32, i32, Minted],    // poisoned view sym -> the parameter the origin came through (-1: a domain)
     // D134: facade facts for methods of the generic `BorrowedR[Origin]`
     // impl, keyed by the method's effective name ("BorrowedR.m"); a generic
@@ -2353,9 +2353,9 @@ type Sema {
     fgp_next: List[isize],
     fgp_kind: List[i32],                           // 1 call effect, 2 view of param, 3 view through param
     fgp_fn_sym: List[i32],
-    fgp_ci: List[i32],
+    fgp_ci: List[isize],
     fgp_mask: List[i32],
-    fgp_borrow: List[i32],
+    fgp_borrow: List[isize],
     fgp_param: List[i32],
     fgp_domains: List[str],                        // the touched domains, `,`-separated
     current_facade_sym: i32,                       // the `c facade` block being collected
@@ -2388,7 +2388,7 @@ type Sema {
     // selector's compile-time value (SemaContract.with facade_variadic_retarget;
     // SemaCheck.with check_method_call / check_call record the choice as the
     // call's resolution: comp_resolved, method_call_fields).
-    facade_variadic_ops: HashMap[str, i32],        // "Host.method" (hosted) or the presented free name -> foreign_contracts index
+    facade_variadic_ops: HashMap[str, isize],        // "Host.method" (hosted) or the presented free name -> foreign_contracts index
     facade_variadic_method_names: HashMap[i32, i32, Minted], // a hosted presented method's symbol -> 1 (the cheap pre-check)
     // §30 (spec §16.2b.6): ephemeral-storage errors whose ephemerality a
     // facade resource supplies, held until the facade facts exist
@@ -2411,14 +2411,14 @@ type Sema {
     // index_facade_callback_methods; SemaCheck.with consults them at generic
     // call sites).
     facade_callback_methods: List[FacadeCallbackMethod],
-    facade_callback_method_index: HashMap[i32, i32, Minted],   // the method's generic fn node -> facade_callback_methods index
+    facade_callback_method_index: HashMap[i32, isize, Minted],   // the method's generic fn node -> facade_callback_methods index
     facade_c_invoked_userdata: HashMap[i32, i32, Minted],      // §12.4/§16.2b.9: a callback method's concrete signature -> its userdata parameter (signature index), which C invokes through the callback any number of times
     facade_pair_ops: List[FacadePairOp],                // D66 #1652: per concrete signature (facade_pair_op_by_sig)
-    facade_pair_op_by_sig: HashMap[i32, i32, Minted],
+    facade_pair_op_by_sig: HashMap[i32, isize, Minted],
     facade_preserved_params: HashMap[i32, i32, Minted], // §16.2b.5 (#3120): presented sig -> param mask marked `preserves`
-    facade_pair_setter_contract: HashMap[i32, i32, Minted],    // a pair setter's generic fn node -> foreign_contracts index …
-    facade_pair_setter_case: HashMap[i32, i32, Minted],        // … and the case it renders (parallel)
-    facade_pair_resources: HashMap[i32, i32, Minted],          // resource type symbol -> facade_resources index, for resources with a callback pair
+    facade_pair_setter_contract: HashMap[i32, isize, Minted],    // a pair setter's generic fn node -> foreign_contracts index …
+    facade_pair_setter_case: HashMap[i32, isize, Minted],        // … and the case it renders (parallel)
+    facade_pair_resources: HashMap[i32, isize, Minted],          // resource type symbol -> facade_resources index, for resources with a callback pair
     facade_pair_retainers: HashMap[i32, i32, Minted],          // a local handed to a pair's userdata setter -> the resource local retaining it (§16.2b.9: alive while the resource is used)
     // D22 §13.6: field-access exprs whose base is a shared view and whose
     // field type is non-Copy — an owned demand on one is an error.
@@ -4745,18 +4745,18 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         contextual_join_decisions: [],
         contextual_join_arm_nodes: [],
         contextual_join_arm_origin_nodes: [],
-        facade_resource_index: sema_new_map_i32_i32(),
+        facade_resource_index: [:],
         facade_resources: [],
-        foreign_contract_index: sema_new_map_i32_i32(),
+        foreign_contract_index: [:],
         foreign_contracts: [],
         facade_domains: sema_new_map_i32_i32(),
         facade_program_domains: sema_new_map_i32_i32(),
         facade_domain_list: [],
-        facade_domain_index: sema_new_map_i32_i32(),
-        facade_domain_origin_index: sema_new_map_i32_i32(),
+        facade_domain_index: [:],
+        facade_domain_origin_index: [:],
         facade_call_effects: [],
-        facade_call_effect_index: sema_new_map_i32_i32(),
-        facade_touch_nodes: sema_new_map_i32_i32(),
+        facade_call_effect_index: [:],
+        facade_touch_nodes: [:],
         facade_touch_hit_params: sema_new_map_i32_i32(),
         facade_generic_pending: [:],
         fgp_next: [],
@@ -4789,14 +4789,14 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         facade_override_against: [],
         facade_override_proofs: [],
         facade_callback_methods: [],
-        facade_callback_method_index: sema_new_map_i32_i32(),
+        facade_callback_method_index: [:],
         facade_c_invoked_userdata: sema_new_map_i32_i32(),
         facade_pair_ops: [],
-        facade_pair_op_by_sig: sema_new_map_i32_i32(),
+        facade_pair_op_by_sig: [:],
         facade_preserved_params: sema_new_map_i32_i32(),
-        facade_pair_setter_contract: sema_new_map_i32_i32(),
-        facade_pair_setter_case: sema_new_map_i32_i32(),
-        facade_pair_resources: sema_new_map_i32_i32(),
+        facade_pair_setter_contract: [:],
+        facade_pair_setter_case: [:],
+        facade_pair_resources: [:],
         facade_pair_retainers: sema_new_map_i32_i32(),
         contextual_join_arm_types: [],
         contextual_join_arm_kinds: [],
@@ -7432,17 +7432,20 @@ impl Sema:
     mut fn freeze_symbols():
         symbols_frozen = 1
 
-    mut fn add_type(kind: i32, d0: i32, d1: i32, d2: i32) -> TypeId:
+    mut fn add_type(kind: i32, d0: isize, d1: isize, d2: isize) -> TypeId:
         if types_frozen != 0:
             sema_phase_bug("BUG: Sema.add_type called after freeze_types")
         let id = type_kinds.len() as i32
+        let d0_i32 = d0 as i32
+        let d1_i32 = d1 as i32
+        let d2_i32 = d2 as i32
         if kind == TypeKind.TY_GENERIC_INST and with_getenv_str("WITH_TRACE_INST").len() > 0:
-            with_eprint(f"[inst] add tid={id} base={pool_resolve_symbol(d0)} frozen={types_frozen}")
+            with_eprint(f"[inst] add tid={id} base={pool_resolve_symbol(d0_i32)} frozen={types_frozen}")
         type_kinds.push(kind)
-        type_d0.push(d0)
-        type_d1.push(d1)
-        type_d2.push(d2)
-        index_exact_type(id, kind, d0, d1, d2)
+        type_d0.push(d0_i32)
+        type_d1.push(d1_i32)
+        type_d2.push(d2_i32)
+        index_exact_type(id, kind, d0_i32, d1_i32, d2_i32)
         id as TypeId
 
     // Mark type tables as immutable. Any subsequent add_type will error.
@@ -7466,7 +7469,7 @@ impl Sema:
             ti = exact_type_cache_next[ti]
         0 as TypeId
 
-    mut fn ensure_exact_type(kind: i32, d0: i32, d1: i32, d2: i32) -> TypeId:
+    mut fn ensure_exact_type(kind: i32, d0: i32, d1: isize, d2: i32) -> TypeId:
         let existing = find_exact_type(kind, d0, d1, d2)
         if existing != 0:
             return existing
@@ -7486,13 +7489,13 @@ impl Sema:
                 return ti as TypeId
         0 as TypeId
 
-    mut fn ensure_tuple_type(elems: &List[i32], elem_count: i32) -> TypeId:
+    mut fn ensure_tuple_type(elems: &List[i32], elem_count: isize) -> TypeId:
         let existing = find_tuple_type(elems, elem_count)
         if existing != 0:
             return existing
         if types_frozen != 0:
             return 0 as TypeId
-        let te_start = type_extra.len() as i32
+        let te_start = type_extra.len()
         for ei in 0..elem_count:
             type_extra.push(elems[ei])
         add_type(TypeKind.TY_TUPLE, te_start, elem_count, 0)
@@ -7525,19 +7528,19 @@ impl Sema:
     fn find_extern_fn_type(params: &List[i32], param_count: i32, ret: TypeId) -> TypeId:
         find_fn_type_of_kind_u(TypeKind.TY_EXTERN_FN, params, param_count, ret, 0)
 
-    mut fn ensure_fn_type(params: &List[i32], param_count: i32, ret: TypeId) -> TypeId:
+    mut fn ensure_fn_type(params: &List[i32], param_count: isize, ret: TypeId) -> TypeId:
         ensure_callable_type(TypeKind.TY_FN, params, param_count, ret, 0)
 
-    mut fn ensure_extern_fn_type(params: &List[i32], param_count: i32, ret: TypeId) -> TypeId:
+    mut fn ensure_extern_fn_type(params: &List[i32], param_count: isize, ret: TypeId) -> TypeId:
         ensure_callable_type(TypeKind.TY_EXTERN_FN, params, param_count, ret, 0)
 
-    mut fn ensure_callable_type(kind: i32, params: &List[i32], param_count: i32, ret: TypeId, flags: i32) -> TypeId:
+    mut fn ensure_callable_type(kind: i32, params: &List[i32], param_count: isize, ret: TypeId, flags: i32) -> TypeId:
         let existing = find_fn_type_of_kind_u(kind, params, param_count, ret, flags)
         if existing != 0:
             return existing
         if types_frozen != 0:
             return 0 as TypeId
-        let te_start = type_extra.len() as i32
+        let te_start = type_extra.len()
         for pi in 0..param_count:
             type_extra.push(params[pi])
         let tid = add_type(kind, te_start, param_count, ret as i32)
@@ -7872,7 +7875,7 @@ impl Sema:
                 return ti as TypeId
         0 as TypeId
 
-    mut fn ensure_generic_inst_type_for_template(base_sym: i32, template_tid: i32, args: &List[i32], arg_count: i32) -> TypeId:
+    mut fn ensure_generic_inst_type_for_template(base_sym: i32, template_tid: i32, args: &List[i32], arg_count: isize) -> TypeId:
         let eff_base = if type_identity_names.contains(base_sym): type_identity_names.get(base_sym).unwrap() else: base_sym
         let eff_tpl_in = if template_tid > 0: template_tid else if type_identity_tids.contains(base_sym): type_identity_tids.get(base_sym).unwrap() else: 0
         let tpl = if eff_tpl_in > 0: resolve_alias(eff_tpl_in as TypeId) as i32 else: default_generic_template_tid(eff_base)
@@ -7883,7 +7886,7 @@ impl Sema:
             return existing
         if types_frozen != 0:
             return 0 as TypeId
-        let te_start = type_extra.len() as i32
+        let te_start = type_extra.len()
         for ai in 0..arg_count:
             type_extra.push(args[ai])
         let tid = add_type(TypeKind.TY_GENERIC_INST, eff_base, te_start, arg_count)
@@ -7896,7 +7899,7 @@ impl Sema:
     fn find_generic_inst_type(base_sym: i32, args: &List[i32], arg_count: isize) -> TypeId:
         find_generic_inst_type_for_template(base_sym, 0, args, arg_count)
 
-    mut fn ensure_generic_inst_type(base_sym: i32, args: &List[i32], arg_count: i32) -> TypeId:
+    mut fn ensure_generic_inst_type(base_sym: i32, args: &List[i32], arg_count: isize) -> TypeId:
         ensure_generic_inst_type_for_template(base_sym, 0, args, arg_count)
 
     // Look up an existing TypeKind.TY_GENERIC_INST(base_sym, [arg_tid]) in the cache.
@@ -10925,7 +10928,7 @@ impl Sema:
     // clause that would state preservation (§57).
     mut fn emit_facade_invalidated_view_error(view_sym: i32, origin_sym: i32, call_node: i32, binding_node: i32, use_node: i32):
         let view_name = pool_resolve(view_sym)
-        let fx: i32 = facade_touch_nodes.get(call_node).unwrap()
+        let fx = facade_touch_nodes.get(call_node).unwrap()
         let fname = pool_resolve(facade_call_effects[fx].fn_sym)
         let ci = facade_call_effects[fx].contract
         let pi: i32 = if facade_touch_hit_params.contains(view_sym): facade_touch_hit_params.get(view_sym).unwrap() else: -1
@@ -10933,7 +10936,7 @@ impl Sema:
         var origin_text = "`" ++ pool_resolve(origin_sym) ++ "`"
         var clause = f"preserves param {pi}"
         if is_domain:
-            let di: i32 = facade_domain_origin_index.get(origin_sym).unwrap()
+            let di = facade_domain_origin_index.get(origin_sym).unwrap()
             let dn = pool_resolve(facade_domain_list[di].name)
             origin_text = "foreign-state domain `" ++ dn ++ "`"
             clause = "preserves domain " ++ dn
