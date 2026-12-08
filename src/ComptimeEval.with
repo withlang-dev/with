@@ -2974,42 +2974,277 @@ impl ComptimeEvaluator:
         if note.len() > 0: return "'" ++ name ++ "' requires an explicit import (§18.1)" ++ note
         "symbol '" ++ name ++ "' is not visible from this module"
 
-    mut fn assign_value(sym: i32, value: ComptimeValue, node: i32) -> ComptimeControl:
-        let idx = lookup_slot_index(sym)
-        if idx < 0:
-            return fail(node, "assignment target is not available at comptime")
-        if slot_muts[idx] == 0:
-            return fail(node, "cannot assign to immutable variable")
-        update_slot_value(idx, value)
-        comptime_control_value(comptime_value_void(sema.ty_void as i32))
-
-    mut fn assign_struct_field_value(target: i32, value: &ComptimeValue, node: i32) -> ComptimeControl:
-        let base_node = ast.get_data0(target as NodeId)
-        let field_sym = ast.get_data1(target as NodeId)
-        let base_sym = binding_sym(base_node)
-        if base_sym == 0:
-            return fail(node, "comptime field assignment requires a local identifier receiver")
-        let idx = lookup_slot_index(base_sym)
-        if idx < 0:
-            return fail(node, "comptime field assignment target is not available")
-        // A `let` forbids rebinding its name, not a store into a field of its
-        // value (as `xs.push(…)` on a `let` already evaluates). Which places a
-        // field store may reach is Sema's answer (D65); it is not re-derived.
-        let base_value = comptime_value_clone(slot_values[idx])
-        if base_value.kind != ComptimeValueKind.CV_STRUCT:
-            return fail(node, "comptime field assignment requires a struct value")
-        let field_index = struct_field_index(base_value.type_id, field_sym)
-        if field_index < 0:
-            return fail(node, "unknown comptime struct field")
+    mut fn replace_extra_slot(base: &ComptimeValue, replace_idx: i64, value: &ComptimeValue) -> isize:
         let new_start = extra_values.len()
-        for fi in 0..base_value.extra_count:
-            if fi == field_index:
+        for i in 0..base.extra_count:
+            if i == replace_idx:
                 extra_values.push(comptime_value_clone(value))
             else:
-                extra_values.push(extra_value_at((base_value.extra_start + fi)))
-        let updated = comptime_value_struct(base_value.type_id, new_start, base_value.extra_count)
-        update_slot_value(idx, updated)
+                extra_values.push(extra_value_at(base.extra_start + i))
+        new_start
+
+    mut fn store_into_ident(tsym: i32, value: ComptimeValue, node: i32, require_mut_slot: bool) -> ComptimeControl:
+        let idx = lookup_slot_index(tsym)
+        if idx >= 0:
+            if require_mut_slot and slot_muts[idx] == 0:
+                return fail(node, "cannot assign to immutable variable")
+            update_slot_value(idx, value)
+            return comptime_control_value(comptime_value_void(sema.ty_void as i32))
+        // Implicit `self.field = val` inside mut methods (e.g. ListIter.next, Enumerated.next).
+        let self_idx = lookup_slot_index(pool.intern("self") as i32)
+        if self_idx >= 0:
+            let self_sig = deref_control(read_slot_value(self_idx, node), node)
+            if self_sig.kind != ComptimeControlKind.CTL_VALUE:
+                return self_sig
+            if self_sig.value.kind == ComptimeValueKind.CV_STRUCT:
+                let fi = struct_field_index(self_sig.value.type_id, tsym)
+                if fi >= 0:
+                    let new_start = replace_extra_slot(self_sig.value, fi, value)
+                    update_slot_value(self_idx, comptime_value_struct(self_sig.value.type_id, new_start, self_sig.value.extra_count))
+                    return comptime_control_value(comptime_value_void(sema.ty_void as i32))
+        fail(node, "assignment target is not available at comptime")
+
+    mut fn store_through_ptr(ptr: &ComptimeValue, elem_index: i64, value: &ComptimeValue, node: i32) -> ComptimeControl:
+        let pt_res = sema.resolve_alias(ptr.type_id as TypeId)
+        let elem_ty = if sema.get_type_kind(pt_res) == TypeKind.TY_PTR: sema.get_type_d0(pt_res) else: comptime_value_semantic_type(value)
+        let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 1
+        let off = arena_check_access(ptr.data0 + elem_index * es, ptr.prov_alloc, ptr.prov_op, es, "write", node)
+        if off < 0:
+            return comptime_control_error()
+        if not arena_store_value(ptr.prov_alloc, off, elem_ty, value, node):
+            return comptime_control_error()
         comptime_control_value(comptime_value_void(sema.ty_void as i32))
+
+    mut fn load_through_ptr(ptr: &ComptimeValue, elem_index: i64, fallback_node: i32, node: i32) -> ComptimeControl:
+        let pt_res = sema.resolve_alias(ptr.type_id as TypeId)
+        let elem_ty = if sema.get_type_kind(pt_res) == TypeKind.TY_PTR: sema.get_type_d0(pt_res) else: node_type_or(fallback_node, 0)
+        let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 1
+        let off = arena_check_access(ptr.data0 + elem_index * es, ptr.prov_alloc, ptr.prov_op, es, "read", node)
+        if off < 0:
+            return comptime_control_error()
+        arena_load_value(ptr.prov_alloc, off, elem_ty, node)
+
+    fn is_assignable_place(target: i32) -> bool:
+        var cur = target
+        while cur != 0:
+            let k = ast.kind(cur as NodeId)
+            if k == NodeKind.NK_GROUPED or k == NodeKind.NK_FIELD_ACCESS or k == NodeKind.NK_INDEX:
+                cur = ast.get_data0(cur as NodeId)
+            else:
+                break
+        if cur == 0:
+            return false
+        let rk = ast.kind(cur as NodeId)
+        if rk == NodeKind.NK_UNARY and ast.get_data0(cur as NodeId) == UnaryOp.UOP_DEREF:
+            return true
+        if rk == NodeKind.NK_IDENT:
+            let tsym = ast.get_data0(cur as NodeId)
+            if lookup_slot_index(tsym) >= 0:
+                return true
+            let self_idx = lookup_slot_index(pool.intern("self") as i32)
+            if self_idx >= 0 and slot_values[self_idx].kind == ComptimeValueKind.CV_STRUCT:
+                return struct_field_index(slot_values[self_idx].type_id, tsym) >= 0
+        false
+
+    mut fn assign_place(target: i32, value: ComptimeValue, node: i32, require_mut_slot: bool) -> ComptimeControl:
+        // Collect projection chain leaf-to-root, walk root-to-leaf evaluating
+        // each root and index expression once, then rebuild containers leaf-to-root.
+        let rev_kinds = []
+        let rev_nodes = []
+        let rev_args = []
+        var cur = target
+        while cur != 0:
+            let k = ast.kind(cur as NodeId)
+            if k == NodeKind.NK_GROUPED:
+                cur = ast.get_data0(cur as NodeId)
+            else if k == NodeKind.NK_FIELD_ACCESS:
+                rev_kinds.push(0)
+                rev_nodes.push(cur)
+                rev_args.push(ast.get_data1(cur as NodeId))
+                cur = ast.get_data0(cur as NodeId)
+            else if k == NodeKind.NK_INDEX:
+                rev_kinds.push(1)
+                rev_nodes.push(cur)
+                rev_args.push(ast.get_data1(cur as NodeId))
+                cur = ast.get_data0(cur as NodeId)
+            else:
+                break
+        if cur == 0:
+            return fail(node, "assignment target is not available at comptime")
+        let root = cur
+        let root_kind = ast.kind(root as NodeId)
+        let step_count = rev_kinds.len()
+
+        if step_count == 0:
+            if root_kind == NodeKind.NK_IDENT:
+                return store_into_ident(ast.get_data0(root as NodeId), value, node, require_mut_slot)
+            if root_kind == NodeKind.NK_UNARY and ast.get_data0(root as NodeId) == UnaryOp.UOP_DEREF:
+                let ptr_sig = deref_control(eval_expr(ast.get_data1(root as NodeId)), root)
+                if ptr_sig.kind != ComptimeControlKind.CTL_VALUE:
+                    return ptr_sig
+                if ptr_sig.value.kind != ComptimeValueKind.CV_PTR:
+                    return fail(node, "comptime dereference assignment requires a pointer")
+                return store_through_ptr(ptr_sig.value, 0, value, node)
+            return fail(node, "comptime assignment only supports local identifiers, struct fields, pointers, and indices")
+
+        let step_kinds = []
+        let step_nodes = []
+        let step_args = []
+        var ri = step_count - 1
+        while ri >= 0:
+            step_kinds.push(rev_kinds[ri])
+            step_nodes.push(rev_nodes[ri])
+            step_args.push(rev_args[ri])
+            ri -= 1
+
+        var root_is_deref = false
+        var root_ptr = comptime_value_invalid()
+        var cur_val = comptime_value_invalid()
+        if root_kind == NodeKind.NK_UNARY and ast.get_data0(root as NodeId) == UnaryOp.UOP_DEREF:
+            root_is_deref = true
+            let ptr_sig = deref_control(eval_expr(ast.get_data1(root as NodeId)), root)
+            if ptr_sig.kind != ComptimeControlKind.CTL_VALUE:
+                return ptr_sig
+            if ptr_sig.value.kind != ComptimeValueKind.CV_PTR:
+                return fail(node, "comptime dereference assignment requires a pointer")
+            root_ptr = ptr_sig.value
+            let loaded = load_through_ptr(root_ptr, 0, root, node)
+            if loaded.kind != ComptimeControlKind.CTL_VALUE:
+                return loaded
+            cur_val = loaded.value
+        else:
+            let root_sig = deref_control(eval_expr(root), root)
+            if root_sig.kind != ComptimeControlKind.CTL_VALUE:
+                return root_sig
+            cur_val = root_sig.value
+
+        let containers = []
+        let step_indices = []
+        for s in 0..step_count:
+            containers.push(comptime_value_clone(cur_val))
+            let s_node = step_nodes[s]
+            let s_arg = step_args[s]
+            if step_kinds[s] == 1:
+                let idx_sig = deref_control(eval_expr(s_arg), s_node)
+                if idx_sig.kind != ComptimeControlKind.CTL_VALUE:
+                    return idx_sig
+                if not comptime_value_is_intlike(idx_sig.value):
+                    return fail(node, "comptime index assignment requires an integer index")
+                let idx_val = comptime_value_intlike(idx_sig.value)
+                step_indices.push(idx_val)
+                if s + 1 < step_count:
+                    if cur_val.kind == ComptimeValueKind.CV_PTR:
+                        let loaded = load_through_ptr(cur_val, idx_val, s_node, node)
+                        if loaded.kind != ComptimeControlKind.CTL_VALUE:
+                            return loaded
+                        cur_val = loaded.value
+                    else if cur_val.kind == ComptimeValueKind.CV_LIST:
+                        let elem_sig = list_read_element(cur_val, idx_val, node)
+                        if elem_sig.kind != ComptimeControlKind.CTL_VALUE:
+                            return elem_sig
+                        cur_val = elem_sig.value
+                    else if cur_val.kind == ComptimeValueKind.CV_ARRAY or cur_val.kind == ComptimeValueKind.CV_TUPLE:
+                        if idx_val < 0 or idx_val >= cur_val.extra_count:
+                            return fail(node, "comptime index out of bounds")
+                        cur_val = extra_value_at(cur_val.extra_start + idx_val)
+                    else:
+                        return fail(node, "comptime index assignment requires a pointer, array, or list")
+            else:
+                step_indices.push(0)
+                if s + 1 < step_count:
+                    if cur_val.kind == ComptimeValueKind.CV_STRUCT:
+                        let fi = struct_field_index(cur_val.type_id, s_arg)
+                        if fi < 0:
+                            return fail(node, "unknown comptime struct field")
+                        cur_val = extra_value_at(cur_val.extra_start + fi)
+                    else if cur_val.kind == ComptimeValueKind.CV_TUPLE:
+                        let tidx = comptime_parse_i32_default(pool.resolve(s_arg as Symbol), -1)
+                        if tidx < 0 or tidx >= cur_val.extra_count:
+                            return fail(node, "unknown comptime tuple field")
+                        cur_val = extra_value_at(cur_val.extra_start + tidx)
+                    else if cur_val.kind == ComptimeValueKind.CV_LIST and pool.resolve(s_arg as Symbol) == "ptr":
+                        let mat = list_ensure_arena(cur_val, s_node)
+                        if mat.kind == ComptimeValueKind.CV_INVALID:
+                            return comptime_control_error()
+                        let alloc_id = mat.data1 as i32
+                        let elem_ty = arena_allocs[alloc_id - 1].elem_type
+                        let wb = write_back_mut_receiver(ast.get_data0(s_node as NodeId), comptime_value_clone(mat), s_node)
+                        if wb.kind != ComptimeControlKind.CTL_VALUE:
+                            return wb
+                        let ptr_ty = sema.ensure_exact_type(TypeKind.TY_PTR, elem_ty, 0, 0) as i32
+                        cur_val = comptime_value_ptr(ptr_ty, arena_allocs[alloc_id - 1].base_addr, alloc_id, 0)
+                    else:
+                        return fail(node, "comptime field assignment requires a struct value")
+
+        var updated = value
+        var s = step_count - 1
+        while s >= 0:
+            let base = comptime_value_clone(containers[s])
+            if step_kinds[s] == 1:
+                let idx_val = step_indices[s]
+                if base.kind == ComptimeValueKind.CV_PTR:
+                    return store_through_ptr(base, idx_val, updated, node)
+                else if base.kind == ComptimeValueKind.CV_LIST:
+                    if idx_val < 0 or idx_val >= base.extra_count:
+                        return fail(node, "comptime index out of bounds")
+                    if base.data1 > 0:
+                        let aid = base.data1 as i32
+                        let elem_ty = arena_allocs[aid - 1].elem_type
+                        let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 8
+                        if not arena_store_value(aid, idx_val * es, elem_ty, updated, node):
+                            return comptime_control_error()
+                        return comptime_control_value(comptime_value_void(sema.ty_void as i32))
+                    let new_start = replace_extra_slot(base, idx_val, updated)
+                    updated = comptime_value_list(base.type_id, new_start, base.extra_count)
+                else if base.kind == ComptimeValueKind.CV_ARRAY:
+                    if idx_val < 0 or idx_val >= base.extra_count:
+                        return fail(node, "comptime index out of bounds")
+                    let new_start = replace_extra_slot(base, idx_val, updated)
+                    updated = comptime_value_array(base.type_id, new_start, base.extra_count)
+                else if base.kind == ComptimeValueKind.CV_TUPLE:
+                    if idx_val < 0 or idx_val >= base.extra_count:
+                        return fail(node, "comptime index out of bounds")
+                    let new_start = replace_extra_slot(base, idx_val, updated)
+                    updated = comptime_value_tuple(base.type_id, new_start, base.extra_count)
+                else if base.kind == ComptimeValueKind.CV_BYTES:
+                    if idx_val < 0 or idx_val >= base.text.len():
+                        return fail(node, "comptime index out of bounds")
+                    if not comptime_value_is_intlike(updated):
+                        return fail(node, "comptime List[u8] index assignment requires an integer value")
+                    let byte_val = (comptime_value_intlike(updated) & 255) as i32
+                    let prefix = with_str_slice_ref(base.text, 0, idx_val)
+                    let suffix = with_str_slice_ref(base.text, idx_val + 1, base.text.len())
+                    if reserve_string_bytes(node, base.text.len()) == 0:
+                        return comptime_control_error()
+                    let new_text = with_str_concat_ref(with_str_concat_ref(prefix, with_str_from_byte(byte_val)), suffix)
+                    updated = comptime_value_bytes(base.type_id, new_text)
+                else:
+                    return fail(node, "comptime index assignment requires a pointer, array, or list")
+            else:
+                let field_sym = step_args[s]
+                if base.kind == ComptimeValueKind.CV_STRUCT:
+                    let fi = struct_field_index(base.type_id, field_sym)
+                    if fi < 0:
+                        return fail(node, "unknown comptime struct field")
+                    let new_start = replace_extra_slot(base, fi, updated)
+                    updated = comptime_value_struct(base.type_id, new_start, base.extra_count)
+                else if base.kind == ComptimeValueKind.CV_TUPLE:
+                    let tidx = comptime_parse_i32_default(pool.resolve(field_sym as Symbol), -1)
+                    if tidx < 0 or tidx >= base.extra_count:
+                        return fail(node, "unknown comptime tuple field")
+                    let new_start = replace_extra_slot(base, tidx, updated)
+                    updated = comptime_value_tuple(base.type_id, new_start, base.extra_count)
+                else:
+                    return fail(node, "comptime field assignment requires a struct value")
+            s -= 1
+
+        if root_is_deref:
+            return store_through_ptr(root_ptr, 0, updated, node)
+        if root_kind == NodeKind.NK_IDENT:
+            // A `let` forbids rebinding its name, not a store into a field or
+            // element of its value (D65).
+            return store_into_ident(ast.get_data0(root as NodeId), updated, node, false)
+        fail(node, "comptime assignment target is not an assignable place")
 
     fn find_module_let_decl(sym: i32) -> i32:
         var di = ast.decl_count() as i32 - 1
@@ -3108,34 +3343,18 @@ impl ComptimeEvaluator:
         copy_extra_slice(value.extra_start, value.extra_count * 2)
 
     mut fn rebind_collection_receiver(recv_node: i32, value: ComptimeValue, node: i32) -> ComptimeControl:
-        let sym = binding_sym(recv_node)
-        if sym != 0:
-            let idx = lookup_slot_index(sym)
-            if idx < 0:
-                return fail(node, "comptime collection mutation requires a local identifier receiver")
-            update_slot_value(idx, comptime_value_clone(value))
-            if pipeline_receiver_carrier_depth > 0:
-                return comptime_control_value(value)
-            return comptime_control_value(comptime_value_void(sema.ty_void as i32))
-        if ast.kind(recv_node as NodeId) == NodeKind.NK_FIELD_ACCESS:
-            let assigned = assign_struct_field_value(recv_node, value, node)
+        if is_assignable_place(recv_node):
+            let assigned = assign_place(recv_node, comptime_value_clone(value), node, false)
             if assigned.kind == ComptimeControlKind.CTL_VALUE and pipeline_receiver_carrier_depth > 0:
                 return comptime_control_value(value)
             return assigned
         if pipeline_receiver_carrier_depth > 0:
             return comptime_control_value(value)
-        fail(node, "comptime collection mutation requires a local identifier or field receiver")
+        fail(node, "comptime collection mutation requires an assignable place receiver")
 
     mut fn write_back_mut_receiver(recv_node: i32, value: ComptimeValue, node: i32) -> ComptimeControl:
-        let sym = binding_sym(recv_node)
-        if sym != 0:
-            let idx = lookup_slot_index(sym)
-            if idx < 0:
-                return fail(node, "comptime mut method receiver place is unavailable")
-            update_slot_value(idx, value)
-            return comptime_control_value(comptime_value_void(sema.ty_void as i32))
-        if ast.kind(recv_node as NodeId) == NodeKind.NK_FIELD_ACCESS:
-            return assign_struct_field_value(recv_node, value, node)
+        if is_assignable_place(recv_node):
+            return assign_place(recv_node, value, node, false)
         // An rvalue receiver is an ordinary statement temporary. It has no
         // outer binding to update, but D21 may still carry its final value to
         // the next Unit-mutator pipeline stage.
@@ -4654,6 +4873,13 @@ impl ComptimeEvaluator:
                 pass_recv = wrap_collection_ref(pass_recv, node)
                 if pass_recv.kind == ComptimeValueKind.CV_INVALID:
                     return comptime_control_error()
+            else if pass_recv.kind == ComptimeValueKind.CV_LIST and (mname == "as_ptr" or mname == "as_mut_ptr"):
+                pass_recv = list_ensure_arena(pass_recv, node)
+                if pass_recv.kind == ComptimeValueKind.CV_INVALID:
+                    return comptime_control_error()
+                let wb = write_back_mut_receiver(recv_node, comptime_value_clone(pass_recv), node)
+                if wb.kind != ComptimeControlKind.CTL_VALUE:
+                    return wb
         else if receiver_mode == ReceiverMode.Mut and pass_recv.kind == ComptimeValueKind.CV_REF:
             let deref_sig = deref_ref_value(pass_recv, node)
             if deref_sig.kind != ComptimeControlKind.CTL_VALUE:
@@ -7598,11 +7824,9 @@ impl ComptimeEvaluator:
                     return comptime_control_error()
                 let alloc_id = mat.data1 as i32
                 let elem_ty = arena_allocs[alloc_id - 1].elem_type
-                let base_sym = binding_sym(base)
-                if base_sym != 0:
-                    let bidx = lookup_slot_index(base_sym)
-                    if bidx >= 0 and slot_values[bidx].kind == ComptimeValueKind.CV_LIST:
-                        update_slot_value(bidx, comptime_value_clone(mat))
+                let wb = write_back_mut_receiver(base, comptime_value_clone(mat), node)
+                if wb.kind != ComptimeControlKind.CTL_VALUE:
+                    return wb
                 let ptr_ty = sema.ensure_exact_type(TypeKind.TY_PTR, elem_ty, 0, 0) as i32
                 return comptime_control_value(comptime_value_ptr(ptr_ty, arena_allocs[alloc_id - 1].base_addr, alloc_id, 0))
             if fname == "len" or fname == "cap":
@@ -8333,89 +8557,7 @@ impl ComptimeEvaluator:
         var value_signal = eval_expr(ast.get_data1(node as NodeId))
         if value_signal.kind != ComptimeControlKind.CTL_VALUE:
             return value_signal
-        let target_kind = ast.kind(target as NodeId)
-        var stored = comptime_control_error()
-        if target_kind == NodeKind.NK_UNARY and ast.get_data0(target as NodeId) == UnaryOp.UOP_DEREF:
-            let ptr_sig = eval_expr(ast.get_data1(target as NodeId))
-            if ptr_sig.kind != ComptimeControlKind.CTL_VALUE:
-                return ptr_sig
-            if ptr_sig.value.kind != ComptimeValueKind.CV_PTR:
-                return fail(node, "comptime dereference assignment requires a pointer")
-            let pt_res = sema.resolve_alias(ptr_sig.value.type_id as TypeId)
-            let elem_ty = if sema.get_type_kind(pt_res) == TypeKind.TY_PTR: sema.get_type_d0(pt_res) else: comptime_value_semantic_type(value_signal.value)
-            let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 1
-            let off = arena_check_access(ptr_sig.value.data0, ptr_sig.value.prov_alloc, ptr_sig.value.prov_op, es, "write", node)
-            if off < 0:
-                return comptime_control_error()
-            if not arena_store_value(ptr_sig.value.prov_alloc, off, elem_ty, value_signal.value, node):
-                return comptime_control_error()
-            stored = comptime_control_value(comptime_value_void(sema.ty_void as i32))
-        else if target_kind == NodeKind.NK_INDEX:
-            let base_node = ast.get_data0(target as NodeId)
-            var base_sig = eval_expr(base_node)
-            if base_sig.kind != ComptimeControlKind.CTL_VALUE:
-                return base_sig
-            let idx_sig = deref_control(eval_expr(ast.get_data1(target as NodeId)), target)
-            if idx_sig.kind != ComptimeControlKind.CTL_VALUE:
-                return idx_sig
-            if not comptime_value_is_intlike(idx_sig.value):
-                return fail(node, "comptime index assignment requires an integer index")
-            let idx_val = comptime_value_intlike(idx_sig.value)
-            if base_sig.value.kind == ComptimeValueKind.CV_PTR:
-                let pt_res = sema.resolve_alias(base_sig.value.type_id as TypeId)
-                let elem_ty = if sema.get_type_kind(pt_res) == TypeKind.TY_PTR: sema.get_type_d0(pt_res) else: comptime_value_semantic_type(value_signal.value)
-                let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 1
-                let off = arena_check_access(base_sig.value.data0 + idx_val * es, base_sig.value.prov_alloc, base_sig.value.prov_op, es, "write", node)
-                if off < 0:
-                    return comptime_control_error()
-                if not arena_store_value(base_sig.value.prov_alloc, off, elem_ty, value_signal.value, node):
-                    return comptime_control_error()
-                stored = comptime_control_value(comptime_value_void(sema.ty_void as i32))
-            else if base_sig.value.kind == ComptimeValueKind.CV_LIST:
-                if idx_val < 0 or idx_val >= base_sig.value.extra_count as i64:
-                    return fail(node, "comptime index out of bounds")
-                if base_sig.value.data1 > 0:
-                    let aid = base_sig.value.data1 as i32
-                    let elem_ty = arena_allocs[aid - 1].elem_type
-                    let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 8
-                    if not arena_store_value(aid, idx_val * es, elem_ty, value_signal.value, node):
-                        return comptime_control_error()
-                    stored = comptime_control_value(comptime_value_void(sema.ty_void as i32))
-                else:
-                    let new_start = extra_pos()
-                    for li in 0..base_sig.value.extra_count:
-                        if li as i64 == idx_val:
-                            extra_values.push(comptime_value_clone(value_signal.value))
-                        else:
-                            extra_values.push(extra_value_at(base_sig.value.extra_start + li))
-                    let updated = comptime_value_list(base_sig.value.type_id, new_start, base_sig.value.extra_count)
-                    stored = rebind_collection_receiver(base_node, updated, node)
-            else:
-                return fail(node, "comptime index assignment requires a pointer or list")
-        else if target_kind == NodeKind.NK_FIELD_ACCESS:
-            stored = assign_struct_field_value(target, value_signal.value, node)
-        else if target_kind == NodeKind.NK_IDENT:
-            let tsym = ast.get_data0(target as NodeId)
-            if lookup_slot_index(tsym) >= 0:
-                stored = assign_value(tsym, value_signal.value, node)
-            else:
-                // Implicit `self.field = val` inside mut methods (e.g. ListIter.next, Enumerated.next).
-                let self_idx = lookup_slot_index(pool.intern("self") as i32)
-                if self_idx >= 0 and slot_values[self_idx].kind == ComptimeValueKind.CV_STRUCT and struct_field_index(slot_values[self_idx].type_id, tsym) >= 0:
-                    let sv = comptime_value_clone(slot_values[self_idx])
-                    let fi = struct_field_index(sv.type_id, tsym)
-                    let new_start = extra_pos()
-                    for j in 0..sv.extra_count:
-                        if j == fi:
-                            extra_values.push(comptime_value_clone(value_signal.value))
-                        else:
-                            extra_values.push(extra_value_at(sv.extra_start + j))
-                    update_slot_value(self_idx, comptime_value_struct(sv.type_id, new_start, sv.extra_count))
-                    stored = comptime_control_value(comptime_value_void(sema.ty_void as i32))
-                else:
-                    stored = assign_value(tsym, value_signal.value, node)
-        else:
-            return fail(node, "comptime assignment only supports local identifiers, struct fields, pointers, and indices")
+        let stored = assign_place(target, value_signal.value, node, true)
         // §9.1 / D60: an assignment the body returns yields a read of its
         // place after the store, as it does at runtime.
         if stored.kind != ComptimeControlKind.CTL_VALUE or not sema.tail_reads_place(node):
