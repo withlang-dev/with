@@ -2852,20 +2852,24 @@ pub fn compiler_generation_dirs() -> List[str]:
     dirs.push("rt")
     dirs
 
-// `data` with every `sentinel` slot of `width` bytes overwritten by `value` +
-// NUL; "" when there is no such slot or one runs past the end.
-fn comp_patch_stamp_slots(data: &str, sentinel: &str, value: &str, width: i64) -> str:
-    var out = data.clone()
-    var patched = 0
-    loop:
-        let off = out.find(sentinel) as i64
-        if off < 0:
+type CompStampPatch { off: i64, rep: str }
+
+// Locate every occurrence of `sentinel` (width `width`) in `data` without
+// mutating `data`. Returns `[-1]` if any slot runs past the end.
+fn comp_find_stamp_offsets(data: &str, sentinel: &str, width: i64) -> List[i64]:
+    var found = []
+    var base: i64 = 0
+    let total = data.len()
+    while base < total:
+        let rel = if base == 0: data.find(sentinel) as i64 else: data.slice(base, total).find(sentinel) as i64
+        if rel < 0:
             break
-        if off + width > out.len():
-            return ""
-        out = out.slice(0, off) ++ value ++ "\0" ++ out.slice(off + value.len() + 1, out.len())
-        patched = patched + 1
-    if patched == 0: "" else: out
+        let off = base + rel
+        if off + width > total:
+            return [-1]
+        found.push(off)
+        base = off + width
+    found
 
 pub fn comp_patch_version_binary(ctx: &ActionCtx, input_path: &str, output_path: &str, version: &str, runtime_generation: &str) -> i32:
     let fs = ctx.fs()
@@ -2881,78 +2885,80 @@ pub fn comp_patch_version_binary(ctx: &ActionCtx, input_path: &str, output_path:
         return comp_fail(ctx, "version too long for stamp slot: " ++ version)
     // read_text/write_text are byte-exact (read by file size, write by str
     // length — NUL-safe), so str slicing patches the binary losslessly.
-    var data = if fs.exists(input_path): fs.read_text(input_path) else: ""
+    let data = if fs.exists(input_path): fs.read_text(input_path) else: ""
     if data.len() == 0:
         return comp_fail(ctx, "empty unstamped binary: " ++ input_path)
-    let sentinel = COMPILER_VERSION_SENTINEL.clone()
-    let vslot: i64 = COMPILER_VERSION_SLOT_WIDTH as i64
-    let nul = "\0"
-    var patched = 0
-    // `.find()` is served by the comptime evaluator's native handler
-    // (comptime_str_find) — one comptime step over the whole ~100MB binary.
-    // An interpreted With search blows the step budget; a raw runtime extern
-    // is not comptime-callable. After each patch the sentinel bytes are
-    // overwritten, so the next search finds the next occurrence (normally one).
-    loop:
-        let off = data.find(sentinel) as i64
-        if off < 0:
-            break
-        if off + vslot > data.len():
-            return comp_fail(ctx, "version slot truncated at end of binary")
-        // Overwrite exactly (version.len() + 1) bytes with `version` + NUL,
-        // preserving the binary's total length (remaining slot bytes stay as
-        // filler, ignored past the NUL by the runtime's cstr read).
-        data = data.slice(0, off) ++ version ++ nul ++ data.slice(off + version.len() + 1, data.len())
-        patched = patched + 1
-    if patched == 0:
-        return comp_fail(ctx, "version stamp sentinel not found in " ++ input_path)
-    // ABI identity: sha256 of the ABI hash record, into its own slot.
     let abi_sha = fs.sha256_file(COMPILER_ABI_SHA_RECORD)
     if abi_sha.len() != 64:
         return comp_fail(ctx, "could not hash " ++ COMPILER_ABI_SHA_RECORD ++ " for the ABI stamp")
-    let abi_slot: i64 = COMPILER_ABI_SHA_SLOT_WIDTH as i64
-    var abi_patched = 0
-    loop:
-        let aoff = data.find(COMPILER_ABI_SHA_SENTINEL) as i64
-        if aoff < 0:
-            break
-        if aoff + abi_slot > data.len():
-            return comp_fail(ctx, "ABI stamp slot truncated at end of binary")
-        data = data.slice(0, aoff) ++ abi_sha ++ nul ++ data.slice(aoff + abi_sha.len() + 1, data.len())
-        abi_patched = abi_patched + 1
-    if abi_patched == 0:
-        return comp_fail(ctx, "ABI stamp sentinel not found in " ++ input_path)
-    // #1815: the compiler's generation, and its embedded runtime's.
     let generation = compiler_generation(fs)
     if generation.len() != 64:
         return comp_fail(ctx, "could not hash src/ and rt/ for the generation stamp")
     if runtime_generation.len() + 1 > COMPILER_GENERATION_SLOT_WIDTH as i64:
         return comp_fail(ctx, "runtime generation too long for its stamp slot: " ++ runtime_generation)
-    let with_generation = comp_patch_stamp_slots(data, COMPILER_GENERATION_SENTINEL, generation, COMPILER_GENERATION_SLOT_WIDTH as i64)
-    if with_generation.len() == 0:
-        return comp_fail(ctx, "generation stamp slot missing or truncated in " ++ input_path)
-    let with_runtime = comp_patch_stamp_slots(with_generation, COMPILER_RUNTIME_GENERATION_SENTINEL, runtime_generation, COMPILER_GENERATION_SLOT_WIDTH as i64)
-    if with_runtime.len() == 0:
-        return comp_fail(ctx, "runtime generation stamp slot missing or truncated in " ++ input_path)
-    data = with_runtime
     // The compiler's own identity (compiler_self_id): the unstamped image, so
     // two builds differing only in their stamps are one compiler (D13). Hashed
     // once here, so no invocation of the compiler re-hashes itself.
     let self_id = fs.sha256_file(input_path)
     if self_id.len() != 64:
         return comp_fail(ctx, "could not hash " ++ input_path ++ " for the self-id stamp")
-    let self_slot: i64 = COMPILER_SELF_ID_SLOT_WIDTH as i64
-    var self_patched = 0
-    loop:
-        let soff = data.find(COMPILER_SELF_ID_SENTINEL) as i64
-        if soff < 0:
-            break
-        if soff + self_slot > data.len():
-            return comp_fail(ctx, "self-id stamp slot truncated at end of binary")
-        data = data.slice(0, soff) ++ self_id ++ nul ++ data.slice(soff + self_id.len() + 1, data.len())
-        self_patched = self_patched + 1
-    if self_patched == 0:
+    // Collect all five stamp-slot offsets up front and rebuild the binary in
+    // one StringBuilder pass (far fewer full-binary copies in comptime eval,
+    // staying well within the 1 GiB comptime string budget when `:seed` stamps
+    // both `with0-stage` and `with0`).
+    var patches = []
+    let v_offs = comp_find_stamp_offsets(data, COMPILER_VERSION_SENTINEL, COMPILER_VERSION_SLOT_WIDTH as i64)
+    if v_offs.len() == 0:
+        return comp_fail(ctx, "version stamp sentinel not found in " ++ input_path)
+    if v_offs[0] < 0:
+        return comp_fail(ctx, "version slot truncated at end of binary")
+    for off in v_offs:
+        patches.push(CompStampPatch { off, rep: version ++ "\0" })
+    let a_offs = comp_find_stamp_offsets(data, COMPILER_ABI_SHA_SENTINEL, COMPILER_ABI_SHA_SLOT_WIDTH as i64)
+    if a_offs.len() == 0:
+        return comp_fail(ctx, "ABI stamp sentinel not found in " ++ input_path)
+    if a_offs[0] < 0:
+        return comp_fail(ctx, "ABI stamp slot truncated at end of binary")
+    for off in a_offs:
+        patches.push(CompStampPatch { off, rep: abi_sha ++ "\0" })
+    let g_offs = comp_find_stamp_offsets(data, COMPILER_GENERATION_SENTINEL, COMPILER_GENERATION_SLOT_WIDTH as i64)
+    if g_offs.len() == 0 or g_offs[0] < 0:
+        return comp_fail(ctx, "generation stamp slot missing or truncated in " ++ input_path)
+    for off in g_offs:
+        patches.push(CompStampPatch { off, rep: generation ++ "\0" })
+    let r_offs = comp_find_stamp_offsets(data, COMPILER_RUNTIME_GENERATION_SENTINEL, COMPILER_GENERATION_SLOT_WIDTH as i64)
+    if r_offs.len() == 0 or r_offs[0] < 0:
+        return comp_fail(ctx, "runtime generation stamp slot missing or truncated in " ++ input_path)
+    for off in r_offs:
+        patches.push(CompStampPatch { off, rep: runtime_generation ++ "\0" })
+    let s_offs = comp_find_stamp_offsets(data, COMPILER_SELF_ID_SENTINEL, COMPILER_SELF_ID_SLOT_WIDTH as i64)
+    if s_offs.len() == 0:
         return comp_fail(ctx, "self-id stamp sentinel not found in " ++ input_path)
+    if s_offs[0] < 0:
+        return comp_fail(ctx, "self-id stamp slot truncated at end of binary")
+    for off in s_offs:
+        patches.push(CompStampPatch { off, rep: self_id ++ "\0" })
+    // Insertion-sort the ~5 patches by ascending byte offset.
+    var i: isize = 1
+    while i < patches.len():
+        let key_off = patches[i].off
+        let key_rep = compiler_owned_text(patches[i].rep)
+        var j = i - 1
+        while j >= 0 and patches[j].off > key_off:
+            patches[j + 1] = CompStampPatch { off: patches[j].off, rep: compiler_owned_text(patches[j].rep) }
+            j = j - 1
+        patches[j + 1] = CompStampPatch { off: key_off, rep: key_rep }
+        i = i + 1
+    var sb = StringBuilder.with_capacity(data.len())
+    var cursor: i64 = 0
+    for p in patches:
+        if p.off < cursor:
+            return comp_fail(ctx, "overlapping stamp slots in " ++ input_path)
+        sb.push_str(data.slice(cursor, p.off))
+        sb.push_str(p.rep)
+        cursor = p.off + p.rep.len()
+    sb.push_str(data.slice(cursor, data.len()))
+    let patched_data = sb.to_str()
     let output_dir = comp_dirname(output_path)
     if fs.mkdir_all(output_dir) != 0:
         return comp_fail(ctx, "could not create output directory: " ++ output_dir)
@@ -2960,7 +2966,7 @@ pub fn comp_patch_version_binary(ctx: &ActionCtx, input_path: &str, output_path:
     // in place corrupts a currently-executing binary at that path (the
     // installer hit the same trap; see 7ba518e2) and races any reader.
     let tmp_path = output_path ++ ".tmp"
-    if fs.write_text(tmp_path, data) != 0:
+    if fs.write_text(tmp_path, patched_data) != 0:
         return comp_fail(ctx, "could not write: " ++ tmp_path)
     // fs.chmod is a ToolFs method the comptime evaluator serves natively;
     // the raw with_fs_chmod extern is not comptime-callable.
