@@ -2787,6 +2787,13 @@ impl CCodegen:
         local_copied_payload_cache.insert(cache_key, out)
         out
 
+    fn place_is_direct_downcast(body: &MirBody, place_id: i32) -> bool:
+        if place_id < 0 or place_id >= body.place_locals.len():
+            return false
+        if body.place_proj_counts[place_id] <= 0:
+            return false
+        body.proj_kinds[body.place_proj_starts[place_id]] == ProjKind.PK_DOWNCAST
+
     fn place_has_downcast(body: &MirBody, place_id: i32) -> bool:
         if place_id < 0 or place_id >= body.place_locals.len():
             return false
@@ -2910,7 +2917,7 @@ impl CCodegen:
                 if ok != OperandKind.OK_COPY and ok != OperandKind.OK_MOVE:
                     continue
                 let src_place = body.operand_d0[src_operand]
-                if not place_has_downcast(body, src_place):
+                if not place_is_direct_downcast(body, src_place):
                     continue
                 let src_local = place_local_id(body, src_place)
                 if src_local < 0 or local_declared_non_option_payload_enum(body, src_local):
@@ -3698,6 +3705,10 @@ impl CCodegen:
                 return resolved as i32
             if tk == TypeKind.TY_STR:
                 return sema.find_exact_type(TypeKind.TY_REF, sema.ty_str as i32, 0, 0) as i32
+            if c_type(resolved as i32, 0) == "with_vec":
+                let elem_tid = list_element_tid(resolved as i32)
+                if elem_tid != 0:
+                    return sema.find_exact_type(TypeKind.TY_SLICE, elem_tid, 0, 0) as i32
             return 0
         0
 

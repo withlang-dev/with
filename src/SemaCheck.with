@@ -31948,6 +31948,7 @@ impl Sema:
                 expected_tuple = expected as i32
                 expected_elem_start = get_type_d0(expected)
         let tuple_elems: List[i32] = []
+        var all_match_expected = expected_tuple != 0 and not expected_was_ref
         for ei in 0..elem_count:
             let elem = ast.get_extra(extra_start + ei)
             let expected_elem = if expected_tuple != 0: type_extra[(expected_elem_start + ei)] else: 0
@@ -31955,6 +31956,8 @@ impl Sema:
                 check_expr_with_owned_demand(elem, expected_elem as TypeId)
             else:
                 check_expr(elem)
+            if all_match_expected and expected_elem != 0 and et != 0 and not comprehension_expr_matches_expected(elem, expected_elem, et as i32):
+                all_match_expected = false
             tuple_elems.push(et as i32)
             // #605: a whole non-Copy (Drop) local moved into a tuple field is
             // consumed (use-after-move + drop-once), mirroring struct-literal fields.
@@ -31964,7 +31967,7 @@ impl Sema:
                 // #1281: `(s.r, 1)` / `(make().1, 1)` — a field element is an
                 // implicit field move (§2.2, D32), the same as a struct field.
                 mark_moved_if_consumed(elem)
-        let result = if expected_tuple != 0 and not expected_was_ref:
+        let result = if all_match_expected:
             expected_expr_type
         else:
             ensure_tuple_type(tuple_elems, elem_count)
