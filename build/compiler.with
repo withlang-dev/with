@@ -2938,20 +2938,26 @@ pub fn comp_patch_version_binary(ctx: &ActionCtx, input_path: &str, output_path:
         return comp_fail(ctx, "self-id stamp slot truncated at end of binary")
     for off in s_offs:
         patches.push(CompStampPatch { off, rep: self_id ++ "\0" })
-    // Insertion-sort the ~5 patches by ascending byte offset.
-    var i: isize = 1
-    while i < patches.len():
-        let key_off = patches[i].off
-        let key_rep = compiler_owned_text(patches[i].rep)
-        var j = i - 1
-        while j >= 0 and patches[j].off > key_off:
-            patches[j + 1] = CompStampPatch { off: patches[j].off, rep: compiler_owned_text(patches[j].rep) }
-            j = j - 1
-        patches[j + 1] = CompStampPatch { off: key_off, rep: key_rep }
-        i = i + 1
+    // Select patches in ascending byte-offset order without list-index
+    // assignment (comptime evaluation supports `.push()` on Lists, not `list[i] = ...`).
+    var sorted = []
+    var last_off: i64 = -1
+    var emitted = 0
+    while emitted < patches.len():
+        var best_off: i64 = -1
+        var best_rep = ""
+        for p in patches:
+            if p.off > last_off and (best_off < 0 or p.off < best_off):
+                best_off = p.off
+                best_rep = compiler_owned_text(p.rep)
+        if best_off < 0:
+            return comp_fail(ctx, "overlapping stamp slots in " ++ input_path)
+        sorted.push(CompStampPatch { off: best_off, rep: best_rep })
+        last_off = best_off
+        emitted = emitted + 1
     var sb = StringBuilder.with_capacity(data.len())
     var cursor: i64 = 0
-    for p in patches:
+    for p in sorted:
         if p.off < cursor:
             return comp_fail(ctx, "overlapping stamp slots in " ++ input_path)
         sb.push_str(data.slice(cursor, p.off))
