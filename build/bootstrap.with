@@ -109,6 +109,26 @@ fn bs_run_capture(ctx: &ActionCtx, label: &str, argv: &List[str], timeout_ms: i3
         ctx.diagnostics().error(bs_owned(result.stderr))
     bs_fail(ctx, "step '" ++ label ++ f"' failed with exit code {result.rc}; stdout=" ++ stdout_rel ++ " stderr=" ++ stderr_rel)
 
+// Comptime-safe sibling of bs_run_capture for :seed cold bootstrap (no
+// std.time.now_ns / budget_start call, which has no comptime body when a cold
+// checkout evaluates build.with actions in comptime).
+fn bs_seed_run_capture(ctx: &ActionCtx, label: &str, argv: &List[str], timeout_ms: i32, env_vars: ProcessEnv) -> i32:
+    let root = ctx.project_info().project_root()
+    let fs = ctx.fs()
+    let capture_dir = bs_join("out/command", ctx.target_name())
+    if fs.mkdir_all(capture_dir) != 0:
+        return bs_fail(ctx, "could not create capture directory: " ++ capture_dir)
+    let stdout_rel = bs_capture_rel(ctx, label, "stdout")
+    let stderr_rel = bs_capture_rel(ctx, label, "stderr")
+    let result = ctx.process_runner().run_capture_cwd_with_env(argv, bs_abs(root, stdout_rel), bs_abs(root, stderr_rel), timeout_ms, root, env_vars)
+    if result.rc == 0:
+        let _rm_out = fs.remove_file(stdout_rel)
+        let _rm_err = fs.remove_file(stderr_rel)
+        return 0
+    if result.stderr.len() > 0:
+        ctx.diagnostics().error(bs_owned(result.stderr))
+    bs_fail(ctx, "step '" ++ label ++ f"' failed with exit code {result.rc}; stdout=" ++ stdout_rel ++ " stderr=" ++ stderr_rel)
+
 fn bs_run_stdout(ctx: &ActionCtx, label: &str, argv: &List[str], timeout_ms: i32) -> str:
     let root = ctx.project_info().project_root()
     let fs = ctx.fs()
@@ -603,7 +623,7 @@ fn bs_seed_populate_cache(ctx: &ActionCtx, with0_bin: &str, cache_dir: &str, wit
         bs_owned(with0_sha),
         if expected_sdk.len() > 0: bs_owned(expected_sdk) else: "-",
     ]
-    bs_run_capture(ctx, "seed-cache-store", argv, 300000, base_env)
+    bs_seed_run_capture(ctx, "seed-cache-store", argv, 300000, base_env)
 
 fn bs_seed_emit_symbol(sym: &str, incbin_path: &str) -> str:
     var out =
@@ -693,7 +713,7 @@ fn bs_seed_compile_host_corpora(ctx: &ActionCtx, compiler_cmd: &str, wo_dir: &st
         argv.push("-O1")
         argv.push("-o")
         argv.push(bs_abs(root, prefix ++ ".o"))
-        let rc = bs_run_capture(ctx, "seed-wo-" ++ c.name, argv, 600000, out_env)
+        let rc = bs_seed_run_capture(ctx, "seed-wo-" ++ c.name, argv, 600000, out_env)
         if rc != 0: return rc
     0
 
@@ -717,7 +737,7 @@ fn bs_seed_compile_rt(ctx: &ActionCtx, compiler_cmd: &str, out_dir: &str, prefix
         "-o",
         bs_abs(root, rt_o),
     ]
-    var rc = bs_run_capture(ctx, "build-" ++ prefix_name, rt_argv, 600000, out_env)
+    var rc = bs_seed_run_capture(ctx, "build-" ++ prefix_name, rt_argv, 600000, out_env)
     if rc != 0: return rc
     let stubs_o = bs_join(out_dir, prefix_name ++ "_cimport_stubs.o")
     let stubs_argv = [
@@ -730,7 +750,7 @@ fn bs_seed_compile_rt(ctx: &ActionCtx, compiler_cmd: &str, out_dir: &str, prefix
         "-o",
         bs_abs(root, stubs_o),
     ]
-    bs_run_capture(ctx, "build-" ++ prefix_name ++ "-stubs", stubs_argv, 300000, out_env)
+    bs_seed_run_capture(ctx, "build-" ++ prefix_name ++ "-stubs", stubs_argv, 300000, out_env)
 
 fn bs_clone_argv(src: &List[str]) -> List[str]:
     var out = []
@@ -751,7 +771,7 @@ fn bs_seed_link_with0(ctx: &ActionCtx, cc_argv: &List[str], compiler_o: &str, rt
     argv.push(bs_abs(root, embedded_o))
     argv.push("@" ++ bs_abs(root, llvm_rsp))
     argv = bs_push_system_libs(argv)
-    bs_run_capture(ctx, label, argv, 600000, base_env)
+    bs_seed_run_capture(ctx, label, argv, 600000, base_env)
 
 fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expected_sdk: &str, output_path: &str) -> i32:
     let fs = ctx.fs()
@@ -805,11 +825,11 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         if os() != "Windows": cc_w2c.push("-lm")
         cc_w2c.push("-o")
         cc_w2c.push(bs_abs(root, wasm2c_bin))
-        var rc = bs_run_capture(ctx, "cc-wasm2c", cc_w2c, 300000, base_env)
+        var rc = bs_seed_run_capture(ctx, "cc-wasm2c", cc_w2c, 300000, base_env)
         if rc != 0: return rc
 
         let tr_with1 = [bs_abs(root, wasm2c_bin), bs_abs(root, "bootstrap/with1.wasm"), bs_abs(root, with1_c), "--standalone"]
-        rc = bs_run_capture(ctx, "wasm2c-with1", tr_with1, 300000, base_env)
+        rc = bs_seed_run_capture(ctx, "wasm2c-with1", tr_with1, 300000, base_env)
         if rc != 0: return rc
 
         var cc_w1 = bs_clone_argv(&cc_argv)
@@ -821,7 +841,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         if os() != "Windows": cc_w1.push("-lm")
         cc_w1.push("-o")
         cc_w1.push(bs_abs(root, with1_bin))
-        rc = bs_run_capture(ctx, "cc-with1", cc_w1, 1800000, base_env)
+        rc = bs_seed_run_capture(ctx, "cc-with1", cc_w1, 1800000, base_env)
         if rc != 0: return rc
         store_with1_src = bs_owned(with1_bin)
 
@@ -841,7 +861,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         "-o",
         bs_abs(root, compiler_c),
     ]
-    var rc = bs_run_capture(ctx, "with1-emit-compiler-c", emit_comp, 1800000, base_env)
+    var rc = bs_seed_run_capture(ctx, "with1-emit-compiler-c", emit_comp, 1800000, base_env)
     if rc != 0: return rc
 
     var cc_obj = bs_clone_argv(&cc_argv)
@@ -854,7 +874,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
     cc_obj.push(bs_abs(root, compiler_c))
     cc_obj.push("-o")
     cc_obj.push(bs_abs(root, compiler_o))
-    rc = bs_run_capture(ctx, "cc-with-compiler-obj", cc_obj, 1800000, base_env)
+    rc = bs_seed_run_capture(ctx, "cc-with-compiler-obj", cc_obj, 1800000, base_env)
     if rc != 0: return rc
 
     // 3. Build initial stage0_rt.o + stage0_embedded.o with the driving compiler,
@@ -881,7 +901,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
     cc_s0.push(bs_abs(root, stage0_asm))
     cc_s0.push("-o")
     cc_s0.push(bs_abs(root, stage0_emb_o))
-    rc = bs_run_capture(ctx, "cc-stage0-embedded", cc_s0, 300000, base_env)
+    rc = bs_seed_run_capture(ctx, "cc-stage0-embedded", cc_s0, 300000, base_env)
     if rc != 0: return rc
 
     let version = bs_trim(fs.read_text("out/gen/version.txt"))
@@ -936,7 +956,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
     cc_s1.push(bs_abs(root, final_asm))
     cc_s1.push("-o")
     cc_s1.push(bs_abs(root, final_emb_o))
-    rc = bs_run_capture(ctx, "cc-with0-embedded", cc_s1, 300000, base_env)
+    rc = bs_seed_run_capture(ctx, "cc-with0-embedded", cc_s1, 300000, base_env)
     if rc != 0: return rc
 
     let with0_unstamped = bs_join(work_dir, bs_exe("with0.unstamped"))
