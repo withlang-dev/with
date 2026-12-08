@@ -3881,6 +3881,11 @@ impl CCodegen:
                 ptr_expr = "&((" ++ base ++ ")[(int64_t)(" ++ start ++ ")])"
             else if base_tk == TypeKind.TY_SLICE:
                 ptr_expr = "((" ++ base ++ ").ptr + (int64_t)(" ++ start ++ "))"
+            else if c_type(base_tid as i32, 0) == "with_vec":
+                let slice_resolved = sema.resolve_alias(slice_tid as TypeId)
+                let elem_tid = if sema.get_type_kind(slice_resolved) == TypeKind.TY_SLICE: sema.get_type_d0(slice_resolved) else: list_element_tid(base_tid as i32)
+                let elem_c = if elem_tid != 0: c_type(elem_tid, 0) else: "uint8_t"
+                ptr_expr = "((" ++ elem_c ++ "*)((" ++ base ++ ").ptr) + (int64_t)(" ++ start ++ "))"
             else:
                 fail("C backend slice rvalue requires array or slice base")
                 return "0"
@@ -3929,7 +3934,7 @@ impl CCodegen:
         if rk == RvalueKind.RK_LEN:
             let p = place_text(body, d0)
             let pt = place_tid(body, d0)
-            if pt == CC_PSEUDO_TID_LIST:
+            if pt == CC_PSEUDO_TID_LIST or c_type(pt, 0) == "with_vec":
                 return "with_vec_len(&(" ++ p ++ "))"
             let resolved_pt = sema.resolve_alias(pt as TypeId)
             if sema.get_type_kind(resolved_pt) == TypeKind.TY_ARRAY:
@@ -6235,6 +6240,10 @@ impl CCodegen:
                         return sema.find_exact_type(TypeKind.TY_SLICE, sema.get_type_d0(base_resolved), 0, 0) as i32
                     if base_kind == TypeKind.TY_SLICE:
                         return base_resolved as i32
+                    if c_type(base_resolved as i32, 0) == "with_vec":
+                        let elem_tid = list_element_tid(base_resolved as i32)
+                        if elem_tid != 0:
+                            return sema.find_exact_type(TypeKind.TY_SLICE, elem_tid, 0, 0) as i32
 
         if recv_hint != 0 and is_void_tid(recv_hint) == false:
             return recv_hint
