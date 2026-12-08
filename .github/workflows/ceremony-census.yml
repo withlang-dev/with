@@ -16,11 +16,6 @@ jobs:
     name: No new ceremony
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      WITH_SEED_REPO: withlang-dev/with
-      WITH_SEED_ASSET: with-linux-x86_64
-      WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-      WITH_SEED_SHA256: b84add36c379019321a5ff1ca46e0ef0b33c5a02625120280b157a83067b35cc
     steps:
       - name: Check out the pull request merged into its base
         uses: actions/checkout@v4
@@ -31,13 +26,12 @@ jobs:
         run: git fetch --no-tags --depth=1 origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
 
       - name: Bootstrap seed
-        run: |
-          set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o with-seed \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" with-seed | sha256sum -c -
-          chmod +x with-seed
-          ./with-seed version
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: with-seed
+
+      - name: Verify bootstrap seed version
+        run: ./with-seed version
 
       - name: Census of the changed files
         run: ./with-seed run tools/ceremony_census.with --diff "origin/${{ github.base_ref }}"

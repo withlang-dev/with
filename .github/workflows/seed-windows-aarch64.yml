@@ -47,11 +47,6 @@ jobs:
     timeout-minutes: 180
     env:
       LLVM_VER: "22.1.6"
-      # Native x86_64 host bootstrap seed (matches selfhost-linux CI).
-      WITH_SEED_REPO: withlang-dev/with
-      WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-      WITH_SEED_ASSET: with-linux-x86_64
-      WITH_SEED_SHA256: b84add36c379019321a5ff1ca46e0ef0b33c5a02625120280b157a83067b35cc
       # Native x86_64 host LLVM SDK (drives the host bootstrap link). The
       # canonical sdk.lock pin, as selfhost-linux CI fetches it: the v0.15.1
       # .tar.zst SDK predates the sysroot-carrying layout and has no
@@ -222,13 +217,12 @@ jobs:
           LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" "$LLVM_PREFIX/bin/ld.lld" --version
 
       - name: Bootstrap host seed
-        run: |
-          set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o with-seed \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" with-seed | sha256sum -c -
-          chmod +x with-seed
-          LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" ./with-seed version
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: with-seed
+
+      - name: Verify bootstrap seed version
+        run: LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" ./with-seed version
 
       - name: Build native host compiler (seed -> stage1 -> stage2 -> final)
         working-directory: src-tree

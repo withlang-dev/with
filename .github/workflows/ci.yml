@@ -41,18 +41,12 @@ jobs:
         run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
 
       - name: Bootstrap seed
-        env:
-          WITH_SEED_REPO: withlang-dev/with
-          WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-          WITH_SEED_ASSET: with-darwin-aarch64
-          WITH_SEED_SHA256: f28fed464b52fcf93c7c18dba7cd964b75aff91055c957559ee979eea2d1519c
-        run: |
-          set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o src/main \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" src/main | shasum -a 256 -c -
-          chmod +x src/main
-          src/main version
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main
+
+      - name: Verify bootstrap seed version
+        run: src/main version
 
       # The static LLVM SDK that `build :deps` fetches is published as a per-
       # platform release asset. The build tree currently expects a `.tar.gz`
