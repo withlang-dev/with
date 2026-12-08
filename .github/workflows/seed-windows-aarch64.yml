@@ -65,7 +65,7 @@ jobs:
       # Cross target.
       CROSS_TRIPLE: aarch64-pc-windows-msvc
       # xwin: MSVC CRT + Windows SDK (ucrt/um) arm64 import libraries.
-      XWIN_VERSION: "0.9.0"
+      XWIN_VERSION: "0.10.0"
       # Published seed asset.
       SEED_RELEASE_TAG: seed-windows-aarch64
       SEED_ASSET: with-windows-aarch64.exe
@@ -215,6 +215,9 @@ jobs:
           [ -n "$xml2" ] || echo "no system libxml2.so.2; the SDK lld runs without the alias"
           [ -z "$xml2" ] || ln -sf "$xml2" .link-shim/libxml2.so.16
           LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" "$LLVM_PREFIX/bin/ld.lld" --version
+          echo "$PWD/.link-shim" >> "$GITHUB_PATH"
+          echo "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$PWD/.link-shim:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
       - name: Bootstrap host seed
         uses: ./src-tree/.github/actions/bootstrap-seed
