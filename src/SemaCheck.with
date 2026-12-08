@@ -9014,6 +9014,8 @@ impl Sema:
         // Same rule as #665: a generic callee's body is judged by its own
         // `comptime` declaration, not by whether its caller is `comptime fn`.
         let caller_comptime = in_comptime_fn
+        let saved_cg_comptime = concrete_generic_caller_comptime
+        concrete_generic_caller_comptime = caller_comptime
         in_comptime_fn = 0
         check_fn_body_with_sig(fn_node, sig_idx)
         // Type-check parameter default expressions under this specialization's
@@ -9027,6 +9029,7 @@ impl Sema:
                 if def_expected != 0 and not is_src_def:
                     check_expr_with_expected(def_node, def_expected as TypeId)
         in_comptime_fn = caller_comptime
+        concrete_generic_caller_comptime = saved_cg_comptime
         current_specialization_sym = saved_specialization_sym
         in_concrete_generic_body = saved_concrete_generic_body
         register_concrete_specialization(fn_node, mono_sym, sig_idx, tp_syms, tp_sema_tys, param_concrete_tys)
@@ -20042,7 +20045,19 @@ impl Sema:
         // Every call node inside the declaration's span: the AST stores
         // nodes with positions, and a body's calls are the ones within it.
         let body_file = ast.file(fn_node as NodeId)
-        for n in 1..ast.node_count():
+        var scan_lo: i32 = 1
+        var scan_hi: i32 = ast.node_count()
+        for (ci, clone_fn) in ast.state.default_body_clone_fn_nodes.enumerate():
+            if clone_fn == fn_node:
+                if ci > 0:
+                    let pb = ast.state.default_body_clones[ci - 1]
+                    let pf = ast.state.default_body_clone_fn_nodes[ci - 1]
+                    scan_lo = (if pf > pb: pf else: pb) + 1
+                else:
+                    scan_lo = ast.state.default_body_clone_origins[0] + 1
+                scan_hi = ast.state.default_body_clones[ci] + 1
+                break
+        for n in scan_lo..scan_hi:
             if chain.len() > 0: break
             if ast.kind(n as NodeId) != NodeKind.NK_CALL: continue
             if ast.file(n as NodeId) != body_file: continue
@@ -20155,7 +20170,14 @@ impl Sema:
     fn fn_symbol_decl_node(fn_sym: i32) -> i32:
         if fn_decl_nodes.contains(fn_sym):
             return fn_decl_nodes.get(fn_sym).unwrap()
-        generic_fn_node_for_symbol(fn_sym)
+        let gen = generic_fn_node_for_symbol(fn_sym)
+        if gen != 0:
+            return gen
+        if concrete_specialization_by_sym.contains(fn_sym):
+            let idx = concrete_specialization_by_sym.get(fn_sym).unwrap()
+            if idx >= 0 and idx < concrete_specialization_nodes.len():
+                return concrete_specialization_nodes[idx]
+        0
 
     fn fn_symbol_source_path(fn_sym: i32) -> str:
         if fn_decl_source_paths.contains(fn_sym):
@@ -20315,6 +20337,8 @@ impl Sema:
 
     mut fn check_comptime_method_restriction(method_sym: i32, node: i32) -> bool:
         if in_comptime_fn == 0 or method_sym == 0:
+            return false
+        if in_concrete_generic_body > 0 and concrete_generic_caller_comptime == 0 and package_of(current_module_path) == "<std>":
             return false
         if fn_symbol_is_tool_comptime_allowed(method_sym):
             return false

@@ -3619,12 +3619,19 @@ impl ComptimeEvaluator:
         if typed_recv.type_id == 0: typed_recv.type_id = recv_type
         eval_user_method_value(0, typed_recv, field, extra_start, arg_count, node, 0)
 
+    mut fn resolve_type_expr_quiet(node: i32) -> i32:
+        let saved_suppress = sema.suppress_errors
+        sema.suppress_errors = 1
+        let tid = sema.resolve_type_expr(node) as i32
+        sema.suppress_errors = saved_suppress
+        tid
+
     mut fn static_type_expr(node: i32) -> i32:
         if node == 0:
             return 0
         let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
-            return sema.resolve_type_expr(node) as i32
+            return resolve_type_expr_quiet(node)
         if kind == NodeKind.NK_IDENT:
             let sym = ast.get_data0(node as NodeId)
             let prim = sema.primitive_type_by_sym(sym)
@@ -7364,7 +7371,7 @@ impl ComptimeEvaluator:
         let value_signal = deref_control(eval_expr(ast.get_data0(node as NodeId)), node)
         if value_signal.kind != ComptimeControlKind.CTL_VALUE:
             return value_signal
-        let target_type = node_type_or(node, sema.resolve_type_expr(ast.get_data1(node as NodeId)) as i32)
+        let target_type = node_type_or(node, resolve_type_expr_quiet(ast.get_data1(node as NodeId)))
         if target_type == 0:
             return fail(node, "comptime cast target type is unknown")
         // D125 (§4.2.6): the same conversion a runtime cast performs.
@@ -8252,7 +8259,7 @@ impl ComptimeEvaluator:
     mut fn local_annotation_type(flags: i32) -> i32:
         let ann_extra = sema.local_let_type_ann_extra(flags)
         if ann_extra < 0: return 0
-        sema.resolve_type_expr(ast.get_extra(ann_extra)) as i32
+        resolve_type_expr_quiet(ast.get_extra(ann_extra))
 
     // The innermost demanded type, 0 when nothing is demanded.
     fn expected_type() -> i32:
@@ -8306,7 +8313,7 @@ impl ComptimeEvaluator:
         let ann_extra = sema.local_let_type_ann_extra(flags)
         if ann_extra < 0:
             return 0
-        let ann_type = sema.resolve_type_expr(ast.get_extra(ann_extra)) as i32
+        let ann_type = resolve_type_expr_quiet(ast.get_extra(ann_extra))
         if ann_type == 0 or ann_type == value.type_id:
             return 0
         let resolved = sema.resolve_alias(sema.numeric_operand_type(ann_type) as TypeId)
