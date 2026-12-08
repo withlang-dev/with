@@ -133,9 +133,9 @@ runs:
           fi
           work_dir="out/seed-bootstrap-ci"
           mkdir -p "$work_dir"
-          "$cc_bin" -O1 -std=c99 -Wno-unused-label "${extra_cc_flags[@]}" bootstrap/wasm2c.c $lm -o "$work_dir/wasm2c$exe"
+          "$cc_bin" -O1 -std=c99 -Wno-unused-label ${extra_cc_flags[@]+"${extra_cc_flags[@]}"} bootstrap/wasm2c.c $lm -o "$work_dir/wasm2c$exe"
           "$work_dir/wasm2c$exe" bootstrap/with1.wasm "$work_dir/with1.c" --standalone
-          "$cc_bin" -O1 -std=c99 -Wno-unused-label "${extra_cc_flags[@]}" "$work_dir/with1.c" $lm -o "$BOOTSTRAP_CACHE_DIR/with1$exe"
+          "$cc_bin" -O1 -std=c99 -Wno-unused-label ${extra_cc_flags[@]+"${extra_cc_flags[@]}"} "$work_dir/with1.c" $lm -o "$BOOTSTRAP_CACHE_DIR/with1$exe"
           chmod +x "$BOOTSTRAP_CACHE_DIR/with1$exe"
         fi
 
