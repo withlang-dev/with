@@ -17,6 +17,7 @@ use compiler.Compilation
 use Fmt
 use compiler.Frontend
 use compiler.Zcu
+use Sema
 use compiler.EmbeddedStdlib
 use std.string.StringBuilder
 use std.builtins.int_to_string
@@ -420,6 +421,21 @@ fn jrpc_error(id: i32, code: i32, message: &str):
 
 // ── Document state + analysis cache ──────────────────────────
 
+// Local binding entry populated from Sema's typed_binding_types (never from
+// initializer typed_expr_types, so D179 detachment and pattern views match
+// what Sema actually binds).
+type LspLocalBinding {
+    name: str,
+    type_str: str,
+    is_mut: bool,
+    is_let: bool,
+    annotated: bool,
+    name_start: i32,
+    name_end: i32,
+    scope_start: i32,
+    scope_end: i32,
+}
+
 type LspDocument {
     uri: str,
     path: str,
@@ -440,6 +456,8 @@ type LspDocument {
     cached_type_at: HashMap[i32, str, Minted],
     // Maps type name → list of trait method names
     cached_trait_methods: HashMap[str, List[str]],
+    // Local bindings in this document with Sema-inferred binding types
+    cached_local_bindings: List[LspLocalBinding],
     cached_text_len: isize,
     cache_valid: bool,
 }
@@ -457,9 +475,378 @@ fn LspDocument.new(uri: &str, path: &str, text: &str, version: i32) -> LspDocume
         cached_decl_paths: [],
         cached_type_at: [:],
         cached_trait_methods: [:],
+        cached_local_bindings: [],
         cached_text_len: 0,
         cache_valid: false,
     }
+
+fn lsp_decl_is_in_doc(decl_paths: &List[str], di: isize, doc_path: &str) -> bool:
+    if di < 0 or di >= decl_paths.len():
+        return true
+    let dp = decl_paths[di]
+    dp.len() == 0 or dp == doc_path
+
+fn lsp_find_binding_ident_span(text: &str, stmt_start: i32, stmt_end: i32, name: &str) -> (i32, i32):
+    if name.len() == 0 or stmt_start < 0 or stmt_end <= stmt_start or stmt_start >= text.len():
+        return (-1, -1)
+    var p = stmt_start as isize
+    let lim = if stmt_end <= text.len(): stmt_end as isize else: text.len()
+    if p + 3 <= lim and (text.slice(p, p + 3) == "let" or text.slice(p, p + 3) == "var"):
+        if p + 3 == lim or not lsp_is_ident_char(text[p + 3]):
+            p = p + 3
+    while p < lim and (text[p] == 32 or text[p] == 9 or text[p] == 13 or text[p] == 10):
+        p = p + 1
+    let end = p + name.len()
+    if end > lim:
+        return (-1, -1)
+    if text.slice(p, end) != name:
+        return (-1, -1)
+    if end < text.len() and lsp_is_ident_char(text[end]):
+        return (-1, -1)
+    (p as i32, end as i32)
+
+fn lsp_sema_binding_type_str(sema: &Sema, node: i32) -> str:
+    let tid = sema.typed_binding_types.get(node) ?? 0
+    if tid <= 0:
+        return ""
+    let tname = sema.type_name(tid)
+    if tname == "<error>" or tname == "<unknown>" or tname == "<alias>" or tname == "<generic>":
+        return ""
+    tname
+
+fn lsp_collect_pattern_bindings(pool: &AstPool, intern: &InternPool, sema: &Sema, text: &str, pat: i32, is_let: bool, is_mut: bool, annotated: bool, scope_start: i32, scope_end: i32, mut out: List[LspLocalBinding]):
+    if pat <= 0:
+        return
+    let pid = pat as NodeId
+    let kind = pool.kind(pid)
+    if kind == NodeKind.NK_PAT_IDENT:
+        let sym = pool.get_data0(pid)
+        if sym == 0:
+            return
+        let name = intern.resolve(sym as Symbol)
+        if name.len() == 0 or name == "_":
+            return
+        let ns = pool.get_start(pid)
+        let ne = pool.get_end(pid)
+        if ns < 0 or ne <= ns or ne > text.len() or text.slice(ns, ne) != name:
+            return
+        let tname = lsp_sema_binding_type_str(sema, pat)
+        if tname.len() == 0:
+            return
+        out.push(LspLocalBinding {
+            name: "" ++ name,
+            type_str: tname,
+            is_mut,
+            is_let,
+            annotated,
+            name_start: ns,
+            name_end: ne,
+            scope_start,
+            scope_end,
+        })
+        return
+    if kind == NodeKind.NK_PAT_AT_BINDING:
+        let sym = pool.get_data0(pid)
+        let inner = pool.get_data1(pid)
+        if sym != 0:
+            let name = intern.resolve(sym as Symbol)
+            let ns = pool.get_start(pid)
+            let ne = (ns as isize + name.len()) as i32
+            if name.len() > 0 and name != "_" and ns >= 0 and ne <= text.len() and text.slice(ns, ne) == name:
+                let tname = lsp_sema_binding_type_str(sema, pat)
+                if tname.len() > 0:
+                    out.push(LspLocalBinding {
+                        name: "" ++ name,
+                        type_str: tname,
+                        is_mut,
+                        is_let,
+                        annotated,
+                        name_start: ns,
+                        name_end: ne,
+                        scope_start,
+                        scope_end,
+                    })
+        lsp_collect_pattern_bindings(pool, intern, sema, text, inner, is_let, is_mut, annotated, scope_start, scope_end, mut out)
+        return
+    if kind == NodeKind.NK_PAT_TYPED_BIND:
+        let sym = pool.get_data0(pid)
+        if sym != 0:
+            let name = intern.resolve(sym as Symbol)
+            let ns = pool.get_start(pid)
+            let ne = (ns as isize + name.len()) as i32
+            if name.len() > 0 and name != "_" and ns >= 0 and ne <= text.len() and text.slice(ns, ne) == name:
+                let tname = lsp_sema_binding_type_str(sema, pat)
+                if tname.len() > 0:
+                    out.push(LspLocalBinding {
+                        name: "" ++ name,
+                        type_str: tname,
+                        is_mut,
+                        is_let,
+                        annotated: true,
+                        name_start: ns,
+                        name_end: ne,
+                        scope_start,
+                        scope_end,
+                    })
+        return
+    if kind == NodeKind.NK_PAT_REST:
+        let sym = pool.get_data0(pid)
+        if sym != 0:
+            let name = intern.resolve(sym as Symbol)
+            let ne = pool.get_end(pid)
+            let ns = (ne as isize - name.len()) as i32
+            if name.len() > 0 and name != "_" and ns >= 0 and ne <= text.len() and text.slice(ns, ne) == name:
+                let tname = lsp_sema_binding_type_str(sema, pat)
+                if tname.len() > 0:
+                    out.push(LspLocalBinding {
+                        name: "" ++ name,
+                        type_str: tname,
+                        is_mut,
+                        is_let,
+                        annotated,
+                        name_start: ns,
+                        name_end: ne,
+                        scope_start,
+                        scope_end,
+                    })
+        return
+    if kind == NodeKind.NK_PAT_TUPLE:
+        let t_extra = pool.get_data0(pid)
+        let t_count = pool.get_data1(pid)
+        for ti in 0..t_count:
+            let elem = pool.get_extra(t_extra + ti)
+            lsp_collect_pattern_bindings(pool, intern, sema, text, elem, is_let, is_mut, annotated, scope_start, scope_end, mut out)
+        return
+    if kind == NodeKind.NK_PAT_VARIANT or kind == NodeKind.NK_PAT_ENUM_SHORTHAND:
+        let v_extra = pool.get_data1(pid)
+        let bind_count = pool.get_data2(pid)
+        for bi in 0..bind_count:
+            let inner = pool.get_extra(v_extra + bi)
+            lsp_collect_pattern_bindings(pool, intern, sema, text, inner, is_let, is_mut, annotated, scope_start, scope_end, mut out)
+        return
+    if kind == NodeKind.NK_PAT_STRUCT:
+        let sp_extra = pool.get_data1(pid)
+        let sp_count = pool.get_data2(pid)
+        for spi in 0..sp_count:
+            let f_pat = pool.get_extra(sp_extra + 1 + spi * 2 + 1)
+            if f_pat != 0:
+                lsp_collect_pattern_bindings(pool, intern, sema, text, f_pat, is_let, is_mut, annotated, scope_start, scope_end, mut out)
+        return
+    if kind == NodeKind.NK_PAT_OR:
+        let o_extra = pool.get_data0(pid)
+        let o_count = pool.get_data1(pid)
+        if o_count > 0:
+            lsp_collect_pattern_bindings(pool, intern, sema, text, pool.get_extra(o_extra), is_let, is_mut, annotated, scope_start, scope_end, mut out)
+
+fn lsp_record_expr_type(pool: &AstPool, sema: &Sema, node: i32, mut type_at: HashMap[i32, str, Minted]):
+    let tid_opt = sema.typed_expr_types.get(node)
+    if tid_opt.is_some():
+        let start = pool.get_start(node as NodeId)
+        if start > 0:
+            let tname = sema.get_type_name_for_lsp(tid_opt.unwrap())
+            if tname.len() > 0:
+                type_at.insert(start, tname)
+
+fn lsp_collect_node_bindings(pool: &AstPool, intern: &InternPool, sema: &Sema, text: &str, node: i32, scope_start: i32, scope_end: i32, mut out: List[LspLocalBinding], mut type_at: HashMap[i32, str, Minted]):
+    if node <= 0:
+        return
+    let nid = node as NodeId
+    let kind = pool.kind(nid)
+    lsp_record_expr_type(pool, sema, node, mut type_at)
+
+    if kind == NodeKind.NK_LET_BINDING:
+        let sym = pool.get_data0(nid)
+        let value = pool.get_data1(nid)
+        let flags = pool.get_data2(nid)
+        let is_mut = (flags % 2) != 0
+        let annotated = (flags / 2) > 0
+        if sym != 0:
+            let name = intern.resolve(sym as Symbol)
+            if name.len() > 0 and name != "_" and not name.starts_with("__"):
+                let (ns, ne) = lsp_find_binding_ident_span(text, pool.get_start(nid), pool.get_end(nid), name)
+                if ns >= 0:
+                    let tname = lsp_sema_binding_type_str(sema, node)
+                    if tname.len() > 0:
+                        out.push(LspLocalBinding {
+                            name: "" ++ name,
+                            type_str: tname,
+                            is_mut,
+                            is_let: true,
+                            annotated,
+                            name_start: ns,
+                            name_end: ne,
+                            scope_start,
+                            scope_end,
+                        })
+        lsp_collect_node_bindings(pool, intern, sema, text, value, scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_LET_ELSE:
+        let pat = pool.let_pattern(node)
+        let is_mut = pool.let_pattern_is_mut(node) != 0
+        let annotated = pool.let_pattern_type_ann(node) != 0
+        let value = pool.get_data1(nid)
+        let else_body = pool.get_data2(nid)
+        lsp_collect_pattern_bindings(pool, intern, sema, text, pat, true, is_mut, annotated, scope_start, scope_end, mut out)
+        lsp_collect_node_bindings(pool, intern, sema, text, value, scope_start, scope_end, mut out, mut type_at)
+        lsp_collect_node_bindings(pool, intern, sema, text, else_body, scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_BLOCK:
+        let extra_start = pool.get_data0(nid)
+        let stmt_count = pool.get_data1(nid)
+        let tail = pool.get_data2(nid)
+        let bs = pool.get_start(nid)
+        let be = pool.get_end(nid)
+        let next_start = if be > bs: bs else: scope_start
+        let next_end = if be > bs: be else: scope_end
+        for i in 0..stmt_count:
+            let stmt = pool.get_extra(extra_start + i)
+            lsp_collect_node_bindings(pool, intern, sema, text, stmt, next_start, next_end, mut out, mut type_at)
+        if tail != 0:
+            lsp_collect_node_bindings(pool, intern, sema, text, tail, next_start, next_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_MATCH:
+        let subject = pool.get_data0(nid)
+        let extra_start = pool.get_data1(nid)
+        let arm_count = pool.get_data2(nid)
+        lsp_collect_node_bindings(pool, intern, sema, text, subject, scope_start, scope_end, mut out, mut type_at)
+        for ai in 0..arm_count:
+            let arm = pool.get_extra(extra_start + ai)
+            if arm <= 0:
+                continue
+            let arm_id = arm as NodeId
+            let pat = pool.get_data0(arm_id)
+            let body = pool.get_data1(arm_id)
+            let guard = pool.get_data2(arm_id)
+            var a_start = pool.get_start(arm_id)
+            var a_end = pool.get_end(arm_id)
+            if body > 0:
+                let bend = pool.get_end(body as NodeId)
+                if bend > a_end:
+                    a_end = bend
+            if a_end <= a_start:
+                a_start = scope_start
+                a_end = scope_end
+            lsp_collect_pattern_bindings(pool, intern, sema, text, pat, false, false, false, a_start, a_end, mut out)
+            if guard != 0:
+                lsp_collect_node_bindings(pool, intern, sema, text, guard, a_start, a_end, mut out, mut type_at)
+            if body != 0:
+                lsp_collect_node_bindings(pool, intern, sema, text, body, a_start, a_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_IF_EXPR:
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data0(nid), scope_start, scope_end, mut out, mut type_at)
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data1(nid), scope_start, scope_end, mut out, mut type_at)
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data2(nid), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_WHILE or kind == NodeKind.NK_DO_WHILE:
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data0(nid), scope_start, scope_end, mut out, mut type_at)
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data1(nid), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_LOOP or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_BREAK or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_ASYNC_SCOPE or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_MOVE_ARG:
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data0(nid), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_CLOSURE:
+        let body = pool.get_data0(nid)
+        let cs = pool.get_start(nid)
+        let ce = pool.get_end(nid)
+        lsp_collect_node_bindings(pool, intern, sema, text, body, if ce > cs: cs else: scope_start, if ce > cs: ce else: scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_FOR:
+        let binding = pool.get_data0(nid)
+        let iter_expr = pool.get_data1(nid)
+        let body = pool.get_data2(nid)
+        lsp_collect_node_bindings(pool, intern, sema, text, iter_expr, scope_start, scope_end, mut out, mut type_at)
+        let fs = pool.get_start(nid)
+        let fe = pool.get_end(nid)
+        let f_start = if fe > fs: fs else: scope_start
+        let f_end = if fe > fs: fe else: scope_end
+        if pool.for_binding_is_pattern(nid):
+            lsp_collect_pattern_bindings(pool, intern, sema, text, binding, false, false, false, f_start, f_end, mut out)
+        lsp_collect_node_bindings(pool, intern, sema, text, body, f_start, f_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_LABEL or kind == NodeKind.NK_SCOPE:
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data1(nid), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_IMPLICIT or kind == NodeKind.NK_WITH_TUPLE or kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_PIPELINE or kind == NodeKind.NK_RANGE or kind == NodeKind.NK_BINARY or kind == NodeKind.NK_INDEX or kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP:
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data0(nid), scope_start, scope_end, mut out, mut type_at)
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data1(nid), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_UNARY:
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data1(nid), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_OPTIONAL_CHAIN:
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data0(nid), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_CALL:
+        lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data0(nid), scope_start, scope_end, mut out, mut type_at)
+        let arg_start = pool.get_data1(nid)
+        let arg_count = pool.get_data2(nid)
+        for ai in 0..arg_count:
+            lsp_collect_node_bindings(pool, intern, sema, text, pool.get_extra(arg_start + ai), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT:
+        let es = pool.get_data0(nid)
+        let ec = pool.get_data1(nid)
+        for ei in 0..ec:
+            lsp_collect_node_bindings(pool, intern, sema, text, pool.get_extra(es + ei), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_STRUCT_LIT or kind == NodeKind.NK_RECORD_UPDATE:
+        if kind == NodeKind.NK_RECORD_UPDATE:
+            lsp_collect_node_bindings(pool, intern, sema, text, pool.get_data0(nid), scope_start, scope_end, mut out, mut type_at)
+        let fs = pool.get_data1(nid)
+        let fc = pool.get_data2(nid)
+        for fi in 0..fc:
+            lsp_collect_node_bindings(pool, intern, sema, text, pool.get_extra(fs + fi * 2 + 1), scope_start, scope_end, mut out, mut type_at)
+        return
+
+    if kind == NodeKind.NK_ENUM_VARIANT:
+        let es = pool.get_data2(nid)
+        let ac = pool.get_extra(es)
+        for ai in 0..ac:
+            lsp_collect_node_bindings(pool, intern, sema, text, pool.get_extra(es + 1 + ai), scope_start, scope_end, mut out, mut type_at)
+
+fn lsp_format_local_hover(b: &LspLocalBinding) -> str:
+    if b.is_let:
+        let kw = if b.is_mut: "var " else: "let "
+        return kw ++ b.name ++ ": " ++ b.type_str
+    b.name ++ ": " ++ b.type_str
+
+fn lsp_find_local_binding_at(bindings: &List[LspLocalBinding], offset: i32, token_text: &str) -> isize:
+    // 1. Direct hover on the binding's own identifier token.
+    var idx: isize = 0
+    for b in bindings:
+        if offset >= b.name_start and offset < b.name_end:
+            return idx
+        idx = idx + 1
+    // 2. Hover on a later use of a local binding inside its enclosing scope
+    //    (choose the innermost / latest declared binding with the same name).
+    var best: isize = -1
+    var best_span: i32 = 2147483647
+    var best_start: i32 = -1
+    idx = 0
+    for b in bindings:
+        if b.name == token_text and offset >= b.name_start and offset >= b.scope_start and offset <= b.scope_end:
+            let span = b.scope_end - b.scope_start
+            if best < 0 or span < best_span or (span == best_span and b.name_start > best_start):
+                best = idx
+                best_span = span
+                best_start = b.name_start
+        idx = idx + 1
+    best
 
 // Fast-tier: parse-only, no imports, no sema. ~1ms.
 impl LspDocument:
@@ -472,31 +859,43 @@ impl LspDocument:
         fast_text_len = text.len()
         fast_valid = true
 
-    // Slow-tier: full compilation with PRELUDE_NONE. ~50-200ms.
+    // Slow-tier: full compilation with PRELUDE_FULL so prelude types
+    // (List, Option, Result, BTreeMap, str methods) resolve through Sema.
     mut fn ensure_analyzed():
         if cache_valid and cached_text_len == text.len():
             return
         var comp = Compilation.init()
-        comp.set_prelude_mode(2)
+        comp.set_prelude_mode(0)
         let pool = comp.compile_entry_source_text(path, text)
         // Genuine second-holder cache (#2523): LspDocument outlives the
         // transient Compilation and retains its own handle to the intern pool.
         cached_intern = comp.zcu.pool.clone()
         cached_diags = move comp.zcu.diagnostics
         cached_decl_paths = move comp.zcu.decl_source_paths
-        // Build type-at-offset map from sema's typed_expr_types.
-        // Iterate all AST nodes and check which have type info.
+        // Build local-binding and expression type caches from Sema strictly
+        // for declarations belonging to this document (never prelude offsets).
         let sema = move comp.zcu.last_sema
-        let typed = sema.typed_expr_types
         cached_type_at = [:]
-        for ni in 0..pool.node_count():
-            let tid_opt = typed.get(ni)
-            if tid_opt.is_some():
-                let start = pool.get_start(ni as NodeId)
-                if start > 0:
-                    let tname = sema.get_type_name_for_lsp(tid_opt.unwrap() as i32)
-                    if tname.len() > 0:
-                        cached_type_at.insert(start, tname)
+        cached_local_bindings = []
+        for di in 0..pool.decl_count():
+            if not lsp_decl_is_in_doc(cached_decl_paths, di, path):
+                continue
+            let decl = pool.get_decl(di)
+            let dk = pool.kind(decl)
+            if dk == NodeKind.NK_FN_DECL:
+                let body = pool.get_data1(decl)
+                let fn_start = pool.get_start(decl)
+                var fn_end = pool.get_end(decl)
+                if body > 0:
+                    let bend = pool.get_end(body as NodeId)
+                    if bend > fn_end:
+                        fn_end = bend
+                lsp_collect_node_bindings(pool, cached_intern, sema, text, body, fn_start, fn_end, mut cached_local_bindings, mut cached_type_at)
+            else if dk == NodeKind.NK_LET_DECL:
+                let val_expr = pool.get_data1(decl)
+                if val_expr > 0:
+                    let text_end: i32 = pool.get_end(decl)
+                    lsp_collect_node_bindings(pool, cached_intern, sema, text, val_expr, 0, text_end, mut cached_local_bindings, mut cached_type_at)
         // Build trait-methods-per-type map from sema's impl tables.
         cached_trait_methods = [:]
         for ii in 0..sema.impl_type_syms.len():
@@ -837,53 +1236,103 @@ impl LspState:
         let idx = find_doc(uri)
         if idx >= 0:
             ensure_doc_analyzed(idx)
+        let use_cache = idx >= 0 and (&documents[idx]).cache_valid
+        if use_cache:
+            let bi = lsp_find_local_binding_at(documents[idx].cached_local_bindings, offset, token_text)
+            if bi >= 0:
+                let b = &documents[idx].cached_local_bindings[bi]
+                let value = "`" ++ lsp_format_local_hover(b) ++ "`"
+                let content = jobj_start() ++ jkv_str("kind", "markdown") ++ "," ++ jkv_str("value", value) ++ jobj_end()
+                lsp_write_response(jrpc_result(id, jobj_start() ++ jkv_raw("contents", content) ++ jobj_end()))
+                return
         let comp = Compilation.init()
         var fresh_pool = AstPool.new()
-        let use_cache = idx >= 0 and (&documents[idx]).cache_valid
         if not use_cache:
-            comp.set_prelude_mode(2)
+            comp.set_prelude_mode(0)
             fresh_pool = comp.compile_entry_source_text(uri_to_path(uri), text)
         let pool = if use_cache: &documents[idx].cached_pool else: &fresh_pool
         let intern = if use_cache: &documents[idx].cached_intern else: &comp.zcu.pool
+        let decl_paths = if use_cache: &documents[idx].cached_decl_paths else: &comp.zcu.decl_source_paths
+        let doc_path = uri_to_path(uri)
 
         var hover = ""
         var decl_start: i32 = 0
-        for di in 0..pool.decl_count():
-            let decl = pool.get_decl(di)
-            let kind = pool.kind(decl)
-            if kind == NodeKind.NK_FN_DECL:
-                if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
-                    hover = "fn " ++ token_text
-                    decl_start = pool.get_start(decl)
-                    break
-            if kind == NodeKind.NK_TYPE_DECL:
-                if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
-                    hover = "type " ++ token_text
-                    decl_start = pool.get_start(decl)
-                    break
-            if kind == NodeKind.NK_TRAIT_DECL:
-                if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
-                    hover = "trait " ++ token_text
-                    decl_start = pool.get_start(decl)
-                    break
-            if kind == NodeKind.NK_LET_DECL:
-                if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
-                    hover = "let " ++ token_text
-                    decl_start = pool.get_start(decl)
-                    break
+        var decl_in_doc = false
+        for pass in 0..2:
+            if hover.len() > 0:
+                break
+            for di in 0..pool.decl_count():
+                let in_doc = lsp_decl_is_in_doc(decl_paths, di, doc_path)
+                if (pass == 0 and not in_doc) or (pass == 1 and in_doc):
+                    continue
+                let decl = pool.get_decl(di)
+                let kind = pool.kind(decl)
+                if kind == NodeKind.NK_FN_DECL:
+                    if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
+                        hover = "fn " ++ token_text
+                        decl_start = pool.get_start(decl)
+                        decl_in_doc = in_doc
+                        break
+                if kind == NodeKind.NK_TYPE_DECL:
+                    if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
+                        hover = "type " ++ token_text
+                        decl_start = pool.get_start(decl)
+                        decl_in_doc = in_doc
+                        break
+                if kind == NodeKind.NK_TRAIT_DECL:
+                    if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
+                        hover = "trait " ++ token_text
+                        decl_start = pool.get_start(decl)
+                        decl_in_doc = in_doc
+                        break
+                if kind == NodeKind.NK_LET_DECL:
+                    if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
+                        hover = "let " ++ token_text
+                        decl_start = pool.get_start(decl)
+                        decl_in_doc = in_doc
+                        break
 
         if hover.len() == 0:
             lsp_write_response(jrpc_result_null(id))
             return
 
-        // Extract doc comment above the declaration
-        let doc = lsp_extract_doc_comment(text, decl_start)
+        // Extract doc comment above the declaration (only when in this document)
+        let doc = if decl_in_doc: lsp_extract_doc_comment(text, decl_start) else: ""
         var value = "`" ++ hover ++ "`"
         if doc.len() > 0:
             value = value ++ "\n\n---\n\n" ++ doc
 
         let content = jobj_start() ++ jkv_str("kind", "markdown") ++ "," ++ jkv_str("value", value) ++ jobj_end()
         lsp_write_response(jrpc_result(id, jobj_start() ++ jkv_raw("contents", content) ++ jobj_end()))
+
+    // ── Inlay hints ──────────────────────────────────────────────
+
+    mut fn inlay_hints(id: i32, uri: &str, text: &str, start_line: i32, start_col: i32, end_line: i32, end_col: i32, has_range: bool):
+        let idx = find_doc(uri)
+        if idx >= 0:
+            ensure_doc_analyzed(idx)
+        if idx < 0 or not (&documents[idx]).cache_valid:
+            lsp_write_response(jrpc_result(id, "[]"))
+            return
+        let bindings = &documents[idx].cached_local_bindings
+        var out = jarr_start()
+        var first = true
+        for b in bindings:
+            if b.annotated or b.name == "_" or b.type_str.len() == 0:
+                continue
+            let hl = lsp_offset_to_line(text, b.name_end)
+            let hc = lsp_offset_to_col(text, b.name_end)
+            if has_range:
+                if hl < start_line or (hl == start_line and hc < start_col):
+                    continue
+                if hl > end_line or (hl == end_line and hc > end_col):
+                    continue
+            if not first:
+                out = out ++ ","
+            first = false
+            out = out ++ jobj_start() ++ jkv_raw("position", jpos(hl, hc)) ++ "," ++ jkv_str("label", ": " ++ b.type_str) ++ "," ++ jkv_int("kind", 1) ++ jobj_end()
+        out = out ++ jarr_end()
+        lsp_write_response(jrpc_result(id, out))
 
     // ── Dot completion ───────────────────────────────────────────
 
@@ -1723,10 +2172,14 @@ impl LspState:
             fresh_pool = comp.compile_entry_source_text(uri_to_path(uri), text)
         let pool = if use_cache: &documents[idx].cached_pool else: &fresh_pool
         let intern = if use_cache: &documents[idx].cached_intern else: &comp.zcu.pool
+        let decl_paths = if use_cache: &documents[idx].cached_decl_paths else: &comp.zcu.decl_source_paths
+        let doc_path = uri_to_path(uri)
 
         var items = jarr_start()
         var first = true
         for di in 0..pool.decl_count():
+            if not lsp_decl_is_in_doc(decl_paths, di, doc_path):
+                continue
             let decl = pool.get_decl(di)
             let kind = pool.kind(decl)
             var label = ""
@@ -1909,7 +2362,7 @@ fn run_lsp() -> i32:
             state.initialized = true
             let completion_opts = jobj_start() ++ jkv_raw("triggerCharacters", "[\".\"]") ++ jobj_end()
             let sig_help_opts = jobj_start() ++ jkv_raw("triggerCharacters", "[\"(\", \",\"]") ++ jobj_end()
-            let caps = jobj_start() ++ jkv_int("textDocumentSync", 1) ++ "," ++ jkv_bool("hoverProvider", true) ++ "," ++ jkv_bool("definitionProvider", true) ++ "," ++ jkv_bool("documentFormattingProvider", true) ++ "," ++ jkv_raw("completionProvider", completion_opts) ++ "," ++ jkv_raw("signatureHelpProvider", sig_help_opts) ++ "," ++ jkv_bool("documentSymbolProvider", true) ++ "," ++ jkv_bool("referencesProvider", true) ++ "," ++ jkv_bool("renameProvider", true) ++ jobj_end()
+            let caps = jobj_start() ++ jkv_int("textDocumentSync", 1) ++ "," ++ jkv_bool("hoverProvider", true) ++ "," ++ jkv_bool("inlayHintProvider", true) ++ "," ++ jkv_bool("definitionProvider", true) ++ "," ++ jkv_bool("documentFormattingProvider", true) ++ "," ++ jkv_raw("completionProvider", completion_opts) ++ "," ++ jkv_raw("signatureHelpProvider", sig_help_opts) ++ "," ++ jkv_bool("documentSymbolProvider", true) ++ "," ++ jkv_bool("referencesProvider", true) ++ "," ++ jkv_bool("renameProvider", true) ++ jobj_end()
             let info = jobj_start() ++ jkv_str("name", "with-lsp") ++ "," ++ jkv_str("version", "0.1.0") ++ jobj_end()
             let result = jobj_start() ++ jkv_raw("capabilities", caps) ++ "," ++ jkv_raw("serverInfo", info) ++ jobj_end()
             lsp_write_response(jrpc_result(id, result))
@@ -1980,6 +2433,30 @@ fn run_lsp() -> i32:
                 state.hover(id, uri, doc_text, line, character)
             else:
                 lsp_write_response(jrpc_result_null(id))
+
+        else if method == "textDocument/inlayHint":
+            let uri = lsp_extract_uri(msg, tokens, params_idx)
+            let range_idx = json_find(msg, tokens, params_idx, "range")
+            var has_range = false
+            var start_line: i32 = 0
+            var start_col: i32 = 0
+            var end_line: i32 = 0
+            var end_col: i32 = 0
+            if range_idx >= 0:
+                let start_idx = json_find(msg, tokens, range_idx, "start")
+                let end_idx = json_find(msg, tokens, range_idx, "end")
+                if start_idx >= 0 and end_idx >= 0:
+                    has_range = true
+                    start_line = json_tok_int(msg, tokens, json_find(msg, tokens, start_idx, "line"))
+                    start_col = json_tok_int(msg, tokens, json_find(msg, tokens, start_idx, "character"))
+                    end_line = json_tok_int(msg, tokens, json_find(msg, tokens, end_idx, "line"))
+                    end_col = json_tok_int(msg, tokens, json_find(msg, tokens, end_idx, "character"))
+            let idx = state.find_doc(uri)
+            if idx >= 0:
+                let doc_text = with_str_clone_ref((&state.documents[idx]).text)
+                state.inlay_hints(id, uri, doc_text, start_line, start_col, end_line, end_col, has_range)
+            else:
+                lsp_write_response(jrpc_result(id, "[]"))
 
         else if method == "textDocument/definition":
             let uri = lsp_extract_uri(msg, tokens, params_idx)
