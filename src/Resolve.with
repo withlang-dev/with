@@ -2053,8 +2053,9 @@ var resolve_compiler_root_memo: HashMap[str, bool] = [:]
 fn resolve_dir_is_compiler_checkout(dir: &str) -> bool:
     if resolve_compiler_root_memo.contains(dir):
         return resolve_compiler_root_memo.get(dir) ?? false
-    let marker = if dir.len() == 0: "seed.lock" else: dir ++ "seed.lock"
-    let found = runtime_file_exists(marker) != 0
+    let seed_marker = if dir.len() == 0: "seed.lock" else: dir ++ "seed.lock"
+    let boot_marker = if dir.len() == 0: "bootstrap/with1.wasm" else: dir ++ "bootstrap/with1.wasm"
+    let found = runtime_file_exists(seed_marker) != 0 or runtime_file_exists(boot_marker) != 0
     resolve_compiler_root_memo.insert(dir, found)
     found
 

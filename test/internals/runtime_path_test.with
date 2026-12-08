@@ -27,5 +27,12 @@ fn main:
     assert(write_file(tree ++ "/seed.lock", "version=x\n").is_ok())
     assert(resolve_path_is_runtime(tree ++ "/rt/rt_core.with"))
     assert(not resolve_path_is_runtime(tree ++ "/build.with"))
+    // D270 (#2363): bootstrap/with1.wasm also identifies a compiler checkout.
+    let boot_tree = "out/tmp/runtime_path_test/rt/with_boot"
+    assert(mkdir_p(boot_tree ++ "/rt").is_ok())
+    assert(mkdir_p(boot_tree ++ "/bootstrap").is_ok())
+    assert(write_file(boot_tree ++ "/bootstrap/with1.wasm", "wasm").is_ok())
+    assert(resolve_path_is_runtime(boot_tree ++ "/rt/rt_core.with"))
+    assert(not resolve_path_is_runtime(boot_tree ++ "/build.with"))
     assert(not resolve_path_is_runtime("art/x.with"))
     print("ok")
