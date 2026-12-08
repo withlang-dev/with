@@ -504,8 +504,9 @@ impl Sema:
         let flags = ((is_mut != 0) as i32) + (type_extra + 1) * 2
         pool.add_node(NodeKind.NK_LET_BINDING, pool.get_start(node as NodeId), pool.get_end(node as NodeId), name_sym, value, flags) as i32
 
-    mut fn ct_build_collection_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue], is_map: bool) -> i32:
-        let tmp_sym = ct_fresh_sym(intern, if is_map: "__ct_map_" else: "__ct_vec_", node)
+    mut fn ct_build_collection_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue], coll_kind: i32) -> i32:
+        let prefix = if coll_kind == 1: "__ct_map_" else if coll_kind == 2: "__ct_set_" else: "__ct_vec_"
+        let tmp_sym = ct_fresh_sym(intern, prefix, node)
         let ctor = ct_build_collection_ctor(pool, intern, value.type_id, node)
         if ctor == 0:
             return 0
@@ -514,10 +515,10 @@ impl Sema:
         if tmp_binding == 0:
             return 0
         stmts.push(tmp_binding)
-        let method_sym = intern.intern(if is_map: "insert" else: "push")
+        let method_sym = intern.intern(if coll_kind == 0: "push" else: "insert")
         for i in 0..value.extra_count:
             let args: List[i32] = []
-            if is_map:
+            if coll_kind == 1:
                 let base = value.extra_start + i * 2
                 let key_node = ct_build_value_tree(pool, intern, extras[base], node, extras)
                 let item_node = ct_build_value_tree(pool, intern, extras[(base + 1)], node, extras)
@@ -621,8 +622,9 @@ impl Sema:
                 field_syms.push(field_sym)
                 field_nodes.push(field_node)
             return pool.ct_build_struct_lit(node, name_sym, field_syms, field_nodes)
-        if value.kind == ComptimeValueKind.CV_LIST or value.kind == ComptimeValueKind.CV_MAP:
-            return ct_build_collection_value_tree(pool, intern, value, node, extras, value.kind == ComptimeValueKind.CV_MAP)
+        if value.kind == ComptimeValueKind.CV_LIST or value.kind == ComptimeValueKind.CV_MAP or value.kind == ComptimeValueKind.CV_SET:
+            let coll_kind = if value.kind == ComptimeValueKind.CV_MAP: 1 else if value.kind == ComptimeValueKind.CV_SET: 2 else: 0
+            return ct_build_collection_value_tree(pool, intern, value, node, extras, coll_kind)
         0
 
     mut fn ct_eval_truthy_value(evald_in: ComptimeEvalResult) -> i32:

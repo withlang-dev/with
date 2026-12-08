@@ -1,0 +1,13 @@
+//! expect-check-fail: this value holds an address into a list built at compile time; return the List itself to embed it.
+
+// #2220: an iterator/view into a list built at compile time cannot escape
+// comptime; the refusal names the field carrying it and gives the fix-it.
+fn make_iter(xs: &List[i32]) -> ListIter[i32]:
+    xs.iter()
+
+const BAD = comptime:
+    let xs: List[i32] = [1, 2, 3]
+    make_iter(&xs)
+
+fn main:
+    let _ = BAD

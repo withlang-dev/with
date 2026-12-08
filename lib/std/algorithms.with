@@ -60,23 +60,64 @@ fn key_compare[T, K: Ord](key: fn(&T) -> K) -> fn(*const u8, *const u8) -> i32:
         let kb = key(unsafe { &*(b as *const T) })
         ka.cmp(&kb)
 
-/// Sorts `n` elements at `base` through `compare`: the slot references are
-/// ordered by the engine, then the elements are laid out in that order by
+/// Sorts `n` elements at `base` through `compare`: the element addresses are
+/// ordered through `compare`, then the elements are laid out in that order by
 /// one pass of byte moves through a scratch buffer.
 unsafe fn sort_through_refs[T](base: *mut T, n: isize, compare: fn(*const u8, *const u8) -> i32):
+    stable_sort_through_refs(base, n, compare)
+
+/// In-place O(n log n) quicksort with insertion-sort tail for word-shaped
+/// elements (`i64`, `u64`, `f64`). Written directly in With so `List.sort()`
+/// executes the same body at compile time (through the evaluator arena) and
+/// at run time.
+unsafe fn sort_words_range[T](base: *mut T, lo0: isize, hi0: isize):
+    var lo = lo0
+    var hi = hi0
+    while hi - lo > 16:
+        let mid = lo + (hi - lo) / 2
+        if base[mid] < base[lo]:
+            let t = base[lo]
+            base[lo] = base[mid]
+            base[mid] = t
+        if base[hi] < base[lo]:
+            let t = base[lo]
+            base[lo] = base[hi]
+            base[hi] = t
+        if base[hi] < base[mid]:
+            let t = base[mid]
+            base[mid] = base[hi]
+            base[hi] = t
+        let pivot = base[mid]
+        var i = lo
+        var j = hi
+        while true:
+            while base[i] < pivot: i += 1
+            while pivot < base[j]: j -= 1
+            if i >= j: break
+            let t = base[i]
+            base[i] = base[j]
+            base[j] = t
+            i += 1
+            j -= 1
+        if j - lo < hi - j:
+            if lo < j: sort_words_range(base, lo, j)
+            lo = j + 1
+        else:
+            if j + 1 < hi: sort_words_range(base, j + 1, hi)
+            hi = j
+    var k = lo + 1
+    while k <= hi:
+        let key = base[k]
+        var p = k - 1
+        while p >= lo and key < base[p]:
+            base[p + 1] = base[p]
+            p -= 1
+        base[p + 1] = key
+        k += 1
+
+unsafe fn sort_words[T](base: *mut T, n: isize):
     if n < 2: return
-    let size = sizeof[T]() as i64
-    let refs = with_alloc(n as i64 * sizeof[SlotRef]() as i64) as *mut SlotRef
-    let compare_cell = &raw const compare
-    for i in 0..n:
-        refs[i] = SlotRef { cmp: Some(slot_ref_compare), ptr: (base as i64 + i as i64 * size) as *const c_void, compare: compare_cell, env_pad: 0 }
-    stc_slotrefs_sort(refs as *mut stc_slotref, n as i64)
-    let scratch = with_alloc(n as i64 * size)
-    for i in 0..n:
-        with_memcpy((scratch as i64 + i as i64 * size) as *mut u8, refs[i].ptr as *const u8, size)
-    with_memcpy(base as *mut u8, scratch as *const u8, n as i64 * size)
-    with_free(scratch)
-    with_free(refs as *mut u8)
+    sort_words_range(base, 0, n - 1)
 
 /// Lays the `n` elements at `base` out in the order of `order` (element
 /// addresses) by one pass of byte moves through a scratch buffer.
@@ -135,29 +176,29 @@ impl[T] List[T]:
     /// Sorts ascending (D41). The word shapes (`i64`, `u64`, `f64`) sort in
     /// place through the engine's own instantiation; every other `T` requires
     /// `T: Ord` via `ord_compare` and sorts through references.
-    pub mut fn sort():
+    pub comptime mut fn sort():
         let n = len()
         if n < 2: return
         let base = ptr as *mut T
         comptime if T.name() == "i64":
-            unsafe { stc_i64s_sort(base as *mut c_longlong, n as i64) }
+            unsafe { sort_words(base as *mut i64, n) }
         else if T.name() == "u64":
-            unsafe { stc_u64s_sort(base as *mut c_ulonglong, n as i64) }
+            unsafe { sort_words(base as *mut u64, n) }
         else if T.name() == "f64":
-            unsafe { stc_f64s_sort(base as *mut f64, n as i64) }
+            unsafe { sort_words(base as *mut f64, n) }
         else:
             unsafe { sort_through_refs(base, n, ord_compare(ptr)) }
 
 impl[T: Ord] List[T]:
     /// Sorts ascending by `Ord`, keeping equal elements in their input
     /// order (merge sort; see the module note).
-    pub mut fn stable_sort():
+    pub comptime mut fn stable_sort():
         let n = self.len()
         if n < 2: return
         unsafe { stable_sort_through_refs(self.ptr as *mut T, n, ord_compare(self.ptr)) }
 
     /// The index of an element equal to `value` in a sorted list, if any.
-    pub fn binary_search(value: &T) -> Option[isize]:
+    pub comptime fn binary_search(value: &T) -> Option[isize]:
         var lo: isize = 0
         var hi = self.len()
         while lo < hi:
@@ -169,7 +210,7 @@ impl[T: Ord] List[T]:
 
     /// The first index whose element is not less than `value` (the list
     /// sorted ascending); `len()` when none.
-    pub fn lower_bound(value: &T) -> isize:
+    pub comptime fn lower_bound(value: &T) -> isize:
         var lo: isize = 0
         var hi = self.len()
         while lo < hi:
@@ -179,7 +220,7 @@ impl[T: Ord] List[T]:
 
     /// The first index whose element is greater than `value`; `len()` when
     /// none.
-    pub fn upper_bound(value: &T) -> isize:
+    pub comptime fn upper_bound(value: &T) -> isize:
         var lo: isize = 0
         var hi = self.len()
         while lo < hi:
@@ -190,14 +231,14 @@ impl[T: Ord] List[T]:
 impl[T] List[T]:
     /// Sorts ascending by the key `key` extracts from each element (`K: Ord`).
     /// `T` itself need not implement `Ord`. Not stable. (D268)
-    pub mut fn sort_by[K: Ord](key: fn(&T) -> K):
+    pub comptime mut fn sort_by[K: Ord](key: fn(&T) -> K):
         let n = len()
         if n < 2: return
         let base = ptr as *mut T
         unsafe { sort_through_refs(base, n, key_compare(key)) }
 
     /// Sorts by comparator `cmp` (negative: a before b). Not stable. (D268)
-    pub mut fn sort_with(cmp: fn(&T, &T) -> i32):
+    pub comptime mut fn sort_with(cmp: fn(&T, &T) -> i32):
         let n = len()
         if n < 2: return
         let base = ptr as *mut T
@@ -205,20 +246,20 @@ impl[T] List[T]:
 
     /// Sorts ascending by the key `key` extracts from each element (`K: Ord`),
     /// keeping elements with equal keys in their input order. (D268)
-    pub mut fn stable_sort_by[K: Ord](key: fn(&T) -> K):
+    pub comptime mut fn stable_sort_by[K: Ord](key: fn(&T) -> K):
         let n = self.len()
         if n < 2: return
         unsafe { stable_sort_through_refs(self.ptr as *mut T, n, key_compare(key)) }
 
     /// Sorts by comparator `cmp`, keeping elements `cmp` calls equal in their
     /// input order. (D268)
-    pub mut fn stable_sort_with(cmp: fn(&T, &T) -> i32):
+    pub comptime mut fn stable_sort_with(cmp: fn(&T, &T) -> i32):
         let n = self.len()
         if n < 2: return
         unsafe { stable_sort_through_refs(self.ptr as *mut T, n, by_compare(cmp)) }
 
     /// Reverses the elements in place (every element moves once, by bits).
-    pub mut fn reverse():
+    pub comptime mut fn reverse():
         let n = self.len()
         if n < 2: return
         let size = sizeof[T]() as i64
@@ -244,7 +285,7 @@ impl[T] List[T]:
 
 extend[T] Iter[T]:
     /// `it.sorted()`: the elements as a List, ascending by `Ord`.
-    pub move fn sorted() -> List[Materialized[T]] where T: Ord:
+    pub comptime move fn sorted() -> List[Materialized[T]] where T: Ord:
         let out = self.collect[List]()
         out.sort()
         out

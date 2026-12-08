@@ -1,0 +1,14 @@
+//! expect-check-fail: out-of-bounds comptime
+
+// #2220: out-of-bounds access through a comptime arena pointer produces a
+// compile error naming the source line — never a crash or wrong constant.
+fn read_oob() -> i32:
+    var xs: List[i32] = [10, 20, 30]
+    let base = xs.as_ptr() as i64
+    let past = (base + 5 * sizeof[i32]()) as *const i32
+    unsafe { *past }
+
+const BAD: i32 = comptime read_oob()
+
+fn main:
+    print(f"{BAD}")

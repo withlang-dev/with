@@ -13408,7 +13408,7 @@ impl Sema:
             return check_pipeline(node) as TypeId
 
         if kind == NodeKind.NK_UNSAFE_BLOCK:
-            if in_comptime_fn != 0:
+            if in_comptime_fn != 0 and package_of(current_module_path) != "<std>":
                 if unsafe_block_reads_env(node):
                     emit_error_with_help("unsafe is not allowed in comptime", node, COMPTIME_ENV_HELP)
                 else:
@@ -17556,7 +17556,7 @@ impl Sema:
             // pointer memory access (`*p`, `p[i]`) requires unsafe.
             let lhs_k = get_type_kind(resolve_alias(lhs))
             let rhs_k = get_type_kind(resolve_alias(rhs))
-            if in_comptime_fn != 0 and (lhs_k == TypeKind.TY_PTR or rhs_k == TypeKind.TY_PTR):
+            if in_comptime_fn != 0 and package_of(current_module_path) != "<std>" and (lhs_k == TypeKind.TY_PTR or rhs_k == TypeKind.TY_PTR):
                 emit_error("raw pointer arithmetic is not allowed in comptime", node)
                 return 0
             if op == BinaryOp.OP_SUB and lhs_k == TypeKind.TY_PTR and rhs_k == TypeKind.TY_PTR:
@@ -20022,7 +20022,7 @@ impl Sema:
             return if comptime_callable_memo.get(fn_sym).unwrap() != 0: "" else: comptime_callable_chain.get(fn_sym).unwrap()
         if comptime_callable_visiting.contains(fn_sym): return ""
         let name = pool_resolve(fn_sym)
-        if fn_comptime_answer_is_compilers(fn_sym): return ""
+        if fn_comptime_answer_is_compilers(fn_sym) or sema_is_comptime_arena_builtin(name): return ""
         if extern_fn_names.contains(fn_sym) or fn_is_in_unit_runtime_abi_def(fn_sym):
             return name ++ " (an extern)"
         if is_intrinsic_fn_sym(fn_sym):
@@ -20048,7 +20048,7 @@ impl Sema:
             if ast.kind(n as NodeId) != NodeKind.NK_CALL: continue
             if ast.file(n as NodeId) != body_file: continue
             if ast.get_start(n as NodeId) < body_start or ast.get_end(n as NodeId) > body_end: continue
-            if call_callable_types.contains(n):
+            if call_callable_types.contains(n) and package_of(fn_symbol_source_path(fn_sym)) != "<std>":
                 chain = name ++ " (a call through a function value: no static callee)"
                 break
             // A generic callee through the declaration selected at this
@@ -20194,6 +20194,9 @@ impl Sema:
 // declares the two functions that read it, and at compile time the
 // evaluator answers for the target, never for the host. The declaration
 // states `comptime fn`; this is the one list of them.
+fn sema_is_comptime_arena_builtin(name: &str) -> bool:
+    name == "with_alloc" or name == "with_free" or name == "with_memcpy" or name == "with_memmove" or name == "with_memset"
+
 fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     if (name == "with_sysinfo_os" or name == "with_sysinfo_arch") and sema_path_is_runtime_implementation(path): return true
     // The methods of `str`, `StringBuilder`, `List`, `Option` and `Result` the
@@ -20205,7 +20208,7 @@ fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     let recv_sep = method.find("__receiver__")
     if recv_sep >= 0:
         method = method.slice(0, recv_sep)
-    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_char", "try_push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push", "unwrap", "expect"]:
+    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_char", "try_push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push", "unwrap", "expect", "new", "with_capacity", "slot_count", "slot_live", "slot_key", "slot_value"]:
         if method == answered: return true
     false
 
@@ -20269,7 +20272,7 @@ impl Sema:
     mut fn check_comptime_call_restriction(fn_sym: i32, node: i32) -> bool:
         if in_comptime_fn == 0 or fn_sym == 0:
             return false
-        if fn_comptime_answer_is_compilers(fn_sym): return false
+        if fn_comptime_answer_is_compilers(fn_sym) or sema_is_comptime_arena_builtin(pool_resolve(fn_sym)): return false
         if extern_fn_names.contains(fn_sym):
             emit_error("comptime call of extern function", node)
             return true

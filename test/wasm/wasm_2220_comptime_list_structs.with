@@ -1,0 +1,35 @@
+//! expect-stdout: wasm_ct=3,16,4,first:10:100,second:20:200,third:30:300
+
+// #2220 (D114): comptime List of structs built and reversed under target layout
+// on wasm32 (`isize` is 4 bytes, struct size is 16 bytes) and embedded for runtime.
+use std.algorithms
+
+type WasmRecord {
+    tag: i32,
+    weight: isize,
+    value: i64,
+}
+
+fn build_records() -> List[WasmRecord]:
+    var items: List[WasmRecord] = List.new()
+    items.push(WasmRecord { tag: 3, weight: 30, value: 300 })
+    items.push(WasmRecord { tag: 2, weight: 20, value: 200 })
+    items.push(WasmRecord { tag: 1, weight: 10, value: 100 })
+    items.reverse()
+    items
+
+const RECORDS: List[WasmRecord] = comptime build_records()
+const RECORD_SIZE: i64 = comptime sizeof[WasmRecord]()
+const ISIZE_SIZE: i64 = comptime sizeof[isize]()
+
+fn label_for(tag: i32) -> str:
+    if tag == 1: "first" else if tag == 2: "second" else: "third"
+
+fn main:
+    assert(RECORD_SIZE == sizeof[WasmRecord]())
+    assert(ISIZE_SIZE == sizeof[isize]())
+    assert(RECORDS.len() == 3)
+    let a = &RECORDS[0]
+    let b = &RECORDS[1]
+    let c = &RECORDS[2]
+    print(f"wasm_ct={RECORDS.len()},{RECORD_SIZE},{ISIZE_SIZE},{label_for(a.tag)}:{a.weight}:{a.value},{label_for(b.tag)}:{b.weight}:{b.value},{label_for(c.tag)}:{c.weight}:{c.value}")
