@@ -1071,7 +1071,7 @@ impl CCodegen:
             return true
         false
 
-    fn fn_callconv_name(meta: i32) -> str:
+    fn fn_callconv_name(meta: isize) -> str:
         if meta < 0:
             return ""
         let cc_sym = ast.fn_meta_tp_start(meta)

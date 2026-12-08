@@ -6057,7 +6057,7 @@ impl Sema:
     // signature is a declared guarantee and stays written (D172); a generic
     // function, an `async`, `gen`, `comptime` or `@[tailrec]` one, an entry
     // point and a trait impl's method are left alone.
-    mut fn note_restated_fn_return(node: i32, meta: i32, flags: i32, body: i32, body_ty: TypeId, ret_type: i32, copies: bool, fn_name: i32):
+    mut fn note_restated_fn_return(node: i32, meta: isize, flags: i32, body: i32, body_ty: TypeId, ret_type: i32, copies: bool, fn_name: i32):
         if meta < 0 or copies: return
         let ret_node = ast.fn_meta_ret(meta)
         if ret_node == 0 or ast.fn_meta_tp_count(meta) != 0: return
@@ -6080,7 +6080,7 @@ impl Sema:
     // where that publication applies: no type parameters on the method or
     // its owner, and a plain function (an `async` or `gen` signature wraps
     // its written type).
-    mut fn note_contract_restated_return(node: i32, meta: i32, sig_idx: i32, contract: &SemaTraitImplMethodContract):
+    mut fn note_contract_restated_return(node: i32, meta: isize, sig_idx: i32, contract: &SemaTraitImplMethodContract):
         if meta < 0 or sig_idx < 0 or contract.ok == 0 or contract.ret_type == 0: return
         let ret_node = ast.fn_meta_ret(meta)
         if ret_node == 0 or ast.fn_meta_tp_count(meta) != 0: return
@@ -31454,7 +31454,7 @@ impl Sema:
     // Whether the demand on this stage's result binds `tp_name` of a generic
     // method, asked speculatively: the substitution is restored untouched
     // (bind_unbound_type_params_from_result is itself snapshot-clean).
-    mut fn method_tp_binds_from_result_demand(meta: i32, tp_start: i32, tp_count: i32, tp_name: i32, node: i32) -> bool:
+    mut fn method_tp_binds_from_result_demand(meta: isize, tp_start: i32, tp_count: i32, tp_name: i32, node: i32) -> bool:
         if has_expected_type == 0 or expected_expr_type == 0 or expected_expr_type == ty_void:
             return false
         let saved_syms = sema_clone_i32_list(generic_subst_param_syms)

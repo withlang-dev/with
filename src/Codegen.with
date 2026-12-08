@@ -6602,7 +6602,7 @@ impl Codegen:
         let base = fn_dyn_param_starts.get(fn_sym).unwrap()
         fn_dyn_param_data[(base + idx)] = trait_sym
 
-    fn fn_callconv_name(meta: i32) -> str:
+    fn fn_callconv_name(meta: isize) -> str:
         if meta < 0:
             return ""
         let cc_sym = pool.fn_meta_tp_start(meta)

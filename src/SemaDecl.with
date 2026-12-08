@@ -4191,7 +4191,7 @@ impl Sema:
         let type_text = with_str_clone_ref(pool_resolve(sym))
         emit_error_with_help("pub fn '" ++ pool_resolve(fn_name) ++ "' names private type '" ++ type_text ++ "' in its signature; a public signature names only public types (§18.1)", node, "add `pub` to the declaration of '" ++ type_text ++ "'")
 
-    mut fn check_pub_signature_names_public_types(node: i32, fn_name: i32, owner_sym: i32, meta: i32):
+    mut fn check_pub_signature_names_public_types(node: i32, fn_name: i32, owner_sym: i32, meta: isize):
         let tp_start = ast.fn_meta_tp_start(meta)
         let tp_count = ast.fn_meta_tp_count(meta)
         let impl_node = if owner_sym != 0: impl_node_for_method_decl(node) else: 0

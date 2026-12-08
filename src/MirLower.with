@@ -156,12 +156,12 @@ type MirBuilder ephemeral {
     // Per statement frame: the body's statement count, block count and
     // current block when the frame opened (the marks above read the
     // innermost frame's, since a consume may follow its statement).
-    stmt_frame_stmt_starts: List[i32],
+    stmt_frame_stmt_starts: List[isize],
     stmt_frame_bb_starts: List[i32],
     stmt_frame_cur_bbs: List[i32],
     // The drops an unwind emitted for a not-yet-moved local (statement
     // ids): drops on another path, never the awaited move.
-    unwind_drop_stmt_ids: HashSet[i32, Minted],
+    unwind_drop_stmt_ids: HashSet[isize, Minted],
     // #719: per-statement-frame snapshots of the pending-reset stacks.
     stmt_reset_starts: List[isize],
     stmt_reset_field_starts: List[isize],
@@ -1844,7 +1844,7 @@ impl MirBuilder:
             i = i - 1
         for si in drop_start..body.stmt_count():
             if body.stmt_kinds[si] == StmtKind.Drop:
-                unwind_drop_stmt_ids.insert(si as i32)
+                unwind_drop_stmt_ids.insert(si)
 
     mut fn emit_defers_for_return(): emit_defers_for_range(0, defer_nodes.len())
 
@@ -23593,14 +23593,14 @@ fn tailrec_verify_recursive_edges(sema: &Sema, node: i32, scc: &List[i32], in_ta
     tailrec_no_violation()
 
 impl MirModule:
-    fn body_reaches(start_idx: i32, target_idx: i32) -> bool:
+    fn body_reaches(start_idx: isize, target_idx: isize) -> bool:
         if start_idx == target_idx:
             return true
         let body_count = body_count()
         let visited: List[i32] = []
         for _ in 0..body_count:
             visited.push(0)
-        let stack: List[i32] = []
+        let stack: List[isize] = []
         stack.push(start_idx)
         while stack.len() > 0:
             let idx = stack.remove(stack.len() - 1)
@@ -23630,7 +23630,7 @@ impl MirModule:
         let body_count = body_count()
         for idx in 0..body_count:
             if body_reaches(start_idx, idx) and body_reaches(idx, start_idx):
-                members.push(idx)
+                members.push(idx as i32)
         members
 
     mut fn mark_tailrec_scc_edges(scc: &List[i32]):

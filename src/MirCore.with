@@ -521,8 +521,8 @@ impl MirModule:
         if fn_sym != 0:
             body_index_by_fn_sym.insert(fn_sym, body_idx)
 
-    fn body_count() -> i32:
-        bodies.len() as i32
+    fn body_count() -> isize:
+        bodies.len()
 
     fn find_body(fn_sym: i32) -> i32:
         if fn_sym == 0:
@@ -1008,8 +1008,8 @@ impl MirBody:
     fn block_count() -> i32:
         bb_stmt_starts.len() as i32
 
-    fn stmt_count() -> i32:
-        stmt_kinds.len() as i32
+    fn stmt_count() -> isize:
+        stmt_kinds.len()
 
     fn get_local(idx: i32) -> MirLocalInfo:
         if idx < 0 or idx >= local_type_ids.len():
@@ -1326,7 +1326,7 @@ fn mir_drop_state_keys_new(body: &MirBody) -> MirDropStateKeys:
     let child_counts: List[i32] = []
     for _ in 0..local_count:
         child_counts.push(0)
-    for id in local_count..names.len() as i32:
+    for id in local_count..names.len():
         let base: i32 = base_local[id]
         child_counts[base] = child_counts[base] + 1
     let child_starts: List[i32] = []
@@ -1340,13 +1340,13 @@ fn mir_drop_state_keys_new(body: &MirBody) -> MirDropStateKeys:
     let children: List[i32] = []
     for _ in 0..total:
         children.push(0)
-    for id in local_count..names.len() as i32:
+    for id in local_count..names.len():
         let base: i32 = base_local[id]
         let slot: i32 = fill[base]
-        children[slot] = id
+        children[slot] = id as i32
         fill[base] = slot + 1
-    let key_count = names.len() as i32
-    let chunk = if key_count >= MIR_DROP_STATE_CHUNK: MIR_DROP_STATE_CHUNK else if key_count > 0: key_count else: 1
+    let key_count = names.len()
+    let chunk = if key_count >= MIR_DROP_STATE_CHUNK: MIR_DROP_STATE_CHUNK else if key_count > 0: key_count as i32 else: 1
     MirDropStateKeys { names, owned_cleanup, base_local, child_starts, children, place_key, index, chunk, chunk_data: [], chunk_heads: [:], chunk_next: [], chunk_joins: [:] }
 
 // One chunk ref per chunk of keys: `id >= 0` is a stored chunk of the key
@@ -1873,7 +1873,7 @@ type MirDropStateBlocks {
     computed: List[i32],
     pred_starts: List[i32],
     preds: List[i32],
-    succ_starts: List[i32],
+    succ_starts: List[isize],
     succs: List[i32],
     // #3467: for a block ending in a switch over the discriminant of a
     // consumed match subject, the subject's variant-payload keys and the
@@ -2019,17 +2019,17 @@ fn mir_drop_state_blocks_new(body: &MirBody) -> MirDropStateBlocks:
         pred_counts.push(0)
     // Successor CSR straight from the terminators; predecessor CSR by counting
     // then filling (two passes, O(blocks + edges)).
-    let succ_starts: List[i32] = []
+    let succ_starts: List[isize] = []
     let succs: List[i32] = []
     for bb in 0..bb_count:
-        succ_starts.push(succs.len() as i32)
+        succ_starts.push(succs.len())
         let targets = mir_drop_state_block_successors(body, bb)
         for target in targets:
             let s = target
             if s >= 0 and s < bb_count:
                 succs.push(s)
                 pred_counts[s] = pred_counts[s] + 1
-    succ_starts.push(succs.len() as i32)
+    succ_starts.push(succs.len())
     let pred_starts: List[i32] = []
     let fill: List[i32] = []
     var total: i32 = 0
@@ -2042,8 +2042,8 @@ fn mir_drop_state_blocks_new(body: &MirBody) -> MirDropStateBlocks:
     for _ in 0..total:
         preds.push(0)
     for bb in 0..bb_count:
-        let start: i32 = succ_starts[bb]
-        let end: i32 = succ_starts[bb + 1]
+        let start = succ_starts[bb]
+        let end = succ_starts[bb + 1]
         for i in start..end:
             let s: i32 = succs[i]
             let slot: i32 = fill[s]
@@ -2110,8 +2110,8 @@ fn mir_drop_state_compute_blocks(body: &MirBody):
             if not blocks.visit(body, bb):
                 continue
             changed = true
-            let s_start: i32 = blocks.succ_starts[bb]
-            let s_end: i32 = blocks.succ_starts[bb + 1]
+            let s_start = blocks.succ_starts[bb]
+            let s_end = blocks.succ_starts[bb + 1]
             for i in s_start..s_end:
                 dirty[blocks.succs[i]] = 1
     blocks
