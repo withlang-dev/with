@@ -1,7 +1,7 @@
 # D225 — windows-aarch64 is not a supported platform until someone asks for it
 
-**Date:** 2026-11-20. **Status:** ruled (Eric). **Supersedes:** D137 (the
-lane was non-gating; it is now not built at all).
+**Date:** 2026-11-20. **Status:** lifted (Eric, 2026-12-08: holds removed on `#3378`, `#3029`, `#2914`, `#2893`, `#876`; `windows-aarch64` builds re-enabled). **Supersedes:** D137 (the
+lane was non-gating; it was disabled on 2026-11-20 and re-enabled on 2026-12-08).
 
 **Ruling (Eric, 2026-11-20).** "anything specific to windows-aarch64 should
 be labeled as held until I hear of anyone, ever, using With on

@@ -1365,9 +1365,6 @@ jobs:
 
   build-windows-aarch64:
     name: Verify and package windows-aarch64
-    # D225 (Eric, 2026-11-20): windows-aarch64 is not a supported platform
-    # until someone asks to use With there. The job is kept, disabled.
-    if: false
     runs-on: windows-11-arm
     timeout-minutes: 360
     defaults:
@@ -1432,14 +1429,6 @@ jobs:
           test -f "$prefix/lib/libclang.a" || { echo "SDK libclang.a missing"; exit 1; }
           test -f "$prefix/bin/lld-link.exe" || { echo "SDK lld-link.exe missing"; exit 1; }
 
-      - name: Bootstrap verified windows-aarch64 seed
-        uses: ./.github/actions/bootstrap-seed
-        with:
-          output: src/main.exe
-
-      - name: Verify bootstrap seed version
-        run: ./src/main.exe version
-
       - name: Configure native toolchain env
         run: |
           set -euo pipefail
@@ -1458,12 +1447,26 @@ jobs:
           kit_ver="$(ls "$kit_root" | grep -E '^10\.' | sort -V | tail -1)"
           echo "WITH_WINDOWS_UCRT_LIBDIR=$(cygpath -m "$kit_root/$kit_ver/ucrt/arm64")" >> "$GITHUB_ENV"
           echo "WITH_WINDOWS_UM_LIBDIR=$(cygpath -m "$kit_root/$kit_ver/um/arm64")" >> "$GITHUB_ENV"
-          echo "$PWD/.deps/llvm-22.1.6-windows-aarch64-msvc/bin" >> "$GITHUB_PATH"
+          echo "WITH_WINDOWS_MSVC_INCDIR=$(cygpath -m "$vs_root/VC/Tools/MSVC/$msvc_ver/include")" >> "$GITHUB_ENV"
+          kit_incroot="/c/Program Files (x86)/Windows Kits/10/Include"
+          kit_incver="$(ls "$kit_incroot" | grep -E '^10\.' | sort -V | tail -1)"
+          echo "WITH_WINDOWS_UCRT_INCDIR=$(cygpath -m "$kit_incroot/$kit_incver/ucrt")" >> "$GITHUB_ENV"
+          echo "WITH_WINDOWS_SHARED_INCDIR=$(cygpath -m "$kit_incroot/$kit_incver/shared")" >> "$GITHUB_ENV"
+          echo "WITH_WINDOWS_UM_INCDIR=$(cygpath -m "$kit_incroot/$kit_incver/um")" >> "$GITHUB_ENV"
+          echo "$(cygpath -m "$PWD/.deps/llvm-22.1.6-windows-aarch64-msvc/bin")" >> "$GITHUB_PATH"
           # The runner's ambient MSYS binutils nm cannot parse an arm64 COFF
           # image; the object-symbol and bundle-interface tests read nm through
           # bs_build_w_tool_from_env("NM", ...), so point them at the SDK's
           # llvm-nm (same as selfhost-windows-aarch64.yml).
           echo "NM=$(cygpath -m "$PWD/.deps/llvm-22.1.6-windows-aarch64-msvc/bin/llvm-nm.exe")" >> "$GITHUB_ENV"
+
+      - name: Bootstrap verified windows-aarch64 seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main.exe
+
+      - name: Verify bootstrap seed version
+        run: ./src/main.exe version
 
       - name: Build seed to release compiler
         run: ./src/main.exe build

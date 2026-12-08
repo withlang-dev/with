@@ -9,12 +9,17 @@ inputs:
     description: "'with0' (full LLVM-capable native compiler, default) or 'with1' (C-only compiler, no LLVM SDK required)"
     required: false
     default: with0
+  working-directory:
+    description: Repository checkout directory containing bootstrap/PROVENANCE.txt
+    required: false
+    default: "."
 runs:
   using: composite
   steps:
     - name: Verify bootstrap/PROVENANCE.txt and compute cache key
       id: key
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       run: |
         set -euo pipefail
         sha_of() {
@@ -61,6 +66,7 @@ runs:
 
     - name: Provision seed binary from bootstrap cache or bootstrap/with1.wasm
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
         GH_TOKEN: ${{ github.token }}
         BOOTSTRAP_MODE: ${{ inputs.mode }}
@@ -102,11 +108,25 @@ runs:
           if [[ "$RUNNER_OS" == "Windows" && "$cc_bin" == "cc" ]]; then
             cc_bin="clang"
           fi
+          extra_cc_flags=()
+          if [[ "$RUNNER_OS" == "Windows" && "$RUNNER_ARCH" == "ARM64" ]]; then
+            extra_cc_flags+=(-fuse-ld=lld)
+            for v in WITH_WINDOWS_MSVC_INCDIR WITH_WINDOWS_UCRT_INCDIR WITH_WINDOWS_SHARED_INCDIR WITH_WINDOWS_UM_INCDIR; do
+              if [[ -n "${!v:-}" ]]; then
+                extra_cc_flags+=(-isystem "${!v}")
+              fi
+            done
+            for v in WITH_WINDOWS_MSVC_LIBDIR WITH_WINDOWS_UCRT_LIBDIR WITH_WINDOWS_UM_LIBDIR; do
+              if [[ -n "${!v:-}" ]]; then
+                extra_cc_flags+=("-Wl,/libpath:${!v}")
+              fi
+            done
+          fi
           work_dir="out/seed-bootstrap-ci"
           mkdir -p "$work_dir"
-          "$cc_bin" -O1 -std=c99 -Wno-unused-label bootstrap/wasm2c.c $lm -o "$work_dir/wasm2c$exe"
+          "$cc_bin" -O1 -std=c99 -Wno-unused-label "${extra_cc_flags[@]}" bootstrap/wasm2c.c $lm -o "$work_dir/wasm2c$exe"
           "$work_dir/wasm2c$exe" bootstrap/with1.wasm "$work_dir/with1.c" --standalone
-          "$cc_bin" -O1 -std=c99 -Wno-unused-label "$work_dir/with1.c" $lm -o "$BOOTSTRAP_CACHE_DIR/with1$exe"
+          "$cc_bin" -O1 -std=c99 -Wno-unused-label "${extra_cc_flags[@]}" "$work_dir/with1.c" $lm -o "$BOOTSTRAP_CACHE_DIR/with1$exe"
           chmod +x "$BOOTSTRAP_CACHE_DIR/with1$exe"
         fi
 
@@ -137,6 +157,9 @@ runs:
           esac
           if [[ -n "$asset" ]]; then
             tags="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 25 --json tagName --jq '.[] | select(.tagName | startswith("nightly-") and (startswith("nightly-sdk-") | not)) | .tagName')"
+            if [[ "${RUNNER_OS}_${RUNNER_ARCH}" == "Windows_ARM64" ]]; then
+              tags="$(printf '%s\nseed-windows-aarch64\n' "$tags")"
+            fi
             mkdir -p out/seed-bootstrap-ci
             for tag in $tags; do
               if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --pattern "$asset.sha256" --dir out/seed-bootstrap-ci --clobber 2>/dev/null; then
@@ -154,7 +177,11 @@ runs:
         fi
 
         if [[ -n "$driver" ]]; then
-          "$driver" build :seed
+          driver_with="$driver"
+          if [[ "$RUNNER_OS" == "Windows" ]] && command -v cygpath >/dev/null 2>&1; then
+            driver_with="$(cygpath -m "$driver")"
+          fi
+          WITH="$driver_with" "$driver" build :seed
           if [[ -n "$ephemeral_driver" ]]; then
             rm -f "$ephemeral_driver" "${ephemeral_driver}.sha256"
           fi

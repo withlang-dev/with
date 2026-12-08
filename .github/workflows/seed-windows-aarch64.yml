@@ -217,9 +217,10 @@ jobs:
           LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" "$LLVM_PREFIX/bin/ld.lld" --version
 
       - name: Bootstrap host seed
-        uses: ./.github/actions/bootstrap-seed
+        uses: ./src-tree/.github/actions/bootstrap-seed
         with:
-          output: with-seed
+          working-directory: src-tree
+          output: ../with-seed
 
       - name: Verify bootstrap seed version
         run: LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" ./with-seed version

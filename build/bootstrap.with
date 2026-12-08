@@ -164,15 +164,40 @@ fn bs_c_compiler_argv(root: &str, compiler_path: &str) -> List[str]:
     if cc.len() > 0: return [cc]
     [bs_abs(root, compiler_path), "cc"]
 
+fn bs_push_windows_arm64_cc_flags(argv: List[str]) -> List[str]:
+    if os() == "Windows" and arch() == "aarch64":
+        argv.push("-fuse-ld=lld")
+        for env_name in ["WITH_WINDOWS_MSVC_INCDIR", "WITH_WINDOWS_UCRT_INCDIR", "WITH_WINDOWS_SHARED_INCDIR", "WITH_WINDOWS_UM_INCDIR"]:
+            let dir = env(env_name)
+            if dir.len() > 0:
+                argv.push("-isystem")
+                argv.push(dir)
+        for env_name in ["WITH_WINDOWS_MSVC_LIBDIR", "WITH_WINDOWS_UCRT_LIBDIR", "WITH_WINDOWS_UM_LIBDIR"]:
+            let dir = env(env_name)
+            if dir.len() > 0:
+                argv.push("-Wl,/libpath:" ++ dir)
+    argv
+
 fn bs_push_host_c_flags(argv: List[str]) -> List[str]:
     if os() == "Linux": argv.push("-no-pie")
-    if os() == "Windows": argv.push("-Wl,--stack,8388608")
+    if os() == "Windows":
+        if arch() == "aarch64":
+            argv.push("-fuse-ld=lld")
+            argv.push("-Wl,/STACK:8388608")
+        else:
+            argv.push("-Wl,--stack,8388608")
     argv
 
 fn bs_push_system_libs(argv: List[str]) -> List[str]:
     if os() == "Windows":
-        for name in ["kernel32", "ntdll", "advapi32", "bcrypt", "crypt32", "ws2_32", "dbghelp", "shell32", "user32", "ole32", "oleaut32", "version", "psapi", "uuid"]:
-            argv.push("-l" ++ name)
+        if arch() == "aarch64":
+            for env_name in ["WITH_WINDOWS_MSVC_LIBDIR", "WITH_WINDOWS_UCRT_LIBDIR", "WITH_WINDOWS_UM_LIBDIR"]:
+                let dir = env(env_name)
+                if dir.len() > 0:
+                    argv.push("-Wl,/libpath:" ++ dir)
+        else:
+            for name in ["kernel32", "ntdll", "advapi32", "bcrypt", "crypt32", "ws2_32", "dbghelp", "shell32", "user32", "ole32", "oleaut32", "version", "psapi", "uuid"]:
+                argv.push("-l" ++ name)
     else if os() == "Linux":
         argv.push("-lm")
     argv
@@ -409,6 +434,7 @@ pub fn run_bootstrap_parity_check_action(ctx: ActionCtx) -> i32:
     cc_w2c.push("-O1")
     cc_w2c.push("-std=c99")
     cc_w2c.push("-Wno-unused-label")
+    cc_w2c = bs_push_windows_arm64_cc_flags(cc_w2c)
     cc_w2c.push(bs_abs(root, checked_wasm2c_c))
     if os() != "Windows": cc_w2c.push("-lm")
     cc_w2c.push("-o")
@@ -427,6 +453,7 @@ pub fn run_bootstrap_parity_check_action(ctx: ActionCtx) -> i32:
     cc_with1.push("-O1")
     cc_with1.push("-std=c99")
     cc_with1.push("-Wno-unused-label")
+    cc_with1 = bs_push_windows_arm64_cc_flags(cc_with1)
     cc_with1.push(bs_abs(root, with1_c))
     if os() != "Windows": cc_with1.push("-lm")
     cc_with1.push("-o")
@@ -454,6 +481,7 @@ pub fn run_bootstrap_parity_check_action(ctx: ActionCtx) -> i32:
     var cc_comp = bs_c_compiler_argv(root, release_compiler)
     cc_comp.push("-O1")
     cc_comp = bs_push_host_c_flags(cc_comp)
+    cc_comp = bs_push_windows_arm64_cc_flags(cc_comp)
     cc_comp.push("-o")
     cc_comp.push(bs_abs(root, with_from_wasm_unstamped))
     cc_comp.push("-x")
@@ -772,6 +800,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         cc_w2c.push("-O1")
         cc_w2c.push("-std=c99")
         cc_w2c.push("-Wno-unused-label")
+        cc_w2c = bs_push_windows_arm64_cc_flags(cc_w2c)
         cc_w2c.push(bs_abs(root, "bootstrap/wasm2c.c"))
         if os() != "Windows": cc_w2c.push("-lm")
         cc_w2c.push("-o")
@@ -787,6 +816,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         cc_w1.push("-O1")
         cc_w1.push("-std=c99")
         cc_w1.push("-Wno-unused-label")
+        cc_w1 = bs_push_windows_arm64_cc_flags(cc_w1)
         cc_w1.push(bs_abs(root, with1_c))
         if os() != "Windows": cc_w1.push("-lm")
         cc_w1.push("-o")
@@ -821,6 +851,12 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
     cc_obj.push("-c")
     cc_obj.push("-I")
     cc_obj.push(bs_abs(root, "runtime"))
+    if os() == "Windows" and arch() == "aarch64":
+        for env_name in ["WITH_WINDOWS_MSVC_INCDIR", "WITH_WINDOWS_UCRT_INCDIR", "WITH_WINDOWS_SHARED_INCDIR", "WITH_WINDOWS_UM_INCDIR"]:
+            let dir = env(env_name)
+            if dir.len() > 0:
+                cc_obj.push("-isystem")
+                cc_obj.push(dir)
     cc_obj.push("-x")
     cc_obj.push("c")
     cc_obj.push(bs_abs(root, compiler_c))
