@@ -23,6 +23,15 @@ fn main:
     assert(write_file(tree ++ "/seed.lock", "version=x\n").is_ok())
     assert(not resolve_path_is_compiler_source(tree ++ "/tools/with-sha256.with"))
     assert(resolve_path_is_compiler_source(tree ++ "/src/main.with"))
+    // D270 (#2363): bootstrap/with1.wasm also identifies a compiler checkout
+    // once seed.lock is retired.
+    let boot_tree = "out/tmp/compiler_source_path_test/src/with_boot"
+    assert(mkdir_p(boot_tree ++ "/src").is_ok())
+    assert(mkdir_p(boot_tree ++ "/tools").is_ok())
+    assert(mkdir_p(boot_tree ++ "/bootstrap").is_ok())
+    assert(write_file(boot_tree ++ "/bootstrap/with1.wasm", "wasm").is_ok())
+    assert(not resolve_path_is_compiler_source(boot_tree ++ "/tools/with-sha256.with"))
+    assert(resolve_path_is_compiler_source(boot_tree ++ "/src/main.with"))
     assert(not resolve_path_is_compiler_source("/nonexistent-2613/src/with/tools/with-sha256.with"))
     assert(not resolve_path_is_compiler_source("<embedded-std>/std/string.with"))
     print("ok")

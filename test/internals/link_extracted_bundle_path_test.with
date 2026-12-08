@@ -1,0 +1,23 @@
+//! expect-stdout: ok
+// Concurrent native and cross-target links share out/tmp/with_runtime, and
+// platform-independent .wi bundles (e.g. pcre2, zlib) share identical
+// interface-sha values across targets. Extracted bundle objects must include
+// the bundle's target so a cross-target link never overwrites a native link's
+// object mid-link.
+use compiler.Link
+
+fn main:
+    let sha = "107e2e14f11f6b6e768e5d28d670f4405b25cb5cb83ed32e2d9ba91cd3df9202"
+    let darwin = link_stage_extracted_bundle_obj_path("out/tmp/with_runtime", "pcre2", "darwin_aarch64", sha)
+    let windows = link_stage_extracted_bundle_obj_path("out/tmp/with_runtime", "pcre2", "windows_x86_64", sha)
+    let linux = link_stage_extracted_bundle_obj_path("out/tmp/with_runtime", "pcre2", "linux_x86_64", sha)
+    assert(darwin == "out/tmp/with_runtime/wo_pcre2_darwin_aarch64_107e2e14f11f6b6e.o")
+    assert(windows == "out/tmp/with_runtime/wo_pcre2_windows_x86_64_107e2e14f11f6b6e.o")
+    assert(linux == "out/tmp/with_runtime/wo_pcre2_linux_x86_64_107e2e14f11f6b6e.o")
+    assert(darwin != windows)
+    assert(darwin != linux)
+    assert(windows != linux)
+    let rt = link_stage_extracted_bundle_obj_path("out/tmp/with_runtime", "rt", "darwin_aarch64", sha)
+    assert(rt.ends_with(".o"))
+    assert(rt.contains("/wo_rt_"))
+    print("ok")

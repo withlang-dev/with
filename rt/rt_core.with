@@ -5985,12 +5985,19 @@ pub fn with_fs_is_dir(path: &str) -> i32:
     rc
 
 fn fs_mkdir_p_c(cpath: *const c_char, slen: i64):
-    // Create each directory component
+    // Create each directory component. Skip a Windows drive root ("C:/..." or
+    // "C:\...") even when running under WASI on a Windows host so we never
+    // attempt mkdir("C:").
     let windows = rt_sysinfo_os() == "Windows"
+    let wasi = rt_sysinfo_os() == "Wasi"
     var i: i64 = 1
+    if slen >= 3 and unsafe *((cpath as i64 + 1) as *const u8) == 58:
+        let sep = unsafe *((cpath as i64 + 2) as *const u8)
+        if sep == 47 or sep == 92:
+            i = 3
     while i < slen:
         let separator = unsafe *((cpath as i64 + i) as *const u8)
-        if separator == 47 or (windows and separator == 92):
+        if separator == 47 or ((windows or wasi) and separator == 92):
             unsafe *((cpath as i64 + i) as *mut u8) = 0
             let rc = fs_mkdir_component(cpath, 493)  // 0755
             unsafe *((cpath as i64 + i) as *mut u8) = separator

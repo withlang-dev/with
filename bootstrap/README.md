@@ -192,10 +192,12 @@ Both verification targets are wired into `:release-checks` (not ordinary PR
 
 ## Host Verification Matrix (Condition 7)
 
-| Target | Host C99 compiler | WASI host branch | Verification status |
+Verified on commit `641722e1d` (`bootstrap/with1.wasm` SHA-256 `76b997422d6322cef2b7eeda14282f234381c43127c197300cbc06315ff624af`, `bootstrap/wasm2c.c` SHA-256 `6dbc7978e3e0bfcad871874b784f8b45d9d58eea6e55348cd203152bfc6f5c08`) across all 4 supported platforms (`windows-aarch64` is held/unsupported per **D225**):
+
+| Target | Host C99 compiler | WASI host branch | Verification status (`641722e1d`) |
 |---|---|---|---|
-| `darwin-aarch64` | Apple / bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested** — `:bootstrap-regen-check` (5.7 s) and `:bootstrap-parity-check` (576.9 s, byte-identical units + linked executable, SHA-256 `015fe483f17617532a1a6197e3050f05d876bcc9f71f7a597b459c964dbf96a3`) green on Apple Silicon macOS |
-| `linux-x86_64` | GCC / Clang (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Untested (pending fresh-host verification before `seed.lock` retirement)** |
-| `linux-aarch64` | GCC / Clang (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Untested (pending fresh-host verification before `seed.lock` retirement)** |
-| `windows-x86_64` | MinGW Clang / MSVC (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Untested (pending fresh-host verification before `seed.lock` retirement)** |
-| `windows-aarch64` | Clang-MSVC / MSVC (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Compile-checked** (`clang --target=aarch64-pc-windows-msvc -std=c99 -O1`, 0 warnings); **pending native fresh-host execution & parity verification before `seed.lock` retirement** |
+| `darwin-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check`, `:fixpoint`, and `:bootstrap-parity-check` in `468.6s`; byte-identical compiler units + linked executable, SHA-256 `73a517a9bca0fbb630b4506810882bc161116b6b35fb3282b1bd3713ead03614`) |
+| `linux-x86_64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `4.7s` and `:bootstrap-parity-check` `502.1s`; byte-identical compiler units + linked executable, SHA-256 `80ffa79a4b89968f0bf91f45ed06cb20b714d1f73489fec785af31f18f3ee9f3`) |
+| `linux-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `4.4s` and `:bootstrap-parity-check` `551.5s`; byte-identical compiler units + linked executable, SHA-256 `5dd7eeda2b3e29d8b08f4fd52e1799b97a6fa3a959bd630433a88e8632c3a633`) |
+| `windows-x86_64` | Bundled MinGW Clang 22 (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `6.5s` and `:bootstrap-parity-check` `556.2s`; byte-identical compiler units + linked executable, SHA-256 `a1f660066eaaeb02323076ff861609a61278e305ce0f2f2380d042a3c082fce4`) |
+| `windows-aarch64` | Clang-MSVC / MSVC (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Held (D225)** — not a supported platform until requested (`clang --target=aarch64-pc-windows-msvc -std=c99 -O1` compile-checked with 0 warnings) |

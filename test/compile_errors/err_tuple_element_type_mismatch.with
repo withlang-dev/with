@@ -1,0 +1,11 @@
+//! expect-check-fail: return type mismatch
+// Regression test: returning a tuple whose element does not match the demanded
+// tuple element type must fail type checking rather than silently adopting the
+// expected tuple type.
+fn f() -> (i32, str):
+    let xs: List[u8] = [65]
+    (1, xs)
+
+fn main:
+    let (a, b) = f()
+    print(f"{a} {b}")
