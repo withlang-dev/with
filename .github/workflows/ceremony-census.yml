@@ -25,13 +25,22 @@ jobs:
       - name: Fetch the base
         run: git fetch --no-tags --depth=1 origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
 
-      - name: Bootstrap seed
-        uses: ./.github/actions/bootstrap-seed
-        with:
-          output: with-seed
-
-      - name: Verify bootstrap seed version
-        run: ./with-seed version
+      - name: Provision With runner for ceremony census
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release list --repo "${{ github.repository }}" --exclude-drafts --limit 25 --json tagName --jq '[.[] | select(.tagName | startswith("nightly-") and (startswith("nightly-sdk-") | not))][0].tagName')"
+          test -n "$tag" || { echo "error: no compiler release found"; exit 1; }
+          gh release download "$tag" --repo "${{ github.repository }}" \
+            --pattern "with-linux-x86_64" \
+            --pattern "with-linux-x86_64.sha256" \
+            --dir .
+          expected="$(cut -d' ' -f1 < with-linux-x86_64.sha256 | tr -d '\r\n')"
+          printf '%s  %s\n' "$expected" with-linux-x86_64 | sha256sum -c -
+          mv with-linux-x86_64 with-seed
+          chmod +x with-seed
+          ./with-seed version
 
       - name: Census of the changed files
         run: ./with-seed run tools/ceremony_census.with --diff "origin/${{ github.base_ref }}"
