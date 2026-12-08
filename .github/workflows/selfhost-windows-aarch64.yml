@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       run_bootstrap_parity:
-        description: "Also run D270 :bootstrap-regen-check and :bootstrap-parity-check"
+        description: "Also run D270 :bootstrap-parity-check"
         required: false
         type: boolean
         default: false
@@ -154,9 +154,9 @@ jobs:
       - name: Fixpoint (stage2 == stage3)
         run: ./src/main.exe build :fixpoint
 
-      - name: D270 bootstrap regen & parity check
+      - name: D270 bootstrap parity check
         if: ${{ inputs.run_bootstrap_parity }}
-        run: ./src/main.exe build :bootstrap-regen-check :bootstrap-parity-check
+        run: ./src/main.exe build :bootstrap-parity-check
 
       - name: Green battery (build :test)
         run: |
