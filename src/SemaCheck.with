@@ -31957,7 +31957,8 @@ impl Sema:
             else:
                 check_expr(elem)
             if all_match_expected and expected_elem != 0 and et != 0 and not comprehension_expr_matches_expected(elem, expected_elem, et as i32):
-                all_match_expected = false
+                if not note_int_local_arg_demand(elem, expected_elem, et as i32):
+                    all_match_expected = false
             tuple_elems.push(et as i32)
             // #605: a whole non-Copy (Drop) local moved into a tuple field is
             // consumed (use-after-move + drop-once), mirroring struct-literal fields.
