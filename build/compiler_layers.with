@@ -243,7 +243,9 @@ fn cl_run(ctx: &ActionCtx, label: &str, argv: &List[str], runtime_root: &str) ->
 //   link-wo=<wo-prefix> (repeatable, for engine .wo bundles)
 pub fn run_compiler_layer_build_action(ctx: ActionCtx) -> i32:
     let args = ctx.args()
-    let compiler = wo_arg_value(args, "compiler=")
+    var compiler = wo_arg_value(args, "layer-compiler=")
+    if compiler.len() == 0:
+        compiler = wo_arg_value(args, "compiler=")
     let name = wo_arg_value(args, "name=")
     let tree_root = wo_arg_value(args, "tree-root=")
     let root_path = wo_arg_value(args, "root=")

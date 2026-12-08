@@ -63,7 +63,9 @@ fn with_object_target(name: &str, compiler: &str, source: &str, output: &str, op
 fn runtime_producer_target(name: &str, compiler: &str, dir: &str, object_targets: &List[str]) -> Target:
     var target = target_new(.Action, build_owned_text(name), "").output(dir ++ "/.producer")
     target.action = run_write_runtime_producer_action
-    target = target.compiler(compiler)
+    target = target.arg("producer-compiler=" ++ compiler)
+    if compiler != "seed":
+        target = target.input(build_owned_text(compiler))
     target = target.write_scope(build_owned_text(dir))
     target = target.write_scope("out/command/" ++ name)
     for i in 0..object_targets.len():
@@ -173,7 +175,6 @@ fn add_compiler_layer_targets(out0: Build, ctx: &BuildCtx, stage_name: &str, com
         let iname = compiler_layer_iface_target_name(stage_name, layer.name)
         var t = target_new(.Action, build_owned_text(tname), "").output(prefix ++ ".o")
         t.action = run_compiler_layer_build_action
-        t = t.compiler(compiler_bin)
         if compiler_bin != "seed":
             t = t.input(build_owned_text(compiler_bin))
         if compiler_dep.len() > 0:
@@ -184,7 +185,7 @@ fn add_compiler_layer_targets(out0: Build, ctx: &BuildCtx, stage_name: &str, com
         t = t.input(runtime_root ++ "/.producer")
         if stage_name != "stage1":
             t = t.input(runtime_root ++ "/rt.wi").input(runtime_root ++ "/rt.manifest")
-        t = t.arg("compiler=" ++ compiler_bin)
+        t = t.arg("layer-compiler=" ++ compiler_bin)
         t = t.arg("name=" ++ layer.name)
         t = t.arg("tree-root=" ++ layer.root)
         t = t.arg("root=" ++ root_path)

@@ -3261,9 +3261,11 @@ pub fn run_write_runtime_producer_action(ctx: ActionCtx) -> i32:
     let output_path = ctx.output()
     if output_path.len() == 0:
         return comp_fail(ctx, "requires an output path")
-    let compiler_arg = comp_arg_value(ctx.args(), "compiler=")
+    var compiler_arg = comp_arg_value(ctx.args(), "producer-compiler=")
     if compiler_arg.len() == 0:
-        return comp_fail(ctx, "requires compiler= argument")
+        compiler_arg = comp_arg_value(ctx.args(), "compiler=")
+    if compiler_arg.len() == 0:
+        return comp_fail(ctx, "requires producer-compiler= or compiler= argument")
     let fs = ctx.fs()
     let root = ctx.project_info().project_root()
     let capture_dir = comp_join("out/command", ctx.target_name())
