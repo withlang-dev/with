@@ -299,7 +299,7 @@ cat people.txt | with -p 'line = /(\w+) (\d+)/.replace(line, "$2 $1")'
 cat access.log | with -n 'if line =~ /(\d+)$/: if $1 == "500": print(f"{nr}: {line}")'
 
 # jq: a field of a JSON document
-echo '{"a":{"b":3}}' | with -e 'use std.json; print(JsonDocument.parse(read_all()).root().field("a").field("b").raw())'
+echo '{"a":{"b":3}}' | with -e 'use std.json; print(JsonDocument.parse(read_all()?).root().field("a").field("b").raw())'
 ```
 
 Regular expressions are part of the language: `/pattern/flags` literals,
