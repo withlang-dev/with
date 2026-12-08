@@ -2232,6 +2232,10 @@ fn link_stage_runtime_root_bundle_object() -> str:
         return ""
     dir ++ "/rt.o"
 
+fn link_stage_extracted_bundle_obj_path(tmp_dir: &str, name: &str, bundle_target: &str, manifest_wi_sha: &str) -> str:
+    let sha_tag = if manifest_wi_sha.len() > 16: manifest_wi_sha.slice(0, 16) else: manifest_wi_sha
+    tmp_dir ++ "/wo_" ++ name ++ "_" ++ bundle_target ++ "_" ++ sha_tag ++ ".o"
+
 fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> List[str]:
     let out: List[str] = []
     let count = embedded_bundle_count()
@@ -2316,13 +2320,14 @@ fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> List[
                 let failed: List[str] = []
                 failed.push(LINK_BUNDLE_FAILED())
                 return failed
-            // The extracted object is named by the bundle it is (its interface
-            // sha): every compiler process shares this directory, two generations
-            // included (the drop audit runs the seed beside the candidate), and one
-            // path for both handed a link the other generation's object (#761's
-            // mixed-generation class; on one layout the module hashes agreed and
-            // hid it).
-            let obj_path = tmp_dir ++ "/wo_" ++ name ++ "_" ++ manifest_wi_sha.slice(0, 16) ++ ".o"
+            // The extracted object is named by the bundle, its target, and its
+            // interface sha: every compiler process shares this directory — two
+            // generations (the drop audit runs the seed beside the candidate)
+            // and concurrent native + cross-target links whose .wi interface
+            // hashes match across targets. Including bundle_target prevents a
+            // cross-target extraction from overwriting a native link's object
+            // mid-link with a foreign COFF/ELF/Wasm object.
+            let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, name, bundle_target, manifest_wi_sha)
             let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
             if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(data, obj_path):
                 with_eprint("error: could not extract embedded bundle '" ++ name ++ "' to " ++ obj_path)
@@ -2742,7 +2747,7 @@ fn link_stage_link_object_to_binary_plan_with_units(obj_path: &str, extra_object
     var rt_bundle_joined = false
     for bundle_object in bundle_objects:
         // The embedded slot's extraction, or the runtime root's own rt.o.
-        // The extracted runtime bundle is `wo_rt_<interface sha>.o` (named by
+        // The extracted runtime bundle is `wo_rt_<target>_<interface sha>.o` (named by
         // the bundle it is); a runtime root's is `rt.o`.
         let bundle_name = link_stage_basename(bundle_object)
         if (bundle_name.starts_with("wo_rt_") and bundle_name.ends_with(".o")) or bundle_name == "rt.o":
