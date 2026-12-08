@@ -1,9 +1,7 @@
 module build.bootstrap
 
 use std.build
-use std.fs
 use std.process
-use std.result
 use std.sysinfo
 use build.compiler
 use build.compiler_layers
@@ -551,33 +549,61 @@ fn bs_seed_cc_argv(root: &str, driver_cmd: &str) -> List[str]:
     if cc.len() > 0: return [cc]
     [bs_tool_path(root, driver_cmd), "cc"]
 
-// Seed-bridge: pre-Wave-6A cold-runner drivers return i32 from std.fs.*,
-// current std.fs returns Result[Unit, IoError] (mirrors build/par.with).
-trait BsFsOk:
-    fn bs_fs_ok(self: &Self) -> bool
-
-impl BsFsOk for i32:
-    fn bs_fs_ok() -> bool: self == 0
-
-impl[T, E] BsFsOk for Result[T, E]:
-    fn bs_fs_ok() -> bool: self.is_ok()
-
-fn bs_cache_store_binary(fs: &ToolFs, src_abs: &str, dst_abs: &str) -> bool:
-    let bytes = fs.host_read_text(src_abs)
-    if bytes.len() == 0: return false
-    let tmp = dst_abs ++ ".tmp"
-    let _rm = remove_file(tmp)
-    if not write_file(tmp, bytes).bs_fs_ok(): return false
-    let _cm = chmod(tmp, 0o755)
-    let _rm2 = remove_file(dst_abs)
-    rename_file(tmp, dst_abs).bs_fs_ok()
-
-fn bs_cache_store_text(dst_abs: &str, text: &str) -> bool:
-    let tmp = dst_abs ++ ".tmp"
-    let _rm = remove_file(tmp)
-    if not write_file(tmp, text).bs_fs_ok(): return false
-    let _rm2 = remove_file(dst_abs)
-    rename_file(tmp, dst_abs).bs_fs_ok()
+// Populate the per-machine bootstrap cache outside the project root using the
+// freshly bootstrapped `with0` compiler (100% comptime-safe in `build.with`:
+// `ToolFs` is sandboxed to the project root, while `std.fs.*` intrinsics have
+// no comptime bodies when a cold checkout evaluates `:seed` in comptime).
+fn bs_seed_populate_cache(ctx: &ActionCtx, with0_bin: &str, cache_dir: &str, with1_src: &str, with1_dst: &str, with0_dst: &str, with0_sha: &str, expected_sdk: &str, base_env: ProcessEnv) -> i32:
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+    let helper = "out/seed-bootstrap/cache_store.with"
+    let src =
+        "use std.fs\n" ++
+        "use std.process\n\n" ++
+        "fn copy_bin(src: &str, dst: &str) -> bool:\n" ++
+        "    let bytes = match read_bytes(src):\n" ++
+        "        Ok(b) => b\n" ++
+        "        Err(_) => return false\n" ++
+        "    let tmp = dst ++ \".tmp\"\n" ++
+        "    let _rm = remove_file(tmp)\n" ++
+        "    if write_bytes(tmp, bytes).is_err(): return false\n" ++
+        "    let _cm = chmod(tmp, 0o755)\n" ++
+        "    let _rm2 = remove_file(dst)\n" ++
+        "    rename_file(tmp, dst).is_ok()\n\n" ++
+        "fn write_txt(dst: &str, text: &str) -> bool:\n" ++
+        "    let tmp = dst ++ \".tmp\"\n" ++
+        "    let _rm = remove_file(tmp)\n" ++
+        "    if write_file(tmp, text).is_err(): return false\n" ++
+        "    let _rm2 = remove_file(dst)\n" ++
+        "    rename_file(tmp, dst).is_ok()\n\n" ++
+        "let argv = args()\n" ++
+        "let cache_dir = argv[1]\n" ++
+        "let with1_src = argv[2]\n" ++
+        "let with1_dst = argv[3]\n" ++
+        "let with0_src = argv[4]\n" ++
+        "let with0_dst = argv[5]\n" ++
+        "let with0_sha = argv[6]\n" ++
+        "let sdk_sha = argv[7]\n" ++
+        "if mkdir_p(cache_dir).is_err(): exit(1)\n" ++
+        "if with1_src != \"-\" and not copy_bin(with1_src, with1_dst): exit(2)\n" ++
+        "if not copy_bin(with0_src, with0_dst): exit(3)\n" ++
+        "if not write_txt(cache_dir ++ \"/with0.sha256\", with0_sha ++ \"\\n\"): exit(4)\n" ++
+        "if sdk_sha != \"-\" and not write_txt(cache_dir ++ \"/sdk.sha256\", sdk_sha ++ \"\\n\"): exit(5)\n"
+    if fs.write_text(helper, src) != 0:
+        return bs_fail(ctx, "could not write " ++ helper)
+    let argv = [
+        bs_abs(root, with0_bin),
+        "run",
+        bs_abs(root, helper),
+        bs_owned(cache_dir),
+        if with1_src.len() > 0: bs_abs(root, with1_src) else: "-",
+        bs_owned(with1_dst),
+        bs_abs(root, with0_bin),
+        bs_owned(with0_dst),
+        bs_owned(with0_sha),
+        if expected_sdk.len() > 0: bs_owned(expected_sdk) else: "-",
+    ]
+    bs_run_capture(ctx, "seed-cache-store", argv, 300000, base_env)
 
 fn bs_seed_emit_symbol(sym: &str, incbin_path: &str) -> str:
     var out =
@@ -756,13 +782,11 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
     base_env = base_env.set("WITH_FILE_PREFIX_MAP", compiler_file_prefix_map(root))
     base_env = base_env.set("WITH_NO_PACKAGE_BUNDLES", "1")
 
-    if not mkdir_p(cache_dir).bs_fs_ok():
-        return bs_fail(ctx, "could not create bootstrap cache directory: " ++ cache_dir)
-
     // 1. Obtain native `with1` from checked-in bootstrap/wasm2c.c + bootstrap/with1.wasm
     //    (reusing cached <cache_dir>/with1 if already built for this host_key).
     let with1_bin = bs_join(work_dir, bs_exe("with1"))
     let cached_with1 = bs_join(cache_dir, bs_exe("with1"))
+    var store_with1_src = ""
     if fs.host_exists(cached_with1):
         print("seed: reusing cached with1 from " ++ cached_with1)
         let bytes = fs.host_read_text(cached_with1)
@@ -799,9 +823,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         cc_w1.push(bs_abs(root, with1_bin))
         rc = bs_run_capture(ctx, "cc-with1", cc_w1, 1800000, base_env)
         if rc != 0: return rc
-
-        if not bs_cache_store_binary(fs, bs_abs(root, with1_bin), cached_with1):
-            return bs_fail(ctx, "could not store cached with1 at " ++ cached_with1)
+        store_with1_src = bs_owned(with1_bin)
 
     // 2. Emit full LLVM-capable compiler C from out/gen/main.with via with1,
     //    and compile with_compiler.c -> with_compiler.o ONCE.
@@ -944,13 +966,9 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         return bs_fail(ctx, "could not hash bootstrapped with0: " ++ with0_stamped)
 
     let cached_with0 = bs_join(cache_dir, bs_exe("with0"))
-    if not bs_cache_store_binary(fs, bs_abs(root, with0_stamped), cached_with0):
-        return bs_fail(ctx, "could not write bootstrap cache binary: " ++ cached_with0)
-    if not bs_cache_store_text(bs_join(cache_dir, "with0.sha256"), with0_sha ++ "\n"):
-        return bs_fail(ctx, "could not write bootstrap cache digest: " ++ bs_join(cache_dir, "with0.sha256"))
-    if expected_sdk.len() > 0:
-        if not bs_cache_store_text(bs_join(cache_dir, "sdk.sha256"), expected_sdk ++ "\n"):
-            return bs_fail(ctx, "could not write bootstrap cache sdk digest")
+    rc = bs_seed_populate_cache(ctx, with0_stamped, cache_dir, store_with1_src, cached_with1, cached_with0, with0_sha, expected_sdk, base_env)
+    if rc != 0:
+        return bs_fail(ctx, "could not populate bootstrap cache in " ++ cache_dir)
 
     let tmp_pub = bs_join("out/tmp", bs_exe("seed-publish"))
     if fs.mkdir_all("out/tmp") != 0 or fs.mkdir_all(bs_dirname(output_path)) != 0:
