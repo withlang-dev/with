@@ -717,6 +717,74 @@ fn bs_seed_compile_host_corpora(ctx: &ActionCtx, compiler_cmd: &str, wo_dir: &st
         if rc != 0: return rc
     0
 
+// Compile HEAD's host rt/*.with into stage0_rt.o + stage0_rt_cimport_stubs.o
+// using an arbitrary driving compiler (even one predating PR #3828's seed.lock
+// retirement or newer rt/ symbols like with_vec_grow_es). Staging under
+// out/seed-bootstrap/rt-stage0/rt/ with a local seed.lock marker and compiling
+// with `--bundle-corpus tree:<dir>` exports clean unmangled HEAD rt symbols
+// without reading the driver's stale `<embedded-rt>/` or touching repo root.
+fn bs_seed_compile_stage0_rt(ctx: &ActionCtx, driver_cmd: &str, work_dir: &str, out_env: ProcessEnv) -> i32:
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+    let stage_root = bs_join(work_dir, "rt-stage0")
+    let stage_rt = bs_join(stage_root, "rt")
+    if fs.mkdir_all(stage_rt) != 0:
+        return bs_fail(ctx, "could not create " ++ stage_rt)
+    if fs.write_text(bs_join(stage_root, "seed.lock"), "# ephemeral stage0 marker\n") != 0:
+        return bs_fail(ctx, "could not write stage0 marker")
+    let plat = bs_host_target_tag()
+    let fiber_core = if os() == "Windows": "fiber_core_windows" else: "fiber_core_darwin"
+    let mods = ["rt_core", plat, "panic_runtime", "channel_runtime", "fiber_runtime", fiber_core]
+    var root_src = ""
+    for m in mods:
+        let src_path = "rt/" ++ m ++ ".with"
+        var text = fs.read_text(src_path)
+        if text.len() == 0:
+            return bs_fail(ctx, "missing runtime source: " ++ src_path)
+        if m != "rt_core" and text.contains("Atomic["):
+            text = "use std.collections.Atomic\n" ++ text
+        if fs.write_text(bs_join(stage_rt, m ++ ".with"), text) != 0:
+            return bs_fail(ctx, "could not stage " ++ m ++ ".with")
+        root_src = root_src ++ "use " ++ m ++ "\n"
+    let compat_text = fs.read_text("out/gen/compat_runtime.with")
+    if compat_text.len() == 0 or fs.write_text(bs_join(stage_rt, "compat_runtime.with"), compat_text) != 0:
+        return bs_fail(ctx, "could not stage compat_runtime.with")
+    root_src = root_src ++ "use compat_runtime\n"
+    let root_file = bs_join(stage_rt, "stage0_rt_root.with")
+    if fs.write_text(root_file, root_src) != 0:
+        return bs_fail(ctx, "could not write " ++ root_file)
+    let stubs_text = fs.read_text("rt/cimport_stubs.with")
+    let stubs_file = bs_join(stage_rt, "cimport_stubs.with")
+    if stubs_text.len() == 0 or fs.write_text(stubs_file, stubs_text) != 0:
+        return bs_fail(ctx, "could not stage cimport_stubs.with")
+    let rt_o = bs_join(work_dir, "stage0_rt.o")
+    let rt_argv = [
+        bs_tool_path(root, driver_cmd),
+        "build",
+        bs_abs(root, root_file),
+        "--emit-obj",
+        "--no-prelude",
+        "--bundle-corpus",
+        "tree:" ++ bs_abs(root, stage_rt),
+        "-O1",
+        "-o",
+        bs_abs(root, rt_o),
+    ]
+    var rc = bs_seed_run_capture(ctx, "build-stage0_rt", rt_argv, 600000, out_env)
+    if rc != 0: return rc
+    let stubs_o = bs_join(work_dir, "stage0_rt_cimport_stubs.o")
+    let stubs_argv = [
+        bs_tool_path(root, driver_cmd),
+        "build",
+        bs_abs(root, stubs_file),
+        "--emit-obj",
+        "--no-prelude",
+        "-O1",
+        "-o",
+        bs_abs(root, stubs_o),
+    ]
+    bs_seed_run_capture(ctx, "build-stage0_rt-stubs", stubs_argv, 300000, out_env)
+
 fn bs_seed_compile_rt(ctx: &ActionCtx, compiler_cmd: &str, out_dir: &str, prefix_name: &str, out_env: ProcessEnv) -> i32:
     let root = ctx.project_info().project_root()
     let rt_o = bs_join(out_dir, prefix_name ++ ".o")
@@ -727,6 +795,7 @@ fn bs_seed_compile_rt(ctx: &ActionCtx, compiler_cmd: &str, out_dir: &str, prefix
         "build",
         bs_abs(root, "out/gen/rt_bundle.with"),
         "--emit-obj",
+        "--no-prelude",
         "--bundle-corpus",
         "rt",
         "--emit-bundle-interface",
@@ -877,10 +946,12 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
     rc = bs_seed_run_capture(ctx, "cc-with-compiler-obj", cc_obj, 1800000, base_env)
     if rc != 0: return rc
 
-    // 3. Build initial stage0_rt.o + stage0_embedded.o with the driving compiler,
-    //    link temporary with0_stage, then have with0_stage build its OWN rt bundle
-    //    and cimport_stubs.o so final with0 is 100% self-contained.
-    rc = bs_seed_compile_rt(ctx, driver, work_dir, "stage0_rt", base_env)
+    // 3. Build initial stage0_rt.o + stage0_embedded.o from HEAD's rt/*.with
+    //    via the driving compiler, link temporary with0_stage (with empty
+    //    wo_rt_* slots like stage1), then have with0_stage build its OWN
+    //    native rt bundle, cimport_stubs.o, and host engine .wo bundles so
+    //    final with0 is 100% self-contained.
+    rc = bs_seed_compile_stage0_rt(ctx, driver, work_dir, base_env)
     if rc != 0: return rc
     let stage0_asm = bs_join(work_dir, "stage0_embedded.s")
     let stage0_emb_o = bs_join(work_dir, "stage0_embedded.o")
@@ -888,9 +959,9 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         ctx,
         bs_join(work_dir, "stage0_rt_cimport_stubs.o"),
         "out/bootstrap-lib/fiber_asm.o",
-        bs_join(work_dir, "stage0_rt.o"),
-        bs_join(work_dir, "stage0_rt.manifest"),
-        bs_join(work_dir, "stage0_rt.wi"),
+        "",
+        "",
+        "",
         "",
         stage0_asm,
     )
