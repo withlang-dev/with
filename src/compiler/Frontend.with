@@ -414,7 +414,7 @@ impl Zcu:
             if mod.path == path:
                 return mod.module_id
         let mid: i32 = last_resolved.modules.len()
-        let import_start: i32 = last_resolved.imports.len()
+        let import_start = last_resolved.imports.len()
         last_resolved.modules.push(ResolvedModule {
             module_id: mid,
             file_id: FileId(0),
@@ -426,7 +426,7 @@ impl Zcu:
         mid
 
     mut fn add_resolved_import_edge_frontend(from_mid: i32, to_mid: i32, path_text: &str):
-        let mod_count: i32 = last_resolved.modules.len()
+        let mod_count = last_resolved.modules.len()
         if from_mid < 0 or from_mid >= mod_count:
             return
         let existing_start = last_resolved.modules[from_mid].import_start
@@ -435,7 +435,7 @@ impl Zcu:
             let imp = last_resolved.imports[existing_start + ii]
             if imp.target_module == to_mid and imp.selected.len() == 0:
                 return
-        let new_start: i32 = last_resolved.imports.len()
+        let new_start = last_resolved.imports.len()
         for ii in 0..existing_count:
             let copy_imp = ResolvedImport {
                 module_id: last_resolved.imports[existing_start + ii].module_id,

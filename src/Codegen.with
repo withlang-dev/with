@@ -759,7 +759,8 @@ impl Codegen:
     mut fn audit_declared_share_place_contracts():
         if analysis_enabled == 0:
             return
-        for si in 0..sema.sig_names.len() as i32:
+        for si in 0..sema.sig_names.len():
+            let si_i32 = si as i32
             let sema_sym: i32 = sema.sig_names[si]
             // Extern "C" callees have no With prologue: the C ABI decides their
             // parameter shape, so the share-place ref-table contract does not
@@ -773,23 +774,23 @@ impl Codegen:
             let descriptor = fn_abi_symbols.get(sema_sym) ?? (fn_abi_symbols.get(cg_sym) ?? -1)
             if function != 0 and descriptor < 0:
                 analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si}: missing FnAbi")
-            for pi in 0..sema.sig_get_param_count(si):
+            for pi in 0..sema.sig_get_param_count(si_i32):
                 if function != 0 and descriptor >= 0:
                     let abi: FnAbi = fn_abis[descriptor]
                     if pi >= abi.arg_count:
                         analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: absent from FnAbi")
                         continue
                     let arg = fn_abi_arg(descriptor, pi)
-                    let source_ty = abi_param_source_type(si, pi)
+                    let source_ty = abi_param_source_type(si_i32, pi)
                     let incoming = wl_get_param(function, pi + ((abi.ret.pass == PM_INDIRECT) as i32))
                     if arg.source_ty != source_ty or incoming == 0 or wl_type_of(incoming) != arg.llvm_ty:
                         analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: finalized source type or LLVM parameter disagrees with FnAbi")
                     let expected_byval = if arg.pass == PM_INDIRECT and not arg.owned_place and fn_abi_byval(descriptor): arg.source_ty else: 0
                     if wl_get_byval_type(function, pi + (if abi.ret.pass == PM_INDIRECT: 1 else: 0), false) != expected_byval:
                         analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: byval attribute disagrees with FnAbi")
-                    if (arg.pass == PM_INDIRECT_PLACE) != (sema.sig_param_uses_value_ref_abi(si, pi) != 0):
+                    if (arg.pass == PM_INDIRECT_PLACE) != (sema.sig_param_uses_value_ref_abi(si_i32, pi) != 0):
                         analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: caller-place mode disagrees with finalized signature")
-                if sema.sig_param_uses_value_ref_abi(si, pi) == 0:
+                if sema.sig_param_uses_value_ref_abi(si_i32, pi) == 0:
                     continue
                 let ref_table = is_ref_param(sema_sym, pi) or is_ref_param(cg_sym, pi)
                 var llvm_pointer = false
@@ -800,12 +801,12 @@ impl Codegen:
                     let incoming = wl_get_param(function, pi + ((sret != 0) as i32))
                     llvm_pointer = incoming != 0 and wl_get_type_kind(wl_type_of(incoming)) == wl_pointer_type_kind()
                 let fact = AnalysisFact.new(AnalysisStage.Codegen, AnalysisFactKind.Invariant)
-                fact.id = si
-                fact.parent = si
+                fact.id = si_i32
+                fact.parent = si_i32
                 fact.symbol = sema_sym
                 fact.index = pi
-                fact.type_id = sema.sig_param_type(si, pi)
-                fact.effects = sema.sig_param_effect(si, pi)
+                fact.type_id = sema.sig_param_type(si_i32, pi)
+                fact.effects = sema.sig_param_effect(si_i32, pi)
                 fact.flags = 1 | (if ref_table: 2 else: 0) | (if llvm_pointer: 4 else: 0) | (if function != 0: 8 else: 0)
                 fact.name = with_str_clone_ref(sema.pool_resolve(sema_sym))
                 fact.detail = f"share-place declaration emitted={function != 0} ref-table={ref_table} llvm-pointer={llvm_pointer}"
@@ -822,7 +823,7 @@ impl Codegen:
     mut fn audit_return_shape_contracts():
         if analysis_enabled == 0:
             return
-        for si in 0..sema.sig_names.len() as i32:
+        for si in 0..sema.sig_names.len():
             let sema_sym = sema.sig_names[si]
             if sema.extern_fn_names.contains(sema_sym):
                 continue
@@ -837,14 +838,14 @@ impl Codegen:
             let sret_raw = fn_abi_has_sret(sema_sym)
             let sret_cg = fn_abi_has_sret(cg_sym)
             let has_sret = (if sret_raw.is_some(): sret_raw.unwrap() else if sret_cg.is_some(): sret_cg.unwrap() else: 0) != 0
-            let sema_ret = sema.sig_return_type(si)
+            let sema_ret = sema.sig_return_type(si as i32)
             if sema_ret <= 0:
                 continue
             let ret_kind = sema.get_type_kind(sema.resolve_alias(sema_ret as TypeId))
             let sema_returns_value = ret_kind != TypeKind.TY_VOID and ret_kind != TypeKind.TY_NEVER
             let llvm_is_void = wl_get_type_kind(wl_get_return_type(fn_ty)) == wl_void_type_kind()
             let fact = AnalysisFact.new(AnalysisStage.Codegen, AnalysisFactKind.Invariant)
-            fact.id = si
+            fact.id = si as i32
             fact.symbol = sema_sym
             fact.type_id = sema_ret
             fact.flags = 16 | (if sema_returns_value: 32 else: 0) | (if llvm_is_void: 64 else: 0) | (if has_sret: 128 else: 0)
@@ -1568,7 +1569,7 @@ impl Codegen:
     // get none. A `let` is declared at the line of its first assignment.
     // Records go before the entry block's terminator, after every slot. A
     // function without a subprogram of its own gets none.
-    mut fn debug_declare_mir_locals(body: &MirBody, function: i64, first_param: i32, param_count: i32):
+    mut fn debug_declare_mir_locals(body: &MirBody, function: i64, first_param: isize, param_count: isize):
         if di_builder == 0:
             return
         let subprogram = wl_di_get_subprogram(function)
@@ -1577,7 +1578,7 @@ impl Codegen:
         let entry_term = wl_get_bb_terminator(wl_get_entry_bb(function))
         if entry_term == 0:
             return
-        let local_count = body.local_names.len() as i32
+        let local_count = body.local_names.len()
         let first_spans: List[i32] = []
         for _ in 0..local_count: first_spans.push(0)
         for si in 0..body.stmt_kinds.len():
@@ -1597,7 +1598,7 @@ impl Codegen:
             if name_sym == 0 or body.local_is_global[li] != 0: continue
             let is_param = li >= first_param and li < first_param + param_count
             if not is_param and body.local_is_user_var[li] == 0: continue
-            let slot = mir_local_ptrs.get(li)
+            let slot = mir_local_ptrs.get(li as i32)
             if not slot.is_some(): continue
             let storage: i64 = slot.unwrap()
             if not wl_is_alloca(storage) and not wl_is_argument(storage): continue
@@ -1611,7 +1612,7 @@ impl Codegen:
             else:
                 wl_di_create_auto_variable(di_builder, subprogram, name, di_fn_file, line, ty)
             let location = wl_di_create_debug_location(context, line, 0, subprogram)
-            let indirect = mir_indirect_value_local_types.contains(li) and wl_is_alloca(storage)
+            let indirect = mir_indirect_value_local_types.contains(li as i32) and wl_is_alloca(storage)
             wl_di_insert_declare_before(di_builder, storage, variable, if indirect: deref else: expr, location, entry_term)
 
     // The OS entry wrapper (wrap_main_for_exit) calls, and at -O1 inlines,

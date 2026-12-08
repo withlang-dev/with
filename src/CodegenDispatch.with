@@ -15258,7 +15258,7 @@ impl Codegen:
             // place; read here from the parameter's type alone, the body took
             // a value where its caller passed a place.
             let closure_tid: i32 = if closure_body.anonymous_type != 0: closure_body.anonymous_type else: (sema.typed_expr_types.get(node) ?? 0)
-            let by_place = if closure_tid != 0: sema.callable_param_uses_value_ref_abi(closure_tid, i) else: sema.type_uses_c_va_list_place(p_sema_ty)
+            let by_place = if closure_tid != 0: sema.callable_param_uses_value_ref_abi(closure_tid, i as i32) else: sema.type_uses_c_va_list_place(p_sema_ty)
             closure_places.push(by_place | (if reference: 2 else: 0))
         let ret_ty = sema_type_to_llvm(closure_fn_ret_tid)
         if ret_ty == 0: sema_phase_bug(f"BUG: closure result lacks LLVM type: node={node}")
@@ -15445,7 +15445,7 @@ impl Codegen:
         // Map capture MIR locals to existing LLVM allocas
         for cl_mi in 0..capture_count:
             let cl_m_sym = captures[cl_mi]
-            let cl_m_local_id = cl_mi + 1
+            let cl_m_local_id = (cl_mi + 1) as i32
             let cl_m_alloca = lookup_capture_alloca(cl_m_sym)
             if cl_m_alloca != 0:
                 mir_local_ptrs.insert(cl_m_local_id, cl_m_alloca)
@@ -15471,7 +15471,7 @@ impl Codegen:
         // Map param MIR locals to existing LLVM allocas
         for cl_pmi in 0..param_count:
             let cl_pm_name = closure_body.local_names[capture_count + cl_pmi + 1]
-            let cl_pm_local_id = capture_count + cl_pmi + 1
+            let cl_pm_local_id = (capture_count + cl_pmi + 1) as i32
             let cl_pm_alloca_opt = local_allocas.get(cl_pm_name)
             if cl_pm_alloca_opt.is_some():
                 let cl_pm_alloca: i64 = cl_pm_alloca_opt.unwrap()
@@ -16850,8 +16850,8 @@ impl Codegen:
             if cap_alloca_opt.is_some():
                 // MIR locals: 0 = return, 1..N = captures
                 let cap_alloca: i64 = cap_alloca_opt.unwrap()
-                mir_local_ptrs.insert(ci + 1, cap_alloca)
-                mir_local_types.insert(ci + 1, cap_types[ci])
+                mir_local_ptrs.insert((ci + 1) as i32, cap_alloca)
+                mir_local_types.insert((ci + 1) as i32, cap_types[ci])
         mir_local_ptrs.insert(0, ret_alloca)
         mir_local_types.insert(0, ret_ty)
         mir_scan_memory_locals(ab_body)

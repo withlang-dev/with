@@ -1946,19 +1946,19 @@ fn bundle_interface_build(sema: &Sema, corpus: &str, unlowered_globals: &List[st
 
 // The export indices of one module in canonical order: kind, then name.
 fn bx_module_export_order(model: &BundleInterfaceModel, mod_path: &str):
-    let order: List[i32] = []
+    let order: List[isize] = []
     for kind in 0..7:
         let names: List[str] = []
-        for ei in 0..model.exports.len() as i32:
+        for ei in 0..model.exports.len():
             let e = model.exports[ei]
             if e.kind == kind and e.mod_path == mod_path:
                 names.push(with_str_clone_ref(e.name))
         let sorted = bx_sorted_strings(names)
         for sorted_item in sorted:
-            for ei in 0..model.exports.len() as i32:
+            for ei in 0..model.exports.len():
                 let e = model.exports[ei]
                 if e.kind == kind and e.mod_path == mod_path and e.name == sorted_item and not order.contains(ei):
-                    order.push(ei as i32)
+                    order.push(ei)
                     break
     order
 

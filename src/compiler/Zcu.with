@@ -146,8 +146,8 @@ type Zcu {
     // to exit 0, whatever state produced the stop.
     frontend_sema_completed: i32,
     prelude_mode: i32,
-    cli_diag_gen_starts: List[i32],
-    cli_diag_gen_ends: List[i32],
+    cli_diag_gen_starts: List[isize],
+    cli_diag_gen_ends: List[isize],
     cli_diag_source_names: List[str],
     cli_diag_source_texts: List[str],
 }
@@ -384,7 +384,7 @@ impl Zcu:
         cli_diag_source_names = []
         cli_diag_source_texts = []
 
-    mut fn add_cli_diag_mapping(gen_start: i32, gen_end: i32, source_name: &str, source_text: &str) -> Unit:
+    mut fn add_cli_diag_mapping(gen_start: isize, gen_end: isize, source_name: &str, source_text: &str):
         cli_diag_gen_starts.push(gen_start)
         cli_diag_gen_ends.push(gen_end)
         cli_diag_source_names.push(with_str_clone_ref(source_name))
@@ -417,7 +417,7 @@ impl Zcu:
         if map_idx >= 0:
             let gen_start = cli_diag_gen_starts[map_idx]
             let mapped = Source.from_string(cli_diag_source_names[map_idx], cli_diag_source_texts[map_idx], FileId(0))
-            diag.render_at_offset(mapped, gen_start)
+            diag.render_at_offset(mapped, gen_start as i32)
             return
         // #670: labels can point into other files (e.g. E0921's concurrency
         // evidence in the std prelude); resolve each one against its own file.

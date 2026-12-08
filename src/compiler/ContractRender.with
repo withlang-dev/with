@@ -2267,7 +2267,7 @@ type FacadeDeps {
     owners: List[i32],
     params: List[i32],
     resources: List[i32],
-    slots: List[i32],
+    slots: List[isize],
     slot_res: List[i32],
     slot_optional: List[bool],
 }
@@ -2450,16 +2450,16 @@ fn facade_render_deps(pool: &AstPool, intern: &InternPool, item: i32, producers:
         for dj in 0..di:
             if deps.owners[dj] == deps.owners[di] and deps.resources[dj] == deps.resources[di]:
                 seen = seen + 1
-        var slot: i32 = -1
+        var slot: isize = -1
         var k = 0
         for si in 0..deps.slot_res.len():
             if deps.slot_res[si] == deps.resources[di]:
                 if k == seen:
-                    slot = si as i32
+                    slot = si
                     break
                 k = k + 1
         if slot < 0:
-            slot = deps.slot_res.len() as i32
+            slot = deps.slot_res.len()
             deps.slot_res.push(deps.resources[di])
             deps.slot_optional.push(false)
         deps.slots.push(slot)
@@ -2477,7 +2477,7 @@ fn facade_render_deps(pool: &AstPool, intern: &InternPool, item: i32, producers:
 
 // A parent slot's field: `parent` when the type carries one, else
 // `parent_<k>`.
-fn facade_render_slot_field(deps: &FacadeDeps, si: i32) -> str: if deps.slot_res.len() == 1: "parent" else: f"parent_{si}"
+fn facade_render_slot_field(deps: &FacadeDeps, si: isize) -> str: if deps.slot_res.len() == 1: "parent" else: f"parent_{si}"
 
 // `parent: &Database, ` — each slot a view of its parent, `Option` when
 // some producer has no parent to put there.

@@ -878,7 +878,7 @@ type AstPoolState {
     default_body_clone_origins: List[i32],
     default_body_clones: List[i32],
     default_body_clone_fn_nodes: List[i32],
-    default_body_clone_index: HashMap[i64, i32, Minted],   // (impl, trait body) → index
+    default_body_clone_index: HashMap[i64, isize, Minted],   // (impl, trait body) → index
     default_fn_impl_nodes: HashMap[i32, i32, Minted],      // synthesized fn_node → impl_node
     // D61: type symbols whose Debug impl the compiler generated (a derive,
     // an `error` declaration). `:?` formats them with the generated form.

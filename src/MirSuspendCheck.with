@@ -597,68 +597,68 @@ fn suspend_guard_index_for_sym(body: &MirBody, guard_locals: &List[i32], sym: i3
                 return gi as i32
     -1
 
-fn suspend_prov_index(local_count: i32, guard_count: i32, bb: i32, local: i32, guard_idx: i32) -> i32:
+fn suspend_prov_index(local_count: i32, guard_count: isize, bb: i32, local: i32, guard_idx: isize) -> isize:
     ((bb * local_count) + local) * guard_count + guard_idx
 
-fn suspend_prov_local_index(guard_count: i32, local: i32, guard_idx: i32):
+fn suspend_prov_local_index(guard_count: isize, local: i32, guard_idx: isize):
     local * guard_count + guard_idx
 
-fn suspend_prov_copy_block_bits(src: SuspendBits, local_count: i32, guard_count: i32, bb: i32):
+fn suspend_prov_copy_block_bits(src: SuspendBits, local_count: i32, guard_count: isize, bb: i32):
     let out = suspend_bits_fill(0, 0)
     for li in 0..local_count:
         for gi in 0..guard_count:
             out.vpush(src.vget(suspend_prov_index(local_count, guard_count, bb, li, gi)))
     out
 
-fn suspend_prov_get_local_origin(bits: SuspendBits, guard_count: i32, local: i32, guard_idx: i32) -> i32:
+fn suspend_prov_get_local_origin(bits: SuspendBits, guard_count: isize, local: i32, guard_idx: isize) -> i32:
     if local < 0 or guard_idx < 0:
         return 0
     let idx = suspend_prov_local_index(guard_count, local, guard_idx)
-    if idx < 0 or idx >= bits.vlen() as i32:
+    if idx < 0 or idx >= bits.vlen():
         return 0
     bits.vget(idx)
 
-fn suspend_prov_set_local_origin(bits: SuspendBits, guard_count: i32, local: i32, guard_idx: i32, value: i32):
+fn suspend_prov_set_local_origin(bits: SuspendBits, guard_count: isize, local: i32, guard_idx: isize, value: i32):
     if local < 0 or guard_idx < 0:
         return
     let idx = suspend_prov_local_index(guard_count, local, guard_idx)
-    if idx < 0 or idx >= bits.vlen() as i32:
+    if idx < 0 or idx >= bits.vlen():
         return
     bits.vset(idx, value)
 
-fn suspend_prov_clear_local(bits: SuspendBits, local_count: i32, guard_count: i32, local: i32):
+fn suspend_prov_clear_local(bits: SuspendBits, local_count: i32, guard_count: isize, local: i32):
     if local < 0 or local >= local_count:
         return
     for gi in 0..guard_count:
         suspend_prov_set_local_origin(bits, guard_count, local, gi, 0)
 
-fn suspend_prov_set_local_origins(bits: SuspendBits, local_count: i32, guard_count: i32, local: i32, origins: SuspendBits):
+fn suspend_prov_set_local_origins(bits: SuspendBits, local_count: i32, guard_count: isize, local: i32, origins: SuspendBits):
     if local < 0 or local >= local_count:
         return
     for gi in 0..guard_count:
-        if gi < origins.vlen() as i32 and origins.vget(gi) != 0:
+        if gi < origins.vlen() and origins.vget(gi) != 0:
             suspend_prov_set_local_origin(bits, guard_count, local, gi, 1)
 
-fn suspend_prov_origins_empty(guard_count: i32):
+fn suspend_prov_origins_empty(guard_count: isize):
     suspend_bits_fill(guard_count, 0)
 
-fn suspend_prov_copy_origins_from_local(bits: SuspendBits, guard_count: i32, local: i32):
+fn suspend_prov_copy_origins_from_local(bits: SuspendBits, guard_count: isize, local: i32):
     let origins = suspend_prov_origins_empty(guard_count)
     for gi in 0..guard_count:
         if suspend_prov_get_local_origin(bits, guard_count, local, gi) != 0:
             origins.vset(gi, 1)
     origins
 
-fn suspend_prov_or_origins(dst: SuspendBits, src: SuspendBits, guard_count: i32):
+fn suspend_prov_or_origins(dst: SuspendBits, src: SuspendBits, guard_count: isize):
     for gi in 0..guard_count:
-        if gi < src.vlen() as i32 and src.vget(gi) != 0:
+        if gi < src.vlen() and src.vget(gi) != 0:
             dst.vset(gi, 1)
 
-fn suspend_prov_origins_from_value_place(bits: SuspendBits, body: &MirBody, guard_count: i32, place_id: i32):
+fn suspend_prov_origins_from_value_place(bits: SuspendBits, body: &MirBody, guard_count: isize, place_id: i32):
     let root = suspend_place_root_local(body, place_id)
     suspend_prov_copy_origins_from_local(bits, guard_count, root)
 
-fn suspend_prov_origins_from_borrowed_place(bits: SuspendBits, body: &MirBody, guard_locals: &List[i32], guard_count: i32, place_id: i32):
+fn suspend_prov_origins_from_borrowed_place(bits: SuspendBits, body: &MirBody, guard_locals: &List[i32], guard_count: isize, place_id: i32):
     let origins = suspend_prov_origins_from_value_place(bits, body, guard_count, place_id)
     let root = suspend_place_root_local(body, place_id)
     let root_guard_idx = suspend_guard_index(guard_locals, root)
@@ -666,7 +666,7 @@ fn suspend_prov_origins_from_borrowed_place(bits: SuspendBits, body: &MirBody, g
         origins.vset(root_guard_idx, 1)
     origins
 
-fn suspend_prov_origins_from_operand(bits: SuspendBits, body: &MirBody, guard_count: i32, operand_id: i32) -> SuspendBits:
+fn suspend_prov_origins_from_operand(bits: SuspendBits, body: &MirBody, guard_count: isize, operand_id: i32) -> SuspendBits:
     let origins = suspend_prov_origins_empty(guard_count)
     if operand_id < 0 or operand_id >= body.operand_kinds.len():
         return origins
@@ -675,7 +675,7 @@ fn suspend_prov_origins_from_operand(bits: SuspendBits, body: &MirBody, guard_co
         return suspend_prov_origins_from_value_place(bits, body, guard_count, body.operand_d0[operand_id])
     origins
 
-fn suspend_prov_origins_from_rvalue(bits: SuspendBits, body: &MirBody, guard_locals: &List[i32], guard_count: i32, rval_id: i32) -> SuspendBits:
+fn suspend_prov_origins_from_rvalue(bits: SuspendBits, body: &MirBody, guard_locals: &List[i32], guard_count: isize, rval_id: i32) -> SuspendBits:
     let origins = suspend_prov_origins_empty(guard_count)
     if rval_id < 0 or rval_id >= body.rval_kinds.len():
         return origins
@@ -713,7 +713,7 @@ fn suspend_sig_for_callee(sema: &Sema, body: &MirBody, callee_operand: i32) -> i
         return sema.get_sig(sema_sym)
     -1
 
-fn suspend_prov_origins_from_call(bits: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], guard_count: i32, callee_operand: i32, call_id: i32) -> SuspendBits:
+fn suspend_prov_origins_from_call(bits: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], guard_count: isize, callee_operand: i32, call_id: i32) -> SuspendBits:
     let origins = suspend_prov_origins_empty(guard_count)
     if call_id < 0 or call_id >= body.call_arg_starts.len():
         return origins
@@ -746,7 +746,7 @@ fn suspend_prov_origins_from_call(bits: SuspendBits, sema: &Sema, body: &MirBody
             origins.vset(guard_idx, 1)
     origins
 
-fn suspend_prov_transfer_stmt(bits: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], guard_count: i32, stmt_id: i32):
+fn suspend_prov_transfer_stmt(bits: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], guard_count: isize, stmt_id: i32):
     let kind = body.stmt_kind(stmt_id)
     let d0 = body.stmt_data0(stmt_id)
     let d1 = body.stmt_data1(stmt_id)
@@ -764,7 +764,7 @@ fn suspend_prov_transfer_stmt(bits: SuspendBits, sema: &Sema, body: &MirBody, gu
     if kind == StmtKind.Drop:
         suspend_prov_clear_local(bits, local_count, guard_count, suspend_direct_place_local(body, d0))
 
-fn suspend_prov_transfer_term(bits: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], guard_count: i32, bb: i32):
+fn suspend_prov_transfer_term(bits: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], guard_count: isize, bb: i32):
     let kind = body.term_kind(bb)
     let d0 = body.term_data0(bb)
     let d1 = body.term_data1(bb)
@@ -783,13 +783,13 @@ fn suspend_prov_transfer_term(bits: SuspendBits, sema: &Sema, body: &MirBody, gu
     if kind == TermKind.TK_DROP_AND_GOTO:
         suspend_prov_clear_local(bits, local_count, guard_count, suspend_direct_place_local(body, d0))
 
-fn suspend_prov_transfer_stmts(bits: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], guard_count: i32, bb: i32):
+fn suspend_prov_transfer_stmts(bits: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], guard_count: isize, bb: i32):
     let stmt_start = body.bb_stmt_starts[bb]
     let stmt_count = body.bb_stmt_counts[bb]
     for si in 0..stmt_count:
         suspend_prov_transfer_stmt(bits, sema, body, guard_locals, guard_count, stmt_start + si)
 
-fn suspend_prov_or_block_into(dst: SuspendBits, local_count: i32, guard_count: i32, target_bb: i32, src: SuspendBits) -> i32:
+fn suspend_prov_or_block_into(dst: SuspendBits, local_count: i32, guard_count: isize, target_bb: i32, src: SuspendBits) -> i32:
     if target_bb < 0:
         return 0
     var changed: i32 = 0
@@ -798,19 +798,19 @@ fn suspend_prov_or_block_into(dst: SuspendBits, local_count: i32, guard_count: i
             if src.vget(suspend_prov_local_index(guard_count, li, gi)) == 0:
                 continue
             let idx = suspend_prov_index(local_count, guard_count, target_bb, li, gi)
-            if idx < 0 or idx >= dst.vlen() as i32:
+            if idx < 0 or idx >= dst.vlen():
                 continue
             if dst.vget(idx) == 0:
                 dst.vset(idx, 1)
                 changed = 1
     changed
 
-fn suspend_prov_add_successor(body: &MirBody, prov_in: SuspendBits, local_count: i32, guard_count: i32, target_bb: i32, out_bits: SuspendBits) -> i32:
+fn suspend_prov_add_successor(body: &MirBody, prov_in: SuspendBits, local_count: i32, guard_count: isize, target_bb: i32, out_bits: SuspendBits) -> i32:
     if target_bb < 0 or target_bb >= body.block_count():
         return 0
     suspend_prov_or_block_into(prov_in, local_count, guard_count, target_bb, out_bits)
 
-fn suspend_prov_add_successors(body: &MirBody, prov_in: SuspendBits, local_count: i32, guard_count: i32, bb: i32, out_bits: SuspendBits):
+fn suspend_prov_add_successors(body: &MirBody, prov_in: SuspendBits, local_count: i32, guard_count: isize, bb: i32, out_bits: SuspendBits):
     let kind = body.term_kind(bb)
     let d0 = body.term_data0(bb)
     let d1 = body.term_data1(bb)
@@ -841,8 +841,8 @@ fn suspend_prov_add_successors(body: &MirBody, prov_in: SuspendBits, local_count
 fn suspend_compute_prov_in_for_body(sema: &Sema, body: &MirBody, guard_locals: &List[i32]) -> SuspendBits:
     let local_count = body.local_count()
     let bb_count = body.block_count()
-    let guard_count = guard_locals.len() as i32
-    let prov_in = suspend_bits_fill((local_count * guard_count * bb_count) as i32, 0)
+    let guard_count = guard_locals.len()
+    let prov_in = suspend_bits_fill(local_count * guard_count * bb_count, 0)
     if local_count <= 0 or bb_count <= 0 or guard_count <= 0:
         return prov_in
 
@@ -857,7 +857,7 @@ fn suspend_compute_prov_in_for_body(sema: &Sema, body: &MirBody, guard_locals: &
                 changed = 1
     prov_in
 
-fn suspend_prov_before_term_for_block(prov_in: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], local_count: i32, guard_count: i32, bb: i32):
+fn suspend_prov_before_term_for_block(prov_in: SuspendBits, sema: &Sema, body: &MirBody, guard_locals: &List[i32], local_count: i32, guard_count: isize, bb: i32):
     let bits = suspend_prov_copy_block_bits(prov_in, local_count, guard_count, bb)
     suspend_prov_transfer_stmts(bits, sema, body, guard_locals, guard_count, bb)
     bits
@@ -974,7 +974,7 @@ fn suspend_check_body(ast: &AstPool, sema: &Sema, body_by_fn: &HashMap[i32, i32,
     if local_count <= 0 or bb_count <= 0:
         return out
     let guard_locals = suspend_collect_guard_locals(sema, body)
-    let guard_count = guard_locals.len() as i32
+    let guard_count = guard_locals.len()
     if guard_count == 0:
         return out
     if suspend_body_has_may_suspend_term(sema, body, body_by_fn, body_may_suspend) == false:

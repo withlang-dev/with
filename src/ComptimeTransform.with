@@ -273,7 +273,7 @@ fn astpool_clone_deep(src: &AstPool):
         let c_orig = src.state.default_body_clone_origins[ci]
         let c_fn = if ci < src.state.default_body_clone_fn_nodes.len(): src.state.default_body_clone_fn_nodes[ci] else: 0
         let c_key = (c_impl as i64) * 4294967296 + c_orig as i64
-        out.state.default_body_clone_index.insert(c_key, ci as i32)
+        out.state.default_body_clone_index.insert(c_key, ci)
         out.state.default_body_clone_impls.push(c_impl)
         out.state.default_body_clone_origins.push(c_orig)
         out.state.default_body_clones.push(c_body)
@@ -338,7 +338,7 @@ impl AstPool:
                             add_where_meta(fn_nd, mt_where_start, mt_where_count)
                         synth_fn = fn_nd as i32
                         st.default_fn_impl_nodes.insert(synth_fn, impl_node)
-                    st.default_body_clone_index.insert(key, st.default_body_clones.len() as i32)
+                    st.default_body_clone_index.insert(key, st.default_body_clones.len())
                     st.default_body_clone_impls.push(impl_node)
                     st.default_body_clone_origins.push(body)
                     st.default_body_clones.push(own_body)
@@ -1448,9 +1448,9 @@ fn ct_copy_type_params_with_bound(mut pool: AstPool, src_tp_start: i32, tp_count
 
 fn ct_build_derived_struct_decl(mut out: AstPool, decl: i32, name_sym: i32, field_syms: &List[i32], field_types: &List[i32], tp_start: i32, tp_count: i32) -> i32:
     let derived_tp_start = if tp_count > 0: ct_copy_type_params_with_bound(out, tp_start, tp_count, 0) else: 0
-    let field_count = field_types.len() as i32
+    let field_count = field_types.len()
     let extra = out.extra_len()
-    out.add_extra(field_count)
+    out.add_extra(field_count as i32)
     for fi in 0..field_count:
         out.add_extra(field_syms[fi])
         out.add_extra(field_types[fi])

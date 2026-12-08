@@ -146,7 +146,7 @@ type MirBody {
     fn_sym: i32,
     lowering_failed: i32,
     anonymous_type: i32,
-    anonymous_capture_count: i32,
+    anonymous_capture_count: isize,
     // The creating body's local each capture (locals 1..count) is taken
     // from, by id (codegen builds the environment from these).
     anonymous_capture_sources: List[i32],
@@ -409,7 +409,7 @@ type MirModule {
     // sema_sig_param_data. `consumes` is 1 for a parameter that takes
     // ownership of its argument — a plain `T` that is no in-place receiver
     // (value_ref_abi), not a `&T` or a raw pointer.
-    sema_sig_param_starts: HashMap[i32, i32, Minted],
+    sema_sig_param_starts: HashMap[i32, isize, Minted],
     sema_sig_param_data: List[i32],
     // #1742: every function whose signature returns Never (with_panic): a
     // call to it has no continuation for the caller's drops to run on.
@@ -2609,17 +2609,17 @@ fn mir_place_holds_non_copy_owner(mir_mod: &MirModule, body: &MirBody, place: i3
 // The Sema signature snapshot of `sym` (sema_sig_param_starts): its
 // parameter count, or -1 when Sema has no signature by that name.
 fn mir_sig_param_count(mir_mod: &MirModule, sym: i32) -> i32:
-    let start: i32 = mir_mod.sema_sig_param_starts.get(sym) ?? -1
+    let start = mir_mod.sema_sig_param_starts.get(sym) ?? -1
     if start < 0: -1 else: mir_mod.sema_sig_param_data[start]
 
 // Parameter `pi`'s type in the signature snapshot of `sym`, 0 when absent.
 fn mir_sig_param_type(mir_mod: &MirModule, sym: i32, pi: i32) -> i32:
-    let start: i32 = mir_mod.sema_sig_param_starts.get(sym) ?? -1
+    let start = mir_mod.sema_sig_param_starts.get(sym) ?? -1
     if start < 0 or pi < 0 or pi >= mir_mod.sema_sig_param_data[start]: 0 else: mir_mod.sema_sig_param_data[start + 1 + pi * 2]
 
 // Whether parameter `pi` of `sym` takes ownership of its argument.
 fn mir_sig_param_consumes(mir_mod: &MirModule, sym: i32, pi: i32) -> bool:
-    let start: i32 = mir_mod.sema_sig_param_starts.get(sym) ?? -1
+    let start = mir_mod.sema_sig_param_starts.get(sym) ?? -1
     start >= 0 and pi >= 0 and pi < mir_mod.sema_sig_param_data[start] and mir_mod.sema_sig_param_data[start + 2 + pi * 2] != 0
 
 // Whether a whole drop of `local` is reachable from block `from` before

@@ -125,9 +125,9 @@ fn pairs_switch_otherwise_value(body: &MirBody, table: i32) -> i64:
         if body.switch_table_vals[(start + i)] == 0: has_zero = true
     (has_zero) as i32
 
-fn pairs_list_i32(count: i32, value: i32): [value for _ in 0..count]
+fn pairs_list_i32(count: isize, value: i32): [value for _ in 0..count]
 
-fn pairs_list_isize(count: i32, value: isize): [value for _ in 0..count]
+fn pairs_list_isize(count: isize, value: isize): [value for _ in 0..count]
 
 fn pairs_list_i64(count: isize, value: i64): [value for _ in 0..count]
 
@@ -176,14 +176,14 @@ type PairsBody {
     cond_is_eq: List[i32],
     steps: List[ForeignPairStep],
     sites: List[PairsStepSite],
-    starts: List[i32],
-    counts: List[i32],
+    starts: List[isize],
+    counts: List[isize],
     edges: List[ForeignPairEdge],
 }
 
 fn pairs_body_new(body: &MirBody) -> PairsBody:
     let keys = mir_drop_state_keys_new(body)
-    let width = keys.len() as i32
+    let width = keys.len()
     PairsBody { keys: keys, key_resource: pairs_list_isize(width, -1), key_alias: pairs_list_i32(width, -1), key_is_ref: pairs_list_i32(width, 0), ref_origin: pairs_list_i32(width, -2), origin_key: pairs_list_i32(width, 0), origin_is_resource: pairs_list_i32(width, 0), origin_bb: pairs_list_i32(width, -1), guard_alias: pairs_list_i32(width, -1), guard_ok: pairs_list_i64(width, -1), guard_err: pairs_list_i64(width, -1), cond_guard: pairs_list_i32(width, -1), cond_is_eq: pairs_list_i32(width, 1), steps: [], sites: [], starts: [], counts: [], edges: [] }
 
 impl PairsBody:
@@ -669,7 +669,7 @@ impl PairsBody:
 
     mut fn build(sema: &Sema, body: &MirBody):
         for bb in 0..body.block_count():
-            let first = steps.len() as i32
+            let first = steps.len()
             let stmt_start = body.bb_stmt_starts[bb]
             let stmt_count = body.bb_stmt_counts[bb]
             for si in 0..stmt_count:
@@ -683,7 +683,7 @@ impl PairsBody:
                 if is_origin(key):
                     push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Expire, bb, -1, key, -1))
             starts.push(first)
-            counts.push((steps.len() - first) as i32)
+            counts.push(steps.len() - first)
             build_edges(body, bb)
 
 fn pairs_site_span(ast: &AstPool, body: &MirBody, pb: &PairsBody, site: PairsStepSite) -> (i32, i32):
@@ -797,7 +797,7 @@ impl PairsReport:
         // Entry: parameters carry a pair the caller proved compatible (its
         // own flow checks that at the call); every other place is absent.
         let width = pb.width()
-        let entry = foreign_pair_places(width as i32)
+        let entry = foreign_pair_places(width)
         for li in 1..(body.n_params + 1):
             if li < width and (pb.is_resource(li) or pb.is_ref(li)):
                 entry.values[li] = foreign_pair_initial(false)

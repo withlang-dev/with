@@ -34,31 +34,31 @@ fn Source.from_file(path: &str, file_id: FileId):
     Source.from_string(path, text, file_id)
 
 impl Source:
-    fn line_count() -> i32:
-        line_offsets.len() as i32
+    fn line_count() -> isize:
+        line_offsets.len()
 
     fn offset_to_location(offset: i32) -> SourceLocation:
         if offset <= 0:
             return SourceLocation { line: 0, col: 0 }
 
-        var clamped = offset
+        var clamped: isize = offset
         if clamped > text.len():
-            clamped = text.len() as i32
+            clamped = text.len()
 
-        var lo: i32 = 0
+        var lo: isize = 0
         var hi = line_offsets.len()
         while lo < hi:
             let mid = lo + ((hi - lo) / 2)
             if line_offsets[mid] <= clamped:
-                lo = (mid + 1) as i32
+                lo = mid + 1
             else:
                 hi = mid
 
         let line = lo - 1
         let line_start = line_offsets[line]
         SourceLocation {
-            line,
-            col: clamped - line_start,
+            line: line as i32,
+            col: (clamped - line_start) as i32,
         }
 
     fn line_text(line: i32) -> str:

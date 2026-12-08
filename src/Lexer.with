@@ -689,9 +689,9 @@ fn lex_fstring_quote_source_backslash_count(raw_backslashes: i32) -> i32:
 // not a raw string; one past the end of the source when it never closes
 // (#1005).
 fn lex_raw_string_end(src: &str, pos: i32) -> i32:
-    let slen = src.len() as i32
-    var p = pos
-    var hash_count: i32 = 0
+    let slen = src.len()
+    var p: isize = pos
+    var hash_count: isize = 0
     while p < slen and src[p] == CharCode.Hash:
         hash_count = hash_count + 1
         p = p + 1
@@ -705,9 +705,9 @@ fn lex_raw_string_end(src: &str, pos: i32) -> i32:
                 if p + 1 + hi >= slen or src[p + 1 + hi] != CharCode.Hash:
                     ok = false
             if ok:
-                return p + 1 + hash_count
+                return (p + 1 + hash_count) as i32
         p = p + 1
-    slen + 1
+    (slen + 1) as i32
 
 impl Lexer:
     mut fn lex_ident() -> i32:

@@ -389,8 +389,8 @@ impl TokenList:
         starts.push(start)
         ends.push(end)
 
-    fn len() -> i32:
-        tags.len() as i32
+    fn len() -> isize:
+        tags.len()
 
     fn get_tag(index: isize) -> i32:
         tags[index]

@@ -4158,7 +4158,7 @@ fn ci_macro_value_delims_balanced(value: &str) -> bool:
 
 // Every object macro of one import that may need clang to type and evaluate
 // it, probed by ONE parse on first use. A parse per macro is macros x header.
-type CiMacroProbes { opened: bool, session: i64, errors: str, order: HashMap[str, i32], decls: HashMap[str, i32] }
+type CiMacroProbes { opened: bool, session: i64, errors: str, order: HashMap[str, isize], decls: HashMap[str, i32] }
 
 fn CiMacroProbes.new(): CiMacroProbes { opened: false, session: 0, errors: "", order: [:], decls: [:] }
 
@@ -4173,7 +4173,7 @@ impl CiMacroProbes:
             let value = ci_trim(ci_strip_c_comments(with_cimport_macro_value(ci_session, i)))
             if name.len() == 0 or value.len() == 0 or order.contains(name): continue
             if not ci_macro_value_delims_balanced(value): continue
-            order.insert(name, order.len() as i32)
+            order.insert(name, order.len())
             names.push_str("|")
             names.push_str(name)
             names.push_str("|")
@@ -4195,7 +4195,7 @@ impl CiMacroProbes:
         if not opened: open(ci_session, macro_source, cxx)
         let slot = order.get(name)
         if slot.is_none(): return ci_probe_one_object_macro(macro_source, name, cxx)
-        let k: i32 = slot.unwrap()
+        let k = slot.unwrap()
         if errors == "*" or errors.contains(f"|{k}|"): return ""
         let found = decls.get(name)
         if found.is_none(): return ""
@@ -14112,17 +14112,17 @@ fn ci_extract_for_parts(session: i64, cursor: i32) -> CiForParts:
     let for_start = with_ci_cursor_start_offset(session, cursor)
     let body_start = with_ci_cursor_start_offset(session, parts.body_cursor)
     let for_src = with_ci_cursor_source_text(session, cursor)
-    var sc1_off: i32 = -1
-    var sc2_off: i32 = -1
+    var sc1_off: isize = -1
+    var sc2_off: isize = -1
     if for_start >= 0 and body_start > for_start and for_src.len() > 0:
         let header_len = body_start - for_start
-        let limit = if header_len < for_src.len() as i32: header_len else: for_src.len() as i32
+        let limit: isize = if header_len < for_src.len(): header_len else: for_src.len()
         var paren_depth = 0
         // A `;` inside braces is a record body's (`for (struct { int i; }
         // it = ..; ..; ..)`), never the header's: counting those lost the
         // condition and the loop ran forever.
         var brace_depth = 0
-        var i: i32 = 0
+        var i: isize = 0
         while i < limit:
             let c = for_src[i]
             if c == 40:
@@ -14779,12 +14779,12 @@ impl CiStmtPool:
                 return 0
 
             let extra_start = extra_len()
-            let count = child_ids.len() as i32
+            let count = child_ids.len()
             var cj: i64 = 0
             while cj < child_ids.len():
                 add_extra(child_ids[cj])
                 cj = cj + 1
-            let block_id = block(extra_start, count)
+            let block_id = block(extra_start, count as i32)
             ci_scope_restore(block_scope, block_mark)
             return block_id
 
@@ -15329,8 +15329,8 @@ fn ci_find_char(s: &str, c: i32) -> isize:
         i = i + 1
     -1
 
-fn ci_find_last_char(s: &str, c: i32) -> i32:
-    var i = s.len() as i32 - 1
+fn ci_find_last_char(s: &str, c: i32) -> isize:
+    var i = s.len() - 1
     while i >= 0:
         if s[i] == c:
             return i
@@ -15831,7 +15831,7 @@ impl CiStmtPool:
                         child_stmt_ids.push((merge3_ir( decl_id, init_setup_id, assign_id)) as i32)
             i = i + 1
 
-        let count = child_stmt_ids.len() as i32
+        let count = child_stmt_ids.len()
         var stmt_id: CiStmtId = 0
         if count == 1:
             stmt_id = (child_stmt_ids[0]) as CiStmtId
@@ -15841,7 +15841,7 @@ impl CiStmtPool:
             while cj < child_stmt_ids.len():
                 add_extra(child_stmt_ids[cj])
                 cj = cj + 1
-            stmt_id = block(extra_start, count)
+            stmt_id = block(extra_start, count as i32)
         else if deferred_va_list or hoisted_record:
             stmt_id = empty_stmt_ir()
         CiDeclLoweringIR {

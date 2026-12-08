@@ -292,8 +292,8 @@ type ForeignPairPlaces {
     references: List[List[i32]],
 }
 
-fn foreign_pair_places(width: i32) -> ForeignPairPlaces:
-    ForeignPairPlaces { values: [foreign_pair_absent() for _ in 0..width], references: [[key] for key in 0..width] }
+fn foreign_pair_places(width: isize) -> ForeignPairPlaces:
+    ForeignPairPlaces { values: [foreign_pair_absent() for _ in 0..width], references: [[key as i32] for key in 0..width] }
 
 fn foreign_pair_places_clone(source: &ForeignPairPlaces) -> ForeignPairPlaces:
     ForeignPairPlaces { values: [foreign_pair_on_edge(v, -1, true) for v in source.values], references: [[t for t in targets] for targets in source.references] }
@@ -414,9 +414,9 @@ fn foreign_pair_places_edge(source: &ForeignPairPlaces, edge: &ForeignPairEdge) 
         if not foreign_pair_edge_reachable(source.values[key], result.values[key]): reachable = false
     (result, reachable)
 
-fn foreign_pair_place_flow(starts: &List[i32], counts: &List[i32], steps: &List[ForeignPairStep], edges: &List[ForeignPairEdge], entry: &ForeignPairPlaces) -> ForeignPairPlaceFlow:
+fn foreign_pair_place_flow(starts: &List[isize], counts: &List[isize], steps: &List[ForeignPairStep], edges: &List[ForeignPairEdge], entry: &ForeignPairPlaces) -> ForeignPairPlaceFlow:
     assert(starts.len() == counts.len())
-    let width = entry.values.len() as i32
+    let width = entry.values.len()
     let inputs = [foreign_pair_places(width) for _ in starts]
     let outputs = [foreign_pair_places(width) for _ in starts]
     let reachable = [false for _ in starts]
@@ -447,6 +447,6 @@ fn foreign_pair_place_flow(starts: &List[i32], counts: &List[i32], steps: &List[
         var current = foreign_pair_places_clone(inputs[bi])
         for si in starts[bi]..starts[bi] + counts[bi]:
             let (after, valid) = foreign_pair_execute_step(current, steps[si])
-            if not valid: violations.push(si)
+            if not valid: violations.push(si as i32)
             current = after
     ForeignPairPlaceFlow { inputs, reachable, violations }

@@ -210,12 +210,12 @@ impl DiagnosticList:
 
     // Forgets the diagnostics from `count` on: a check whose only purpose
     // was to hear something reports nothing.
-    mut fn truncate(count: i32):
+    mut fn truncate(count: isize):
         while items.len() > count:
             items.remove(count)
 
-    fn count() -> i32:
-        items.len() as i32
+    fn count() -> isize:
+        items.len()
 
     fn count_by_severity(severity: i32) -> isize:
         var n = 0

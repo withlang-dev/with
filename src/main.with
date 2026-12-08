@@ -130,8 +130,8 @@ type CliOneLiner {
 
 type CliSyntheticSource {
     source: str,
-    gen_starts: List[i32],
-    gen_ends: List[i32],
+    gen_starts: List[isize],
+    gen_ends: List[isize],
     source_names: List[str],
     source_texts: List[str],
 }
@@ -888,9 +888,9 @@ fn cli_synthetic_source_new -> CliSyntheticSource:
         source_texts: [],
     }
 
-fn cli_synthetic_add_mapping(syn: CliSyntheticSource, start: i32, text: &str, source_name: &str):
+fn cli_synthetic_add_mapping(syn: CliSyntheticSource, start: isize, text: &str, source_name: &str):
     syn.gen_starts.push(start)
-    syn.gen_ends.push((start + text.len() + 1) as i32)
+    syn.gen_ends.push(start + text.len() + 1)
     syn.source_names.push(with_str_clone_ref(source_name))
     syn.source_texts.push(with_str_clone_ref(text))
     syn
@@ -898,7 +898,7 @@ fn cli_synthetic_add_mapping(syn: CliSyntheticSource, start: i32, text: &str, so
 // One code part on a line of its own, mapped back to the argument it came
 // from so a diagnostic points at the user's text (§18.5b.7).
 fn cli_append_mapped(syn: CliSyntheticSource, mut source: StringBuilder, text: &str, name: &str):
-    let start = source.len() as i32
+    let start = source.len()
     source.push_str(text)
     source.push_str("\n")
     cli_synthetic_add_mapping(syn, start, text, name)
@@ -952,7 +952,7 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
         let use_len = cli_leading_use_len(rewritten)
         if use_len > 0:
             let uses = rewritten.slice(0, use_len)
-            let start = source.len() as i32
+            let start = source.len()
             source.push_str(uses)
             source.push_str("\n")
             syn = cli_synthetic_add_mapping(syn, start, uses, f"<cli {flag} #{i + 1}>")
@@ -1007,7 +1007,7 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     if wants_last: source.push_str(if from_files: "let last = __file_index == __files.len() and __fnr == __lines.len()\n" else: "let last = nr == __lines.len()\n")
     if not lines_mode: source.push_str("var line = __line.clone()\n")
     for i in 0..rewritten_parts.len():
-        let start = source.len() as i32
+        let start = source.len()
         source.push_str(cli_blank_prefix(rewritten_parts[i], use_lens[i]))
         source.push_str("\n")
         syn = cli_synthetic_add_mapping(syn, start, rewritten_parts[i], f"<cli {flag} #{i + 1}>")
@@ -6262,12 +6262,12 @@ fn doc_path_is_project_source(path: &str, root: &str, requested: &str) -> bool:
     let prefix = if root.ends_with("/"): with_str_clone_ref(root) else: root ++ "/"
     path.starts_with(prefix)
 
-fn doc_source_line_at(text: &str, offset: i32):
+fn doc_source_line_at(text: &str, offset: isize):
     var start = offset
     if start < 0:
         start = 0
     if start > text.len():
-        start = text.len() as i32
+        start = text.len()
     while start > 0 and text[(start - 1)] != 10:
         start = start - 1
     var end = offset

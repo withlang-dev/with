@@ -20,14 +20,14 @@ enum AsyncSuspendKind: i32:
 type AsyncMirBody {
     fn_sym: i32,
     flavor: i32,
-    state_count: i32,
+    state_count: isize,
 
     suspend_kinds: List[i32],
     suspend_span_starts: List[i32],
     suspend_span_ends: List[i32],
     suspend_resume_bbs: List[i32],
-    suspend_state_from: List[i32],
-    suspend_state_to: List[i32],
+    suspend_state_from: List[isize],
+    suspend_state_to: List[isize],
 
     // Storage/drop accounting snapshot near each suspend boundary.
     suspend_live_locals: List[i32],
@@ -57,23 +57,23 @@ fn AsyncMirBody.init(fn_sym: i32, flavor: i32) -> AsyncMirBody:
     }
 
 impl AsyncMirBody:
-    mut fn add_suspend(kind: i32, span_start: i32, span_end: i32, resume_bb: i32, live_locals: i32, storage_dead: i32, drop_count: i32) -> Unit:
-        let idx = suspend_kinds.len() as i32
+    mut fn add_suspend(kind: i32, span_start: i32, span_end: i32, resume_bb: i32, live_locals: i32, storage_dead: i32, drop_count: i32):
+        let idx = suspend_kinds.len()
         suspend_kinds.push(kind)
         suspend_span_starts.push(span_start)
         suspend_span_ends.push(span_end)
         suspend_resume_bbs.push(resume_bb)
         suspend_state_from.push(idx)
-        suspend_state_to.push((idx + 1) as i32)
+        suspend_state_to.push(idx + 1)
         suspend_live_locals.push(live_locals)
         suspend_storage_dead.push(storage_dead)
         suspend_drop_counts.push(drop_count)
 
     mut fn finalize_states():
-        state_count = (suspend_kinds.len() + 1) as i32
+        state_count = suspend_kinds.len() + 1
 
-    fn suspend_count() -> i32:
-        suspend_kinds.len() as i32
+    fn suspend_count() -> isize:
+        suspend_kinds.len()
 
     fn has_kind(kind: i32) -> bool:
         for i in 0..suspend_kinds.len():
@@ -97,8 +97,8 @@ impl AsyncMirModule:
         bodies.push(body)
         body_fn_syms.push(fn_sym)
 
-    fn body_count() -> i32:
-        bodies.len() as i32
+    fn body_count() -> isize:
+        bodies.len()
 
     fn total_suspend_points() -> isize:
         var total = 0

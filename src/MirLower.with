@@ -8996,7 +8996,7 @@ impl MirBuilder:
             else if not copy_is_bits(q_ty):
                 child.schedule_drop(p_local, DropKind.DK_VALUE)
             param_locals.push(p_local)
-        child.body.n_params = child.body.anonymous_capture_count + param_count
+        child.body.n_params = (child.body.anonymous_capture_count + param_count) as i32
         child.expected_type = ret_ty
 
         let frame = child.push_stmt_temp_frame()
@@ -9256,7 +9256,7 @@ impl MirBuilder:
 
     // The gen-loop closure's element parameter, after all its captures.
     mut fn add_gen_loop_item(elem_ty: i32, key_node: i32) -> i32:
-        let capture_count = body.anonymous_capture_sources.len() as i32
+        let capture_count = body.anonymous_capture_sources.len()
         body.anonymous_capture_count = capture_count
         let item_local = body.new_local(elem_ty, 1, pool.intern(f"$genloop_item${key_node}"), 1)
         body.n_params = (capture_count + 1) as i32
@@ -13385,14 +13385,14 @@ impl MirBuilder:
         let args: List[i32] = []
         // The condition is false on this path.
         args.push(lower_bool_lit(0))
-        for i in 1..arg_nodes.len() as i32:
+        for i in 1..arg_nodes.len():
             let arg_node = arg_nodes[i]
             if arg_node <= 0:
                 sema_phase_bug(f"BUG: precondition form operand {i} is missing: node={node}")
             if arg_defaults[i]:
-                args.push(lower_default_call_arg(arg_node, node, sig_idx, 0, i))
+                args.push(lower_default_call_arg(arg_node, node, sig_idx, 0, i as i32))
             else:
-                args.push(lower_call_arg(arg_node, sig_idx, 0, i, form_sym))
+                args.push(lower_call_arg(arg_node, sig_idx, 0, i as i32, form_sym))
         let args_id = body.new_call_args(args)
         body.set_call_ast_node(args_id, node)
         record_call_contract(args_id, node, sig_idx)
@@ -17469,7 +17469,7 @@ impl MirBuilder:
         child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
         child.body.anonymous_type = ty
-        child.body.anonymous_capture_count = captures.len() as i32
+        child.body.anonymous_capture_count = captures.len()
         child.body.local_type_ids[0] = ret_ty
         child.push_scope()
         for ci in 0..captures.len():
@@ -21170,13 +21170,14 @@ impl MirModule:
                 let arg_count = body.call_arg_counts[ci]
                 if sema.sig_get_param_count(sig_idx) != arg_count:
                     sema_phase_bug(f"BUG: generic call argument/signature mismatch: body={body.fn_sym} call={ci} args={arg_count} params={sema.sig_get_param_count(sig_idx)}")
-        for tid in 1..sema.type_kinds.len() as i32:
-            if not sema.concrete_drop_sigs.contains(tid):
+        for tid in 1..sema.type_kinds.len():
+            let tid_i32 = tid as i32
+            if not sema.concrete_drop_sigs.contains(tid_i32):
                 continue
-            if not sema.concrete_drop_mono_syms.contains(tid):
+            if not sema.concrete_drop_mono_syms.contains(tid_i32):
                 sema_phase_bug(f"BUG: concrete generic Drop contract lacks a mono symbol: type={tid}")
-            let sig_idx = sema.concrete_drop_sigs.get(tid).unwrap()
-            let mono_sym = sema.concrete_drop_mono_syms.get(tid).unwrap()
+            let sig_idx = sema.concrete_drop_sigs.get(tid_i32).unwrap()
+            let mono_sym = sema.concrete_drop_mono_syms.get(tid_i32).unwrap()
             if sig_idx < 0 or sig_idx >= sema.sig_names.len() or sema.sig_names[sig_idx] != mono_sym:
                 sema_phase_bug(f"BUG: concrete generic Drop signature/symbol mismatch: type={tid} sig={sig_idx} mono={mono_sym}")
             if sema.sig_get_param_count(sig_idx) != 1 or sema.sig_receiver_mode(sig_idx) != ReceiverMode.Move:
