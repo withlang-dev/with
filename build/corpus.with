@@ -121,7 +121,7 @@ pub fn corpus_fail(ctx: &ActionCtx, message: &str) -> i32:
     ctx.diagnostics().error(ctx.target_name() ++ ": " ++ message)
 
 pub fn corpus_abs(ctx: &ActionCtx, path: &str) -> str:
-    if path.len() > 0 and path[0] == '/': return corpus_owned_text(path)
+    if (path.len() > 0 and (path[0] == '/' or path[0] == '\\')) or (path.len() >= 3 and path[1] == ':' and (path[2] == '/' or path[2] == '\\')): return corpus_owned_text(path)
     ctx.project_info().project_root() ++ "/" ++ path
 
 pub fn corpus_scratch(ctx: &ActionCtx) -> str: "out/tmp/action-scratch/" ++ ctx.target_name()

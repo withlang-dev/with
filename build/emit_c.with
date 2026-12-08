@@ -33,7 +33,7 @@ fn emitc_join(left: &str, right: &str) -> str:
     left ++ "/" ++ right
 
 fn emitc_abs(root: &str, path: &str) -> str:
-    if path.len() > 0 and path[0] == 47:
+    if (path.len() > 0 and (path[0] == 47 or path[0] == 92)) or (path.len() >= 3 and path[1] == 58 and (path[2] == 47 or path[2] == 92)):
         return emit_c_owned_text(path)
     emitc_join(root, path)
 
