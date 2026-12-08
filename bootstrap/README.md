@@ -28,10 +28,14 @@ machine with no pre-installed `with` binary:
    fetched from the pinned SDK release asset) to link the full LLVM-capable
    compiler (`with0`).
 
-> **Note (`seed.lock` status):** `seed.lock` remains active and authoritative
-> until Conditions 2–4 (fresh-host dependencies, `:bootstrap-parity-check`, and
-> `:bootstrap-regen-check`) are verified green on **all** supported targets
-> (macOS ARM64, Linux x86_64, Linux ARM64, Windows x86_64, and Windows ARM64).
+> **Note (`seed.lock` status):** **Retired** under D270 Condition 6. Conditions
+> 2–4 (`:bootstrap-regen-check` and `:bootstrap-parity-check`) passed natively
+> across all 4 supported platforms (`darwin-aarch64`, `linux-x86_64`,
+> `linux-aarch64`, `windows-x86_64`; `windows-aarch64` is held per D225).
+> `with build :seed` now bootstraps `src/main` directly from
+> `bootstrap/with1.wasm` + `bootstrap/wasm2c.c` (verified against
+> `bootstrap/PROVENANCE.txt`) and caches the native `with1` and `with0`
+> binaries per machine under `~/.local/with-bootstrap/`.
 
 ---
 
@@ -168,17 +172,20 @@ Both verification targets are wired into `:release-checks` (not ordinary PR
 
 ---
 
-## `seed.lock` Retirement Plan, Per-Machine Caching, and Seed Raises (Condition 6)
+## `seed.lock` Retirement, Per-Machine Caching, and Seed Raises (Condition 6)
 
-1. **Retirement gate:** `seed.lock` stays until `:bootstrap-regen-check` and
-   `:bootstrap-parity-check` pass natively on all supported targets (macOS ARM64,
-   Linux x86_64, Linux ARM64, Windows x86_64, Windows ARM64).
-2. **Replacement once retired:** `bootstrap/with1.wasm` + `bootstrap/wasm2c.c` +
-   `bootstrap/PROVENANCE.txt` replace `seed.lock`. To keep day-to-day builds
-   fast, each machine caches its compiled native `with1` executable at
-   `~/.local/with-bootstrap/<with1-wasm-sha256>-<host-cc-id>/with1`, keyed by
-   the SHA-256 of `bootstrap/with1.wasm` and the host C compiler identity.
-3. **Seed-raise procedure after retirement:**
+1. **Retirement gate (satisfied):** `:bootstrap-regen-check` and
+   `:bootstrap-parity-check` passed natively across all 4 supported platforms
+   (`darwin-aarch64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64`;
+   `windows-aarch64` is held per D225). `seed.lock` has been retired.
+2. **Active bootstrap & per-machine cache:** `bootstrap/with1.wasm` +
+   `bootstrap/wasm2c.c` + `bootstrap/PROVENANCE.txt` are the single
+   platform-independent seed committed in git. `with build :seed` verifies both
+   files against `bootstrap/PROVENANCE.txt`, compiles native `with1` and
+   full `.wo`-embedded `with0` (copied to `src/main`), and caches them under
+   `${WITH_BOOTSTRAP_CACHE_DIR:-~/.local/with-bootstrap}/<with1-sha256>-<wasm2c-sha256[0..16]>-<os>_<arch>/{with1,with0,with0.sha256,sdk.sha256}`
+   so repeated worktrees and batteries restore `src/main` in ~1–2s.
+3. **Seed-raise procedure:**
    1. Ensure `src/` and `build.with` still build with the existing
       `bootstrap/with1.wasm`.
    2. Run `with build :bootstrap-update` to regenerate `bootstrap/wasm2c.c`,
@@ -192,12 +199,12 @@ Both verification targets are wired into `:release-checks` (not ordinary PR
 
 ## Host Verification Matrix (Condition 7)
 
-Verified on commit `641722e1d` (`bootstrap/with1.wasm` SHA-256 `76b997422d6322cef2b7eeda14282f234381c43127c197300cbc06315ff624af`, `bootstrap/wasm2c.c` SHA-256 `6dbc7978e3e0bfcad871874b784f8b45d9d58eea6e55348cd203152bfc6f5c08`) across all 4 supported platforms (`windows-aarch64` is held/unsupported per **D225**):
+Verified on PR #3827 (`40c150caf` / `c0bf1cca3`; `bootstrap/with1.wasm` SHA-256 `434ef4f174eb98501ec5d419c1faf271a3134be2c50214db199d1f1f85ba171c`, `bootstrap/wasm2c.c` SHA-256 `6dbc7978e3e0bfcad871874b784f8b45d9d58eea6e55348cd203152bfc6f5c08`) across all 4 supported platforms (`windows-aarch64` is held/unsupported per **D225**):
 
-| Target | Host C99 compiler | WASI host branch | Verification status (`641722e1d`) |
+| Target | Host C99 compiler | WASI host branch | Verification status (`40c150caf` / `c0bf1cca3`) |
 |---|---|---|---|
-| `darwin-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check`, `:fixpoint`, and `:bootstrap-parity-check` in `468.6s`; byte-identical compiler units + linked executable, SHA-256 `73a517a9bca0fbb630b4506810882bc161116b6b35fb3282b1bd3713ead03614`) |
-| `linux-x86_64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `4.7s` and `:bootstrap-parity-check` `502.1s`; byte-identical compiler units + linked executable, SHA-256 `80ffa79a4b89968f0bf91f45ed06cb20b714d1f73489fec785af31f18f3ee9f3`) |
-| `linux-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `4.4s` and `:bootstrap-parity-check` `551.5s`; byte-identical compiler units + linked executable, SHA-256 `5dd7eeda2b3e29d8b08f4fd52e1799b97a6fa3a959bd630433a88e8632c3a633`) |
-| `windows-x86_64` | Bundled MinGW Clang 22 (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `6.5s` and `:bootstrap-parity-check` `556.2s`; byte-identical compiler units + linked executable, SHA-256 `a1f660066eaaeb02323076ff861609a61278e305ce0f2f2380d042a3c082fce4`) |
+| `darwin-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check`, `:fixpoint`, and `:bootstrap-parity-check` in `460.2s`; byte-identical compiler units + linked executable, SHA-256 `e8f5122a4731b4b736f494b9492ea8e239853d26669e2222e83489604359beeb`) |
+| `linux-x86_64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `4.8s` and `:bootstrap-parity-check` `538.9s`; byte-identical compiler units + linked executable, SHA-256 `644f65aad6b37f3c24c87adaa48c1c3b3e259dea04cb839efe7bfbae055c10ae`) |
+| `linux-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `4.4s` and `:bootstrap-parity-check` `544.3s`; byte-identical compiler units + linked executable, SHA-256 `9d77ecb2f1a2863649e84aca5ee0bd8b7a0d334cc70e41a10cd109fdaa4a9dda`) |
+| `windows-x86_64` | Bundled MinGW Clang 22 (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` `7.1s` and `:bootstrap-parity-check` `558.2s`; byte-identical compiler units + linked executable, SHA-256 `4316f35c7663f9c858a1c574df4c074bf8c82051c74457c92520ab493d7e1c09`) |
 | `windows-aarch64` | Clang-MSVC / MSVC (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Held (D225)** — not a supported platform until requested (`clang --target=aarch64-pc-windows-msvc -std=c99 -O1` compile-checked with 0 warnings) |

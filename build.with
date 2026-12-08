@@ -63,7 +63,9 @@ fn with_object_target(name: &str, compiler: &str, source: &str, output: &str, op
 fn runtime_producer_target(name: &str, compiler: &str, dir: &str, object_targets: &List[str]) -> Target:
     var target = target_new(.Action, build_owned_text(name), "").output(dir ++ "/.producer")
     target.action = run_write_runtime_producer_action
-    target = target.compiler(compiler)
+    target = target.arg("producer-compiler=" ++ compiler)
+    if compiler != "seed":
+        target = target.input(build_owned_text(compiler))
     target = target.write_scope(build_owned_text(dir))
     target = target.write_scope("out/command/" ++ name)
     for i in 0..object_targets.len():
@@ -173,15 +175,17 @@ fn add_compiler_layer_targets(out0: Build, ctx: &BuildCtx, stage_name: &str, com
         let iname = compiler_layer_iface_target_name(stage_name, layer.name)
         var t = target_new(.Action, build_owned_text(tname), "").output(prefix ++ ".o")
         t.action = run_compiler_layer_build_action
-        t = t.compiler(compiler_bin)
-        t = t.input(build_owned_text(compiler_bin))
-        t = t.dep(build_owned_text(compiler_dep))
+        if compiler_bin != "seed":
+            t = t.input(build_owned_text(compiler_bin))
+        if compiler_dep.len() > 0:
+            t = t.dep(build_owned_text(compiler_dep))
         t = t.dep(build_owned_text(runtime_dep))
         t = t.dep("compiler-layer-roots")
         t = t.input(build_owned_text(root_path))
         t = t.input(runtime_root ++ "/.producer")
-        t = t.input(runtime_root ++ "/rt.wi").input(runtime_root ++ "/rt.manifest")
-        t = t.arg("compiler=" ++ compiler_bin)
+        if stage_name != "stage1":
+            t = t.input(runtime_root ++ "/rt.wi").input(runtime_root ++ "/rt.manifest")
+        t = t.arg("layer-compiler=" ++ compiler_bin)
         t = t.arg("name=" ++ layer.name)
         t = t.arg("tree-root=" ++ layer.root)
         t = t.arg("root=" ++ root_path)
@@ -1995,11 +1999,13 @@ fn issue61_regression_action(ctx: ActionCtx) -> i32:
 
     if fs.copy_tree("src", build_project_join(repo_copy, "src")) != 0:
         return issue61_fail(ctx, "could not copy src into repo fixture")
-    // A compiler checkout is the directory holding seed.lock (Resolve);
+    // A compiler checkout is the directory holding bootstrap/with1.wasm (Resolve);
     // without it the copy's own `use rt.*` reads as a program reaching
     // for the runtime and the check is refused before it starts.
-    if fs.write_text(build_project_join(repo_copy, "seed.lock"), fs.read_text("seed.lock")) != 0:
-        return issue61_fail(ctx, "could not copy seed.lock into repo fixture")
+    if fs.mkdir_all(build_project_join(repo_copy, "bootstrap")) != 0:
+        return issue61_fail(ctx, "could not create bootstrap dir in repo fixture")
+    if fs.write_text(build_project_join(repo_copy, "bootstrap/with1.wasm"), "marker\n") != 0:
+        return issue61_fail(ctx, "could not create bootstrap/with1.wasm marker in repo fixture")
     let copied_seed = build_project_join(repo_copy, "src/main" ++ host_exe_suffix())
     if fs.exists(copied_seed) and fs.remove_file(copied_seed) != 0:
         return issue61_fail(ctx, "could not remove copied seed from repo fixture")
@@ -2135,11 +2141,13 @@ fn invariance_variant_action(ctx: ActionCtx) -> i32:
     if fs.copy_tree("src", build_project_join(repo_copy, "src")) != 0:
         return invariance_fail(ctx, "could not copy src into repo fixture")
     // The compiler-source classifier keys on the checkout marker
-    // (Resolve.resolve_dir_is_compiler_checkout): without seed.lock the
-    // copied src/ is a user program and its `use rt.*` is refused, on
+    // (Resolve.resolve_dir_is_compiler_checkout): without bootstrap/with1.wasm
+    // the copied src/ is a user program and its `use rt.*` is refused, on
     // every host.
-    if fs.write_text(build_project_join(repo_copy, "seed.lock"), fs.read_text("seed.lock")) != 0:
-        return invariance_fail(ctx, "could not copy seed.lock into repo fixture")
+    if fs.mkdir_all(build_project_join(repo_copy, "bootstrap")) != 0:
+        return invariance_fail(ctx, "could not create bootstrap dir in repo fixture")
+    if fs.write_text(build_project_join(repo_copy, "bootstrap/with1.wasm"), "marker\n") != 0:
+        return invariance_fail(ctx, "could not create bootstrap/with1.wasm marker in repo fixture")
     let copied_seed = build_project_join(repo_copy, "src/main" ++ host_exe_suffix())
     if fs.exists(copied_seed) and fs.remove_file(copied_seed) != 0:
         return invariance_fail(ctx, "could not remove copied seed from repo fixture")
@@ -3773,13 +3781,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     // sdk-clang-main may have just added.
     clang_resource = clang_resource.dep("sdk-clang-main")
     clang_resource = clang_resource.input("out/command/sdk-clang-main/done")
-    // #1797: this action runs in the native build runner (the evaluator runs
-    // it too since #1866, in a minute against the runner's second), and the
-    // runner links against the bootstrap link root once that root is this
-    // seed's — so the action is ordered after the root is prepared, or a
-    // checkout whose out/ holds another generation's objects evaluates it
-    // at comptime before stage1.
-    clang_resource = clang_resource.dep("prepare-bootstrap-link-root")
     // It also bakes which SDK it looked at and what that SDK had: a lane
     // builds the compiler once under the fetched asset (generation zero)
     // and again under the source-built SDK, and a generated file keyed on
@@ -4188,13 +4189,18 @@ pub fn build(ctx: BuildCtx) -> Build:
     llvm_link_metadata = llvm_link_metadata.dep("clang-bridge-object")
     out = out.add_target(llvm_link_metadata)
 
+    // #684 Phase 3: per-layer separate compilation for stage1 (:dev, by seed).
+    out = out.add_target(compiler_layer_roots_target())
+    let stage1_no_corpora = []
+    out = add_compiler_layer_targets(out, &ctx, "stage1", "seed", "prepare-bootstrap-link-root", "out/bootstrap-lib", "bootstrap-runtime-producer", &stage1_no_corpora)
+
     var stage1 = target_new(.Action, "stage1", "").output(bootstrap_compiler_bin("with-stage1"))
     stage1 = target_with_dsym(stage1, &ctx, bootstrap_compiler_bin("with-stage1"))
     stage1.action = run_with_compiler_build_action
     stage1 = stage1.compiler("seed")
     stage1 = stage1.dep("sdk-clang-main")
     stage1 = stage1.input("out/gen/main.with")
-    stage1 = target_with_compiler_source_inputs(stage1, ctx)
+    stage1 = target_with_compiler_layer_bundles(stage1, &ctx, "stage1")
     stage1 = stage1.arg("-O1")
     stage1 = stage1.extra_output("out/command/stage1")
     stage1 = stage1.extra_output("out/.build-state/seed-input.json")
@@ -4267,7 +4273,6 @@ pub fn build(ctx: BuildCtx) -> Build:
 
     // #684 Phase 2: per-layer separate compilation for stage2 (by with-stage1)
     // and stage3/link-compiler (by with-stage2).
-    out = out.add_target(compiler_layer_roots_target())
     out = add_compiler_layer_targets(out, &ctx, "stage2", bootstrap_compiler_bin("with-stage1"), "stage1", "out/bootstrap/lib", "stage1-runtime", &corpus_plans)
     out = add_compiler_layer_targets(out, &ctx, "stage3", stage_compiler_bin("with-stage2"), "stage2", "out/lib", "runtime-producer", &corpus_plans)
 
@@ -5462,15 +5467,16 @@ pub fn build(ctx: BuildCtx) -> Build:
     benchmarks_check = benchmarks_check.dep("build")
     out = out.add_target(benchmarks_check)
 
-    // The battery is driven by the PUBLISHED seed pinned in seed.lock, as CI
-    // is (build/retention.with): the driver's digest must be the lock's, and
-    // every workflow pin must equal the lock. First in :test, so a wrong
-    // driver fails before an hour of lanes; also a dep of test-green and
-    // last-green, so a green cannot be recorded under any other driver.
-    // Never cached (a name in the driver's always-run list, like test-green).
+    // The battery is driven by the bootstrap seed built from checked-in
+    // bootstrap/with1.wasm + bootstrap/wasm2c.c (D270 Condition 6, #2363):
+    // the driver's digest must match the host cache for bootstrap/PROVENANCE.txt,
+    // no workflow may carry retired seed.lock pins, and every workflow SDK pin
+    // must agree with sdk.lock.
     var seed_driver = target_new(.Action, "seed-driver", "").output("out/command/seed-driver/ok")
     seed_driver.action = run_seed_driver_action
-    seed_driver = seed_driver.input("seed.lock")
+    seed_driver = seed_driver.input("bootstrap/PROVENANCE.txt")
+    seed_driver = seed_driver.input("bootstrap/with1.wasm")
+    seed_driver = seed_driver.input("bootstrap/wasm2c.c")
     seed_driver = seed_driver.input("sdk.lock")
     seed_driver = seed_driver.input(host_bin("out/bin/with-sha256"))
     for workflow in ctx.fs().list_files(".github/workflows"):
@@ -5559,7 +5565,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     issue61_regression = issue61_regression.allow_parallel()
     issue61_regression.action = issue61_regression_action
     issue61_regression = issue61_regression.input(release_compiler_bin("with"))
-    issue61_regression = issue61_regression.input("seed.lock")
+    issue61_regression = issue61_regression.input("bootstrap/PROVENANCE.txt")
     issue61_regression = issue61_regression.dep("build")
     out = out.add_target(issue61_regression)
 
@@ -5575,7 +5581,7 @@ pub fn build(ctx: BuildCtx) -> Build:
         var inv = test_lane(.Action, "invariance-" ++ inv_label, "").output("out/test-graph/invariance-" ++ inv_label)
         inv.action = invariance_variant_action
         inv = inv.input(release_compiler_bin("with"))
-        inv = inv.input("seed.lock")
+        inv = inv.input("bootstrap/PROVENANCE.txt")
         inv = inv.arg(build_owned_text(inv_label))
         inv = inv.allow_parallel()
         inv = inv.dep("build")
@@ -5956,17 +5962,47 @@ pub fn build(ctx: BuildCtx) -> Build:
     install = install.dep("install-llvm-ld")
     out = out.add_target(install)
 
+    // LLVM link metadata for cold :seed bootstrap (zero dependency on src/main).
+    var seed_llvm_link_metadata = target_new(.Action, "seed-llvm-link-metadata", "").output("out/seed-bootstrap/.llvm-link-ready")
+    seed_llvm_link_metadata.action = run_generate_llvm_link_metadata_action
+    seed_llvm_link_metadata = seed_llvm_link_metadata.dep("sdk-clang-main")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.input("out/command/sdk-clang-main/done")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.input("sdk.lock")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.dep("darwin-sysroot")
+    if os() == "Linux": seed_llvm_link_metadata = seed_llvm_link_metadata.dep("linux-sysroot")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.input(sdk_darwin_sysroot_pack())
+    seed_llvm_link_metadata = seed_llvm_link_metadata.extra_output("out/seed-bootstrap/llvm_link.rsp")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.extra_output("out/seed-bootstrap/llvm_cc")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.extra_output("out/seed-bootstrap/llvm_ld.rsp")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.extra_output("out/seed-bootstrap/llvm_ld")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.write_scope("out/seed-bootstrap")
+    seed_llvm_link_metadata = seed_llvm_link_metadata.write_scope("out/command/seed-llvm-link-metadata")
+    out = out.add_target(seed_llvm_link_metadata)
+
+    // `with build :seed` (D270 Condition 6, #2363): bootstraps src/main from
+    // checked-in bootstrap/with1.wasm + bootstrap/wasm2c.c (verified against
+    // bootstrap/PROVENANCE.txt) with per-machine caching under
+    // ~/.local/with-bootstrap/<host_key>/. Warm cache is an instant copy; cold
+    // cache builds with1 -> with0 once per host per bootstrap/ or sdk.lock bump.
     var seed = target_new(.Action, "seed", "").output("src/main" ++ host_exe_suffix())
-    seed.action = run_seed_download_action
-    seed = seed.input("build/https_fetch.with")
-    // The lock is what the download is made from: without it as an input a
-    // checkout that ever ran :seed stayed "fresh" after a seed.lock bump and
-    // kept the old seed (2026-09-28, main after #1801).
-    seed = seed.input("seed.lock")
+    seed.action = run_seed_bootstrap_action
+    seed = seed.input("bootstrap/PROVENANCE.txt")
+    seed = seed.input("bootstrap/with1.wasm")
+    seed = seed.input("bootstrap/wasm2c.c")
+    seed = seed.input("sdk.lock")
+    seed = seed.dep("compiler-main-source")
+    seed = seed.dep("compiler-version-sources")
+    seed = seed.dep("compat-runtime-source")
+    seed = seed.dep("rt-bundle-root")
+    seed = seed.dep("embedded-clang-resource-source")
+    seed = seed.dep("seed-llvm-link-metadata")
+    seed = seed.dep("bootstrap-fiber-asm-object")
+    seed = seed.dep("darwin-sysroot")
+    if os() == "Linux": seed = seed.dep("linux-sysroot")
+    seed = seed.write_scope("out/seed-bootstrap")
     seed = seed.write_scope("out/tmp")
-    seed = seed.allow_network()
-    seed = seed.arg("withlang-dev/with")
-    seed = seed.arg(release_asset_for_host())
+    seed = seed.write_scope("out/command/seed")
+    seed = seed.timeout(3600000)
     out = out.add_target(seed)
 
     // `with build :publish-release-asset` — publish one platform's verified

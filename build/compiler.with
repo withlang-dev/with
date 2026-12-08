@@ -1092,13 +1092,13 @@ fn comp_spec_subsection(text: &str, heading: &str) -> str:
     var i = start + 1
     while i < text.len():
         if text[i] == 10:
-            if i + 3 < text.len() and text.slice((i + 1) as i64, (i + 3) as i64) == "# ":
+            if i + 3 < text.len() and text[i + 1] == '#' and text[i + 2] == ' ':
                 end = i
                 break
-            if i + 4 < text.len() and text.slice((i + 1) as i64, (i + 4) as i64) == "## ":
+            if i + 4 < text.len() and text[i + 1] == '#' and text[i + 2] == '#' and text[i + 3] == ' ':
                 end = i
                 break
-            if i + 5 < text.len() and text.slice((i + 1) as i64, (i + 5) as i64) == "### ":
+            if i + 5 < text.len() and text[i + 1] == '#' and text[i + 2] == '#' and text[i + 3] == '#' and text[i + 4] == ' ':
                 end = i
                 break
         i = i + 1
@@ -1954,7 +1954,7 @@ fn comp_doc_paths_in(line: &str) -> List[str]:
     var found: List[str] = List.new()
     var at = 0
     while at + 5 <= line.len():
-        if line.slice(at, at + 5) != "docs/":
+        if line[at] != 'd' or line[at + 1] != 'o' or line[at + 2] != 'c' or line[at + 3] != 's' or line[at + 4] != '/':
             at = at + 1
             continue
         if at > 0 and (line[at - 1] == '_' or (line[at - 1] >= 'a' and line[at - 1] <= 'z') or (line[at - 1] >= 'A' and line[at - 1] <= 'Z') or (line[at - 1] >= '0' and line[at - 1] <= '9')):
@@ -2553,20 +2553,27 @@ fn comp_debug_lines_check_vars(ctx: &ActionCtx, tool_path: &str, dwarf_path: &st
 
 fn comp_json_escape(text: &str) -> str:
     var out = ""
+    var seg_start = 0
     for i in 0..text.len():
         let ch = text[i]
+        var esc = ""
         if ch == 34:
-            out = out ++ "\\\""
+            esc = "\\\""
         else if ch == 92:
-            out = out ++ "\\\\"
+            esc = "\\\\"
         else if ch == 10:
-            out = out ++ "\\n"
+            esc = "\\n"
         else if ch == 13:
-            out = out ++ "\\r"
+            esc = "\\r"
         else if ch == 9:
-            out = out ++ "\\t"
-        else:
-            out = out ++ text.slice(i as i64, (i + 1) as i64)
+            esc = "\\t"
+        if esc.len() > 0:
+            if i > seg_start:
+                out = out ++ text.slice(seg_start as i64, i as i64)
+            out = out ++ esc
+            seg_start = i + 1
+    if seg_start < text.len():
+        out = out ++ text.slice(seg_start as i64, text.len())
     out
 
 fn comp_resolve_command_file(ctx: &ActionCtx, capture_dir: &str, path: &str) -> str:
@@ -2606,14 +2613,21 @@ fn comp_record_seed_input(ctx: &ActionCtx, compiler_path: &str, capture_dir: &st
     if sha.len() == 0:
         return comp_fail(ctx, "could not hash seed compiler: " ++ resolved_path)
     // The stage is compiled by WITH, else `with` on PATH, else src/main. When
-    // that is not the seed seed.lock pins for this host, name it: a host
-    // whose PATH held an old `with` failed stage1 with type errors in the
+    // that is not the bootstrap seed for bootstrap/PROVENANCE.txt, name it: a
+    // host whose PATH held an old `with` failed stage1 with type errors in the
     // compiler's own source, and nothing said which compiler reported them
     // (#2134).
-    let host_tag = (if os() == "Macos": "darwin" else if os() == "Linux": "linux" else: "windows") ++ "-" ++ arch()
-    let pinned = lock_value(if fs.exists("seed.lock"): fs.read_text("seed.lock") else: "", "with-" ++ host_tag ++ comp_host_exe_suffix())
+    let prov = if fs.exists("bootstrap/PROVENANCE.txt"): fs.read_text("bootstrap/PROVENANCE.txt") else: ""
+    let w1_sha = lock_value(prov, "bootstrap_with1_wasm_sha256")
+    let w2c_sha = lock_value(prov, "bootstrap_wasm2c_c_sha256")
+    var pinned = ""
+    if w1_sha.len() == 64 and w2c_sha.len() == 64:
+        let cache_root = if env("WITH_BOOTSTRAP_CACHE_DIR").len() > 0: env("WITH_BOOTSTRAP_CACHE_DIR") else: comp_home_dir_env() ++ "/.local/with-bootstrap"
+        let sha_path = cache_root ++ "/" ++ w1_sha ++ "-" ++ w2c_sha.slice(0, 16) ++ "-" ++ os() ++ "_" ++ arch() ++ "/with0.sha256"
+        if fs.host_exists(sha_path):
+            pinned = comp_trim(fs.host_read_text(sha_path))
     if pinned.len() == 64 and pinned != sha:
-        print("[build] " ++ ctx.target_name() ++ " is compiled by " ++ resolved_path ++ " (" ++ version ++ "), not the seed seed.lock pins; after `with build :seed`, WITH=<root>/src/main compiles it as the battery does")
+        print("[build] " ++ ctx.target_name() ++ " is compiled by " ++ resolved_path ++ " (" ++ version ++ "), not the cached bootstrap seed; after `with build :seed`, WITH=<root>/src/main compiles it as the battery does")
     let text =
         "{\n" ++
         "  \"compiler_arg\": \"" ++ comp_json_escape(compiler_path) ++ "\",\n" ++
@@ -3254,9 +3268,11 @@ pub fn run_write_runtime_producer_action(ctx: ActionCtx) -> i32:
     let output_path = ctx.output()
     if output_path.len() == 0:
         return comp_fail(ctx, "requires an output path")
-    let compiler_arg = comp_arg_value(ctx.args(), "compiler=")
+    var compiler_arg = comp_arg_value(ctx.args(), "producer-compiler=")
     if compiler_arg.len() == 0:
-        return comp_fail(ctx, "requires compiler= argument")
+        compiler_arg = comp_arg_value(ctx.args(), "compiler=")
+    if compiler_arg.len() == 0:
+        return comp_fail(ctx, "requires producer-compiler= or compiler= argument")
     let fs = ctx.fs()
     let root = ctx.project_info().project_root()
     let capture_dir = comp_join("out/command", ctx.target_name())

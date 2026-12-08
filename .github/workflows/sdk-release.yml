@@ -48,18 +48,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Bootstrap seed
-        env:
-          WITH_SEED_REPO: withlang-dev/with
-          WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-          WITH_SEED_ASSET: with-darwin-aarch64
-          WITH_SEED_SHA256: f28fed464b52fcf93c7c18dba7cd964b75aff91055c957559ee979eea2d1519c
-        run: |
-          set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o src/main \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" src/main | shasum -a 256 -c -
-          chmod +x src/main
-          src/main version
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main
+
+      - name: Verify bootstrap seed version
+        run: src/main version
 
       # The static LLVM SDK that `build :deps` fetches is published as a per-
       # platform release asset. The build tree currently expects a `.tar.gz`
@@ -146,11 +140,6 @@ jobs:
     env:
       WITH_OUT_DIR: ${{ github.workspace }}/out
       LLVM_PREFIX: ${{ github.workspace }}/.deps/llvm-22.1.6-linux-x86_64
-      # Fixpoint-verified stable release seed for this platform.
-      WITH_SEED_REPO: withlang-dev/with
-      WITH_SEED_ASSET: with-linux-x86_64
-      WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-      WITH_SEED_SHA256: b84add36c379019321a5ff1ca46e0ef0b33c5a02625120280b157a83067b35cc
       WITH_SDK_REPO: withlang-dev/with
       # The same SDK pin nightly-release's linux-x86_64 leg builds with.
       # The v0.15.1 .tar.zst asset predates the packager (dangling bin/clang,
@@ -205,15 +194,12 @@ jobs:
           LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" "$LLVM_PREFIX/bin/ld.lld" --version
 
       - name: Bootstrap seed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o with-seed \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" with-seed | sha256sum -c -
-          chmod +x with-seed
-          LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" ./with-seed version
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: with-seed
+
+      - name: Verify bootstrap seed version
+        run: LD_LIBRARY_PATH="$PWD/.link-shim:${LD_LIBRARY_PATH:-}" ./with-seed version
 
       - uses: ./.github/actions/source-sdk
         with:
@@ -241,12 +227,6 @@ jobs:
     env:
       WITH_OUT_DIR: ${{ github.workspace }}/out
       LLVM_PREFIX: ${{ github.workspace }}/.deps/llvm-22.1.6-linux-aarch64
-      # The seed.lock pin: a self-contained compiler (#1915, D81) that
-      # embeds its runtime, sysroot, libc++ and lld.
-      WITH_SEED_REPO: withlang-dev/with
-      WITH_SEED_ASSET: with-linux-aarch64
-      WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-      WITH_SEED_SHA256: 12e658cb8e95a105a0f7781b5d7eeb50e6199e964ea5957041dd6763416aa4fe
       WITH_SDK_REPO: withlang-dev/with
       WITH_SDK_VERSION: nightly-sdk-20261129-ec4b75e298de
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-linux-aarch64.tar.gz
@@ -267,14 +247,13 @@ jobs:
           test -x "$LLVM_PREFIX/bin/lld" || { echo "SDK lld missing"; exit 1; }
 
       - name: Bootstrap seed
-        env:
-          GH_TOKEN: ${{ github.token }}
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: with-seed
+
+      - name: Verify bootstrap seed links
         run: |
           set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o with-seed \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" with-seed | sha256sum -c -
-          chmod +x with-seed
           ./with-seed version
           # Prove the seed can actually link before spending a full build on it.
           printf 'fn main:\n    print("seed links")\n' > /tmp/seedcheck.with
@@ -307,21 +286,7 @@ jobs:
       run:
         shell: bash
     env:
-      # Native Windows self-host: the published Windows seed compiler builds
-      # stage1 -> stage2 -> stage3 and we assert stage2 == stage3 (fixpoint).
-      WITH_SEED_REPO: withlang-dev/with
-      # Seed from a released, versioned asset -- never a hand-cut
-      # seed-windows-x86_64-<sha> release (those are unapproved manual uploads).
-      # v0.15.1.4's with-windows-x86_64.exe is CI-produced by the nightly-release
-      # workflow from post-#806 main, so it carries the win64 aggregate-return ABI
-      # fix. The old v0.15.1.3 seed predated that fix; a compiler bootstrapped from
-      # it self-perpetuates the miscompile and crashes (0xC0000005) compiling any
-      # regex literal at comptime. build/:fixpoint never compile a regex, so that
-      # poison shipped green -- but it reds this job's battery the moment #798/#825
-      # un-skip the regex tests. The regex smoke-test step below is the backstop.
-      WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-      WITH_SEED_ASSET: with-windows-x86_64.exe
-      WITH_SEED_SHA256: f7266564e4b5ca1859ca4c4d1dd4af022e8ff1f70c566992397254e26a5ec1a5
+      # Native Windows self-host: bootstrapped from bootstrap/with1.wasm (D270).
       WITH_SDK_REPO: withlang-dev/with
       # The windows-gnu SDK of sdk.lock (#1915): it bootstraps the next one
       # with its own clang, lld, cmake and ninja and links against its own C
@@ -358,13 +323,13 @@ jobs:
           test -f "$prefix/libc/windows/include/stdio.h" || { echo "SDK C runtime missing"; exit 1; }
           test -f "$prefix/bin/lld-link.exe" || { echo "SDK lld-link.exe missing"; ls -la "$prefix/bin" | head; exit 1; }
 
-      - name: Fetch Windows seed
-        run: |
-          set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o src/main.exe \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" src/main.exe | sha256sum -c -
-          ./src/main.exe version
+      - name: Bootstrap Windows seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main.exe
+
+      - name: Verify bootstrap seed version
+        run: ./src/main.exe version
 
       - name: Configure native toolchain env
         run: |
@@ -421,18 +386,7 @@ jobs:
       run:
         shell: bash
     env:
-      # Native Windows-on-ARM64 self-host: the published windows-aarch64 seed
-      # compiler builds stage1 -> stage2 -> stage3 and we assert stage2 == stage3
-      # (fixpoint). This is the true correctness gate for the cross-built seed —
-      # a cross-emitted binary that self-reproduces byte-for-byte on real arm64
-      # Windows is the definition of a good seed.
-      WITH_SEED_REPO: withlang-dev/with
-      # CI-produced by seed-windows-aarch64.yml (cross-built on Linux, published
-      # to the seed-windows-aarch64 prerelease) — NOT a hand-uploaded asset. The
-      # sha is pinned to the exact published seed.
-      WITH_SEED_VERSION: seed-windows-aarch64
-      WITH_SEED_ASSET: with-windows-aarch64.exe
-      WITH_SEED_SHA256: d748d4efb9ed01e113d90fd582fc05d153335cfb86f4bd3255e428063957621c
+      # Native Windows-on-ARM64 self-host (held per D225; uses bootstrap/with1.wasm).
       WITH_SDK_REPO: withlang-dev/with
       WITH_SDK_VERSION: sdk-windows-aarch64
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-windows-aarch64.tar.gz
@@ -461,13 +415,13 @@ jobs:
           test -f "$prefix/lib/libclang.a" || { echo "SDK libclang.a missing"; ls -la "$prefix/lib" | head; exit 1; }
           test -f "$prefix/bin/lld-link.exe" || { echo "SDK lld-link.exe missing"; ls -la "$prefix/bin" | head; exit 1; }
 
-      - name: Fetch windows-aarch64 seed
-        run: |
-          set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o src/main.exe \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" src/main.exe | sha256sum -c -
-          ./src/main.exe version
+      - name: Bootstrap windows-aarch64 seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main.exe
+
+      - name: Verify bootstrap seed version
+        run: ./src/main.exe version
 
       - name: Configure native toolchain env
         run: |

@@ -2662,12 +2662,6 @@ fn conan_registry_facts_of_release(name: &str, dep_dir: &str, refusal: &str) -> 
         Ok(_) => ConanRegistryFacts { path, commit, sha256: conan_sha256_text(text), note: why ++ "using the facts " ++ release ++ " published" }
         Err(_) => None
 
-fn conan_http_body_text[T](body: &T) -> str:
-    comptime if T.name() == "str":
-        body ++ ""
-    else:
-        str.from_utf8(body) ?? ""
-
 /// `registry/c/<name>/facts.with` of the registry tree at `base` (https:// or
 /// file://): the HTTP status (404 when the tree has no file) and the text.
 fn conan_registry_tree_facts(base: &str, name: &str) -> (i32, str):
@@ -2677,7 +2671,7 @@ fn conan_registry_tree_facts(base: &str, name: &str) -> (i32, str):
         return if runtime_file_exists(local) == 0: (404, "") else: (200, runtime_read_file(local))
     if runtime_getenv("WITH_GET_OFFLINE").len() > 0: return (0, "")
     let response = https_get_response_timeout(url, 5, 20000, 20000)
-    (response.status, conan_http_body_text(&response.body))
+    (response.status, response.text() ?? "")
 
 fn conan_registry_facts(name: &str, dep_dir: &str) -> ConanRegistryFacts:
 

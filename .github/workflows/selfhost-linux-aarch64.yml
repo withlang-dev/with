@@ -31,13 +31,6 @@ jobs:
     env:
       WITH_OUT_DIR: ${{ github.workspace }}/out
       LLVM_PREFIX: ${{ github.workspace }}/.deps/llvm-22.1.6-linux-aarch64
-      # The seed.lock pin (#1915, D81): a self-contained compiler that embeds
-      # its runtime objects, the glibc 2.28 sysroot, libc++ and lld, so the
-      # lane needs no runtime bundle, linker shim, host libxml2 or host gcc.
-      WITH_SEED_REPO: withlang-dev/with
-      WITH_SEED_ASSET: with-linux-aarch64
-      WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-      WITH_SEED_SHA256: 12e658cb8e95a105a0f7781b5d7eeb50e6199e964ea5957041dd6763416aa4fe
       WITH_SDK_REPO: withlang-dev/with
       WITH_SDK_VERSION: nightly-sdk-20261129-ec4b75e298de
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-linux-aarch64.tar.gz
@@ -76,12 +69,13 @@ jobs:
           test -x "$LLVM_PREFIX/bin/lld" || { echo "SDK lld missing"; exit 1; }
 
       - name: Bootstrap seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: with-seed
+
+      - name: Verify bootstrap seed links
         run: |
           set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o with-seed \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" with-seed | sha256sum -c -
-          chmod +x with-seed
           ./with-seed version
           # Prove the seed can actually link before spending a full build on it.
           printf 'fn main:\n    print("seed links")\n' > /tmp/seedcheck.with

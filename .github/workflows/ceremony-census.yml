@@ -16,11 +16,6 @@ jobs:
     name: No new ceremony
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      WITH_SEED_REPO: withlang-dev/with
-      WITH_SEED_ASSET: with-linux-x86_64
-      WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
-      WITH_SEED_SHA256: b84add36c379019321a5ff1ca46e0ef0b33c5a02625120280b157a83067b35cc
     steps:
       - name: Check out the pull request merged into its base
         uses: actions/checkout@v4
@@ -30,12 +25,20 @@ jobs:
       - name: Fetch the base
         run: git fetch --no-tags --depth=1 origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
 
-      - name: Bootstrap seed
+      - name: Provision With runner for ceremony census
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o with-seed \
-            "https://github.com/$WITH_SEED_REPO/releases/download/$WITH_SEED_VERSION/$WITH_SEED_ASSET"
-          printf '%s  %s\n' "$WITH_SEED_SHA256" with-seed | sha256sum -c -
+          tag="$(gh release list --repo "${{ github.repository }}" --exclude-drafts --limit 25 --json tagName --jq '[.[] | select(.tagName | startswith("nightly-") and (startswith("nightly-sdk-") | not))][0].tagName')"
+          test -n "$tag" || { echo "error: no compiler release found"; exit 1; }
+          gh release download "$tag" --repo "${{ github.repository }}" \
+            --pattern "with-linux-x86_64" \
+            --pattern "with-linux-x86_64.sha256" \
+            --dir .
+          expected="$(cut -d' ' -f1 < with-linux-x86_64.sha256 | tr -d '\r\n')"
+          printf '%s  %s\n' "$expected" with-linux-x86_64 | sha256sum -c -
+          mv with-linux-x86_64 with-seed
           chmod +x with-seed
           ./with-seed version
 
