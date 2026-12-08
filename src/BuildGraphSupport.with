@@ -360,7 +360,7 @@ fn build_graph_split_nonempty_lines(text: &str):
             ch = text[i]
         if ch == 10:
             var line = text.slice(start, i)
-            if line.len() > 0 and line[line.len() as i64 - 1] == 13:
+            if line.len() > 0 and line[line.len() - 1] == 13:
                 line = line.slice(0, line.len() - 1)
             if line.len() > 0:
                 lines.push(line)

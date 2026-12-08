@@ -6532,7 +6532,7 @@ impl Parser:
         let text = source.slice(start, end)
         var raw = ""
         if text.len() >= 3:
-            raw = text.slice(2, text.len() as i64 - 1)
+            raw = text.slice(2, text.len() - 1)
         // §29.7 / §15.3: c"..." allows raw \x00..\xFF bytes plus \u{H...} and standard escapes.
         let esc_err = ast_validate_string_literal(raw, false, true, false)
         if esc_err.len() > 0:
@@ -6579,7 +6579,7 @@ fn char_literal_value(text: str) -> i32:
 fn strip_string_token_text(text: &str) -> str:
     // f"..." → content between f" and closing "
     if text.len() >= 3 and text[0] == 102 and text[1] == 34:  // f"
-        return text.slice(2, text.len() as i64 - 1)
+        return text.slice(2, text.len() - 1)
     if text.len() >= 2 and text[0] == 114:  // r
         var i = 1
         while i < text.len() and text[i] == 35:  // #
@@ -6593,7 +6593,7 @@ fn strip_string_token_text(text: &str) -> str:
                 return text.slice(content_start, end_q)
 
     if text.len() >= 6 and text.starts_with("\"\"\""):
-        var content = text.slice(3, text.len() as i64 - 3)
+        var content = text.slice(3, text.len() - 3)
         if content.len() > 0 and content[0] == 10:
             content = content.slice(1, content.len())
         if content.len() > 0 and content[(content.len() - 1)] == 10:
@@ -6601,7 +6601,7 @@ fn strip_string_token_text(text: &str) -> str:
         return dedent_multiline(content)
 
     if text.len() >= 2:
-        return text.slice(1, text.len() as i64 - 1)
+        return text.slice(1, text.len() - 1)
     ""
 
 fn lexed_text_opens_string(text: &str):

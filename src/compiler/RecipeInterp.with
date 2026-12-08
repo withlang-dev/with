@@ -968,7 +968,7 @@ impl PyInterp:
 
     mut fn new_list(items: List[PyVal]) -> PyVal:
         lists.push(PyList { items })
-        pv(V_LIST, lists.len() as i64 - 1, "")
+        pv(V_LIST, lists.len() - 1, "")
 
     mut fn new_str_list(items: &List[str]) -> PyVal:
         let out: List[PyVal] = []
@@ -978,7 +978,7 @@ impl PyInterp:
     mut fn new_dict() -> PyVal:
         dkeys.push(PyList { items: [] })
         dvals.push(PyList { items: [] })
-        pv(V_DICT, dkeys.len() as i64 - 1, "")
+        pv(V_DICT, dkeys.len() - 1, "")
 
     mut fn new_obj(cls: &str) -> i32:
         objs.push(PyObj { cls: cls.to_owned(), names: [], vals: [] })
@@ -1011,7 +1011,7 @@ impl PyInterp:
 
     mut fn bound(receiver: &PyVal, name: &str) -> PyVal:
         recv.push(pv_copy(receiver))
-        pv(V_BOUND, recv.len() as i64 - 1, name)
+        pv(V_BOUND, recv.len() - 1, name)
 
     mut fn note(line: i32, what: &str):
         let text = f"line {line}: {what}"
@@ -1211,7 +1211,7 @@ impl PyInterp:
             return pv(V_OBJ, comp, "")
         if target.k == V_OBJ and objs[target.n as i32].cls == "options": return pv_sink()
         if target.k == V_LIST and index.k == V_INT:
-            let n = lists[target.n as i32].items.len() as i64
+            let n: i64 = lists[target.n as i32].items.len()
             let i = if index.n < 0: n + index.n else: index.n
             if i < 0 or i >= n: return pv_unknown()
             return pv_copy(lists[target.n as i32].items[i as i32])

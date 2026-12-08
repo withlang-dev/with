@@ -2826,7 +2826,7 @@ impl Codegen:
         if is_union_struct_index(struct_idx):
             return 0
         let map_idx = (f_start + source_fi) as i64
-        if map_idx >= struct_llvm_field_indices.len() as i64:
+        if map_idx >= struct_llvm_field_indices.len():
             return source_fi
         struct_llvm_field_indices[map_idx]
 

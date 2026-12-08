@@ -610,9 +610,9 @@ fn cc_string_token_payload(text: &str) -> str:
             if end_q >= content_start and text[end_q] == 34:
                 return text.slice(content_start, end_q)
     if cc_is_quoted_string_token_text(text, 0):
-        return cc_decode_with_string_escapes(text.slice(1, text.len() as i64 - 1))
+        return cc_decode_with_string_escapes(text.slice(1, text.len() - 1))
     if text.len() >= 3 and text[0] == 102 and cc_is_quoted_string_token_text(text, 1):
-        return cc_decode_with_string_escapes(text.slice(2, text.len() as i64 - 1))
+        return cc_decode_with_string_escapes(text.slice(2, text.len() - 1))
     ""
 
 fn cc_is_string_token_text(text: &str) -> bool:
@@ -631,7 +631,7 @@ fn cc_is_c_string_token_text(text: &str) -> bool:
 
 fn cc_c_string_token_payload(text: &str) -> str:
     if cc_is_c_string_token_text(text):
-        return cc_decode_with_string_escapes(text.slice(2, text.len() as i64 - 1))
+        return cc_decode_with_string_escapes(text.slice(2, text.len() - 1))
     ""
 
 impl CCodegen:

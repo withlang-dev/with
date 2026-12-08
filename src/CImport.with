@@ -17270,7 +17270,7 @@ fn ci_pp_eval_ifdir(t: &str) -> i32:
 fn ci_source_has_pp_directive(src: &str) -> bool:
     let lines = src.split("\n")
     var i = 0i64
-    while i < lines.len() as i64:
+    while i < lines.len():
         let t = ci_trim(lines[i])
         if t.len() > 0 and t[0] == 35:
             if ci_starts_with(t, "#if") or ci_starts_with(t, "#else") or ci_starts_with(t, "#elif") or ci_starts_with(t, "#endif"):
@@ -17291,7 +17291,7 @@ fn ci_resolve_pp_conditionals(src: &str) -> str:
     var stack = ""
     var out = ""
     var i = 0i64
-    while i < lines.len() as i64:
+    while i < lines.len():
         let line = lines[i]
         let t = ci_trim(line)
         let is_dir = t.len() > 0 and t[0] == 35 and (ci_starts_with(t, "#if") or ci_starts_with(t, "#else") or ci_starts_with(t, "#elif") or ci_starts_with(t, "#endif"))

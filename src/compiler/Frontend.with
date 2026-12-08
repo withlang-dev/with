@@ -83,7 +83,7 @@ fn c_import_absolute_quoted_path(header_spec: &str) -> str:
     let decoded = c_import_trim(c_import_decode_escapes(header_spec))
     if decoded.len() < 3:
         return ""
-    if decoded[0] != 34 or decoded[decoded.len() as i64 - 1] != 34:
+    if decoded[0] != 34 or decoded[decoded.len() - 1] != 34:
         return ""
     let path = decoded.slice(1, decoded.len() - 1)
     if path.len() == 0 or path[0] != 47:
@@ -846,7 +846,7 @@ fn c_import_header_content_fingerprint_line(header_spec: &str) -> str:
     let decoded = c_import_trim(c_import_decode_escapes(header_spec))
     if decoded.len() < 3:
         return ""
-    if decoded[0] != 34 or decoded[decoded.len() as i64 - 1] != 34:
+    if decoded[0] != 34 or decoded[decoded.len() - 1] != 34:
         return ""
     let path = decoded.slice(1, decoded.len() - 1)
     if path.len() == 0 or path[0] != 47:
@@ -1344,7 +1344,7 @@ impl Zcu:
 
         var header_name = ""
         let first = rest[0]
-        let last = rest[rest.len() as i64 - 1]
+        let last = rest[rest.len() - 1]
         if first == 60 and last == 62:
             header_name = rest.slice(1, rest.len() - 1)
         else if first == 34 and last == 34:
@@ -1420,7 +1420,7 @@ fn c_import_render_header_spec(spec_raw: &str) -> str:
         return spec
 
     let first = spec[0]
-    let last = spec[spec.len() as i64 - 1]
+    let last = spec[spec.len() - 1]
     if (first == 60 and last == 62) or (first == 34 and last == 34):
         return "#include " ++ spec
     "#include <" ++ spec ++ ">"
@@ -1451,7 +1451,7 @@ fn c_import_macro_decl(line: &str) -> str:
     if c_import_is_int_literal(value):
         return "let " ++ name ++ " = " ++ value ++ "\n"
 
-    if value.len() >= 2 and value[0] == 34 and value[value.len() as i64 - 1] == 34:
+    if value.len() >= 2 and value[0] == 34 and value[value.len() - 1] == 34:
         let inner = value.slice(1, value.len() - 1)
         let escaped = c_import_escape_with_string(inner)
         return "let " ++ name ++ " = \"" ++ escaped ++ "\"\n"
@@ -1655,7 +1655,7 @@ fn c_import_decode_escapes(raw: &str): ast_decode_string_payload(raw)
 
 fn c_import_trim_outer_parens(value_raw: &str):
     var v = c_import_trim(value_raw)
-    while v.len() >= 2 and v[0] == 40 and v[v.len() as i64 - 1] == 41:
+    while v.len() >= 2 and v[0] == 40 and v[v.len() - 1] == 41:
         v = c_import_trim(v.slice(1, v.len() - 1))
     v
 

@@ -119,7 +119,7 @@ fn es_unpack(pack: &str, dir: &str) -> str:
     let magic = "WITH-SYSROOT 1\n"
     if not pack.starts_with(magic):
         return "an embedded pack without its header"
-    var at = magic.len() as i64
+    var at: i64 = magic.len()
     while at < pack.len():
         var eol = at
         while eol < pack.len() and pack[eol] != '\n':
