@@ -1522,8 +1522,36 @@ fn wl_emit_object(tm: i64, m: i64, path: &str) -> i32:
             LLVMDisposeMessage(err)
         result
 
+// On wasm32, the runtime provides libc stand-ins (`strlen`, `memchr`, `malloc`)
+// at the 64-bit widths declared by rt_core and the D156 LP64 migrated corpora
+// (`lib/std/engines/*/defs.with`). Prevent LLVM's wasm32 TargetLibraryInfo
+// from synthesizing conflicting 32-bit `size_t` calls to those symbols out of
+// ordinary loops while leaving `memcpy`/`memmove`/`memset`/`memcmp` intact.
+fn llvm_wasm_disable_lp64_libc_builtins(m: *mut u8):
+    unsafe:
+        let triple = LLVMGetTarget(m)
+        if triple as i64 == 0:
+            return
+        let p = triple as i64
+        let is_wasm32 = *(p as *const u8) == 'w' and *((p + 1) as *const u8) == 'a' and *((p + 2) as *const u8) == 's' and *((p + 3) as *const u8) == 'm' and *((p + 4) as *const u8) == '3' and *((p + 5) as *const u8) == '2'
+        if not is_wasm32:
+            return
+        let ctx = LLVMGetModuleContext(m)
+        let empty = c"".ptr as *const u8
+        let a_strlen = LLVMCreateStringAttribute(ctx, c"no-builtin-strlen".ptr as *const u8, 17 as u32, empty, 0 as u32)
+        let a_memchr = LLVMCreateStringAttribute(ctx, c"no-builtin-memchr".ptr as *const u8, 17 as u32, empty, 0 as u32)
+        let a_malloc = LLVMCreateStringAttribute(ctx, c"no-builtin-malloc".ptr as *const u8, 17 as u32, empty, 0 as u32)
+        var f = LLVMGetFirstFunction(m)
+        while f as i64 != 0:
+            if LLVMIsDeclaration(f) == 0:
+                LLVMAddAttributeAtIndex(f, 4294967295 as u32, a_strlen)
+                LLVMAddAttributeAtIndex(f, 4294967295 as u32, a_memchr)
+                LLVMAddAttributeAtIndex(f, 4294967295 as u32, a_malloc)
+            f = LLVMGetNextFunction(f)
+
 fn wl_optimize(m: i64, tm: i64, level: i32):
     unsafe:
+        llvm_wasm_disable_lp64_libc_builtins(m as *mut u8)
         let passes = if level == 0: "default<O0>"
             else if level == 1: "default<O1>"
             else if level == 3: "default<O3>"

@@ -28921,6 +28921,8 @@ impl Sema:
         if kind == NodeKind.NK_PAT_IDENT:
             let sym = ast.get_data0(node as NodeId)
             scope_put_at(sym, subject_type, pattern_bind_mut, node)
+            if subject_type != 0:
+                typed_binding_types.insert(node, subject_type)
             // D144 (§9.7): a pattern on a place observes it. A payload that
             // is not plain bits binds in place — the binding is a view of
             // the payload's place (MIR aliases it, pattern_place_bindings),
@@ -28991,6 +28993,7 @@ impl Sema:
                 return
             let tb_view_ty = ensure_exact_type(TypeKind.TY_REF, concrete_type, tb_ref_mut, 0) as i32
             scope_put_at(bind_sym, tb_view_ty, pattern_bind_mut, node)
+            typed_binding_types.insert(node, tb_view_ty)
             dyn_downcast_binding_types.insert(node, tb_view_ty)
             dyn_downcast_binding_syms.insert(bind_sym, 1)
             return
@@ -29147,6 +29150,8 @@ impl Sema:
             let at_name = ast.get_data0(node as NodeId)
             let inner = ast.get_data1(node as NodeId)
             scope_put_at(at_name, subject_type, pattern_bind_mut, node)
+            if subject_type != 0:
+                typed_binding_types.insert(node, subject_type)
             // An owned subject is the outer name's from here; what the
             // inner pattern binds observes it (see NK_PAT_IDENT).
             let saved_owner = pattern_at_owner
@@ -29202,6 +29207,7 @@ impl Sema:
                         // Nothing covered binds `()` (§4.8 unit), typed like `()` itself.
                         let rest_ty = if covered.len() == 0: ty_void as i32 else: ensure_tuple_type(covered, covered.len() as i32) as i32
                         typed_expr_types.insert(elem_pat, rest_ty)
+                        typed_binding_types.insert(elem_pat, rest_ty)
                         scope_put_at(rest_name, rest_ty, pattern_bind_mut, elem_pat)
                     continue
                 let si = ast.tuple_pattern_subject_index(node, ti, elem_count)
@@ -32227,6 +32233,8 @@ impl Sema:
         let saved_bind_mut = pattern_bind_mut
         pattern_bind_mut = ast.let_pattern_is_mut(node)
         check_pattern(pattern, val_type as i32)
+        if val_type != 0:
+            typed_binding_types.insert(node, val_type as i32)
         pattern_bind_mut = saved_bind_mut
         set_pattern_subject(0)
         for psym in pattern_binding_syms(pattern):

@@ -1,0 +1,183 @@
+//! expect-stdout: ok
+// #3802: LSP local-binding hover and inlay hints read from Sema's
+// typed_binding_types / pattern-binding types (never initializer
+// typed_expr_types), covering bare D179, carrier D179 (Option, tuple
+// destructuring, let-else), mixed Copy/non-Copy carriers, explicit view
+// annotations, and match/if-let arms that preserve references.
+
+use pre_d_build_runner
+use std.fs
+use std.process
+
+fn lsp_frame(payload: &str) -> str:
+    f"Content-Length: {payload.len()}\r\n\r\n" ++ payload
+
+fn lsp_json_str(s: &str) -> str:
+    var out = "\""
+    for i in 0..s.len():
+        let b = s[i]
+        if b == '"':
+            out = out ++ "\\\""
+        else if b == '\\':
+            out = out ++ "\\\\"
+        else if b == '\n':
+            out = out ++ "\\n"
+        else if b == '\r':
+            out = out ++ "\\r"
+        else if b == '\t':
+            out = out ++ "\\t"
+        else:
+            out = out ++ s.slice(i, i + 1)
+    out ++ "\""
+
+fn lsp_hover(id: i32, uri: &str, line: i32, col: i32) -> str:
+    "{\"jsonrpc\":\"2.0\",\"id\":" ++ f"{id}" ++ ",\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ f"{line}" ++ ",\"character\":" ++ f"{col}" ++ "}}}"
+
+fn lsp_inlay(id: i32, uri: &str, end_line: i32) -> str:
+    "{\"jsonrpc\":\"2.0\",\"id\":" ++ f"{id}" ++ ",\"method\":\"textDocument/inlayHint\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" ++ f"{end_line}" ++ ",\"character\":0}}}}"
+
+fn extract_response(stdout: &str, id: i32) -> str:
+    let needle = "\"id\":" ++ f"{id}" ++ ","
+    var pos: isize = 0
+    while pos < stdout.len():
+        var line_end = pos
+        while line_end < stdout.len() and stdout[line_end] != '\n':
+            line_end = line_end + 1
+        let line = stdout.slice(pos, line_end)
+        if line.contains(needle):
+            return "" ++ line
+        pos = line_end + 1
+    ""
+
+fn main:
+    let case_dir = p7_prepare_case("lsp_local_hover_inlay_3802", "lsp_3802")
+    let doc_path = p7_join(case_dir, "sample.with")
+    let uri = "file://" ++ doc_path
+    let src =
+        "use std.collections.BTreeMap\n" ++                           // line 0
+        "\n" ++                                                       // line 1
+        "type File { fd: i32 }\n" ++                                  // line 2
+        "impl Drop for File:\n" ++                                    // line 3
+        "    fn drop(): ()\n" ++                                      // line 4
+        "\n" ++                                                       // line 5
+        "fn get_mixed(n: &i32, f: &File) -> Option[(&i32, &File)]:\n" ++ // line 6
+        "    Some((n, f))\n" ++                                       // line 7
+        "\n" ++                                                       // line 8
+        "fn demo(words: &List[str], bm: &BTreeMap[i32, str]):\n" ++   // line 9
+        "    let s = words[0]\n" ++                                   // line 10: s at col 8
+        "    let first = words.first()\n" ++                          // line 11: first at col 8
+        "    let kept: Option[&str] = words.first()\n" ++             // line 12: kept at col 8
+        "    let pair = bm.first().unwrap()\n" ++                     // line 13: pair at col 8
+        "    let (k, v) = bm.first().unwrap()\n" ++                   // line 14: k at col 9, v at col 12
+        "    let num: i32 = 7\n" ++                                   // line 15: num at col 8
+        "    let file = File { fd: 3 }\n" ++                          // line 16: file at col 8
+        "    let mixed = get_mixed(&num, &file)\n" ++                 // line 17: mixed at col 8
+        "    var count = 0\n" ++                                      // line 18: count at col 8
+        "    let Some(picked) = words.first() else: return\n" ++      // line 19: picked at col 13
+        "    let Some(kept_pat): Option[&str] = words.first() else: return\n" ++ // line 20: kept_pat at col 13
+        "    match words.first():\n" ++                               // line 21
+        "        Some(mw) => print(mw)\n" ++                          // line 22: mw at col 13, use at col 26
+        "        None => ()\n" ++                                     // line 23
+        "    if let Some(iw) = words.first():\n" ++                   // line 24: iw at col 16
+        "        print(iw)\n" ++                                      // line 25: iw use at col 14
+        "    let _ = (s, first, kept, pair, k, v, mixed, count, picked, kept_pat)\n" // line 26: first use at col 17
+    assert(write_file(doc_path, src).is_ok())
+
+    var req = ""
+    req = req ++ lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}")
+    req = req ++ lsp_frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\",\"languageId\":\"with\",\"version\":1,\"text\":" ++ lsp_json_str(src) ++ "}}}")
+    req = req ++ lsp_frame(lsp_hover(10, uri, 10, 8))   // s -> str
+    req = req ++ lsp_frame(lsp_hover(11, uri, 11, 8))   // first -> Option[str]
+    req = req ++ lsp_frame(lsp_hover(12, uri, 12, 8))   // kept -> Option[&str]
+    req = req ++ lsp_frame(lsp_hover(13, uri, 13, 8))   // pair -> (i32, str)
+    req = req ++ lsp_frame(lsp_hover(14, uri, 14, 9))   // k -> i32
+    req = req ++ lsp_frame(lsp_hover(15, uri, 14, 12))  // v -> str
+    req = req ++ lsp_frame(lsp_hover(16, uri, 17, 8))   // mixed -> Option[(i32, &File)]
+    req = req ++ lsp_frame(lsp_hover(17, uri, 18, 8))   // count -> var count: isize
+    req = req ++ lsp_frame(lsp_hover(18, uri, 19, 13))  // picked -> str
+    req = req ++ lsp_frame(lsp_hover(19, uri, 20, 13))  // kept_pat -> &str
+    req = req ++ lsp_frame(lsp_hover(20, uri, 22, 13))  // mw (match arm) -> &str
+    req = req ++ lsp_frame(lsp_hover(21, uri, 24, 16))  // iw (if let arm) -> &str
+    req = req ++ lsp_frame(lsp_hover(22, uri, 26, 17))  // use of `first` -> Option[str]
+    req = req ++ lsp_frame(lsp_inlay(30, uri, 28))
+    req = req ++ lsp_frame("{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\",\"params\":{}}")
+    req = req ++ lsp_frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":{}}")
+
+    let in_path = p7_join(case_dir, "lsp.in")
+    let out_path = p7_join(case_dir, "lsp.out")
+    let err_path = p7_join(case_dir, "lsp.err")
+    assert(write_file(in_path, req).is_ok())
+
+    let compiler = p7_compiler_path()
+    let fin = run_to_files_stdin(&[compiler, "lsp"], in_path, out_path, err_path, 30000)
+    assert(fin.code == 0)
+    let out = read_file(out_path).unwrap()
+
+    // 1. Capabilities advertise inlayHintProvider
+    let r_init = extract_response(out, 1)
+    assert(r_init.contains("\"inlayHintProvider\":true"))
+
+    // 2. Local binding hovers read from Sema typed_binding_types / pattern bindings
+    let r_s = extract_response(out, 10)
+    assert(r_s.contains("let s: str"))
+    assert(not r_s.contains("&str"))
+
+    let r_first = extract_response(out, 11)
+    assert(r_first.contains("let first: Option[str]"))
+
+    let r_kept = extract_response(out, 12)
+    assert(r_kept.contains("let kept: Option[&str]"))
+
+    let r_pair = extract_response(out, 13)
+    assert(r_pair.contains("let pair: (i32, str)"))
+
+    let r_k = extract_response(out, 14)
+    assert(r_k.contains("let k: i32"))
+
+    let r_v = extract_response(out, 15)
+    assert(r_v.contains("let v: str"))
+    assert(not r_v.contains("&str"))
+
+    let r_mixed = extract_response(out, 16)
+    assert(r_mixed.contains("let mixed: Option[(i32, &File)]"))
+
+    let r_count = extract_response(out, 17)
+    assert(r_count.contains("var count: isize"))
+
+    let r_picked = extract_response(out, 18)
+    assert(r_picked.contains("let picked: str"))
+    assert(not r_picked.contains("&str"))
+
+    let r_kept_pat = extract_response(out, 19)
+    assert(r_kept_pat.contains("let kept_pat: &str"))
+
+    // match / if let arms preserve references
+    let r_mw = extract_response(out, 20)
+    assert(r_mw.contains("mw: &str"))
+
+    let r_iw = extract_response(out, 21)
+    assert(r_iw.contains("iw: &str"))
+
+    // Hovering a later reference to a local binding also resolves its binding type
+    let r_first_use = extract_response(out, 22)
+    assert(r_first_use.contains("let first: Option[str]"))
+
+    // 3. Inlay hints show Sema-inferred types for unannotated bindings only
+    let r_inlay = extract_response(out, 30)
+    assert(r_inlay.contains("{\"position\":{\"line\":10,\"character\":9},\"label\":\": str\",\"kind\":1}"))
+    assert(r_inlay.contains("{\"position\":{\"line\":11,\"character\":13},\"label\":\": Option[str]\",\"kind\":1}"))
+    assert(r_inlay.contains("{\"position\":{\"line\":13,\"character\":12},\"label\":\": (i32, str)\",\"kind\":1}"))
+    assert(r_inlay.contains("{\"position\":{\"line\":14,\"character\":10},\"label\":\": i32\",\"kind\":1}"))
+    assert(r_inlay.contains("{\"position\":{\"line\":14,\"character\":13},\"label\":\": str\",\"kind\":1}"))
+    assert(r_inlay.contains("{\"position\":{\"line\":17,\"character\":13},\"label\":\": Option[(i32, &File)]\",\"kind\":1}"))
+    assert(r_inlay.contains("{\"position\":{\"line\":18,\"character\":13},\"label\":\": isize\",\"kind\":1}"))
+    assert(r_inlay.contains("{\"position\":{\"line\":19,\"character\":19},\"label\":\": str\",\"kind\":1}"))
+    // match / if let pattern bindings preserve &str in inlay hints too
+    assert(r_inlay.contains("{\"position\":{\"line\":22,\"character\":15},\"label\":\": &str\",\"kind\":1}"))
+    assert(r_inlay.contains("{\"position\":{\"line\":24,\"character\":18},\"label\":\": &str\",\"kind\":1}"))
+    // Explicitly annotated bindings (`kept`, `num`, `kept_pat`) emit no inlay hint
+    assert(not r_inlay.contains("\"line\":12,"))
+    assert(not r_inlay.contains("\"line\":15,"))
+    assert(not r_inlay.contains("\"line\":20,"))
+
+    print("ok")

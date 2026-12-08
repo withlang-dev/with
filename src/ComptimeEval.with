@@ -1015,12 +1015,17 @@ impl ComptimeEvaluator:
         runtime_stderr = ""
         let out_effects = move self.effect_records
         effect_records = []
-        // A store through a raw pointer releases nothing. Swap the blank Sema
-        // that comptime_take_sema left there back into self.sema so it drops
-        // with the evaluator and nothing leaks (#2407).
-        let blank = *sema_ptr
-        *sema_ptr = move self.sema
-        sema = blank
+        // Release the original `ast` moved into `*sema_ptr` by
+        // `comptime_take_sema`, then bit-move `sema` back into `*sema_ptr` and
+        // zero `sema` so the evaluator's drop is a no-op and no CoW handles
+        // are leaked or extra-retained (#2407). `(*sema_ptr).pool` was a
+        // non-owning copy of `sema.pool`'s handle (never reassigned during
+        // eval), so overwriting it needs no drop.
+        var old_ast: AstPool
+        with_memcpy(&raw mut old_ast as *mut u8, &raw const (*sema_ptr).ast as *const u8, sizeof[AstPool]() as i64)
+        with_memcpy(sema_ptr as *mut u8, &raw const sema as *const u8, sizeof[Sema]() as i64)
+        with_memset(&raw mut sema as *mut u8, 0, sizeof[Sema]() as i64)
+        drop(old_ast)
         if out_has_pending_diag != 0:
             sema_ptr.diags.emit(out_pending_diag)
         ComptimeEvalResult {
@@ -1571,20 +1576,26 @@ impl ComptimeEvaluator:
             fail(0, "incomplete workspace interception for '" ++ record.name ++ "': " ++ reason)
             return
 
-// The evaluator owns the Sema while it runs and hands it back in
-// comptime_eval_finish. Under D120 a read through the pointer retains every
-// table in the Sema, and the first write by the evaluator would copy each
-// one (1,908 copies over 64 KB in one check of src/main.with). Writing a blank
-// Sema back releases the original's hold, so the evaluator's Sema is the one
-// holder and nothing is copied. The blank holds the taken Sema's pool and AST
-// (further holders, #2449): a fresh InternPool.init() per evaluation was a
-// 1 MB arena page each time (behav_1944's 32 MB limit).
-// The evaluator works on `ast`, the pool of the node it evaluates (a further
-// holder); the blank keeps the taken Sema's own.
-unsafe fn comptime_take_sema(sema_ptr: *mut Sema, ast: &AstPool):
-    let taken = *sema_ptr
-    *sema_ptr = Sema.placeholder(taken.pool, DiagnosticList.init(), taken.ast)
-    taken.ast = ast.clone()
+// The evaluator owns the Sema while it runs and hands it back in `finish`.
+// Reading `*sema_ptr` directly under D120 retains every CoW handle in the
+// Sema (and raw-pointer overwrite drops nothing), leaking both the live
+// tables and any placeholder Sema (~32 KB per comptime evaluation). Instead,
+// bit-move the Sema out with zero retains, zero `*sema_ptr`, and install
+// only cloned `pool`/`ast` handles so caller views (`&self.pool`, `&self.ast`)
+// pointing inside `*sema_ptr` stay valid until `finish` releases them.
+unsafe fn comptime_take_sema(sema_ptr: *mut Sema, ast: &AstPool) -> Sema:
+    let ast_for_eval = ast.clone()
+    var taken: Sema
+    with_memcpy(&raw mut taken as *mut u8, sema_ptr as *const u8, sizeof[Sema]() as i64)
+    with_memset(sema_ptr as *mut u8, 0, sizeof[Sema]() as i64)
+    // Keep caller `&self.pool` / `&self.ast` views valid while `taken` is live
+    // in the evaluator: `pool` is never reassigned during eval (non-owning
+    // handle copy), and the original `taken.ast` moves into `*sema_ptr` to be
+    // released in `finish`.
+    with_memcpy(&raw mut (*sema_ptr).pool as *mut u8, &raw const taken.pool as *const u8, sizeof[InternPool]() as i64)
+    with_memcpy(&raw mut (*sema_ptr).ast as *mut u8, &raw const taken.ast as *const u8, sizeof[AstPool]() as i64)
+    with_memset(&raw mut taken.ast as *mut u8, 0, sizeof[AstPool]() as i64)
+    taken.ast = ast_for_eval
     taken
 
 unsafe fn comptime_eval_expr_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32, require_success: i32):

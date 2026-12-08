@@ -358,24 +358,27 @@ pub fn run_wasm_link_regression_action(ctx: ActionCtx) -> i32:
     if fs.mkdir_all(output_dir) != 0:
         return bs_fail(ctx, "could not create output directory: " ++ output_dir)
     let root = ctx.project_info().project_root()
-    let bin_path = bs_join(output_dir, "hello.wasm")
-    let build_stdout = bs_join(output_dir, "build.stdout")
-    let build_stderr = bs_join(output_dir, "build.stderr")
-    var build_args: List[str] = List.new()
-    build_args |> push(bs_abs(root, inputs[0]))
-    build_args |> push("build")
-    build_args |> push("--target")
-    build_args |> push("wasm32")
-    build_args |> push(bs_abs(root, inputs[1]))
-    build_args |> push("-o")
-    build_args |> push(bs_abs(root, bin_path))
-    let result = ctx.process_runner().run_capture(build_args, bs_abs(root, build_stdout), bs_abs(root, build_stderr), BS_HANG_GUARD_MS)
-    if result.rc == 124:
-        return bs_fail(ctx, "wasm32 link timed out; stdout=" ++ build_stdout ++ " stderr=" ++ build_stderr)
-    if result.rc != 0:
-        return bs_fail(ctx, f"wasm32 link failed with exit code {result.rc}: " ++ bs_trim_trailing_line_endings(result.stderr) ++ "; stdout=" ++ build_stdout ++ " stderr=" ++ build_stderr)
-    if not fs.exists(bin_path):
-        return bs_fail(ctx, "wasm32 link produced no " ++ bin_path)
+    var fi: isize = 1
+    while fi < inputs.len():
+        let bin_path = bs_join(output_dir, f"case_{fi}.wasm")
+        let build_stdout = bs_join(output_dir, f"build_{fi}.stdout")
+        let build_stderr = bs_join(output_dir, f"build_{fi}.stderr")
+        var build_args: List[str] = List.new()
+        build_args |> push(bs_abs(root, inputs[0]))
+        build_args |> push("build")
+        build_args |> push("--target")
+        build_args |> push("wasm32")
+        build_args |> push(bs_abs(root, inputs[fi]))
+        build_args |> push("-o")
+        build_args |> push(bs_abs(root, bin_path))
+        let result = ctx.process_runner().run_capture(build_args, bs_abs(root, build_stdout), bs_abs(root, build_stderr), BS_HANG_GUARD_MS)
+        if result.rc == 124:
+            return bs_fail(ctx, "wasm32 link timed out (" ++ inputs[fi] ++ "); stdout=" ++ build_stdout ++ " stderr=" ++ build_stderr)
+        if result.rc != 0:
+            return bs_fail(ctx, f"wasm32 link failed ({inputs[fi]}) with exit code {result.rc}: " ++ bs_trim_trailing_line_endings(result.stderr) ++ "; stdout=" ++ build_stdout ++ " stderr=" ++ build_stderr)
+        if not fs.exists(bin_path):
+            return bs_fail(ctx, "wasm32 link produced no " ++ bin_path)
+        fi = fi + 1
     0
 // bridge-the-impl-gap.md: every fixture in test/conformance/open.txt spells
 // a ruling the compiler does not implement yet, so each must FAIL under

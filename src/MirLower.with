@@ -545,12 +545,15 @@ impl MirBuilder:
             settle_payload_resets_at_terminator(kind, d2, check_bb)
             body.set_terminator(cur_bb, kind, d0, d1, d2, check_bb, span)
             mark_no_suspend_terminator()
+            clear_settled_moved_fields_after_call(d1)
             switch_to(check_bb)
             emit_cancelled_return_check(d2, d3)
             return
         settle_payload_resets_at_terminator(kind, d2, d3)
         body.set_terminator(cur_bb, kind, d0, d1, d2, d3, span)
         mark_no_suspend_terminator()
+        if kind == TermKind.TK_CALL:
+            clear_settled_moved_fields_after_call(d1)
 
     // A direct call (or a generic one, through its specialization) of a sync
     // fn that may suspend (Sema's settled fact). The callee is the one Sema
@@ -954,6 +957,63 @@ impl MirBuilder:
             if moved_field_path_has_prefix(i, base_local, path_start, path_count):
                 remove_moved_field_entry(i)
             i = i - 1
+
+    // Whether moved-field entry `idx` still awaits its reset-on-move blank.
+    // Once flushed, the field already holds the zero sentinel, so dropping it
+    // later is a safe guarded no-op while skipping its drop leaks any value
+    // written through a call or exclusive borrow.
+    fn moved_field_entry_is_pending_reset(idx: i32) -> bool:
+        let base_local = moved_field_base_locals[idx]
+        let path_count = moved_field_path_counts[idx]
+        for fplace in pending_reset_field_places:
+            let fcount = place_field_projection_count(fplace)
+            if fcount != path_count or place_base_local(fplace) != base_local:
+                continue
+            let fstart = body.place_proj_starts[fplace]
+            if moved_field_path_matches(idx, base_local, fstart, fcount):
+                return true
+        false
+
+    mut fn clear_settled_moved_fields_for_place(place: i32):
+        if moved_field_base_locals.len() == 0:
+            return
+        let path_count = place_field_projection_count(place)
+        if path_count < 0:
+            return
+        let base_local = place_base_local(place)
+        let path_start = if path_count > 0: body.place_proj_starts[place] else: 0
+        var i = moved_field_base_locals.len() - 1
+        while i >= 0:
+            let idx = i as i32
+            if moved_field_base_locals[idx] == base_local and not moved_field_entry_is_pending_reset(idx):
+                if path_count == 0 or moved_field_path_has_prefix(idx, base_local, path_start, path_count):
+                    remove_moved_field_entry(idx)
+            i = i - 1
+
+    mut fn clear_settled_moved_fields_after_call(args_id: i32):
+        if moved_field_base_locals.len() == 0:
+            return
+        // Any global may be re-initialized by a callee.
+        var gi = moved_field_base_locals.len() - 1
+        while gi >= 0:
+            let gidx = gi as i32
+            let bl = moved_field_base_locals[gidx]
+            if bl >= 0 and bl < body.local_is_global.len() and body.local_is_global[bl] != 0 and not moved_field_entry_is_pending_reset(gidx):
+                remove_moved_field_entry(gidx)
+            gi = gi - 1
+        if moved_field_base_locals.len() == 0:
+            return
+        if args_id < 0 or args_id >= body.call_arg_starts.len():
+            return
+        let start: i32 = body.call_arg_starts[args_id]
+        let count: i32 = body.call_arg_counts[args_id]
+        for ai in 0..count:
+            let op: i32 = body.call_arg_operands[start + ai]
+            if op < 0 or op >= body.operand_kinds.len():
+                continue
+            if body.operand_kinds[op] != OperandKind.OK_COPY:
+                continue
+            clear_settled_moved_fields_for_place(body.operand_d0[op])
 
     fn partial_drop_field_count(sema_ty: i32) -> i32:
         if sema_ty <= 0:
@@ -5819,6 +5879,7 @@ impl MirBuilder:
             let is_exclusive = op == UnaryOp.UOP_RAW_REF_MUT
             if is_exclusive:
                 make_unique_indexed_bases_of_place(place)
+                clear_settled_moved_fields_for_place(place)
             let rv = body.new_rvalue(RvalueKind.RK_REF, if is_exclusive: BorrowKind.EXCLUSIVE else: BorrowKind.SHARED, place, 0)
             var ty = expr_type(node)
             // §10.6/§10.8: `&x` in ref-to-dyn position takes the dyn ref type
@@ -6993,6 +7054,8 @@ impl MirBuilder:
 
     mut fn lower_ref(expr: i32, borrow_kind: i32, node: i32) -> i32:
         let place = lower_expr_place(expr)
+        if borrow_kind == BorrowKind.EXCLUSIVE:
+            clear_settled_moved_fields_for_place(place)
         let rv = body.new_rvalue(RvalueKind.RK_REF, borrow_kind, place, 0)
         let ty = expr_type(node)
         let temp = new_temp(ty)
