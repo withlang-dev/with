@@ -3792,7 +3792,7 @@ impl MirBuilder:
         let entry_opt = sema.debug_fmt_index.get(resolved)
         if entry_opt.is_none():
             sema_phase_bug(f"BUG: `:?` reached MIR for type {resolved} with no registered formatter (D61)")
-        let entry: i32 = entry_opt.unwrap()
+        let entry = entry_opt.unwrap()
         let fn_sym: i32 = sema.debug_fmt_fns[entry]
         let sig: i32 = sema.debug_fmt_sigs[entry]
         let mono: i32 = sema.debug_fmt_monos[entry]
@@ -3857,7 +3857,7 @@ impl MirBuilder:
         if sema.debug_fmt_transparent_owner(resolved):
             // A Box, Rc or Arc is transparent, like a view: it formats the
             // value it holds, read through the library's as_ref (`&T`).
-            let entry: i32 = sema.debug_fmt_index.get(resolved).unwrap()
+            let entry = sema.debug_fmt_index.get(resolved).unwrap()
             let accessor: i32 = sema.debug_fmt_aux_fns[entry]
             let accessor_sig: i32 = sema.debug_fmt_aux_sigs[entry]
             let accessor_mono: i32 = sema.debug_fmt_aux_monos[entry]
@@ -4028,7 +4028,7 @@ impl MirBuilder:
     // library's HashSet.debug_form_of (Sema bound it as the entry's aux
     // method) orders and joins the texts.
     mut fn lower_debug_set(buf_op: i32, set_place: i32, resolved: i32):
-        let entry: i32 = sema.debug_fmt_index.get(resolved).unwrap()
+        let entry = sema.debug_fmt_index.get(resolved).unwrap()
         let join_fn: i32 = sema.debug_fmt_aux_fns[entry]
         let join_sig: i32 = sema.debug_fmt_aux_sigs[entry]
         if join_fn == 0 or join_sig < 0:
@@ -6192,8 +6192,8 @@ impl MirBuilder:
         var place = lower_expr_place(base_expr)
         let probe_ty = place_local_type(place)
         if sema.autoderef_step_counts.contains(base_expr):
-            let rec_start: i32 = sema.autoderef_step_starts.get(base_expr).unwrap()
-            let rec_count: i32 = sema.autoderef_step_counts.get(base_expr).unwrap()
+            let rec_start = sema.autoderef_step_starts.get(base_expr).unwrap()
+            let rec_count = sema.autoderef_step_counts.get(base_expr).unwrap()
             var steps_compatible = true
             if rec_count > 0 and probe_ty > 0 and probe_ty != sema.ty_void as i32:
                 let step_fn0 = sema.autoderef_step_fns[rec_start]
@@ -6293,8 +6293,8 @@ impl MirBuilder:
         var current_ty = expr_type(expr)
         if not sema.autoderef_step_counts.contains(expr):
             return place
-        let start: i32 = sema.autoderef_step_starts.get(expr).unwrap()
-        let count: i32 = sema.autoderef_step_counts.get(expr).unwrap()
+        let start = sema.autoderef_step_starts.get(expr).unwrap()
+        let count = sema.autoderef_step_counts.get(expr).unwrap()
         var first_step = 0
         // A D27 index has semantic type &T but lower_expr_place already lands
         // directly on its physical T slot. Sema's first builtin ref-deref step
@@ -14251,7 +14251,7 @@ impl MirBuilder:
             return lower_d139_carrier_convert(owned_op, adjustment.owned_value_type, adjustment.target_type, span)
         lower_value_cast(owned_op, adjustment.owned_value_type, adjustment.target_type, span)
 
-    fn contextual_join_arm_index_for_role(join_node: i32, role: i32) -> i32:
+    fn contextual_join_arm_index_for_role(join_node: i32, role: i32) -> isize:
         if has_contextual_join_decision(join_node) == 0:
             return -1
         let decision = contextual_join_decision(join_node)
@@ -14311,8 +14311,8 @@ impl MirBuilder:
             return -1
         if sema.autoderef_step_counts.contains(arg_node):
             let place = lower_recorded_autoderef_place(arg_node)
-            let start: i32 = sema.autoderef_step_starts.get(arg_node).unwrap()
-            let count: i32 = sema.autoderef_step_counts.get(arg_node).unwrap()
+            let start = sema.autoderef_step_starts.get(arg_node).unwrap()
+            let count = sema.autoderef_step_counts.get(arg_node).unwrap()
             var final_ty = expr_type(arg_node)
             if count > 0:
                 final_ty = sema.autoderef_step_tys[(start + count - 1)]
@@ -17352,7 +17352,7 @@ impl MirBuilder:
     // captured as that local; one that names a place without a local of its
     // own (an alias: a view binding of an element or field) is captured
     // through a reference to the place, which the closure dereferences.
-    mut fn closure_capture_source(sym: i32, node: i32, index: i32) -> ClosureCaptureSource:
+    mut fn closure_capture_source(sym: i32, node: i32, index: isize) -> ClosureCaptureSource:
         let local = lookup_local(sym)
         if local >= 0:
             return ClosureCaptureSource { local, capture_ty: local_type(local), value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
@@ -20798,7 +20798,7 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
     owned_builder.body = mir_mark_last_use_holds(owned_builder.sema, move owned_builder.body)
     mir_prove_function_cow_uniqueness(owned_builder.sema, move owned_builder.body, move owned_builder.anonymous_bodies)
 
-fn lower_fn_clause_dispatcher(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, group: i32) -> MirBody:
+fn lower_fn_clause_dispatcher(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, group: isize) -> MirBody:
     let dispatch_sym = sema.fn_clause_group_name(group)
     let sig_idx = sema.get_sig(dispatch_sym)
     let dispatch_body_sym = mir_symbol_for_pool(sema, pool, dispatch_sym)
@@ -21404,10 +21404,10 @@ fn lower_opt_unwrap_expect_method_body(builder_in: MirBuilder, intrinsic: MirInt
 fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPool, specialization: i32) -> ConcreteSpecializationLowerResult:
     let fn_node: i32 = sema.concrete_specialization_nodes[specialization]
     let mono_sym: i32 = sema.concrete_specialization_syms[specialization]
-    let subst_start: i32 = sema.concrete_specialization_subst_starts[specialization]
-    let subst_count: i32 = sema.concrete_specialization_subst_counts[specialization]
-    let param_start: i32 = sema.concrete_specialization_param_starts[specialization]
-    let param_count: i32 = sema.concrete_specialization_param_counts[specialization]
+    let subst_start = sema.concrete_specialization_subst_starts[specialization]
+    let subst_count = sema.concrete_specialization_subst_counts[specialization]
+    let param_start = sema.concrete_specialization_param_starts[specialization]
+    let param_count = sema.concrete_specialization_param_counts[specialization]
     let subst_syms: List[i32] = []
     let subst_types: List[i32] = []
     let concrete_params: List[i32] = []
@@ -21595,7 +21595,7 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
         if ast_pool.kind(impl_node as NodeId) != NodeKind.NK_IMPL_DECL or ast_pool.get_data2(impl_node as NodeId) == 0: continue
         let trait_idx = sema.trait_idx_for_impl(impl_node)
         if trait_idx < 0: continue
-        let first: i32 = sema.trait_method_starts[trait_idx]
+        let first = sema.trait_method_starts[trait_idx]
         let count: i32 = sema.trait_method_counts[trait_idx]
         for method_idx in first..first + count:
             let trait_body: i32 = sema.trait_method_default_bodies[method_idx]

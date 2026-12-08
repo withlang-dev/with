@@ -361,7 +361,7 @@ fn analysis_collect_types(mut report: AnalysisReport, sema: &Sema):
             fact.start = sema.ast.get_start(decl_node as NodeId)
             fact.end = sema.ast.get_end(decl_node as NodeId)
             if sema.decl_visibility_node_index.contains(decl_node):
-                let record: i32 = sema.decl_visibility_node_index.get(decl_node).unwrap()
+                let record = sema.decl_visibility_node_index.get(decl_node).unwrap()
                 fact.path = with_str_clone_ref(sema.decl_visibility_paths[record])
         report.add(fact)
 
@@ -591,7 +591,7 @@ fn analysis_collect_signatures(mut report: AnalysisReport, sema: &Sema, source_p
 
         for pi in 0..sema.sig_get_param_count(si):
             let param = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.Parameter)
-            param.id = sema.sig_param_eff_starts[si] + pi
+            param.id = (sema.sig_param_eff_starts[si] + pi) as i32
             param.parent = si
             param.symbol = sym
             param.index = pi
@@ -752,7 +752,7 @@ fn analysis_collect_specializations(mut report: AnalysisReport, sema: &Sema, sou
         fact.parent = sig
         fact.node = node as i32
         fact.symbol = mono
-        fact.index = subst_count
+        fact.index = subst_count as i32
         fact.path = analysis_sig_path(sema, mono, source_path)
         fact.name = with_str_clone_ref(sema.pool_resolve(mono))
         fact.detail = parts.join("")

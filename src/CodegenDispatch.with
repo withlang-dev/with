@@ -4348,7 +4348,7 @@ impl Codegen:
         let entry_opt = sema.debug_fmt_index.get(resolved)
         if entry_opt.is_none():
             sema_phase_bug(f"BUG: codegen formats type {resolved} with no registered `:?` formatter (D61)")
-        let entry: i32 = entry_opt.unwrap()
+        let entry = entry_opt.unwrap()
         let mono: i32 = sema.debug_fmt_monos[entry]
         let sig: i32 = sema.debug_fmt_sigs[entry]
         let name = sema_symbol_text(mono)
@@ -16334,8 +16334,8 @@ impl Codegen:
         for si in 0..sema.concrete_specialization_syms.len():
             if sema.concrete_specialization_syms[si] != fn_sym:
                 continue
-            let start: i32 = sema.concrete_specialization_subst_starts[si]
-            let count: i32 = sema.concrete_specialization_subst_counts[si]
+            let start = sema.concrete_specialization_subst_starts[si]
+            let count = sema.concrete_specialization_subst_counts[si]
             for ti in 0..count:
                 let p_sym: i32 = sema.concrete_specialization_subst_syms[(start + ti)]
                 let p_ty: i32 = sema.concrete_specialization_subst_types[(start + ti)]
