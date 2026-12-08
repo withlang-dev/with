@@ -311,7 +311,7 @@ type CCodegen ephemeral {
     // stays deterministic.
     fat_thunk_syms: List[i32],
     fat_thunk_tids: List[i32],
-    fat_thunk_keys: HashMap[i64, i32, Minted],
+    fat_thunk_keys: HashMap[i64, isize, Minted],
     // Set by resolve_call_named_callee when the callee resolved to an
     // observing `_ref` str-builtin runtime fn (unqualified_builtin_method_name):
     // emit_term then passes each str-ish operand as the `&str` view the
@@ -341,7 +341,7 @@ type CCodegen ephemeral {
     closure_nodes: List[i32],
     closure_in_loop: List[i32],
     closure_env_kinds: List[i32],
-    closure_index_by_sym: HashMap[i32, i32, Minted],
+    closure_index_by_sym: HashMap[i32, isize, Minted],
     // #983: the per-type drop and copy glue (ensure_glue), prototypes and
     // definitions in creation order, and the bodies of the types' Drop impls.
     glue_done: HashMap[str, i32],
@@ -718,8 +718,8 @@ fn cc_str_ends_with(text: &str, suffix: &str) -> bool:
 fn cc_str_starts_with(text: &str, prefix: &str) -> bool:
     text.starts_with(prefix)
 
-fn cc_str_find_last_char(text: &str, ch: i32) -> i32:
-    var i = text.len() as i32 - 1
+fn cc_str_find_last_char(text: &str, ch: i32) -> isize:
+    var i = text.len() - 1
     while i >= 0:
         if text[i] == ch:
             return i
@@ -1692,7 +1692,7 @@ impl CCodegen:
         let canon = sema.resolve_alias(fn_tid as TypeId) as i32
         let key = (fn_sym as i64) * 4294967296 + (canon as i64)
         if not fat_thunk_keys.contains(key):
-            fat_thunk_keys.insert(key, fat_thunk_syms.len() as i32)
+            fat_thunk_keys.insert(key, fat_thunk_syms.len())
             fat_thunk_syms.push(fn_sym)
             fat_thunk_tids.push(canon)
         "((" ++ fn_type_c_name(canon) ++ ")" ++ cc_lbrace() ++ " " ++ fat_thunk_name(fn_sym, canon) ++ ", 0 " ++ cc_rbrace() ++ ")"
@@ -9961,7 +9961,7 @@ impl CCodegen:
                     fail(f"emit-c: the closure at {site} has a non-callable type")
                     return
                 let env_kind = closure_env_kind_for(closure_body, node)
-                closure_index_by_sym.insert(sym, closure_syms.len() as i32)
+                closure_index_by_sym.insert(sym, closure_syms.len())
                 closure_syms.push(sym)
                 closure_parents.push(body.fn_sym)
                 closure_nodes.push(node)
@@ -10096,7 +10096,7 @@ impl CCodegen:
         if not closure_index_by_sym.contains(sym):
             fail(f"emit-c: closure at node {body.const_d0[const_id]} of {cc_intern_resolve(intern, body.fn_sym)} was not registered")
             return "0"
-        let idx: i32 = closure_index_by_sym.get(sym).unwrap()
+        let idx = closure_index_by_sym.get(sym).unwrap()
         let closure_body = closure_body_at(idx)
         let pair_ty = fn_type_c_name(body.const_types[const_id])
         let fn_name = closure_fn_name(idx)

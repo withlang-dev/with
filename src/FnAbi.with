@@ -50,8 +50,8 @@ type ArgAbi {
 impl Copy for ArgAbi
 
 type FnAbi {
-    arg_start: i32,
-    arg_count: i32,
+    arg_start: isize,
+    arg_count: isize,
     ret: ArgAbi,
     llvm_ty: i64,
     convention: i32,
