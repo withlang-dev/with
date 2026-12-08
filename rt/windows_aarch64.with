@@ -67,10 +67,10 @@ extern fn SymGetLineFromAddr64(process: i64, address: u64, displacement: *mut u3
 // ── Panic backtrace ────────────────────────────────────────────────
 // ARM64 Windows carries .pdata/.xdata unwind tables like x64, so
 // RtlCaptureStackBackTrace + dbghelp resolve panic frames against the PDB.
-fn bt_put(s: *const u8, n: i64) -> Unit:
+fn bt_put(s: *const u8, n: i64):
     rt_write(2, s, n)
 
-fn bt_put_str(s: &str) -> Unit:
+fn bt_put_str(s: &str):
     rt_write(2, unsafe *(s as *const str as *const *const u8), rt_str_len(s))
 
 fn bt_cstr_len(p: *const u8) -> i64:
