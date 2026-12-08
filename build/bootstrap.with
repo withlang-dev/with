@@ -3,6 +3,7 @@ module build.bootstrap
 use std.build
 use std.fs
 use std.process
+use std.result
 use std.sysinfo
 use build.compiler
 use build.compiler_layers
@@ -164,40 +165,15 @@ fn bs_c_compiler_argv(root: &str, compiler_path: &str) -> List[str]:
     if cc.len() > 0: return [cc]
     [bs_abs(root, compiler_path), "cc"]
 
-fn bs_push_windows_arm64_cc_flags(argv: List[str]) -> List[str]:
-    if os() == "Windows" and arch() == "aarch64":
-        argv.push("-fuse-ld=lld")
-        for env_name in ["WITH_WINDOWS_MSVC_INCDIR", "WITH_WINDOWS_UCRT_INCDIR", "WITH_WINDOWS_SHARED_INCDIR", "WITH_WINDOWS_UM_INCDIR"]:
-            let dir = env(env_name)
-            if dir.len() > 0:
-                argv.push("-isystem")
-                argv.push(dir)
-        for env_name in ["WITH_WINDOWS_MSVC_LIBDIR", "WITH_WINDOWS_UCRT_LIBDIR", "WITH_WINDOWS_UM_LIBDIR"]:
-            let dir = env(env_name)
-            if dir.len() > 0:
-                argv.push("-Wl,/libpath:" ++ dir)
-    argv
-
 fn bs_push_host_c_flags(argv: List[str]) -> List[str]:
     if os() == "Linux": argv.push("-no-pie")
-    if os() == "Windows":
-        if arch() == "aarch64":
-            argv.push("-fuse-ld=lld")
-            argv.push("-Wl,/STACK:8388608")
-        else:
-            argv.push("-Wl,--stack,8388608")
+    if os() == "Windows": argv.push("-Wl,--stack,8388608")
     argv
 
 fn bs_push_system_libs(argv: List[str]) -> List[str]:
     if os() == "Windows":
-        if arch() == "aarch64":
-            for env_name in ["WITH_WINDOWS_MSVC_LIBDIR", "WITH_WINDOWS_UCRT_LIBDIR", "WITH_WINDOWS_UM_LIBDIR"]:
-                let dir = env(env_name)
-                if dir.len() > 0:
-                    argv.push("-Wl,/libpath:" ++ dir)
-        else:
-            for name in ["kernel32", "ntdll", "advapi32", "bcrypt", "crypt32", "ws2_32", "dbghelp", "shell32", "user32", "ole32", "oleaut32", "version", "psapi", "uuid"]:
-                argv.push("-l" ++ name)
+        for name in ["kernel32", "ntdll", "advapi32", "bcrypt", "crypt32", "ws2_32", "dbghelp", "shell32", "user32", "ole32", "oleaut32", "version", "psapi", "uuid"]:
+            argv.push("-l" ++ name)
     else if os() == "Linux":
         argv.push("-lm")
     argv
@@ -434,7 +410,7 @@ pub fn run_bootstrap_parity_check_action(ctx: ActionCtx) -> i32:
     cc_w2c.push("-O1")
     cc_w2c.push("-std=c99")
     cc_w2c.push("-Wno-unused-label")
-    cc_w2c = bs_push_windows_arm64_cc_flags(cc_w2c)
+    if os() == "Windows": cc_w2c.push("-Wl,--stack,8388608")
     cc_w2c.push(bs_abs(root, checked_wasm2c_c))
     if os() != "Windows": cc_w2c.push("-lm")
     cc_w2c.push("-o")
@@ -453,7 +429,7 @@ pub fn run_bootstrap_parity_check_action(ctx: ActionCtx) -> i32:
     cc_with1.push("-O1")
     cc_with1.push("-std=c99")
     cc_with1.push("-Wno-unused-label")
-    cc_with1 = bs_push_windows_arm64_cc_flags(cc_with1)
+    if os() == "Windows": cc_with1.push("-Wl,--stack,8388608")
     cc_with1.push(bs_abs(root, with1_c))
     if os() != "Windows": cc_with1.push("-lm")
     cc_with1.push("-o")
@@ -481,7 +457,6 @@ pub fn run_bootstrap_parity_check_action(ctx: ActionCtx) -> i32:
     var cc_comp = bs_c_compiler_argv(root, release_compiler)
     cc_comp.push("-O1")
     cc_comp = bs_push_host_c_flags(cc_comp)
-    cc_comp = bs_push_windows_arm64_cc_flags(cc_comp)
     cc_comp.push("-o")
     cc_comp.push(bs_abs(root, with_from_wasm_unstamped))
     cc_comp.push("-x")
@@ -576,31 +551,33 @@ fn bs_seed_cc_argv(root: &str, driver_cmd: &str) -> List[str]:
     if cc.len() > 0: return [cc]
     [bs_tool_path(root, driver_cmd), "cc"]
 
-fn bs_cache_store_binary(src_abs: &str, dst_abs: &str) -> bool:
-    let bytes = match read_bytes(src_abs):
-        Ok(b) => b
-        Err(_) => return false
+// Seed-bridge: pre-Wave-6A cold-runner drivers return i32 from std.fs.*,
+// current std.fs returns Result[Unit, IoError] (mirrors build/par.with).
+trait BsFsOk:
+    fn bs_fs_ok(self: &Self) -> bool
+
+impl BsFsOk for i32:
+    fn bs_fs_ok() -> bool: self == 0
+
+impl[T, E] BsFsOk for Result[T, E]:
+    fn bs_fs_ok() -> bool: self.is_ok()
+
+fn bs_cache_store_binary(fs: &ToolFs, src_abs: &str, dst_abs: &str) -> bool:
+    let bytes = fs.host_read_text(src_abs)
+    if bytes.len() == 0: return false
     let tmp = dst_abs ++ ".tmp"
     let _rm = remove_file(tmp)
-    match write_bytes(tmp, bytes):
-        Ok(_) => ()
-        Err(_) => return false
+    if not write_file(tmp, bytes).bs_fs_ok(): return false
     let _cm = chmod(tmp, 0o755)
     let _rm2 = remove_file(dst_abs)
-    match rename_file(tmp, dst_abs):
-        Ok(_) => true
-        Err(_) => false
+    rename_file(tmp, dst_abs).bs_fs_ok()
 
 fn bs_cache_store_text(dst_abs: &str, text: &str) -> bool:
     let tmp = dst_abs ++ ".tmp"
     let _rm = remove_file(tmp)
-    match write_file(tmp, text):
-        Ok(_) => ()
-        Err(_) => return false
+    if not write_file(tmp, text).bs_fs_ok(): return false
     let _rm2 = remove_file(dst_abs)
-    match rename_file(tmp, dst_abs):
-        Ok(_) => true
-        Err(_) => false
+    rename_file(tmp, dst_abs).bs_fs_ok()
 
 fn bs_seed_emit_symbol(sym: &str, incbin_path: &str) -> str:
     var out =
@@ -779,9 +756,8 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
     base_env = base_env.set("WITH_FILE_PREFIX_MAP", compiler_file_prefix_map(root))
     base_env = base_env.set("WITH_NO_PACKAGE_BUNDLES", "1")
 
-    match mkdir_p(cache_dir):
-        Ok(_) => ()
-        Err(_) => return bs_fail(ctx, "could not create bootstrap cache directory: " ++ cache_dir)
+    if not mkdir_p(cache_dir).bs_fs_ok():
+        return bs_fail(ctx, "could not create bootstrap cache directory: " ++ cache_dir)
 
     // 1. Obtain native `with1` from checked-in bootstrap/wasm2c.c + bootstrap/with1.wasm
     //    (reusing cached <cache_dir>/with1 if already built for this host_key).
@@ -800,7 +776,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         cc_w2c.push("-O1")
         cc_w2c.push("-std=c99")
         cc_w2c.push("-Wno-unused-label")
-        cc_w2c = bs_push_windows_arm64_cc_flags(cc_w2c)
+        if os() == "Windows": cc_w2c.push("-Wl,--stack,8388608")
         cc_w2c.push(bs_abs(root, "bootstrap/wasm2c.c"))
         if os() != "Windows": cc_w2c.push("-lm")
         cc_w2c.push("-o")
@@ -816,7 +792,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         cc_w1.push("-O1")
         cc_w1.push("-std=c99")
         cc_w1.push("-Wno-unused-label")
-        cc_w1 = bs_push_windows_arm64_cc_flags(cc_w1)
+        if os() == "Windows": cc_w1.push("-Wl,--stack,8388608")
         cc_w1.push(bs_abs(root, with1_c))
         if os() != "Windows": cc_w1.push("-lm")
         cc_w1.push("-o")
@@ -824,7 +800,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         rc = bs_run_capture(ctx, "cc-with1", cc_w1, 1800000, base_env)
         if rc != 0: return rc
 
-        if not bs_cache_store_binary(bs_abs(root, with1_bin), cached_with1):
+        if not bs_cache_store_binary(fs, bs_abs(root, with1_bin), cached_with1):
             return bs_fail(ctx, "could not store cached with1 at " ++ cached_with1)
 
     // 2. Emit full LLVM-capable compiler C from out/gen/main.with via with1,
@@ -851,12 +827,6 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
     cc_obj.push("-c")
     cc_obj.push("-I")
     cc_obj.push(bs_abs(root, "runtime"))
-    if os() == "Windows" and arch() == "aarch64":
-        for env_name in ["WITH_WINDOWS_MSVC_INCDIR", "WITH_WINDOWS_UCRT_INCDIR", "WITH_WINDOWS_SHARED_INCDIR", "WITH_WINDOWS_UM_INCDIR"]:
-            let dir = env(env_name)
-            if dir.len() > 0:
-                cc_obj.push("-isystem")
-                cc_obj.push(dir)
     cc_obj.push("-x")
     cc_obj.push("c")
     cc_obj.push(bs_abs(root, compiler_c))
@@ -974,7 +944,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         return bs_fail(ctx, "could not hash bootstrapped with0: " ++ with0_stamped)
 
     let cached_with0 = bs_join(cache_dir, bs_exe("with0"))
-    if not bs_cache_store_binary(bs_abs(root, with0_stamped), cached_with0):
+    if not bs_cache_store_binary(fs, bs_abs(root, with0_stamped), cached_with0):
         return bs_fail(ctx, "could not write bootstrap cache binary: " ++ cached_with0)
     if not bs_cache_store_text(bs_join(cache_dir, "with0.sha256"), with0_sha ++ "\n"):
         return bs_fail(ctx, "could not write bootstrap cache digest: " ++ bs_join(cache_dir, "with0.sha256"))

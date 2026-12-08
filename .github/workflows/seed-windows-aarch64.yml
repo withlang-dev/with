@@ -240,46 +240,17 @@ jobs:
           test -x out/release/bin/with || { echo "native release compiler not produced"; exit 1; }
           out/release/bin/with version
 
-      - name: Build windows-aarch64 cross runtime/bridge objects (:cross-rt-windows-aarch64)
+      - name: Cross-build stamped windows-aarch64 compiler (:cross-winarm-compiler)
         working-directory: src-tree
         env:
-          # The freshly built compiler, not the downloaded seed: the embed
-          # action (EmbedObjectFiles, src/BuildGraphOps.with) runs inside whichever
-          # driver executes this target, and the seed's list of platform slots
-          # is the seed's, not this tree's -- with the v0.15.2.0 seed the cross
-          # link failed on with_embedded_rt_linux_aarch64_o_start even after
-          # the source carried the slot. The next step already uses this binary.
-          WITH: ${{ github.workspace }}/src-tree/out/release/bin/with
+          WITH: ${{ github.workspace }}/with-seed
         run: |
           set -euo pipefail
           export PATH="$GITHUB_WORKSPACE/.link-shim:$LLVM_PREFIX/bin:$PATH"
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/.link-shim:${LD_LIBRARY_PATH:-}"
-          "$WITH" build :cross-rt-windows-aarch64
-          d=out/lib/cross/windows_aarch64
-          for f in embedded_objects.o llvm_bridge.o clang_bridge.o llvm_ld.rsp; do
-            test -f "$d/$f" || { echo "missing cross artifact $d/$f"; ls -la "$d" 2>/dev/null; exit 1; }
-          done
-
-      - name: Cross-emit + COFF-link the windows-aarch64 compiler binary
-        working-directory: src-tree
-        run: |
-          set -euo pipefail
-          export PATH="$GITHUB_WORKSPACE/.link-shim:$LLVM_PREFIX/bin:$PATH"
-          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/.link-shim:${LD_LIBRARY_PATH:-}"
-          # out/gen/main.with is the version-stamped CLI entry produced by `with build`;
-          # it `use`s the src/ modules, so the full compiler is compiled in.
-          test -f out/gen/main.with || { echo "out/gen/main.with missing (expected after build)"; exit 1; }
-          # The seed is self-contained: static CRT (libcmt), as the native
-          # compiler link in build/compiler.with. Programs link the DLL runtime
-          # by default (Link.with) because prebuilt Windows libraries expect it.
-          export WITH_WINDOWS_CRT_STATIC=1
-          out/release/bin/with build --target "$CROSS_TRIPLE" \
-            --link-bundle out/wo/windows_aarch64/pcre2 \
-            --link-bundle out/wo/windows_aarch64/zlib \
-            --link-bundle out/wo/windows_aarch64/c_algorithms \
-            --link-bundle out/wo/windows_aarch64/tommyds \
-            out/gen/main.with -O1 \
-            -o "$GITHUB_WORKSPACE/$SEED_ASSET"
+          "$WITH" build :cross-winarm-compiler
+          test -f out/cross/windows_aarch64/bin/with.exe || { echo "cross compiler not produced"; ls -la out/cross/windows_aarch64/bin 2>/dev/null; exit 1; }
+          cp out/cross/windows_aarch64/bin/with.exe "$GITHUB_WORKSPACE/$SEED_ASSET"
 
       - name: Verify cross output is an arm64 PE/COFF image
         run: |

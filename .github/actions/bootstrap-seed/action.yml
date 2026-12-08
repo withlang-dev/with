@@ -51,7 +51,11 @@ runs:
           *) echo "unsupported RUNNER_ARCH: $RUNNER_ARCH"; exit 1 ;;
         esac
         host_key="${w1_sha}-${w2c_sha:0:16}-${os_name}_${arch_name}"
-        cache_dir="${WITH_BOOTSTRAP_CACHE_DIR:-$HOME/.local/with-bootstrap}/${host_key}"
+        base_cache="${WITH_BOOTSTRAP_CACHE_DIR:-$HOME/.local/with-bootstrap}"
+        if [[ "$RUNNER_OS" == "Windows" ]] && command -v cygpath >/dev/null 2>&1; then
+          base_cache="$(cygpath -m "$base_cache")"
+        fi
+        cache_dir="${base_cache}/${host_key}"
         echo "host_key=$host_key" >> "$GITHUB_OUTPUT"
         echo "cache_dir=$cache_dir" >> "$GITHUB_OUTPUT"
         echo "os_name=$os_name" >> "$GITHUB_OUTPUT"
@@ -105,22 +109,27 @@ runs:
         # Build native with1 from checked-in bootstrap/wasm2c.c + bootstrap/with1.wasm
         if [[ ! -x "$BOOTSTRAP_CACHE_DIR/with1$exe" ]]; then
           cc_bin="${WITH_BOOTSTRAP_CC:-${CC:-cc}}"
-          if [[ "$RUNNER_OS" == "Windows" && "$cc_bin" == "cc" ]]; then
-            cc_bin="clang"
-          fi
           extra_cc_flags=()
-          if [[ "$RUNNER_OS" == "Windows" && "$RUNNER_ARCH" == "ARM64" ]]; then
-            extra_cc_flags+=(-fuse-ld=lld)
-            for v in WITH_WINDOWS_MSVC_INCDIR WITH_WINDOWS_UCRT_INCDIR WITH_WINDOWS_SHARED_INCDIR WITH_WINDOWS_UM_INCDIR; do
-              if [[ -n "${!v:-}" ]]; then
-                extra_cc_flags+=(-isystem "${!v}")
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            if [[ -n "${LLVM_PREFIX:-}" && -f "$LLVM_PREFIX/bin/clang.exe" && -d "$LLVM_PREFIX/libc/windows" ]]; then
+              cc_bin="$LLVM_PREFIX/bin/clang.exe"
+              win_arch="x86_64"
+              if [[ "$RUNNER_ARCH" == "ARM64" ]]; then win_arch="aarch64"; fi
+              extra_cc_flags+=(
+                "--target=${win_arch}-w64-windows-gnu"
+                "--sysroot=$LLVM_PREFIX/libc/windows"
+                -rtlib=compiler-rt
+                -unwindlib=libunwind
+                "--ld-path=$LLVM_PREFIX/bin/ld.lld.exe"
+                "-Wl,--stack,8388608"
+              )
+              if [[ -d "$LLVM_PREFIX/lib/clang/22/include" ]]; then
+                extra_cc_flags+=(-resource-dir "$LLVM_PREFIX/lib/clang/22")
               fi
-            done
-            for v in WITH_WINDOWS_MSVC_LIBDIR WITH_WINDOWS_UCRT_LIBDIR WITH_WINDOWS_UM_LIBDIR; do
-              if [[ -n "${!v:-}" ]]; then
-                extra_cc_flags+=("-Wl,/libpath:${!v}")
-              fi
-            done
+            else
+              if [[ "$cc_bin" == "cc" ]]; then cc_bin="clang"; fi
+              extra_cc_flags+=("-Wl,--stack,8388608")
+            fi
           fi
           work_dir="out/seed-bootstrap-ci"
           mkdir -p "$work_dir"
@@ -181,7 +190,7 @@ runs:
           if [[ "$RUNNER_OS" == "Windows" ]] && command -v cygpath >/dev/null 2>&1; then
             driver_with="$(cygpath -m "$driver")"
           fi
-          WITH="$driver_with" "$driver" build :seed
+          WITH_BOOTSTRAP_CACHE_DIR="$(dirname "$BOOTSTRAP_CACHE_DIR")" WITH="$driver_with" "$driver" build :seed
           if [[ -n "$ephemeral_driver" ]]; then
             rm -f "$ephemeral_driver" "${ephemeral_driver}.sha256"
           fi
