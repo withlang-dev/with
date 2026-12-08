@@ -534,7 +534,7 @@ impl Sema:
             stmts.push(ct_build_method_call(pool, node, pool.ct_build_ident(node, tmp_sym), method_sym, args))
         pool.ct_build_block(node, stmts, pool.ct_build_ident(node, tmp_sym))
 
-    mut fn ct_build_value_tree_list(mut pool: AstPool, intern: &InternPool, extra_start: i32, count: i32, node: i32, extras: &List[ComptimeValue]) -> i32:
+    mut fn ct_build_value_tree_list(mut pool: AstPool, intern: &InternPool, extra_start: isize, count: isize, node: i32, extras: &List[ComptimeValue]) -> i32:
         let item_nodes: List[i32] = []
         for i in 0..count:
             let item_node = ct_build_value_tree(pool, intern, extras[(extra_start + i)], node, extras)
@@ -593,17 +593,17 @@ impl Sema:
             let args_start = ct_build_value_tree_list(pool, intern, value.extra_start, value.extra_count, node, extras)
             if args_start < 0:
                 return 0
-            return pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, pool.get_start(node as NodeId), pool.get_end(node as NodeId), intern.intern(bare), args_start, value.extra_count) as i32
+            return pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, pool.get_start(node as NodeId), pool.get_end(node as NodeId), intern.intern(bare), args_start, value.extra_count as i32) as i32
         if value.kind == ComptimeValueKind.CV_ARRAY or value.kind == ComptimeValueKind.CV_TUPLE:
             let extra_start = ct_build_value_tree_list(pool, intern, value.extra_start, value.extra_count, node, extras)
             if extra_start < 0:
                 return 0
             let out_kind = if value.kind == ComptimeValueKind.CV_ARRAY: NodeKind.NK_ARRAY_LIT else: NodeKind.NK_TUPLE
-            return pool.add_node(out_kind, pool.get_start(node as NodeId), pool.get_end(node as NodeId), extra_start, value.extra_count, 0) as i32
+            return pool.add_node(out_kind, pool.get_start(node as NodeId), pool.get_end(node as NodeId), extra_start, value.extra_count as i32, 0) as i32
         if value.kind == ComptimeValueKind.CV_RANGE:
             let start_node = pool.ct_build_int_lit(node, value.data0)
             let end_node = pool.ct_build_int_lit(node, value.data1)
-            return pool.add_node(NodeKind.NK_RANGE, pool.get_start(node as NodeId), pool.get_end(node as NodeId), start_node, end_node, value.extra_start) as i32
+            return pool.add_node(NodeKind.NK_RANGE, pool.get_start(node as NodeId), pool.get_end(node as NodeId), start_node, end_node, value.extra_start as i32) as i32
         if value.kind == ComptimeValueKind.CV_STRUCT:
             let resolved = resolve_alias(value.type_id as TypeId)
             if get_type_kind(resolved) != TypeKind.TY_STRUCT:

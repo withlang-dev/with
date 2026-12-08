@@ -282,7 +282,7 @@ type ComptimeEvaluator ephemeral {
     slot_muts: List[i32],
     slot_alloc_ids: List[i32],
     slot_type_ids: List[i32],
-    scope_starts: List[i32],
+    scope_starts: List[isize],
     loop_labels: List[i32],
     extra_values: List[ComptimeValue],
     arena_allocs: List[ComptimeArenaAlloc],
@@ -1808,7 +1808,7 @@ impl ComptimeEvaluator:
             fail(node, "missing field '" ++ field_name ++ "' while constructing comptime struct")
             return comptime_value_invalid()
         let field_type = sema.type_reflection_field_type(owner_type, field_index)
-        comptime_value_list(field_type, extra_values.len() as i32, 0)
+        comptime_value_list(field_type, extra_values.len(), 0)
 
     mut fn unsupported_default_value(type_id: i32, node: i32) -> ComptimeValue:
         fail(node, "implicit default return for " ++ sema.type_name(type_id) ++ " is not comptime-evaluable yet")
@@ -1849,7 +1849,7 @@ impl ComptimeEvaluator:
         if kind == TypeKind.TY_ARRAY:
             let elem_type = sema.get_type_d0(resolved)
             let elem_count = sema.get_type_d1(resolved)
-            let start = extra_values.len() as i32
+            let start = extra_values.len()
             for _ in 0..elem_count:
                 let elem_value = default_value_for_type(elem_type, node)
                 if elem_value.kind == ComptimeValueKind.CV_INVALID:
@@ -1859,7 +1859,7 @@ impl ComptimeEvaluator:
         if kind == TypeKind.TY_TUPLE:
             let elem_start = sema.get_type_d0(resolved)
             let elem_count = sema.get_type_d1(resolved)
-            let start = extra_values.len() as i32
+            let start = extra_values.len()
             for i in 0..elem_count:
                 let elem_type: i32 = sema.type_extra[(elem_start + i)]
                 let elem_value = default_value_for_type(elem_type, node)
@@ -1870,11 +1870,11 @@ impl ComptimeEvaluator:
         if kind == TypeKind.TY_GENERIC_INST:
             let sg = sema.std_generic_of(resolved as i32)
             if sg == StdGeneric.Option:
-                return comptime_value_enum(resolved as i32, sema.syms.none, extra_values.len() as i32, 0)
+                return comptime_value_enum(resolved as i32, sema.syms.none, extra_values.len(), 0)
             if sg == StdGeneric.List:
-                return comptime_value_list(resolved as i32, extra_values.len() as i32, 0)
+                return comptime_value_list(resolved as i32, extra_values.len(), 0)
             if sg == StdGeneric.HashMap:
-                return comptime_value_map(resolved as i32, extra_values.len() as i32, 0)
+                return comptime_value_map(resolved as i32, extra_values.len(), 0)
             if sg == StdGeneric.HashSet:
                 return comptime_value_set(resolved as i32, extra_pos(), 0)
             let arg_count = sema.get_generic_inst_arg_count(resolved as i32)
@@ -1883,7 +1883,7 @@ impl ComptimeEvaluator:
                 let ok_value = default_value_for_type(ok_type, node)
                 if ok_value.kind == ComptimeValueKind.CV_INVALID:
                     return ok_value
-                let start = extra_values.len() as i32
+                let start = extra_values.len()
                 extra_values.push(ok_value)
                 return comptime_value_enum(resolved as i32, sema.syms.ok, start, 1)
         unsupported_default_value(resolved as i32, node)
@@ -1957,7 +1957,7 @@ impl ComptimeEvaluator:
         let package_type = named_type_id("Package", node)
         if package_type == 0:
             return comptime_value_invalid()
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(comptime_value_str(record.package_name))
         extra_values.push(comptime_value_str(record.package_version))
         comptime_value_struct(package_type, start, 2)
@@ -1975,7 +1975,7 @@ impl ComptimeEvaluator:
         let generated_sources = empty_list_for_field(build_type, "generated_sources", node)
         if generated_sources.kind == ComptimeValueKind.CV_INVALID:
             return generated_sources
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(package)
         extra_values.push(comptime_value_str(""))
         extra_values.push(targets)
@@ -1996,7 +1996,7 @@ impl ComptimeEvaluator:
         let link_libs = empty_list_for_field(options_type, "link_libs", node)
         if include_paths.kind == ComptimeValueKind.CV_INVALID or defines.kind == ComptimeValueKind.CV_INVALID or link_libs.kind == ComptimeValueKind.CV_INVALID:
             return comptime_value_invalid()
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(comptime_value_str(""))
         extra_values.push(comptime_value_str(""))
         extra_values.push(comptime_value_int(output_kind_type, 0))
@@ -2023,7 +2023,7 @@ impl ComptimeEvaluator:
         let exclude_basenames = empty_list_for_field(options_type, "exclude_basenames", node)
         if include_paths.kind == ComptimeValueKind.CV_INVALID or forced_includes.kind == ComptimeValueKind.CV_INVALID or defines.kind == ComptimeValueKind.CV_INVALID or exclude_basenames.kind == ComptimeValueKind.CV_INVALID:
             return comptime_value_invalid()
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(comptime_value_str(""))
         extra_values.push(comptime_value_str(""))
         extra_values.push(include_paths)
@@ -2111,7 +2111,7 @@ impl ComptimeEvaluator:
         1
 
     mut fn push_scope() -> Unit:
-        scope_starts.push(slot_syms.len() as i32)
+        scope_starts.push(slot_syms.len())
 
     fn extra_pos() -> i32:
         let n = extra_values.len()
@@ -2140,7 +2140,7 @@ impl ComptimeEvaluator:
         slot_alloc_ids.push(0)
         slot_type_ids.push(0)
 
-    mut fn update_slot_value(idx: i32, value: ComptimeValue) -> Unit:
+    mut fn update_slot_value(idx: isize, value: ComptimeValue):
         let slot_index = idx as i64
         let alloc_id = slot_alloc_ids[idx]
         let slot_ty = slot_type_ids[idx]
@@ -2149,7 +2149,7 @@ impl ComptimeEvaluator:
         with slot_values.slot(slot_index) as mut slot:
             slot.set(value)
 
-    mut fn read_slot_value(idx: i32, node: i32) -> ComptimeControl:
+    mut fn read_slot_value(idx: isize, node: i32) -> ComptimeControl:
         let alloc_id = slot_alloc_ids[idx]
         if alloc_id > 0 and slot_type_ids[idx] != 0:
             return arena_load_value(alloc_id, 0, slot_type_ids[idx], node)
@@ -2528,7 +2528,7 @@ impl ComptimeEvaluator:
             return arena_load_value(alloc_id, index * es, elem_ty, node)
         comptime_control_value(extra_value_at(list_val.extra_start + index as i32))
 
-    mut fn ensure_local_slot_arena(idx: i32, hint_ty: i32, node: i32) -> i32:
+    mut fn ensure_local_slot_arena(idx: isize, hint_ty: i32, node: i32) -> i32:
         if slot_alloc_ids[idx] > 0:
             return slot_alloc_ids[idx]
         var ty = hint_ty
@@ -2950,8 +2950,8 @@ impl ComptimeEvaluator:
             return true
         require_process_capture_path_allowed(record, stderr_path, method, node)
 
-    fn lookup_slot_index(sym: i32) -> i32:
-        var i = slot_syms.len() as i32 - 1
+    fn lookup_slot_index(sym: i32) -> isize:
+        var i = slot_syms.len() - 1
         while i >= 0:
             if slot_syms[i] == sym:
                 return i
@@ -3001,7 +3001,7 @@ impl ComptimeEvaluator:
         let field_index = struct_field_index(base_value.type_id, field_sym)
         if field_index < 0:
             return fail(node, "unknown comptime struct field")
-        let new_start = extra_values.len() as i32
+        let new_start = extra_values.len()
         for fi in 0..base_value.extra_count:
             if fi == field_index:
                 extra_values.push(comptime_value_clone(value))
@@ -3095,16 +3095,16 @@ impl ComptimeEvaluator:
             return binding_sym(ast.get_data0(node as NodeId))
         0
 
-    mut fn copy_extra_slice(start: i32, count: i32) -> i32:
-        let new_start = extra_values.len() as i32
+    mut fn copy_extra_slice(start: isize, count: isize) -> isize:
+        let new_start = extra_values.len()
         for i in 0..count:
             extra_values.push(extra_value_at((start + i)))
         new_start
 
-    mut fn copy_list_snapshot(value: &ComptimeValue) -> i32:
+    mut fn copy_list_snapshot(value: &ComptimeValue) -> isize:
         copy_extra_slice(value.extra_start, value.extra_count)
 
-    mut fn copy_map_snapshot(value: &ComptimeValue) -> i32:
+    mut fn copy_map_snapshot(value: &ComptimeValue) -> isize:
         copy_extra_slice(value.extra_start, value.extra_count * 2)
 
     mut fn rebind_collection_receiver(recv_node: i32, value: ComptimeValue, node: i32) -> ComptimeControl:
@@ -3201,7 +3201,7 @@ impl ComptimeEvaluator:
     // buffer — only after a move, which Sema has already checked, so the
     // source header is dead.
     mut fn empty_string_builder_value(type_id: i32, capacity: i64) -> ComptimeValue:
-        let id = builders.len() as i32
+        let id = builders.len()
         builders.push(StringBuilder.with_capacity(capacity))
         comptime_value_string_builder(type_id, id, 0)
 
@@ -3708,11 +3708,11 @@ impl ComptimeEvaluator:
     mut fn eval_type_fields_array(type_id: i32) -> ComptimeControl:
         let field_count = sema.type_reflection_field_count(type_id)
         let array_tid = sema.ensure_exact_type(TypeKind.TY_ARRAY, sema.ty_field_info as i32, field_count, 0) as i32
-        let arr_start = extra_values.len() as i32
+        let arr_start = extra_values.len()
         let payload_start = arr_start + field_count
         let payload_values: List[ComptimeValue] = []
         for fi in 0..field_count:
-            let row_start = payload_start + payload_values.len() as i32
+            let row_start = payload_start + payload_values.len()
             extra_values.push(comptime_value_struct(sema.ty_field_info as i32, row_start, 5))
             let field_sym = sema.type_reflection_field_name(type_id, fi)
             let field_tid = sema.type_reflection_field_type(type_id, fi)
@@ -3728,11 +3728,11 @@ impl ComptimeEvaluator:
     mut fn eval_type_variants_array(type_id: i32) -> ComptimeControl:
         let variant_count = sema.type_reflection_variant_count(type_id)
         let array_tid = sema.ensure_exact_type(TypeKind.TY_ARRAY, sema.ty_variant_info as i32, variant_count, 0) as i32
-        let arr_start = extra_values.len() as i32
+        let arr_start = extra_values.len()
         let payload_start = arr_start + variant_count
         let payload_values: List[ComptimeValue] = []
         for vi in 0..variant_count:
-            let row_start = payload_start + payload_values.len() as i32
+            let row_start = payload_start + payload_values.len()
             extra_values.push(comptime_value_struct(sema.ty_variant_info as i32, row_start, 4))
             let variant_sym = sema.type_reflection_variant_name(type_id, vi)
             let payload_count = sema.type_reflection_variant_payload_count(type_id, vi)
@@ -3761,7 +3761,7 @@ impl ComptimeEvaluator:
             // is not yet known here; the binding's annotation is.
             return fail(node, "collection.new() has no element type here: comptime folding runs before Sema types the uses, so write the binding's type (`var v: " ++ sema.type_name(resolved) ++ "[…] = …`)")
         let type_name = sema.type_name(result_type)
-        let empty_start = extra_values.len() as i32
+        let empty_start = extra_values.len()
         if comptime_type_name_has_base(type_name, "List"):
             return comptime_control_value(comptime_value_list(result_type, empty_start, 0))
         if comptime_type_name_has_base(type_name, "HashMap"):
@@ -3810,7 +3810,7 @@ impl ComptimeEvaluator:
             if pop_opt_tid == 0:
                 return fail(node, "List[u8].pop() needs a resolved Option type in comptime")
             if recv_value.text.len() <= 0:
-                return comptime_control_value(comptime_value_enum(pop_opt_tid, sema.syms.none, extra_values.len() as i32, 0))
+                return comptime_control_value(comptime_value_enum(pop_opt_tid, sema.syms.none, extra_values.len(), 0))
             let last_byte = recv_value.text[recv_value.text.len() - 1] as i32
             if reserve_string_bytes(node, recv_value.text.len() - 1) == 0:
                 return comptime_control_error()
@@ -3819,7 +3819,7 @@ impl ComptimeEvaluator:
             let rebind = rebind_collection_receiver(recv_node, updated, node)
             if rebind.kind != ComptimeControlKind.CTL_VALUE:
                 return rebind
-            let some_start = extra_values.len() as i32
+            let some_start = extra_values.len()
             extra_values.push(comptime_value_int(sema.ty_u8 as i32, last_byte))
             return comptime_control_value(comptime_value_enum(pop_opt_tid, sema.syms.some, some_start, 1))
         if method == "clear":
@@ -4403,10 +4403,10 @@ impl ComptimeEvaluator:
             if sep_signal.value.kind != ComptimeValueKind.CV_STR:
                 return fail(node, "str.split() separator must be a string")
             let pieces = text.split(sep_signal.value.text)
-            let start = extra_values.len() as i32
+            let start = extra_values.len()
             for piece in pieces:
                 extra_values.push(comptime_value_str(piece))
-            return comptime_control_value(comptime_value_list(node_type_or(node, 0), start, pieces.len() as i32))
+            return comptime_control_value(comptime_value_list(node_type_or(node, 0), start, pieces.len()))
         if method == "clone":
             if arg_count != 0:
                 return fail(node, "str.clone() takes no arguments")
@@ -4516,7 +4516,7 @@ impl ComptimeEvaluator:
         var recv_value = comptime_value_clone(recv_value0)
         var recv_ty = recv_value.type_id
         if recv_ty == 0 and recv_value.kind == ComptimeValueKind.CV_REF and recv_value.extra_count > 0:
-            recv_ty = sema.ensure_exact_type(TypeKind.TY_REF, recv_value.extra_count, 0, 0) as i32
+            recv_ty = sema.ensure_exact_type(TypeKind.TY_REF, recv_value.extra_count as i32, 0, 0) as i32
             recv_value.type_id = recv_ty
 
         // Check if this method is reached via implicit observing `.iter()`
@@ -4933,7 +4933,7 @@ impl ComptimeEvaluator:
             if arg_signal.kind != ComptimeControlKind.CTL_VALUE:
                 return arg_signal
             values.push(move arg_signal.value)
-        let payload_start = extra_values.len() as i32
+        let payload_start = extra_values.len()
         for v in values.into_iter():
             extra_values.push(v)
         comptime_control_value(comptime_value_enum(enum_type, resolved_variant, payload_start, arg_count))
@@ -4951,7 +4951,7 @@ impl ComptimeEvaluator:
             if arg_signal.kind != ComptimeControlKind.CTL_VALUE:
                 return arg_signal
             values.push(move arg_signal.value)
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         for value in values:
             extra_values.push(comptime_value_clone(value))
         comptime_control_value(comptime_value_tuple(0, start, arg_count))
@@ -5026,16 +5026,16 @@ impl ComptimeEvaluator:
         if list_type == 0:
             fail(node, "string vector result type is unknown")
             return comptime_value_invalid()
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         for value in values:
             extra_values.push(comptime_value_str(value))
-        comptime_value_list(list_type, start, values.len() as i32)
+        comptime_value_list(list_type, start, values.len())
 
     mut fn str_list_value_with_type(list_type: i32, values: &List[str]) -> ComptimeValue:
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         for value in values:
             extra_values.push(comptime_value_str(value))
-        comptime_value_list(list_type, start, values.len() as i32)
+        comptime_value_list(list_type, start, values.len())
 
     fn struct_field_value_by_name(value: &ComptimeValue, field_name: &str) -> ComptimeValue:
         if value.kind != ComptimeValueKind.CV_STRUCT:
@@ -5083,7 +5083,7 @@ impl ComptimeEvaluator:
             if name.kind != ComptimeValueKind.CV_STR or env_value.kind != ComptimeValueKind.CV_STR:
                 fail(node, "ProcessEnv vars must contain string name/value fields")
                 return comptime_value_invalid()
-        let saved_start = extra_values.len() as i32
+        let saved_start = extra_values.len()
         let tool_token = with_getenv_str("WITH_TOOL_CAPABILITY_TOKEN") ++ ""
         let action_name = with_getenv_str("WITH_BUILD_ACTION_NAME") ++ ""
         let _clear_tool_token = with_setenv_str("WITH_TOOL_CAPABILITY_TOKEN", "")
@@ -5105,7 +5105,7 @@ impl ComptimeEvaluator:
         let env_type = named_type_id("ProcessEnv", node)
         if env_type == 0:
             return comptime_value_invalid()
-        let saved_start = extra_values.len() as i32
+        let saved_start = extra_values.len()
         extra_values.push(comptime_value_str("WITH_TOOL_CAPABILITY_TOKEN"))
         extra_values.push(comptime_value_str(with_getenv_str("WITH_TOOL_CAPABILITY_TOKEN") ++ ""))
         extra_values.push(comptime_value_str("WITH_BUILD_ACTION_NAME"))
@@ -5129,7 +5129,7 @@ impl ComptimeEvaluator:
         let result_type = named_type_id("ToolProcessResult", node)
         if result_type == 0:
             return comptime_control_error()
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, rc))
         extra_values.push(comptime_value_str(with_fs_read_file(stdout_path)))
         extra_values.push(comptime_value_str(with_fs_read_file(stderr_path)))
@@ -5231,15 +5231,15 @@ impl ComptimeEvaluator:
         let artifact_list_type = artifact_list.type_id
         var artifacts = artifact_list
         if rc == 0 and artifact_path.len() > 0:
-            let artifact_start = extra_values.len() as i32
+            let artifact_start = extra_values.len()
             extra_values.push(comptime_value_int(artifact_kind_type, artifact_kind))
             extra_values.push(comptime_value_str(artifact_path))
             let artifact = comptime_value_struct(artifact_type, artifact_start, 2)
-            let list_start = extra_values.len() as i32
+            let list_start = extra_values.len()
             extra_values.push(artifact)
             artifacts = comptime_value_list(artifact_list_type, list_start, 1)
 
-        let result_start = extra_values.len() as i32
+        let result_start = extra_values.len()
         extra_values.push(comptime_value_int(build_status_type, (not (rc == 0)) as i32))
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, rc))
         extra_values.push(comptime_value_str(workspace_name))
@@ -5274,7 +5274,7 @@ fn comptime_line_column_for_offset(text: &str, offset: i32) -> ComptimeLineColum
     var line: i32 = 0
     var column: i32 = 0
     var i = 0
-    let clamped = if offset < 0: 0 else if offset > text.len() as i32: text.len() as i32 else: offset
+    let clamped: isize = if offset < 0: 0 else if offset > text.len(): text.len() else: offset
     while i < clamped:
         if text[i] == 10:
             line = line + 1
@@ -5289,7 +5289,7 @@ impl ComptimeEvaluator:
         let span_type = named_type_id("SourceSpan", node)
         if span_type == 0:
             return comptime_value_invalid()
-        let span_start = extra_values.len() as i32
+        let span_start = extra_values.len()
         extra_values.push(comptime_value_str(file))
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, start))
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, end))
@@ -5325,7 +5325,7 @@ impl ComptimeEvaluator:
         let notes = empty_list_for_field(decl_type, "notes", node)
         if notes.kind == ComptimeValueKind.CV_INVALID:
             return notes
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, 1))
         extra_values.push(comptime_value_int(kind_type, s.decl_kind))
         extra_values.push(comptime_value_str(s.module_name))
@@ -5354,10 +5354,10 @@ impl ComptimeEvaluator:
             if summary.kind == ComptimeValueKind.CV_INVALID:
                 return summary
             summaries.push(summary)
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         for summarie in summaries:
             extra_values.push(comptime_value_clone(summarie))
-        let decls = comptime_value_list(list_type, start, summaries.len() as i32)
+        let decls = comptime_value_list(list_type, start, summaries.len())
         let payloads = []
         payloads.push(decls)
         compiler_message_value("Typechecked", payloads, node)
@@ -5413,10 +5413,10 @@ impl ComptimeEvaluator:
         if not sema.variant_lookup.contains(variant_sym):
             fail(node, "missing enum variant '" ++ enum_name ++ "." ++ variant_name ++ "'")
             return comptime_value_invalid()
-        let payload_start = extra_values.len() as i32
+        let payload_start = extra_values.len()
         for payload in payloads:
             extra_values.push(comptime_value_clone(payload))
-        comptime_value_enum(enum_type, variant_sym, payload_start, payloads.len() as i32)
+        comptime_value_enum(enum_type, variant_sym, payload_start, payloads.len())
 
     mut fn compiler_message_value(variant_name: &str, payloads: &List[ComptimeValue], node: i32) -> ComptimeValue:
         enum_payload_value("CompilerMessage", variant_name, payloads, node)
@@ -5456,7 +5456,7 @@ impl ComptimeEvaluator:
         let outputs_value = str_list_value_with_type(outputs.type_id, command.outputs)
         if env_value.kind == ComptimeValueKind.CV_INVALID:
             return comptime_value_invalid()
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(comptime_value_str(command.linker))
         extra_values.push(args_value)
         extra_values.push(comptime_value_str(command.cwd))
@@ -5472,14 +5472,14 @@ impl ComptimeEvaluator:
         let items: List[ComptimeValue] = []
         for value in values:
             let item = value
-            let field_start = extra_values.len() as i32
+            let field_start = extra_values.len()
             extra_values.push(comptime_value_str(item.name))
             extra_values.push(comptime_value_str(item.value))
             items.push(comptime_value_struct(env_type, field_start, 2))
-        let list_start = extra_values.len() as i32
+        let list_start = extra_values.len()
         for item in items:
             extra_values.push(comptime_value_clone(item))
-        comptime_value_list(list_type, list_start, items.len() as i32)
+        comptime_value_list(list_type, list_start, items.len())
 
     mut fn link_command_str_field(value: &ComptimeValue, name: &str, node: i32) -> str:
         let field = struct_field_value_by_name(value, name)
@@ -5602,7 +5602,7 @@ impl ComptimeEvaluator:
         let span_type = named_type_id("SourceSpan", node)
         if span_type == 0:
             return comptime_value_invalid()
-        let span_start = extra_values.len() as i32
+        let span_start = extra_values.len()
         extra_values.push(comptime_value_str(""))
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, -1))
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, -1))
@@ -5619,7 +5619,7 @@ impl ComptimeEvaluator:
         let envelope_type = named_type_id("CompilerMessageEnvelope", node)
         if envelope_type == 0:
             return comptime_value_invalid()
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(comptime_value_str(workspace_name))
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, generation))
         extra_values.push(message)
@@ -6071,7 +6071,7 @@ impl ComptimeEvaluator:
         let source_type = named_type_id("GeneratedSource", node)
         if source_type == 0:
             return comptime_control_error()
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         extra_values.push(comptime_value_str(path))
         extra_values.push(comptime_value_str(contents))
         comptime_control_value(comptime_value_struct(source_type, start, 2))
@@ -6443,8 +6443,8 @@ impl ComptimeEvaluator:
                 let status: i32 = 0
                 let text = with_fs_read_file_status(resolved, &raw mut status as *mut i32)
                 if status != 0:
-                    return comptime_control_value(comptime_value_enum(opt_tid, sema.syms.none, extra_values.len() as i32, 0))
-                let some_start = extra_values.len() as i32
+                    return comptime_control_value(comptime_value_enum(opt_tid, sema.syms.none, extra_values.len(), 0))
+                let some_start = extra_values.len()
                 extra_values.push(comptime_value_str(text))
                 return comptime_control_value(comptime_value_enum(opt_tid, sema.syms.some, some_start, 1))
             if method == "read_binary":
@@ -7241,7 +7241,7 @@ impl ComptimeEvaluator:
             if elem_signal.kind != ComptimeControlKind.CTL_VALUE:
                 return elem_signal
             elems.push(move elem_signal.value)
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         for elem in elems.into_iter():
             push_extra_value(elem)
         // #2760: Sema owns what the brackets built (D113: a List unless a
@@ -7273,7 +7273,7 @@ impl ComptimeEvaluator:
             if elem_signal.kind != ComptimeControlKind.CTL_VALUE:
                 return elem_signal
             elems.push(move elem_signal.value)
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         for elem in elems.into_iter():
             push_extra_value(elem)
         comptime_control_value(comptime_value_tuple(node_type_or(node, 0), start, count))
@@ -7324,7 +7324,7 @@ impl ComptimeEvaluator:
             init_syms.push(field_sym)
             init_values.push(move field_signal.value)
 
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         for fi in 0..field_total:
             let field_sym = sema.type_reflection_field_name(type_id, fi)
             var found = -1
@@ -7468,7 +7468,7 @@ impl ComptimeEvaluator:
                 values.push(move arg_signal.value)
             // Pushed after every payload is evaluated: a nested value's own
             // extras must not interleave with this variant's.
-            let start = extra_values.len() as i32
+            let start = extra_values.len()
             for v in values.into_iter():
                 extra_values.push(v)
             var res_enum_tid = node_type_or(node, enum_tid)
@@ -8479,7 +8479,7 @@ impl ComptimeEvaluator:
             bind_value(ast.get_data0(pat as NodeId), comptime_value_share(value), 0)
             return match_pattern(ast.get_data1(pat as NodeId), value, node)
         if kind == NodeKind.NK_PAT_OR:
-            let start = slot_syms.len() as i32
+            let start = slot_syms.len()
             let extra_start = ast.get_data0(pat as NodeId)
             let count = ast.get_data1(pat as NodeId)
             for i in 0..count:
@@ -8516,12 +8516,12 @@ impl ComptimeEvaluator:
                     let rest_name = ast.get_data0(elem_pat as NodeId)
                     if rest_name != 0:
                         let covered = value.extra_count - (count - 1)
-                        let start = extra_values.len() as i32
+                        let start = extra_values.len()
                         for ci in 0..covered:
                             push_extra_value(extra_value_at((value.extra_start + rest + ci)))
                         bind_value(rest_name, comptime_value_tuple(node_type_or(elem_pat, 0), start, covered), 0)
                     continue
-                let si = ast.tuple_pattern_subject_index(pat, i, value.extra_count)
+                let si = ast.tuple_pattern_subject_index(pat, i, value.extra_count as i32)
                 let elem_value = extra_value_at((value.extra_start + si))
                 if match_pattern(elem_pat, elem_value, node) == false:
                     return false
@@ -8859,8 +8859,8 @@ impl ComptimeEvaluator:
         var done = eval_comprehension_clause(node, 0, start_state)
         if done.signal.kind != ComptimeControlKind.CTL_VALUE:
             return move done.signal
-        let count = done.elems.len() as i32
-        let start = extra_values.len() as i32
+        let count = done.elems.len()
+        let start = extra_values.len()
         let elems = move done.elems
         for elem in elems.into_iter():
             push_extra_value(elem)
@@ -9520,7 +9520,7 @@ impl ComptimeEvaluator:
             let arg_nodes: List[i32] = []
             for arg_value in arg_values:
                 arg_types.push(comptime_value_semantic_type(arg_value))
-            let ret_ty = sema.check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, arg_values.len() as i32, node)
+            let ret_ty = sema.check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, arg_values.len(), node)
             let checked = sema.resolved_call_sigs.get(node)
             if ret_ty != 0 and checked.is_some():
                 concrete_sig = checked.unwrap()
@@ -9928,7 +9928,7 @@ impl ComptimeEvaluator:
                     return comptime_control_error()
                 store_workspace_record(workspace_ids[i], record)
             results.push(result)
-        let start = extra_values.len() as i32
+        let start = extra_values.len()
         for result in results:
             extra_values.push(comptime_value_clone(result))
         comptime_control_value(comptime_value_list(result_type, start, workspaces.extra_count))

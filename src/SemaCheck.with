@@ -31085,7 +31085,7 @@ impl Sema:
         param_offset: i32,
         eff_arg_types: &List[i32],
         arg_nodes: &List[i32],
-        arg_count: i32,
+        arg_count: isize,
         tp_start: i32,
         tp_count: i32,
         extra_tp_start: i32,
@@ -31104,7 +31104,7 @@ impl Sema:
             let arg_ty = out_arg_types[ai]
             if arg_ty == 0:
                 continue
-            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi)
+            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi as i32)
             if info.kind == 0:
                 continue
             let trait_name = if info.kind == 1: "Iter" else: "Gen"
@@ -31251,7 +31251,7 @@ impl Sema:
     // type parameter or `impl Iter`/`impl Gen` parameter on `fn_node`.
     fn tp_mentioned_in_iter_gen_param_bounds(fn_node: i32, param_start: i32, param_count: i32, tp_start: i32, tp_count: i32, tp_sym: i32) -> bool:
         for pi in 0..param_count:
-            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi)
+            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi as i32)
             if info.kind != 0 and info.elem_node != 0 and type_node_mentions_sym(info.elem_node, tp_sym):
                 return true
         false
@@ -36065,7 +36065,7 @@ impl Sema:
     // signature, then record any D22 adjustment demanded by that signature.
     // Keeping this after selection prevents Copy-ness from choosing a generic
     // overload or changing its substitutions.
-    mut fn check_selected_generic_call_args(fn_sym: i32, sig_idx: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: i32, call_node: i32):
+    mut fn check_selected_generic_call_args(fn_sym: i32, sig_idx: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: isize, call_node: i32):
         if sig_idx < 0:
             return
         facade_note_callback_method_sig(fn_sym, sig_idx)
@@ -36081,8 +36081,8 @@ impl Sema:
             if ai < arg_nodes.len():
                 // The selected concrete signature participates in the same
                 // transitive effect graph as ordinary and method calls.
-                record_effect_edge(sig_idx, ai, arg_nodes[ai])
-                check_closure_arg_against_param(arg_nodes[ai], fn_sym, sig_idx, ai, call_node)
+                record_effect_edge(sig_idx, ai as i32, arg_nodes[ai])
+                check_closure_arg_against_param(arg_nodes[ai], fn_sym, sig_idx, ai as i32, call_node)
             let expected_ty = sig_param_type(sig_idx, ai)
             var actual_ty: i32 = arg_types[ai]
             if expected_ty == 0 or actual_ty == 0:
@@ -36649,7 +36649,7 @@ impl Sema:
                 put_generic_subst(result_only_syms[i], completed, arg_nd)
         true
 
-    mut fn check_generic_call(fn_sym: i32, fn_node: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: i32, call_node: i32) -> i32:
+    mut fn check_generic_call(fn_sym: i32, fn_node: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: isize, call_node: i32) -> i32:
         let meta = ast.find_fn_meta(fn_node as NodeId)
         if meta < 0:
             if arg_count > 0:
