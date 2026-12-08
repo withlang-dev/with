@@ -857,7 +857,7 @@ impl SnapReader:
             let c_body = dbc_clones[dbci]
             let c_fn = dbc_fns[dbci]
             let c_key = (c_impl as i64) * 4294967296 + c_orig as i64
-            st.default_body_clone_index.insert(c_key, dbci as i32)
+            st.default_body_clone_index.insert(c_key, dbci)
             st.default_body_clone_impls.push(c_impl)
             st.default_body_clone_origins.push(c_orig)
             st.default_body_clones.push(c_body)

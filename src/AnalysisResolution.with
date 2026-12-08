@@ -46,7 +46,7 @@ use std.collections.Minted
 
 fn resolution_line(source: &str, offset: i32):
     var line: i32 = 1
-    let stop = if offset < source.len() as i32: offset else: source.len() as i32
+    let stop: isize = if offset < source.len(): offset else: source.len()
     for i in 0..stop:
         if source[i] == '\n': line = line + 1
     line
@@ -273,13 +273,14 @@ fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir
     let span_keys: List[i64] = []
     let span_end_keys: List[i64] = []
     let span_bodies: List[i32] = []
-    for bi in 0..mir_mod.bodies.len() as i32:
+    for bi in 0..mir_mod.bodies.len():
+        let bi_i32 = bi as i32
         let body = &mir_mod.bodies[bi]
         for ci in 0..body.call_ast_nodes.len():
             let node = body.call_ast_nodes[ci]
-            if node > 0: lowered_nodes.insert(node, bi)
+            if node > 0: lowered_nodes.insert(node, bi_i32)
         for ei in 0..body.elided_call_nodes.len():
-            elided_nodes.insert(body.elided_call_nodes[ei], bi)
+            elided_nodes.insert(body.elided_call_nodes[ei], bi_i32)
         if body.lowering_failed != 0: continue
         let sema_sym = resolution_sema_sym(sema, pool, body.fn_sym)
         if sema_sym == 0: continue
@@ -290,7 +291,7 @@ fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir
         let file = sema.ast.file(decl_node as NodeId) as i32
         span_keys.push(resolution_span_key(file, sema.ast.get_start(decl_node as NodeId)))
         span_end_keys.push(resolution_span_key(file, sema.ast.get_end(decl_node as NodeId)))
-        span_bodies.push(bi)
+        span_bodies.push(bi_i32)
     let order = resolution_sorted_by_key(span_keys)
     // prefix_max_end[i]: the greatest end key among order[0..=i], so the
     // backward walk from a binary-search hit stops as soon as no earlier

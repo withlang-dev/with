@@ -46,7 +46,7 @@ type MirMoveStateSnapshot {
     moved_values: List[i32],
     drop_kinds: List[i32],
     field_base_locals: List[i32],
-    field_path_starts: List[i32],
+    field_path_starts: List[isize],
     field_path_counts: List[i32],
     field_path_kinds: List[i32],
     field_path_syms: List[i32],
@@ -57,11 +57,17 @@ type MirMoveStateSnapshot {
 // so it is framed like one of lower_if's branches (#1363).
 type MirLazyArmFrame {
     move_state: MirMoveStateSnapshot,
-    temp_frame: i32,
+    temp_frame: isize,
 }
 
 fn mir_clone_i32_list(values: &List[i32]):
     let out: List[i32] = []
+    for value in values:
+        out.push(value)
+    out
+
+fn mir_clone_isize_list(values: &List[isize]):
+    let out = []
     for value in values:
         out.push(value)
     out
@@ -107,9 +113,9 @@ type LoopInfo {
     continue_bb: i32,
     break_bb: i32,
     result_place: i32,
-    break_drop_depth: i32,
-    break_defer_depth: i32,
-    break_scope_depth: i32,
+    break_drop_depth: isize,
+    break_defer_depth: isize,
+    break_scope_depth: isize,
 }
 impl Copy for LoopInfo
 
@@ -125,16 +131,16 @@ type MirBuilder ephemeral {
     // Drop scope stack (flat storage + per-scope start offsets).
     drop_local_ids: List[i32],
     drop_kinds: List[i32],
-    drop_scope_starts: List[i32],
+    drop_scope_starts: List[isize],
     moved_value_local_ids: List[i32],
     moved_field_base_locals: List[i32],
-    moved_field_path_starts: List[i32],
+    moved_field_path_starts: List[isize],
     moved_field_path_counts: List[i32],
     moved_field_path_kinds: List[i32],
     moved_field_path_syms: List[i32],
     stmt_temp_locals: List[i32],
-    stmt_temp_drop_depths: List[i32],
-    stmt_temp_starts: List[i32],
+    stmt_temp_drop_depths: List[isize],
+    stmt_temp_starts: List[isize],
     pending_reset_locals: List[i32],
     // Per entry (#2570: a reset is emitted only once the move has
     // happened): the move operand that empties the local, whether the move
@@ -150,16 +156,16 @@ type MirBuilder ephemeral {
     // Per statement frame: the body's statement count, block count and
     // current block when the frame opened (the marks above read the
     // innermost frame's, since a consume may follow its statement).
-    stmt_frame_stmt_starts: List[i32],
+    stmt_frame_stmt_starts: List[isize],
     stmt_frame_bb_starts: List[i32],
     stmt_frame_cur_bbs: List[i32],
     // The drops an unwind emitted for a not-yet-moved local (statement
     // ids): drops on another path, never the awaited move.
-    unwind_drop_stmt_ids: HashSet[i32, Minted],
+    unwind_drop_stmt_ids: HashSet[isize, Minted],
     // #719: per-statement-frame snapshots of the pending-reset stacks.
-    stmt_reset_starts: List[i32],
-    stmt_reset_field_starts: List[i32],
-    stmt_reset_temp_starts: List[i32],
+    stmt_reset_starts: List[isize],
+    stmt_reset_field_starts: List[isize],
+    stmt_reset_temp_starts: List[isize],
     // Field-place niche (Slice E): a conditionally-moved Drop-bearing field place
     // and its sema type, blanked at the branch/statement boundary so the owner's
     // guarded per-field drop skips it — the field analogue of pending_reset_locals.
@@ -210,7 +216,7 @@ type MirBuilder ephemeral {
     // back into the capacity it left (push).
     pattern_take_log: List[i32],
     // (move-log mark, take-log mark) pairs, one per arm whose pattern runs.
-    take_log_marks: List[i32],
+    take_log_marks: List[isize],
     with_cleanup_guard_locals: List[i32],
     with_cleanup_payload_locals: List[i32],
     with_cleanup_method_syms: List[i32],
@@ -224,7 +230,7 @@ type MirBuilder ephemeral {
     bind_prev_text_local: List[i32],
     bind_by_sym: HashMap[i32, i32, Minted],
     bind_by_text: HashMap[str, i32],
-    bind_scope_starts: List[i32],
+    bind_scope_starts: List[isize],
     // A global's proxy local, for the whole body: a global first touched
     // inside a block keeps one proxy (D52, #3086), never a scope-dropped one
     // per block.
@@ -234,21 +240,21 @@ type MirBuilder ephemeral {
     alias_syms: List[i32],
     alias_places: List[i32],
     alias_types: List[i32],
-    alias_scope_starts: List[i32],
+    alias_scope_starts: List[isize],
 
     // Defer/errdefer stacks (body AST nodes).
     defer_nodes: List[i32],
-    defer_scope_starts: List[i32],
+    defer_scope_starts: List[isize],
     errdefer_nodes: List[i32],
-    errdefer_scope_starts: List[i32],
+    errdefer_scope_starts: List[isize],
 
     // Structured control target stack.
     loop_continue_bbs: List[i32],
     loop_break_bbs: List[i32],
     loop_result_places: List[i32],
-    loop_break_drop_depths: List[i32],
-    loop_break_defer_depths: List[i32],
-    loop_break_scope_depths: List[i32],
+    loop_break_drop_depths: List[isize],
+    loop_break_defer_depths: List[isize],
+    loop_break_scope_depths: List[isize],
     loop_labels: List[i32],
     loop_target_kinds: List[i32],
 
@@ -256,9 +262,9 @@ type MirBuilder ephemeral {
     // gotos can branch before the label statement is lowered.
     goto_label_syms: List[i32],
     goto_label_bbs: List[i32],
-    goto_label_scope_depths: List[i32],
-    goto_label_drop_depths: List[i32],
-    goto_label_defer_depths: List[i32],
+    goto_label_scope_depths: List[isize],
+    goto_label_drop_depths: List[isize],
+    goto_label_defer_depths: List[isize],
     goto_label_defined: List[i32],
     // Whether a goto targets the label; a target this body never defines
     // is a phase bug (verify_goto_labels).
@@ -578,14 +584,14 @@ impl MirBuilder:
         let target = if resolved != 0 and sema.fn_decl_node_for_suspend(resolved) != 0: resolved else: constant
         sema.call_target_may_suspend(target)
 
-    mut fn push_scope() -> Unit:
+    mut fn push_scope():
         if with_getenv_str("WITH_TRACE_SCOPES").len() > 0:
             with_eprint(f"[scope] push depth={drop_scope_starts.len()} bb={cur_bb as i32}")
-        drop_scope_starts.push(drop_local_ids.len() as i32)
-        bind_scope_starts.push(bind_syms.len() as i32)
-        alias_scope_starts.push(alias_syms.len() as i32)
-        defer_scope_starts.push(defer_nodes.len() as i32)
-        errdefer_scope_starts.push(errdefer_nodes.len() as i32)
+        drop_scope_starts.push(drop_local_ids.len())
+        bind_scope_starts.push(bind_syms.len())
+        alias_scope_starts.push(alias_syms.len())
+        defer_scope_starts.push(defer_nodes.len())
+        errdefer_scope_starts.push(errdefer_nodes.len())
 
     mut fn schedule_drop(local_id: i32, drop_kind: i32):
         if drop_kind_owns_value(drop_kind):
@@ -614,8 +620,8 @@ impl MirBuilder:
         with_cleanup_mono_syms.push(mono_sym)
         schedule_drop(guard_local, drop_kind)
 
-    fn with_cleanup_index_for_guard(guard_local: i32) -> i32:
-        var i = with_cleanup_guard_locals.len() as i32 - 1
+    fn with_cleanup_index_for_guard(guard_local: i32) -> isize:
+        var i = with_cleanup_guard_locals.len() - 1
         while i >= 0:
             if with_cleanup_guard_locals[i] == guard_local:
                 return i
@@ -717,7 +723,7 @@ impl MirBuilder:
             moved_values: mir_clone_i32_list(moved_value_local_ids),
             drop_kinds: mir_clone_i32_list(drop_kinds),
             field_base_locals: mir_clone_i32_list(moved_field_base_locals),
-            field_path_starts: mir_clone_i32_list(moved_field_path_starts),
+            field_path_starts: mir_clone_isize_list(moved_field_path_starts),
             field_path_counts: mir_clone_i32_list(moved_field_path_counts),
             field_path_kinds: mir_clone_i32_list(moved_field_path_kinds),
             field_path_syms: mir_clone_i32_list(moved_field_path_syms),
@@ -732,7 +738,7 @@ impl MirBuilder:
             if i < drop_kinds.len():
                 drop_kinds[i] = snapshot.drop_kinds[i]
         moved_field_base_locals = mir_clone_i32_list(snapshot.field_base_locals)
-        moved_field_path_starts = mir_clone_i32_list(snapshot.field_path_starts)
+        moved_field_path_starts = mir_clone_isize_list(snapshot.field_path_starts)
         moved_field_path_counts = mir_clone_i32_list(snapshot.field_path_counts)
         moved_field_path_kinds = mir_clone_i32_list(snapshot.field_path_kinds)
         moved_field_path_syms = mir_clone_i32_list(snapshot.field_path_syms)
@@ -841,7 +847,7 @@ impl MirBuilder:
             return true
         local_has_scheduled_value_drop(local)
 
-    fn moved_field_path_matches(idx: i32, base_local: i32, path_start: i32, path_count: i32) -> bool:
+    fn moved_field_path_matches(idx: isize, base_local: i32, path_start: i32, path_count: i32) -> bool:
         if idx < 0 or idx >= moved_field_base_locals.len():
             return false
         if moved_field_base_locals[idx] != base_local:
@@ -856,7 +862,7 @@ impl MirBuilder:
                 return false
         true
 
-    fn moved_field_path_has_prefix(idx: i32, base_local: i32, path_start: i32, path_count: i32) -> bool:
+    fn moved_field_path_has_prefix(idx: isize, base_local: i32, path_start: i32, path_count: i32) -> bool:
         if idx < 0 or idx >= moved_field_base_locals.len():
             return false
         if moved_field_base_locals[idx] != base_local:
@@ -885,7 +891,7 @@ impl MirBuilder:
         let base_local = place_base_local(place)
         let path_start = body.place_proj_starts[place]
         for i in 0..moved_field_base_locals.len():
-            if moved_field_path_matches(i as i32, base_local, path_start, path_count):
+            if moved_field_path_matches(i, base_local, path_start, path_count):
                 return true
         false
 
@@ -901,11 +907,11 @@ impl MirBuilder:
             let stored_count = moved_field_path_counts[i]
             if stored_count <= path_count:
                 continue
-            if path_count == 0 or moved_field_path_has_prefix(i as i32, base_local, path_start, path_count):
+            if path_count == 0 or moved_field_path_has_prefix(i, base_local, path_start, path_count):
                 return true
         false
 
-    mut fn mark_place_field_moved(place: i32) -> Unit:
+    mut fn mark_place_field_moved(place: i32):
         let path_count = place_field_projection_count(place)
         if path_count <= 0:
             return
@@ -914,9 +920,9 @@ impl MirBuilder:
             return
         let path_start: i32 = body.place_proj_starts[place]
         for i in 0..moved_field_base_locals.len():
-            if moved_field_path_matches(i as i32, base_local, path_start, path_count):
+            if moved_field_path_matches(i, base_local, path_start, path_count):
                 return
-        let stored_start = moved_field_path_syms.len() as i32
+        let stored_start = moved_field_path_syms.len()
         for pi in 0..path_count:
             moved_field_path_kinds.push(body.proj_kinds[(path_start + pi)])
             moved_field_path_syms.push(body.proj_d0[(path_start + pi)])
@@ -924,7 +930,7 @@ impl MirBuilder:
         moved_field_path_starts.push(stored_start)
         moved_field_path_counts.push(path_count)
 
-    mut fn remove_moved_field_entry(idx: i32) -> Unit:
+    mut fn remove_moved_field_entry(idx: isize):
         let last = moved_field_base_locals.len() - 1
         if idx < 0 or idx > last:
             return
@@ -936,14 +942,14 @@ impl MirBuilder:
         moved_field_path_starts.pop()
         moved_field_path_counts.pop()
 
-    mut fn clear_moved_fields_for_local(local_id: i32) -> Unit:
-        var i = moved_field_base_locals.len() as i32 - 1
+    mut fn clear_moved_fields_for_local(local_id: i32):
+        var i = moved_field_base_locals.len() - 1
         while i >= 0:
             if moved_field_base_locals[i] == local_id:
                 remove_moved_field_entry(i)
             i = i - 1
 
-    mut fn clear_moved_fields_for_place(place: i32) -> Unit:
+    mut fn clear_moved_fields_for_place(place: i32):
         let path_count = place_field_projection_count(place)
         if path_count < 0:
             return
@@ -952,7 +958,7 @@ impl MirBuilder:
             clear_moved_fields_for_local(base_local)
             return
         let path_start: i32 = body.place_proj_starts[place]
-        var i = moved_field_base_locals.len() as i32 - 1
+        var i = moved_field_base_locals.len() - 1
         while i >= 0:
             if moved_field_path_has_prefix(i, base_local, path_start, path_count):
                 remove_moved_field_entry(i)
@@ -962,7 +968,7 @@ impl MirBuilder:
     // Once flushed, the field already holds the zero sentinel, so dropping it
     // later is a safe guarded no-op while skipping its drop leaks any value
     // written through a call or exclusive borrow.
-    fn moved_field_entry_is_pending_reset(idx: i32) -> bool:
+    fn moved_field_entry_is_pending_reset(idx: isize) -> bool:
         let base_local = moved_field_base_locals[idx]
         let path_count = moved_field_path_counts[idx]
         for fplace in pending_reset_field_places:
@@ -1099,9 +1105,9 @@ impl MirBuilder:
         let origin = pool.intern(f"drop#{stmt_id} {origin_kind} {place_text}")
         body.push_stmt(cur_bb, StmtKind.Drop, place, origin, span)
 
-    mut fn push_stmt_temp_frame() -> i32:
-        let depth = stmt_temp_starts.len() as i32
-        stmt_temp_starts.push(stmt_temp_locals.len() as i32)
+    mut fn push_stmt_temp_frame() -> isize:
+        let depth = stmt_temp_starts.len()
+        stmt_temp_starts.push(stmt_temp_locals.len())
         stmt_frame_stmt_starts.push(body.stmt_count())
         stmt_frame_bb_starts.push(body.block_count())
         stmt_frame_cur_bbs.push(cur_bb as i32)
@@ -1109,9 +1115,9 @@ impl MirBuilder:
         // resets ITS OWN statement queues. Flushing from 0 drained the enclosing
         // expression's pending resets — e.g. a struct literal that already
         // consumed field 0 — blanking a value a later field still reads.
-        stmt_reset_starts.push(pending_reset_locals.len() as i32)
-        stmt_reset_field_starts.push(pending_reset_field_places.len() as i32)
-        stmt_reset_temp_starts.push(pending_move_temp_locals.len() as i32)
+        stmt_reset_starts.push(pending_reset_locals.len())
+        stmt_reset_field_starts.push(pending_reset_field_places.len())
+        stmt_reset_temp_starts.push(pending_move_temp_locals.len())
         depth
 
     fn stmt_temp_needs_drop(type_id: i32) -> bool:
@@ -1152,12 +1158,12 @@ impl MirBuilder:
         if stmt_temp_needs_drop(type_id) == false:
             return
         stmt_temp_locals.push(local_id)
-        stmt_temp_drop_depths.push(drop_local_ids.len() as i32)
+        stmt_temp_drop_depths.push(drop_local_ids.len())
 
     // The statement-temp slot that owns `local_id`, or -1 (the slot
     // cancel_stmt_temp_for_local would retire).
-    fn stmt_temp_slot_for_local(local_id: i32) -> i32:
-        var i = stmt_temp_locals.len() as i32 - 1
+    fn stmt_temp_slot_for_local(local_id: i32) -> isize:
+        var i = stmt_temp_locals.len() - 1
         while i >= 0:
             if stmt_temp_locals[i] == local_id:
                 return i
@@ -1166,8 +1172,8 @@ impl MirBuilder:
 
     // The scheduled value-drop slot of `local_id`, or -1 (the slot
     // cancel_scheduled_value_drop_for_local would retire).
-    fn scheduled_value_drop_slot_for_local(local_id: i32) -> i32:
-        var i = drop_local_ids.len() as i32 - 1
+    fn scheduled_value_drop_slot_for_local(local_id: i32) -> isize:
+        var i = drop_local_ids.len() - 1
         while i >= 0:
             if drop_local_ids[i] == local_id and drop_kind_owns_value(drop_kinds[i]):
                 return i
@@ -1446,11 +1452,11 @@ impl MirBuilder:
                 alias_syms[cap_ai] = 0
             cap_ai = cap_ai - 1
 
-    mut fn flush_stmt_temp_frame() -> Unit:
+    mut fn flush_stmt_temp_frame():
         if stmt_temp_starts.len() == 0:
             return
         let frame_idx = stmt_temp_starts.len() - 1
-        let start: i32 = stmt_temp_starts[frame_idx]
+        let start = stmt_temp_starts[frame_idx]
         var i = stmt_temp_locals.len() - 1
         while i >= start:
             let local_id: i32 = stmt_temp_locals[i]
@@ -1464,9 +1470,9 @@ impl MirBuilder:
         stmt_frame_stmt_starts.pop()
         stmt_frame_bb_starts.pop()
         stmt_frame_cur_bbs.pop()
-        var reset_start: i32 = 0
-        var reset_field_start: i32 = 0
-        var reset_temp_start: i32 = 0
+        var reset_start: isize = 0
+        var reset_field_start: isize = 0
+        var reset_temp_start: isize = 0
         if stmt_reset_starts.len() > 0:
             reset_start = stmt_reset_starts[(stmt_reset_starts.len() - 1)]
             reset_field_start = stmt_reset_field_starts[(stmt_reset_field_starts.len() - 1)]
@@ -1603,7 +1609,7 @@ impl MirBuilder:
             body.push_stmt(cur_bb, StmtKind.Assign, fplace, frval, 0)
             fri = fri + 1
 
-    mut fn finish_stmt_temp_frame(frame_depth: i32) -> Unit:
+    mut fn finish_stmt_temp_frame(frame_depth: isize):
         while stmt_temp_starts.len() > frame_depth:
             flush_stmt_temp_frame()
 
@@ -1724,7 +1730,7 @@ impl MirBuilder:
             with_eprint(f"[scope] pop depth={drop_scope_starts.len() - 1} bb={cur_bb as i32}")
 
         let scope_idx = drop_scope_starts.len() - 1
-        let drop_start: i32 = drop_scope_starts[scope_idx]
+        let drop_start = drop_scope_starts[scope_idx]
         var i = drop_local_ids.len() - 1
         while i >= drop_start:
             emit_drop_entry(drop_local_ids[i], drop_kinds[i])
@@ -1738,7 +1744,7 @@ impl MirBuilder:
         errdefer_scope_starts.pop()
 
         let bind_start = bind_scope_starts[scope_idx]
-        pop_bind_to(bind_start as isize)
+        pop_bind_to(bind_start)
         bind_scope_starts.pop()
 
         let alias_start = alias_scope_starts[scope_idx]
@@ -1775,7 +1781,7 @@ impl MirBuilder:
                 defer_nodes.push(ran.remove(ran.len() - 1))
             i = i - 1
 
-    mut fn emit_drops_for_range(start: i32, end: isize):
+    mut fn emit_drops_for_range(start: isize, end: isize):
         var i = end - 1
         while i >= start:
             emit_drop_entry(drop_local_ids[i], drop_kinds[i])
@@ -1793,12 +1799,12 @@ impl MirBuilder:
         var lowest_drop_start = drop_local_ids.len()
         var lowest_defer_start = defer_nodes.len()
         while scope_idx >= target.break_scope_depth:
-            let defer_start: i32 = defer_scope_starts[scope_idx]
+            let defer_start = defer_scope_starts[scope_idx]
             let defer_end = if scope_idx + 1 < defer_scope_starts.len(): defer_scope_starts[(scope_idx + 1)] else: defer_nodes.len()
             lowest_defer_start = defer_start
             emit_defers_for_range(defer_start, defer_end)
 
-            let drop_start: i32 = drop_scope_starts[scope_idx]
+            let drop_start = drop_scope_starts[scope_idx]
             let drop_end = if scope_idx + 1 < drop_scope_starts.len(): drop_scope_starts[(scope_idx + 1)] else: drop_local_ids.len()
             lowest_drop_start = drop_start
             emit_drops_for_range(drop_start, drop_end)
@@ -1825,7 +1831,7 @@ impl MirBuilder:
         var i = drop_local_ids.len() - 1
         var temp = stmt_temp_locals.len() - 1
         while temp >= 0:
-            let depth: i32 = stmt_temp_drop_depths[temp]
+            let depth = stmt_temp_drop_depths[temp]
             while i >= depth:
                 emit_drop_entry(drop_local_ids[i], drop_kinds[i])
                 i -= 1
@@ -1838,7 +1844,7 @@ impl MirBuilder:
             i = i - 1
         for si in drop_start..body.stmt_count():
             if body.stmt_kinds[si] == StmtKind.Drop:
-                unwind_drop_stmt_ids.insert(si as i32)
+                unwind_drop_stmt_ids.insert(si)
 
     mut fn emit_defers_for_return(): emit_defers_for_range(0, defer_nodes.len())
 
@@ -1848,13 +1854,13 @@ impl MirBuilder:
             emit_deferred_body(errdefer_nodes[i])
             i = i - 1
 
-    mut fn push_control_target(label: i32, target_kind: i32, continue_bb: i32, break_bb: i32, result_place: i32) -> Unit:
+    mut fn push_control_target(label: i32, target_kind: i32, continue_bb: i32, break_bb: i32, result_place: i32):
         loop_continue_bbs.push(continue_bb)
         loop_break_bbs.push(break_bb)
         loop_result_places.push(result_place)
-        loop_break_drop_depths.push(drop_local_ids.len() as i32)
-        loop_break_defer_depths.push(defer_nodes.len() as i32)
-        loop_break_scope_depths.push(drop_scope_starts.len() as i32)
+        loop_break_drop_depths.push(drop_local_ids.len())
+        loop_break_defer_depths.push(defer_nodes.len())
+        loop_break_scope_depths.push(drop_scope_starts.len())
         loop_labels.push(label)
         loop_target_kinds.push(target_kind)
 
@@ -1908,7 +1914,7 @@ impl MirBuilder:
             i = i + 1
         -1
 
-    mut fn ensure_goto_label(label: i32, scope_depth: i32) -> isize:
+    mut fn ensure_goto_label(label: i32, scope_depth: isize) -> isize:
         let existing = find_goto_label_index(label)
         if existing >= 0:
             if scope_depth >= 0 and goto_label_scope_depths[existing] < 0:
@@ -1924,7 +1930,7 @@ impl MirBuilder:
         goto_label_jumped.push(0)
         goto_label_syms.len() - 1
 
-    mut fn collect_goto_label_depths(node: i32, scope_depth: i32):
+    mut fn collect_goto_label_depths(node: i32, scope_depth: isize):
         if node == 0:
             return
         let kind = ast.kind(node as NodeId)
@@ -2072,11 +2078,11 @@ impl MirBuilder:
             return
 
     mut fn define_goto_label(label: i32) -> i32:
-        let idx = ensure_goto_label(label, drop_scope_starts.len() as i32)
+        let idx = ensure_goto_label(label, drop_scope_starts.len())
         let bb: i32 = goto_label_bbs[idx]
-        goto_label_drop_depths[idx] = drop_local_ids.len() as i32
-        goto_label_defer_depths[idx] = defer_nodes.len() as i32
-        goto_label_scope_depths[idx] = drop_scope_starts.len() as i32
+        goto_label_drop_depths[idx] = drop_local_ids.len()
+        goto_label_defer_depths[idx] = defer_nodes.len()
+        goto_label_scope_depths[idx] = drop_scope_starts.len()
         goto_label_defined[idx] = 1
         if cur_bb != bb and body.term_kind(cur_bb) == TermKind.TK_UNREACHABLE:
             terminate(TermKind.TK_GOTO, bb, 0, 0, 0)
@@ -2098,13 +2104,13 @@ impl MirBuilder:
                 break_defer_depth: goto_label_defer_depths[idx],
                 break_scope_depth: goto_label_scope_depths[idx],
             }
-        var scope_depth: i32 = goto_label_scope_depths[idx]
+        var scope_depth = goto_label_scope_depths[idx]
         if scope_depth < 0:
-            scope_depth = drop_scope_starts.len() as i32
-        var drop_depth = drop_local_ids.len() as i32
+            scope_depth = drop_scope_starts.len()
+        var drop_depth = drop_local_ids.len()
         if scope_depth < drop_scope_starts.len():
             drop_depth = drop_scope_starts[scope_depth]
-        var defer_depth = defer_nodes.len() as i32
+        var defer_depth = defer_nodes.len()
         if scope_depth < defer_scope_starts.len():
             defer_depth = defer_scope_starts[scope_depth]
         LoopInfo {
@@ -3786,7 +3792,7 @@ impl MirBuilder:
         let entry_opt = sema.debug_fmt_index.get(resolved)
         if entry_opt.is_none():
             sema_phase_bug(f"BUG: `:?` reached MIR for type {resolved} with no registered formatter (D61)")
-        let entry: i32 = entry_opt.unwrap()
+        let entry = entry_opt.unwrap()
         let fn_sym: i32 = sema.debug_fmt_fns[entry]
         let sig: i32 = sema.debug_fmt_sigs[entry]
         let mono: i32 = sema.debug_fmt_monos[entry]
@@ -3851,7 +3857,7 @@ impl MirBuilder:
         if sema.debug_fmt_transparent_owner(resolved):
             // A Box, Rc or Arc is transparent, like a view: it formats the
             // value it holds, read through the library's as_ref (`&T`).
-            let entry: i32 = sema.debug_fmt_index.get(resolved).unwrap()
+            let entry = sema.debug_fmt_index.get(resolved).unwrap()
             let accessor: i32 = sema.debug_fmt_aux_fns[entry]
             let accessor_sig: i32 = sema.debug_fmt_aux_sigs[entry]
             let accessor_mono: i32 = sema.debug_fmt_aux_monos[entry]
@@ -4022,7 +4028,7 @@ impl MirBuilder:
     // library's HashSet.debug_form_of (Sema bound it as the entry's aux
     // method) orders and joins the texts.
     mut fn lower_debug_set(buf_op: i32, set_place: i32, resolved: i32):
-        let entry: i32 = sema.debug_fmt_index.get(resolved).unwrap()
+        let entry = sema.debug_fmt_index.get(resolved).unwrap()
         let join_fn: i32 = sema.debug_fmt_aux_fns[entry]
         let join_sig: i32 = sema.debug_fmt_aux_sigs[entry]
         if join_fn == 0 or join_sig < 0:
@@ -6186,8 +6192,8 @@ impl MirBuilder:
         var place = lower_expr_place(base_expr)
         let probe_ty = place_local_type(place)
         if sema.autoderef_step_counts.contains(base_expr):
-            let rec_start: i32 = sema.autoderef_step_starts.get(base_expr).unwrap()
-            let rec_count: i32 = sema.autoderef_step_counts.get(base_expr).unwrap()
+            let rec_start = sema.autoderef_step_starts.get(base_expr).unwrap()
+            let rec_count = sema.autoderef_step_counts.get(base_expr).unwrap()
             var steps_compatible = true
             if rec_count > 0 and probe_ty > 0 and probe_ty != sema.ty_void as i32:
                 let step_fn0 = sema.autoderef_step_fns[rec_start]
@@ -6287,8 +6293,8 @@ impl MirBuilder:
         var current_ty = expr_type(expr)
         if not sema.autoderef_step_counts.contains(expr):
             return place
-        let start: i32 = sema.autoderef_step_starts.get(expr).unwrap()
-        let count: i32 = sema.autoderef_step_counts.get(expr).unwrap()
+        let start = sema.autoderef_step_starts.get(expr).unwrap()
+        let count = sema.autoderef_step_counts.get(expr).unwrap()
         var first_step = 0
         // A D27 index has semantic type &T but lower_expr_place already lands
         // directly on its physical T slot. Sema's first builtin ref-deref step
@@ -7936,7 +7942,7 @@ impl MirBuilder:
         let root = place_base_local(place)
         if root < 0 or drop_scope_starts.len() == 0:
             return result
-        let drop_start: i32 = drop_scope_starts[(drop_scope_starts.len() - 1)]
+        let drop_start = drop_scope_starts[(drop_scope_starts.len() - 1)]
         var dropped = false
         for di in drop_start..drop_local_ids.len():
             if drop_local_ids[di] == root:
@@ -8990,7 +8996,7 @@ impl MirBuilder:
             else if not copy_is_bits(q_ty):
                 child.schedule_drop(p_local, DropKind.DK_VALUE)
             param_locals.push(p_local)
-        child.body.n_params = child.body.anonymous_capture_count + param_count
+        child.body.n_params = (child.body.anonymous_capture_count + param_count) as i32
         child.expected_type = ret_ty
 
         let frame = child.push_stmt_temp_frame()
@@ -9091,7 +9097,7 @@ impl MirBuilder:
         child.push_scope()
         // The body's own labels; a goto to any other label of the function
         // leaves the closure (lower_goto).
-        child.collect_goto_label_depths(body_expr, child.drop_scope_starts.len() as i32)
+        child.collect_goto_label_depths(body_expr, child.drop_scope_starts.len())
         let item_place = child.place_for_local(item_local)
         child.bind_for_element_or_skip(for_node, pat_or_sym, item_place, elem_ty, body_expr, more_bb, true)
         let body_frame = child.push_stmt_temp_frame()
@@ -9250,7 +9256,7 @@ impl MirBuilder:
 
     // The gen-loop closure's element parameter, after all its captures.
     mut fn add_gen_loop_item(elem_ty: i32, key_node: i32) -> i32:
-        let capture_count = body.anonymous_capture_sources.len() as i32
+        let capture_count = body.anonymous_capture_sources.len()
         body.anonymous_capture_count = capture_count
         let item_local = body.new_local(elem_ty, 1, pool.intern(f"$genloop_item${key_node}"), 1)
         body.n_params = (capture_count + 1) as i32
@@ -11030,18 +11036,18 @@ impl MirBuilder:
     mut fn lower_gen_loop_label_exit(label: i32, kind: i32) -> i32:
         if gen_loop_flag_local < 0:
             sema_phase_bug(f"BUG: break/continue/goto has no target in this body (label sym {label}, exit kind {kind})")
-        var exit: i32 = -1
+        var exit: isize = -1
         for ei in 0..gen_loop_exit_labels.len():
             if gen_loop_exit_labels[ei] == label and gen_loop_exit_kinds[ei] == kind:
-                exit = ei as i32
+                exit = ei
         if exit < 0:
-            exit = gen_loop_exit_labels.len() as i32
+            exit = gen_loop_exit_labels.len()
             gen_loop_exit_labels.push(label)
             gen_loop_exit_kinds.push(kind)
         emit_pending_resets_since(0, 0, 0)
         emit_defers_for_return()
         emit_drops_for_return()
-        terminate_fn_return(GEN_LOOP_LABEL_BASE + exit)
+        terminate_fn_return(GEN_LOOP_LABEL_BASE + exit as i32)
         let after_exit = new_block()
         switch_to(after_exit)
         unit_operand()
@@ -11999,7 +12005,7 @@ impl MirBuilder:
 
     // The take log's length when the move log had `move_log_start` entries:
     // each arm records its move-log mark; the take log is marked alongside.
-    fn take_log_mark_for(move_log_start: isize) -> i32:
+    fn take_log_mark_for(move_log_start: isize) -> isize:
         var k = take_log_marks.len() - 2
         while k >= 0:
             if take_log_marks[k] == move_log_start: return take_log_marks[k + 1]
@@ -13043,9 +13049,9 @@ impl MirBuilder:
             // path leaving the match — dropping uninitialized garbage when a
             // different arm was taken (memory corruption for Drop-typed payloads).
             push_scope()
-            let move_log_start = pattern_move_log.len() as i32
+            let move_log_start = pattern_move_log.len()
             take_log_marks.push(move_log_start)
-            take_log_marks.push(pattern_take_log.len() as i32)
+            take_log_marks.push(pattern_take_log.len())
             lower_pattern(pat_node, scrutinee_place)
             pattern_subject_observed = saved_observed
             field_move_in_branch = field_move_in_branch + 1
@@ -13076,7 +13082,7 @@ impl MirBuilder:
                 // next arm would bind the blank.
                 restore_pattern_moves(move_log_start)
                 let gscope_idx = drop_scope_starts.len() - 1
-                let gdrop_start: i32 = drop_scope_starts[gscope_idx]
+                let gdrop_start = drop_scope_starts[gscope_idx]
                 emit_drops_for_range(gdrop_start, drop_local_ids.len())
                 terminate(TermKind.TK_GOTO, fail_bb, 0, 0, 0)
                 switch_to(guard_pass_bb)
@@ -13379,14 +13385,14 @@ impl MirBuilder:
         let args: List[i32] = []
         // The condition is false on this path.
         args.push(lower_bool_lit(0))
-        for i in 1..arg_nodes.len() as i32:
+        for i in 1..arg_nodes.len():
             let arg_node = arg_nodes[i]
             if arg_node <= 0:
                 sema_phase_bug(f"BUG: precondition form operand {i} is missing: node={node}")
             if arg_defaults[i]:
-                args.push(lower_default_call_arg(arg_node, node, sig_idx, 0, i))
+                args.push(lower_default_call_arg(arg_node, node, sig_idx, 0, i as i32))
             else:
-                args.push(lower_call_arg(arg_node, sig_idx, 0, i, form_sym))
+                args.push(lower_call_arg(arg_node, sig_idx, 0, i as i32, form_sym))
         let args_id = body.new_call_args(args)
         body.set_call_ast_node(args_id, node)
         record_call_contract(args_id, node, sig_idx)
@@ -14245,7 +14251,7 @@ impl MirBuilder:
             return lower_d139_carrier_convert(owned_op, adjustment.owned_value_type, adjustment.target_type, span)
         lower_value_cast(owned_op, adjustment.owned_value_type, adjustment.target_type, span)
 
-    fn contextual_join_arm_index_for_role(join_node: i32, role: i32) -> i32:
+    fn contextual_join_arm_index_for_role(join_node: i32, role: i32) -> isize:
         if has_contextual_join_decision(join_node) == 0:
             return -1
         let decision = contextual_join_decision(join_node)
@@ -14305,8 +14311,8 @@ impl MirBuilder:
             return -1
         if sema.autoderef_step_counts.contains(arg_node):
             let place = lower_recorded_autoderef_place(arg_node)
-            let start: i32 = sema.autoderef_step_starts.get(arg_node).unwrap()
-            let count: i32 = sema.autoderef_step_counts.get(arg_node).unwrap()
+            let start = sema.autoderef_step_starts.get(arg_node).unwrap()
+            let count = sema.autoderef_step_counts.get(arg_node).unwrap()
             var final_ty = expr_type(arg_node)
             if count > 0:
                 final_ty = sema.autoderef_step_tys[(start + count - 1)]
@@ -17346,7 +17352,7 @@ impl MirBuilder:
     // captured as that local; one that names a place without a local of its
     // own (an alias: a view binding of an element or field) is captured
     // through a reference to the place, which the closure dereferences.
-    mut fn closure_capture_source(sym: i32, node: i32, index: i32) -> ClosureCaptureSource:
+    mut fn closure_capture_source(sym: i32, node: i32, index: isize) -> ClosureCaptureSource:
         let local = lookup_local(sym)
         if local >= 0:
             return ClosureCaptureSource { local, capture_ty: local_type(local), value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
@@ -17463,7 +17469,7 @@ impl MirBuilder:
         child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
         child.body.anonymous_type = ty
-        child.body.anonymous_capture_count = captures.len() as i32
+        child.body.anonymous_capture_count = captures.len()
         child.body.local_type_ids[0] = ret_ty
         child.push_scope()
         for ci in 0..captures.len():
@@ -20624,7 +20630,7 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
 
     builder.push_scope()
     let body_expr = shape.body
-    builder.collect_goto_label_depths(body_expr, builder.drop_scope_starts.len() as i32)
+    builder.collect_goto_label_depths(body_expr, builder.drop_scope_starts.len())
 
     // Parameters: locals 1..n
     if shape.has_params:
@@ -20792,7 +20798,7 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
     owned_builder.body = mir_mark_last_use_holds(owned_builder.sema, move owned_builder.body)
     mir_prove_function_cow_uniqueness(owned_builder.sema, move owned_builder.body, move owned_builder.anonymous_bodies)
 
-fn lower_fn_clause_dispatcher(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, group: i32) -> MirBody:
+fn lower_fn_clause_dispatcher(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, group: isize) -> MirBody:
     let dispatch_sym = sema.fn_clause_group_name(group)
     let sig_idx = sema.get_sig(dispatch_sym)
     let dispatch_body_sym = mir_symbol_for_pool(sema, pool, dispatch_sym)
@@ -21164,13 +21170,14 @@ impl MirModule:
                 let arg_count = body.call_arg_counts[ci]
                 if sema.sig_get_param_count(sig_idx) != arg_count:
                     sema_phase_bug(f"BUG: generic call argument/signature mismatch: body={body.fn_sym} call={ci} args={arg_count} params={sema.sig_get_param_count(sig_idx)}")
-        for tid in 1..sema.type_kinds.len() as i32:
-            if not sema.concrete_drop_sigs.contains(tid):
+        for tid in 1..sema.type_kinds.len():
+            let tid_i32 = tid as i32
+            if not sema.concrete_drop_sigs.contains(tid_i32):
                 continue
-            if not sema.concrete_drop_mono_syms.contains(tid):
+            if not sema.concrete_drop_mono_syms.contains(tid_i32):
                 sema_phase_bug(f"BUG: concrete generic Drop contract lacks a mono symbol: type={tid}")
-            let sig_idx = sema.concrete_drop_sigs.get(tid).unwrap()
-            let mono_sym = sema.concrete_drop_mono_syms.get(tid).unwrap()
+            let sig_idx = sema.concrete_drop_sigs.get(tid_i32).unwrap()
+            let mono_sym = sema.concrete_drop_mono_syms.get(tid_i32).unwrap()
             if sig_idx < 0 or sig_idx >= sema.sig_names.len() or sema.sig_names[sig_idx] != mono_sym:
                 sema_phase_bug(f"BUG: concrete generic Drop signature/symbol mismatch: type={tid} sig={sig_idx} mono={mono_sym}")
             if sema.sig_get_param_count(sig_idx) != 1 or sema.sig_receiver_mode(sig_idx) != ReceiverMode.Move:
@@ -21398,10 +21405,10 @@ fn lower_opt_unwrap_expect_method_body(builder_in: MirBuilder, intrinsic: MirInt
 fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPool, specialization: i32) -> ConcreteSpecializationLowerResult:
     let fn_node: i32 = sema.concrete_specialization_nodes[specialization]
     let mono_sym: i32 = sema.concrete_specialization_syms[specialization]
-    let subst_start: i32 = sema.concrete_specialization_subst_starts[specialization]
-    let subst_count: i32 = sema.concrete_specialization_subst_counts[specialization]
-    let param_start: i32 = sema.concrete_specialization_param_starts[specialization]
-    let param_count: i32 = sema.concrete_specialization_param_counts[specialization]
+    let subst_start = sema.concrete_specialization_subst_starts[specialization]
+    let subst_count = sema.concrete_specialization_subst_counts[specialization]
+    let param_start = sema.concrete_specialization_param_starts[specialization]
+    let param_count = sema.concrete_specialization_param_counts[specialization]
     let subst_syms: List[i32] = []
     let subst_types: List[i32] = []
     let concrete_params: List[i32] = []
@@ -21589,7 +21596,7 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
         if ast_pool.kind(impl_node as NodeId) != NodeKind.NK_IMPL_DECL or ast_pool.get_data2(impl_node as NodeId) == 0: continue
         let trait_idx = sema.trait_idx_for_impl(impl_node)
         if trait_idx < 0: continue
-        let first: i32 = sema.trait_method_starts[trait_idx]
+        let first = sema.trait_method_starts[trait_idx]
         let count: i32 = sema.trait_method_counts[trait_idx]
         for method_idx in first..first + count:
             let trait_body: i32 = sema.trait_method_default_bodies[method_idx]
@@ -23586,14 +23593,14 @@ fn tailrec_verify_recursive_edges(sema: &Sema, node: i32, scc: &List[i32], in_ta
     tailrec_no_violation()
 
 impl MirModule:
-    fn body_reaches(start_idx: i32, target_idx: i32) -> bool:
+    fn body_reaches(start_idx: isize, target_idx: isize) -> bool:
         if start_idx == target_idx:
             return true
         let body_count = body_count()
         let visited: List[i32] = []
         for _ in 0..body_count:
             visited.push(0)
-        let stack: List[i32] = []
+        let stack: List[isize] = []
         stack.push(start_idx)
         while stack.len() > 0:
             let idx = stack.remove(stack.len() - 1)
@@ -23623,7 +23630,7 @@ impl MirModule:
         let body_count = body_count()
         for idx in 0..body_count:
             if body_reaches(start_idx, idx) and body_reaches(idx, start_idx):
-                members.push(idx)
+                members.push(idx as i32)
         members
 
     mut fn mark_tailrec_scc_edges(scc: &List[i32]):

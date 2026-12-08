@@ -47,7 +47,7 @@ impl Codegen:
         let tp_count = pool.get_extra(pos)
         let tp_start_ast = pool.get_extra(pos + 1)
         pos = pos + 2
-        let tp_flat_start = trait_tp_flat_syms.len() as i32
+        let tp_flat_start = trait_tp_flat_syms.len()
         trait_tp_starts.insert(name_sym, tp_flat_start)
         trait_tp_counts.insert(name_sym, tp_count)
         var tp_pos = tp_start_ast
@@ -61,7 +61,7 @@ impl Codegen:
         // corrupting every method after the first.
         let method_count = pool.trait_method_count(trait_node as NodeId)
 
-        let method_start = trait_method_names.len() as i32
+        let method_start = trait_method_names.len()
         let ptr_ty = wl_ptr_type(context)
         let vtable_fields: List[i64] = []
 
@@ -101,7 +101,7 @@ impl Codegen:
         if collected != ast_val:
             analysis_fail(f"trait table {trait_name} index={trait_idx} method={method_idx}: {label}={collected} AST={ast_val}")
 
-    mut fn audit_trait_method_row(trait_name: &str, trait_node: i32, trait_idx: i32, method_start: i32, method_idx: i32):
+    mut fn audit_trait_method_row(trait_name: &str, trait_node: i32, trait_idx: i32, method_start: isize, method_idx: i32):
         let row = method_start + method_idx
         let nid = trait_node as NodeId
         audit_trait_method_field(trait_name, trait_idx, method_idx, "name", trait_method_names[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_NAME))
@@ -194,7 +194,7 @@ impl Codegen:
             fact.parent = trait_node
             fact.node = trait_node
             fact.symbol = trait_sym
-            fact.index = collected_start
+            fact.index = collected_start as i32
             fact.flags = 256
             fact.name = with_str_clone_ref(trait_name)
             fact.detail = f"trait-table methods={collected_count} ast-methods={ast_method_count} vtable-slots={vtable_slots}"
@@ -426,7 +426,7 @@ impl Codegen:
 
         wrapper_fn
 
-    mut fn generate_default_trait_method_for_impl_ext(impl_type_sym: i32, method_idx: i32, trait_sym: i32, impl_node: i32):
+    mut fn generate_default_trait_method_for_impl_ext(impl_type_sym: i32, method_idx: isize, trait_sym: i32, impl_node: i32):
         // Set up trait type param bindings before generating the method.
         // #691: scope the extra bindings by remembering lengths and popping
         // back — never by moving the vec headers out and back (the moved-out
@@ -442,7 +442,7 @@ impl Codegen:
             let tp_count_opt = trait_tp_counts.get(trait_sym)
             if tp_count_opt.is_some():
                 let tp_count: i32 = tp_count_opt.unwrap()
-                let tp_start: i32 = trait_tp_starts.get(trait_sym).unwrap()
+                let tp_start = trait_tp_starts.get(trait_sym).unwrap()
                 // Try to bind from explicit trait type args (impl Trait[i32] for Type)
                 let tta_idx = pool.find_impl_trait_type_args(impl_node as NodeId)
                 if tta_idx >= 0:
@@ -472,7 +472,7 @@ impl Codegen:
             type_binding_sema.pop()
         type_bindings_len = saved_len
 
-    mut fn generate_default_trait_method_for_impl(impl_type_sym: i32, method_idx: i32, impl_node: i32):
+    mut fn generate_default_trait_method_for_impl(impl_type_sym: i32, method_idx: isize, impl_node: i32):
         let trait_body_node: i32 = trait_method_default_bodies[method_idx]
         if trait_body_node == 0:
             return
@@ -601,7 +601,7 @@ impl Codegen:
         if not trait_idx_opt.is_some():
             return
         let trait_idx = trait_idx_opt.unwrap()
-        let method_start: i32 = trait_method_starts[trait_idx]
+        let method_start = trait_method_starts[trait_idx]
         let method_count = trait_method_counts[trait_idx]
         for mi in 0..method_count:
             let method_idx = method_start + mi
@@ -620,12 +620,12 @@ impl Codegen:
             if pool.kind(decl) == NodeKind.NK_IMPL_DECL:
                 generate_default_trait_methods_for_impl(decl)
 
-    fn trait_method_consumes_self(trait_method_idx: i32) -> i32:
+    fn trait_method_consumes_self(trait_method_idx: isize) -> i32:
         let param_start = trait_method_param_starts[trait_method_idx]
         let param_count = trait_method_param_counts[trait_method_idx]
         (param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0) as i32
 
-    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: i32, impl_fn_sym: i32, fv: i64, ft: i64) -> i64:
+    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: isize, impl_fn_sym: i32, fv: i64, ft: i64) -> i64:
         // D6: the vtable slot type is dyn_trait_method_fn_type — the SAME
         // descriptor the call site (mir_emit_dyn_trait_call) reads. The
         // wrapper must be declared with it so producer and consumer agree,
@@ -657,7 +657,7 @@ impl Codegen:
         if not trait_idx_opt.is_some():
             return
         let trait_idx = trait_idx_opt.unwrap()
-        let method_start: i32 = trait_method_starts[trait_idx]
+        let method_start = trait_method_starts[trait_idx]
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
 
@@ -732,7 +732,7 @@ impl Codegen:
             return
 
         let trait_idx = trait_idx_opt.unwrap()
-        let method_start: i32 = trait_method_starts[trait_idx]
+        let method_start = trait_method_starts[trait_idx]
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
         let type_name = intern.resolve(impl_type_sym as Symbol)
@@ -770,7 +770,7 @@ impl Codegen:
             return
         let trait_idx = trait_idx_opt.unwrap()
         let trait_text = intern.resolve(trait_sym as Symbol)
-        let method_start: i32 = trait_method_starts[trait_idx]
+        let method_start = trait_method_starts[trait_idx]
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
         let type_name = with_str_clone_ref(intern.resolve(impl_type_sym as Symbol))

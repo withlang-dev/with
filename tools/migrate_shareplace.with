@@ -66,7 +66,7 @@ fn collect_targets(entry: &str) -> CollectResult:
         if fact.kind == AnalysisFactKind.Declaration:
             var decl_path = owned_text(fact.path)
             if decl_path.starts_with("<embedded-std>/std/"):
-                decl_path = "lib/std/" ++ decl_path.slice(19, decl_path.len() as i64)
+                decl_path = "lib/std/" ++ decl_path.slice(19, decl_path.len())
             decls.push(DeclSpan { path: decl_path, name: owned_text(fact.name), start: fact.start, end: fact.end })
     for i in 0..result.report.facts.len():
         let fact = &result.report.facts[i]
@@ -89,7 +89,7 @@ fn collect_targets(entry: &str) -> CollectResult:
         // source they were embedded from is lib/std/...
         var src_path = owned_text(fact.path)
         if src_path.starts_with("<embedded-std>/std/"):
-            src_path = "lib/std/" ++ src_path.slice(19, src_path.len() as i64)
+            src_path = "lib/std/" ++ src_path.slice(19, src_path.len())
         // Extern signatures have parameter facts but no ordinary declaration
         // fact. They are ABI contracts, never source-migration candidates.
         let decl_name = base_name(fact.name)
@@ -278,7 +278,7 @@ fn main:
             for o in offs:
                 out = out ++ text.slice(prev as i64, o as i64) ++ "&"
                 prev = o
-            out = out ++ text.slice(prev as i64, text.len() as i64)
+            out = out ++ text.slice(prev, text.len())
             let rc = unsafe { with_fs_write_file(f, out) }
             if rc != 0:
                 print(f"error: write failed for {f}")

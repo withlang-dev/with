@@ -56,6 +56,22 @@ impl SnapWriter:
         for v in xs:
             buf.push(if v: 1 as u8 else: 0 as u8)
 
+    mut fn write_isize_list(xs: &List[isize]):
+        write_len(xs.len())
+        for v in xs:
+            write_i32(v as i32)
+
+    mut fn write_map_i32_isize(m: &HashMap[i32, isize, Minted], key_is_sym: bool, base_syms: i32):
+        var keys = []
+        for k in m.keys():
+            keys.push(k)
+        keys.sort()
+        write_len(keys.len())
+        for k in keys:
+            let v = m.get(k).unwrap()
+            write_i32(if key_is_sym: sema_snap_encode_sym(k, base_syms) else: k)
+            write_i32(v as i32)
+
     mut fn write_map_i32_i32(m: &HashMap[i32, i32, Minted], key_is_sym: bool, val_is_sym: bool, base_syms: i32):
         var keys = []
         for k in m.keys():
@@ -157,6 +173,29 @@ impl SnapReader:
             let b = data[pos]
             pos = pos + 1
             out.push(b != 0)
+        out
+
+    mut fn read_isize_list() -> List[isize]:
+        let n = read_i32()
+        if not ok or n < 0 or (n as i64) * 4 > data.len() - pos:
+            ok = false
+            return []
+        var out = List[isize].with_capacity(n)
+        for _ in 0..n:
+            out.push(read_i32())
+        out
+
+    mut fn read_map_i32_isize(key_is_sym: bool, remap: &List[i32]) -> HashMap[i32, isize, Minted]:
+        let n = read_i32()
+        let out: HashMap[i32, isize, Minted] = [:]
+        if not ok or n < 0 or (n as i64) * 8 > data.len() - pos:
+            ok = false
+            return out
+        for _ in 0..n:
+            let rk = read_i32()
+            let rv = read_i32()
+            let k = if key_is_sym: sema_snap_decode_sym(rk, remap) else: rk
+            out.insert(k, rv as isize)
         out
 
     mut fn read_map_i32_i32(key_is_sym: bool, val_is_sym: bool, remap: &List[i32]) -> HashMap[i32, i32, Minted]:
@@ -351,7 +390,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_map_i32_list_i32(sema.variant_owner_tids, true, base_sym_count)
     w.write_map_i32_i32(sema.imported_variant_owners, true, false, base_sym_count)
     w.write_map_i32_i32(sema.disc_repr_types, false, false, base_sym_count)
-    w.write_map_i32_i32(sema.disc_value_starts, false, false, base_sym_count)
+    w.write_map_i32_isize(sema.disc_value_starts, false, base_sym_count)
     w.write_i64_list(sema.disc_value_list)
     w.write_map_i32_i32(sema.disc_has_payload, false, false, base_sym_count)
 
@@ -368,7 +407,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     // 5. Traits & impls.
     w.write_map_i32_i32(sema.trait_decl_node_cache, true, false, base_sym_count)
     w.write_sym_list(sema.trait_method_names, base_sym_count)
-    w.write_i32_list(sema.trait_method_starts)
+    w.write_isize_list(sema.trait_method_starts)
     w.write_i32_list(sema.trait_method_counts)
     w.write_i32_list(sema.trait_method_flags)
     w.write_i32_list(sema.trait_method_param_starts)
@@ -384,21 +423,21 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_i32_list(sema.trait_candidate_pubs)
     w.write_str_list(sema.trait_decl_paths)
     w.write_i32_list(sema.trait_decl_nodes)
-    w.write_i32_list(sema.trait_tp_starts)
+    w.write_isize_list(sema.trait_tp_starts)
     w.write_i32_list(sema.trait_tp_counts)
     w.write_sym_list(sema.trait_tp_syms, base_sym_count)
     w.write_sym_list(sema.trait_assoc_names, base_sym_count)
     w.write_i32_list(sema.trait_assoc_defaults)
-    w.write_i32_list(sema.trait_assoc_starts)
+    w.write_isize_list(sema.trait_assoc_starts)
     w.write_i32_list(sema.trait_assoc_counts)
     w.write_sym_list(sema.trait_assoc_bound_syms, base_sym_count)
     w.write_i32_list(sema.trait_assoc_bound_extra_idxs)
-    w.write_i32_list(sema.trait_assoc_bound_starts)
+    w.write_isize_list(sema.trait_assoc_bound_starts)
     w.write_i32_list(sema.trait_assoc_bound_counts)
     w.write_map_i32_i32(sema.sealed_traits, true, false, base_sym_count)
     w.write_set_i32(sema.sealed_trait_idxs, false, base_sym_count)
     w.write_sym_list(sema.sealed_impl_types, base_sym_count)
-    w.write_map_i32_i32(sema.sealed_impl_starts, true, false, base_sym_count)
+    w.write_map_i32_isize(sema.sealed_impl_starts, true, base_sym_count)
     w.write_map_i32_i32(sema.sealed_impl_counts, true, false, base_sym_count)
 
     w.write_map_i32_i32(sema.impl_decl_target_types, false, false, base_sym_count)
@@ -407,14 +446,14 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_map_i32_i32(sema.impl_trait_arg_type_ids, false, false, base_sym_count)
     w.write_sym_list(sema.impl_extra, base_sym_count)
     w.write_bool_list(sema.impl_extra_is_std)
-    w.write_i32_list(sema.impl_starts)
+    w.write_isize_list(sema.impl_starts)
     w.write_i32_list(sema.impl_counts)
     w.write_sym_list(sema.impl_type_syms, base_sym_count)
     w.write_map_i64_pair_i32(sema.impl_generic_inst, false, true, false, base_sym_count)
 
     w.write_sym_list(sema.blanket_trait_syms, base_sym_count)
     w.write_sym_list(sema.blanket_bound_syms, base_sym_count)
-    w.write_i32_list(sema.blanket_bound_starts)
+    w.write_isize_list(sema.blanket_bound_starts)
     w.write_i32_list(sema.blanket_bound_counts)
     w.write_sym_list(sema.blanket_target_base_syms, base_sym_count)
     w.write_i32_list(sema.blanket_target_template_tids)
@@ -458,7 +497,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_sym_list(sema.sig_names, base_sym_count)
     w.write_i32_list(sema.sig_type_ids)
     w.write_i32_list(sema.sig_ret_types)
-    w.write_i32_list(sema.sig_param_starts)
+    w.write_isize_list(sema.sig_param_starts)
     w.write_i32_list(sema.sig_param_counts)
     w.write_i32_list(sema.sig_variadic)
     w.write_i32_list(sema.sig_params)
@@ -468,7 +507,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_i32_list(sema.sig_param_view_origins)
     w.write_i32_list(sema.sig_param_view_through)
     w.write_i32_list(sema.sig_param_invoke_many)
-    w.write_i32_list(sema.sig_param_eff_starts)
+    w.write_isize_list(sema.sig_param_eff_starts)
     w.write_i32_list(sema.sig_value_ref_abi_params)
     w.write_i32_list(sema.sig_receiver_modes)
     w.write_i32_list(sema.sig_receiver_required_effects)
@@ -480,7 +519,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_map_i32_i32(sema.fn_decl_effective_syms, false, true, base_sym_count)
     w.write_map_i32_str(sema.fn_decl_source_paths, true, base_sym_count)
     w.write_sym_list(sema.fn_clause_group_names, base_sym_count)
-    w.write_i32_list(sema.fn_clause_group_starts)
+    w.write_isize_list(sema.fn_clause_group_starts)
     w.write_i32_list(sema.fn_clause_group_counts)
     w.write_i32_list(sema.fn_clause_group_decls)
     w.write_map_i32_i32(sema.fn_clause_body_dispatch, true, true, base_sym_count)
@@ -526,11 +565,11 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_map_i32_i32(sema.stable_global_syms, true, false, base_sym_count)
     w.write_map_i32_i32(sema.global_value_decl_kinds, true, false, base_sym_count)
     w.write_map_i32_str(sema.global_value_decl_paths, true, base_sym_count)
-    w.write_map_i32_i32(sema.global_value_decl_bindings, true, false, base_sym_count)
-    w.write_map_i32_i32(sema.interface_global_index, true, false, base_sym_count)
+    w.write_map_i32_isize(sema.global_value_decl_bindings, true, base_sym_count)
+    w.write_map_i32_isize(sema.interface_global_index, true, base_sym_count)
     w.write_map_i32_str(sema.interface_global_paths, true, base_sym_count)
     w.write_sym_list(sema.interface_global_alt_syms, base_sym_count)
-    w.write_i32_list(sema.interface_global_alt_binds)
+    w.write_isize_list(sema.interface_global_alt_binds)
     w.write_str_list(sema.interface_global_alt_paths)
     w.write_map_i32_i32(sema.top_level_let_pending, true, false, base_sym_count)
     w.write_map_i64_pair_i32(sema.module_literal_lets, false, true, false, base_sym_count)
@@ -681,7 +720,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let variant_owner_tids = r.read_map_i32_list_i32(true, remap)
     let imported_variant_owners = r.read_map_i32_i32(true, false, remap)
     let disc_repr_types = r.read_map_i32_i32(false, false, remap)
-    let disc_value_starts = r.read_map_i32_i32(false, false, remap)
+    let disc_value_starts = r.read_map_i32_isize(false, remap)
     let disc_value_list = r.read_i64_list()
     let disc_has_payload = r.read_map_i32_i32(false, false, remap)
 
@@ -698,7 +737,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     // 5. Traits & impls.
     let trait_decl_node_cache = r.read_map_i32_i32(true, false, remap)
     let trait_method_names = r.read_sym_list(remap)
-    let trait_method_starts = r.read_i32_list()
+    let trait_method_starts = r.read_isize_list()
     let trait_method_counts = r.read_i32_list()
     let trait_method_flags = r.read_i32_list()
     let trait_method_param_starts = r.read_i32_list()
@@ -714,21 +753,21 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let trait_candidate_pubs = r.read_i32_list()
     let trait_decl_paths = r.read_str_list()
     let trait_decl_nodes = r.read_i32_list()
-    let trait_tp_starts = r.read_i32_list()
+    let trait_tp_starts = r.read_isize_list()
     let trait_tp_counts = r.read_i32_list()
     let trait_tp_syms = r.read_sym_list(remap)
     let trait_assoc_names = r.read_sym_list(remap)
     let trait_assoc_defaults = r.read_i32_list()
-    let trait_assoc_starts = r.read_i32_list()
+    let trait_assoc_starts = r.read_isize_list()
     let trait_assoc_counts = r.read_i32_list()
     let trait_assoc_bound_syms = r.read_sym_list(remap)
     let trait_assoc_bound_extra_idxs = r.read_i32_list()
-    let trait_assoc_bound_starts = r.read_i32_list()
+    let trait_assoc_bound_starts = r.read_isize_list()
     let trait_assoc_bound_counts = r.read_i32_list()
     let sealed_traits = r.read_map_i32_i32(true, false, remap)
     let sealed_trait_idxs = r.read_set_i32(false, remap)
     let sealed_impl_types = r.read_sym_list(remap)
-    let sealed_impl_starts = r.read_map_i32_i32(true, false, remap)
+    let sealed_impl_starts = r.read_map_i32_isize(true, remap)
     let sealed_impl_counts = r.read_map_i32_i32(true, false, remap)
 
     let impl_decl_target_types = r.read_map_i32_i32(false, false, remap)
@@ -737,14 +776,14 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let impl_trait_arg_type_ids = r.read_map_i32_i32(false, false, remap)
     let impl_extra = r.read_sym_list(remap)
     let impl_extra_is_std = r.read_bool_list()
-    let impl_starts = r.read_i32_list()
+    let impl_starts = r.read_isize_list()
     let impl_counts = r.read_i32_list()
     let impl_type_syms = r.read_sym_list(remap)
     let impl_generic_inst = r.read_map_i64_pair_i32(false, true, false, remap)
 
     let blanket_trait_syms = r.read_sym_list(remap)
     let blanket_bound_syms = r.read_sym_list(remap)
-    let blanket_bound_starts = r.read_i32_list()
+    let blanket_bound_starts = r.read_isize_list()
     let blanket_bound_counts = r.read_i32_list()
     let blanket_target_base_syms = r.read_sym_list(remap)
     let blanket_target_template_tids = r.read_i32_list()
@@ -788,7 +827,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let sig_names = r.read_sym_list(remap)
     let sig_type_ids = r.read_i32_list()
     let sig_ret_types = r.read_i32_list()
-    let sig_param_starts = r.read_i32_list()
+    let sig_param_starts = r.read_isize_list()
     let sig_param_counts = r.read_i32_list()
     let sig_variadic = r.read_i32_list()
     let sig_params = r.read_i32_list()
@@ -798,7 +837,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let sig_param_view_origins = r.read_i32_list()
     let sig_param_view_through = r.read_i32_list()
     let sig_param_invoke_many = r.read_i32_list()
-    let sig_param_eff_starts = r.read_i32_list()
+    let sig_param_eff_starts = r.read_isize_list()
     let sig_value_ref_abi_params = r.read_i32_list()
     let sig_receiver_modes = r.read_i32_list()
     let sig_receiver_required_effects = r.read_i32_list()
@@ -810,7 +849,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let fn_decl_effective_syms = r.read_map_i32_i32(false, true, remap)
     let fn_decl_source_paths = r.read_map_i32_str(true, remap)
     let fn_clause_group_names = r.read_sym_list(remap)
-    let fn_clause_group_starts = r.read_i32_list()
+    let fn_clause_group_starts = r.read_isize_list()
     let fn_clause_group_counts = r.read_i32_list()
     let fn_clause_group_decls = r.read_i32_list()
     let fn_clause_body_dispatch = r.read_map_i32_i32(true, true, remap)
@@ -856,11 +895,11 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let stable_global_syms = r.read_map_i32_i32(true, false, remap)
     let global_value_decl_kinds = r.read_map_i32_i32(true, false, remap)
     let global_value_decl_paths = r.read_map_i32_str(true, remap)
-    let global_value_decl_bindings = r.read_map_i32_i32(true, false, remap)
-    let interface_global_index = r.read_map_i32_i32(true, false, remap)
+    let global_value_decl_bindings = r.read_map_i32_isize(true, remap)
+    let interface_global_index = r.read_map_i32_isize(true, remap)
     let interface_global_paths = r.read_map_i32_str(true, remap)
     let interface_global_alt_syms = r.read_sym_list(remap)
-    let interface_global_alt_binds = r.read_i32_list()
+    let interface_global_alt_binds = r.read_isize_list()
     let interface_global_alt_paths = r.read_str_list()
     let top_level_let_pending = r.read_map_i32_i32(true, false, remap)
     let module_literal_lets = r.read_map_i64_pair_i32(false, true, false, remap)
@@ -1024,7 +1063,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     sema.impl_counts = impl_counts
     sema.impl_lookup = [:]
     for (ii, isym) in impl_type_syms.enumerate():
-        sema.impl_lookup.insert(isym, ii as i32)
+        sema.impl_lookup.insert(isym, ii)
     sema.impl_type_syms = impl_type_syms
     sema.impl_generic_inst = impl_generic_inst
 
@@ -1102,7 +1141,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     sema.fn_decl_source_paths = fn_decl_source_paths
     sema.fn_clause_group_lookup = [:]
     for (gi, gname) in fn_clause_group_names.enumerate():
-        sema.fn_clause_group_lookup.insert(gname, gi as i32)
+        sema.fn_clause_group_lookup.insert(gname, gi)
     sema.fn_clause_group_names = fn_clause_group_names
     sema.fn_clause_group_starts = fn_clause_group_starts
     sema.fn_clause_group_counts = fn_clause_group_counts
@@ -1192,9 +1231,9 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     for (vi, vsym) in decl_visibility_syms.enumerate():
         let vnode = decl_visibility_nodes[vi]
         sema.decl_visibility_prev.push(if sema.decl_visibility_index.contains(vsym): sema.decl_visibility_index.get(vsym).unwrap() else: -1)
-        sema.decl_visibility_index.insert(vsym, vi as i32)
+        sema.decl_visibility_index.insert(vsym, vi)
         if vnode != 0:
-            sema.decl_visibility_node_index.insert(vnode, vi as i32)
+            sema.decl_visibility_node_index.insert(vnode, vi)
     sema.decl_visibility_syms = decl_visibility_syms
     sema.decl_visibility_paths = decl_visibility_paths
     sema.decl_visibility_pub = decl_visibility_pub
@@ -1209,10 +1248,10 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
         if infix > 0:
             let short_sym = sema.pool_intern(dname.slice(0, infix))
             sema.displaced_fn_prev.push(if sema.displaced_fn_index.contains(short_sym): sema.displaced_fn_index.get(short_sym).unwrap() else: -1)
-            sema.displaced_fn_index.insert(short_sym, di as i32)
+            sema.displaced_fn_index.insert(short_sym, di)
         else:
             sema.displaced_fn_prev.push(-1)
-        sema.displaced_fn_record_of.insert(dsym, di as i32)
+        sema.displaced_fn_record_of.insert(dsym, di)
     sema.displaced_fn_syms = displaced_fn_syms
     sema.displaced_fn_paths = displaced_fn_paths
     sema.displaced_fn_pub = displaced_fn_pub

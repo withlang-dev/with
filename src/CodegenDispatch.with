@@ -2721,7 +2721,7 @@ impl Codegen:
             mir_eq_require(part_equal, differ)
             return
         let struct_idx = find_struct_index_by_type(ty)
-        let field_start: i32 = struct_field_starts[struct_idx]
+        let field_start = struct_field_starts[struct_idx]
         let field_count: i32 = struct_field_counts[struct_idx]
         for fi in 0..field_count:
             let field_sym: i32 = struct_field_names[field_start + fi]
@@ -3014,7 +3014,7 @@ impl Codegen:
             mir_cmp_require(order, decided, result_slot)
             return
         let struct_idx = find_struct_index_by_type(ty)
-        let field_start: i32 = struct_field_starts[struct_idx]
+        let field_start = struct_field_starts[struct_idx]
         let field_count: i32 = struct_field_counts[struct_idx]
         for fi in 0..field_count:
             let field_sym: i32 = struct_field_names[field_start + fi]
@@ -3384,7 +3384,7 @@ impl Codegen:
             mir_emit_hash_ptrs(p, ty, underlying, state)
             return
         let struct_idx = find_struct_index_by_type(ty)
-        let field_start: i32 = struct_field_starts[struct_idx]
+        let field_start = struct_field_starts[struct_idx]
         let field_count: i32 = struct_field_counts[struct_idx]
         for fi in 0..field_count:
             let field_sym: i32 = struct_field_names[field_start + fi]
@@ -4348,7 +4348,7 @@ impl Codegen:
         let entry_opt = sema.debug_fmt_index.get(resolved)
         if entry_opt.is_none():
             sema_phase_bug(f"BUG: codegen formats type {resolved} with no registered `:?` formatter (D61)")
-        let entry: i32 = entry_opt.unwrap()
+        let entry = entry_opt.unwrap()
         let mono: i32 = sema.debug_fmt_monos[entry]
         let sig: i32 = sema.debug_fmt_sigs[entry]
         let name = sema_symbol_text(mono)
@@ -5465,7 +5465,7 @@ impl Codegen:
             return
         if is_union_struct_index(struct_idx) or is_bitpacked_struct(ty):
             return
-        let field_start: i32 = struct_field_starts[struct_idx]
+        let field_start = struct_field_starts[struct_idx]
         let field_count: i32 = struct_field_counts[struct_idx]
         // #697: field drops are member drops — always sentinel-guarded.
         member_drop_depth = member_drop_depth + 1
@@ -6067,7 +6067,7 @@ impl Codegen:
         let struct_idx = find_struct_index_by_type(ty)
         if struct_idx < 0 or is_union_struct_index(struct_idx) or is_bitpacked_struct(ty):
             sema_phase_bug(f"BUG: no copy glue for Copy type {sema.type_name(resolved)} (D111)")
-        let field_start: i32 = struct_field_starts[struct_idx]
+        let field_start = struct_field_starts[struct_idx]
         for fi in 0..struct_field_counts[struct_idx]:
             var field_sema = if fi < sema.type_reflection_field_count(resolved): sema.type_reflection_field_type_frozen(resolved, fi) else: 0
             if field_sema <= 0:
@@ -6343,7 +6343,7 @@ impl Codegen:
     // A runtime helper with the runtime's real prototype (rt/rt_core.with).
     fn mir_list_helper_call(name: &str, params: &List[i64], args: &List[i64]) -> i64:
         var f = wl_get_named_function(llmod, name)
-        let fn_ty = wl_function_type(wl_void_type(context), list_data_i64(params), params.len() as i32, 0)
+        let fn_ty = wl_function_type(wl_void_type(context), list_data_i64(params), params.len(), 0)
         if f == 0:
             f = wl_add_function(llmod, name, fn_ty)
         wl_build_call(builder, fn_ty, f, list_data_i64(args), args.len())
@@ -6507,7 +6507,7 @@ impl Codegen:
             args.push(current_drop_origin_ptr)
             args.push(current_drop_origin_len)
         var free_fn = wl_get_named_function(llmod, name)
-        let free_ty = wl_function_type(void_ty, list_data_i64(params), params.len() as i32, 0)
+        let free_ty = wl_function_type(void_ty, list_data_i64(params), params.len(), 0)
         if free_fn == 0:
             free_fn = wl_add_function(llmod, name, free_ty)
         wl_build_call(builder, free_ty, free_fn, list_data_i64(args), args.len())
@@ -9062,7 +9062,7 @@ impl Codegen:
         if enum_sym.is_some():
             return enum_sym.unwrap()
         if not mono_struct_tp_counts.contains(mono_sym):
-            let tp_flat_start = mono_struct_tp_flat_syms.len() as i32
+            let tp_flat_start = mono_struct_tp_flat_syms.len()
             for pi in 0..pending_syms.len():
                 mono_struct_tp_flat_syms.push(pending_syms[pi])
                 mono_struct_tp_flat_types.push(pending_types[pi])
@@ -9144,7 +9144,7 @@ impl Codegen:
 
         let fn_val = fn_val_opt.unwrap() as i64
         let fn_ty = fn_ty_opt.unwrap() as i64
-        build_call_fn_value(fn_sym, fn_val, fn_ty, -1, 0, call_args, call_args.len() as i32, "method " ++ qualified, mi_node)
+        build_call_fn_value(fn_sym, fn_val, fn_ty, -1, 0, call_args, call_args.len(), "method " ++ qualified, mi_node)
 
     mut fn mir_dyn_arg_info_from_operand(body: &MirBody, operand_id: i32, arg_val: i64) -> DynArgInfo:
         let sema_ty = mir_operand_sema_type(body, operand_id)
@@ -9631,7 +9631,7 @@ impl Codegen:
     mut fn call_runtime_checked(name: &str, ret_ty: i64, param_tys: &List[i64], args: &List[i64]) -> i64:
         var f = wl_get_named_function(llmod, name)
         if f == 0:
-            let ft = wl_function_type(ret_ty, list_data_i64(param_tys), param_tys.len() as i32, 0)
+            let ft = wl_function_type(ret_ty, list_data_i64(param_tys), param_tys.len(), 0)
             f = wl_add_function(llmod, name, ft)
         let ft = wl_global_get_value_type(f)
         let count = wl_count_param_types(ft)
@@ -10794,7 +10794,7 @@ impl Codegen:
                                 asm_ot = wl_i64_type(context)
                             asm_out_tys.push(asm_ot)
                         asm_ret_ty = wl_struct_type(context, list_data_i64(asm_out_tys), asm_out_count, 0)
-                let asm_fn_ty = wl_function_type(asm_ret_ty, list_data_i64(asm_param_tys), asm_param_tys.len() as i32, 0)
+                let asm_fn_ty = wl_function_type(asm_ret_ty, list_data_i64(asm_param_tys), asm_param_tys.len(), 0)
                 let asm_val = wl_get_inline_asm(asm_fn_ty, asm_tmpl, asm_constr, (asm_is_volatile) as i32, 0)
                 let asm_call_result = wl_build_call(builder, asm_fn_ty, asm_val, list_data_i64(asm_input_vals), asm_input_vals.len())
                 if asm_has_output:
@@ -11969,7 +11969,7 @@ impl Codegen:
         emit_llvm_memcpy(new_cell, old_cell, cell_size)
         let old_env = tuple_elem_ptr(cell_ty, old_cell, 2)
         let new_env = tuple_elem_ptr(cell_ty, new_cell, 2)
-        for ci in 0..cap_sema_types.len() as i32:
+        for ci in 0..cap_sema_types.len():
             if sema.get_type_kind(sema.resolve_alias(cap_sema_types[ci] as TypeId)) == TypeKind.TY_STR:
                 let old_slot = tuple_elem_ptr(cap_struct_type, old_env, ci)
                 let new_slot = tuple_elem_ptr(cap_struct_type, new_env, ci)
@@ -15258,7 +15258,7 @@ impl Codegen:
             // place; read here from the parameter's type alone, the body took
             // a value where its caller passed a place.
             let closure_tid: i32 = if closure_body.anonymous_type != 0: closure_body.anonymous_type else: (sema.typed_expr_types.get(node) ?? 0)
-            let by_place = if closure_tid != 0: sema.callable_param_uses_value_ref_abi(closure_tid, i) else: sema.type_uses_c_va_list_place(p_sema_ty)
+            let by_place = if closure_tid != 0: sema.callable_param_uses_value_ref_abi(closure_tid, i as i32) else: sema.type_uses_c_va_list_place(p_sema_ty)
             closure_places.push(by_place | (if reference: 2 else: 0))
         let ret_ty = sema_type_to_llvm(closure_fn_ret_tid)
         if ret_ty == 0: sema_phase_bug(f"BUG: closure result lacks LLVM type: node={node}")
@@ -15445,7 +15445,7 @@ impl Codegen:
         // Map capture MIR locals to existing LLVM allocas
         for cl_mi in 0..capture_count:
             let cl_m_sym = captures[cl_mi]
-            let cl_m_local_id = cl_mi + 1
+            let cl_m_local_id = (cl_mi + 1) as i32
             let cl_m_alloca = lookup_capture_alloca(cl_m_sym)
             if cl_m_alloca != 0:
                 mir_local_ptrs.insert(cl_m_local_id, cl_m_alloca)
@@ -15471,7 +15471,7 @@ impl Codegen:
         // Map param MIR locals to existing LLVM allocas
         for cl_pmi in 0..param_count:
             let cl_pm_name = closure_body.local_names[capture_count + cl_pmi + 1]
-            let cl_pm_local_id = capture_count + cl_pmi + 1
+            let cl_pm_local_id = (capture_count + cl_pmi + 1) as i32
             let cl_pm_alloca_opt = local_allocas.get(cl_pm_name)
             if cl_pm_alloca_opt.is_some():
                 let cl_pm_alloca: i64 = cl_pm_alloca_opt.unwrap()
@@ -16140,7 +16140,7 @@ impl Codegen:
                 params.push(i64_ty)
         if params.len() != param_count:
             sema_phase_bug(f"BUG: runtime helper '{name}' declared with {param_count} parameters; its prototype has {params.len()}")
-        wl_function_type(ret_ty, list_data_i64(params), params.len() as i32, 0)
+        wl_function_type(ret_ty, list_data_i64(params), params.len(), 0)
 
     mut fn emit_runtime_panic(msg: &str) -> Unit:
         emit_runtime_panic_value(gen_string_literal_raw(msg), gen_string_literal_raw(""))
@@ -16248,7 +16248,7 @@ impl Codegen:
             real_ret = i32_ty
         if real_ret != ret_ty:
             sema_phase_bug(f"BUG: runtime helper '{name}' declared with a return type other than its prototype's")
-        let fn_ty = wl_function_type(real_ret, list_data_i64(params), params.len() as i32, 0)
+        let fn_ty = wl_function_type(real_ret, list_data_i64(params), params.len(), 0)
         wl_add_function(llmod, name, fn_ty)
 
     fn make_ptr_list() -> List[i64]:
@@ -16334,8 +16334,8 @@ impl Codegen:
         for si in 0..sema.concrete_specialization_syms.len():
             if sema.concrete_specialization_syms[si] != fn_sym:
                 continue
-            let start: i32 = sema.concrete_specialization_subst_starts[si]
-            let count: i32 = sema.concrete_specialization_subst_counts[si]
+            let start = sema.concrete_specialization_subst_starts[si]
+            let count = sema.concrete_specialization_subst_counts[si]
             for ti in 0..count:
                 let p_sym: i32 = sema.concrete_specialization_subst_syms[(start + ti)]
                 let p_ty: i32 = sema.concrete_specialization_subst_types[(start + ti)]
@@ -16479,7 +16479,7 @@ impl Codegen:
         let i32_ty = wl_i32_type(ctx)
         let i64_ty = wl_i64_type(ctx)
         let void_ty = wl_void_type(ctx)
-        let arg_count = args.len() as i32
+        let arg_count = args.len()
 
         var ret_ty = wl_get_return_type(call_ft)
         let actual_ret_opt = async_fn_ret_types.get(fn_sym)
@@ -16555,7 +16555,7 @@ impl Codegen:
         let i32_ty = wl_i32_type(ctx)
         let i64_ty = wl_i64_type(ctx)
         let void_ty = wl_void_type(ctx)
-        let arg_count = args.len() as i32
+        let arg_count = args.len()
         // Use actual async fn return type for result buffer sizing.
         // call_ft is the spawn wrapper type (returns i32), not the real return type.
         var ret_ty = wl_get_return_type(call_ft)
@@ -16850,8 +16850,8 @@ impl Codegen:
             if cap_alloca_opt.is_some():
                 // MIR locals: 0 = return, 1..N = captures
                 let cap_alloca: i64 = cap_alloca_opt.unwrap()
-                mir_local_ptrs.insert(ci + 1, cap_alloca)
-                mir_local_types.insert(ci + 1, cap_types[ci])
+                mir_local_ptrs.insert((ci + 1) as i32, cap_alloca)
+                mir_local_types.insert((ci + 1) as i32, cap_types[ci])
         mir_local_ptrs.insert(0, ret_alloca)
         mir_local_types.insert(0, ret_ty)
         mir_scan_memory_locals(ab_body)

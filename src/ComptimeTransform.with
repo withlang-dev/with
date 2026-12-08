@@ -273,7 +273,7 @@ fn astpool_clone_deep(src: &AstPool):
         let c_orig = src.state.default_body_clone_origins[ci]
         let c_fn = if ci < src.state.default_body_clone_fn_nodes.len(): src.state.default_body_clone_fn_nodes[ci] else: 0
         let c_key = (c_impl as i64) * 4294967296 + c_orig as i64
-        out.state.default_body_clone_index.insert(c_key, ci as i32)
+        out.state.default_body_clone_index.insert(c_key, ci)
         out.state.default_body_clone_impls.push(c_impl)
         out.state.default_body_clone_origins.push(c_orig)
         out.state.default_body_clones.push(c_body)
@@ -338,7 +338,7 @@ impl AstPool:
                             add_where_meta(fn_nd, mt_where_start, mt_where_count)
                         synth_fn = fn_nd as i32
                         st.default_fn_impl_nodes.insert(synth_fn, impl_node)
-                    st.default_body_clone_index.insert(key, st.default_body_clones.len() as i32)
+                    st.default_body_clone_index.insert(key, st.default_body_clones.len())
                     st.default_body_clone_impls.push(impl_node)
                     st.default_body_clone_origins.push(body)
                     st.default_body_clones.push(own_body)
@@ -504,8 +504,9 @@ impl Sema:
         let flags = ((is_mut != 0) as i32) + (type_extra + 1) * 2
         pool.add_node(NodeKind.NK_LET_BINDING, pool.get_start(node as NodeId), pool.get_end(node as NodeId), name_sym, value, flags) as i32
 
-    mut fn ct_build_collection_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue], is_map: bool) -> i32:
-        let tmp_sym = ct_fresh_sym(intern, if is_map: "__ct_map_" else: "__ct_vec_", node)
+    mut fn ct_build_collection_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue], coll_kind: i32) -> i32:
+        let prefix = if coll_kind == 1: "__ct_map_" else if coll_kind == 2: "__ct_set_" else: "__ct_vec_"
+        let tmp_sym = ct_fresh_sym(intern, prefix, node)
         let ctor = ct_build_collection_ctor(pool, intern, value.type_id, node)
         if ctor == 0:
             return 0
@@ -514,10 +515,10 @@ impl Sema:
         if tmp_binding == 0:
             return 0
         stmts.push(tmp_binding)
-        let method_sym = intern.intern(if is_map: "insert" else: "push")
+        let method_sym = intern.intern(if coll_kind == 0: "push" else: "insert")
         for i in 0..value.extra_count:
             let args: List[i32] = []
-            if is_map:
+            if coll_kind == 1:
                 let base = value.extra_start + i * 2
                 let key_node = ct_build_value_tree(pool, intern, extras[base], node, extras)
                 let item_node = ct_build_value_tree(pool, intern, extras[(base + 1)], node, extras)
@@ -533,7 +534,7 @@ impl Sema:
             stmts.push(ct_build_method_call(pool, node, pool.ct_build_ident(node, tmp_sym), method_sym, args))
         pool.ct_build_block(node, stmts, pool.ct_build_ident(node, tmp_sym))
 
-    mut fn ct_build_value_tree_list(mut pool: AstPool, intern: &InternPool, extra_start: i32, count: i32, node: i32, extras: &List[ComptimeValue]) -> i32:
+    mut fn ct_build_value_tree_list(mut pool: AstPool, intern: &InternPool, extra_start: isize, count: isize, node: i32, extras: &List[ComptimeValue]) -> i32:
         let item_nodes: List[i32] = []
         for i in 0..count:
             let item_node = ct_build_value_tree(pool, intern, extras[(extra_start + i)], node, extras)
@@ -592,17 +593,17 @@ impl Sema:
             let args_start = ct_build_value_tree_list(pool, intern, value.extra_start, value.extra_count, node, extras)
             if args_start < 0:
                 return 0
-            return pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, pool.get_start(node as NodeId), pool.get_end(node as NodeId), intern.intern(bare), args_start, value.extra_count) as i32
+            return pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, pool.get_start(node as NodeId), pool.get_end(node as NodeId), intern.intern(bare), args_start, value.extra_count as i32) as i32
         if value.kind == ComptimeValueKind.CV_ARRAY or value.kind == ComptimeValueKind.CV_TUPLE:
             let extra_start = ct_build_value_tree_list(pool, intern, value.extra_start, value.extra_count, node, extras)
             if extra_start < 0:
                 return 0
             let out_kind = if value.kind == ComptimeValueKind.CV_ARRAY: NodeKind.NK_ARRAY_LIT else: NodeKind.NK_TUPLE
-            return pool.add_node(out_kind, pool.get_start(node as NodeId), pool.get_end(node as NodeId), extra_start, value.extra_count, 0) as i32
+            return pool.add_node(out_kind, pool.get_start(node as NodeId), pool.get_end(node as NodeId), extra_start, value.extra_count as i32, 0) as i32
         if value.kind == ComptimeValueKind.CV_RANGE:
             let start_node = pool.ct_build_int_lit(node, value.data0)
             let end_node = pool.ct_build_int_lit(node, value.data1)
-            return pool.add_node(NodeKind.NK_RANGE, pool.get_start(node as NodeId), pool.get_end(node as NodeId), start_node, end_node, value.extra_start) as i32
+            return pool.add_node(NodeKind.NK_RANGE, pool.get_start(node as NodeId), pool.get_end(node as NodeId), start_node, end_node, value.extra_start as i32) as i32
         if value.kind == ComptimeValueKind.CV_STRUCT:
             let resolved = resolve_alias(value.type_id as TypeId)
             if get_type_kind(resolved) != TypeKind.TY_STRUCT:
@@ -621,8 +622,9 @@ impl Sema:
                 field_syms.push(field_sym)
                 field_nodes.push(field_node)
             return pool.ct_build_struct_lit(node, name_sym, field_syms, field_nodes)
-        if value.kind == ComptimeValueKind.CV_LIST or value.kind == ComptimeValueKind.CV_MAP:
-            return ct_build_collection_value_tree(pool, intern, value, node, extras, value.kind == ComptimeValueKind.CV_MAP)
+        if value.kind == ComptimeValueKind.CV_LIST or value.kind == ComptimeValueKind.CV_MAP or value.kind == ComptimeValueKind.CV_SET:
+            let coll_kind = if value.kind == ComptimeValueKind.CV_MAP: 1 else if value.kind == ComptimeValueKind.CV_SET: 2 else: 0
+            return ct_build_collection_value_tree(pool, intern, value, node, extras, coll_kind)
         0
 
     mut fn ct_eval_truthy_value(evald_in: ComptimeEvalResult) -> i32:
@@ -761,7 +763,10 @@ impl Sema:
         if callee == 0 or pool.kind(callee as NodeId) != NodeKind.NK_FIELD_ACCESS:
             return node
         let method_name = intern.resolve(pool.get_data1(callee as NodeId) as Symbol)
-        if method_name == "new" or method_name == "zeroed":
+        // Only static type reflection calls fold outside `comptime` blocks;
+        // ordinary runtime static constructors/methods must stay calls so
+        // pre-sema folding never evaluates runtime bodies or alters AST shape.
+        if method_name != "name" and method_name != "size" and method_name != "align" and method_name != "is_copy" and method_name != "implements" and method_name != "fields" and method_name != "variants":
             return node
         let recv = pool.get_data0(callee as NodeId)
         if static_receiver_type_is_known(recv) == false:
@@ -1446,9 +1451,9 @@ fn ct_copy_type_params_with_bound(mut pool: AstPool, src_tp_start: i32, tp_count
 
 fn ct_build_derived_struct_decl(mut out: AstPool, decl: i32, name_sym: i32, field_syms: &List[i32], field_types: &List[i32], tp_start: i32, tp_count: i32) -> i32:
     let derived_tp_start = if tp_count > 0: ct_copy_type_params_with_bound(out, tp_start, tp_count, 0) else: 0
-    let field_count = field_types.len() as i32
+    let field_count = field_types.len()
     let extra = out.extra_len()
-    out.add_extra(field_count)
+    out.add_extra(field_count as i32)
     for fi in 0..field_count:
         out.add_extra(field_syms[fi])
         out.add_extra(field_types[fi])

@@ -5,8 +5,8 @@ fn step(action: i32, place: i32, source: i32, op: i32, guard: i32, can_fail: boo
     ForeignPairStep { action, place, source, contract: ForeignPairBlock { action: op, ty: 17, origin: 3, guard, can_fail, preserves_on_failure: true, invokes: op == FOREIGN_PAIR_DESTROY, slot: -1, releases: 0 } }
 
 fn main:
-    let starts: List[i32] = List.new()
-    let counts: List[i32] = List.new()
+    let starts: List[isize] = List.new()
+    let counts: List[isize] = List.new()
     let steps: List[ForeignPairStep] = List.new()
     // bb0: construct a and borrow it as r, then set its callback.
     starts.push(0)

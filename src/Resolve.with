@@ -63,7 +63,7 @@ type ResolvedModule {
     module_id: i32,
     file_id: FileId,
     path: str,
-    import_start: i32,
+    import_start: isize,
     import_count: i32,
     decl_count: i32,
 }
@@ -192,7 +192,7 @@ type ResolveState ephemeral {
     module_dirs: List[str],
     module_file_ids: List[FileId],
     module_decl_counts: List[i32],
-    module_import_starts: List[i32],
+    module_import_starts: List[isize],
     module_import_counts: List[i32],
     module_scope_ids: List[i32],
     module_processed: List[i32],
@@ -571,7 +571,7 @@ impl ResolveState:
         // (decl 0's use plus everything from the skip boundary on).
         let owned_decls = if module_id == 0 and root_prefix_skip > 1: ast_pool.decl_count() - (root_prefix_skip - 1) else: ast_pool.decl_count()
         module_decl_counts[module_id] = owned_decls
-        module_import_starts[module_id] = result.imports.len() as i32
+        module_import_starts[module_id] = result.imports.len()
 
         let module_scope = add_scope(module_id, -1, -1, ScopeKind.SK_MODULE)
         module_scope_ids[module_id] = module_scope
@@ -1296,7 +1296,7 @@ impl ResolveState:
     mut fn process_interface_module(module_id: i32, text: &str):
         module_processed[module_id] = 1
         module_decl_counts[module_id] = 0
-        module_import_starts[module_id] = result.imports.len() as i32
+        module_import_starts[module_id] = result.imports.len()
         let module_scope = add_scope(module_id, -1, -1, ScopeKind.SK_MODULE)
         module_scope_ids[module_id] = module_scope
         var import_index: i32 = 0
@@ -2098,7 +2098,7 @@ impl ResolveState:
     mut fn replay_prelude_module(module_id: i32, cached: &ResolvePreludeModule):
         module_processed[module_id] = 1
         module_decl_counts[module_id] = cached.decl_count
-        module_import_starts[module_id] = snap_i32(result.imports.len())
+        module_import_starts[module_id] = result.imports.len()
         let base_scope = snap_i32(result.scopes.len())
         let base_def = snap_i32(result.defs.len())
         module_scope_ids[module_id] = base_scope

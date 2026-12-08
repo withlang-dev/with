@@ -1,0 +1,20 @@
+//! expect-check-fail: this value holds an address into a list built at compile time; return the List itself to embed it.
+
+// #2220: an arena-derived address cannot escape comptime as a number inside a
+// struct; the refusal reports the call chain, names the field carrying it, and
+// gives the fix-it.
+type LeakedPtr {
+    data_ptr: i64,
+}
+
+fn inner_leak() -> LeakedPtr:
+    let xs: List[i32] = [1, 2, 3]
+    LeakedPtr { data_ptr: xs.as_ptr() as i64 }
+
+fn outer_leak() -> LeakedPtr:
+    inner_leak()
+
+const BAD: LeakedPtr = comptime outer_leak()
+
+fn main:
+    print(f"{BAD.data_ptr}")

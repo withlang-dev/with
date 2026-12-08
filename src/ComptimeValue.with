@@ -22,7 +22,48 @@ enum ComptimeValueKind: i32:
     CV_ENUM = 13
     CV_BYTES = 14
     CV_STRING_BUILDER = 15
+    CV_SET = 16
     CV_FLOAT = 17
+    CV_PTR = 18
+    CV_REF = 19
+    CV_CLOSURE = 20
+    CV_GEN_COLLECTOR = 21
+
+enum ComptimePoisonOp: i32:
+    POISON_NONE = 0
+    POISON_MUL = 1
+    POISON_DIV = 2
+    POISON_MOD = 3
+    POISON_BIT_XOR = 4
+    POISON_BIT_AND = 5
+    POISON_BIT_OR = 6
+    POISON_SHL = 7
+    POISON_SHR = 8
+    POISON_NEG = 9
+    POISON_BIT_NOT = 10
+    POISON_ADD_TWO_PTRS = 11
+    POISON_SUB_DIFF_ALLOCS = 12
+    POISON_SUB_PTR_FROM_INT = 13
+    POISON_NARROW_CAST = 14
+    POISON_FLOAT_CAST = 15
+
+fn comptime_poison_op_name(op: i32) -> str:
+    if op == ComptimePoisonOp.POISON_MUL: return "multiply (*)"
+    if op == ComptimePoisonOp.POISON_DIV: return "divide (/)"
+    if op == ComptimePoisonOp.POISON_MOD: return "modulo (%)"
+    if op == ComptimePoisonOp.POISON_BIT_XOR: return "xor (^)"
+    if op == ComptimePoisonOp.POISON_BIT_AND: return "bitwise and (&)"
+    if op == ComptimePoisonOp.POISON_BIT_OR: return "bitwise or (|)"
+    if op == ComptimePoisonOp.POISON_SHL: return "left shift (<<)"
+    if op == ComptimePoisonOp.POISON_SHR: return "right shift (>>)"
+    if op == ComptimePoisonOp.POISON_NEG: return "negate (-)"
+    if op == ComptimePoisonOp.POISON_BIT_NOT: return "bitwise not (~)"
+    if op == ComptimePoisonOp.POISON_ADD_TWO_PTRS: return "pointer addition (+)"
+    if op == ComptimePoisonOp.POISON_SUB_DIFF_ALLOCS: return "pointer subtraction across allocations (-)"
+    if op == ComptimePoisonOp.POISON_SUB_PTR_FROM_INT: return "subtracting pointer from integer (-)"
+    if op == ComptimePoisonOp.POISON_NARROW_CAST: return "narrowing cast"
+    if op == ComptimePoisonOp.POISON_FLOAT_CAST: return "float cast"
+    "invalid pointer operation"
 
 type ComptimeValue {
     kind: i32,
@@ -31,8 +72,12 @@ type ComptimeValue {
     data1: i64,
     real: f64,
     text: str,
-    extra_start: i32,
-    extra_count: i32,
+    extra_start: isize,
+    extra_count: isize,
+    // #2220: provenance travels with the value (never a lookup).
+    // 0 = plain/untagged, >0 = 1-based arena allocation id, <0 = poisoned.
+    prov_alloc: i32,
+    prov_op: i32,
 }
 // #747: str field — owned, non-Copy now; moves/clones spell intent.
 // #3032 (D111/D120): the text is a str, an immutable shared counted buffer
@@ -51,6 +96,8 @@ fn comptime_value_invalid() -> ComptimeValue:
         text: "",
         extra_start: 0,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_value_void(type_id: i32) -> ComptimeValue:
@@ -63,6 +110,8 @@ fn comptime_value_void(type_id: i32) -> ComptimeValue:
         text: "",
         extra_start: 0,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_value_int(type_id: i32, value: i64) -> ComptimeValue:
@@ -75,6 +124,92 @@ fn comptime_value_int(type_id: i32, value: i64) -> ComptimeValue:
         text: "",
         extra_start: 0,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
+    }
+
+fn comptime_value_int_prov(type_id: i32, value: i64, prov_alloc: i32, prov_op: i32) -> ComptimeValue:
+    ComptimeValue {
+        kind: ComptimeValueKind.CV_INT,
+        type_id,
+        data0: value,
+        data1: 0,
+        real: 0.0,
+        text: "",
+        extra_start: 0,
+        extra_count: 0,
+        prov_alloc,
+        prov_op,
+    }
+
+fn comptime_value_ptr(type_id: i32, addr: i64, prov_alloc: i32, prov_op: i32) -> ComptimeValue:
+    ComptimeValue {
+        kind: ComptimeValueKind.CV_PTR,
+        type_id,
+        data0: addr,
+        data1: 0,
+        real: 0.0,
+        text: "",
+        extra_start: 0,
+        extra_count: 0,
+        prov_alloc,
+        prov_op,
+    }
+
+fn comptime_value_ref(type_id: i32, addr: i64, prov_alloc: i32, extra_idx: isize, elem_type: i32) -> ComptimeValue:
+    ComptimeValue {
+        kind: ComptimeValueKind.CV_REF,
+        type_id,
+        data0: addr,
+        data1: elem_type,
+        real: 0.0,
+        text: "",
+        extra_start: extra_idx,
+        extra_count: 0,
+        prov_alloc,
+        prov_op: 0,
+    }
+
+fn comptime_value_set(type_id: i32, extra_start: isize, extra_count: isize) -> ComptimeValue:
+    ComptimeValue {
+        kind: ComptimeValueKind.CV_SET,
+        type_id,
+        data0: 0,
+        data1: 0,
+        real: 0.0,
+        text: "",
+        extra_start,
+        extra_count,
+        prov_alloc: 0,
+        prov_op: 0,
+    }
+
+fn comptime_value_closure(type_id: i32, env_id: i32) -> ComptimeValue:
+    ComptimeValue {
+        kind: ComptimeValueKind.CV_CLOSURE,
+        type_id,
+        data0: env_id,
+        data1: 0,
+        real: 0.0,
+        text: "",
+        extra_start: 0,
+        extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
+    }
+
+fn comptime_value_gen_collector(collector_id: i32) -> ComptimeValue:
+    ComptimeValue {
+        kind: ComptimeValueKind.CV_GEN_COLLECTOR,
+        type_id: 0,
+        data0: collector_id,
+        data1: 0,
+        real: 0.0,
+        text: "",
+        extra_start: 0,
+        extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_value_bool(value: bool) -> ComptimeValue:
@@ -87,6 +222,8 @@ fn comptime_value_bool(value: bool) -> ComptimeValue:
         text: "",
         extra_start: 0,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 // A comptime float (#1668): `real` is the value; `text` is the literal's own
@@ -103,6 +240,8 @@ fn comptime_value_float(type_id: i32, real: f64, text: &str) -> ComptimeValue:
         text: with_str_own_view(text),
         extra_start: 0,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_float_text(value: &ComptimeValue) -> str:
@@ -124,9 +263,11 @@ fn comptime_value_str(value: &str) -> ComptimeValue:
         text: with_str_own_view(value),
         extra_start: 0,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
-fn comptime_value_array(type_id: i32, extra_start: i32, extra_count: i32) -> ComptimeValue:
+fn comptime_value_array(type_id: i32, extra_start: isize, extra_count: isize) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_ARRAY,
         type_id,
@@ -136,9 +277,11 @@ fn comptime_value_array(type_id: i32, extra_start: i32, extra_count: i32) -> Com
         text: "",
         extra_start,
         extra_count,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
-fn comptime_value_tuple(type_id: i32, extra_start: i32, extra_count: i32) -> ComptimeValue:
+fn comptime_value_tuple(type_id: i32, extra_start: isize, extra_count: isize) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_TUPLE,
         type_id,
@@ -148,6 +291,8 @@ fn comptime_value_tuple(type_id: i32, extra_start: i32, extra_count: i32) -> Com
         text: "",
         extra_start,
         extra_count,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_value_range(type_id: i32, start_value: i64, end_value: i64, inclusive: i32) -> ComptimeValue:
@@ -160,9 +305,11 @@ fn comptime_value_range(type_id: i32, start_value: i64, end_value: i64, inclusiv
         text: "",
         extra_start: inclusive,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
-fn comptime_value_struct(type_id: i32, extra_start: i32, extra_count: i32) -> ComptimeValue:
+fn comptime_value_struct(type_id: i32, extra_start: isize, extra_count: isize) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_STRUCT,
         type_id,
@@ -172,9 +319,11 @@ fn comptime_value_struct(type_id: i32, extra_start: i32, extra_count: i32) -> Co
         text: "",
         extra_start,
         extra_count,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
-fn comptime_value_list(type_id: i32, extra_start: i32, extra_count: i32) -> ComptimeValue:
+fn comptime_value_list(type_id: i32, extra_start: isize, extra_count: isize) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_LIST,
         type_id,
@@ -184,9 +333,11 @@ fn comptime_value_list(type_id: i32, extra_start: i32, extra_count: i32) -> Comp
         text: "",
         extra_start,
         extra_count,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
-fn comptime_value_map(type_id: i32, extra_start: i32, extra_count: i32) -> ComptimeValue:
+fn comptime_value_map(type_id: i32, extra_start: isize, extra_count: isize) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_MAP,
         type_id,
@@ -196,6 +347,8 @@ fn comptime_value_map(type_id: i32, extra_start: i32, extra_count: i32) -> Compt
         text: "",
         extra_start,
         extra_count,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_value_capability(type_id: i32, capability_kind: i32, handle_id: i32, generation: i32) -> ComptimeValue:
@@ -208,6 +361,8 @@ fn comptime_value_capability(type_id: i32, capability_kind: i32, handle_id: i32,
         text: "",
         extra_start: generation,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_value_fn(type_id: i32, fn_sym: i32) -> ComptimeValue:
@@ -220,9 +375,11 @@ fn comptime_value_fn(type_id: i32, fn_sym: i32) -> ComptimeValue:
         text: "",
         extra_start: 0,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
-fn comptime_value_enum(type_id: i32, variant_sym: i32, extra_start: i32, extra_count: i32) -> ComptimeValue:
+fn comptime_value_enum(type_id: i32, variant_sym: i32, extra_start: isize, extra_count: isize) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_ENUM,
         type_id,
@@ -232,6 +389,8 @@ fn comptime_value_enum(type_id: i32, variant_sym: i32, extra_start: i32, extra_c
         text: "",
         extra_start,
         extra_count,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_value_bytes(type_id: i32, data: &str) -> ComptimeValue:
@@ -244,11 +403,13 @@ fn comptime_value_bytes(type_id: i32, data: &str) -> ComptimeValue:
         text: with_str_own_view(data),
         extra_start: 0,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 // `builder` indexes the evaluator's buffer table (#1944); `byte_count` is
 // the length at the time of the read, for display.
-fn comptime_value_string_builder(type_id: i32, builder: i32, byte_count: i64) -> ComptimeValue:
+fn comptime_value_string_builder(type_id: i32, builder: isize, byte_count: i64) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_STRING_BUILDER,
         type_id,
@@ -258,6 +419,8 @@ fn comptime_value_string_builder(type_id: i32, builder: i32, byte_count: i64) ->
         text: "",
         extra_start: builder,
         extra_count: 0,
+        prov_alloc: 0,
+        prov_op: 0,
     }
 
 fn comptime_value_is_valid(value: &ComptimeValue) -> bool:
@@ -291,12 +454,17 @@ fn comptime_value_kind_name(kind: i32) -> str:
     if kind == ComptimeValueKind.CV_STRUCT: return "struct"
     if kind == ComptimeValueKind.CV_LIST: return "vec"
     if kind == ComptimeValueKind.CV_MAP: return "map"
+    if kind == ComptimeValueKind.CV_SET: return "set"
     if kind == ComptimeValueKind.CV_CAPABILITY: return "capability"
     if kind == ComptimeValueKind.CV_FN: return "function"
     if kind == ComptimeValueKind.CV_ENUM: return "enum"
     if kind == ComptimeValueKind.CV_BYTES: return "bytes"
     if kind == ComptimeValueKind.CV_STRING_BUILDER: return "StringBuilder"
     if kind == ComptimeValueKind.CV_FLOAT: return "float"
+    if kind == ComptimeValueKind.CV_PTR: return "pointer"
+    if kind == ComptimeValueKind.CV_REF: return "reference"
+    if kind == ComptimeValueKind.CV_CLOSURE: return "closure"
+    if kind == ComptimeValueKind.CV_GEN_COLLECTOR: return "generator"
     "invalid"
 
 fn comptime_value_format(value: &ComptimeValue, extras: &List[ComptimeValue], sema: &Sema) -> str:
@@ -354,6 +522,19 @@ fn comptime_value_format(value: &ComptimeValue, extras: &List[ComptimeValue], se
             let item = extras[(base + 1)]
             out = out ++ comptime_value_format(key, extras, sema) ++ ": " ++ comptime_value_format(item, extras, sema)
         return out ++ " }"
+    if value.kind == ComptimeValueKind.CV_SET:
+        var out = sema.type_name(value.type_id) ++ " { "
+        for i in 0..value.extra_count:
+            if i > 0:
+                out = out ++ ", "
+            out = out ++ comptime_value_format(extras[(value.extra_start + i)], extras, sema)
+        return out ++ " }"
+    if value.kind == ComptimeValueKind.CV_PTR:
+        return f"<ptr {value.data0}>"
+    if value.kind == ComptimeValueKind.CV_REF:
+        return f"<ref {value.data0}>"
+    if value.kind == ComptimeValueKind.CV_CLOSURE:
+        return "<closure>"
     if value.kind == ComptimeValueKind.CV_CAPABILITY:
         return "<capability " ++ capability_registry_kind_name(value.data0 as i32) ++ ">"
     if value.kind == ComptimeValueKind.CV_FN:
@@ -438,6 +619,17 @@ fn comptime_values_equal(lhs: &ComptimeValue, rhs: &ComptimeValue, extras: &List
             if comptime_values_equal(left_value, right_value, extras) == false:
                 return false
         return true
+    if lhs.kind == ComptimeValueKind.CV_SET:
+        if lhs.type_id != rhs.type_id or lhs.extra_count != rhs.extra_count:
+            return false
+        for i in 0..lhs.extra_count:
+            let left = extras[(lhs.extra_start + i)]
+            let right = extras[(rhs.extra_start + i)]
+            if comptime_values_equal(left, right, extras) == false:
+                return false
+        return true
+    if lhs.kind == ComptimeValueKind.CV_PTR:
+        return lhs.data0 == rhs.data0 and lhs.prov_alloc == rhs.prov_alloc
     if lhs.kind == ComptimeValueKind.CV_CAPABILITY:
         if lhs.type_id == rhs.type_id and lhs.data0 == rhs.data0 and lhs.data1 == rhs.data1 and lhs.extra_start == rhs.extra_start:
             return true
@@ -471,7 +663,7 @@ fn comptime_values_equal(lhs: &ComptimeValue, rhs: &ComptimeValue, extras: &List
 // counts the holder under the pinned seed too, which binds a field read
 // as a view (seed-bound; a plain `v.text` once a post-D111 seed is pinned).
 fn comptime_value_clone(v: &ComptimeValue) -> ComptimeValue:
-    ComptimeValue { kind: v.kind, type_id: v.type_id, data0: v.data0, data1: v.data1, real: v.real, text: with_str_own_view(v.text), extra_start: v.extra_start, extra_count: v.extra_count }
+    ComptimeValue { kind: v.kind, type_id: v.type_id, data0: v.data0, data1: v.data1, real: v.real, text: with_str_own_view(v.text), extra_start: v.extra_start, extra_count: v.extra_count, prov_alloc: v.prov_alloc, prov_op: v.prov_op }
 
 // Read-path share: the same copy (#3032 retired the side count that told
 // the two apart). Persistent arena snapshots share too: they retain managed

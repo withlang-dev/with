@@ -1000,7 +1000,7 @@ impl Sema:
     // D100 (§18.3): a `pub` field's alignment slot carries
     // FIELD_PUB_ALIGN_FLAG; Sema keeps the `pub` ones by (declaration, field
     // name).
-    mut fn record_pub_fields(node: i32, extra_start: i32, field_count: i32, field_names: &List[i32]):
+    mut fn record_pub_fields(node: i32, extra_start: i32, field_count: isize, field_names: &List[i32]):
         let align_base = extra_start + 1 + field_count * 3
         for fi in 0..field_count:
             if field_slot_is_pub(ast.get_extra(align_base + fi)): pub_field_keys.insert(sema_field_key(node, field_names[fi]))
@@ -1321,15 +1321,15 @@ impl Sema:
         warn_size_width_layout_fields_range(0, ast.decl_count())
 
     mut fn commit_record_type_decl(node: i32, name: i32, extra_start: i32, decl_is_pub: i32, field_names: &List[i32], field_tids: &List[i32], field_defaults: &List[i32]) -> i32:
-        let field_count = field_names.len() as i32
-        let te_start = type_extra.len() as i32
+        let field_count = field_names.len()
+        let te_start = type_extra.len()
         for fi in 0..field_count:
             type_extra.push(field_names[fi])
             type_extra.push(field_tids[fi])
             type_extra.push(field_defaults[fi])
         let align_base = extra_start + 1 + field_count * 3
         for fi in 0..field_count:
-            type_extra.push(field_align_value(ast.get_extra(align_base + fi)))
+            type_extra.push(field_align_value(ast.get_extra((align_base + fi) as i32)))
         let tid = add_type(TypeKind.TY_STRUCT, name, te_start, field_count) as i32
         record_named_type_with_pub(name, tid, decl_is_pub, node)
         record_type_decl_tid(node, tid)
@@ -1337,8 +1337,8 @@ impl Sema:
         tid
 
     mut fn commit_enum_type_decl(node: i32, name: i32, decl_is_pub: i32, variant_names: &List[i32], payload_counts: &List[i32], payload_tids: &List[i32]) -> i32:
-        let variant_count = variant_names.len() as i32
-        let te_start = type_extra.len() as i32
+        let variant_count = variant_names.len()
+        let te_start = type_extra.len()
         var payload_cursor = 0
         for vi in 0..variant_count:
             type_extra.push(variant_names[vi])
@@ -1355,14 +1355,14 @@ impl Sema:
         var vpos = te_start
         for vi in 0..variant_count:
             let v_name: i32 = type_extra[vpos]
-            variant_lookup.insert(v_name, vi)
+            variant_lookup.insert(v_name, vi as i32)
             variant_type_ids.insert(v_name, tid)
             var owners = []
             if variant_owner_tids.contains(v_name): owners = variant_owner_tids.remove(v_name).unwrap()
             owners.push(tid)
             variant_owner_tids.insert(v_name, owners)
             let qual_sym = pool_intern(type_name_str ++ "." ++ pool_resolve(v_name))
-            variant_lookup.insert(qual_sym, vi)
+            variant_lookup.insert(qual_sym, vi as i32)
             variant_type_ids.insert(qual_sym, tid)
             let pc = type_extra[(vpos + 1)]
             vpos = vpos + 2 + pc
@@ -1568,7 +1568,7 @@ impl Sema:
                     payload_tids.push(pt_tid as i32)
             let tid = commit_enum_type_decl(node, name, decl_is_pub, variant_names, payload_counts, payload_tids)
             disc_repr_types.insert(tid, repr_type_tid as i32)
-            disc_value_starts.insert(tid, disc_value_list.len() as i32)
+            disc_value_starts.insert(tid, disc_value_list.len())
             for disc in disc_vals:
                 disc_value_list.push(disc)
             if any_payload:
@@ -1589,7 +1589,7 @@ impl Sema:
             if is_generic_decl and not is_ephemeral and inner != 0 and type_is_ephemeral_value(inner as i32):
                 emit_ephemeral_storage_error("ephemeral values cannot be stored in non-ephemeral distinct types", inner_node, inner as i32, node)
             // Distinct type: treat as single-field struct
-            let te_start = type_extra.len() as i32
+            let te_start = type_extra.len()
             let val_sym = pool_intern("value")
             type_extra.push(val_sym)
             type_extra.push(inner as i32)
@@ -1602,7 +1602,7 @@ impl Sema:
 
         if sub_kind == TypeDeclKind.Opaque:
             // Opaque type: register as struct with 0 fields
-            let te_start = type_extra.len() as i32
+            let te_start = type_extra.len()
             let tid = add_type(TypeKind.TY_STRUCT, name, te_start, 0)
             record_named_type_with_pub(name, tid as i32, decl_is_pub, node)
             record_type_decl_tid(node, tid as i32)
@@ -1974,7 +1974,7 @@ impl Sema:
         for pi in 0..param_count:
             let param_ty = sig_params[(sig_param_start + pi)]
             field_types.push(if generator_param_is_view(param_start, param_count, sig_param_start, pi): ensure_exact_type(TypeKind.TY_REF, param_ty as TypeId, 0, 0) as i32 else: param_ty)
-        let field_start = type_extra.len() as i32
+        let field_start = type_extra.len()
         for pi in 0..param_count:
             type_extra.push(ast.fn_param_name(param_start, pi))
             type_extra.push(field_types[pi])
@@ -2037,9 +2037,9 @@ impl Sema:
     // generator_state_yield_types[state].
     mut fn register_generator_gen_impl(state_sym: i32):
         let gen_sym = pool_intern("Gen")
-        let idx = impl_type_syms.len() as i32
+        let idx = impl_type_syms.len()
         impl_type_syms.push(state_sym)
-        impl_starts.push(impl_extra.len() as i32)
+        impl_starts.push(impl_extra.len())
         impl_counts.push(1)
         impl_extra.push(gen_sym)
         impl_extra_is_std.push(true)
@@ -2074,11 +2074,11 @@ impl Sema:
         let body_ty = generator_body_fn_type(yield_ty)
 
         let run_sym = pool_intern(f"__with_generator_run_{fn_sym}")
-        let run_param_start = sig_params.len() as i32
+        let run_param_start = sig_params.len()
         for pi in 0..param_count:
             sig_params.push(sig_params[(sig_param_start + pi)])
         sig_params.push(body_ty)
-        let run_fn_extra = type_extra.len() as i32
+        let run_fn_extra = type_extra.len()
         for pi in 0..param_count + 1:
             type_extra.push(sig_params[(run_param_start + pi)])
         let run_fn_tid = add_type(TypeKind.TY_FN, run_fn_extra, param_count + 1, ty_void as i32)
@@ -2089,10 +2089,10 @@ impl Sema:
             if (views & sema_param_origin_bit(pi)) != 0: set_sig_param_value_ref_abi(get_sig(run_sym), pi, 1)
 
         let each_sym = pool_intern(f"__with_generator_each_{fn_sym}")
-        let each_param_start = sig_params.len() as i32
+        let each_param_start = sig_params.len()
         sig_params.push(state_tid)
         sig_params.push(body_ty)
-        let each_fn_extra = type_extra.len() as i32
+        let each_fn_extra = type_extra.len()
         type_extra.push(state_tid)
         type_extra.push(body_ty)
         let each_fn_tid = add_type(TypeKind.TY_FN, each_fn_extra, 2, ty_void as i32)
@@ -2436,7 +2436,7 @@ impl Sema:
         validate_where_clause(node, 0, 0)
 
         // Resolve param types
-        let sig_param_start = sig_params.len() as i32
+        let sig_param_start = sig_params.len()
         let implicit_type_ids: List[i32] = []
         for pi in 0..param_count:
             let p_name_sym = ast.fn_param_name(param_start, pi)
@@ -2491,7 +2491,7 @@ impl Sema:
         sig_ret_type = fn_signature_return_type(flags, sig_ret_type)
 
         // Build fn type
-        let fn_extra_start = type_extra.len() as i32
+        let fn_extra_start = type_extra.len()
         for pi in 0..param_count:
             type_extra.push(sig_params[(sig_param_start + pi)])
         let fn_tid = add_type(TypeKind.TY_FN, fn_extra_start, param_count, sig_ret_type)
@@ -2669,7 +2669,7 @@ impl Sema:
             if ret_node != 0 and type_expr_names_c_longdouble(ret_node):
                 emit_error(f"`c_longdouble` is f64, and C's `long double` on {target_spec_os()} {target_spec_arch()} is wider: `{pool_resolve(name)}` would read a double where C returns a long double (§16.1)", ret_node)
 
-        let sig_param_start = sig_params.len() as i32
+        let sig_param_start = sig_params.len()
         for pi in 0..param_count:
             let p_name_sym = ast.fn_param_name(param_start, pi)
             let p_type_node = ast.fn_param_type(param_start, pi)
@@ -2689,7 +2689,7 @@ impl Sema:
             emit_error("opaque types cannot be returned by value; use a pointer or reference", ret_node)
         reject_c_abi_array(ret_type as i32, ret_node, true, "an `extern fn`")
 
-        let fn_extra_start = type_extra.len() as i32
+        let fn_extra_start = type_extra.len()
         for pi in 0..param_count:
             type_extra.push(sig_params[(sig_param_start + pi)])
         let fn_tid = add_type(TypeKind.TY_FN, fn_extra_start, param_count, ret_type)
@@ -3083,7 +3083,7 @@ impl Sema:
             return
         let arg_start: i32 = ast.state.impl_trait_type_args[(tta_idx + 1)]
         let arg_count: i32 = ast.state.impl_trait_type_args[(tta_idx + 2)]
-        let tp_start: i32 = trait_tp_starts[trait_idx]
+        let tp_start = trait_tp_starts[trait_idx]
         let saved_mod = with_str_clone_ref(current_module_path)
         let saved_fid = local_file_id
         let saved_ci = current_module_has_ci
@@ -3234,7 +3234,7 @@ impl Sema:
         let trait_idx = trait_idx_for_impl(impl_node)
         if trait_idx < 0:
             return
-        let mt_start: i32 = trait_method_starts[trait_idx]
+        let mt_start = trait_method_starts[trait_idx]
         for mi in 0..trait_method_counts[trait_idx]:
             let mt_idx = mt_start + mi
             let method_sym: i32 = trait_method_names[mt_idx]
@@ -3270,7 +3270,7 @@ impl Sema:
         let impl_type_sym = ast.get_data0(impl_node as NodeId)
         if impl_type_sym == 0:
             return
-        let mt_start: i32 = trait_method_starts[trait_idx]
+        let mt_start = trait_method_starts[trait_idx]
         let mt_count = trait_method_counts[trait_idx]
         let impl_type_tid = resolve_impl_self_type_tid(impl_node)
         let impl_target_nd = ast.find_impl_target_type_node(impl_node as NodeId)
@@ -3313,14 +3313,14 @@ impl Sema:
             let fn_sym = pool_intern(type_name ++ "." ++ method_name)
             let param_start: i32 = trait_method_param_starts[mt_idx]
             let param_count: i32 = trait_method_param_counts[mt_idx]
-            let sig_param_start = sig_params.len() as i32
+            let sig_param_start = sig_params.len()
             for pi in 0..param_count:
                 let p_type_node = ast.fn_param_type(param_start, pi)
                 let p_tid = resolve_trait_default_method_type(p_type_node, impl_type_sym, impl_type_tid, trait_sym, impl_node)
                 sig_params.push(p_tid)
             let ret_node: i32 = trait_method_ret_nodes[mt_idx]
             let ret_tid = resolve_trait_default_method_type(ret_node, impl_type_sym, impl_type_tid, trait_sym, impl_node)
-            let fn_extra_start = type_extra.len() as i32
+            let fn_extra_start = type_extra.len()
             for pi in 0..param_count:
                 type_extra.push(sig_params[(sig_param_start + pi)])
             let fn_tid = add_type(TypeKind.TY_FN, fn_extra_start, param_count, ret_tid)
@@ -3412,7 +3412,7 @@ impl Sema:
         // Store trait info
         let trait_idx = trait_name_syms.len() as i32
         trait_name_syms.push(name)
-        trait_method_starts.push(trait_method_names.len() as i32)
+        trait_method_starts.push(trait_method_names.len())
         // Trait extra layout:
         // [tp_count, tp_start,
         //  assoc_count,
@@ -3425,7 +3425,7 @@ impl Sema:
         let tp_count = ast.get_extra(pos)
         let tp_start_ast = ast.get_extra(pos + 1)
         pos = pos + 2
-        trait_tp_starts.push(trait_tp_syms.len() as i32)
+        trait_tp_starts.push(trait_tp_syms.len())
         trait_tp_counts.push(tp_count)
         var tp_pos = tp_start_ast
         for tpi in 0..tp_count:
@@ -3435,12 +3435,12 @@ impl Sema:
         let assoc_count = ast.get_extra(pos)
         pos = pos + 1
         // Store associated type declarations for this trait
-        trait_assoc_starts.push(trait_assoc_names.len() as i32)
+        trait_assoc_starts.push(trait_assoc_names.len())
         trait_assoc_counts.push(assoc_count)
         for ai in 0..assoc_count:
             let at_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
-            trait_assoc_bound_starts.push(trait_assoc_bound_syms.len() as i32)
+            trait_assoc_bound_starts.push(trait_assoc_bound_syms.len())
             trait_assoc_bound_counts.push(bound_count)
             for bi in 0..bound_count:
                 trait_assoc_bound_syms.push(ast.get_extra(pos + 2 + bi))
@@ -3907,7 +3907,7 @@ impl Sema:
             let tp_count = ast.state.impl_type_params[(tp_meta_idx + 2)]
             validate_type_param_bounds(node, tp_start, tp_count, node)
             validate_where_clause(node, tp_start, tp_count)
-            let bound_start = blanket_bound_syms.len() as i32
+            let bound_start = blanket_bound_syms.len()
             var total_bounds: i32 = 0
             var tp_off = tp_start
             for tpi in 0..tp_count:
@@ -3987,7 +3987,7 @@ impl Sema:
         if impl_key != type_name or trait_key != trait_sym:
             let this_tier = sema_tier_path_is_std_implementation(current_module_path)
             if impl_lookup.contains(type_name):
-                let idx: i32 = impl_lookup.get(type_name).unwrap()
+                let idx = impl_lookup.get(type_name).unwrap()
                 for i in 0..impl_counts[idx]:
                     let record_idx = impl_starts[idx] + i
                     if impl_extra[record_idx] == trait_sym and impl_record_matches_tier(record_idx, this_tier):
@@ -3997,11 +3997,11 @@ impl Sema:
         if name_record_has_trait:
             ()
         else if impl_lookup.contains(type_name):
-            let idx: i32 = impl_lookup.get(type_name).unwrap()
+            let idx = impl_lookup.get(type_name).unwrap()
             let old_start = impl_starts[idx]
             let old_count = impl_counts[idx]
             // Copy existing entries to end for contiguity
-            let new_start = impl_extra.len() as i32
+            let new_start = impl_extra.len()
             for i in 0..old_count:
                 impl_extra.push(impl_extra[(old_start + i)])
                 impl_extra_is_std.push(impl_extra_is_std[(old_start + i)])
@@ -4010,9 +4010,9 @@ impl Sema:
             impl_starts[idx] = new_start
             impl_counts[idx] = old_count + 1
         else:
-            let idx = impl_type_syms.len() as i32
+            let idx = impl_type_syms.len()
             impl_type_syms.push(type_name)
-            impl_starts.push(impl_extra.len() as i32)
+            impl_starts.push(impl_extra.len())
             impl_counts.push(1)
             impl_extra.push(trait_sym)
             impl_extra_is_std.push(sema_tier_path_is_std_implementation(current_module_path))
@@ -4021,7 +4021,7 @@ impl Sema:
         // Track sealed trait implementors (#751: keyed by canonical trait identity)
         if resolved_trait_idx >= 0 and sealed_trait_idxs.contains(resolved_trait_idx):
             if sealed_impl_starts.contains(trait_key):
-                let si_start: i32 = sealed_impl_starts.get(trait_key).unwrap()
+                let si_start = sealed_impl_starts.get(trait_key).unwrap()
                 let si_count: i32 = sealed_impl_counts.get(trait_key).unwrap()
                 // Check for duplicate
                 var already = false
@@ -4031,14 +4031,14 @@ impl Sema:
                         break
                 if not already:
                     // Relocate to end for contiguity
-                    let new_start = sealed_impl_types.len() as i32
+                    let new_start = sealed_impl_types.len()
                     for si in 0..si_count:
                         sealed_impl_types.push(sealed_impl_types[(si_start + si)])
                     sealed_impl_types.push(type_name)
                     sealed_impl_starts.insert(trait_key, new_start)
                     sealed_impl_counts.insert(trait_key, si_count + 1)
             else:
-                sealed_impl_starts.insert(trait_key, sealed_impl_types.len() as i32)
+                sealed_impl_starts.insert(trait_key, sealed_impl_types.len())
                 sealed_impl_counts.insert(trait_key, 1)
                 sealed_impl_types.push(type_name)
 
@@ -4191,7 +4191,7 @@ impl Sema:
         let type_text = with_str_clone_ref(pool_resolve(sym))
         emit_error_with_help("pub fn '" ++ pool_resolve(fn_name) ++ "' names private type '" ++ type_text ++ "' in its signature; a public signature names only public types (§18.1)", node, "add `pub` to the declaration of '" ++ type_text ++ "'")
 
-    mut fn check_pub_signature_names_public_types(node: i32, fn_name: i32, owner_sym: i32, meta: i32):
+    mut fn check_pub_signature_names_public_types(node: i32, fn_name: i32, owner_sym: i32, meta: isize):
         let tp_start = ast.fn_meta_tp_start(meta)
         let tp_count = ast.fn_meta_tp_count(meta)
         let impl_node = if owner_sym != 0: impl_node_for_method_decl(node) else: 0

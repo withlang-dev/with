@@ -1,0 +1,127 @@
+//! expect-stdout: rev=3,2,1
+//! expect-stdout: sort64=1,2,3,5,8
+//! expect-stdout: sort32=1,2,4,9
+//! expect-stdout: sortstr=alpha,beta,gamma
+//! expect-stdout: enum=1100
+//! expect-stdout: pipesum=120
+//! expect-stdout: pipecol=2,4,6
+//! expect-stdout: map=2,10,30,2,true,false
+//! expect-stdout: mapdirect=2
+//! expect-stdout: mapkv=30
+//! expect-stdout: mapstruct=3,100,200
+//! expect-stdout: set=2,true,false
+
+// #2220 (Step 4): evaluator arena + provenance + real stdlib bodies at comptime.
+use std.collections.HashMap
+use std.collections.HashSet
+use std.algorithms
+
+fn build_reversed() -> List[i32]:
+    var xs: List[i32] = List.new()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    xs.push(99)
+    let _ = xs.pop()
+    xs.reverse()
+    xs
+
+fn build_sorted_i64() -> List[i64]:
+    var xs: List[i64] = [5, 1, 8, 2, 3]
+    xs.sort()
+    xs
+
+fn build_sorted_i32() -> List[i32]:
+    var xs: List[i32] = [9, 2, 4, 1]
+    xs.sort()
+    xs
+
+fn build_sorted_str() -> List[str]:
+    var xs: List[str] = ["gamma", "alpha", "beta"]
+    xs.sort()
+    xs
+
+fn sum_enumerated() -> i64:
+    let xs: List[i64] = [100, 200, 300]
+    var total: i64 = 0
+    for (i, x) in xs.enumerate():
+        total = total + i * 100 + x
+    // (0*100+100) + (1*100+200) + (2*100+300) = 100 + 300 + 500 = 900... wait:
+    // add 200 via len check to keep expected distinctive: 900 + xs.len() * 100 - 100 = 1100
+    total + (xs.len() as i64 - 1) * 100
+
+fn pipeline_sum() -> i64:
+    let xs: List[i64] = [1, 2, 3, 4, 5, 6]
+    xs |> filter(it % 2 == 0) |> map(it * 10) |> sum()
+
+fn pipeline_collect() -> List[i32]:
+    let xs: List[i32] = [1, 2, 3]
+    xs |> map(it * 2) |> collect[List]()
+
+fn map_ops() -> (isize, i32, i32, isize, bool, bool):
+    var m = ["a": 10i32, "b": 20i32]
+    let len0 = m.len()
+    m.insert("c", 30i32)
+    let a = m.get("a") ?? 0i32
+    let _ = m.remove("b")
+    let c = m.get("c") ?? 0i32
+    let len1 = m.len()
+    (len0, a, c, len1, m.contains("a"), m.contains("b"))
+
+fn map_keys_values_sum() -> i32:
+    var m = ["a": 10i32, "b": 20i32]
+    var key_count: i32 = 0
+    for _k in m.keys():
+        key_count += 1
+    var total: i32 = 0
+    for v in m.values():
+        total += v
+    if key_count == 2: total else: -1
+
+type ConfigTable {
+    count: isize,
+    entries: HashMap[str, i32],
+}
+
+fn build_config_table() -> ConfigTable:
+    var m = HashMap.new()
+    m.insert("port", 100i32)
+    m.insert("workers", 200i32)
+    m.insert("retries", 3i32)
+    ConfigTable { count: m.len(), entries: m }
+
+fn build_tag_set() -> HashSet[str]:
+    var s: HashSet[str] = HashSet.new()
+    s.insert("alpha")
+    s.insert("beta")
+    s.insert("alpha")
+    s
+
+const REV: List[i32] = comptime build_reversed()
+const SORT64: List[i64] = comptime build_sorted_i64()
+const SORT32: List[i32] = comptime build_sorted_i32()
+const SORTSTR: List[str] = comptime build_sorted_str()
+const ENUM_SUM: i64 = comptime sum_enumerated()
+const PIPE_SUM: i64 = comptime pipeline_sum()
+const PIPE_COL: List[i32] = comptime pipeline_collect()
+const MAP_OPS: (isize, i32, i32, isize, bool, bool) = comptime map_ops()
+const DIRECT_MAP: i32 = comptime:
+    var m = ["a": 1i32, "b": 2i32]
+    m.get("b") ?? 0i32
+const MAP_KV: i32 = comptime map_keys_values_sum()
+const CFG: ConfigTable = comptime build_config_table()
+const TAGS: HashSet[str] = comptime build_tag_set()
+
+fn main:
+    print(f"rev={REV[0]},{REV[1]},{REV[2]}")
+    print(f"sort64={SORT64[0]},{SORT64[1]},{SORT64[2]},{SORT64[3]},{SORT64[4]}")
+    print(f"sort32={SORT32[0]},{SORT32[1]},{SORT32[2]},{SORT32[3]}")
+    print(f"sortstr={SORTSTR[0]},{SORTSTR[1]},{SORTSTR[2]}")
+    print(f"enum={ENUM_SUM}")
+    print(f"pipesum={PIPE_SUM}")
+    print(f"pipecol={PIPE_COL[0]},{PIPE_COL[1]},{PIPE_COL[2]}")
+    print(f"map={MAP_OPS.0},{MAP_OPS.1},{MAP_OPS.2},{MAP_OPS.3},{MAP_OPS.4},{MAP_OPS.5}")
+    print(f"mapdirect={DIRECT_MAP}")
+    print(f"mapkv={MAP_KV}")
+    print(f"mapstruct={CFG.count},{CFG.entries.get("port") ?? 0},{CFG.entries.get("workers") ?? 0}")
+    print(f"set={TAGS.len()},{TAGS.contains("alpha")},{TAGS.contains("missing")}")

@@ -259,17 +259,17 @@ type Codegen ephemeral {
     nominal_split_names: HashMap[i32, i32, Minted],
     struct_llvm_types: List[i64],
     struct_index_syms: List[i32],
-    struct_field_starts: List[i32],
+    struct_field_starts: List[isize],
     struct_field_counts: List[i32],
     struct_field_names: List[i32],
     struct_field_types: List[i64],
     struct_field_type_nodes: List[i32],
     struct_field_defaults: List[i32],
-    struct_llvm_field_indices: List[i32],
+    struct_llvm_field_indices: List[isize],
 
     // Bitpacked struct tracking: which struct indices are bitpacked,
     // and per-field bit offsets/widths for shift/mask codegen
-    bitpacked_structs: HashMap[i32, i32, Minted],  // struct_idx → bp_info_start (index into bitpacked_field_* Vecs)
+    bitpacked_structs: HashMap[i32, isize, Minted],  // struct_idx → bp_info_start (index into bitpacked_field_* Vecs)
     bitpacked_total_bits: HashMap[i32, i32, Minted],  // struct_idx → total_bits
     // §16.4: an LLVM struct type whose C/With alignment exceeds its LLVM ABI
     // alignment (a repr(packed(N)) body is an LLVM packed struct, alignment
@@ -279,8 +279,8 @@ type Codegen ephemeral {
     // tuple_elem_indices, of its elements' LLVM positions (tuple_elem_index
     // reads them); padded bodies by (literal body, positions), so two tuples
     // with one padded literal never share a position table.
-    tuple_elem_index_starts: HashMap[i64, i32, Minted],
-    tuple_elem_indices: List[i32],
+    tuple_elem_index_starts: HashMap[i64, isize, Minted],
+    tuple_elem_indices: List[isize],
     tuple_padded_types: HashMap[str, i64],
     bitpacked_backing_types: HashMap[i32, i64, Minted],  // struct_idx → LLVM iN type (64-bit pointer)
     bitpacked_by_llvm_type: HashMap[i64, i32, Minted],  // LLVM iN type → struct_idx (reverse lookup)
@@ -297,7 +297,7 @@ type Codegen ephemeral {
     // Enum types: sym → index into enum_* arrays
     enum_type_map: HashMap[i32, i32, Minted],
     enum_llvm_types: List[i64],
-    enum_variant_starts: List[i32],
+    enum_variant_starts: List[isize],
     enum_variant_counts: List[i32],
     enum_variant_names: List[i32],
     enum_variant_payloads: List[i64],
@@ -314,7 +314,7 @@ type Codegen ephemeral {
     disc_enum_name_syms: List[i32],
     disc_enum_repr_types: List[i64],
     disc_enum_repr_unsigned: List[i32],
-    disc_enum_variant_starts: List[i32],
+    disc_enum_variant_starts: List[isize],
     disc_enum_variant_counts: List[i32],
     disc_enum_variant_names: List[i32],
     disc_enum_variant_values: List[i64],
@@ -343,8 +343,8 @@ type Codegen ephemeral {
     type_decl_name_index_count: i32,
     generic_struct_methods: HashMap[i32, i32, Minted],
     mono_struct_base: HashMap[i32, i32, Minted],
-    mono_struct_tp_starts: HashMap[i32, i32, Minted],
-    mono_struct_tp_counts: HashMap[i32, i32, Minted],
+    mono_struct_tp_starts: HashMap[i32, isize, Minted],
+    mono_struct_tp_counts: HashMap[i32, isize, Minted],
     mono_struct_tp_flat_syms: List[i32],
     mono_struct_tp_flat_types: List[i64],
     mono_struct_tp_flat_sema_types: List[i32],
@@ -460,7 +460,7 @@ type Codegen ephemeral {
     trait_map: HashMap[i32, i32, Minted],
     trait_idx_syms: List[i32],
     trait_vtable_types: List[i64],
-    trait_method_starts: List[i32],
+    trait_method_starts: List[isize],
     trait_method_counts: List[i32],
     trait_method_names: List[i32],
     trait_method_flags: List[i32],
@@ -474,7 +474,7 @@ type Codegen ephemeral {
     trait_decl_nodes: HashMap[i32, i32, Minted],
 
     // Trait type params: trait name_sym → flat start/count in trait_tp_flat_syms
-    trait_tp_starts: HashMap[i32, i32, Minted],
+    trait_tp_starts: HashMap[i32, isize, Minted],
     trait_tp_counts: HashMap[i32, i32, Minted],
     trait_tp_flat_syms: List[i32],
 
@@ -491,7 +491,7 @@ type Codegen ephemeral {
     dyn_fat_ptr_type: i64,
 
     // Fn dyn params: fn_sym → start/count in flat array
-    fn_dyn_param_starts: HashMap[i32, i32, Minted],
+    fn_dyn_param_starts: HashMap[i32, isize, Minted],
     fn_dyn_param_data: List[i32],
 
     // Fn ref params: fn_sym → start/count in flat array
@@ -759,7 +759,8 @@ impl Codegen:
     mut fn audit_declared_share_place_contracts():
         if analysis_enabled == 0:
             return
-        for si in 0..sema.sig_names.len() as i32:
+        for si in 0..sema.sig_names.len():
+            let si_i32 = si as i32
             let sema_sym: i32 = sema.sig_names[si]
             // Extern "C" callees have no With prologue: the C ABI decides their
             // parameter shape, so the share-place ref-table contract does not
@@ -773,23 +774,23 @@ impl Codegen:
             let descriptor = fn_abi_symbols.get(sema_sym) ?? (fn_abi_symbols.get(cg_sym) ?? -1)
             if function != 0 and descriptor < 0:
                 analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si}: missing FnAbi")
-            for pi in 0..sema.sig_get_param_count(si):
+            for pi in 0..sema.sig_get_param_count(si_i32):
                 if function != 0 and descriptor >= 0:
                     let abi: FnAbi = fn_abis[descriptor]
                     if pi >= abi.arg_count:
                         analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: absent from FnAbi")
                         continue
                     let arg = fn_abi_arg(descriptor, pi)
-                    let source_ty = abi_param_source_type(si, pi)
+                    let source_ty = abi_param_source_type(si_i32, pi)
                     let incoming = wl_get_param(function, pi + ((abi.ret.pass == PM_INDIRECT) as i32))
                     if arg.source_ty != source_ty or incoming == 0 or wl_type_of(incoming) != arg.llvm_ty:
                         analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: finalized source type or LLVM parameter disagrees with FnAbi")
                     let expected_byval = if arg.pass == PM_INDIRECT and not arg.owned_place and fn_abi_byval(descriptor): arg.source_ty else: 0
                     if wl_get_byval_type(function, pi + (if abi.ret.pass == PM_INDIRECT: 1 else: 0), false) != expected_byval:
                         analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: byval attribute disagrees with FnAbi")
-                    if (arg.pass == PM_INDIRECT_PLACE) != (sema.sig_param_uses_value_ref_abi(si, pi) != 0):
+                    if (arg.pass == PM_INDIRECT_PLACE) != (sema.sig_param_uses_value_ref_abi(si_i32, pi) != 0):
                         analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: caller-place mode disagrees with finalized signature")
-                if sema.sig_param_uses_value_ref_abi(si, pi) == 0:
+                if sema.sig_param_uses_value_ref_abi(si_i32, pi) == 0:
                     continue
                 let ref_table = is_ref_param(sema_sym, pi) or is_ref_param(cg_sym, pi)
                 var llvm_pointer = false
@@ -800,12 +801,12 @@ impl Codegen:
                     let incoming = wl_get_param(function, pi + ((sret != 0) as i32))
                     llvm_pointer = incoming != 0 and wl_get_type_kind(wl_type_of(incoming)) == wl_pointer_type_kind()
                 let fact = AnalysisFact.new(AnalysisStage.Codegen, AnalysisFactKind.Invariant)
-                fact.id = si
-                fact.parent = si
+                fact.id = si_i32
+                fact.parent = si_i32
                 fact.symbol = sema_sym
                 fact.index = pi
-                fact.type_id = sema.sig_param_type(si, pi)
-                fact.effects = sema.sig_param_effect(si, pi)
+                fact.type_id = sema.sig_param_type(si_i32, pi)
+                fact.effects = sema.sig_param_effect(si_i32, pi)
                 fact.flags = 1 | (if ref_table: 2 else: 0) | (if llvm_pointer: 4 else: 0) | (if function != 0: 8 else: 0)
                 fact.name = with_str_clone_ref(sema.pool_resolve(sema_sym))
                 fact.detail = f"share-place declaration emitted={function != 0} ref-table={ref_table} llvm-pointer={llvm_pointer}"
@@ -822,7 +823,7 @@ impl Codegen:
     mut fn audit_return_shape_contracts():
         if analysis_enabled == 0:
             return
-        for si in 0..sema.sig_names.len() as i32:
+        for si in 0..sema.sig_names.len():
             let sema_sym = sema.sig_names[si]
             if sema.extern_fn_names.contains(sema_sym):
                 continue
@@ -837,14 +838,14 @@ impl Codegen:
             let sret_raw = fn_abi_has_sret(sema_sym)
             let sret_cg = fn_abi_has_sret(cg_sym)
             let has_sret = (if sret_raw.is_some(): sret_raw.unwrap() else if sret_cg.is_some(): sret_cg.unwrap() else: 0) != 0
-            let sema_ret = sema.sig_return_type(si)
+            let sema_ret = sema.sig_return_type(si as i32)
             if sema_ret <= 0:
                 continue
             let ret_kind = sema.get_type_kind(sema.resolve_alias(sema_ret as TypeId))
             let sema_returns_value = ret_kind != TypeKind.TY_VOID and ret_kind != TypeKind.TY_NEVER
             let llvm_is_void = wl_get_type_kind(wl_get_return_type(fn_ty)) == wl_void_type_kind()
             let fact = AnalysisFact.new(AnalysisStage.Codegen, AnalysisFactKind.Invariant)
-            fact.id = si
+            fact.id = si as i32
             fact.symbol = sema_sym
             fact.type_id = sema_ret
             fact.flags = 16 | (if sema_returns_value: 32 else: 0) | (if llvm_is_void: 64 else: 0) | (if has_sret: 128 else: 0)
@@ -1568,7 +1569,7 @@ impl Codegen:
     // get none. A `let` is declared at the line of its first assignment.
     // Records go before the entry block's terminator, after every slot. A
     // function without a subprogram of its own gets none.
-    mut fn debug_declare_mir_locals(body: &MirBody, function: i64, first_param: i32, param_count: i32):
+    mut fn debug_declare_mir_locals(body: &MirBody, function: i64, first_param: isize, param_count: isize):
         if di_builder == 0:
             return
         let subprogram = wl_di_get_subprogram(function)
@@ -1577,7 +1578,7 @@ impl Codegen:
         let entry_term = wl_get_bb_terminator(wl_get_entry_bb(function))
         if entry_term == 0:
             return
-        let local_count = body.local_names.len() as i32
+        let local_count = body.local_names.len()
         let first_spans: List[i32] = []
         for _ in 0..local_count: first_spans.push(0)
         for si in 0..body.stmt_kinds.len():
@@ -1597,7 +1598,7 @@ impl Codegen:
             if name_sym == 0 or body.local_is_global[li] != 0: continue
             let is_param = li >= first_param and li < first_param + param_count
             if not is_param and body.local_is_user_var[li] == 0: continue
-            let slot = mir_local_ptrs.get(li)
+            let slot = mir_local_ptrs.get(li as i32)
             if not slot.is_some(): continue
             let storage: i64 = slot.unwrap()
             if not wl_is_alloca(storage) and not wl_is_argument(storage): continue
@@ -1611,7 +1612,7 @@ impl Codegen:
             else:
                 wl_di_create_auto_variable(di_builder, subprogram, name, di_fn_file, line, ty)
             let location = wl_di_create_debug_location(context, line, 0, subprogram)
-            let indirect = mir_indirect_value_local_types.contains(li) and wl_is_alloca(storage)
+            let indirect = mir_indirect_value_local_types.contains(li as i32) and wl_is_alloca(storage)
             wl_di_insert_declare_before(di_builder, storage, variable, if indirect: deref else: expr, location, entry_term)
 
     // The OS entry wrapper (wrap_main_for_exit) calls, and at -O1 inlines,
@@ -2701,7 +2702,7 @@ impl Codegen:
             out.push(arg_val)
         out
 
-    mut fn build_call_fn_value(fn_sym: i32, fn_val: i64, fn_ty: i64, args_start: i32, arg_node_base_index: i32, args: &List[i64], arg_count: i32, call_context: &str, call_node: i32) -> i64:
+    mut fn build_call_fn_value(fn_sym: i32, fn_val: i64, fn_ty: i64, args_start: i32, arg_node_base_index: i32, args: &List[i64], arg_count: isize, call_context: &str, call_node: i32) -> i64:
         let sret_opt = fn_abi_has_sret(fn_sym)
         let has_sret = if sret_opt.is_some(): sret_opt.unwrap() else: 0
         var sret_ty: i64 = 0
@@ -2813,7 +2814,7 @@ impl Codegen:
 
     // Map source field index to LLVM struct field index (accounting for padding).
     // Returns source_fi unchanged if no alignment padding exists for this struct.
-    fn get_llvm_field_index(llvm_ty: i64, source_fi: i32) -> i32:
+    fn get_llvm_field_index(llvm_ty: i64, source_fi: i32) -> isize:
         if tuple_elem_index_starts.contains(llvm_ty):
             return tuple_elem_index(llvm_ty, source_fi)
         let struct_idx = find_struct_index_by_type(llvm_ty)
@@ -2826,7 +2827,7 @@ impl Codegen:
         if is_union_struct_index(struct_idx):
             return 0
         let map_idx = (f_start + source_fi) as i64
-        if map_idx >= struct_llvm_field_indices.len() as i64:
+        if map_idx >= struct_llvm_field_indices.len():
             return source_fi
         struct_llvm_field_indices[map_idx]
 
@@ -3102,7 +3103,7 @@ fn list_copy_i64(src: &List[i64]):
         out.push(src_item)
     out
 
-fn list_zeros_i64(n: i32):
+fn list_zeros_i64(n: isize):
     let out: List[i64] = []
     for _i in 0..n:
         out.push(0)
@@ -3439,7 +3440,7 @@ impl Codegen:
         let fields: List[i64] = []
         for i in 0..(type_layout_c_va_list_size() / 8) as i32:
             fields.push(wl_i64_type(context))
-        wl_struct_type(context, list_data_i64(fields), fields.len() as i32, 0)
+        wl_struct_type(context, list_data_i64(fields), fields.len(), 0)
 
     // #1217: C's jmp_buf LLVM type matching TypeLayout's exact per-target size
     // and alignment (`[N x i128]` for 16-byte aligned Windows, `[N x i64]` elsewhere).
@@ -3951,7 +3952,7 @@ impl Codegen:
         let enum_type = wl_struct_create_named(context, mono_name)
         let enum_idx = enum_llvm_types.len() as i32
         enum_llvm_types.push(enum_type)
-        enum_variant_starts.push(enum_variant_names.len() as i32)
+        enum_variant_starts.push(enum_variant_names.len())
         enum_variant_counts.push(0)
         enum_type_map.insert(mono_sym, enum_idx)
         enum_by_llvm.insert(enum_type, mono_sym)
@@ -4008,17 +4009,17 @@ impl Codegen:
 
         // §2's shape from the model (#1438): { i32 tag, [n x unit] }.
         let body = enum_body_from_layout(wl_i32_type(context), sema.type_layout_size_of_frozen(resolved), sema.type_layout_align_of_frozen(resolved))
-        wl_struct_set_body(enum_type, list_data_i64(body), body.len() as i32, 0)
+        wl_struct_set_body(enum_type, list_data_i64(body), body.len(), 0)
         check_enum_layout("generic enum", resolved, enum_type)
         enum_variant_starts[enum_idx] = v_start
         enum_variant_counts[enum_idx] = variant_count
         enum_type
 
     mut fn record_mono_type_params(mono_sym: i32, cg_base_sym: i32, tp_syms: &List[i32], arg_llvm_tys: &List[i64], resolved: i32):
-        let tp_count = tp_syms.len() as i32
+        let tp_count = tp_syms.len()
         let inst_arg_count = sema.get_generic_inst_arg_count(resolved)
         mono_struct_base.insert(mono_sym, cg_base_sym)
-        let tp_flat_start = mono_struct_tp_flat_syms.len() as i32
+        let tp_flat_start = mono_struct_tp_flat_syms.len()
         for ti in 0..tp_count:
             let arg_tid = if ti < inst_arg_count: sema.get_generic_inst_arg(resolved, ti) else: 0
             mono_struct_tp_flat_syms.push(tp_syms[ti])
@@ -4350,7 +4351,7 @@ impl Codegen:
         let idx = struct_llvm_types.len() as i32
         struct_llvm_types.push(ll_ty)
         struct_index_syms.push(sym)
-        struct_field_starts.push(struct_field_names.len() as i32)
+        struct_field_starts.push(struct_field_names.len())
         struct_field_counts.push(2)
 
         struct_field_names.push(intern.intern("ptr") as i32)
@@ -4672,7 +4673,7 @@ impl Codegen:
         let st_type: i64 = struct_llvm_types[idx]
         let extra_start = codegen_get_type_d1(resolved)
         let field_count = codegen_get_type_d2(resolved)
-        let field_start = struct_field_names.len() as i32
+        let field_start = struct_field_names.len()
         struct_field_starts[idx] = field_start
         struct_field_counts[idx] = field_count
 
@@ -4816,7 +4817,7 @@ impl Codegen:
     // Type resolution can recursively register another record. Reserve every
     // parallel column before that recursion so each owner keeps one range.
     mut fn reserve_struct_fields(idx: i32, extra_start: i32, field_count: i32, is_union: bool):
-        let start = struct_field_names.len() as i32
+        let start = struct_field_names.len()
         struct_field_starts[idx] = start
         struct_field_counts[idx] = field_count
         for fi in 0..field_count:
@@ -4888,7 +4889,7 @@ impl Codegen:
             // Bitpacked struct: store as iN where N = sum of field bit widths.
             // Fields are packed MSB-first with no gaps.
             var total_bits: i32 = 0
-            let bp_field_start = bitpacked_field_bit_offsets.len() as i32
+            let bp_field_start = bitpacked_field_bit_offsets.len()
             for fi in 0..field_count:
                 let f_ty = ft_list[fi]
                 var field_bits: i32 = 0
@@ -4976,7 +4977,7 @@ impl Codegen:
                         byte_offset = byte_offset + pad_size
 
                 // Record LLVM field index for this source field
-                struct_llvm_field_indices[field_start + fi] = padded_types.len() as i32
+                struct_llvm_field_indices[field_start + fi] = padded_types.len()
 
                 padded_types.push(f_ty)
                 let f_size = abi_size_of(f_ty)
@@ -4990,7 +4991,7 @@ impl Codegen:
                     padded_types.push(wl_array_type(wl_i8_type(context), pad_size))
 
             let packed_flag = (use_packed) as i32
-            wl_struct_set_body(st_type, list_data_i64(padded_types), padded_types.len() as i32, packed_flag)
+            wl_struct_set_body(st_type, list_data_i64(padded_types), padded_types.len(), packed_flag)
             if max_align > abi_align_of(st_type):
                 struct_declared_align.insert(st_type, max_align)
             // TypeLayout owns the record's size; the padded body must agree
@@ -5009,7 +5010,7 @@ impl Codegen:
             if sema.struct_liveness_byte_frozen_decl(type_node) != 0:
                 ft_list.push(wl_i8_type(context))
                 liveness_byte_indices.insert(st_type, field_count)
-            wl_struct_set_body(st_type, list_data_i64(ft_list), ft_list.len() as i32, is_packed)
+            wl_struct_set_body(st_type, list_data_i64(ft_list), ft_list.len(), is_packed)
 
     // ── Declare union type ────────────────────────────────────────────
 
@@ -5075,7 +5076,7 @@ impl Codegen:
         body.push(max_align_ty)
         if max_size > max_align_size:
             body.push(wl_array_type(wl_i8_type(context), max_size - max_align_size))
-        wl_struct_set_body(st_type, list_data_i64(body), body.len() as i32, 0)
+        wl_struct_set_body(st_type, list_data_i64(body), body.len(), 0)
 
     // §2 (#1438): the integer whose alignment is `align` — the unit a tagged
     // enum's payload area is built from, so LLVM aligns the record and places
@@ -5140,7 +5141,7 @@ impl Codegen:
     // padded bodies are one literal never share a position table.
     mut fn tuple_type_from_layout(elem_tys0: &List[i64], offsets: &List[i64], size: i64, align: i64) -> i64:
         let elem_tys = tuple_member_types(elem_tys0)
-        let n = elem_tys.len() as i32
+        let n = elem_tys.len()
         let literal = wl_struct_type(context, list_data_i64(elem_tys), n, 0)
         if tuple_measures(literal, offsets, size, align):
             return literal
@@ -5152,7 +5153,7 @@ impl Codegen:
             return cached
         let i8_ty = wl_i8_type(context)
         let body: List[i64] = []
-        let positions: List[i32] = []
+        let positions: List[isize] = []
         var at: i64 = 0
         var packed: i32 = 0
         for i in 0..n:
@@ -5168,14 +5169,14 @@ impl Codegen:
             let elem_align = abi_align_of(elem)
             if off % elem_align != 0 or elem_align > align:
                 packed = 1
-            positions.push(body.len() as i32)
+            positions.push(body.len())
             body.push(elem)
             at = off + abi_size_of(elem)
         if size > at:
             body.push(wl_array_type(i8_ty, size - at))
         let named = wl_struct_create_named(context, "tuple")
-        wl_struct_set_body(named, list_data_i64(body), body.len() as i32, packed)
-        tuple_elem_index_starts.insert(named, tuple_elem_indices.len() as i32)
+        wl_struct_set_body(named, list_data_i64(body), body.len(), packed)
+        tuple_elem_index_starts.insert(named, tuple_elem_indices.len())
         tuple_elem_indices.push(n)
         for i in 0..n:
             tuple_elem_indices.push(positions[i])
@@ -5231,7 +5232,7 @@ impl Codegen:
 
     // The one source-index → LLVM-index map for a tuple's elements: a
     // padded body's recorded position, else the element index itself.
-    fn tuple_elem_index(tuple_ty: i64, elem: i32) -> i32:
+    fn tuple_elem_index(tuple_ty: i64, elem: isize) -> isize:
         let start = tuple_elem_index_starts.get(tuple_ty) ?? -1
         if start < 0 or elem < 0 or elem >= tuple_elem_indices[start]:
             return elem
@@ -5239,22 +5240,22 @@ impl Codegen:
 
     // The number of elements of a tuple type (its LLVM members, less a
     // padded body's padding).
-    fn tuple_elem_count(tuple_ty: i64) -> i32:
+    fn tuple_elem_count(tuple_ty: i64) -> isize:
         let start = tuple_elem_index_starts.get(tuple_ty) ?? -1
         if start >= 0:
             return tuple_elem_indices[start]
         wl_count_struct_elem_types(tuple_ty)
 
-    fn tuple_elem_type(tuple_ty: i64, elem: i32) -> i64:
+    fn tuple_elem_type(tuple_ty: i64, elem: isize) -> i64:
         wl_struct_get_type_at(tuple_ty, tuple_elem_index(tuple_ty, elem))
 
-    fn tuple_elem_ptr(tuple_ty: i64, tuple_ptr: i64, elem: i32) -> i64:
+    fn tuple_elem_ptr(tuple_ty: i64, tuple_ptr: i64, elem: isize) -> i64:
         wl_build_struct_gep(builder, tuple_ty, tuple_ptr, tuple_elem_index(tuple_ty, elem))
 
-    fn tuple_elem_extract(tuple_val: i64, elem: i32) -> i64:
+    fn tuple_elem_extract(tuple_val: i64, elem: isize) -> i64:
         wl_build_extract_value(builder, tuple_val, tuple_elem_index(wl_type_of(tuple_val), elem))
 
-    fn tuple_elem_insert(tuple_val: i64, elem_val: i64, elem: i32) -> i64:
+    fn tuple_elem_insert(tuple_val: i64, elem_val: i64, elem: isize) -> i64:
         wl_build_insert_value(builder, tuple_val, elem_val, tuple_elem_index(wl_type_of(tuple_val), elem))
 
     // #1964: an emitted tuple must measure what TypeLayout says — its size,
@@ -5360,7 +5361,7 @@ impl Codegen:
         let idx: i32 = enum_type_map.get(name_sym).unwrap()
         let enum_type: i64 = enum_llvm_types[idx]
         let body = enum_body_from_layout(wl_i32_type(context), sema.type_layout_size_of_frozen(sema_tid), sema.type_layout_align_of_frozen(sema_tid))
-        wl_struct_set_body(enum_type, list_data_i64(body), body.len() as i32, 0)
+        wl_struct_set_body(enum_type, list_data_i64(body), body.len(), 0)
         check_enum_layout("enum", sema_tid, enum_type)
 
         enum_variant_starts[idx] = v_starts
@@ -5368,8 +5369,8 @@ impl Codegen:
 
     // Claim `count` consecutive rows of the enum variant columns; the caller
     // fills them after resolving payloads, which may claim rows of its own.
-    mut fn reserve_enum_variants(count: i32) -> i32:
-        let start = enum_variant_names.len() as i32
+    mut fn reserve_enum_variants(count: i32) -> isize:
+        let start = enum_variant_names.len()
         for vi in 0..count:
             enum_variant_names.push(0)
             enum_variant_payloads.push(0)
@@ -5405,7 +5406,7 @@ impl Codegen:
         disc_enum_name_syms.push(name_sym)
         disc_enum_repr_types.push(repr_ty)
         disc_enum_repr_unsigned.push((sema.is_unsigned_int_type(repr_sema_ty)) as i32)
-        let v_start = disc_enum_variant_names.len() as i32
+        let v_start = disc_enum_variant_names.len()
         disc_enum_variant_starts.push(v_start)
         disc_enum_variant_counts.push(variant_count)
         disc_enum_has_payload.push(any_has_payload)
@@ -5456,10 +5457,10 @@ impl Codegen:
             let enum_type: i64 = enum_llvm_types[enum_idx]
             // §2's shape from the model (#1438): { repr tag, [n x unit] }.
             let body = enum_body_from_layout(repr_ty, sema.type_layout_size_of_frozen(sema_tid), sema.type_layout_align_of_frozen(sema_tid))
-            wl_struct_set_body(enum_type, list_data_i64(body), body.len() as i32, 0)
+            wl_struct_set_body(enum_type, list_data_i64(body), body.len(), 0)
             check_enum_layout("enum", sema_tid, enum_type)
             // Register variant info in regular enum tables for payload extraction
-            let enum_v_start = enum_variant_names.len() as i32
+            let enum_v_start = enum_variant_names.len()
             let dv_start = v_start
             for vi in 0..variant_count:
                 enum_variant_names.push(disc_enum_variant_names[(dv_start + vi)])
@@ -5470,7 +5471,7 @@ impl Codegen:
     mut fn gen_disc_enum_from_int_val(de_idx: i32, arg_val: i64, arg_unsigned: bool) -> i64:
         let repr_ty: i64 = disc_enum_repr_types[de_idx]
         let repr_unsigned = disc_enum_repr_unsigned[de_idx] != 0
-        let v_start: i32 = disc_enum_variant_starts[de_idx]
+        let v_start = disc_enum_variant_starts[de_idx]
         let v_count: i32 = disc_enum_variant_counts[de_idx]
         // §4.4a: an integer outside the repr's range matches no discriminant.
         // Compare at a width that holds both the argument and the repr, each
@@ -6134,12 +6135,12 @@ impl Codegen:
                 sse_regs = if cost % 16 > sse_regs: 0 else: sse_regs - cost % 16
             params.push(arg.llvm_ty)
             classified.push(arg)
-        let start = fn_abi_args.len() as i32
+        let start = fn_abi_args.len()
         for arg in classified: fn_abi_args.push(arg)
         let abi = FnAbi {
-            arg_start: start, arg_count: source_types.len() as i32,
+            arg_start: start, arg_count: source_types.len(),
             ret, convention,
-            llvm_ty: wl_function_type(ret.llvm_ty, list_data_i64(params), params.len() as i32, variadic),
+            llvm_ty: wl_function_type(ret.llvm_ty, list_data_i64(params), params.len(), variadic),
         }
         let index = fn_abis.len() as i32
         fn_abis.push(abi)
@@ -6594,14 +6595,14 @@ impl Codegen:
 
     mut fn record_dyn_param(fn_sym: i32, idx: i32, count: i32, trait_sym: i32):
         if not fn_dyn_param_starts.get(fn_sym).is_some():
-            let start = fn_dyn_param_data.len() as i32
+            let start = fn_dyn_param_data.len()
             fn_dyn_param_starts.insert(fn_sym, start)
             for j in 0..count:
                 fn_dyn_param_data.push(0)
-        let base: i32 = fn_dyn_param_starts.get(fn_sym).unwrap()
+        let base = fn_dyn_param_starts.get(fn_sym).unwrap()
         fn_dyn_param_data[(base + idx)] = trait_sym
 
-    fn fn_callconv_name(meta: i32) -> str:
+    fn fn_callconv_name(meta: isize) -> str:
         if meta < 0:
             return ""
         let cc_sym = pool.fn_meta_tp_start(meta)
@@ -6928,7 +6929,7 @@ impl Codegen:
         if ret.pass != PM_DIRECT or ret.llvm_ty == ret.source_ty: return .None
         .Some(ret.source_ty)
 
-    fn apply_c_abi_byval_attrs(function: i64, byval_types: &List[i64], param_count: i32, param_offset: i32):
+    fn apply_c_abi_byval_attrs(function: i64, byval_types: &List[i64], param_count: isize, param_offset: i32):
         if function == 0:
             return
         if not codegen_c_abi_needs_byval_attr():
@@ -6941,7 +6942,7 @@ impl Codegen:
                 continue
             wl_add_param_byval_attr(context, function, pi + param_offset, byval_ty)
 
-    mut fn apply_c_abi_call_attrs(call_val: i64, has_sret: i32, sret_ty: i64, byval_types: &List[i64], original_arg_count: i32, arg_prefix_count: i32):
+    mut fn apply_c_abi_call_attrs(call_val: i64, has_sret: i32, sret_ty: i64, byval_types: &List[i64], original_arg_count: isize, arg_prefix_count: i32):
         if call_val == 0:
             return
         var byval_offset = arg_prefix_count
@@ -7266,7 +7267,7 @@ impl Codegen:
             size = shape.size
             align = shape.align
         let body = enum_body_from_layout(wl_i32_type(context), size, align)
-        let opt_type = wl_struct_type(context, list_data_i64(body), body.len() as i32, 0)
+        let opt_type = wl_struct_type(context, list_data_i64(body), body.len(), 0)
         option_cache_map.insert(cache_key, opt_type)
         check_enum_layout("Option", sema_tid, opt_type)
         opt_type
@@ -7296,7 +7297,7 @@ impl Codegen:
             size = shape.size
             align = shape.align
         let body = enum_body_from_layout(wl_i32_type(context), size, align)
-        let res_type = wl_struct_type(context, list_data_i64(body), body.len() as i32, 0)
+        let res_type = wl_struct_type(context, list_data_i64(body), body.len(), 0)
         result_cache_map.insert(cache_key, res_type)
         check_enum_layout("Result", sema_tid, res_type)
         res_type
@@ -7573,7 +7574,7 @@ impl Codegen:
             if sema.struct_liveness_byte_frozen_decl(type_node) != 0:
                 ft_list.push(wl_i8_type(context))
                 liveness_byte_indices.insert(mono_ty, field_count)
-            wl_struct_set_body(mono_ty, list_data_i64(ft_list), ft_list.len() as i32, 0)
+            wl_struct_set_body(mono_ty, list_data_i64(ft_list), ft_list.len(), 0)
         mono_ty
 
 // ── Monomorphize generic struct method ───────────────────────────

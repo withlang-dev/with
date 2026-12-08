@@ -93,7 +93,7 @@ impl Sema:
 // checked in the middle of it (a concrete generic instance, or a body
 // checked on demand for its inferred return type).
 type SemaLexicalEnv {
-    script_capture_indices: HashMap[i32, i32, Minted],
+    script_capture_indices: HashMap[isize, i32, Minted],
     bind_names: List[i32],
     bind_types: List[i32],
     bind_muts: List[i32],
@@ -103,11 +103,11 @@ type SemaLexicalEnv {
     bind_is_scoped_task: List[bool],
     bind_is_view_bound: List[i32],
     moved_field_base_syms: List[i32],
-    moved_field_path_starts: List[i32],
+    moved_field_path_starts: List[isize],
     moved_field_path_counts: List[i32],
     moved_field_path_syms: List[i32],
     bind_provenance: List[BindingProvenance],
-    scope_starts: List[i32],
+    scope_starts: List[isize],
     scope_name_map: SymTable,
     pending_generic_binding_base: HashMap[i32, i32, Minted],
     pending_generic_binding_call: HashMap[i32, i32, Minted],
@@ -753,7 +753,7 @@ impl Sema:
             post_copy_type,
         }
         if contextual_copy_adjustment_indices.contains(context_key):
-            let existing_index: i32 = contextual_copy_adjustment_indices.get(context_key).unwrap()
+            let existing_index = contextual_copy_adjustment_indices.get(context_key).unwrap()
             let existing = contextual_copy_adjustments[existing_index]
             if existing.exact_source_type == actual and existing.owned_value_type == pointee and existing.target_type == expected and existing.post_copy_type == post_copy_type:
                 return 1
@@ -764,7 +764,7 @@ impl Sema:
                 return 1
             emit_error("internal error: conflicting contextual Copy demands for one expression", source_node)
             return 0
-        let index = contextual_copy_adjustments.len() as i32
+        let index = contextual_copy_adjustments.len()
         contextual_copy_adjustments.push(adjustment)
         contextual_copy_adjustment_indices.insert(context_key, index)
         1
@@ -826,12 +826,12 @@ impl Sema:
     //   the argument (sign- or zero-extending by its own type).
     mut fn record_c_promoted_args(call_node: i32, fn_sym: i32, arg_nodes: &List[i32], arg_types: &List[i32], passed_types: &HashMap[i32, i32, Minted], variadic_from: i32):
         let unprototyped = variadic_from < 0
-        let start = c_promoted_arg_data.len() as i32
+        let start = c_promoted_arg_data.len()
         c_promoted_arg_data.push(arg_types.len() as i32)
-        for ai in 0..arg_types.len() as i32:
+        for ai in 0..arg_types.len():
             let arg_node = if ai < arg_nodes.len(): arg_nodes[ai] else: 0
             // A Copy view the variadic slot materialized passes its pointee.
-            let value_ty = passed_types.get(ai) ?? arg_types[ai]
+            let value_ty = passed_types.get(ai as i32) ?? arg_types[ai]
             var promoted = if value_ty != 0 and (unprototyped or ai >= variadic_from): c_default_promoted_type(value_ty) else: 0
             // §16.3c (#2574): a `str` in a slot with no parameter type is
             // lent as the NUL-terminated `const char *` a `*const c_char`
@@ -1091,16 +1091,16 @@ impl Sema:
     // Typed dumps are source-oriented rather than specialization-oriented. The
     // typed-expression sidecars already show the most recently checked concrete
     // instance, so diagnostics pair them with the latest D22 fact for that node.
-    fn latest_contextual_copy_adjustment_index(source_node: i32) -> i32:
-        var i = contextual_copy_adjustments.len() as i32 - 1
+    fn latest_contextual_copy_adjustment_index(source_node: i32) -> isize:
+        var i = contextual_copy_adjustments.len() - 1
         while i >= 0:
             if contextual_copy_adjustments[i].source_node == source_node:
                 return i
             i = i - 1
         -1
 
-    fn latest_contextual_join_decision_index(join_node: i32) -> i32:
-        var i = contextual_join_decisions.len() as i32 - 1
+    fn latest_contextual_join_decision_index(join_node: i32) -> isize:
+        var i = contextual_join_decisions.len() - 1
         while i >= 0:
             if contextual_join_decisions[i].join_node == join_node:
                 return i
@@ -1331,7 +1331,7 @@ impl Sema:
         get_generic_inst_arg(er, 0)
 
     mut fn resolve_contextual_join(expected_in: i32, arm_nodes: &List[i32], origin_nodes: &List[i32], arm_types: &List[i32], arm_roles: &List[i32], report_node: i32, join_name: &str) -> i32:
-        let arm_count = arm_types.len() as i32
+        let arm_count = arm_types.len()
         // §4.9: the function's final expression under a Result[T, E] return,
         // with no arm a Result, is the payload Ok wraps; its arms meet T
         // (D111: a `&str` arm is copied to the `str`).
@@ -1616,7 +1616,7 @@ impl Sema:
 
         let final_resolved = resolve_alias(final_type as TypeId)
         let final_is_ref = get_type_kind(final_resolved) == TypeKind.TY_REF
-        let arm_start = contextual_join_arm_types.len() as i32
+        let arm_start = contextual_join_arm_types.len()
         var owned_anchor_count: i32 = 0
         var materialized_count: i32 = 0
         var view_count: i32 = 0
@@ -1686,7 +1686,7 @@ impl Sema:
             contextual_join_arm_kinds.push(arm_kind)
             contextual_join_arm_roles.push(arm_role)
 
-        let origin_start = contextual_join_origin_deps.len() as i32
+        let origin_start = contextual_join_origin_deps.len()
         let seen_origins: HashMap[i32, i32, Minted] = [:]
         for gathered_origin in gathered_origins:
             let origin = gathered_origin
@@ -1708,7 +1708,7 @@ impl Sema:
             diverging_count,
             origin_mask,
             origin_start,
-            origin_count: (contextual_join_origin_deps.len() - origin_start) as i32,
+            origin_count: contextual_join_origin_deps.len() - origin_start,
         }
         let context_key = sema_pair_key(current_contextual_sig_idx, report_node)
         if contextual_join_decision_indices.contains(context_key):
@@ -1735,7 +1735,7 @@ impl Sema:
                 emit_error(f"internal error: conflicting contextual join decisions for one expression (sig {current_fn_sig_idx}: first expected {type_name(prior.expected_type)} [{prior.expected_type}] final {type_name(prior.final_type)} [{prior.final_type}], now expected {type_name(expected)} [{expected}] final {type_name(final_type)} [{final_type}])", report_node)
                 return 0
         else:
-            let decision_index = contextual_join_decisions.len() as i32
+            let decision_index = contextual_join_decisions.len()
             contextual_join_decisions.push(decision)
             contextual_join_decision_indices.insert(context_key, decision_index)
         if final_is_ref:
@@ -2888,7 +2888,7 @@ impl Sema:
                 args.push(arg_ty)
             if not validate_generic_arity(base_sym, base_tid, args, node): return 0
             // `as i32`: the pinned seed predates D183's range-checked narrowing.
-            return ensure_generic_inst_type_for_template(base_sym, base_tid, args, args.len() as i32) as i32
+            return ensure_generic_inst_type_for_template(base_sym, base_tid, args, args.len()) as i32
         if kind == NodeKind.NK_INDEX:
             let base = ast.get_data0(node as NodeId)
             if ast.kind(base as NodeId) != NodeKind.NK_IDENT:
@@ -4096,7 +4096,7 @@ impl Sema:
         let count = ast.fn_global_write_count(node as NodeId)
         if count == 0 or declared_write_starts.contains(node):
             return
-        declared_write_starts.insert(node, declared_write_syms_flat.len() as i32)
+        declared_write_starts.insert(node, declared_write_syms_flat.len())
         declared_write_syms_flat.push(0)
         let start = declared_write_syms_flat.len() - 1
         for wi in 0..count:
@@ -4181,7 +4181,7 @@ impl Sema:
         let count = ast.fn_view_origin_count(node as NodeId)
         if count == 0 or declared_from_starts.contains(node):
             return
-        declared_from_starts.insert(node, declared_from_flat.len() as i32)
+        declared_from_starts.insert(node, declared_from_flat.len())
         declared_from_flat.push(0)
         let start = declared_from_flat.len() - 1
         let meta = ast.find_fn_meta(node as NodeId)
@@ -4238,15 +4238,15 @@ impl Sema:
         let start_opt = declared_from_starts.get(node)
         if start_opt.is_none():
             return out
-        let start: i32 = start_opt.unwrap()
+        let start = start_opt.unwrap()
         for si in start + 1..start + 1 + declared_from_flat[start]:
             out.push(declared_from_flat[si])
         out
 
     // Whether declaration `node`'s `from` clause names parameter `pi` (the
     // node a body check holds is the template, a specialization's too).
-    fn from_clause_names_param(node: i32, pi: i32) -> bool:
-        declared_from_starts.contains(node) and declared_view_origin_entries(node).contains(-1 - pi)
+    fn from_clause_names_param(node: i32, pi: isize) -> bool:
+        declared_from_starts.contains(node) and declared_view_origin_entries(node).contains((-1 - pi) as i32)
 
     // The declaration whose `from` clause states signature `sig`'s origins
     // (a specialization's is its generic declaration's); 0 for none.
@@ -4299,10 +4299,10 @@ impl Sema:
     // include (ret_origin_placeholder), in the order first met.
     fn sig_raw_global_origins(sig: i32) -> List[i32]:
         let out: List[i32] = []
-        var e: i32 = ret_global_origin_heads.get(sig) ?? -1
+        var e = ret_global_origin_heads.get(sig) ?? -1
         while e >= 0:
-            out.push(ret_global_origin_entries[e * 3])
-            e = ret_global_origin_entries[e * 3 + 2]
+            out.push(ret_global_origin_entries[e * 2])
+            e = ret_global_origin_next[e]
         // The chain is newest first; report in source order.
         let rev: List[i32] = []
         var ri = out.len() - 1
@@ -4313,12 +4313,12 @@ impl Sema:
 
     // The node where `sig`'s body first returns a view of `sym`; 0 for none.
     fn sig_derived_global_origin_node(sig: i32, sym: i32) -> i32:
-        var e: i32 = ret_global_origin_heads.get(sig) ?? -1
+        var e = ret_global_origin_heads.get(sig) ?? -1
         var found: i32 = 0
         while e >= 0:
-            if ret_global_origin_entries[e * 3] == sym:
-                found = ret_global_origin_entries[e * 3 + 1]
-            e = ret_global_origin_entries[e * 3 + 2]
+            if ret_global_origin_entries[e * 2] == sym:
+                found = ret_global_origin_entries[e * 2 + 1]
+            e = ret_global_origin_next[e]
         found
 
     // A returned view's origins include every global it views (#1903):
@@ -4420,17 +4420,17 @@ impl Sema:
         di >= 0 and di < body_order_state.len() and body_order_state[di] != 2
 
     mut fn add_ret_global_origin(sig: i32, sym: i32, node: i32) -> bool:
-        var e: i32 = ret_global_origin_heads.get(sig) ?? -1
+        var e = ret_global_origin_heads.get(sig) ?? -1
         if e < 0:
             ret_global_origin_sigs.push(sig)
         while e >= 0:
-            if ret_global_origin_entries[e * 3] == sym:
+            if ret_global_origin_entries[e * 2] == sym:
                 return false
-            e = ret_global_origin_entries[e * 3 + 2]
-        let index = ret_global_origin_entries.len() as i32 / 3
+            e = ret_global_origin_next[e]
+        let index = ret_global_origin_next.len()
         ret_global_origin_entries.push(sym)
         ret_global_origin_entries.push(node)
-        ret_global_origin_entries.push(ret_global_origin_heads.get(sig) ?? -1)
+        ret_global_origin_next.push(ret_global_origin_heads.get(sig) ?? -1)
         ret_global_origin_heads.insert(sig, index)
         true
 
@@ -4537,7 +4537,7 @@ impl Sema:
         let start_opt = declared_write_starts.get(node)
         if start_opt.is_none():
             return out
-        let start: i32 = start_opt.unwrap()
+        let start = start_opt.unwrap()
         for si in start + 1..start + 1 + declared_write_syms_flat[start]:
             out.push(declared_write_syms_flat[si])
         out
@@ -5179,9 +5179,9 @@ impl Sema:
                     global_drop_impl_contexts.push(decl_source_path_for_node(decl))
                     if target > 0:
                         work.push(resolve_alias(target as TypeId) as i32)
-                    for ti in 1..type_kinds.len() as i32:
-                        if get_type_kind(ti as TypeId) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(ti) == target_sym:
-                            work.push(ti)
+                    for ti in 1..type_kinds.len():
+                        if get_type_kind(ti as TypeId) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(ti as i32) == target_sym:
+                            work.push(ti as i32)
             else:
                 for fi in 0..type_reflection_field_count(t):
                     work.push(resolve_alias(type_reflection_field_type(t, fi) as TypeId) as i32)
@@ -5798,7 +5798,7 @@ impl Sema:
         // type: `use Atomic[i32], wrap in Mutex, or assert with `unsafe``.
         var atomic = "Atomic[T]"
         if global_value_decl_bindings.contains(sym):
-            let bind: i32 = global_value_decl_bindings.get(sym).unwrap()
+            let bind = global_value_decl_bindings.get(sym).unwrap()
             let tid: i32 = bind_types[bind]
             if tid != 0:
                 atomic = "Atomic[" ++ type_name(tid) ++ "]"
@@ -6057,7 +6057,7 @@ impl Sema:
     // signature is a declared guarantee and stays written (D172); a generic
     // function, an `async`, `gen`, `comptime` or `@[tailrec]` one, an entry
     // point and a trait impl's method are left alone.
-    mut fn note_restated_fn_return(node: i32, meta: i32, flags: i32, body: i32, body_ty: TypeId, ret_type: i32, copies: bool, fn_name: i32):
+    mut fn note_restated_fn_return(node: i32, meta: isize, flags: i32, body: i32, body_ty: TypeId, ret_type: i32, copies: bool, fn_name: i32):
         if meta < 0 or copies: return
         let ret_node = ast.fn_meta_ret(meta)
         if ret_node == 0 or ast.fn_meta_tp_count(meta) != 0: return
@@ -6080,7 +6080,7 @@ impl Sema:
     // where that publication applies: no type parameters on the method or
     // its owner, and a plain function (an `async` or `gen` signature wraps
     // its written type).
-    mut fn note_contract_restated_return(node: i32, meta: i32, sig_idx: i32, contract: &SemaTraitImplMethodContract):
+    mut fn note_contract_restated_return(node: i32, meta: isize, sig_idx: i32, contract: &SemaTraitImplMethodContract):
         if meta < 0 or sig_idx < 0 or contract.ok == 0 or contract.ret_type == 0: return
         let ret_node = ast.fn_meta_ret(meta)
         if ret_node == 0 or ast.fn_meta_tp_count(meta) != 0: return
@@ -6297,9 +6297,9 @@ impl Sema:
 
     // #1827 (§2.4): a `return` drops every binding of its body, which begin
     // here. Returns the enclosing body's start, for the caller to restore.
-    mut fn begin_body_bindings() -> i32:
+    mut fn begin_body_bindings() -> isize:
         let outer = current_fn_bind_start
-        current_fn_bind_start = bind_names.len() as i32
+        current_fn_bind_start = bind_names.len()
         outer
 
     // The body of a function checked under its return demand: the tail's
@@ -6310,7 +6310,7 @@ impl Sema:
     // the body's scope and bound its parameters; `outer_bind_start` is the
     // enclosing body's binding start, restored once this body's drops are
     // noted.
-    mut fn check_body_under_return(body: i32, body_expected_ret: TypeId, ret_type: i32, has_ret_annotation: bool, is_entry: bool, fn_name: i32, outer_bind_start: i32) -> BodyResult:
+    mut fn check_body_under_return(body: i32, body_expected_ret: TypeId, ret_type: i32, has_ret_annotation: bool, is_entry: bool, fn_name: i32, outer_bind_start: isize) -> BodyResult:
         let saved_expected_et = expected_expr_type
         let saved_has_et = has_expected_type
         let saved_body_value_root = current_value_expr_root
@@ -7003,18 +7003,18 @@ impl Sema:
         // Census (#2857): the body's tails join its `return`s as results.
         if sig_idx >= 0: note_predicate_tails(body)
         let facade_declared = sig_idx >= 0 and facade_declared_effect_sigs.contains(sig_idx)
-        for pi in 0..current_fn_param_effs.len() as i32:
+        for pi in 0..current_fn_param_effs.len():
             var eff: i32 = current_fn_param_effs[pi]
             if facade_declared and sig_idx >= 0:
-                eff = eff | sig_param_effect(sig_idx, pi)
+                eff = eff | sig_param_effect(sig_idx, pi as i32)
             // A runtime definition's declared contract (D30 step 2, its own
             // pin) survives the inference it is checked by, including the
             // pointer masking below: retention through a raw pointer is
             // never inferred, only declared.
-            let declared_contract = if sig_idx >= 0 and runtime_contract_sigs.contains(sig_idx): sig_param_effect(sig_idx, pi) & EFF_DECLARED_MASK else: 0
+            let declared_contract = if sig_idx >= 0 and runtime_contract_sigs.contains(sig_idx): sig_param_effect(sig_idx, pi as i32) & EFF_DECLARED_MASK else: 0
             if eff != 0:
                 if sig_idx >= 0:
-                    let p_tid = sig_param_type(sig_idx, pi)
+                    let p_tid = sig_param_type(sig_idx, pi as i32)
                     if p_tid > 0:
                         let p_tk = get_type_kind(resolve_alias(p_tid as TypeId))
                         if p_tk == TypeKind.TY_REF:
@@ -7357,7 +7357,7 @@ impl Sema:
                 ref_param_index = pi
         if ref_param_count == 1: ref_param_index else: DECLARED_ORIGIN_AMBIGUOUS
 
-    mut fn check_trait_default_method_body_for_impl(impl_node: i32, method_idx: i32):
+    mut fn check_trait_default_method_body_for_impl(impl_node: i32, method_idx: isize):
         let trait_body: i32 = trait_method_default_bodies[method_idx]
         if trait_body == 0 or trait_method_tp_counts[method_idx] > 0:
             return
@@ -7478,7 +7478,7 @@ impl Sema:
             let trait_idx: i32 = if trait_sym != 0: trait_idx_for_impl(impl_node) else: -1
             if trait_idx < 0:
                 continue
-            let mt_start: i32 = trait_method_starts[trait_idx]
+            let mt_start = trait_method_starts[trait_idx]
             let mt_count = trait_method_counts[trait_idx]
             for mi in 0..mt_count:
                 check_trait_default_method_body_for_impl(impl_node, mt_start + mi)
@@ -7833,7 +7833,7 @@ impl Sema:
         label_break_expected.push(0)
         // Keep the loop move-state arrays aligned with label_syms (a boundary is never
         // a loop target, so no break region).
-        label_loop_entry_binds.push(bind_names.len() as i32)
+        label_loop_entry_binds.push(bind_names.len())
         label_loop_entry_base.push(if any_global_state_moved: 0 else: local_scope_base())
         label_break_off.push(-1)
         label_break_seen.push(0)
@@ -7841,10 +7841,10 @@ impl Sema:
         // for view liveness; pop_label_frame restores the enclosing floors.
         live_floor_saved.push(live_block_floor)
         live_floor_saved.push(live_loop_floor)
-        live_block_floor = live_block_starts.len() as i32
-        live_loop_floor = live_loop_nodes.len() as i32
+        live_block_floor = live_block_starts.len()
+        live_loop_floor = live_loop_nodes.len()
 
-    mut fn push_label_frame(sym: i32, kind: i32, node: i32) -> Unit:
+    mut fn push_label_frame(sym: i32, kind: i32, node: i32):
         if sym != 0:
             var i = label_syms.len() - 1
             while i >= 0:
@@ -7860,7 +7860,7 @@ impl Sema:
         label_nodes.push(node)
         label_break_value_types.push(0)
         label_break_expected.push(if kind == LabelFrameKind.LFK_LOOP: untyped_literal_context_type() as i32 else: 0)
-        label_loop_entry_binds.push(bind_names.len() as i32)
+        label_loop_entry_binds.push(bind_names.len())
         label_loop_entry_base.push(if any_global_state_moved: 0 else: local_scope_base())
         label_break_off.push(-1)
         label_break_seen.push(0)
@@ -7881,9 +7881,9 @@ impl Sema:
         label_break_off.pop()
         label_break_seen.pop()
 
-    mut fn resolve_labeled_control(label: i32, node: i32) -> i32:
+    mut fn resolve_labeled_control(label: i32, node: i32) -> isize:
         var crossed_boundary = 0
-        var i = label_syms.len() as i32 - 1
+        var i = label_syms.len() - 1
         while i >= 0:
             let frame_kind = label_kinds[i]
             if frame_kind == LabelFrameKind.LFK_BOUNDARY:
@@ -7899,8 +7899,8 @@ impl Sema:
         emit_error("no enclosing loop or block labeled " ++ label_name(label), node)
         -1
 
-    mut fn resolve_innermost_loop_control(node: i32, word: &str) -> i32:
-        var i = label_syms.len() as i32 - 1
+    mut fn resolve_innermost_loop_control(node: i32, word: &str) -> isize:
+        var i = label_syms.len() - 1
         while i >= 0:
             let frame_kind = label_kinds[i]
             if frame_kind == LabelFrameKind.LFK_BOUNDARY:
@@ -7911,7 +7911,7 @@ impl Sema:
         emit_error(word ++ " outside of loop", node)
         -1
 
-    mut fn merge_loop_break_value_type(frame_idx: i32, actual: i32, node: i32):
+    mut fn merge_loop_break_value_type(frame_idx: isize, actual: i32, node: i32):
         if frame_idx < 0 or frame_idx >= label_break_value_types.len():
             return
         if actual == 0:
@@ -7931,7 +7931,7 @@ impl Sema:
             return
         emit_error("break values of this loop do not unify: expected `" ++ type_name(existing) ++ "`, found `" ++ type_name(actual) ++ "` (§13.5d)", node)
 
-    mut fn check_break_value_for_target(target: i32, value: i32, node: i32):
+    mut fn check_break_value_for_target(target: isize, value: i32, node: i32):
         if target < 0:
             if value != 0:
                 check_expr(value)
@@ -8664,10 +8664,10 @@ impl Sema:
         record_fn_behavior_metadata(mono_sym, fn_node, ast.get_data2(fn_node as NodeId))
         let found = concrete_specialization_by_sym.get(mono_sym)
         if found.is_some():
-            let found_idx: i32 = found.unwrap()
+            let found_idx = found.unwrap()
             concrete_specialization_sigs[found_idx] = sig_idx
             return
-        let idx = concrete_specialization_nodes.len() as i32
+        let idx = concrete_specialization_nodes.len()
         // #2043: a method's specialization is owned as its template is.
         let template_sym = fn_decl_semantic_symbol(fn_node, ast.get_data0(fn_node as NodeId))
         let template_owner = method_owner_keys.get(template_sym) ?? 0
@@ -8678,13 +8678,13 @@ impl Sema:
         concrete_specialization_nodes.push(fn_node)
         concrete_specialization_syms.push(mono_sym)
         concrete_specialization_sigs.push(sig_idx)
-        concrete_specialization_subst_starts.push(concrete_specialization_subst_syms.len() as i32)
-        concrete_specialization_subst_counts.push(tp_syms.len() as i32)
+        concrete_specialization_subst_starts.push(concrete_specialization_subst_syms.len())
+        concrete_specialization_subst_counts.push(tp_syms.len())
         for ti in 0..tp_syms.len():
             concrete_specialization_subst_syms.push(tp_syms[ti])
             concrete_specialization_subst_types.push(tp_sema_tys[ti])
-        concrete_specialization_param_starts.push(concrete_specialization_param_types.len() as i32)
-        concrete_specialization_param_counts.push(param_concrete_tys.len() as i32)
+        concrete_specialization_param_starts.push(concrete_specialization_param_types.len())
+        concrete_specialization_param_counts.push(param_concrete_tys.len())
         for param_concrete_ty in param_concrete_tys:
             concrete_specialization_param_types.push(param_concrete_ty)
 
@@ -8762,7 +8762,7 @@ impl Sema:
             pending_soft_debug_nodes: move self.pending_soft_debug_nodes,
         }
         bind_names = []
-        script_capture_indices = sema_new_map_i32_i32()
+        script_capture_indices = [:]
         bind_types = []
         bind_muts = []
         bind_states = []
@@ -8798,14 +8798,14 @@ impl Sema:
             bind_provenance.push(caller.bind_provenance[gi])
             let mapped = caller.scope_name_map.get(gsym)
             if mapped.is_some() and mapped.unwrap() == gi:
-                scope_name_map.insert(gsym, gi as i32)
+                scope_name_map.insert(gsym, gi)
             // #3187: a script binding injected into the caller (a helper of
             // the script, D184) keeps its mark here, so a local of the
             // callee's body may take its name as the helper's own may. Lost,
             // the mark made std's `let i` in enumerate's `next` a shadowing
             // of a program's top-level `var i`.
-            if caller.script_capture_indices.contains(gi as i32):
-                script_capture_indices.insert(gi as i32, 1)
+            if caller.script_capture_indices.contains(gi):
+                script_capture_indices.insert(gi, 1)
         // A caller local that shadows a module global hid the global's map
         // entry; the callee does not see the caller's local.
         for sgi in 0..shadowed_global_syms.len():
@@ -8918,7 +8918,7 @@ impl Sema:
         let param_count = ast.fn_meta_param_count(meta)
         let ret_type_node = ast.fn_meta_ret(meta)
 
-        let ps = sig_params.len() as i32
+        let ps = sig_params.len()
         for pi in 0..param_count:
             let p_type_node = ast.fn_param_type(param_start, pi)
             var p_tid: i32 = if p_type_node != 0: resolve_parameter_type_expr(p_type_node) as i32 else: 0
@@ -8964,7 +8964,7 @@ impl Sema:
             sig_param_starts[sig_idx] = ps
             sig_param_counts[sig_idx] = param_count
             sig_variadic[sig_idx] = 0
-            sig_param_eff_starts[sig_idx] = sig_param_effects.len() as i32
+            sig_param_eff_starts[sig_idx] = sig_param_effects.len()
             for cpi in 0..param_count:
                 sig_param_effects.push(if cpi < settled_effs.len(): settled_effs[cpi] else: 0)
                 sig_param_direct_effects.push(0)
@@ -9014,6 +9014,8 @@ impl Sema:
         // Same rule as #665: a generic callee's body is judged by its own
         // `comptime` declaration, not by whether its caller is `comptime fn`.
         let caller_comptime = in_comptime_fn
+        let saved_cg_comptime = concrete_generic_caller_comptime
+        concrete_generic_caller_comptime = caller_comptime
         in_comptime_fn = 0
         check_fn_body_with_sig(fn_node, sig_idx)
         // Type-check parameter default expressions under this specialization's
@@ -9027,6 +9029,7 @@ impl Sema:
                 if def_expected != 0 and not is_src_def:
                     check_expr_with_expected(def_node, def_expected as TypeId)
         in_comptime_fn = caller_comptime
+        concrete_generic_caller_comptime = saved_cg_comptime
         current_specialization_sym = saved_specialization_sym
         in_concrete_generic_body = saved_concrete_generic_body
         register_concrete_specialization(fn_node, mono_sym, sig_idx, tp_syms, tp_sema_tys, param_concrete_tys)
@@ -9440,10 +9443,10 @@ impl Sema:
         if trait_idx < 0:
             return
         let owner_sym = get_generic_inst_base(concrete_resolved)
-        let start = dyn_impl_flat_method_names.len() as i32
+        let start = dyn_impl_flat_method_names.len()
         dyn_impl_starts.insert(reg_key, start)
         dyn_impl_counts.insert(reg_key, 0)
-        let m_start: i32 = trait_method_starts[trait_idx]
+        let m_start = trait_method_starts[trait_idx]
         let m_count = trait_method_counts[trait_idx]
         var rows: i32 = 0
         for mi in 0..m_count:
@@ -9838,7 +9841,7 @@ impl Sema:
                 dyn_suspend_methods.insert(sema_pair_key(trait_sym, method), 1)
         for tni in 0..trait_name_syms.len():
             let trait_sym: i32 = trait_name_syms[tni]
-            let start: i32 = trait_method_starts[tni]
+            let start = trait_method_starts[tni]
             for mi in 0..trait_method_counts[tni]:
                 let default_body: i32 = trait_method_default_bodies[(start + mi)]
                 if default_body != 0 and suspend_fact_nodes.contains(default_body):
@@ -10032,7 +10035,7 @@ impl Sema:
     mut fn note_callable_binding_value(decl: i32, value: i32):
         if value == 0:
             return
-        let row = callable_value_nodes.len() as i32
+        let row = callable_value_nodes.len()
         callable_value_nodes.push(value)
         callable_value_next.push(if callable_value_heads.contains(decl): callable_value_heads.get(decl).unwrap() else: -1)
         callable_value_heads.insert(decl, row)
@@ -10061,7 +10064,7 @@ impl Sema:
         // its body is the generic declaration's.
         if not concrete_specialization_by_sym.contains(producer) or suspend_visiting.contains(producer):
             return fn_symbol_may_suspend(producer)
-        let spec_idx: i32 = concrete_specialization_by_sym.get(producer).unwrap()
+        let spec_idx = concrete_specialization_by_sym.get(producer).unwrap()
         suspend_visiting.insert(producer, 1)
         let result = expr_may_suspend(ast.get_data1((*concrete_specialization_nodes[spec_idx]) as NodeId)) != 0
         suspend_visiting.remove(producer)
@@ -11188,7 +11191,7 @@ impl Sema:
         task_param_consumed_memo.insert(key, result)
         result
 
-    mut fn async_block_capture_borrows_place(node: i32, ci: i32) -> bool:
+    mut fn async_block_capture_borrows_place(node: i32, ci: isize) -> bool:
         let cap_sym = closure_capture_summary_sym(node, ci)
         let cap_ty = scope_lookup(cap_sym)
         if cap_ty <= 0:
@@ -11200,7 +11203,7 @@ impl Sema:
         let consumed = (closure_capture_summary_eff(node, ci) & EFF_CONSUME) != 0
         not consumed and type_needs_drop(cap_ty) != 0
 
-    mut fn async_block_capture_is_ephemeral(node: i32, ci: i32) -> bool:
+    mut fn async_block_capture_is_ephemeral(node: i32, ci: isize) -> bool:
         let cap_sym = closure_capture_summary_sym(node, ci)
         if scope_lookup_is_ephemeral_value(cap_sym) or scope_lookup_is_ephemeral_task(cap_sym):
             return true
@@ -13100,7 +13103,7 @@ impl Sema:
             check_bool_condition(cond, "while")
             loop_depth = loop_depth + 1
             // The condition runs again after the body: both are re-run.
-            push_live_loop(node, scope_starts.len() as i32)
+            push_live_loop(node, scope_starts.len())
             push_label_frame(label, LabelFrameKind.LFK_WHILE, node)
             let while_frame_idx = label_syms.len() - 1
             alloc_loop_break_region(while_frame_idx)
@@ -13138,7 +13141,7 @@ impl Sema:
             let cond = ast.get_data1(node as NodeId)
             let label = ast.get_data2(node as NodeId)
             loop_depth = loop_depth + 1
-            push_live_loop(node, scope_starts.len() as i32)
+            push_live_loop(node, scope_starts.len())
             push_label_frame(label, LabelFrameKind.LFK_WHILE, node)
             let dw_frame_idx = label_syms.len() - 1
             alloc_loop_break_region(dw_frame_idx)
@@ -13163,7 +13166,7 @@ impl Sema:
         if kind == NodeKind.NK_LOOP:
             union_clear_last_written()
             loop_depth = loop_depth + 1
-            push_live_loop(node, scope_starts.len() as i32)
+            push_live_loop(node, scope_starts.len())
             push_scope()
             push_label_frame(ast.get_data1(node as NodeId), LabelFrameKind.LFK_LOOP, node)
             let loop_frame_idx = label_syms.len() - 1
@@ -13408,7 +13411,7 @@ impl Sema:
             return check_pipeline(node) as TypeId
 
         if kind == NodeKind.NK_UNSAFE_BLOCK:
-            if in_comptime_fn != 0:
+            if in_comptime_fn != 0 and package_of(current_module_path) != "<std>":
                 if unsafe_block_reads_env(node):
                     emit_error_with_help("unsafe is not allowed in comptime", node, COMPTIME_ENV_HELP)
                 else:
@@ -13620,7 +13623,7 @@ impl Sema:
                     if typed_expr_types.contains(elem_node):
                         elem_ty = typed_expr_types.get(elem_node).unwrap()
                     unwrapped_elems.push(unwrap_task_type(elem_ty as TypeId) as i32)
-                let te_start = type_extra.len() as i32
+                let te_start = type_extra.len()
                 for ei in 0..elem_count:
                     type_extra.push(unwrapped_elems[ei])
                 let unwrapped_tuple = add_type(TypeKind.TY_TUPLE, te_start, elem_count, 0)
@@ -13970,14 +13973,14 @@ impl Sema:
                         result_expected = get_type_d0(slice_ty)
             var pushed_scopes = 0
             let comp_view_count = for_view_binding_syms.len()
-            let gen_outer_counts: List[i32] = []
+            let gen_outer_counts = []
             for ci in 0..clause_count:
                 let base = comp_start + ci * 3
                 let binding = ast.get_extra(base)
                 let iterable = ast.get_extra(base + 1)
                 let filter = ast.get_extra(base + 2)
                 let elem_ty = check_comprehension_clause_iterable(iterable, if ci == 0: first_ty else: 0)
-                gen_outer_counts.push(if gen_for_elem_types.contains(iterable): bind_names.len() as i32 else: -1)
+                gen_outer_counts.push(if gen_for_elem_types.contains(iterable): bind_names.len() else: -1)
                 push_scope()
                 if gen_for_elem_types.contains(iterable):
                     register_gen_loop_view_borrows(iterable)
@@ -14047,14 +14050,14 @@ impl Sema:
                             val_expected = type_extra[te_s + 1]
             var pushed_scopes2 = 0
             let comp_view_count2 = for_view_binding_syms.len()
-            let gen_outer_counts2: List[i32] = []
+            let gen_outer_counts2 = []
             for ci2 in 0..clause_count2:
                 let base3 = comp_start2 + 2 + ci2 * 3
                 let binding2 = ast.get_extra(base3)
                 let iterable2 = ast.get_extra(base3 + 1)
                 let filter2 = ast.get_extra(base3 + 2)
                 let elem_ty2 = check_comprehension_clause_iterable(iterable2)
-                gen_outer_counts2.push(if gen_for_elem_types.contains(iterable2): bind_names.len() as i32 else: -1)
+                gen_outer_counts2.push(if gen_for_elem_types.contains(iterable2): bind_names.len() else: -1)
                 push_scope()
                 if gen_for_elem_types.contains(iterable2):
                     register_gen_loop_view_borrows(iterable2)
@@ -14365,7 +14368,7 @@ impl Sema:
         // D184 (§29.15): a helper's read of a script binding is a capture: it
         // observes (never a second owner, Law 5), and a view captured makes
         // the helper non-escaping.
-        let capture_idx: i32 = scope_name_map.get(sym) ?? -1
+        let capture_idx = scope_name_map.get(sym) ?? -1
         if tid >= 0 and not is_local and capture_idx >= 0 and script_capture_indices.contains(capture_idx):
             if not script_slot_types.contains(sym):
                 script_slot_types.insert(sym, tid)
@@ -14747,12 +14750,12 @@ impl Sema:
             }
             Ok(regex) => {
                 regex_capture_counts.insert(node, regex.num_captures())
-                let name_start = regex_capture_name_syms.len() as i32
+                let name_start = regex_capture_name_syms.len()
                 let names = regex.capture_names()
                 for name in names:
                     regex_capture_name_syms.push(pool_lookup_symbol("$" ++ name))
                 regex_capture_name_starts.insert(node, name_start)
-                regex_capture_name_counts.insert(node, names.len() as i32)
+                regex_capture_name_counts.insert(node, names.len())
             }
 
     mut fn regex_bind_capture_scope(regex_node: i32):
@@ -15161,8 +15164,8 @@ impl Sema:
             return false
         type_implements_trait(resolved, syms.debug_trait)
 
-    mut fn debug_fmt_push(resolved: i32, kind: DebugFmtKind, fn_sym: i32) -> i32:
-        let entry = debug_fmt_tids.len() as i32
+    mut fn debug_fmt_push(resolved: i32, kind: DebugFmtKind, fn_sym: i32) -> isize:
+        let entry = debug_fmt_tids.len()
         debug_fmt_index.insert(resolved, entry)
         debug_fmt_tids.push(resolved)
         debug_fmt_kinds.push(kind as i32)
@@ -15201,7 +15204,7 @@ impl Sema:
 
     // The method a type's formatter calls (its debug_str, a collection's
     // formatter), specialized for the concrete owner.
-    mut fn debug_fmt_bind_method(entry: i32, resolved: i32, method: &str, node: i32) -> bool:
+    mut fn debug_fmt_bind_method(entry: isize, resolved: i32, method: &str, node: i32) -> bool:
         let method_fn = debug_fmt_method_fn(resolved, method)
         let sig = debug_fmt_method_sig(resolved, method_fn, method, node)
         if sig < 0:
@@ -15217,7 +15220,7 @@ impl Sema:
     // formatted at all — then the error names the type. The entry exists
     // before its components are registered, so a recursive type (through
     // Box, List, ...) reaches itself and stops.
-    mut fn ensure_debug_formatter(tid: i32, node: i32) -> i32:
+    mut fn ensure_debug_formatter(tid: i32, node: i32) -> isize:
         if tid <= 0:
             return -1
         let resolved = resolve_alias(tid as TypeId) as i32
@@ -15263,7 +15266,7 @@ impl Sema:
         let params: List[i32] = []
         params.push(view_ty)
         let fn_tid = ensure_fn_type(params, 1, ty_str) as i32
-        let param_start = sig_params.len() as i32
+        let param_start = sig_params.len()
         sig_params.push(view_ty)
         add_sig(fn_sym, fn_tid, ty_str as i32, param_start, 1, 0)
         let sig = get_sig(fn_sym)
@@ -15296,7 +15299,7 @@ impl Sema:
     // The library method a synthesized formatter calls besides the element
     // formatters (a box's as_ref, a set's debug_form_of), specialized for
     // the concrete owner.
-    mut fn debug_fmt_bind_aux(entry: i32, resolved: i32, method: &str, node: i32):
+    mut fn debug_fmt_bind_aux(entry: isize, resolved: i32, method: &str, node: i32):
         let method_fn = debug_fmt_method_fn(resolved, method)
         let sig = debug_fmt_method_sig(resolved, method_fn, method, node)
         if sig >= 0:
@@ -17556,7 +17559,7 @@ impl Sema:
             // pointer memory access (`*p`, `p[i]`) requires unsafe.
             let lhs_k = get_type_kind(resolve_alias(lhs))
             let rhs_k = get_type_kind(resolve_alias(rhs))
-            if in_comptime_fn != 0 and (lhs_k == TypeKind.TY_PTR or rhs_k == TypeKind.TY_PTR):
+            if in_comptime_fn != 0 and package_of(current_module_path) != "<std>" and (lhs_k == TypeKind.TY_PTR or rhs_k == TypeKind.TY_PTR):
                 emit_error("raw pointer arithmetic is not allowed in comptime", node)
                 return 0
             if op == BinaryOp.OP_SUB and lhs_k == TypeKind.TY_PTR and rhs_k == TypeKind.TY_PTR:
@@ -18255,7 +18258,7 @@ impl Sema:
         live_block_counts.push(stmt_count)
         live_block_indexes.push(0)
         live_block_tails.push(tail)
-        live_block_depths.push(scope_starts.len() as i32)
+        live_block_depths.push(scope_starts.len())
 
         var last_stmt_ty = 0 as TypeId
         // Unreachable-code detection: once a statement unconditionally transfers
@@ -19339,9 +19342,10 @@ impl Sema:
     fn literal_decisions_from_demands() -> List[i32]:
         // (let, type, second type or 0, use, second use), in this check's ids.
         let found: List[i32] = []
-        let found_at = sema_new_map_i32_i32()
+        let found_at: HashMap[i32, isize, Minted] = [:]
         // Every strong demand that differs from the first: (entry, type).
-        let others = []
+        let other_at = []
+        let other_want = []
         var i = 0
         while i + 2 < literal_demands.len():
             let let_node: i32 = literal_demands[i]
@@ -19353,7 +19357,7 @@ impl Sema:
             // D128): a typed demand replaces it, and it never contradicts one.
             let weak = use_node < 0
             if at < 0:
-                found_at.insert(let_node, found.len() as i32)
+                found_at.insert(let_node, found.len())
                 found.push(let_node)
                 found.push(want)
                 found.push(0)
@@ -19363,8 +19367,8 @@ impl Sema:
                 found[at + 1] = want
                 found[at + 3] = use_node
             else if not weak and found[at + 1] != want:
-                others.push(at)
-                others.push(want)
+                other_at.push(at)
+                other_want.push(want)
                 if found[at + 2] != 0: continue
                 found[at + 2] = want
                 found[at + 4] = use_node
@@ -19375,10 +19379,8 @@ impl Sema:
             // #3340: demands that are one demand are no conflict.
             if found[f + 2] != 0:
                 let wants = [found[f + 1]]
-                var o = 0
-                while o + 1 < others.len():
-                    if others[o] == f: wants.push(others[o + 1])
-                    o = o + 2
+                for (o, at) in other_at.enumerate():
+                    if at == f: wants.push(other_want[o])
                 let joined = literal_join_demands(wants)
                 if joined.len() > 0:
                     first = joined
@@ -20022,7 +20024,7 @@ impl Sema:
             return if comptime_callable_memo.get(fn_sym).unwrap() != 0: "" else: comptime_callable_chain.get(fn_sym).unwrap()
         if comptime_callable_visiting.contains(fn_sym): return ""
         let name = pool_resolve(fn_sym)
-        if fn_comptime_answer_is_compilers(fn_sym): return ""
+        if fn_comptime_answer_is_compilers(fn_sym) or sema_is_comptime_arena_builtin(name): return ""
         if extern_fn_names.contains(fn_sym) or fn_is_in_unit_runtime_abi_def(fn_sym):
             return name ++ " (an extern)"
         if is_intrinsic_fn_sym(fn_sym):
@@ -20043,12 +20045,24 @@ impl Sema:
         // Every call node inside the declaration's span: the AST stores
         // nodes with positions, and a body's calls are the ones within it.
         let body_file = ast.file(fn_node as NodeId)
-        for n in 1..ast.node_count():
+        var scan_lo: i32 = 1
+        var scan_hi: i32 = ast.node_count()
+        for (ci, clone_fn) in ast.state.default_body_clone_fn_nodes.enumerate():
+            if clone_fn == fn_node:
+                if ci > 0:
+                    let pb = ast.state.default_body_clones[ci - 1]
+                    let pf = ast.state.default_body_clone_fn_nodes[ci - 1]
+                    scan_lo = (if pf > pb: pf else: pb) + 1
+                else:
+                    scan_lo = ast.state.default_body_clone_origins[0] + 1
+                scan_hi = ast.state.default_body_clones[ci] + 1
+                break
+        for n in scan_lo..scan_hi:
             if chain.len() > 0: break
             if ast.kind(n as NodeId) != NodeKind.NK_CALL: continue
             if ast.file(n as NodeId) != body_file: continue
             if ast.get_start(n as NodeId) < body_start or ast.get_end(n as NodeId) > body_end: continue
-            if call_callable_types.contains(n):
+            if call_callable_types.contains(n) and package_of(fn_symbol_source_path(fn_sym)) != "<std>":
                 chain = name ++ " (a call through a function value: no static callee)"
                 break
             // A generic callee through the declaration selected at this
@@ -20156,7 +20170,14 @@ impl Sema:
     fn fn_symbol_decl_node(fn_sym: i32) -> i32:
         if fn_decl_nodes.contains(fn_sym):
             return fn_decl_nodes.get(fn_sym).unwrap()
-        generic_fn_node_for_symbol(fn_sym)
+        let gen = generic_fn_node_for_symbol(fn_sym)
+        if gen != 0:
+            return gen
+        if concrete_specialization_by_sym.contains(fn_sym):
+            let idx = concrete_specialization_by_sym.get(fn_sym).unwrap()
+            if idx >= 0 and idx < concrete_specialization_nodes.len():
+                return concrete_specialization_nodes[idx]
+        0
 
     fn fn_symbol_source_path(fn_sym: i32) -> str:
         if fn_decl_source_paths.contains(fn_sym):
@@ -20194,6 +20215,9 @@ impl Sema:
 // declares the two functions that read it, and at compile time the
 // evaluator answers for the target, never for the host. The declaration
 // states `comptime fn`; this is the one list of them.
+fn sema_is_comptime_arena_builtin(name: &str) -> bool:
+    name == "with_alloc" or name == "with_free" or name == "with_memcpy" or name == "with_memmove" or name == "with_memset"
+
 fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     if (name == "with_sysinfo_os" or name == "with_sysinfo_arch") and sema_path_is_runtime_implementation(path): return true
     // The methods of `str`, `StringBuilder`, `List`, `Option` and `Result` the
@@ -20205,7 +20229,7 @@ fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     let recv_sep = method.find("__receiver__")
     if recv_sep >= 0:
         method = method.slice(0, recv_sep)
-    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_char", "try_push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push", "unwrap", "expect"]:
+    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_char", "try_push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push", "unwrap", "expect", "new", "with_capacity", "slot_count", "slot_live", "slot_key", "slot_value"]:
         if method == answered: return true
     false
 
@@ -20269,7 +20293,7 @@ impl Sema:
     mut fn check_comptime_call_restriction(fn_sym: i32, node: i32) -> bool:
         if in_comptime_fn == 0 or fn_sym == 0:
             return false
-        if fn_comptime_answer_is_compilers(fn_sym): return false
+        if fn_comptime_answer_is_compilers(fn_sym) or sema_is_comptime_arena_builtin(pool_resolve(fn_sym)): return false
         if extern_fn_names.contains(fn_sym):
             emit_error("comptime call of extern function", node)
             return true
@@ -20313,6 +20337,8 @@ impl Sema:
 
     mut fn check_comptime_method_restriction(method_sym: i32, node: i32) -> bool:
         if in_comptime_fn == 0 or method_sym == 0:
+            return false
+        if in_concrete_generic_body > 0 and concrete_generic_caller_comptime == 0 and package_of(current_module_path) == "<std>":
             return false
         if fn_symbol_is_tool_comptime_allowed(method_sym):
             return false
@@ -21712,7 +21738,7 @@ impl Sema:
     // contract says `runs no threads` or `preserves domain D`; otherwise the
     // call is raw. A thread domain's state is each thread's own. The
     // rendering's own call of the C function is not the program's.
-    mut fn note_domain_writer_call(fx: i32, call_node: i32):
+    mut fn note_domain_writer_call(fx: isize, call_node: i32):
         if current_file_is_generated("<facade "): return
         for domain in facade_call_effects[fx].touch_domains:
             if pool_resolve(facade_domain_list[domain].kind) != "process" or not facade_domain_is_viewed(domain): continue
@@ -21979,7 +22005,7 @@ impl Sema:
     // (emit_facade_invalidated_view_error). A binding that holds a resource
     // — a dependent child, a reference to the resource — is not a view of
     // its memory and is left alone (§27 is lifetime, not invalidation).
-    mut fn facade_apply_call_touches(fx: i32, call_node: i32, sig_idx: i32, param_offset: i32, recv_node: i32, extra_start: i32, arg_count: i32, has_resolved: bool):
+    mut fn facade_apply_call_touches(fx: isize, call_node: i32, sig_idx: i32, param_offset: i32, recv_node: i32, extra_start: i32, arg_count: i32, has_resolved: bool):
         let mask = facade_call_effects[fx].touch_params
         let param_count = sig_get_param_count(sig_idx)
         for pi in 0..param_count:
@@ -22020,7 +22046,7 @@ impl Sema:
             let d: i32 = facade_call_effects[fx].touch_domains[di]
             facade_poison_foreign_views(facade_domain_list[d].origin_sym, call_node, fx, -1)
 
-    mut fn facade_poison_foreign_views(origin_sym: i32, call_node: i32, fx: i32, pi: i32):
+    mut fn facade_poison_foreign_views(origin_sym: i32, call_node: i32, fx: isize, pi: i32):
         if origin_sym == 0:
             return
         for bi in 0..bind_names.len():
@@ -22071,7 +22097,7 @@ impl Sema:
         let field_start = get_type_d1(ret as TypeId)
         var union_mask: i32 = 0
         var concrete_deps: List[i32] = []
-        gen_call_view_place_starts.insert(call_node, gen_call_view_place_nodes.len() as i32)
+        gen_call_view_place_starts.insert(call_node, gen_call_view_place_nodes.len())
         var place_count: i32 = 0
         for pi in 0..param_count:
             let field_ty = type_extra[(field_start + pi * 3 + 1)]
@@ -22129,7 +22155,7 @@ impl Sema:
             let text = render_expr(ast, pool, callee as NodeId, 0)
             ref_sym = pool_intern(if text.len() > 0 and text.len() < 60 and sema_str_contains_char(text, 10) == false: text ++ "(…)" else: "the generator")
         if gen_call_view_place_starts.contains(node):
-            let start: i32 = gen_call_view_place_starts.get(node).unwrap()
+            let start = gen_call_view_place_starts.get(node).unwrap()
             let count: i32 = gen_call_view_place_counts.get(node).unwrap()
             for pi in start..start + count:
                 let place_node: i32 = gen_call_view_place_nodes[pi]
@@ -22147,7 +22173,7 @@ impl Sema:
             if dep != 0 and dep != ref_sym:
                 register_gen_loop_view_borrow(ref_sym, dep, BorrowKind.SHARED, 0, borrow_path_mark(), 0, iterable)
 
-    mut fn register_gen_loop_view_borrow(ref_sym: i32, root: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32):
+    mut fn register_gen_loop_view_borrow(ref_sym: i32, root: i32, kind: i32, field: i32, path_start: isize, path_count: i32, err_node: i32):
         let row = check_borrow_create_direct(root, kind, field, path_start, path_count, err_node)
         if row >= 0:
             borrow_refs[row] = ref_sym
@@ -22987,7 +23013,7 @@ impl Sema:
         // loop variable is sound (#613).
         let for_entry_states = save_scope_states()
         let for_view_count = for_view_binding_syms.len()
-        let for_live_depth = scope_starts.len() as i32
+        let for_live_depth = scope_starts.len()
         push_scope()
         if gen_elem != 0:
             register_gen_loop_view_borrows(iterable)
@@ -23149,7 +23175,7 @@ impl Sema:
     // outer_counts[ci] is how many bindings were in scope before clause ci's
     // own (-1 when clause ci is not over a generator); every clause binding
     // is still in scope here.
-    mut fn record_gen_comprehension_captures(comp_node: i32, clause_start: i32, outer_counts: &List[i32]):
+    mut fn record_gen_comprehension_captures(comp_node: i32, clause_start: i32, outer_counts: &List[isize]):
         for ci in 0..outer_counts.len():
             if outer_counts[ci] >= 0:
                 record_gen_loop_captures(ast.get_extra(clause_start + ci * 3 + 1), 0, comp_node, ci as i32, outer_counts[ci])
@@ -24797,12 +24823,12 @@ impl Sema:
             return
         if step_fns.len() == 0:
             return
-        let start = autoderef_step_fns.len() as i32
+        let start = autoderef_step_fns.len()
         for i in 0..step_fns.len():
             autoderef_step_fns.push(step_fns[i])
             autoderef_step_tys.push(step_tys[i])
         autoderef_step_starts.insert(expr, start)
-        autoderef_step_counts.insert(expr, step_fns.len() as i32)
+        autoderef_step_counts.insert(expr, step_fns.len())
 
 fn sema_autoderef_seen_type(types: &List[i32], ty: i32) -> bool:
     for each_type in types:
@@ -28134,12 +28160,12 @@ fn error_conversion_chain_empty -> ErrorConversionChain:
 
 type ErrorChainBfs {
     queue_types: List[i32]
-    queue_starts: List[i32]
+    queue_starts: List[isize]
     queue_counts: List[i32]
     queue_first_variants: List[i32]
     path_types: List[i32]
     path_variants: List[i32]
-    best_start: i32
+    best_start: isize
     best_count: i32
     best_first_variant: i32
     ambiguous: i32
@@ -28162,9 +28188,9 @@ fn error_chain_bfs_init(target_err_ty: i32) -> ErrorChainBfs:
     }
 
 impl ErrorChainBfs:
-    mut fn record_edge(current_ty: i32, current_start: i32, current_count: i32, current_first: i32, variant_sym: i32, payload_ty: i32, direct_match: bool):
+    mut fn record_edge(current_ty: i32, current_start: isize, current_count: i32, current_first: i32, variant_sym: i32, payload_ty: i32, direct_match: bool):
         let new_count = current_count + 1
-        let new_start = path_types.len() as i32
+        let new_start = path_types.len()
         for pi in 0..current_count:
             path_types.push(path_types[(current_start + pi)])
             path_variants.push(path_variants[(current_start + pi)])
@@ -28223,7 +28249,7 @@ impl Sema:
         var qi = 0
         while qi < bfs.queue_types.len():
             let current_ty: i32 = bfs.queue_types[qi]
-            let current_start: i32 = bfs.queue_starts[qi]
+            let current_start = bfs.queue_starts[qi]
             let current_count: i32 = bfs.queue_counts[qi]
             let current_first: i32 = bfs.queue_first_variants[qi]
             qi = qi + 1
@@ -28256,7 +28282,7 @@ impl Sema:
         var qi = 0
         while qi < bfs.queue_types.len():
             let current_ty: i32 = bfs.queue_types[qi]
-            let current_start: i32 = bfs.queue_starts[qi]
+            let current_start = bfs.queue_starts[qi]
             let current_count: i32 = bfs.queue_counts[qi]
             let current_first: i32 = bfs.queue_first_variants[qi]
             qi = qi + 1
@@ -28569,7 +28595,7 @@ impl Sema:
         if accessor_kind == 1:
             return ty_bool as i32
         let payloads = enum_variant_payload_types(enum_tid, variant_sym)
-        let payload_count = payloads.len() as i32
+        let payload_count = payloads.len()
         if payload_count <= 0:
             return 0
         let elem_tys: List[i32] = []
@@ -29205,7 +29231,7 @@ impl Sema:
                         for ci in rest..rest + elem_count - (t_count - 1):
                             covered.push(pattern_child_subject_type(subject_type, type_extra[(elem_start + ci)]))
                         // Nothing covered binds `()` (§4.8 unit), typed like `()` itself.
-                        let rest_ty = if covered.len() == 0: ty_void as i32 else: ensure_tuple_type(covered, covered.len() as i32) as i32
+                        let rest_ty = if covered.len() == 0: ty_void as i32 else: ensure_tuple_type(covered, covered.len()) as i32
                         typed_expr_types.insert(elem_pat, rest_ty)
                         typed_binding_types.insert(elem_pat, rest_ty)
                         scope_put_at(rest_name, rest_ty, pattern_bind_mut, elem_pat)
@@ -29911,7 +29937,7 @@ impl Sema:
             if p_is_mut: closure_mut_mask = closure_mut_mask | (1 << pi)
             scope_put_at(p_sym, p_ty, p_is_mut as i32, if p_type_node > 0: p_type_node else: node)
             param_tys.push(p_ty)
-        let te_start = type_extra.len() as i32
+        let te_start = type_extra.len()
         for param_ty in param_tys:
             type_extra.push(param_ty)
         let saved_label_registry = save_label_registry()
@@ -31083,7 +31109,7 @@ impl Sema:
         param_offset: i32,
         eff_arg_types: &List[i32],
         arg_nodes: &List[i32],
-        arg_count: i32,
+        arg_count: isize,
         tp_start: i32,
         tp_count: i32,
         extra_tp_start: i32,
@@ -31102,7 +31128,7 @@ impl Sema:
             let arg_ty = out_arg_types[ai]
             if arg_ty == 0:
                 continue
-            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi)
+            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi as i32)
             if info.kind == 0:
                 continue
             let trait_name = if info.kind == 1: "Iter" else: "Gen"
@@ -31249,7 +31275,7 @@ impl Sema:
     // type parameter or `impl Iter`/`impl Gen` parameter on `fn_node`.
     fn tp_mentioned_in_iter_gen_param_bounds(fn_node: i32, param_start: i32, param_count: i32, tp_start: i32, tp_count: i32, tp_sym: i32) -> bool:
         for pi in 0..param_count:
-            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi)
+            let info = param_iter_or_gen_bound_info(fn_node, param_start, tp_start, tp_count, pi as i32)
             if info.kind != 0 and info.elem_node != 0 and type_node_mentions_sym(info.elem_node, tp_sym):
                 return true
         false
@@ -31452,7 +31478,7 @@ impl Sema:
     // Whether the demand on this stage's result binds `tp_name` of a generic
     // method, asked speculatively: the substitution is restored untouched
     // (bind_unbound_type_params_from_result is itself snapshot-clean).
-    mut fn method_tp_binds_from_result_demand(meta: i32, tp_start: i32, tp_count: i32, tp_name: i32, node: i32) -> bool:
+    mut fn method_tp_binds_from_result_demand(meta: isize, tp_start: i32, tp_count: i32, tp_name: i32, node: i32) -> bool:
         if has_expected_type == 0 or expected_expr_type == 0 or expected_expr_type == ty_void:
             return false
         let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
@@ -32581,7 +32607,7 @@ impl Sema:
         let tuple_elems: List[i32] = []
         tuple_elems.push(sender_ty as i32)
         tuple_elems.push(receiver_ty as i32)
-        let te_start = type_extra.len() as i32
+        let te_start = type_extra.len()
         type_extra.push(sender_ty as i32)
         type_extra.push(receiver_ty as i32)
         add_type(TypeKind.TY_TUPLE, te_start, 2, 0) as i32
@@ -32881,9 +32907,9 @@ impl Sema:
             return 0
         let cur_opt = module_index_by_path.get(with_str_clone_ref(current_module_path))
         let cur: i32 = cur_opt ?? -1
-        var found: i32 = -1
-        var clash: i32 = -1
-        for ni in 0..ns_names.len() as i32:
+        var found: isize = -1
+        var clash: isize = -1
+        for ni in 0..ns_names.len():
             if ns_modules[ni] != cur:
                 continue
             let hit = if is_path: ns_fulls[ni] == text else: ns_names[ni] == text or ns_fulls[ni] == text
@@ -32941,12 +32967,12 @@ impl Sema:
         ast.get_data0(n as NodeId)
 
     // How a diagnostic names import `ni`: `use std.math` or a c_import.
-    fn namespace_import_text(ni: i32) -> str:
+    fn namespace_import_text(ni: isize) -> str:
         if ns_targets[ni] < 0:
             return "`use c_import(...)` (namespace '" ++ ns_names[ni] ++ "')"
         "`use " ++ ns_fulls[ni] ++ "`"
 
-    fn namespace_as_example(ni: i32, text: &str) -> str:
+    fn namespace_as_example(ni: isize, text: &str) -> str:
         if ns_targets[ni] < 0:
             return "`use c_import(...) as other_" ++ text ++ "`"
         "`use " ++ ns_fulls[ni] ++ " as other_" ++ text ++ "`"
@@ -32955,7 +32981,7 @@ impl Sema:
     // module's own declaration (flat or displaced, #1703), a type it
     // declares, or — for a c_import — the value or fn that `use c_import`
     // produced. 0 when there is none, -1 when an error was reported.
-    mut fn namespace_member(ni: i32, member: i32, node: i32) -> i32:
+    mut fn namespace_member(ni: isize, member: i32, node: i32) -> i32:
         let target: i32 = ns_targets[ni]
         if target < 0:
             return namespace_c_import_member(ns_offsets[ni], member)
@@ -33072,7 +33098,7 @@ impl Sema:
     // The type `member` names in the module import `ni` provides (#1757):
     // its identity, not its short name. 0 for a value, a fn, a c_import's
     // member, or no such type.
-    fn namespace_type_member(ni: i32, member: i32) -> i32:
+    fn namespace_type_member(ni: isize, member: i32) -> i32:
         let target = ns_targets[ni]
         if target < 0:
             return 0
@@ -34463,20 +34489,20 @@ impl Sema:
         k == NodeKind.NK_IDENT or k == NodeKind.NK_FIELD_ACCESS or k == NodeKind.NK_INDEX
 
     mut fn store_resolved_call_args(call_node: i32, args: &List[i32]):
-        let start = call_resolved_args_data.len() as i32
-        let count = args.len() as i32
+        let start = call_resolved_args_data.len()
+        let count = args.len()
         for i in 0..count:
             call_resolved_args_data.push(args[i])
         call_resolved_arg_starts.insert(call_node, start)
         call_resolved_arg_counts.insert(call_node, count)
 
-    fn resolved_call_arg_key(call_node: i32, idx: i32) -> i64:
+    fn resolved_call_arg_key(call_node: i32, idx: isize) -> i64:
         (call_node as i64) * 4294967296 + idx as i64
 
-    mut fn mark_resolved_call_arg_default(call_node: i32, idx: i32):
+    mut fn mark_resolved_call_arg_default(call_node: i32, idx: isize):
         call_resolved_default_arg_keys.insert(resolved_call_arg_key(call_node, idx), 1)
 
-    fn resolved_call_arg_is_default(call_node: i32, idx: i32) -> bool:
+    fn resolved_call_arg_is_default(call_node: i32, idx: isize) -> bool:
         if call_resolved_default_arg_keys.contains(resolved_call_arg_key(call_node, idx)): true else: false
 
     mut fn check_call_argument_expr(call_node: i32, arg_index: i32, callee_sym: i32, arg_node: i32, expected_ty: i32) -> TypeId:
@@ -34539,7 +34565,7 @@ impl Sema:
 
     fn get_resolved_call_arg_count(call_node: i32) -> i32:
         if call_resolved_arg_counts.contains(call_node):
-            return call_resolved_arg_counts.get(call_node).unwrap()
+            return call_resolved_arg_counts.get(call_node).unwrap() as i32
         0
 
     // Walk AST verifying recursive calls are in tail position for @[tailrec] functions.
@@ -35208,7 +35234,7 @@ impl Sema:
                 if get_type_kind(tuple) != TypeKind.TY_TUPLE or pos >= get_type_d1(tuple): continue
                 let elems: List[i32] = []
                 for ei in 0..get_type_d1(tuple): elems.push(if ei == pos: want else: type_extra[get_type_d0(tuple) + ei])
-                elem = ensure_tuple_type(elems, elems.len() as i32) as i32
+                elem = ensure_tuple_type(elems, elems.len()) as i32
             let args: List[i32] = []
             args.push(elem)
             let decided = ensure_generic_inst_type(syms.list, args, 1) as i32
@@ -35609,7 +35635,7 @@ impl Sema:
             target_type: expected,
             post_copy_type: 0,
         }
-        let index = contextual_copy_adjustments.len() as i32
+        let index = contextual_copy_adjustments.len()
         contextual_copy_adjustments.push(adjustment)
         contextual_copy_adjustment_indices.insert(context_key, index)
         1
@@ -36063,7 +36089,7 @@ impl Sema:
     // signature, then record any D22 adjustment demanded by that signature.
     // Keeping this after selection prevents Copy-ness from choosing a generic
     // overload or changing its substitutions.
-    mut fn check_selected_generic_call_args(fn_sym: i32, sig_idx: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: i32, call_node: i32):
+    mut fn check_selected_generic_call_args(fn_sym: i32, sig_idx: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: isize, call_node: i32):
         if sig_idx < 0:
             return
         facade_note_callback_method_sig(fn_sym, sig_idx)
@@ -36079,8 +36105,8 @@ impl Sema:
             if ai < arg_nodes.len():
                 // The selected concrete signature participates in the same
                 // transitive effect graph as ordinary and method calls.
-                record_effect_edge(sig_idx, ai, arg_nodes[ai])
-                check_closure_arg_against_param(arg_nodes[ai], fn_sym, sig_idx, ai, call_node)
+                record_effect_edge(sig_idx, ai as i32, arg_nodes[ai])
+                check_closure_arg_against_param(arg_nodes[ai], fn_sym, sig_idx, ai as i32, call_node)
             let expected_ty = sig_param_type(sig_idx, ai)
             var actual_ty: i32 = arg_types[ai]
             if expected_ty == 0 or actual_ty == 0:
@@ -36647,7 +36673,7 @@ impl Sema:
                 put_generic_subst(result_only_syms[i], completed, arg_nd)
         true
 
-    mut fn check_generic_call(fn_sym: i32, fn_node: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: i32, call_node: i32) -> i32:
+    mut fn check_generic_call(fn_sym: i32, fn_node: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: isize, call_node: i32) -> i32:
         let meta = ast.find_fn_meta(fn_node as NodeId)
         if meta < 0:
             if arg_count > 0:
@@ -37101,13 +37127,13 @@ impl Sema:
 
     fn index_base_in_body(instance_sym: i32, node: i32): index_base_types.get(sema_pair_key(instance_sym, node)) ?? 0
 
-    mut fn push_specialization_subst(mono_sym: i32) -> i32:
+    mut fn push_specialization_subst(mono_sym: i32) -> isize:
         let found = concrete_specialization_by_sym.get(mono_sym)
         if found.is_none():
             return 0
         if generic_subst_param_syms.len() != 0:
             sema_phase_bug("BUG: a generic substitution frame is still active at a frozen specialization body")
-        let idx: i32 = found.unwrap()
+        let idx = found.unwrap()
         let start = concrete_specialization_subst_starts[idx]
         let count = concrete_specialization_subst_counts[idx]
         for ti in 0..count:
@@ -37115,7 +37141,7 @@ impl Sema:
             generic_subst_type_ids.push(concrete_specialization_subst_types[start + ti])
         count
 
-    mut fn pop_generic_subst(count: i32):
+    mut fn pop_generic_subst(count: isize):
         for _ in 0..count:
             generic_subst_param_syms.pop()
             generic_subst_type_ids.pop()
@@ -45901,7 +45927,7 @@ impl Sema:
     // the start index. Fields are stored root-to-leaf order.
     // Where the next collected borrow path begins (an i32 offset, as
     // are_borrows_disjoint_paths reads paths).
-    fn borrow_path_mark() -> i32: borrow_path_data.len() as i32
+    fn borrow_path_mark() -> isize: borrow_path_data.len()
 
     mut fn borrow_collect_path(node: i32) -> i32:
         let start = borrow_path_data.len()
@@ -45972,7 +45998,7 @@ impl Sema:
         0
 
 // D178: a written place's field path in Sema.footprint_path_data.
-type FootprintPath { start: i32, count: i32, whole: bool }
+type FootprintPath { start: isize, count: isize, whole: bool }
 
 // §8.1 sentinel for constant-index path elements. Values < INDEX_PATH_BASE
 // are constant indices encoded as INDEX_PATH_BASE - literal_value. A wildcard
@@ -46014,7 +46040,7 @@ impl Sema:
     // Two borrows are disjoint if their field paths diverge at some level.
     // A zero-length path (whole variable) overlaps with everything.
     // §8.1: index path elements use INDEX_PATH_BASE/WILDCARD sentinels.
-    fn are_borrows_disjoint_paths(start_a: i32, count_a: i32, start_b: i32, count_b: i32) -> bool:
+    fn are_borrows_disjoint_paths(start_a: isize, count_a: i32, start_b: isize, count_b: i32) -> bool:
         if count_a == 0 or count_b == 0:
             return false
         let min_count = if count_a < count_b: count_a else: count_b
@@ -46159,7 +46185,7 @@ impl Sema:
 
     // #1722: a loop whose `rerun` part (see live_loop_nodes) is checked now;
     // `entry_depth` is the scope depth at the loop, before its own scopes.
-    mut fn push_live_loop(rerun: i32, entry_depth: i32):
+    mut fn push_live_loop(rerun: i32, entry_depth: isize):
         live_loop_nodes.push(rerun)
         live_loop_depths.push(entry_depth)
         live_loop_body_depths.push(loop_depth)
@@ -46221,7 +46247,7 @@ impl Sema:
     // write — `p` then read the replacement string after the one it viewed
     // was freed. A single-statement body is no block, which is why the
     // issue's `for` body was refused.
-    fn later_use_of(sym: i32, after_node: i32, view_depth: i32) -> i32:
+    fn later_use_of(sym: i32, after_node: i32, view_depth: isize) -> i32:
         let current = find_last_use_in_block(current_block_extra_start, current_block_stmt_count, current_block_stmt_index + 1, current_block_tail, sym, after_node)
         if current != 0:
             return current
@@ -46233,11 +46259,11 @@ impl Sema:
         var exit = stmt_exit_kind(top_stmt)
         if exit == 0:
             exit = scan_block_frame(top, top_index + 1, sym, after_node).exit
-        var inner_depth: i32 = 2147483647
+        var inner_depth: isize = 2147483647
         var li = live_loop_nodes.len() - 1
         var f = top
         while f >= live_block_floor and live_block_depths[f] >= view_depth:
-            let depth: i32 = live_block_depths[f]
+            let depth = live_block_depths[f]
             // The loops between the point and this block: entered in it, and
             // holding the point.
             while li >= live_loop_floor and live_loop_depths[li] >= depth and live_loop_depths[li] < inner_depth:
@@ -46268,7 +46294,7 @@ impl Sema:
     // was handed to a pair's userdata setter (§16.2b.9 "Retained borrows"),
     // the retaining resource's: the resource holds the view until its last
     // callback-capable operation, so the resource's uses are the view's.
-    fn view_last_use(ref_sym: i32, after_node: i32, view_depth: i32) -> i32:
+    fn view_last_use(ref_sym: i32, after_node: i32, view_depth: isize) -> i32:
         var last = later_use_of(ref_sym, after_node, view_depth)
         if facade_pair_retainers.contains(ref_sym):
             let retainer: i32 = facade_pair_retainers.get(ref_sym).unwrap()
@@ -46476,7 +46502,7 @@ impl Sema:
     // a hunt (deep-debugging-tools.md).
     fn footprint_trace_on() -> bool: with_getenv_str("WITH_TRACE_FOOTPRINTS").len() > 0
 
-    fn footprint_path_text(start: i32, count: i32) -> str:
+    fn footprint_path_text(start: isize, count: isize) -> str:
         var text = ""
         for k in 0..count:
             let el: i32 = footprint_path_data[start + k]
@@ -46491,9 +46517,9 @@ impl Sema:
                 eprint(f"[footprint] {pool_resolve(sig_names[(key / 1024) as i32])} p{key % 1024} writes the whole place")
             var ei2 = 0
             while ei2 + 5 < footprint_edges.len():
-                let callee: i32 = footprint_edges[ei2 + 4]
+                let callee = footprint_edges[ei2 + 4] as i32
                 let callee_name = if callee >= 0: pool_resolve(sig_names[callee]) else: "<no signature>"
-                eprint(f"[footprint] edge {pool_resolve(sig_names[footprint_edges[ei2]])} p{footprint_edges[ei2 + 1]} .{footprint_path_text(footprint_edges[ei2 + 2], footprint_edges[ei2 + 3])} -> {callee_name} p{footprint_edges[ei2 + 5]} packages {sig_package(footprint_edges[ei2])} / {sig_package(callee)}")
+                eprint(f"[footprint] edge {pool_resolve(sig_names[footprint_edges[ei2]])} p{footprint_edges[ei2 + 1]} .{footprint_path_text(footprint_edges[ei2 + 2], footprint_edges[ei2 + 3])} -> {callee_name} p{footprint_edges[ei2 + 5]} packages {sig_package(footprint_edges[ei2] as i32)} / {sig_package(callee)}")
                 ei2 += 6
             eprint(f"[footprint] {footprint_edges.len() / 6} edges, {footprint_pending_diags.len()} pending conflicts")
         let kept: List[Diagnostic] = []
@@ -46501,12 +46527,12 @@ impl Sema:
         while di >= 0:
             let diag = footprint_pending_diags.pop().unwrap()
             let base = di * 6
-            let callee_sig: i32 = footprint_pending_data[base]
-            let callee_pi: i32 = footprint_pending_data[base + 1]
-            let recv_start: i32 = footprint_pending_data[base + 2]
-            let recv_count: i32 = footprint_pending_data[base + 3]
-            let view_start: i32 = footprint_pending_data[base + 4]
-            let view_count: i32 = footprint_pending_data[base + 5]
+            let callee_sig = footprint_pending_data[base] as i32
+            let callee_pi = footprint_pending_data[base + 1] as i32
+            let recv_start = footprint_pending_data[base + 2]
+            let recv_count = footprint_pending_data[base + 3]
+            let view_start = footprint_pending_data[base + 4]
+            let view_count = footprint_pending_data[base + 5]
             var conflicts = footprint_is_whole(callee_sig, callee_pi)
             if footprint_trace_on():
                 eprint(f"[footprint] judge {pool_resolve(sig_names[callee_sig])} p{callee_pi}: receiver .{footprint_path_text(recv_start, recv_count)} view .{footprint_path_text(view_start, view_count)} ({view_count} elements)")
@@ -46517,8 +46543,8 @@ impl Sema:
                     any_path = true
                     let joined_start = footprint_mark()
                     for k in 0..recv_count: footprint_path_data.push(footprint_path_data[recv_start + k])
-                    let fp_start: i32 = footprint_starts[ei]
-                    let fp_count: i32 = footprint_counts[ei]
+                    let fp_start = footprint_starts[ei]
+                    let fp_count = footprint_counts[ei]
                     for k in 0..fp_count: footprint_path_data.push(footprint_path_data[fp_start + k])
                     let disjoint = footprint_paths_disjoint(joined_start, recv_count + fp_count, view_start, view_count)
                     if footprint_trace_on():
@@ -46720,7 +46746,7 @@ impl Sema:
     // powering both `check_borrow_create` (which permits nested exclusive
     // reborrows) and `check_borrow_create_direct` (closure capture / view bind).
     // Returns the pushed row index, or -1 if a conflict prevented creation.
-    mut fn check_borrow_create_inner(place: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32, allow_exclusive_reborrow: bool, through_yielded_view: bool) -> isize:
+    mut fn check_borrow_create_inner(place: i32, kind: i32, field: i32, path_start: isize, path_count: i32, err_node: i32, allow_exclusive_reborrow: bool, through_yielded_view: bool) -> isize:
         expire_dead_or_reborrowed_borrows(place, err_node)
         let cur_grp = split_at_mut_group(err_node)
         var i = 0
@@ -46767,14 +46793,14 @@ impl Sema:
         borrow_refs.push(0)
         borrow_path_starts.push(path_start)
         borrow_path_counts.push(path_count)
-        borrow_scope_depths.push(scope_starts.len() as i32)
+        borrow_scope_depths.push(scope_starts.len())
         borrow_creation_nodes.push(err_node)
         row
 
     // Register a borrow with pre-computed place/kind/field/path.
     // Used by closure capture and view binding registration.
     // Returns the pushed row index, or -1 if a conflict prevented creation.
-    mut fn check_borrow_create_direct(place: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32) -> isize:
+    mut fn check_borrow_create_direct(place: i32, kind: i32, field: i32, path_start: isize, path_count: i32, err_node: i32) -> isize:
         check_borrow_create_inner(place, kind, field, path_start, path_count, err_node, false, borrow_through_yielded_view)
 
     fn validate_borrow_rows():
@@ -46811,7 +46837,7 @@ impl Sema:
     fn binding_is_parameter(sym: i32) -> bool:
         let found = scope_name_map.get(sym)
         if not found.is_some(): return false
-        let idx: i32 = found.unwrap()
+        let idx = found.unwrap()
         var body_start = bind_names.len()
         var in_params = false
         for start in scope_starts:
@@ -46828,10 +46854,10 @@ impl Sema:
     // a moved binding) never saw it. A binding something still views stays
     // live after the declaration and is not consumed.
     // Returns the binding it marked consumed, or -1.
-    mut fn note_copy_consuming_rebind(sym: i32, value: i32) -> i32:
+    mut fn note_copy_consuming_rebind(sym: i32, value: i32) -> isize:
         let found = scope_name_map.get(sym)
         if not found.is_some() or value == 0: return -1
-        let idx: i32 = found.unwrap()
+        let idx = found.unwrap()
         if bind_states[idx] != VarState.LIVE or expr_uses_symbol(value, sym) == 0: return -1
         if is_copy(bind_types[idx] as TypeId) == 0: return -1
         if binding_view_dep_data.len() > 0:
@@ -48011,11 +48037,11 @@ impl Sema:
     // now names is one of them: the binding is its only user.
     mut fn give_pattern_borrows_to_body_block():
         let arm_depth = scope_starts.len()
-        let arm_start: i32 = scope_starts[arm_depth - 1]
+        let arm_start = scope_starts[arm_depth - 1]
         var bi = 0
         while bi < borrow_refs.len():
             let ref_sym: i32 = borrow_refs[bi]
-            let depth: i32 = borrow_scope_depths[bi]
+            let depth = borrow_scope_depths[bi]
             let bound_here = ref_sym != 0 and (scope_name_map.get(ref_sym) ?? -1) >= arm_start
             if bound_here and depth as isize <= arm_depth:
                 borrow_scope_depths[bi] = arm_depth as i32 + 1
@@ -48882,8 +48908,8 @@ impl Sema:
     fn trait_declares_method_name(trait_idx: i32, method_sym: i32): trait_method_index(trait_idx, method_sym) >= 0
 
     // The trait-method row of `method_sym` in trait `trait_idx`, or -1.
-    fn trait_method_index(trait_idx: i32, method_sym: i32) -> i32:
-        let start: i32 = trait_method_starts[trait_idx]
+    fn trait_method_index(trait_idx: i32, method_sym: i32) -> isize:
+        let start = trait_method_starts[trait_idx]
         for mi in 0..trait_method_counts[trait_idx]:
             if trait_method_names[(start + mi)] == method_sym:
                 return start + mi
@@ -49215,11 +49241,11 @@ impl Sema:
 
     // §11.4: an extension declared beside its type is inherent-equivalent
     // and wins over extensions imported from other modules.
-    fn inherent_equivalent_extension_candidate(owner_sym: i32, method_sym: i32) -> i32:
+    fn inherent_equivalent_extension_candidate(owner_sym: i32, method_sym: i32) -> isize:
         let owner_path = type_decl_source_path(owner_sym)
         if owner_path.len() == 0:
             return -1
-        for i in 0..extension_method_owner_syms.len() as i32:
+        for i in 0..extension_method_owner_syms.len():
             if extension_method_owner_syms[i] != owner_sym or extension_method_syms[i] != method_sym:
                 continue
             if extension_candidate_visible(i) != 0 and extension_method_paths[i] == owner_path:

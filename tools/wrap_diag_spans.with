@@ -382,13 +382,13 @@ fn finalize_existing(path: &str) -> i32:
     print("finalized " ++ path)
     0
 
-fn process_file(path: &str, sites: &List[Site], skips: &List[str], apply: i32) -> i32:
+fn process_file(path: &str, sites: &List[Site], skips: &List[str], apply: i32) -> isize:
     var text = read_file(path ++ "") ?? ""
     if text.len() == 0:
         print("wrap-diag-spans: could not read source " ++ path)
         return -1
     let plan = plan_edits(path, text, sites, skips)
-    let edit_count = plan.starts.len() as i32
+    let edit_count = plan.starts.len()
     if edit_count == 0 or apply == 0: return edit_count
     text = apply_edits(text, &plan)
     text = ensure_decl(path, text)
@@ -437,7 +437,7 @@ fn main -> i32:
         for fi in 0..files.len():
             if finalize_existing(files[fi]) != 0: return 1
         return 0
-    var total = 0
+    var total: isize = 0
     for fi in 0..files.len():
         let n = process_file(files[fi], &sites, &skips, apply)
         if n < 0: return 1

@@ -43,25 +43,25 @@ enum StackifyProcessKind: i32:
 
 pub type StackifyTarget {
     pub block: i32,
-    pub args_start: i32,
-    pub args_count: i32,
+    pub args_start: isize,
+    pub args_count: isize,
 }
 impl Copy for StackifyTarget
 
 pub type StackifyBlock {
     pub desc: str,
-    pub params_start: i32,
-    pub params_count: i32,
-    pub succs_start: i32,
-    pub succs_count: i32,
+    pub params_start: isize,
+    pub params_count: isize,
+    pub succs_start: isize,
+    pub succs_count: isize,
     pub term_kind: i32,
     pub cond_value: i32,
     pub selector_value: i32,
-    pub targets_start: i32,
-    pub targets_count: i32,
-    pub default_target: i32,
-    pub return_values_start: i32,
-    pub return_values_count: i32,
+    pub targets_start: isize,
+    pub targets_count: isize,
+    pub default_target: isize,
+    pub return_values_start: isize,
+    pub return_values_count: isize,
 }
 
 pub type StackifyGraph {
@@ -79,26 +79,26 @@ pub type StackifyNode {
     pub block: i32,
     pub label: i32,
     pub value: i32,
-    pub first_child_start: i32,
-    pub first_child_count: i32,
-    pub second_child_start: i32,
-    pub second_child_count: i32,
-    pub values_start: i32,
-    pub values_count: i32,
-    pub labels_start: i32,
-    pub labels_count: i32,
-    pub default_label: i32,
-    pub to_values_start: i32,
-    pub to_values_count: i32,
+    pub first_child_start: isize,
+    pub first_child_count: isize,
+    pub second_child_start: isize,
+    pub second_child_count: isize,
+    pub values_start: isize,
+    pub values_count: isize,
+    pub labels_start: isize,
+    pub labels_count: isize,
+    pub default_label: isize,
+    pub to_values_start: isize,
+    pub to_values_count: isize,
 }
 
 pub type StackifyTree {
-    pub roots_start: i32,
-    pub roots_count: i32,
+    pub roots_start: isize,
+    pub roots_count: isize,
     pub nodes: List[StackifyNode],
-    pub children: List[i32],
+    pub children: List[isize],
     pub values: List[i32],
-    pub labels: List[i32],
+    pub labels: List[isize],
 }
 
 pub type StackifyResult {
@@ -131,9 +131,9 @@ type StackifyCtrlEntry {
 type StackifyProcessEntry {
     kind: i32,
     block: i32,
-    index: i32,
+    index: isize,
     value: i32,
-    target: i32,
+    target: isize,
 }
 
 type StackifyContext {
@@ -142,11 +142,11 @@ type StackifyContext {
     tree: StackifyTree,
     ctrl_stack: List[StackifyCtrlEntry],
     process_stack: List[StackifyProcessEntry],
-    result_starts: List[i32],
-    result_counts: List[i32],
-    result_items: List[i32],
-    merge_starts: List[i32],
-    merge_counts: List[i32],
+    result_starts: List[isize],
+    result_counts: List[isize],
+    result_items: List[isize],
+    merge_starts: List[isize],
+    merge_counts: List[isize],
     merge_items: List[i32],
     ok: bool,
     message: str,
@@ -193,30 +193,30 @@ impl StackifyGraph:
         if block < 0 or block >= blocks.len():
             return
         if blocks[block].params_count == 0:
-            blocks[block].params_start = block_params.len() as i32
+            blocks[block].params_start = block_params.len()
         block_params.push(value)
         blocks[block].params_count = blocks[block].params_count + 1
 
-    mut fn add_target(block: i32, args: &List[i32]) -> i32:
-        let start = target_args.len() as i32
+    mut fn add_target(block: i32, args: &List[i32]) -> isize:
+        let start = target_args.len()
         var i: i64 = 0
         while i < args.len():
             target_args.push(args[i])
             i = i + 1
-        let id = targets.len() as i32
+        let id = targets.len()
         targets.push(StackifyTarget {
             block,
             args_start: start,
-            args_count: args.len() as i32,
+            args_count: args.len(),
         })
         id
 
-    pub mut fn add_branch_target(block: i32, args: &List[i32]) -> i32:
+    pub mut fn add_branch_target(block: i32, args: &List[i32]) -> isize:
         add_target(block, args)
 
     mut fn set_succs(block: i32, block_succs: &List[i32]):
-        blocks[block].succs_start = succs.len() as i32
-        blocks[block].succs_count = block_succs.len() as i32
+        blocks[block].succs_start = succs.len()
+        blocks[block].succs_count = block_succs.len()
         var i: i64 = 0
         while i < block_succs.len():
             succs.push(block_succs[i])
@@ -236,7 +236,7 @@ impl StackifyGraph:
     pub mut fn set_cond_br(block: i32, cond: i32, true_block: i32, true_args: &List[i32], false_block: i32, false_args: &List[i32]):
         if block < 0 or block >= blocks.len():
             return
-        let first_target = targets.len() as i32
+        let first_target = targets.len()
         add_target(true_block, true_args)
         add_target(false_block, false_args)
         blocks[block].term_kind = StackifyTermKind.CondBr
@@ -251,7 +251,7 @@ impl StackifyGraph:
     pub mut fn set_select(block: i32, selector: i32, target_blocks: &List[i32], default_block: i32):
         if block < 0 or block >= blocks.len():
             return
-        let first_target = targets.len() as i32
+        let first_target = targets.len()
         var i: i64 = 0
         while i < target_blocks.len():
             let empty: List[i32] = []
@@ -262,7 +262,7 @@ impl StackifyGraph:
         blocks[block].term_kind = StackifyTermKind.Select
         blocks[block].selector_value = selector
         blocks[block].targets_start = first_target
-        blocks[block].targets_count = target_blocks.len() as i32
+        blocks[block].targets_count = target_blocks.len()
         blocks[block].default_target = default_target
         let block_succs: List[i32] = []
         var si: i64 = 0
@@ -272,7 +272,7 @@ impl StackifyGraph:
         block_succs.push(default_block)
         set_succs(block, block_succs)
 
-    pub mut fn set_select_targets(block: i32, selector: i32, targets_start: i32, targets_count: i32, default_target: i32):
+    pub mut fn set_select_targets(block: i32, selector: i32, targets_start: isize, targets_count: isize, default_target: isize):
         if block < 0 or block >= blocks.len():
             return
         blocks[block].term_kind = StackifyTermKind.Select
@@ -281,7 +281,7 @@ impl StackifyGraph:
         blocks[block].targets_count = targets_count
         blocks[block].default_target = default_target
         let block_succs: List[i32] = []
-        var i = 0
+        var i: isize = 0
         while i < targets_count:
             if targets_start + i >= 0 and targets_start + i < targets.len():
                 block_succs.push(targets[(targets_start + i)].block)
@@ -294,8 +294,8 @@ impl StackifyGraph:
         if block < 0 or block >= blocks.len():
             return
         blocks[block].term_kind = StackifyTermKind.Return
-        blocks[block].return_values_start = return_values.len() as i32
-        blocks[block].return_values_count = values.len() as i32
+        blocks[block].return_values_start = return_values.len()
+        blocks[block].return_values_count = values.len()
         var i: i64 = 0
         while i < values.len():
             return_values.push(values[i])
@@ -593,7 +593,7 @@ fn stackify_compute_analysis(graph: &StackifyGraph) -> StackifyAnalysis:
     }
 
 impl StackifyContext:
-    mut fn result_push(node_id: i32):
+    mut fn result_push(node_id: isize):
         if result_starts.len() == 0:
             return
         result_items.push(node_id)
@@ -602,71 +602,71 @@ impl StackifyContext:
         result_counts[top] = new_count
 
     mut fn result_push_frame():
-        result_starts.push(result_items.len() as i32)
+        result_starts.push(result_items.len())
         result_counts.push(0)
 
-    mut fn result_pop_frame() -> i32:
+    mut fn result_pop_frame() -> isize:
         if result_starts.len() == 0:
             return 0
         let idx = result_starts.len() - 1
-        let start: i32 = result_starts[idx]
+        let start = result_starts[idx]
         result_starts.pop()
         result_counts.pop()
         start
 
-    fn result_frame_count(start: i32) -> i32:
-        (result_items.len() - start) as i32
+    fn result_frame_count(start: isize) -> isize:
+        result_items.len() - start
 
-    mut fn result_truncate(start: i32):
+    mut fn result_truncate(start: isize):
         while result_items.len() > start:
             result_items.pop()
         return
 
-    mut fn tree_add_child_range(start: i32, count: i32) -> i32:
-        let child_start = tree.children.len() as i32
-        var i = 0
+    mut fn tree_add_child_range(start: isize, count: isize) -> isize:
+        let child_start = tree.children.len()
+        var i: isize = 0
         while i < count:
             tree.children.push(result_items[(start + i)])
             i = i + 1
         child_start
 
-    mut fn tree_add_child_list(children: &List[i32]) -> i32:
-        let child_start = tree.children.len() as i32
+    mut fn tree_add_child_list(children: &List[isize]) -> isize:
+        let child_start = tree.children.len()
         var i: i64 = 0
         while i < children.len():
             tree.children.push(children[i])
             i = i + 1
         child_start
 
-    mut fn tree_add_values_from_list(values: &List[i32]) -> i32:
-        let start = tree.values.len() as i32
+    mut fn tree_add_values_from_list(values: &List[i32]) -> isize:
+        let start = tree.values.len()
         var i: i64 = 0
         while i < values.len():
             tree.values.push(values[i])
             i = i + 1
         start
 
-    mut fn tree_add_target_args(target: StackifyTarget) -> i32:
-        let start = tree.values.len() as i32
-        var i = 0
+    mut fn tree_add_target_args(target: StackifyTarget) -> isize:
+        let start = tree.values.len()
+        var i: isize = 0
         while i < target.args_count:
             tree.values.push(graph.target_args[(target.args_start + i)])
             i = i + 1
         start
 
-    mut fn tree_add_block_params(block: i32) -> i32:
+    mut fn tree_add_block_params(block: i32) -> isize:
         let b = graph.blocks[block]
         let params_start = b.params_start
         let params_count = b.params_count
-        let start = tree.values.len() as i32
-        var i = 0
+        let start = tree.values.len()
+        var i: isize = 0
         while i < params_count:
             tree.values.push(graph.block_params[(params_start + i)])
             i = i + 1
         start
 
-    mut fn tree_add_node(node: StackifyNode) -> i32:
-        let id = tree.nodes.len() as i32
+    mut fn tree_add_node(node: StackifyNode) -> isize:
+        let id = tree.nodes.len()
         tree.nodes.push(node)
         id
 
@@ -690,7 +690,7 @@ fn stackify_empty_node(kind: i32) -> StackifyNode:
     }
 
 impl StackifyContext:
-    mut fn push_process(kind: i32, block: i32, index: i32, value: i32, target: i32):
+    mut fn push_process(kind: i32, block: i32, index: isize, value: i32, target: isize):
         process_stack.push(StackifyProcessEntry { kind, block, index, value, target })
 
     mut fn pop_process() -> StackifyProcessEntry:
@@ -719,7 +719,7 @@ impl StackifyContext:
         let id = make_param_transfer(target)
         result_push(id)
 
-    mut fn make_param_transfer(target: StackifyTarget) -> i32:
+    mut fn make_param_transfer(target: StackifyTarget) -> isize:
         let from_start = tree_add_target_args(target)
         let to_start = tree_add_block_params(target.block)
         let node = stackify_empty_node(StackifyNodeKind.ParamTransfer)
@@ -730,7 +730,7 @@ impl StackifyContext:
         tree_add_node(node)
 
     mut fn push_merge_children(block: i32):
-        let start = merge_items.len() as i32
+        let start = merge_items.len()
         var ri = analysis.rpo.len() - 1
         while ri >= 0:
             let child: i32 = analysis.rpo[ri]
@@ -738,7 +738,7 @@ impl StackifyContext:
                 merge_items.push(child)
             ri = ri - 1
         merge_starts.push(start)
-        merge_counts.push((merge_items.len() - start) as i32)
+        merge_counts.push(merge_items.len() - start)
 
     mut fn pop_merge_children():
         if merge_starts.len() == 0:
@@ -750,7 +750,7 @@ impl StackifyContext:
         merge_starts.pop()
         merge_counts.pop()
 
-    mut fn do_branch(source: i32, target_index: i32):
+    mut fn do_branch(source: i32, target_index: isize):
         let target: StackifyTarget = graph.targets[target_index]
         let source_rpo = analysis.rpo_pos[source]
         let target_rpo = analysis.rpo_pos[target.block]
@@ -779,8 +779,8 @@ impl StackifyContext:
         let targets_start = b.targets_start
         let targets_count = b.targets_count
         let default_target = b.default_target
-        let labels_start = tree.labels.len() as i32
-        var ti: i32 = 0
+        let labels_start = tree.labels.len()
+        var ti: isize = 0
         while ti < targets_count:
             tree.labels.push(ti)
             ti = ti + 1
@@ -791,10 +791,10 @@ impl StackifyContext:
         select_node.default_label = targets_count
         let select_id = tree_add_node(select_node)
 
-        var body: List[i32] = []
+        var body: List[isize] = []
         body.push(select_id)
         var extra = targets_count + 1
-        var idx: i32 = 0
+        var idx: isize = 0
         while idx < targets_count + 1:
             extra = extra - 1
             let target_index = if idx < targets_count: targets_start + idx else: default_target
@@ -804,16 +804,16 @@ impl StackifyContext:
                 ok = false
                 message = "stackify: select target is not on the control stack"
                 return
-            let outer: List[i32] = []
+            let outer: List[isize] = []
             let child_start = tree_add_child_list(body)
             let block_node = stackify_empty_node(StackifyNodeKind.Block)
             block_node.block = stackify_invalid()
             block_node.first_child_start = child_start
-            block_node.first_child_count = body.len() as i32
+            block_node.first_child_count = body.len()
             outer.push(tree_add_node(block_node))
             outer.push(make_param_transfer(target))
             let br = stackify_empty_node(StackifyNodeKind.Br)
-            br.label = resolved + extra
+            br.label = resolved + extra as i32
             outer.push(tree_add_node(br))
             body = outer
             idx = idx + 1
@@ -881,7 +881,7 @@ impl StackifyContext:
         let id = tree_add_node(node)
         result_push(id)
 
-    mut fn node_within(block: i32, merge_start: i32):
+    mut fn node_within(block: i32, merge_start: isize):
         let frame_idx = merge_starts.len() - 1
         let start = merge_starts[frame_idx]
         let count = merge_counts[frame_idx]

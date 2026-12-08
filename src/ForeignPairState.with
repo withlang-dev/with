@@ -6,7 +6,7 @@
 type ForeignPairAlternative {
     // Which callback/userdata pair slot this alternative describes (-1 is the
     // baseline for every slot not yet touched on this resource).
-    slot: i32,
+    slot: isize,
     callback_type: i32,
     userdata_type: i32,
     userdata_origin: i32,
@@ -22,7 +22,7 @@ impl Copy for ForeignPairAlternative
 // the variadic slot that set it and the key of the storage it borrows. A
 // resource holds several at once; each ends at its own release.
 type ForeignRetention {
-    slot: i32,
+    slot: isize,
     origin: i32,
     // The status key of a release that has not yet been decided (-1: none):
     // a release by an operation that can fail takes effect on its success
@@ -45,7 +45,7 @@ fn foreign_pair_add(mut state: ForeignPairState, alternative: ForeignPairAlterna
         if foreign_pair_alternative_equal(existing, alternative): return
     state.alternatives.push(alternative)
 
-fn foreign_pair_slot_alts(state: &ForeignPairState, slot: i32) -> List[ForeignPairAlternative]:
+fn foreign_pair_slot_alts(state: &ForeignPairState, slot: isize) -> List[ForeignPairAlternative]:
     let found = [a for a in state.alternatives if a.slot == slot]
     if found.len() > 0: return found
     [ForeignPairAlternative { slot, callback_type: a.callback_type, userdata_type: a.userdata_type, userdata_origin: a.userdata_origin, guard: a.guard, succeeded: a.succeeded } for a in state.alternatives if a.slot == -1]
@@ -103,7 +103,7 @@ fn foreign_pair_equal(a: &ForeignPairState, b: &ForeignPairState) -> bool:
 // A failed setter preserves the previous pair only when Sema's foreign
 // contract explicitly supplies that guarantee. Otherwise both components
 // become unknown/incompatible and a modeled reset is required.
-fn foreign_pair_set_slot(state: &ForeignPairState, slot: i32, callback: bool, ty: i32, origin: i32, guard: i32, can_fail: bool, preserves_on_failure: bool):
+fn foreign_pair_set_slot(state: &ForeignPairState, slot: isize, callback: bool, ty: i32, origin: i32, guard: i32, can_fail: bool, preserves_on_failure: bool):
     var result = ForeignPairState { alternatives: [], held: foreign_pair_held_copy(state.held) }
     for existing in state.alternatives:
         if existing.slot != slot: foreign_pair_add(result, existing)
@@ -200,7 +200,7 @@ fn foreign_pair_absent():
 
 // D194: the bit a retained slot occupies in a release mask (a shift count
 // is unsigned, so the index is cast once, here).
-fn foreign_slot_bit(slot: i32) -> i64: 1 << slot
+fn foreign_slot_bit(slot: isize) -> i64: 1 << slot
 
 // D194: the retentions an operation releases (`until`, a bit per slot),
 // and a setter's own slot replaced by its new storage.
@@ -209,7 +209,7 @@ fn foreign_pair_release(state: &ForeignPairState, mask: i64, guard: i32):
     result.held = if guard < 0: [r for r in state.held if mask & foreign_slot_bit(r.slot) == 0] else: [if mask & foreign_slot_bit(r.slot) == 0: r else: ForeignRetention { slot: r.slot, origin: r.origin, pending_guard: guard } for r in state.held]
     result
 
-fn foreign_pair_retain(state: &ForeignPairState, slot: i32, origin: i32, guard: i32):
+fn foreign_pair_retain(state: &ForeignPairState, slot: isize, origin: i32, guard: i32):
     var result = foreign_pair_release(state, foreign_slot_bit(slot), guard)
     if origin >= 0: foreign_pair_hold(result, ForeignRetention { slot, origin, pending_guard: -1 })
     result
@@ -222,7 +222,7 @@ type ForeignPairBlock {
     can_fail: bool,
     preserves_on_failure: bool,
     invokes: bool,
-    slot: i32,        // D194: the retained slot a FOREIGN_PAIR_RETAIN sets, or -1
+    slot: isize,        // D194: the retained slot a FOREIGN_PAIR_RETAIN sets, or -1
     releases: i64,    // D194: the retained slots the operation releases (a bit per slot)
 }
 impl Copy for ForeignPairBlock
@@ -292,8 +292,8 @@ type ForeignPairPlaces {
     references: List[List[i32]],
 }
 
-fn foreign_pair_places(width: i32) -> ForeignPairPlaces:
-    ForeignPairPlaces { values: [foreign_pair_absent() for _ in 0..width], references: [[key] for key in 0..width] }
+fn foreign_pair_places(width: isize) -> ForeignPairPlaces:
+    ForeignPairPlaces { values: [foreign_pair_absent() for _ in 0..width], references: [[key as i32] for key in 0..width] }
 
 fn foreign_pair_places_clone(source: &ForeignPairPlaces) -> ForeignPairPlaces:
     ForeignPairPlaces { values: [foreign_pair_on_edge(v, -1, true) for v in source.values], references: [[t for t in targets] for targets in source.references] }
@@ -414,9 +414,9 @@ fn foreign_pair_places_edge(source: &ForeignPairPlaces, edge: &ForeignPairEdge) 
         if not foreign_pair_edge_reachable(source.values[key], result.values[key]): reachable = false
     (result, reachable)
 
-fn foreign_pair_place_flow(starts: &List[i32], counts: &List[i32], steps: &List[ForeignPairStep], edges: &List[ForeignPairEdge], entry: &ForeignPairPlaces) -> ForeignPairPlaceFlow:
+fn foreign_pair_place_flow(starts: &List[isize], counts: &List[isize], steps: &List[ForeignPairStep], edges: &List[ForeignPairEdge], entry: &ForeignPairPlaces) -> ForeignPairPlaceFlow:
     assert(starts.len() == counts.len())
-    let width = entry.values.len() as i32
+    let width = entry.values.len()
     let inputs = [foreign_pair_places(width) for _ in starts]
     let outputs = [foreign_pair_places(width) for _ in starts]
     let reachable = [false for _ in starts]
@@ -447,6 +447,6 @@ fn foreign_pair_place_flow(starts: &List[i32], counts: &List[i32], steps: &List[
         var current = foreign_pair_places_clone(inputs[bi])
         for si in starts[bi]..starts[bi] + counts[bi]:
             let (after, valid) = foreign_pair_execute_step(current, steps[si])
-            if not valid: violations.push(si)
+            if not valid: violations.push(si as i32)
             current = after
     ForeignPairPlaceFlow { inputs, reachable, violations }

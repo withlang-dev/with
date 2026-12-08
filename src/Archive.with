@@ -92,7 +92,7 @@ fn ar_gnu_member_size(content_size: i64) -> i64:
     let raw = 60 + content_size
     if raw % 2 == 0: raw else: raw + 1
 
-fn ar_gnu_member_name_field(name: &str, long_name_offset: i32) -> str:
+fn ar_gnu_member_name_field(name: &str, long_name_offset: isize) -> str:
     if long_name_offset >= 0:
         return "/" ++ ar_format_decimal(long_name_offset)
     if name == "/" or name == "//":
@@ -298,15 +298,15 @@ fn create_gnu_indexed_archive(output_path: &str, member_names: &List[str], membe
     var string_table = ""
     for sorted_item in sorted:
         string_table = string_table ++ sorted_item.name ++ str_from_byte(0)
-    let ranlib_count = sorted.len() as i32
+    let ranlib_count = sorted.len()
     let symtab_size = 4 + ranlib_count * 4 + string_table.len()
 
     var long_name_table = ""
-    let long_name_offsets: List[i32] = []
+    let long_name_offsets: List[isize] = []
     for member_name in member_names:
         let name = member_name
         if ar_gnu_needs_long_name(name):
-            long_name_offsets.push(long_name_table.len() as i32)
+            long_name_offsets.push(long_name_table.len())
             long_name_table = long_name_table ++ name ++ "/\n"
         else:
             long_name_offsets.push(-1)
@@ -319,7 +319,7 @@ fn create_gnu_indexed_archive(output_path: &str, member_names: &List[str], membe
         member_offsets.push(offset)
         offset = offset + ar_gnu_member_size(member_data[i].len())
 
-    var symtab = ar_u32_be(ranlib_count)
+    var symtab = ar_u32_be(ranlib_count as i32)
     for i in 0..ranlib_count:
         let sym = sorted[i]
         symtab = symtab ++ ar_u32_be(member_offsets[sym.member_index] as i32)
@@ -549,9 +549,9 @@ fn create_static_archive(output_path: &str, member_paths: &List[str]) -> i32:
         return create_gnu_indexed_archive(output_path, member_names, member_data, sorted)
 
     var string_table = ""
-    let string_offsets: List[i32] = []
+    let string_offsets: List[isize] = []
     for sorted_item in sorted:
-        string_offsets.push(string_table.len() as i32)
+        string_offsets.push(string_table.len())
         string_table = string_table ++ sorted_item.name ++ str_from_byte(0)
     while string_table.len() % 8 != 0:
         string_table = string_table ++ str_from_byte(0)
@@ -570,7 +570,7 @@ fn create_static_archive(output_path: &str, member_paths: &List[str]) -> i32:
     var ranlib_data = ar_u32_le(ranlib_array_size as i32)
     for i in 0..ranlib_count:
         let sym = sorted[i]
-        ranlib_data = ranlib_data ++ ar_u32_le(string_offsets[i])
+        ranlib_data = ranlib_data ++ ar_u32_le(string_offsets[i] as i32)
         ranlib_data = ranlib_data ++ ar_u32_le(member_offsets[sym.member_index] as i32)
     ranlib_data = ranlib_data ++ ar_u32_le(string_table.len() as i32)
     ranlib_data = ranlib_data ++ string_table

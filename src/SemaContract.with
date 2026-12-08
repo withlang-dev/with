@@ -419,8 +419,8 @@ impl Sema:
     // `Database`), or -1: a failed-state resource admits only the operations
     // its facade marks `valid on failed` (§16.2b.4, ruling Amendment 1), and
     // method lookup names the clause when it admits none.
-    fn facade_failed_state_resource(type_name: &str) -> i32:
-        for ri in 0..facade_resources.len() as i32:
+    fn facade_failed_state_resource(type_name: &str) -> isize:
+        for ri in 0..facade_resources.len():
             if facade_projects_status(ri) and facade_has_failed_state(ri):
                 let rname = pool_resolve(facade_resources[ri].name)
                 if facade_render_failed_name(rname) == type_name:
@@ -665,7 +665,7 @@ impl Sema:
     // can hand C the parameter (ContractRender.with facade_render_receiver): the
     // receiver `db.prepare(sql)` is a method of, beside the constructor
     // `Statement.prepare(db, sql)` — or -1.
-    fn facade_receiver_of(f: i32) -> i32:
+    fn facade_receiver_of(f: i32) -> isize:
         let recv = facade_param_receives(f, 0)
         if recv.len() != 1 or not facade_received_presentable(recv[0], f, 0):
             return -1
@@ -978,7 +978,7 @@ impl Sema:
                             report_facade_contradiction(clause, f"`from {producer}` on `{name}` contradicts a proof: every pointer the function returns is a part of param {fact[2]}", fact[3])
             if kind != NodeKind.NK_CONTRACT_FN or not foreign_contract_index.contains(ast.get_data0(item as NodeId)): continue
             let fn_sym = ast.get_data0(item as NodeId)
-            let ci: i32 = foreign_contract_index.get(fn_sym).unwrap()
+            let ci = foreign_contract_index.get(fn_sym).unwrap()
             if foreign_contracts[ci].node != item or foreign_contracts[ci].destroys != 0 or foreign_contracts[ci].close_release_get != 0 or foreign_contracts[ci].read_pair_alloc >= 0 or facade_fn_is_init(fn_sym): continue
             var lend = item
             for k in 0..ast.get_data2(item as NodeId):
@@ -1216,7 +1216,7 @@ impl Sema:
             // rt-in-unit), so the second declaration joins the first: a call
             // either facade describes touches the one domain. The same
             // facade declaring it twice, or a different scope, is an error.
-            let di: i32 = facade_domain_index.get(name).unwrap()
+            let di = facade_domain_index.get(name).unwrap()
             if facade_domain_list[di].kind != ast.get_data1(item as NodeId):
                 let have = pool_resolve(facade_domain_list[di].kind)
                 let want = pool_resolve(ast.get_data1(item as NodeId))
@@ -1246,8 +1246,8 @@ impl Sema:
         // (spelled so no binding can be named it).
         let dn = pool_resolve(name)
         let origin_sym = pool_intern("<domain " ++ dn ++ ">")
-        facade_domain_index.insert(name, facade_domain_list.len() as i32)
-        facade_domain_origin_index.insert(origin_sym, facade_domain_list.len() as i32)
+        facade_domain_index.insert(name, facade_domain_list.len())
+        facade_domain_origin_index.insert(origin_sym, facade_domain_list.len())
         let facades: List[i32] = []
         facades.push(current_facade_sym)
         let blocks: List[i32] = []
@@ -1272,7 +1272,7 @@ impl Sema:
         for ci in 0..clause_count:
             let clause = ast.get_extra(extra_start + 1 + ci)
             r = collect_resource_clause(rname, r, clause)
-        facade_resource_index.insert(name, facade_resources.len() as i32)
+        facade_resource_index.insert(name, facade_resources.len())
         facade_resources.push(r)
 
     // D209 / D249 (§31): resolve an optional `(param N)` argument on `init`,
@@ -1599,7 +1599,7 @@ impl Sema:
                 item_rename = ast.get_extra(ast.get_data1(pcl as NodeId))
         var is_multi_rename = false
         if foreign_contract_index.contains(fn_sym):
-            let prev: i32 = foreign_contract_index.get(fn_sym).unwrap()
+            let prev = foreign_contract_index.get(fn_sym).unwrap()
             if foreign_contracts[prev].decl == decl:
                 var distinct_renames = item_rename != 0
                 if distinct_renames:
@@ -1637,7 +1637,7 @@ impl Sema:
         for cb in c.bare_callbacks:
             if c.retains.contains(cb) and c.callback_thread_said == 0: emit_error_with_help(f"fn '{fname}': 'callback param {cb}' is retained, and the contract does not say which thread calls it (§16.2b.9)", item, "add 'callback_thread any' when the library may call it from any thread, or 'callback_thread registering' when it calls it only on the thread that registered it")
         if not is_multi_rename:
-            foreign_contract_index.insert(fn_sym, foreign_contracts.len() as i32)
+            foreign_contract_index.insert(fn_sym, foreign_contracts.len())
         foreign_contracts.push(c)
 
     // D250 / D254 (§16.2b.9): validate every `retains param A by param B` once
@@ -2040,7 +2040,7 @@ impl Sema:
                 let pfrom = facade_resolve_param(ast.get_extra(ops + 1), fn_sym, sig)
                 if pfrom < 0:
                     return c
-                let pri: i32 = facade_resource_index.get(res).unwrap()
+                let pri = facade_resource_index.get(res).unwrap()
                 if not facade_same_type(sig_return_type(sig), facade_resources[pri].repr_tid):
                     let rt = type_name(sig_return_type(sig))
                     emit_error_with_help(f"fn '{fname}' returns {rt}, not the representation of '{rn}' (§16.2b.13)", clause, f"name the resource whose wrapped pointer type is {rt}, or delete the clause")
@@ -2134,7 +2134,7 @@ impl Sema:
             let from = facade_resolve_param(ast.get_extra(ops + 1), fn_sym, sig)
             if from < 0:
                 return c
-            let ri: i32 = facade_resource_index.get(res).unwrap()
+            let ri = facade_resource_index.get(res).unwrap()
             let repr = facade_resources[ri].repr_tid
             let ret_tid = resolve_alias(sig_return_type(sig) as TypeId) as i32
             let ret_matches_in_place = facade_resources[ri].init != 0 and get_type_kind(ret_tid as TypeId) == TypeKind.TY_PTR and facade_same_type(get_type_d0(ret_tid as TypeId), repr)
@@ -2156,7 +2156,7 @@ impl Sema:
             if ast.kind(ty_node as NodeId) == NodeKind.NK_TYPE_NAMED:
                 let rsym = ast.get_data0(ty_node as NodeId)
                 if facade_resource_index.contains(rsym):
-                    let ri: i32 = facade_resource_index.get(rsym).unwrap()
+                    let ri = facade_resource_index.get(rsym).unwrap()
                     let r = &facade_resources[ri]
                     let rn = pool_resolve(rsym)
                     let is_borrow_only = facade_resource_is_borrow_only(ri)
@@ -3250,7 +3250,7 @@ impl Sema:
             for ui in 8..ast.get_data2(node as NodeId): result.until_syms.push(ast.get_extra(ops + ui))
         var resources = facade_param_receives(fn_sym, owner)
         if resources.len() != 1 and of_res != 0 and owner == of_param and facade_resource_index.contains(of_res):
-            let of_ri: i32 = facade_resource_index.get(of_res).unwrap()
+            let of_ri = facade_resource_index.get(of_res).unwrap()
             if resources.contains(of_ri): resources = [of_ri]
         if resources.len() != 1:
             emit_error_with_help("a retained variadic case needs one modeled resource for its retaining parameter (§16.2b.5)", node, "after 'retains by' name the parameter that receives the declared resource keeping the pointer: 'retains by param 0'")
@@ -3357,7 +3357,7 @@ impl Sema:
 
     // Validate `present cases` names for either a hosted resource method
     // (`host.len() > 0`) or a free function (`host.len() == 0`).
-    mut fn verify_facade_present_cases_names(ci: i32, fname: &str, pc_node: i32, pc_prefix: &str, host: &str, mname: &str, blocked: &str, presented: &str, base: &str) -> bool:
+    mut fn verify_facade_present_cases_names(ci: isize, fname: &str, pc_node: i32, pc_prefix: &str, host: &str, mname: &str, blocked: &str, presented: &str, base: &str) -> bool:
         let is_hosted = host.len() > 0
         let kind_word = if is_hosted: "method" else: "function"
         let seen_names = []
@@ -3396,7 +3396,7 @@ impl Sema:
     // call-site retarget reads (`Host.method` for a resource's lend method,
     // the presented free name otherwise).
     mut fn verify_facade_variadic_items():
-        for ci in 0..foreign_contracts.len() as i32:
+        for ci in 0..foreign_contracts.len():
             if foreign_contracts[ci].variadic_node == 0:
                 if foreign_contracts[ci].present_cases_node != 0:
                     update_decl_source_context(foreign_contracts[ci].decl)
@@ -3561,7 +3561,7 @@ impl Sema:
     // a selector that is unlisted, or not known at compile time, is refused
     // on the safe surface with the case to add named, and the raw
     // variadic function stays available under `unsafe` (§16.2b.5).
-    mut fn facade_variadic_pick(ci: i32, base: &str, sel_node: i32, call_node: i32) -> i32:
+    mut fn facade_variadic_pick(ci: isize, base: &str, sel_node: i32, call_node: i32) -> i32:
         let fname = pool_resolve(foreign_contracts[ci].fn_sym)
         let facade_name = pool_resolve(foreign_contracts[ci].facade)
         let p = foreign_contracts[ci].variadic_selector
@@ -3596,7 +3596,7 @@ impl Sema:
         let key = pool_resolve(if owner_sym != 0: owner_sym else: host_sym) ++ "." ++ pool_resolve(field)
         if not facade_variadic_ops.contains(key):
             return field
-        let ci: i32 = facade_variadic_ops.get(key).unwrap()
+        let ci = facade_variadic_ops.get(key).unwrap()
         let p = foreign_contracts[ci].variadic_selector
         // The receiver is C's param 0: the selector is argument p - 1.
         if arg_count < p or ast.has_call_named_args(node as NodeId):
@@ -3616,7 +3616,7 @@ impl Sema:
         let name = pool_resolve(fn_sym)
         if not facade_variadic_ops.contains(name):
             return fn_sym
-        let ci: i32 = facade_variadic_ops.get(name).unwrap()
+        let ci = facade_variadic_ops.get(name).unwrap()
         if facade_method_host(foreign_contracts[ci].fn_sym).len() == 1:
             return fn_sym
         let p = foreign_contracts[ci].variadic_selector
@@ -3702,7 +3702,7 @@ fn facade_clause_name(kind: i32) -> str:
 // symbols live in the user's pool, the c_import declaration's in its own.
 
 impl Sema:
-    fn facade_contract_for(fn_sym: i32) -> i32:
+    fn facade_contract_for(fn_sym: i32) -> isize:
         if foreign_contract_index.contains(fn_sym):
             return foreign_contract_index.get(fn_sym).unwrap()
         if foreign_contracts.len() == 0:
@@ -3903,8 +3903,8 @@ impl Sema:
     // handle or an in-place resource's storage, by value or by address — the
     // line facade_param_takes_resource draws. A by-value token is not
     // recognized by its type (`int` is an `Fd` and every other integer).
-    fn facade_param_receives(fn_sym: i32, pi: i32) -> List[i32]:
-        let out: List[i32] = []
+    fn facade_param_receives(fn_sym: i32, pi: i32) -> List[isize]:
+        let out: List[isize] = []
         let sig = get_sig(fn_sym)
         if sig < 0 or pi < 0 or pi >= sig_get_param_count(sig):
             return out
@@ -3926,14 +3926,14 @@ impl Sema:
             if get_type_kind(repr) != TypeKind.TY_PTR and facade_resources[i].init == 0 and get_type_kind(repr) != TypeKind.TY_STRUCT:
                 continue
             if facade_param_matches_repr(p as i32, repr as i32) or (pointee != 0 and facade_same_type(pointee, repr as i32)):
-                out.push(i as i32)
+                out.push(i)
         // §16.2b.3: when several resources wrap one representation (e.g.
         // `*mut CURL` and `*mut CURLSH`, both `*mut c_void`), `of R` on the fn
         // item disambiguates `of_param`.
         if out.len() > 1 and ci >= 0 and foreign_contracts[ci].of_resource != 0 and pi == foreign_contracts[ci].of_param:
             let of_res = foreign_contracts[ci].of_resource
             if facade_resource_index.contains(of_res):
-                let of_ri: i32 = facade_resource_index.get(of_res).unwrap()
+                let of_ri = facade_resource_index.get(of_res).unwrap()
                 if out.contains(of_ri): return [of_ri]
         out
 
@@ -3941,7 +3941,7 @@ impl Sema:
     // declares (ContractRender.with facade_render_received_arg): the
     // representation of a pointer resource or by-value token, the cell of a
     // pinned in-place resource, or a movable one through a const pointer.
-    fn facade_received_presentable(ri: i32, fn_sym: i32, pi: i32) -> bool:
+    fn facade_received_presentable(ri: isize, fn_sym: i32, pi: i32) -> bool:
         let sig = get_sig(fn_sym)
         let p = resolve_alias(sig_param_type(sig, pi) as TypeId)
         let repr = resolve_alias(facade_resources[ri].repr_tid as TypeId)
@@ -3949,7 +3949,7 @@ impl Sema:
         if facade_param_matches_repr(p as i32, repr as i32):
             return not pinned
         if facade_resources[ri].extends_sym != 0 and facade_resource_index.contains(facade_resources[ri].extends_sym):
-            let base_ri: i32 = facade_resource_index.get(facade_resources[ri].extends_sym).unwrap()
+            let base_ri = facade_resource_index.get(facade_resources[ri].extends_sym).unwrap()
             if facade_received_presentable(base_ri, fn_sym, pi): return true
         if get_type_kind(repr) == TypeKind.TY_PTR:
             return false
@@ -3958,7 +3958,7 @@ impl Sema:
         get_type_d1(p) == 0
 
     // Why a borrow cannot present that parameter, for the diagnostic.
-    fn facade_received_unpresentable_reason(ri: i32, fn_sym: i32, pi: i32) -> str:
+    fn facade_received_unpresentable_reason(ri: isize, fn_sym: i32, pi: i32) -> str:
         let sig = get_sig(fn_sym)
         let p = resolve_alias(sig_param_type(sig, pi) as TypeId)
         let repr = resolve_alias(facade_resources[ri].repr_tid as TypeId)
@@ -3986,18 +3986,18 @@ impl Sema:
         if ci < 0: 0 else: foreign_contracts[ci].of_param
 
     // D255: whether resource/handle `ri` transitively `extends` `target`.
-    fn facade_resource_extends(ri: i32, target: i32) -> bool:
+    fn facade_resource_extends(ri: isize, target: isize) -> bool:
         var cur: isize = ri
         for _ in 0..16:
             if cur < 0 or cur >= facade_resources.len(): return false
             let esym = facade_resources[cur].extends_sym
             if esym == 0 or not facade_resource_index.contains(esym): return false
-            let next: i32 = facade_resource_index.get(esym).unwrap()
+            let next = facade_resource_index.get(esym).unwrap()
             if next == target: return true
             cur = next
         false
 
-    fn facade_method_host(fn_sym: i32) -> List[i32]:
+    fn facade_method_host(fn_sym: i32) -> List[isize]:
         let at = facade_of_param(fn_sym)
         let recv = facade_param_receives(fn_sym, at)
         let ci = facade_contract_for(fn_sym)
@@ -4006,20 +4006,20 @@ impl Sema:
         // item's own `of` makes an operation its method (#1669).
         let by_value = facade_by_value_of_host(fn_sym)
         if by_value >= 0:
-            let one: List[i32] = []
+            let one: List[isize] = []
             one.push(by_value)
             return one
         if ci >= 0 and foreign_contracts[ci].of_resource != 0 and facade_resource_index.contains(foreign_contracts[ci].of_resource):
-            let want: i32 = facade_resource_index.get(foreign_contracts[ci].of_resource).unwrap()
+            let want = facade_resource_index.get(foreign_contracts[ci].of_resource).unwrap()
             for recv_item in recv:
                 if recv_item == want or facade_resource_extends(want, recv_item):
                     return [want]
         if ci < 0 or foreign_contracts[ci].of_resource == 0 or recv.len() < 2:
             return recv
-        let want: i32 = facade_resource_index.get(foreign_contracts[ci].of_resource).unwrap()
+        let want = facade_resource_index.get(foreign_contracts[ci].of_resource).unwrap()
         for recv_item in recv:
             if recv_item == want:
-                let one: List[i32] = []
+                let one: List[isize] = []
                 one.push(want)
                 return one
         recv
@@ -4029,11 +4029,11 @@ impl Sema:
     // parameter takes its representation — by value, or by address, which C
     // writes through — or -1 (§16.2b.3; ContractRender.with
     // facade_render_lend_hosted draws the same line).
-    fn facade_by_value_of_host(fn_sym: i32) -> i32:
+    fn facade_by_value_of_host(fn_sym: i32) -> isize:
         let ci = facade_contract_for(fn_sym)
         if ci < 0 or foreign_contracts[ci].of_resource == 0 or not facade_resource_index.contains(foreign_contracts[ci].of_resource):
             return -1
-        let ri: i32 = facade_resource_index.get(foreign_contracts[ci].of_resource).unwrap()
+        let ri = facade_resource_index.get(foreign_contracts[ci].of_resource).unwrap()
         let repr = resolve_alias(facade_resources[ri].repr_tid as TypeId)
         if get_type_kind(repr) == TypeKind.TY_PTR or facade_resources[ri].init != 0:
             return -1
@@ -4083,7 +4083,7 @@ impl Sema:
                 names = names ++ (if k > 0: ", " else: "") ++ f"'{cn}'"
                 ofs = ofs ++ (if k > 0: " or " else: "") ++ f"'of {cn}'"
             if of_res != 0:
-                let of_ri: i32 = facade_resource_index.get(of_res).unwrap()
+                let of_ri = facade_resource_index.get(of_res).unwrap()
                 var received = facade_by_value_of_host(fn_sym) == of_ri
                 for k in 0..recv.len():
                     if recv[k] == of_ri or facade_resource_extends(of_ri, recv[k]): received = true
@@ -4454,7 +4454,7 @@ impl Sema:
             k = k + 1
         false
 
-    fn facade_contract_pairs(ci: i32, pi: i32) -> bool:
+    fn facade_contract_pairs(ci: isize, pi: i32) -> bool:
         let c = &foreign_contracts[ci]
         for k in 0..c.buffer_ptr.len():
             if c.buffer_ptr[k] == pi or c.buffer_len[k] == pi: return true
@@ -4534,7 +4534,7 @@ impl Sema:
             presented = presented + 1
         -1
 
-    fn facade_presented_touch_mask(fn_sym: i32, ci: i32) -> i32:
+    fn facade_presented_touch_mask(fn_sym: i32, ci: isize) -> i32:
         let raw = facade_touch_params_mask(fn_sym, ci, 0)
         let sig = get_sig(fn_sym)
         if sig < 0: return 0
@@ -4549,7 +4549,7 @@ impl Sema:
     // though invalidation applies to its projected With argument.
     // A producer's projection is recorded on its effect (#1977: it read as
     // the identity, so `d.st_new(flags, o)`'s `o` named C's `flags`).
-    fn facade_effect_source_param(fx: i32, presented: i32) -> i32:
+    fn facade_effect_source_param(fx: isize, presented: i32) -> i32:
         let effect = &facade_call_effects[fx]
         if presented >= 0 and presented < effect.param_sources.len() and effect.param_sources[presented] >= 0:
             return effect.param_sources[presented]
@@ -4840,7 +4840,7 @@ impl Sema:
 
     // The clause that states producer `owner`'s dependency on parameter
     // `pi`, or 0 for the conservative default.
-    fn facade_borrows_clause(ri: i32, owner: i32, pi: i32) -> i32:
+    fn facade_borrows_clause(ri: isize, owner: i32, pi: i32) -> i32:
         for bi in 0..facade_resources[ri].borrows.len():
             if facade_resources[ri].borrows_owner[bi] == owner and facade_resources[ri].borrows[bi] == pi:
                 return facade_resources[ri].borrows_nodes[bi]
@@ -5020,13 +5020,13 @@ impl Sema:
 
     // The dependent resource a type carries — itself, or inside an
     // `Option`, `Result`, tuple, collection or reference — or -1.
-    mut fn facade_dependent_resource_in(tid: i32, depth: i32) -> i32:
+    mut fn facade_dependent_resource_in(tid: i32, depth: i32) -> isize:
         if tid <= 0 or depth > 6 or facade_resources.len() == 0:
             return -1
         let r = resolve_alias(tid as TypeId)
         let name = get_type_name(r)
         if name != 0 and facade_resource_index.contains(name):
-            let ri: i32 = facade_resource_index.get(name).unwrap()
+            let ri = facade_resource_index.get(name).unwrap()
             if facade_resource_dependent(ri):
                 return ri
         for child in facade_type_children(r, false, false):
@@ -5035,13 +5035,13 @@ impl Sema:
         -1
 
     // The callback-scope handle a type is or carries (§16.2b.9), or -1.
-    fn facade_handle_in(tid: i32, depth: i32) -> i32:
+    fn facade_handle_in(tid: i32, depth: i32) -> isize:
         if tid <= 0 or depth > 6 or facade_resources.len() == 0:
             return -1
         let r = resolve_alias(tid as TypeId)
         let name = get_type_name(r)
         if name != 0 and facade_resource_index.contains(name):
-            let ri: i32 = facade_resource_index.get(name).unwrap()
+            let ri = facade_resource_index.get(name).unwrap()
             if facade_resources[ri].handle != 0:
                 return ri
         // A slice of handles is the argument vector a generated wrapper
@@ -5064,7 +5064,7 @@ impl Sema:
     // parent, the producer receiving it with the resolved C parameter, and
     // the evidence — the facade clause stating it, or the conservative
     // default.
-    fn facade_dependency_notes(ri: i32) -> List[str]:
+    fn facade_dependency_notes(ri: isize) -> List[str]:
         let out: List[str] = []
         let rname = pool_resolve(facade_resources[ri].name)
         let fname = pool_resolve(facade_resources[ri].facade)
@@ -5092,7 +5092,7 @@ impl Sema:
     // The fix a conservative dependency admits (§8: "declare this producer
     // independent if the C API guarantees independence"), or "" when every
     // dependency is stated by `borrows`.
-    fn facade_dependency_help(ri: i32) -> str:
+    fn facade_dependency_help(ri: isize) -> str:
         let owners = facade_owners(ri)
         for owner in owners:
             let parents = facade_producer_parents(ri, owner)
@@ -5190,7 +5190,7 @@ impl Sema:
                 var shown = type_name(ftid)
                 let fname_sym = get_type_name(resolve_alias(ftid as TypeId))
                 if fname_sym != 0 and facade_resource_index.contains(fname_sym):
-                    let pri: i32 = facade_resource_index.get(fname_sym).unwrap()
+                    let pri = facade_resource_index.get(fname_sym).unwrap()
                     if facade_is_parent_of(ri, pri):
                         shown = "&" ++ shown
                         holds_parent = true
@@ -5213,9 +5213,9 @@ impl Sema:
         diags.emit(diag)
 
     // `'Database'`, or `'Database' and 'Cache'`: the resources `ri` depends on.
-    fn facade_parent_names(ri: i32) -> str:
+    fn facade_parent_names(ri: isize) -> str:
         var out = ""
-        let seen: List[i32] = []
+        let seen: List[isize] = []
         let owners = facade_owners(ri)
         for owner in owners:
             let f = facade_owner_fn(ri, owner)
@@ -5235,7 +5235,7 @@ impl Sema:
                 out = out ++ (if out.len() > 0: " and " else: "") ++ "'" ++ pn ++ "'"
         out
 
-    fn facade_is_parent_of(ri: i32, parent: i32) -> bool:
+    fn facade_is_parent_of(ri: isize, parent: isize) -> bool:
         let owners = facade_owners(ri)
         for owner in owners:
             let f = facade_owner_fn(ri, owner)
@@ -5311,7 +5311,7 @@ impl Sema:
         -2
 
     mut fn verify_facade_borrowed_returns():
-        for ci in 0..foreign_contracts.len() as i32:
+        for ci in 0..foreign_contracts.len():
             let res = foreign_contracts[ci].returns_borrow_resource
             if foreign_contracts[ci].returns_static_tid != 0 or (res != 0 and pool_resolve(res) == "CStr"):
                 verify_facade_text_return(ci)
@@ -5337,7 +5337,7 @@ impl Sema:
             // type. A resource with a producer/destroyer and no `drop` is
             // already refused by `verify_facade_resources`.
             if facade_resource_index.contains(res):
-                let bri: i32 = facade_resource_index.get(res).unwrap()
+                let bri = facade_resource_index.get(res).unwrap()
                 if facade_resources[bri].drop == 0 and (facade_resources[bri].init != 0 or facade_resources[bri].producers.len() > 0 or facade_resources[bri].destroyers.len() > 0):
                     emit_error_with_help(f"fn '{fname}': 'returns borrow {rn}' borrows a resource with no 'drop', so '{rn}' has no presented type to borrow (§16.2b.3, §16.2b.6)", node, f"add 'drop <fn>' on '{rn}'")
                     continue
@@ -5465,7 +5465,7 @@ impl Sema:
     // Verify rendered methods on `R`, `Borrowed<R>`, and (when `valid on failed`)
     // `Failed<R>` for a hosted record view (`is_record = true`) or text view
     // (`is_record = false`), and register their view summaries.
-    mut fn verify_facade_hosted_view_return(ci: i32, host_ri: i32, fname: &str, node: i32, clause_desc: &str, want_type: &str, section: &str, is_record: bool, rn: &str, origins: &List[i32]):
+    mut fn verify_facade_hosted_view_return(ci: isize, host_ri: isize, fname: &str, node: i32, clause_desc: &str, want_type: &str, section: &str, is_record: bool, rn: &str, origins: &List[i32]):
         let fn_sym = foreign_contracts[ci].fn_sym
         let host = pool_resolve(facade_resources[host_ri].name)
         let host_mod_path = decl_source_path_for_index(facade_resources[host_ri].decl)
@@ -5505,7 +5505,7 @@ impl Sema:
     // the net that the rendering exists with that result, and the declared
     // summary that keeps the view inside a resource origin; a domain origin
     // goes on the call through the effect record (facade_index_call_effects).
-    mut fn verify_facade_record_return(ci: i32):
+    mut fn verify_facade_record_return(ci: isize):
         update_decl_source_context(foreign_contracts[ci].decl)
         let fn_sym = foreign_contracts[ci].fn_sym
         let node = foreign_contracts[ci].node
@@ -5588,7 +5588,7 @@ impl Sema:
     // parameter — the receiver, or the `&str` it is lent (no summary is
     // inferable from a value built out of a raw pointer). Static storage
     // needs none.
-    mut fn verify_facade_text_return(ci: i32):
+    mut fn verify_facade_text_return(ci: isize):
         update_decl_source_context(foreign_contracts[ci].decl)
         let fn_sym = foreign_contracts[ci].fn_sym
         let node = foreign_contracts[ci].node
@@ -5788,7 +5788,7 @@ impl Sema:
     // The signatures of the free renderings presenting contract `ci`: its
     // D64 bridge under the C name, or the case functions of its variadic
     // contract (D66) — under the C name or the item's `rename`.
-    fn facade_free_bridge_sigs(ci: i32) -> List[i32]:
+    fn facade_free_bridge_sigs(ci: isize) -> List[i32]:
         let out: List[i32] = []
         if facade_method_host(foreign_contracts[ci].fn_sym).len() == 1:
             return out
@@ -5816,7 +5816,7 @@ impl Sema:
     // signature until a call instantiates it, so the facade's facts for it
     // are kept by its effective name and replayed on each instantiation
     // (SemaCheck.with check_generic_method_body_concrete).
-    mut fn facade_note_generic(text: &str, kind: i32, fn_sym: i32, ci: i32, mask: i32, domains: &List[i32], borrow: i32, param: i32):
+    mut fn facade_note_generic(text: &str, kind: i32, fn_sym: i32, ci: isize, mask: i32, domains: &List[i32], borrow: isize, param: i32):
         var joined = ""
         for i in 0..domains.len():
             joined = joined ++ (if i > 0: "," else: "") ++ f"{domains[i]}"
@@ -5849,18 +5849,18 @@ impl Sema:
             else if kind == 3: facade_declare_view_through_param(sig, fgp_param[i])
             i = fgp_next[i]
 
-    mut fn facade_add_call_effect(sig: i32, fn_sym: i32, ci: i32, mask: i32, domains: &List[i32], borrow: i32, use_borrow_params: bool):
+    mut fn facade_add_call_effect(sig: i32, fn_sym: i32, ci: isize, mask: i32, domains: &List[i32], borrow: isize, use_borrow_params: bool):
         if facade_call_effect_index.contains(sig):
             return
         let touched = [domain for domain in domains]
-        facade_call_effect_index.insert(sig, facade_call_effects.len() as i32)
+        facade_call_effect_index.insert(sig, facade_call_effects.len())
         // #3022 / D187: a presented call's origin parameters (`from param N` / `from params N, M`).
         let borrow_params = if use_borrow_params and ci >= 0: [p for p in foreign_contracts[ci].returns_borrow_from] else: []
         facade_call_effects.push(FacadeCallEffect { sig, fn_sym, contract: ci, touch_params: mask, touch_domains: touched, borrow_domain: borrow, borrow_params, param_sources: [] })
 
     // The parameters of `fn_sym` (from `first`) that receive one modeled
     // resource and are not preserved by its fn item, as origin bits.
-    fn facade_touch_params_mask(fn_sym: i32, ci: i32, first: i32) -> i32:
+    fn facade_touch_params_mask(fn_sym: i32, ci: isize, first: i32) -> i32:
         let sig = get_sig(fn_sym)
         if sig < 0:
             return 0
@@ -5879,7 +5879,7 @@ impl Sema:
 
     // The domains a function declared in `file` touches: those of its
     // library, less the ones its fn item preserves.
-    fn facade_domains_touched(file: FileId, ci: i32, fn_sym: i32) -> List[i32]:
+    fn facade_domains_touched(file: FileId, ci: isize, fn_sym: i32) -> List[i32]:
         let out: List[i32] = []
         for di in 0..facade_domain_list.len():
             // D208: a domain that names its writers is preserved by every
@@ -5939,7 +5939,7 @@ impl Sema:
     fn facade_call_is_presented(fn_sym: i32) -> bool:
         facade_presented_syms.contains(fn_sym) and ci_syms.contains(fn_sym) and current_module_uses_c_import()
 
-    fn facade_call_effect_for(sig: i32) -> i32:
+    fn facade_call_effect_for(sig: i32) -> isize:
         if facade_call_effect_index.contains(sig): facade_call_effect_index.get(sig).unwrap() else: -1
 
     // Whether a type holds a modeled resource — the resource itself, its
@@ -6005,7 +6005,7 @@ impl Sema:
     // `ari` is the resource the origin parameter receives. Every producer of
     // it must state exactly one parent of the named type with `borrows`, so
     // the parent is one field the borrow is read from on every value.
-    mut fn verify_facade_parent_borrow(ci: isize, ari: i32, sig: i32, shown: &str) -> bool:
+    mut fn verify_facade_parent_borrow(ci: isize, ari: isize, sig: i32, shown: &str) -> bool:
         let fn_sym = foreign_contracts[ci].fn_sym
         let node = foreign_contracts[ci].node
         let fname = pool_resolve(fn_sym)
@@ -6017,7 +6017,7 @@ impl Sema:
         let from = if foreign_contracts[ci].returns_borrow_from.len() > 0: foreign_contracts[ci].returns_borrow_from[0] else: -1
         let written = f"'returns borrow {rn} from parent {pn} of param {from}'"
         // The parents the argument's resource declares, by resource index.
-        let declared: List[i32] = []
+        let declared: List[isize] = []
         for bi in 0..facade_resources[ari].borrows.len():
             let f = facade_owner_fn(ari, facade_resources[ari].borrows_owner[bi])
             let recv = facade_param_receives(f, facade_resources[ari].borrows[bi])
@@ -6026,7 +6026,7 @@ impl Sema:
         if declared.len() == 0:
             emit_error_with_help(f"fn '{fname}': {written} names {shown}, which receives '{an}'; '{an}' declares no parent with 'borrows', and a parent borrow is resolved through the argument resource's declared 'borrows' clause (§16.2b.6)", node, f"add 'borrows param N' to 'resource {an}', naming the producer parameter that receives its parent")
             return false
-        var named = -1
+        var named: isize = -1
         for declared_item in declared:
             if facade_resources[declared_item].name == parent:
                 named = declared_item
@@ -6211,7 +6211,7 @@ impl Sema:
     // Whether the failed state of resource `ri` carries operation `cname`:
     // its fn item states `valid on failed` (the unknown-method diagnostic
     // names the rule, SemaCheck.with).
-    fn facade_resource_has_failed_state_items(ri: i32) -> bool:
+    fn facade_resource_has_failed_state_items(ri: isize) -> bool:
         for ci in 0..foreign_contracts.len():
             if foreign_contracts[ci].valid_on_failed == 0:
                 continue
@@ -6591,7 +6591,7 @@ impl Sema:
             emit_error_with_help(f"fn '{fname}': 'callback_thread registering' says the callback runs only on the thread that registered it, but '{rname}', which retains it, is 'thread send': the resource can move to another thread and take the callback with it (§31.10)", node, "delete 'thread send' from the resource, or write 'callback_thread any' when the library may call from any thread")
 
     mut fn verify_facade_callback_items():
-        for ci in 0..foreign_contracts.len() as i32:
+        for ci in 0..foreign_contracts.len():
             if not facade_contract_is_callback_item(ci):
                 continue
             update_decl_source_context(foreign_contracts[ci].decl)
@@ -6712,7 +6712,7 @@ impl Sema:
             // table registered, and the node is one. A method with no typed
             // userdata is not generic and has nothing to check at a call.
             if mnode != 0:
-                facade_callback_method_index.insert(mnode, facade_callback_methods.len() as i32)
+                facade_callback_method_index.insert(mnode, facade_callback_methods.len())
             let wrapped_params: List[i32] = []
             for wrapped_item in wrapped:
                 let projected = facade_presented_param_index(ci, wrapped_item)
@@ -6720,7 +6720,7 @@ impl Sema:
             facade_callback_methods.push(FacadeCallbackMethod { contract: ci, receiver_params, userdata_param: ud_r, callback_param: cb_r, thread_any: foreign_contracts[ci].callback_thread_said, retained: (facade_contract_userdata_retained(ci)) as i32, consumed: if facade_contract_userdata_consumed(ci): 1 else: 0, nullable, wrapped_params })
 
     // The callback method a symbol names, or -1.
-    fn facade_callback_method_for(fn_sym: i32) -> i32:
+    fn facade_callback_method_for(fn_sym: i32) -> isize:
         if facade_callback_methods.len() == 0 or fn_sym == 0:
             return -1
         let node = generic_fn_node_for_symbol(fn_sym)
@@ -6760,7 +6760,7 @@ impl Sema:
     // operation, so two-call setup needs `callbacks none` on the setter
     // (§16.2b.9: "callbacks cannot run concurrently between the calls").
     mut fn facade_index_pair_ops():
-        for ci in 0..foreign_contracts.len() as i32:
+        for ci in 0..foreign_contracts.len():
             for si in 0..foreign_contracts[ci].variadic_slots.len():
                 let ri = foreign_contracts[ci].variadic_slots[si].resource
                 if ri >= 0:
@@ -6774,8 +6774,8 @@ impl Sema:
                     facade_pair_resources.insert(facade_resources[ri].name, ri)
         if facade_pair_resources.len() == 0:
             return
-        let next_retain_slot: HashMap[i32, i32] = HashMap.new()
-        for ci in 0..foreign_contracts.len() as i32:
+        let next_retain_slot: HashMap[isize, isize] = HashMap.new()
+        for ci in 0..foreign_contracts.len():
             let fn_sym = foreign_contracts[ci].fn_sym
             let hosts = facade_method_host(fn_sym)
             if hosts.len() != 1:
@@ -6793,7 +6793,7 @@ impl Sema:
             if foreign_contracts[ci].variadic_node != 0:
                 let has_present = foreign_contracts[ci].present_cases_node != 0
                 let pc_prefix = if foreign_contracts[ci].present_cases_prefix != 0: pool_resolve(foreign_contracts[ci].present_cases_prefix) else: ""
-                for k in 0..foreign_contracts[ci].variadic_case_syms.len() as i32:
+                for k in 0..foreign_contracts[ci].variadic_case_syms.len():
                     let kind = foreign_contracts[ci].variadic_case_kinds[k]
                     let cnames = [facade_variadic_case_name(mname, ci, k)]
                     if has_present:
@@ -6842,7 +6842,7 @@ impl Sema:
     // D250: whether resource `ri` has a variadic callback/userdata pair (so
     // unmodeled helper calls mark its pair unknown). Retention-only resources
     // have no callback pair to invalidate.
-    fn facade_resource_has_callback_pair(ri: i32) -> bool:
+    fn facade_resource_has_callback_pair(ri: isize) -> bool:
         for c in foreign_contracts:
             for slot in c.variadic_slots:
                 if slot.resource != ri: continue
@@ -6899,7 +6899,7 @@ impl Sema:
 
     // Index in `self.facade_resources` for a declared facade resource type
     // (unwrapping `&R`), or -1 when `tid` is not a facade resource.
-    fn facade_resource_index_for_type(tid: i32) -> i32:
+    fn facade_resource_index_for_type(tid: i32) -> isize:
         if tid == 0 or facade_resources.len() == 0: return -1
         var r = resolve_alias(tid as TypeId)
         if get_type_kind(r) == TypeKind.TY_REF:
@@ -6912,19 +6912,19 @@ impl Sema:
             if res.name == name: return ri
         -1
 
-    mut fn facade_add_pair_op(sig: i32, ci: i32, ri: i32, action: i32, slot: i32, userdata_tid: i32, guard_ok: i64, invokes: i32):
+    mut fn facade_add_pair_op(sig: i32, ci: isize, ri: isize, action: i32, slot: isize, userdata_tid: i32, guard_ok: i64, invokes: i32):
         let retained_param = if action == FOREIGN_PAIR_USERDATA or action == FOREIGN_PAIR_RETAIN: sig_get_param_count(sig) - 1 else: -1
         facade_add_pair_op_with_retained(sig, ci, ri, action, slot, userdata_tid, guard_ok, invokes, retained_param, -1)
 
     // D250: register a non-variadic method that retains one or two explicit
     // presented parameters (a buffer slice and/or an `updates`/`reads` ref).
-    mut fn facade_add_retain_pair_op(sig: i32, ci: i32, ri: i32, slot: i32, retained_param: i32, retained_param2: i32, guard_ok: i64, invokes: i32):
+    mut fn facade_add_retain_pair_op(sig: i32, ci: isize, ri: isize, slot: isize, retained_param: i32, retained_param2: i32, guard_ok: i64, invokes: i32):
         facade_add_pair_op_with_retained(sig, ci, ri, FOREIGN_PAIR_RETAIN, slot, 0, guard_ok, invokes, retained_param, retained_param2)
 
-    mut fn facade_add_pair_op_with_retained(sig: i32, ci: i32, ri: i32, action: i32, slot: i32, userdata_tid: i32, guard_ok: i64, invokes: i32, retained_param: i32, retained_param2: i32):
+    mut fn facade_add_pair_op_with_retained(sig: i32, ci: isize, ri: isize, action: i32, slot: isize, userdata_tid: i32, guard_ok: i64, invokes: i32, retained_param: i32, retained_param2: i32):
         if sig < 0 or facade_pair_op_by_sig.contains(sig):
             return
-        facade_pair_op_by_sig.insert(sig, facade_pair_ops.len() as i32)
+        facade_pair_op_by_sig.insert(sig, facade_pair_ops.len())
         facade_pair_ops.push(FacadePairOp { contract: ci, resource: ri, action, slot, userdata_tid, guard_ok, invokes, subject_param: 0, retained_param, retained_param2, releases: 0 })
 
     // The success status a contract's `ok CONST` states, or -1.
@@ -6980,14 +6980,14 @@ impl Sema:
                         if extra_opi >= 0: facade_pair_ops[extra_opi].releases = facade_pair_ops[extra_opi].releases | bit
 
     // The presented operation a pair op is, for a diagnostic: 'Host.method'.
-    fn facade_pair_op_display(op: i32) -> str:
+    fn facade_pair_op_display(op: isize) -> str:
         let ci = facade_pair_ops[op].contract
         let ri = facade_pair_ops[op].resource
         let fname = pool_resolve(foreign_contracts[ci].fn_sym)
         "'" ++ pool_resolve(facade_resources[ri].name) ++ "." ++ facade_presented(ri, fname) ++ "'"
 
     // A pair resource, for a diagnostic: 'Name'.
-    fn facade_pair_resource_display(ri: i32) -> str: "'" ++ pool_resolve(facade_resources[ri].name) ++ "'"
+    fn facade_pair_resource_display(ri: isize) -> str: "'" ++ pool_resolve(facade_resources[ri].name) ++ "'"
 
     // Extract `U` from parameter `ud` of a callable type `tid` when that
     // parameter is `&U`, or 0.
@@ -7016,8 +7016,8 @@ impl Sema:
         if arg_count == 0: return -1
         let node = facade_pair_setter_node_for_call(recv_type, field)
         if node == 0: return -1
-        let ci: i32 = facade_pair_setter_contract.get(node).unwrap()
-        let k: i32 = facade_pair_setter_case.get(node).unwrap()
+        let ci = facade_pair_setter_contract.get(node).unwrap()
+        let k = facade_pair_setter_case.get(node).unwrap()
         if foreign_contracts[ci].variadic_case_kinds[k] == want: arg_count - 1 else: -1
 
     // A pair setter's concrete signature, at the call that specializes it
@@ -7031,12 +7031,12 @@ impl Sema:
         let node = generic_fn_node_for_symbol(fn_sym)
         if node == 0 or not facade_pair_setter_contract.contains(node):
             return
-        let ci: i32 = facade_pair_setter_contract.get(node).unwrap()
-        let k: i32 = facade_pair_setter_case.get(node).unwrap()
+        let ci = facade_pair_setter_contract.get(node).unwrap()
+        let k = facade_pair_setter_case.get(node).unwrap()
         let kind = foreign_contracts[ci].variadic_case_kinds[k]
         let case_sym: i32 = foreign_contracts[ci].variadic_case_syms[k]
-        var slot: i32 = -1
-        for si in 0..foreign_contracts[ci].variadic_slots.len() as i32:
+        var slot: isize = -1
+        for si in 0..foreign_contracts[ci].variadic_slots.len():
             let s = &foreign_contracts[ci].variadic_slots[si]
             if kind == .Callback and s.case_index == k: slot = si
             if kind == .Userdata and s.userdata_selector == case_sym: slot = si
@@ -7074,8 +7074,8 @@ impl Sema:
     mut fn facade_bind_pair_callback_u(fn_node: i32, arg_types: &List[i32], arg_count: i32, fn_tp_start: i32, fn_tp_count: i32, node: i32):
         if fn_tp_count != 1 or arg_count == 0 or facade_pair_setter_contract.len() == 0 or not facade_pair_setter_contract.contains(fn_node):
             return
-        let ci: i32 = facade_pair_setter_contract.get(fn_node).unwrap()
-        let k: i32 = facade_pair_setter_case.get(fn_node).unwrap()
+        let ci = facade_pair_setter_contract.get(fn_node).unwrap()
+        let k = facade_pair_setter_case.get(fn_node).unwrap()
         if foreign_contracts[ci].variadic_case_kinds[k] != .Callback:
             return
         var slot = -1
@@ -7136,7 +7136,7 @@ impl Sema:
         let params: List[i32] = []
         for pi in 0..sig_get_param_count(sig):
             params.push(sig_param_type(sig, pi))
-        ensure_extern_fn_type(params, params.len() as i32, sig_return_type(sig) as TypeId) as i32
+        ensure_extern_fn_type(params, params.len(), sig_return_type(sig) as TypeId) as i32
 
     // The interned structural type of a callable `U` (fn types with the
     // same parameters and return are one type here), any other type as is.
@@ -7149,18 +7149,18 @@ impl Sema:
         for pi in 0..get_type_d1(r as TypeId):
             params.push(type_extra[get_type_d0(r as TypeId) + pi])
         let ret = get_type_d2(r as TypeId)
-        let canonical = ensure_callable_type(kind, params, params.len() as i32, ret as TypeId, 0) as i32
+        let canonical = ensure_callable_type(kind, params, params.len(), ret as TypeId, 0) as i32
         if canonical != 0: canonical else: r
 
     // The pair operation a concrete call signature performs, or -1.
-    fn facade_pair_op_for_sig(sig: i32) -> i32:
+    fn facade_pair_op_for_sig(sig: i32) -> isize:
         if sig < 0 or facade_pair_ops.len() == 0 or not facade_pair_op_by_sig.contains(sig):
             return -1
         facade_pair_op_by_sig.get(sig).unwrap()
 
     // The resource with a callback pair a type is (through a reference), or
     // -1.
-    fn facade_pair_resource_for_type(tid: i32) -> i32:
+    fn facade_pair_resource_for_type(tid: i32) -> isize:
         if tid == 0 or facade_pair_resources.len() == 0:
             return -1
         var r = resolve_alias(tid as TypeId)
@@ -7175,7 +7175,7 @@ impl Sema:
     // rendered Drop runs the abandonment path first when one is stated
     // (ContractRender.with facade_render_resource), else the drop operation is
     // callback-capable unless `callbacks none`.
-    fn facade_pair_drop_invokes(ri: i32) -> bool:
+    fn facade_pair_drop_invokes(ri: isize) -> bool:
         if facade_resources[ri].abandon != 0:
             return false
         let drop_fn = facade_resources[ri].drop
@@ -7210,10 +7210,10 @@ impl Sema:
     mut fn facade_check_pair_userdata_arg(recv_type: i32, field: i32, actual_ty: i32, arg_node: i32):
         let node = facade_pair_setter_node_for_call(recv_type, field)
         if node == 0: return
-        let ci: i32 = facade_pair_setter_contract.get(node).unwrap()
+        let ci = facade_pair_setter_contract.get(node).unwrap()
         if foreign_contracts[ci].callback_thread_said != 2: facade_check_userdata_any_thread(ci, actual_ty, arg_node)
 
-    mut fn facade_check_userdata_any_thread(ci: i32, actual_ty: i32, arg_node: i32):
+    mut fn facade_check_userdata_any_thread(ci: isize, actual_ty: i32, arg_node: i32):
         let said = if foreign_contracts[ci].callback_thread_said == 1: "'callback_thread any'" else: "no 'callback_thread registering'"
         // A closure's type says nothing of what it captured: it is
         // shareable only when every capture is, and it writes none (two
@@ -7253,7 +7253,7 @@ impl Sema:
     // position, and a named callback's parameter there is `&T`, so the
     // closure is checked against `T` (its untyped parameters take T's).
     // 0 when the callback is not a named function or has no such parameter.
-    mut fn facade_userdata_expected_from_callback(mi: i32, fn_sym: i32, self_type: i32, node: i32, extra_start: i32, arg_count: i32) -> i32:
+    mut fn facade_userdata_expected_from_callback(mi: isize, fn_sym: i32, self_type: i32, node: i32, extra_start: i32, arg_count: i32) -> i32:
         if fn_sym == 0:
             return 0
         // The paired callback, or each callback a generated wrapper serves (D76).
@@ -7268,7 +7268,7 @@ impl Sema:
             if found != 0: return found
         0
 
-    mut fn facade_userdata_expected_at(mi: i32, fn_sym: i32, self_type: i32, cb_node: i32, r: i32) -> i32:
+    mut fn facade_userdata_expected_at(mi: isize, fn_sym: i32, self_type: i32, cb_node: i32, r: i32) -> i32:
         if cb_node <= 0 or ast.kind(cb_node as NodeId) != NodeKind.NK_IDENT:
             return 0
         let cb_sig = get_visible_sig(ast.get_data0(cb_node as NodeId))
@@ -7288,7 +7288,7 @@ impl Sema:
                 return get_type_d0(p)
         0
 
-    mut fn facade_prepare_callback_call(mi: i32, node: i32, extra_start: i32, arg_count: i32, fn_sym: i32, self_type: i32) -> FacadeCallbackCall:
+    mut fn facade_prepare_callback_call(mi: isize, node: i32, extra_start: i32, arg_count: i32, fn_sym: i32, self_type: i32) -> FacadeCallbackCall:
         let context = FacadeCallbackCall { userdata_node: 0, userdata_type: 0, nullable: false, valid: true }
         if mi < 0 or (facade_callback_methods[mi].callback_param < 0 and facade_callback_methods[mi].wrapped_params.len() == 0):
             return context
@@ -7358,11 +7358,11 @@ impl Sema:
     // Whether rendered argument `ai` of callback method `mi` is a callback
     // the generated wrapper serves (D76): its type is `extern "C" fn(…, &U)`
     // with `U` the userdata argument's, as a paired callback's is.
-    fn facade_callback_method_wraps(mi: i32, ai: i32) -> bool:
+    fn facade_callback_method_wraps(mi: isize, ai: i32) -> bool:
         mi >= 0 and facade_callback_methods[mi].wrapped_params.contains(ai)
 
     // The callback method a method call `recv.field(…)` names, or -1.
-    fn facade_callback_method_for_call(recv_type: i32, field: i32) -> i32:
+    fn facade_callback_method_for_call(recv_type: i32, field: i32) -> isize:
         if facade_callback_methods.len() == 0 or recv_type == 0 or field == 0:
             return -1
         let (_, fn_sym) = facade_generic_method_for_call(recv_type, field)
@@ -7388,11 +7388,11 @@ impl Sema:
     // be captureless, and a bare fn coerces to it (§12.4) — which the
     // generic call path, binding `U` from every argument at once, cannot
     // give it.
-    mut fn facade_callback_param_expected_type(mi: i32, recv_type: i32, field: i32, ud_ty: i32, r: i32) -> i32:
+    mut fn facade_callback_param_expected_type(mi: isize, recv_type: i32, field: i32, ud_ty: i32, r: i32) -> i32:
         let (resolved, fn_sym) = facade_generic_method_for_call(recv_type, field)
         facade_callback_fn_param_expected_type(mi, fn_sym, resolved, ud_ty, r)
 
-    mut fn facade_callback_fn_param_expected_type(mi: i32, fn_sym: i32, self_type: i32, ud_ty: i32, r: i32) -> i32:
+    mut fn facade_callback_fn_param_expected_type(mi: isize, fn_sym: i32, self_type: i32, ud_ty: i32, r: i32) -> i32:
         let fn_node = generic_fn_node_for_symbol(fn_sym)
         if fn_node == 0:
             return 0
@@ -7421,12 +7421,12 @@ impl Sema:
     fn facade_thread_caps_for(type_sym: i32) -> i32:
         if type_sym == 0 or facade_resources.len() == 0 or not facade_resource_index.contains(type_sym):
             return -1
-        let ri: i32 = facade_resource_index.get(type_sym).unwrap()
+        let ri = facade_resource_index.get(type_sym).unwrap()
         facade_resources[ri].thread_caps
 
     // §8, §57: why a facade resource is not Send/Sync, and the clause.
     fn facade_thread_note(type_sym: i32, trait_name: &str) -> str:
-        let ri: i32 = facade_resource_index.get(type_sym).unwrap()
+        let ri = facade_resource_index.get(type_sym).unwrap()
         let rname = pool_resolve(facade_resources[ri].name)
         let facade = pool_resolve(facade_resources[ri].facade)
         let caps = facade_resources[ri].thread_caps

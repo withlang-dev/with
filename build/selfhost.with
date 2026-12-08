@@ -4237,8 +4237,8 @@ fn ec_run_cases(ctx: &ActionCtx, compiler_path: &str, cases: &List[EcCase]) -> (
     let fs = ctx.fs()
 
     var jobs: List[ParJob] = List.new()
-    var native_job: List[i32] = List.new()
-    var emit_job: List[i32] = List.new()
+    var native_job: List[isize] = List.new()
+    var emit_job: List[isize] = List.new()
     for i in 0..cases.len():
         let c = &cases[i]
         if c.native:
@@ -4246,7 +4246,7 @@ fn ec_run_cases(ctx: &ActionCtx, compiler_path: &str, cases: &List[EcCase]) -> (
             argv.push(compiler_path.clone())
             argv.push("test")
             argv.push(bs_abs(root, c.src))
-            native_job.push(jobs.len() as i32)
+            native_job.push(jobs.len())
             jobs.push(par_job(argv, bs_capture_path(root, c.dir, "native", "stdout"), bs_capture_path(root, c.dir, "native", "stderr"), BS_HANG_GUARD_MS))
         else:
             native_job.push(-1)
@@ -4258,7 +4258,7 @@ fn ec_run_cases(ctx: &ActionCtx, compiler_path: &str, cases: &List[EcCase]) -> (
         for flag in c.emit_flags: argv.push(flag.clone())
         argv.push("-o")
         argv.push(bs_abs(root, ec_c_path(c)))
-        emit_job.push(jobs.len() as i32)
+        emit_job.push(jobs.len())
         jobs.push(par_job(argv, bs_capture_path(root, c.dir, "emit", "stdout"), bs_capture_path(root, c.dir, "emit", "stderr"), c.emit_timeout_ms))
     let rcs = par_run(ctx, &jobs, par_width(&jobs))
 

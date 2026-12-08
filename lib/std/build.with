@@ -1409,7 +1409,7 @@ impl ToolFs:
                 if block.len() == 0 or not writer.append(block, block.len()): return 1
                 var remaining = size
                 while remaining > 0:
-                    let count = if remaining > buffer.len(): buffer.len() as i64 else: remaining
+                    let count: i64 = if remaining > buffer.len(): buffer.len() else: remaining
                     let got = fread(&raw mut buffer[0] as *mut c_void, 1, count as u64, input.handle)
                     if got == 0: return 1
                     if not writer.append(buffer, got as i64): return 1
@@ -1734,7 +1734,7 @@ impl ToolFs:
                     return tool_tar_extract_fail("could not open file entry: " ++ output_path)
                 var remaining = size
                 while remaining > 0:
-                    let chunk = if remaining > buffer.len(): buffer.len() as i64 else: remaining
+                    let chunk: i64 = if remaining > buffer.len(): buffer.len() else: remaining
                     if not tool_archive_read(input, &raw mut buffer[0], chunk):
                         return tool_tar_extract_fail("truncated file entry: " ++ output_path)
                     if not tool_archive_write(output, buffer, 0, chunk):

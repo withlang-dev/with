@@ -128,6 +128,9 @@ fn main:
     assert(c1.contains("BCryptGenRandom"))
     assert(c1.contains("MoveFileExA"))
     assert(c1.contains("clock_gettime("))
+    // Win32 drive-letter paths (C:/... or /C:/...) must resolve on any dirfd, not only root "/".
+    assert(not c1.contains("blen == 1 && base[0] == '/' && p_len >= 2"))
+    assert(c1.contains("uint32_t wp_off = 0;"))
 
     // 2. Verify checked-in bootstrap/ artifacts and PROVENANCE.txt contract (D270).
     let bs_wasm = p7_join(root, "bootstrap/with1.wasm")

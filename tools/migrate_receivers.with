@@ -201,7 +201,7 @@ fn migrate_file(path: &str) -> i32:
             methods = methods + 1
         result = result ++ text.slice(prev as i64, s as i64) ++ r
         prev = en
-    result = result ++ text.slice(prev as i64, text.len() as i64)
+    result = result ++ text.slice(prev, text.len())
     unsafe { with_fs_write_file(path, result) }
     methods
 

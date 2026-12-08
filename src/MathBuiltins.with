@@ -76,23 +76,23 @@ fn math_fn_lookup(name: &str) -> i32:
     -1
 
 /// The number of rows: ids are 0..math_fn_count().
-fn math_fn_count(): math_fn_table().len() as i32
+fn math_fn_count(): math_fn_table().len()
 
 /// Operand count: 1, 2, or 3. Every operand shares the argument's float type.
-fn math_fn_arity(id: i32):
+fn math_fn_arity(id: isize):
     let t = math_fn_table()
     t[id].arity
 
-fn math_fn_name(id: i32):
+fn math_fn_name(id: isize):
     let t = math_fn_table()
     t[id].name
 
 /// LLVM intrinsic base name (`llvm.cos`), or "" when the function is libm-only.
-fn math_fn_llvm(id: i32):
+fn math_fn_llvm(id: isize):
     let t = math_fn_table()
     t[id].llvm
 
 /// libm base symbol; the f32 spelling appends `f` (`cos` -> `cosf`).
-fn math_fn_libm(id: i32):
+fn math_fn_libm(id: isize):
     let t = math_fn_table()
     t[id].libm

@@ -1120,11 +1120,11 @@ pub type ListIter[T] ephemeral { list: &List[T], idx: isize }
 impl[T] List[T]:
     /// Observing iterator over the list's elements (§13.1, §13.2a).
     @[iter_of_self]
-    pub fn iter() -> ListIter[T]: into_iter()
+    pub comptime fn iter() -> ListIter[T]: into_iter()
 
     /// The same iterator under the name the #2145 rewrite used; every
     /// `iter()` now yields views.
-    pub fn iter_ref() -> ListIter[T]: self.iter()
+    pub comptime fn iter_ref() -> ListIter[T]: self.iter()
 
 /// A slice's `iter()` (D142, §13.1): the view iterator a List has, over the
 /// slice's elements; `next()` yields `&T` through the element place. The
@@ -1183,12 +1183,12 @@ pub fn range_iter_inclusive[T](r: RangeInclusive[T]) -> RangeIter[T]: RangeIter 
 impl[T] List[T]:
     // D100 (§18.3): List's fields are private to std. The buffer's address,
     // for a C call or a runtime helper; reading through it is `unsafe`.
-    pub fn as_ptr() -> *const T: ptr
-    pub fn as_mut_ptr() -> *mut T: ptr as *mut T
+    pub comptime fn as_ptr() -> *const T: ptr
+    pub comptime fn as_mut_ptr() -> *mut T: ptr as *mut T
     // How many elements the buffer holds before it grows. A literal that
     // lives in the frame or in static data owns no buffer (capacity 0 in
     // the header, §4.3c): it holds exactly its elements.
-    pub fn capacity() -> i64: if self.cap == 0: self.len else: self.cap
+    pub comptime fn capacity() -> i64: if self.cap == 0: self.len else: self.cap
 
 /// Consuming iterator over List[T] (§13, D33). Obtain via `vec.into_iter()`:
 /// the List moves into the iterator and each `.next()` moves one element out.
@@ -1198,17 +1198,17 @@ pub type ListIntoIter[T] { list: List[T] }
 
 impl[T] IntoIter[T] for List[T]:
     type Iter = ListIntoIter[T]
-    move fn into_iter() -> ListIntoIter[T]: ListIntoIter { list: self }
+    comptime move fn into_iter() -> ListIntoIter[T]: ListIntoIter { list: self }
 
 impl[T] IntoIter[&T] for &List[T]:
     type Iter = ListIter[T]
     @[iter_of_self]
-    move fn into_iter() -> ListIter[T]: ListIter { list: self, idx: 0 }
+    comptime move fn into_iter() -> ListIter[T]: ListIter { list: self, idx: 0 }
 
 impl[T] Iter[T] for ListIntoIter[T]:
     // remove(0) is D27's proven element transfer, and the runtime takes the
     // head by advancing the buffer's start (D115), O(1) per element (#938).
-    mut fn next() -> Option[T]:
+    comptime mut fn next() -> Option[T]:
         if list.len() == 0: return None
         list.remove(0)
 
@@ -1224,7 +1224,7 @@ enum MapSource[K, V] ephemeral:
 
 impl[K, V] MapSource[K, V]:
     // The first live position at or after `at`, or -1 at the end.
-    fn live_from(at: i64) -> i64:
+    comptime fn live_from(at: i64) -> i64:
         match self:
             .Hash(m) =>
                 var slot = at
@@ -1233,11 +1233,11 @@ impl[K, V] MapSource[K, V]:
                     slot = slot + 1
                 -1
 
-    fn key_at(at: i64) -> &K:
+    comptime fn key_at(at: i64) -> &K:
         match self:
             .Hash(m) => m.slot_key(at)
 
-    fn value_at(at: i64) -> &V:
+    comptime fn value_at(at: i64) -> &V:
         match self:
             .Hash(m) => m.slot_value(at)
 
@@ -1251,21 +1251,21 @@ pub type MapKeys[K, V] ephemeral { source: MapSource[K, V], at: i64 }
 pub type MapValues[K, V] ephemeral { source: MapSource[K, V], at: i64 }
 
 impl[K, V] Iter[(&K, &V)] for MapIter[K, V]:
-    mut fn next() -> Option[(&K, &V)]:
+    comptime mut fn next() -> Option[(&K, &V)]:
         let slot = source.live_from(at)
         if slot < 0: return None
         at = slot + 1
         Some((source.key_at(slot), source.value_at(slot)))
 
 impl[K, V] Iter[&K] for MapKeys[K, V]:
-    mut fn next() -> Option[&K]:
+    comptime mut fn next() -> Option[&K]:
         let slot = source.live_from(at)
         if slot < 0: return None
         at = slot + 1
         Some(source.key_at(slot))
 
 impl[K, V] Iter[&V] for MapValues[K, V]:
-    mut fn next() -> Option[&V]:
+    comptime mut fn next() -> Option[&V]:
         let slot = source.live_from(at)
         if slot < 0: return None
         at = slot + 1
@@ -1334,7 +1334,7 @@ impl[K, V] HashMap[K, V]:
     pub fn len32() -> i32: checked_len32(self.len())
     pub fn len64() -> i64: self.len()
     pub fn ulen32() -> u32: checked_ulen32(self.len())
-    pub fn is_empty() -> bool: self.len() == 0
+    pub comptime fn is_empty() -> bool: self.len() == 0
 
     /// Whether `key` is present in the map.
     pub comptime fn contains(key: &K) -> bool:
@@ -1384,13 +1384,13 @@ impl[K, V] HashMap[K, V]:
             i += 1
         with_hashmap_clear(mp)
 
-    fn slot_count() -> i64: with_hashmap_capacity(hashmap_raw(self))
-    fn slot_live(index: i64) -> bool: with_hashmap_slot_occupied(hashmap_raw(self), index) != 0
-    fn slot_key(index: i64) -> &K from self:
+    comptime fn slot_count() -> i64: with_hashmap_capacity(hashmap_raw(self))
+    comptime fn slot_live(index: i64) -> bool: with_hashmap_slot_occupied(hashmap_raw(self), index) != 0
+    comptime fn slot_key(index: i64) -> &K from self:
         let p = with_hashmap_key_ptr_at(hashmap_raw(self), index)
         if p == null: panic("map slot holds no entry: slot_key/slot_value read a removed or out-of-range slot")
         unsafe { &*(p as *const K) }
-    fn slot_value(index: i64) -> &V from self:
+    comptime fn slot_value(index: i64) -> &V from self:
         let p = with_hashmap_value_ptr_at(hashmap_raw(self), index)
         if p == null: panic("map slot holds no entry: slot_key/slot_value read a removed or out-of-range slot")
         unsafe { &*(p as *const V) }
@@ -1410,18 +1410,18 @@ impl[K, V] HashMap[K, V]:
         HashMapEntry { map_ptr: unsafe { *(&raw const self as *const i64) }, key }
 
     @[iter_of_self]
-    pub fn iter() -> MapIter[K, V]: into_iter()
+    pub comptime fn iter() -> MapIter[K, V]: into_iter()
 
     @[iter_of_self]
-    pub fn keys() -> MapKeys[K, V]: MapKeys { source: .Hash(self), at: 0 }
+    pub comptime fn keys() -> MapKeys[K, V]: MapKeys { source: .Hash(self), at: 0 }
 
     @[iter_of_self]
-    pub fn values() -> MapValues[K, V]: MapValues { source: .Hash(self), at: 0 }
+    pub comptime fn values() -> MapValues[K, V]: MapValues { source: .Hash(self), at: 0 }
 
 impl[K, V] IntoIter[(&K, &V)] for &HashMap[K, V]:
     type Iter = MapIter[K, V]
     @[iter_of_self]
-    move fn into_iter() -> MapIter[K, V]: MapIter { source: .Hash(self), at: 0 }
+    comptime move fn into_iter() -> MapIter[K, V]: MapIter { source: .Hash(self), at: 0 }
 
 // The consuming traversals (D44): each entry moves out of the map once.
 // The entries move out together, last first, so each step pops the next in
@@ -1507,7 +1507,7 @@ impl[K: Ord + Clone, V] IntoIter[(K, V)] for BTreeMap[K, V]:
 pub type SetIter[T] ephemeral { set: &HashSet[T], at: i64 }
 
 impl[T] Iter[&T] for SetIter[T]:
-    mut fn next() -> Option[&T]:
+    comptime mut fn next() -> Option[&T]:
         while at < set.slot_count():
             let slot = at
             at = slot + 1
@@ -1519,7 +1519,7 @@ impl[T] HashSet[T]:
     pub fn len32() -> i32: checked_len32(self.len())
     pub fn len64() -> i64: self.len()
     pub fn ulen32() -> u32: checked_ulen32(self.len())
-    pub fn is_empty() -> bool: self.len() == 0
+    pub comptime fn is_empty() -> bool: self.len() == 0
 
     /// Whether `value` is present in the set.
     pub comptime fn contains(value: &T) -> bool:
@@ -1556,20 +1556,20 @@ impl[T] HashSet[T]:
             i += 1
         with_hashmap_clear(sp)
 
-    fn slot_count() -> i64: with_hashmap_capacity(hashset_raw(self))
-    fn slot_live(index: i64) -> bool: with_hashmap_slot_occupied(hashset_raw(self), index) != 0
-    fn slot_key(index: i64) -> &T from self:
+    comptime fn slot_count() -> i64: with_hashmap_capacity(hashset_raw(self))
+    comptime fn slot_live(index: i64) -> bool: with_hashmap_slot_occupied(hashset_raw(self), index) != 0
+    comptime fn slot_key(index: i64) -> &T from self:
         let p = with_hashmap_key_ptr_at(hashset_raw(self), index)
         if p == null: panic("map slot holds no entry: slot_key/slot_value read a removed or out-of-range slot")
         unsafe { &*(p as *const T) }
 
     @[iter_of_self]
-    pub fn iter() -> SetIter[T]: into_iter()
+    pub comptime fn iter() -> SetIter[T]: into_iter()
 
 impl[T] IntoIter[&T] for &HashSet[T]:
     type Iter = SetIter[T]
     @[iter_of_self]
-    move fn into_iter() -> SetIter[T]: SetIter { set: self, at: 0 }
+    comptime move fn into_iter() -> SetIter[T]: SetIter { set: self, at: 0 }
 
 /// Lazy iterator adapter produced by `.map(f)`.
 pub type MappedIter[I, T, U] ephemeral { iter: I, f: fn(T) -> U }
@@ -1618,7 +1618,7 @@ pub type FlatMapIter[I, C, J, T, U] ephemeral {
 impl[T] Iter[&T] for ListIter[T]:
     // The tail is the Option (D103). The return stays written until a
     // generic impl takes it from the trait (D140, #2531).
-    mut fn next() -> Option[&T]:
+    comptime mut fn next() -> Option[&T]:
         if idx >= list.len(): return None
         let i = idx
         idx += 1
@@ -1873,7 +1873,7 @@ extend[T] Iter[T]:
         FlatMapped { inner: self, f, pending: None }
 
     /// `it.sum()`: the elements added up from `Materialized[T].default()`.
-    pub move fn sum() -> Materialized[T] where Materialized[T]: Default:
+    pub comptime move fn sum() -> Materialized[T] where Materialized[T]: Default:
         var i = self
         var acc = Materialized[T].default()
         while true:
@@ -1883,7 +1883,7 @@ extend[T] Iter[T]:
         acc
 
     /// `it.product()`: the elements multiplied up from `Materialized[T].one()`.
-    pub move fn product() -> Materialized[T] where Materialized[T]: One:
+    pub comptime move fn product() -> Materialized[T] where Materialized[T]: One:
         var i = self
         var acc = Materialized[T].one()
         while true:

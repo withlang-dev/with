@@ -75,10 +75,10 @@ fn py_unescape(body: &str, raw: bool) -> str:
 // The end of an f-string replacement field's expression: the index of the
 // `!r` conversion or `:spec` that follows it at nesting depth 0, or the
 // field's end.
-fn py_fstring_expr_end(field: &str) -> i32:
+fn py_fstring_expr_end(field: &str) -> isize:
     var depth = 0
     var quote: u8 = 0
-    let n = field.len() as i32
+    let n = field.len()
     for i in 0..n:
         let c = field[i]
         if quote != 0:
@@ -87,8 +87,8 @@ fn py_fstring_expr_end(field: &str) -> i32:
         if c == '"' or c == '\'': quote = c
         else if c == '(' or c == '[' or c == '{': depth = depth + 1
         else if c == ')' or c == ']' or c == '}': depth = depth - 1
-        else if depth == 0 and c == ':': return i as i32
-        else if depth == 0 and c == '!' and i + 1 < n and field[i + 1] != '=': return i as i32
+        else if depth == 0 and c == ':': return i
+        else if depth == 0 and c == '!' and i + 1 < n and field[i + 1] != '=': return i
     n
 
 // An f-string as tokens: `fstr[`, then its literal parts as strings and each
@@ -136,7 +136,7 @@ fn py_lex(src: &str) -> List[PyTok]:
     let indents: List[i32] = []
     indents.push(0)
     let n = src.len()
-    var i: i32 = 0
+    var i: isize = 0
     var line: i32 = 1
     var depth = 0
     var at_line_start = true
@@ -247,8 +247,8 @@ fn py_lex(src: &str) -> List[PyTok]:
 // The body of the string literal whose opening quote is at `at`: the text
 // between the quotes (escapes untouched), the index after the closing quote,
 // and the newlines it spans.
-fn py_lex_string_body(src: &str, at: i32) -> (str, i32, i32):
-    let n = src.len() as i32
+fn py_lex_string_body(src: &str, at: isize) -> (str, isize, i32):
+    let n = src.len()
     let q = src[at]
     let triple = at + 2 < n and src[at + 1] == q and src[at + 2] == q
     var i = if triple: at + 3 else: at + 1
@@ -968,7 +968,7 @@ impl PyInterp:
 
     mut fn new_list(items: List[PyVal]) -> PyVal:
         lists.push(PyList { items })
-        pv(V_LIST, lists.len() as i64 - 1, "")
+        pv(V_LIST, lists.len() - 1, "")
 
     mut fn new_str_list(items: &List[str]) -> PyVal:
         let out: List[PyVal] = []
@@ -978,7 +978,7 @@ impl PyInterp:
     mut fn new_dict() -> PyVal:
         dkeys.push(PyList { items: [] })
         dvals.push(PyList { items: [] })
-        pv(V_DICT, dkeys.len() as i64 - 1, "")
+        pv(V_DICT, dkeys.len() - 1, "")
 
     mut fn new_obj(cls: &str) -> i32:
         objs.push(PyObj { cls: cls.to_owned(), names: [], vals: [] })
@@ -1011,7 +1011,7 @@ impl PyInterp:
 
     mut fn bound(receiver: &PyVal, name: &str) -> PyVal:
         recv.push(pv_copy(receiver))
-        pv(V_BOUND, recv.len() as i64 - 1, name)
+        pv(V_BOUND, recv.len() - 1, name)
 
     mut fn note(line: i32, what: &str):
         let text = f"line {line}: {what}"
@@ -1211,7 +1211,7 @@ impl PyInterp:
             return pv(V_OBJ, comp, "")
         if target.k == V_OBJ and objs[target.n as i32].cls == "options": return pv_sink()
         if target.k == V_LIST and index.k == V_INT:
-            let n = lists[target.n as i32].items.len() as i64
+            let n: i64 = lists[target.n as i32].items.len()
             let i = if index.n < 0: n + index.n else: index.n
             if i < 0 or i >= n: return pv_unknown()
             return pv_copy(lists[target.n as i32].items[i as i32])
@@ -1248,8 +1248,8 @@ impl PyInterp:
                 return pv_none()
             if name == "insert" and args.len() > 1:
                 let items: List[PyVal] = []
-                let n = lists[id].items.len() as i32
-                let at = if arg0.k == V_INT and arg0.n >= 0 and arg0.n as i32 <= n: arg0.n as i32 else: n
+                let n = lists[id].items.len()
+                let at = if arg0.k == V_INT and arg0.n >= 0 and arg0.n as isize <= n: arg0.n as isize else: n
                 for i in 0..n:
                     if i == at: items.push(pv_copy(args[1]))
                     items.push(pv_copy(lists[id].items[i]))

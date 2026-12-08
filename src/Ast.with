@@ -787,7 +787,7 @@ type AstPoolState {
     // type_bound_arg_nodes, count) triples.
     type_bound_args: List[i32],
     type_bound_arg_nodes: List[i32],
-    fn_meta_map: HashMap[i32, i32, Minted],
+    fn_meta_map: HashMap[i32, isize, Minted],
     // For `x in collection` / `x not in collection` binary nodes: the extra-array
     // index of the pre-reserved `collection.contains(x)` argument. Allocated at
     // parse time because the pool freezes before MIR lowering (#234, §9.9).
@@ -798,17 +798,17 @@ type AstPoolState {
     // pool clones (ComptimeTransform) can copy it deterministically.
     pattern_binding_keys: HashMap[i64, i32, Minted],
     pattern_binding_pairs: List[i64],
-    type_meta_map: HashMap[i32, i32, Minted],
-    pattern_qualifier_map: HashMap[i32, i32, Minted],
-    where_meta_map: HashMap[i32, i32, Minted],
-    impl_type_params_map: HashMap[i32, i32, Minted],
+    type_meta_map: HashMap[i32, isize, Minted],
+    pattern_qualifier_map: HashMap[i32, isize, Minted],
+    where_meta_map: HashMap[i32, isize, Minted],
+    impl_type_params_map: HashMap[i32, isize, Minted],
     impl_target_type_nodes_map: HashMap[i32, i32, Minted],
-    impl_trait_type_args_map: HashMap[i32, i32, Minted],
-    type_bound_args_map: HashMap[i32, i32, Minted],
-    fn_param_pattern_meta_map: HashMap[i32, i32, Minted],
-    for_meta_map: HashMap[i32, i32, Minted],
+    impl_trait_type_args_map: HashMap[i32, isize, Minted],
+    type_bound_args_map: HashMap[i32, isize, Minted],
+    fn_param_pattern_meta_map: HashMap[i32, isize, Minted],
+    for_meta_map: HashMap[i32, isize, Minted],
     for_carrier_alt_map: HashMap[i32, i32, Minted],
-    block_meta_map: HashMap[i32, i32, Minted],
+    block_meta_map: HashMap[i32, isize, Minted],
     fn_param_defaults: HashMap[i64, i32, Minted],
     must_use_type_set: HashMap[i32, i32, Minted],
     no_await_guard_type_set: HashMap[i32, i32, Minted],
@@ -851,21 +851,21 @@ type AstPoolState {
     unsafe_fn_type_nodes: HashMap[i32, i32, Minted],  // NK_TYPE_FN/EXTERN_FN node → 1 if `unsafe fn(...)`
     variadic_fn_type_nodes: HashMap[i32, i32, Minted],  // NK_TYPE_EXTERN_FN node → 1 if `extern "C" fn(A, ...)` (#1832)
     fn_type_mut_masks: HashMap[i32, i32, Minted],       // NK_TYPE_FN or closure node → bit i set when parameter i is `mut` (D218, §3.8a, §9.3)
-    fn_effect_pin_starts: HashMap[i32, i32, Minted],   // fn_node → first entry in fn_effect_pin_*
+    fn_effect_pin_starts: HashMap[i32, isize, Minted],   // fn_node → first entry in fn_effect_pin_*
     fn_effect_pin_counts: HashMap[i32, i32, Minted],   // fn_node → entry count
     fn_effect_pin_params: List[i32],            // param_name_sym
     fn_effect_pin_bits: List[i32],              // effect bitmask
     // §21.1 rule 1 (D39): a function's declared global write set, its
     // checked contract — (module path sym, 0 when the clause names the
     // global in scope; name sym) pairs (Parser.attach_pending_global_writes).
-    fn_global_write_starts: HashMap[i32, i32, Minted],  // fn_node → first entry in fn_global_write_*
+    fn_global_write_starts: HashMap[i32, isize, Minted],  // fn_node → first entry in fn_global_write_*
     fn_global_write_counts: HashMap[i32, i32, Minted],  // fn_node → entry count
     fn_global_write_paths: List[i32],            // module path sym
     fn_global_write_names: List[i32],            // global name sym
     // §21.1 rule 6 (#1903): a function's declared returned-view origins,
     // `-> &T from p, other.G` — (module path sym or 0; name sym) pairs, a
     // parameter (`self` included) or a global (Parser.parse_optional_from_clause).
-    fn_view_origin_starts: HashMap[i32, i32, Minted],   // fn_node → first entry in fn_view_origin_*
+    fn_view_origin_starts: HashMap[i32, isize, Minted],   // fn_node → first entry in fn_view_origin_*
     fn_view_origin_counts: HashMap[i32, i32, Minted],   // fn_node → entry count
     fn_view_origin_paths: List[i32],             // module path sym
     fn_view_origin_names: List[i32],             // parameter or global name sym
@@ -878,7 +878,7 @@ type AstPoolState {
     default_body_clone_origins: List[i32],
     default_body_clones: List[i32],
     default_body_clone_fn_nodes: List[i32],
-    default_body_clone_index: HashMap[i64, i32, Minted],   // (impl, trait body) → index
+    default_body_clone_index: HashMap[i64, isize, Minted],   // (impl, trait body) → index
     default_fn_impl_nodes: HashMap[i32, i32, Minted],      // synthesized fn_node → impl_node
     // D61: type symbols whose Debug impl the compiler generated (a derive,
     // an `error` declaration). `:?` formats them with the generated form.
@@ -1682,8 +1682,8 @@ impl AstPool:
             return state.compiler_hook_phase_map.get(node as i32).unwrap()
         0
 
-    fn compiler_hook_count() -> i32:
-        state.compiler_hook_fn_nodes.len() as i32
+    fn compiler_hook_count() -> isize:
+        state.compiler_hook_fn_nodes.len()
 
     fn compiler_hook_node(idx: isize) -> NodeId:
         state.compiler_hook_fn_nodes[idx] as NodeId
@@ -1902,7 +1902,7 @@ impl AstPool:
 
     // Store fn decl metadata: [node, flags, ret_type, param_start, param_count, tp_start, tp_count]
     mut fn add_fn_meta(node: NodeId, flags: i32, ret: i32, ps: i32, pc: i32, ts: i32, tc: i32):
-        let idx = state.fn_meta.len() as i32
+        let idx = state.fn_meta.len()
         state.fn_meta.push(node as i32)
         state.fn_meta.push(flags)
         state.fn_meta.push(ret)
@@ -1915,7 +1915,7 @@ impl AstPool:
     mut fn add_fn_effect_pin(node: NodeId, param_sym: i32, bits: i32):
         let n = node as i32
         if not state.fn_effect_pin_starts.contains(n):
-            state.fn_effect_pin_starts.insert(n, state.fn_effect_pin_params.len() as i32)
+            state.fn_effect_pin_starts.insert(n, state.fn_effect_pin_params.len())
             state.fn_effect_pin_counts.insert(n, 0)
         state.fn_effect_pin_params.push(param_sym)
         state.fn_effect_pin_bits.push(bits)
@@ -1946,7 +1946,7 @@ impl AstPool:
     mut fn add_fn_global_write(node: NodeId, path_sym: i32, name_sym: i32):
         let n = node as i32
         if not state.fn_global_write_starts.contains(n):
-            state.fn_global_write_starts.insert(n, state.fn_global_write_paths.len() as i32)
+            state.fn_global_write_starts.insert(n, state.fn_global_write_paths.len())
             state.fn_global_write_counts.insert(n, 0)
         state.fn_global_write_paths.push(path_sym)
         state.fn_global_write_names.push(name_sym)
@@ -1965,7 +1965,7 @@ impl AstPool:
     mut fn add_fn_view_origin(node: NodeId, path_sym: i32, name_sym: i32):
         let n = node as i32
         if not state.fn_view_origin_starts.contains(n):
-            state.fn_view_origin_starts.insert(n, state.fn_view_origin_paths.len() as i32)
+            state.fn_view_origin_starts.insert(n, state.fn_view_origin_paths.len())
             state.fn_view_origin_counts.insert(n, 0)
         state.fn_view_origin_paths.push(path_sym)
         state.fn_view_origin_names.push(name_sym)
@@ -1992,28 +1992,28 @@ impl AstPool:
         -1
 
     // Get fn metadata for a given fn decl node. Returns 7-int record start or -1.
-    fn find_fn_meta(node: NodeId) -> i32:
+    fn find_fn_meta(node: NodeId) -> isize:
         let opt = state.fn_meta_map.get(node as i32)
         if opt.is_some():
             return opt.unwrap()
         -1
 
-    fn fn_meta_flags(meta: i32) -> i32:
+    fn fn_meta_flags(meta: isize) -> i32:
         state.fn_meta[(meta + 1)]
 
-    fn fn_meta_ret(meta: i32) -> i32:
+    fn fn_meta_ret(meta: isize) -> i32:
         state.fn_meta[(meta + 2)]
 
-    fn fn_meta_param_start(meta: i32) -> i32:
+    fn fn_meta_param_start(meta: isize) -> i32:
         state.fn_meta[(meta + 3)]
 
-    fn fn_meta_param_count(meta: i32) -> i32:
+    fn fn_meta_param_count(meta: isize) -> i32:
         state.fn_meta[(meta + 4)]
 
-    fn fn_meta_tp_start(meta: i32) -> i32:
+    fn fn_meta_tp_start(meta: isize) -> i32:
         state.fn_meta[(meta + 5)]
 
-    fn fn_meta_tp_count(meta: i32) -> i32:
+    fn fn_meta_tp_count(meta: isize) -> i32:
         state.fn_meta[(meta + 6)]
 
     // D7: trait declarations must retain an explicit receiver to distinguish
@@ -2536,22 +2536,22 @@ impl AstPool:
         if state.call_named_args.contains(call_node as i32): true else: false
 
     mut fn add_type_meta(node: NodeId, derive_start: i32, derive_count: i32):
-        let idx = state.type_meta.len() as i32
+        let idx = state.type_meta.len()
         state.type_meta.push(node as i32)
         state.type_meta.push(derive_start)
         state.type_meta.push(derive_count)
         state.type_meta_map.insert(node as i32, idx)
 
-    fn find_type_meta(node: NodeId) -> i32:
+    fn find_type_meta(node: NodeId) -> isize:
         let opt = state.type_meta_map.get(node as i32)
         if opt.is_some():
             return opt.unwrap()
         -1
 
-    fn type_meta_derive_start(meta: i32) -> i32:
+    fn type_meta_derive_start(meta: isize) -> i32:
         state.type_meta[(meta + 1)]
 
-    fn type_meta_derive_count(meta: i32) -> i32:
+    fn type_meta_derive_count(meta: isize) -> i32:
         state.type_meta[(meta + 2)]
 
     mut fn add_facade_override(clause: NodeId): state.facade_overrides.push(clause as i32)
@@ -2559,7 +2559,7 @@ impl AstPool:
     fn facade_overridden(clause: i32): state.facade_overrides.contains(clause)
 
     mut fn add_pattern_qualifier(node: NodeId, type_sym: i32):
-        let idx = state.pattern_qualifiers.len() as i32
+        let idx = state.pattern_qualifiers.len()
         state.pattern_qualifiers.push(node as i32)
         state.pattern_qualifiers.push(type_sym)
         state.pattern_qualifier_map.insert(node as i32, idx)
@@ -2734,33 +2734,33 @@ impl AstPool:
     fn closure_ret_type(node: NodeId) -> i32: state.closure_ret_type_map.get(node as i32) ?? 0
 
     mut fn add_where_meta(fn_node: NodeId, extra_start: i32, clause_count: i32):
-        let idx = state.where_meta.len() as i32
+        let idx = state.where_meta.len()
         state.where_meta.push(fn_node as i32)
         state.where_meta.push(extra_start)
         state.where_meta.push(clause_count)
         state.where_meta_map.insert(fn_node as i32, idx)
 
-    fn find_where_meta(fn_node: NodeId) -> i32:
+    fn find_where_meta(fn_node: NodeId) -> isize:
         let opt = state.where_meta_map.get(fn_node as i32)
         if opt.is_some():
             return opt.unwrap()
         -1
 
     mut fn add_impl_type_params(impl_node: NodeId, tp_start: i32, tp_count: i32):
-        let idx = state.impl_type_params.len() as i32
+        let idx = state.impl_type_params.len()
         state.impl_type_params.push(impl_node as i32)
         state.impl_type_params.push(tp_start)
         state.impl_type_params.push(tp_count)
         state.impl_type_params_map.insert(impl_node as i32, idx)
 
-    fn find_impl_type_params(impl_node: NodeId) -> i32:
+    fn find_impl_type_params(impl_node: NodeId) -> isize:
         let opt = state.impl_type_params_map.get(impl_node as i32)
         if opt.is_some():
             return opt.unwrap()
         -1
 
-    fn impl_type_params_start(meta: i32) -> i32: state.impl_type_params[(meta + 1)]
-    fn impl_type_params_count(meta: i32) -> i32: state.impl_type_params[(meta + 2)]
+    fn impl_type_params_start(meta: isize) -> i32: state.impl_type_params[(meta + 1)]
+    fn impl_type_params_count(meta: isize) -> i32: state.impl_type_params[(meta + 2)]
 
     mut fn add_impl_target_type_node(impl_node: NodeId, type_node: NodeId):
         state.impl_target_type_nodes.push(impl_node as i32)
@@ -2779,13 +2779,13 @@ impl AstPool:
         0 as NodeId
 
     mut fn add_impl_trait_type_args(impl_node: NodeId, args_start: i32, args_count: i32):
-        let idx = state.impl_trait_type_args.len() as i32
+        let idx = state.impl_trait_type_args.len()
         state.impl_trait_type_args.push(impl_node as i32)
         state.impl_trait_type_args.push(args_start)
         state.impl_trait_type_args.push(args_count)
         state.impl_trait_type_args_map.insert(impl_node as i32, idx)
 
-    fn find_impl_trait_type_args(impl_node: NodeId) -> i32:
+    fn find_impl_trait_type_args(impl_node: NodeId) -> isize:
         let opt = state.impl_trait_type_args_map.get(impl_node as i32)
         if opt.is_some():
             return opt.unwrap()
@@ -2795,7 +2795,7 @@ impl AstPool:
     // that holds the bound's trait symbol: `G: Gen[T]` records `[T]`, so a
     // call can infer T from the type G is bound to (#1732).
     mut fn add_type_bound_args(bound_extra_idx: i32, arg_nodes: List[i32]):
-        let idx = state.type_bound_args.len() as i32
+        let idx = state.type_bound_args.len()
         state.type_bound_args.push(bound_extra_idx)
         state.type_bound_args.push(state.type_bound_arg_nodes.len() as i32)
         state.type_bound_args.push(arg_nodes.len() as i32)
@@ -2803,64 +2803,64 @@ impl AstPool:
             state.type_bound_arg_nodes.push(n)
         state.type_bound_args_map.insert(bound_extra_idx, idx)
 
-    fn find_type_bound_args(bound_extra_idx: i32) -> i32: state.type_bound_args_map.get(bound_extra_idx) ?? -1
+    fn find_type_bound_args(bound_extra_idx: i32) -> isize: state.type_bound_args_map.get(bound_extra_idx) ?? -1
 
     // The argument type nodes of the bound record `meta`.
-    fn type_bound_arg_nodes(meta: i32) -> List[i32]:
+    fn type_bound_arg_nodes(meta: isize) -> List[i32]:
         let out: List[i32] = []
         let start: i32 = state.type_bound_args[(meta + 1)]
         for i in 0..state.type_bound_args[(meta + 2)]:
             out.push(state.type_bound_arg_nodes[(start + i)])
         out
 
-    fn impl_trait_type_args_start(meta: i32) -> i32: state.impl_trait_type_args[(meta + 1)]
-    fn impl_trait_type_args_count(meta: i32) -> i32: state.impl_trait_type_args[(meta + 2)]
+    fn impl_trait_type_args_start(meta: isize) -> i32: state.impl_trait_type_args[(meta + 1)]
+    fn impl_trait_type_args_count(meta: isize) -> i32: state.impl_trait_type_args[(meta + 2)]
 
     fn fn_param_patterns_len() -> i32:
         state.fn_param_patterns.len() as i32
 
-    mut fn add_fn_param_pattern_value(node: NodeId) -> Unit:
+    mut fn add_fn_param_pattern_value(node: NodeId):
         state.fn_param_patterns.push(node as i32)
 
     fn fn_param_pattern_value(idx: i32) -> NodeId:
         (state.fn_param_patterns[idx]) as NodeId
 
     mut fn add_fn_param_pattern_meta(node: NodeId, start: i32, count: i32):
-        let idx = state.fn_param_pattern_meta.len() as i32
+        let idx = state.fn_param_pattern_meta.len()
         state.fn_param_pattern_meta.push(node as i32)
         state.fn_param_pattern_meta.push(start)
         state.fn_param_pattern_meta.push(count)
         state.fn_param_pattern_meta_map.insert(node as i32, idx)
 
-    fn find_fn_param_pattern_meta(node: NodeId) -> i32:
+    fn find_fn_param_pattern_meta(node: NodeId) -> isize:
         let opt = state.fn_param_pattern_meta_map.get(node as i32)
         if opt.is_some():
             return opt.unwrap()
         -1
 
-    fn fn_param_pattern_meta_start(meta: i32) -> i32:
+    fn fn_param_pattern_meta_start(meta: isize) -> i32:
         state.fn_param_pattern_meta[(meta + 1)]
 
-    fn fn_param_pattern_meta_count(meta: i32) -> i32:
+    fn fn_param_pattern_meta_count(meta: isize) -> i32:
         state.fn_param_pattern_meta[(meta + 2)]
 
     mut fn add_for_meta(node: NodeId, index_binding: i32, label: i32):
-        let idx = state.for_meta.len() as i32
+        let idx = state.for_meta.len()
         state.for_meta.push(node as i32)
         state.for_meta.push(index_binding)
         state.for_meta.push(label)
         state.for_meta_map.insert(node as i32, idx)
 
-    fn find_for_meta(node: NodeId) -> i32:
+    fn find_for_meta(node: NodeId) -> isize:
         let opt = state.for_meta_map.get(node as i32)
         if opt.is_some():
             return opt.unwrap()
         -1
 
-    fn for_meta_index_binding(meta: i32) -> i32:
+    fn for_meta_index_binding(meta: isize) -> i32:
         state.for_meta[(meta + 1)]
 
-    fn for_meta_label(meta: i32) -> i32:
+    fn for_meta_label(meta: isize) -> i32:
         state.for_meta[(meta + 2)]
 
     // §13.6a: a one-clause `for` over an Option or Result is a comprehension,
@@ -2935,18 +2935,18 @@ impl AstPool:
         inner
 
     mut fn add_block_meta(node: NodeId, label: i32):
-        let idx = state.block_meta.len() as i32
+        let idx = state.block_meta.len()
         state.block_meta.push(node as i32)
         state.block_meta.push(label)
         state.block_meta_map.insert(node as i32, idx)
 
-    fn find_block_meta(node: NodeId) -> i32:
+    fn find_block_meta(node: NodeId) -> isize:
         let opt = state.block_meta_map.get(node as i32)
         if opt.is_some():
             return opt.unwrap()
         -1
 
-    fn block_meta_label(meta: i32) -> i32:
+    fn block_meta_label(meta: isize) -> i32:
         state.block_meta[(meta + 1)]
 
 fn ast_pattern_binding_key(parent: i32, binding: i32): (parent as i64) * 4294967296 + (binding as i64)

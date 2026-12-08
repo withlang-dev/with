@@ -36,18 +36,18 @@ type CompilerAnalysisResult {
 // fact was quadratic: `analyze src/main.with facts` (pub-lint-check) ran for
 // minutes. The same buffer compares by pointer, so the check costs nothing.
 var g_analysis_line_text: str = ""
-var g_analysis_line_starts: List[i32] = [0]
+var g_analysis_line_starts: List[isize] = [0]
 
 // The line holding `offset` (an index into the line starts), the offset
 // clamped to the text: an end offset sits one past the last byte (#1014).
 fn analysis_line_slot(source: &str, offset: i32) -> isize:
     if source != g_analysis_line_text:
         g_analysis_line_text = source
-        let starts: List[i32] = [0]
+        let starts: List[isize] = [0]
         for i in 0..source.len():
-            if source[i] == '\n': starts.push(i as i32 + 1)
+            if source[i] == '\n': starts.push(i + 1)
         g_analysis_line_starts = starts
-    let at = if offset < 0: 0 else if offset < source.len() as i32: offset else: source.len() as i32
+    let at: isize = if offset < 0: 0 else if offset < source.len(): offset else: source.len()
     var lo: isize = 0
     var hi = g_analysis_line_starts.len()
     while lo < hi:
@@ -57,7 +57,7 @@ fn analysis_line_slot(source: &str, offset: i32) -> isize:
 
 fn analysis_line_for_offset(source: &str, offset: i32): (analysis_line_slot(source, offset) + 1) as i32
 
-fn analysis_column_for_offset(source: &str, offset: i32) -> i32: offset - g_analysis_line_starts[analysis_line_slot(source, offset)] + 1
+fn analysis_column_for_offset(source: &str, offset: i32) -> i32: (offset - g_analysis_line_starts[analysis_line_slot(source, offset)] + 1) as i32
 
 fn analysis_with_node_location(fact: AnalysisFact, sema: &Sema, node: i32, source_path: &str, source_text: &str) -> AnalysisFact:
     let located = fact
@@ -361,7 +361,7 @@ fn analysis_collect_types(mut report: AnalysisReport, sema: &Sema):
             fact.start = sema.ast.get_start(decl_node as NodeId)
             fact.end = sema.ast.get_end(decl_node as NodeId)
             if sema.decl_visibility_node_index.contains(decl_node):
-                let record: i32 = sema.decl_visibility_node_index.get(decl_node).unwrap()
+                let record = sema.decl_visibility_node_index.get(decl_node).unwrap()
                 fact.path = with_str_clone_ref(sema.decl_visibility_paths[record])
         report.add(fact)
 
@@ -573,31 +573,31 @@ fn analysis_collect_requested_node(mut report: AnalysisReport, sema: &Sema, requ
     analysis_collect_ast_node_tree(report, sema, node, -1, "root", 4, source_path, source_text)
 
 fn analysis_collect_signatures(mut report: AnalysisReport, sema: &Sema, source_path: &str):
-    for si in 0..sema.sig_names.len() as i32:
+    for si in 0..sema.sig_names.len():
         let sym = sema.sig_names[si]
         let name = sema.pool_resolve(sym)
         let sig = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.Signature)
-        sig.id = si
+        sig.id = si as i32
         sig.symbol = sym
         sig.type_id = sema.sig_ret_types[si]
-        sig.index = sema.sig_get_param_count(si)
+        sig.index = sema.sig_get_param_count(si as i32)
         sig.flags = (sema.sig_variadic[si] != 0) as i32
         sig.path = analysis_sig_path(sema, sym, source_path)
         sig.name = with_str_clone_ref(name)
-        let decl = sema.receiver_decl_node_for_sig(si)
+        let decl = sema.receiver_decl_node_for_sig(si as i32)
         sig.node = decl
         sig.detail = f"params={sig.index} return={sig.type_id} variadic={sig.flags} decl-node={decl} name-decl-node={sema.fn_symbol_decl_node(sym)} declared-unsafe={sema.fn_decl_is_unsafe(decl)} name-unsafe={sema.fn_symbol_is_unsafe(sym)}"
         report.add(sig.owned_copy())
 
-        for pi in 0..sema.sig_get_param_count(si):
+        for pi in 0..sema.sig_get_param_count(si as i32):
             let param = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.Parameter)
-            param.id = sema.sig_param_eff_starts[si] + pi
-            param.parent = si
+            param.id = (sema.sig_param_eff_starts[si] + pi) as i32
+            param.parent = si as i32
             param.symbol = sym
             param.index = pi
-            param.type_id = sema.sig_param_type(si, pi)
-            param.effects = sema.sig_param_effect(si, pi)
-            param.flags = (sema.sig_param_uses_value_ref_abi(si, pi) != 0) as i32
+            param.type_id = sema.sig_param_type(si as i32, pi)
+            param.effects = sema.sig_param_effect(si as i32, pi)
+            param.flags = (sema.sig_param_uses_value_ref_abi(si as i32, pi) != 0) as i32
             param.path = with_str_clone_ref(sig.path)
             param.name = with_str_clone_ref(name)
             // The declared type's span (D172: a `&T` parameter whose body
@@ -612,20 +612,20 @@ fn analysis_collect_signatures(mut report: AnalysisReport, sema: &Sema, source_p
                         param.start = sema.ast.get_start(type_node as NodeId)
                         param.end = sema.ast.get_end(type_node as NodeId)
                         declared_ref = sema.ast.kind(type_node as NodeId) == NodeKind.NK_TYPE_REF
-            param.detail = analysis_param_class(sema, si, pi) ++ f" direct={sema.sig_param_direct_effect(si, pi)} final={param.effects} value-ref={param.flags} declared-ref={declared_ref}"
+            param.detail = analysis_param_class(sema, si as i32, pi) ++ f" direct={sema.sig_param_direct_effect(si as i32, pi)} final={param.effects} value-ref={param.flags} declared-ref={declared_ref}"
             report.add(param.owned_copy())
 
             let abi = param
             abi.stage = AnalysisStage.Abi
             report.add(abi)
-        let receiver = sema.sig_receiver_mode(si)
+        let receiver = sema.sig_receiver_mode(si as i32)
         if receiver != ReceiverMode.None:
             let fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.Receiver)
-            fact.id = si
-            fact.parent = si
+            fact.id = si as i32
+            fact.parent = si as i32
             fact.symbol = sym
             fact.index = 0
-            fact.type_id = if sema.sig_get_param_count(si) > 0: sema.sig_param_type(si, 0) else: 0
+            fact.type_id = if sema.sig_get_param_count(si as i32) > 0: sema.sig_param_type(si as i32, 0) else: 0
             fact.effects = if si < sema.sig_receiver_required_effects.len(): sema.sig_receiver_required_effects[si] else: 0
             fact.flags = receiver as i32
             fact.path = with_str_clone_ref(sig.path)
@@ -721,14 +721,15 @@ fn analysis_collect_global_effects(mut report: AnalysisReport, sema: &Sema, sour
         fact.name = sema.pool_resolve(fact.symbol)
         fact.detail = f"drop-target dyn={sema.type_name(fact.parent)} target-type={sema.type_name(fact.type_id)} lookup-context={sema.global_drop_impl_contexts[di]} branch=" ++ (if fact.type_id > 0: "enqueue-target" else: "skip-target")
         report.add(analysis_global_location(fact, sema, decl, source_path, source_text))
-    for tid in 1..sema.type_kinds.len() as i32:
-        if not sema.global_user_drop_types.contains(tid): continue
+    for tid in 1..sema.type_kinds.len():
+        let tid_i32 = tid as i32
+        if not sema.global_user_drop_types.contains(tid_i32): continue
         let fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.GlobalEffect)
-        fact.id = tid
+        fact.id = tid_i32
         fact.index = 4
-        fact.type_id = tid
-        fact.flags = sema.global_user_drop_types.get(tid).unwrap()
-        fact.name = sema.type_name(tid)
+        fact.type_id = tid_i32
+        fact.flags = sema.global_user_drop_types.get(tid_i32).unwrap()
+        fact.name = sema.type_name(tid_i32)
         fact.detail = f"drop-type user-drop={fact.flags}"
         report.add(fact)
 
@@ -752,7 +753,7 @@ fn analysis_collect_specializations(mut report: AnalysisReport, sema: &Sema, sou
         fact.parent = sig
         fact.node = node as i32
         fact.symbol = mono
-        fact.index = subst_count
+        fact.index = subst_count as i32
         fact.path = analysis_sig_path(sema, mono, source_path)
         fact.name = with_str_clone_ref(sema.pool_resolve(mono))
         fact.detail = parts.join("")
@@ -977,10 +978,10 @@ fn analysis_collect_mir_call(mut report: AnalysisReport, mir_mod: &MirModule, bo
         report.add(arg)
 
 fn analysis_collect_mir(mut report: AnalysisReport, mir_mod: &MirModule, sema: &Sema, pool: &InternPool, source_path: &str, source_text: &str):
-    for bi in 0..mir_mod.bodies.len() as i32:
+    for bi in 0..mir_mod.bodies.len():
         let body = &mir_mod.bodies[bi]
         let body_fact = AnalysisFact.new(AnalysisStage.Mir, AnalysisFactKind.Body)
-        body_fact.id = bi
+        body_fact.id = bi as i32
         body_fact.body_sym = body.fn_sym
         body_fact.symbol = body.fn_sym
         body_fact.index = body.block_count()
@@ -990,7 +991,7 @@ fn analysis_collect_mir(mut report: AnalysisReport, mir_mod: &MirModule, sema: &
         for li in 0..body.local_count():
             let local = AnalysisFact.new(AnalysisStage.Mir, AnalysisFactKind.Local)
             local.id = li
-            local.parent = bi
+            local.parent = bi as i32
             local.body_sym = body.fn_sym
             local.symbol = body.local_names[li]
             local.index = li
@@ -999,15 +1000,15 @@ fn analysis_collect_mir(mut report: AnalysisReport, mir_mod: &MirModule, sema: &
             local.name = with_str_clone_ref(body_fact.name)
             local.detail = f"_{li} ty={local.type_id} mut={body.local_mutables[li]}"
             report.add(local)
-        for pi in 0..body.place_locals.len() as i32:
+        for pi in 0..body.place_locals.len():
             let place = AnalysisFact.new(AnalysisStage.Mir, AnalysisFactKind.Place)
-            place.id = pi
+            place.id = pi as i32
             place.parent = body.place_locals[pi]
             place.body_sym = body.fn_sym
             place.index = body.place_proj_counts[pi]
             place.type_id = body.place_sema_types[pi]
             place.name = with_str_clone_ref(body_fact.name)
-            place.detail = mir_place_text(body, pi)
+            place.detail = mir_place_text(body, pi as i32)
             report.add(place)
         for ci in 0..body.call_arg_starts.len():
             analysis_collect_mir_call(report, mir_mod, body, sema, pool, ci as i32, source_path, source_text)
@@ -1285,9 +1286,9 @@ fn analysis_audit_storage(mut report: AnalysisReport, sema: &Sema):
         if marked_extend: extend_count = extend_count + 1
         let source = sema.source_text_for_file_id(sema.decl_source_file_id_for_index(di))
         let start = sema.ast.get_start(impl_node)
-        var finish = start + 16
-        if finish > source.len(): finish = source.len() as i32
-        let prefix = if start >= 0 and start < finish: analysis_slice(source, start, finish) else: ""
+        var finish: isize = start + 16
+        if finish > source.len(): finish = source.len()
+        let prefix = if start >= 0 and start < finish: analysis_slice(source, start, finish as i32) else: ""
         let spelled_extend = prefix.starts_with("extend") or prefix.starts_with("pub extend")
         if marked_extend != spelled_extend:
             report.fail(f"impl declaration {impl_node as i32}: parser kind metadata disagrees with source prefix '{prefix}'")
@@ -1338,8 +1339,8 @@ fn analysis_audit_frozen_calls(mut report: AnalysisReport, sema: &Sema, mir_mod:
         let caller_path = analysis_sig_path(sema, body.fn_sym, "")
         if not analysis_is_frozen_consumer(caller_path):
             continue
-        for ci in 0..body.call_arg_starts.len() as i32:
-            let sig = body.call_sig_index(ci)
+        for ci in 0..body.call_arg_starts.len():
+            let sig = body.call_sig_index(ci as i32)
             if sig < 0 or sig >= sema.sig_names.len():
                 continue
             let callee_sym = sema.sig_names[sig]
@@ -1350,9 +1351,9 @@ fn analysis_audit_frozen_calls(mut report: AnalysisReport, sema: &Sema, mir_mod:
             if mode != ReceiverMode.Mut and mode != ReceiverMode.Move:
                 continue
             let fact = AnalysisFact.new(AnalysisStage.Mir, AnalysisFactKind.Invariant)
-            fact.id = ci
+            fact.id = ci as i32
             fact.parent = sig
-            fact.node = body.call_ast_node(ci)
+            fact.node = body.call_ast_node(ci as i32)
             fact.body_sym = body.fn_sym
             fact.symbol = callee_sym
             fact.flags = mode as i32
@@ -1511,29 +1512,30 @@ fn analysis_audit_phase(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirMo
         report.fail("symbols are not frozen at the MIR analysis boundary")
     if sema.types_frozen == 0:
         report.fail("types are not frozen at the MIR analysis boundary")
-    for ti in 0..sema.type_kinds.len() as i32:
-        if not sema.layout_size_cache.contains(ti): report.fail(f"type {ti}: layout-size cache miss")
-        if not sema.layout_align_cache.contains(ti): report.fail(f"type {ti}: layout-align cache miss")
-        if not sema.is_copy_cache.contains(ti): report.fail(f"type {ti}: is-copy cache miss")
-        if not sema.needs_drop_result_cache.contains(ti): report.fail(f"type {ti}: needs-drop cache miss")
-        if not sema.unwrapped_type_cache.contains(ti): report.fail(f"type {ti}: unwrapped-type cache miss")
-        let field_count = sema.type_reflection_field_count(ti)
+    for ti in 0..sema.type_kinds.len():
+        let ti_i32 = ti as i32
+        if not sema.layout_size_cache.contains(ti_i32): report.fail(f"type {ti}: layout-size cache miss")
+        if not sema.layout_align_cache.contains(ti_i32): report.fail(f"type {ti}: layout-align cache miss")
+        if not sema.is_copy_cache.contains(ti_i32): report.fail(f"type {ti}: is-copy cache miss")
+        if not sema.needs_drop_result_cache.contains(ti_i32): report.fail(f"type {ti}: needs-drop cache miss")
+        if not sema.unwrapped_type_cache.contains(ti_i32): report.fail(f"type {ti}: unwrapped-type cache miss")
+        let field_count = sema.type_reflection_field_count(ti_i32)
         for fi in 0..field_count:
-            if not sema.layout_field_offset_cache.contains(sema_pair_key(ti, fi)):
+            if not sema.layout_field_offset_cache.contains(sema_pair_key(ti_i32, fi)):
                 report.fail(f"type {ti} field {fi}: layout-offset cache miss")
-            if sema.get_type_kind(ti as TypeId) == TypeKind.TY_GENERIC_INST and not sema.generic_struct_field_index_type_cache.contains(sema_pair_key(ti, fi)):
+            if sema.get_type_kind(ti as TypeId) == TypeKind.TY_GENERIC_INST and not sema.generic_struct_field_index_type_cache.contains(sema_pair_key(ti_i32, fi)):
                 report.fail(f"type {ti} field {fi}: generic field-type cache miss")
         if sema.get_type_kind(ti as TypeId) == TypeKind.TY_TUPLE:
             for ei in 0..sema.get_type_d1(ti as TypeId):
-                if not sema.layout_field_offset_cache.contains(sema_pair_key(ti, ei)):
+                if not sema.layout_field_offset_cache.contains(sema_pair_key(ti_i32, ei)):
                     report.fail(f"type {ti} element {ei}: tuple layout-offset cache miss")
-        if sema.get_type_kind(ti as TypeId) == TypeKind.TY_ENUM and sema.disc_repr_types.contains(ti):
-            if not sema.disc_value_starts.contains(ti):
+        if sema.get_type_kind(ti as TypeId) == TypeKind.TY_ENUM and sema.disc_repr_types.contains(ti_i32):
+            if not sema.disc_value_starts.contains(ti_i32):
                 report.fail(f"type {ti}: no per-declaration discriminant table")
-            let variant_count = sema.type_reflection_variant_count(ti)
+            let variant_count = sema.type_reflection_variant_count(ti_i32)
             let type_sym = sema.get_type_d0(ti as TypeId)
             for vi in 0..variant_count:
-                let variant_sym = sema.type_reflection_variant_name(ti, vi)
+                let variant_sym = sema.type_reflection_variant_name(ti_i32, vi)
                 let qualified = sema.pool_resolve(type_sym) ++ "." ++ sema.pool_resolve(variant_sym)
                 let qualified_sym = sema.pool_lookup_symbol(qualified)
                 if qualified_sym == 0 or not sema.variant_lookup.contains(qualified_sym):

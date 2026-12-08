@@ -90,7 +90,7 @@ fn is_block_keyword(tag: i32) -> bool:
     if tag == TokenKind.TK_KW_UNSAFE: return true
     false
 
-fn next_is_newline_or_eof(tokens: &TokenList, pos: i32, count: i32) -> bool:
+fn next_is_newline_or_eof(tokens: &TokenList, pos: i32, count: isize) -> bool:
     var j = pos + 1
     while j < count:
         let t = tokens.get_tag(j)
@@ -100,7 +100,7 @@ fn next_is_newline_or_eof(tokens: &TokenList, pos: i32, count: i32) -> bool:
         return t == TokenKind.TK_NEWLINE or t == TokenKind.TK_SEMICOLON or t == TokenKind.TK_EOF
     true
 
-fn inline_brace_body_single_expr(tokens: &TokenList, pos: i32, count: i32) -> bool:
+fn inline_brace_body_single_expr(tokens: &TokenList, pos: i32, count: isize) -> bool:
     // pos is at an inline {. Convertible to `: expr` only when the matching
     // } sits on the same line and the body is one expression (§29.13:
     // multi-statement braced bodies keep their multi-line conversion path).
@@ -124,7 +124,7 @@ fn inline_brace_body_single_expr(tokens: &TokenList, pos: i32, count: i32) -> bo
         j = j + 1
     false
 
-fn inline_colon_body_convertible(tokens: &TokenList, pos: i32, count: i32) -> bool:
+fn inline_colon_body_convertible(tokens: &TokenList, pos: i32, count: isize) -> bool:
     // pos is at an inline block-introducing :. Convertible to `{ expr }`
     // only when the rest of the line is one expression — a top-level ;
     // is the semicolon-split form, and flushing a } at the ; would strand

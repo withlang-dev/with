@@ -100,7 +100,7 @@ unsafe fn jsmn_fill_token(tokens: *mut JsonToken, idx: i32, tok_type: i32, start
     tok.end = end
     tok.size = 0
 
-unsafe fn jsmn_parse_primitive(parser: *mut JsonParser, js: &str, len: i32, tokens: *mut JsonToken, num_tokens: i32) -> i32:
+unsafe fn jsmn_parse_primitive(parser: *mut JsonParser, js: &str, len: isize, tokens: *mut JsonToken, num_tokens: i32) -> i32:
     let start = parser.pos
     while parser.pos < len:
         let c = js[parser.pos] as i32
@@ -121,7 +121,7 @@ unsafe fn jsmn_parse_primitive(parser: *mut JsonParser, js: &str, len: i32, toke
     parser.pos = parser.pos - 1
     0
 
-unsafe fn jsmn_parse_string(parser: *mut JsonParser, js: &str, len: i32, tokens: *mut JsonToken, num_tokens: i32) -> i32:
+unsafe fn jsmn_parse_string(parser: *mut JsonParser, js: &str, len: isize, tokens: *mut JsonToken, num_tokens: i32) -> i32:
     let start = parser.pos
     parser.pos = parser.pos + 1
     while parser.pos < len:
@@ -161,7 +161,7 @@ unsafe fn jsmn_parse_string(parser: *mut JsonParser, js: &str, len: i32, tokens:
     parser.pos = start
     -3
 
-unsafe fn jsmn_parse(parser: *mut JsonParser, js: &str, len: i32, tokens: *mut JsonToken, num_tokens: i32) -> i32:
+unsafe fn jsmn_parse(parser: *mut JsonParser, js: &str, len: isize, tokens: *mut JsonToken, num_tokens: i32) -> i32:
     var count = parser.toknext
     while parser.pos < len:
         let c = js[parser.pos] as i32
@@ -240,7 +240,7 @@ unsafe fn jsmn_parse(parser: *mut JsonParser, js: &str, len: i32, tokens: *mut J
 
 fn lsp_json_parse(js: &str, tokens: *mut JsonToken, num_tokens: i32) -> i32:
     let parser = JsonParser { pos: 0, toknext: 0, toksuper: -1 }
-    unsafe { jsmn_parse(&raw mut parser as *mut JsonParser, js, js.len() as i32, tokens, num_tokens) }
+    unsafe { jsmn_parse(&raw mut parser as *mut JsonParser, js, js.len(), tokens, num_tokens) }
 
 fn json_tok_str(js: &str, tokens: *mut JsonToken, idx: i32) -> str:
     if idx < 0:
@@ -825,7 +825,7 @@ fn lsp_format_local_hover(b: &LspLocalBinding) -> str:
         return kw ++ b.name ++ ": " ++ b.type_str
     b.name ++ ": " ++ b.type_str
 
-fn lsp_find_local_binding_at(bindings: &List[LspLocalBinding], offset: i32, token_text: &str) -> isize:
+fn lsp_find_local_binding_at(bindings: &List[LspLocalBinding], offset: isize, token_text: &str) -> isize:
     // 1. Direct hover on the binding's own identifier token.
     var idx: isize = 0
     for b in bindings:
@@ -938,10 +938,10 @@ impl LspDocument:
         cache_valid = true
 
     // Find the type of an expression at a byte offset using the slow tier.
-    fn type_at_offset(offset: i32) -> str:
+    fn type_at_offset(offset: isize) -> str:
         if not cache_valid:
             return ""
-        let opt = cached_type_at.get(offset)
+        let opt = cached_type_at.get(offset as i32)
         if opt.is_some():
             return "" ++ opt.unwrap()
         ""
@@ -1054,18 +1054,18 @@ fn lsp_offset_to_col(text: &str, offset: i32):
         i = i + 1
     col
 
-fn lsp_line_col_to_offset(text: &str, line: i32, col: i32) -> i32:
+fn lsp_line_col_to_offset(text: &str, line: i32, col: i32) -> isize:
     var cur_line = 0
     var cur_col = 0
     for i in 0..text.len():
         if cur_line == line and cur_col == col:
-            return i as i32
+            return i
         if text[i] == 10:
             cur_line = cur_line + 1
             cur_col = 0
         else:
             cur_col = cur_col + 1
-    text.len() as i32
+    text.len()
 
 // ── Diagnostics ──────────────────────────────────────────────
 
@@ -1336,7 +1336,7 @@ impl LspState:
 
     // ── Dot completion ───────────────────────────────────────────
 
-    fn dot_completion(id: i32, uri: &str, text: &str, offset: i32, dot_pos: i32):
+    fn dot_completion(id: i32, uri: &str, text: &str, offset: isize, dot_pos: isize):
         // Find the receiver identifier before the dot
         let recv_end = dot_pos
         var recv_start = recv_end - 1
@@ -1479,7 +1479,7 @@ impl LspState:
 fn lsp_is_ident_char(ch: i32) -> bool:
     (ch >= 97 and ch <= 122) or (ch >= 65 and ch <= 90) or (ch >= 48 and ch <= 57) or ch == 95
 
-fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str, offset: i32) -> str:
+fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str, offset: isize) -> str:
     // Find the enclosing function, then look for:
     // 1. Parameter with type annotation: fn foo(x: MyType) → "MyType"
     // 2. Let binding with type annotation: let x: MyType = ... → "MyType"
@@ -1739,7 +1739,7 @@ fn lsp_parse_file(text: &str) -> LspParseResult:
     let pool = lsp_parse_with_intern(text, intern)
     LspParseResult { pool, intern }
 
-fn lsp_find_enclosing_fn(pool: &AstPool, offset: i32):
+fn lsp_find_enclosing_fn(pool: &AstPool, offset: isize):
     // Find the function whose span contains the cursor. Use the start of
     // the NEXT declaration as the upper bound, not get_end — the parser's
     // end span may not cover trailing blank lines inside the function.
@@ -1781,7 +1781,7 @@ fn lsp_collect_fn_params(pool: &AstPool, intern: &InternPool, fn_node: NodeId) -
                 names.push(with_str_clone_ref(pname))
     names
 
-fn lsp_collect_bindings_rec(pool: &AstPool, intern: &InternPool, node: i32, offset: i32) -> List[str]:
+fn lsp_collect_bindings_rec(pool: &AstPool, intern: &InternPool, node: i32, offset: isize) -> List[str]:
     let empty: List[str] = []
     if node == 0:
         return empty

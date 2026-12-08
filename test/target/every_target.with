@@ -27,6 +27,24 @@ fn family() -> i32:
 fn libc_values() -> i64:
     (libc.EAGAIN + libc.EWOULDBLOCK + libc.CLOCKS_PER_SEC + libc.LC_CTYPE) as i64 + (libc.RLIM_INFINITY % 7) as i64 + (libc.ULONG_MAX % 7) as i64
 
+// #2220 (D114): a comptime List of structs with pointer-width (`isize`) and
+// fixed-width fields reversed through the evaluator arena and embedded under
+// the target's layout.
+type TargetEntry {
+    tag: str,
+    width: isize,
+    value: i64,
+}
+
+fn build_target_entries() -> List[TargetEntry]:
+    var entries: List[TargetEntry] = List.new()
+    entries.push(TargetEntry { tag: "a", width: 1, value: 100 })
+    entries.push(TargetEntry { tag: "b", width: 2, value: 200 })
+    entries.reverse()
+    entries
+
+const TARGET_ENTRIES: List[TargetEntry] = comptime: build_target_entries()
+
 fn main:
     let os: OsKind = Target.os
-    print(f"{NEWLINE.len()} {family()} {os == .Wasi} {libc_values()}")
+    print(f"{NEWLINE.len()} {family()} {os == .Wasi} {libc_values()} {TARGET_ENTRIES.len()} {TARGET_ENTRIES[0].tag} {TARGET_ENTRIES[0].width} {TARGET_ENTRIES[0].value}")

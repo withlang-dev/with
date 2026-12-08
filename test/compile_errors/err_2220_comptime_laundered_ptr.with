@@ -1,0 +1,15 @@
+//! expect-check-fail: xor
+
+// #2220: provenance-tagged integer arithmetic other than adding/subtracting an
+// offset yields a poisoned value that can be neither dereferenced nor embedded,
+// refused naming the operation.
+fn launder_ptr() -> i32:
+    let xs: List[i32] = [42, 99]
+    let p = xs.as_ptr() as i64
+    let laundered = (p ^ 1) ^ 1
+    unsafe { *(laundered as *const i32) }
+
+const BAD: i32 = comptime launder_ptr()
+
+fn main:
+    print(f"{BAD}")

@@ -80,8 +80,8 @@ impl Codegen:
             had_error = 1
             codegen_error_detail = "missing LLVM intrinsic " ++ name
             return 0
-        let fn_val = wl_get_intrinsic_decl(llmod, id, list_data_i64(overloads), overloads.len() as i32)
-        let fn_ty = wl_intrinsic_get_type(context, id, list_data_i64(overloads), overloads.len() as i32)
+        let fn_val = wl_get_intrinsic_decl(llmod, id, list_data_i64(overloads), overloads.len())
+        let fn_ty = wl_intrinsic_get_type(context, id, list_data_i64(overloads), overloads.len())
         wl_build_call(builder, fn_ty, fn_val, list_data_i64(args), args.len())
 
     // Whether any lane of a `<N x i1>` is set, as an i1.

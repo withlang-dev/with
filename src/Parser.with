@@ -98,7 +98,7 @@ type Parser ephemeral {
     pending_after: i32,
     pending_bench: i32,
     pending_derive_start: i32,
-    pending_derive_count: i32,
+    pending_derive_count: isize,
     pending_sealed: i32,
     pending_flags: i32,
     pending_specified: i32,
@@ -1029,7 +1029,7 @@ impl Parser:
         // Store derive traits in extra array
         if derive_syms.len() > 0:
             pending_derive_start = pool.extra_len()
-            pending_derive_count = derive_syms.len() as i32
+            pending_derive_count = derive_syms.len()
             for derive_sym in derive_syms:
                 pool.add_extra(derive_sym)
 
@@ -2235,7 +2235,7 @@ impl Parser:
             emit_error("@[repr(packed(N))] caps the alignment of a struct's fields; it applies to a struct declaration (§16.4)")
         parse_type_with_clause()
         if pending_derive_count > 0:
-            pool.add_type_meta(node, pending_derive_start, pending_derive_count)
+            pool.add_type_meta(node, pending_derive_start, pending_derive_count as i32)
         pending_derive_start = 0
         pending_derive_count = 0
         if pending_must_use != 0:
@@ -3281,7 +3281,7 @@ impl Parser:
             if peek() == TokenKind.TK_KW_TYPE:
                 advance()
                 let at_name = expect_ident()
-                let bound_start = assoc_bounds_flat.len() as i32
+                let bound_start = assoc_bounds_flat.len()
                 var bound_count: i32 = 0
                 if peek() == TokenKind.TK_COLON:
                     advance()
@@ -3399,8 +3399,8 @@ impl Parser:
         // Type params: count and start index into extra pool
         pool.add_extra(trait_tp_count)
         pool.add_extra(trait_tp_start)
-        let assoc_count = assoc_names.len() as i32
-        pool.add_extra(assoc_count)
+        let assoc_count = assoc_names.len()
+        pool.add_extra(assoc_count as i32)
         for ai in 0..assoc_count:
             pool.add_extra(assoc_names[ai])
             let bound_start = assoc_bound_starts[ai]
@@ -3418,8 +3418,8 @@ impl Parser:
                     pool.add_type_bound_args(extra_idx, b_args)
             pool.add_extra(assoc_default_types[ai])
 
-        let method_count = method_names.len() as i32
-        pool.add_extra(method_count)
+        let method_count = method_names.len()
+        pool.add_extra(method_count as i32)
         for mi in 0..method_count:
             pool.add_extra(method_names[mi])
             pool.add_extra(method_flags[mi])
@@ -3523,7 +3523,7 @@ impl Parser:
         var type_name: i32 = 0
         var target_type_node = 0 as NodeId
         var trait_arg_extra_start: i32 = 0
-        var trait_arg_count: i32 = 0
+        var trait_arg_count: isize = 0
 
         if peek() == TokenKind.TK_AMPERSAND:
             let (vname, vnode) = parse_impl_target_after_for()
@@ -3559,7 +3559,7 @@ impl Parser:
                 trait_arg_extra_start = pool.extra_len()
                 for ta in trait_args:
                     pool.add_extra(ta)
-                trait_arg_count = trait_args.len() as i32
+                trait_arg_count = trait_args.len()
                 if peek() == TokenKind.TK_KW_FOR:
                     advance()
                     trait_name = first_name
@@ -3573,7 +3573,7 @@ impl Parser:
                     // is the TARGET type, not a trait. The bracket args (already in extra at
                     // trait_arg_extra_start) become the target type's generic arguments.
                     type_name = first_name
-                    target_type_node = pool.add_node(NodeKind.NK_TYPE_GENERIC, start, prev_end(), first_name, trait_arg_extra_start, trait_arg_count)
+                    target_type_node = pool.add_node(NodeKind.NK_TYPE_GENERIC, start, prev_end(), first_name, trait_arg_extra_start, trait_arg_count as i32)
                     trait_arg_extra_start = 0
                     trait_arg_count = 0
             else if peek() == TokenKind.TK_KW_FOR:
@@ -3789,8 +3789,8 @@ impl Parser:
             expect(TokenKind.TK_R_BRACE)
         // Emit impl_decl node. Store assoc types + method_count in extra.
         let impl_extra = pool.extra_len()
-        let impl_assoc_count = impl_assoc_names.len() as i32
-        pool.add_extra(impl_assoc_count)
+        let impl_assoc_count = impl_assoc_names.len()
+        pool.add_extra(impl_assoc_count as i32)
         for iai in 0..impl_assoc_count:
             pool.add_extra(impl_assoc_names[iai])
             pool.add_extra(impl_assoc_types[iai])
@@ -3812,7 +3812,7 @@ impl Parser:
 
         // Store impl trait type args if present (e.g., impl Iterable[i32] for Type)
         if trait_arg_count > 0:
-            pool.add_impl_trait_type_args(impl_node, trait_arg_extra_start, trait_arg_count)
+            pool.add_impl_trait_type_args(impl_node, trait_arg_extra_start, trait_arg_count as i32)
 
     // ── Expression parsing ───────────────────────────────────────────
 
@@ -4679,12 +4679,12 @@ impl Parser:
                 return pool.add_node(NodeKind.NK_CONTRACT_RESOURCE, start, prev_end(), name, extra_start, hcount) as i32
             let extra_start = pool.extra_len()
             pool.add_extra(repr as i32)
-            var total_clauses = clauses.len() as i32
+            var total_clauses = clauses.len()
             if extends_clause != 0:
                 pool.add_extra(extends_clause)
                 total_clauses += 1
             for clause in clauses: pool.add_extra(clause)
-            return pool.add_node(NodeKind.NK_CONTRACT_RESOURCE, start, facade_item_end(head_end, clauses), name, extra_start, total_clauses) as i32
+            return pool.add_node(NodeKind.NK_CONTRACT_RESOURCE, start, facade_item_end(head_end, clauses), name, extra_start, total_clauses as i32) as i32
         if current_ident_is("message"):
             // D216: `message Name wraps CRecord`, a polled tagged message. It
             // has no producer-and-drop lifecycle, so it is its own item.
@@ -6219,7 +6219,7 @@ impl Parser:
 
         // Phase 2: Write all segment records contiguously to extra pool.
         let extra_start = pool.extra_len()
-        let seg_count = seg_kinds.len() as i32
+        let seg_count = seg_kinds.len()
         for si in 0..seg_count:
             let kind = seg_kinds[si]
             if kind == FStringSegmentKind.LITERAL:
@@ -6230,7 +6230,7 @@ impl Parser:
                 pool.add_extra(seg_data1[si])
                 pool.add_extra(seg_data2[si])
 
-        let node = pool.add_node(NodeKind.NK_FSTRING, start, end, seg_count, extra_start, 0)
+        let node = pool.add_node(NodeKind.NK_FSTRING, start, end, seg_count as i32, extra_start, 0)
         parse_postfix(node)
 
 fn interp_brace_char(code: i32):
@@ -6532,7 +6532,7 @@ impl Parser:
         let text = source.slice(start, end)
         var raw = ""
         if text.len() >= 3:
-            raw = text.slice(2, text.len() as i64 - 1)
+            raw = text.slice(2, text.len() - 1)
         // §29.7 / §15.3: c"..." allows raw \x00..\xFF bytes plus \u{H...} and standard escapes.
         let esc_err = ast_validate_string_literal(raw, false, true, false)
         if esc_err.len() > 0:
@@ -6579,7 +6579,7 @@ fn char_literal_value(text: str) -> i32:
 fn strip_string_token_text(text: &str) -> str:
     // f"..." → content between f" and closing "
     if text.len() >= 3 and text[0] == 102 and text[1] == 34:  // f"
-        return text.slice(2, text.len() as i64 - 1)
+        return text.slice(2, text.len() - 1)
     if text.len() >= 2 and text[0] == 114:  // r
         var i = 1
         while i < text.len() and text[i] == 35:  // #
@@ -6593,7 +6593,7 @@ fn strip_string_token_text(text: &str) -> str:
                 return text.slice(content_start, end_q)
 
     if text.len() >= 6 and text.starts_with("\"\"\""):
-        var content = text.slice(3, text.len() as i64 - 3)
+        var content = text.slice(3, text.len() - 3)
         if content.len() > 0 and content[0] == 10:
             content = content.slice(1, content.len())
         if content.len() > 0 and content[(content.len() - 1)] == 10:
@@ -6601,7 +6601,7 @@ fn strip_string_token_text(text: &str) -> str:
         return dedent_multiline(content)
 
     if text.len() >= 2:
-        return text.slice(1, text.len() as i64 - 1)
+        return text.slice(1, text.len() - 1)
     ""
 
 fn lexed_text_opens_string(text: &str):
@@ -6841,7 +6841,7 @@ impl Parser:
         skip_newlines()
         expect(TokenKind.TK_R_PAREN)
         suppress_brace = saved_suppress_brace
-        let arg_count = args.len() as i32
+        let arg_count = args.len()
         var placeholder_count = 0
         for ai in 0..arg_count:
             let arg = args[ai]
@@ -6866,9 +6866,9 @@ impl Parser:
             pool.add_extra(arg as i32)
         for ai in 0..arg_count:
             if not it_args.contains(args[ai]): continue
-            pool.set_implicit_it_slot(args[ai], extra_start + ai)
+            pool.set_implicit_it_slot(args[ai], (extra_start + ai) as i32)
             it_args_unparented.push(args[ai])
-        let call_node = pool.add_node(NodeKind.NK_CALL, pool.get_start(callee as NodeId), prev_end(), callee, extra_start, arg_count)
+        let call_node = pool.add_node(NodeKind.NK_CALL, pool.get_start(callee as NodeId), prev_end(), callee, extra_start, arg_count as i32)
 
         // Store named argument info if any
         if has_named != 0:
@@ -6884,11 +6884,11 @@ impl Parser:
             return poisoned_expr()
 
         let param_start = pool.extra_len()
-        let param_count = partial_param_syms.len() as i32
+        let param_count = partial_param_syms.len()
         for pi in 0..param_count:
             pool.add_extra(partial_param_syms[pi])
             pool.add_extra(0)
-        pool.add_node(NodeKind.NK_CLOSURE, pool.get_start(callee as NodeId), prev_end(), call_node, param_start, param_count)
+        pool.add_node(NodeKind.NK_CLOSURE, pool.get_start(callee as NodeId), prev_end(), call_node, param_start, param_count as i32)
 
     mut fn parse_dot(lhs: i32) -> NodeId:
         advance()  // consume .
@@ -7252,10 +7252,10 @@ impl Parser:
                     skip_newlines()
             expect(TokenKind.TK_R_PAREN)
         let extra_start = pool.extra_len()
-        let arg_count = args.len() as i32
+        let arg_count = args.len()
         pool.add_extra(has_call)
         if has_call != 0:
-            pool.add_extra(arg_count)
+            pool.add_extra(arg_count as i32)
             for ai in 0..arg_count:
                 pool.add_extra(args[ai])
         pool.add_node(NodeKind.NK_OPTIONAL_CHAIN, pool.get_start(lhs as NodeId), prev_end(), lhs, member, extra_start)
@@ -7290,10 +7290,10 @@ impl Parser:
             skip_newlines()
             expect(TokenKind.TK_R_PAREN)
         let extra_start = pool.extra_len()
-        let arg_count = args.len() as i32
+        let arg_count = args.len()
         for ai in 0..arg_count:
             pool.add_extra(args[ai])
-        pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, start, prev_end(), sym, extra_start, arg_count)
+        pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, start, prev_end(), sym, extra_start, arg_count as i32)
 
     // ── Grouped / tuple ──────────────────────────────────────────────
 
@@ -8296,8 +8296,8 @@ impl Parser:
         if not inline_match and not skip_to_indented_body():
             return poisoned_expr()
         let arm_count = if inline_match: parse_inline_match_arms() else: parse_match_arms()
-        let extra_start = if arm_count > 0: pool.extra_len() - arm_count else: pool.extra_len()
-        pool.add_node(NodeKind.NK_MATCH, start, prev_end(), subject, extra_start, arm_count)
+        let extra_start = pool.extra_len() - arm_count
+        pool.add_node(NodeKind.NK_MATCH, start, prev_end(), subject, extra_start as i32, arm_count as i32)
 
     mut fn parse_match_expr() -> NodeId:
         let start = current_start()
@@ -8352,7 +8352,7 @@ impl Parser:
         let body = if inline or peek() == TokenKind.TK_L_BRACE: parse_expr() else: parse_block_or_expr()
         pool.add_node(NodeKind.NK_MATCH_ARM, arm_start, prev_end(), pattern, body, guard)
 
-    mut fn parse_match_arms() -> i32:
+    mut fn parse_match_arms() -> isize:
         let arms = []
         var arm_col: i32 = -1
         let saved_block_indent = block_indent
@@ -8390,9 +8390,9 @@ impl Parser:
         block_indent = saved_block_indent
         for arm in arms:
             pool.add_extra(arm)
-        arms.len() as i32
+        arms.len()
 
-    mut fn parse_inline_match_arms() -> i32:
+    mut fn parse_inline_match_arms() -> isize:
         let arms = []
         skip_newlines()
         while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
@@ -8411,7 +8411,7 @@ impl Parser:
             emit_error("expected '}' to close inline match")
         for arm in arms:
             pool.add_extra(arm)
-        arms.len() as i32
+        arms.len()
 
     fn is_arm_token(t: i32) -> bool:
         t == TokenKind.TK_IDENT or t == TokenKind.TK_INT_LIT or t == TokenKind.TK_CHAR_LIT or t == TokenKind.TK_DOT_IDENT or t == TokenKind.TK_TRUE or t == TokenKind.TK_FALSE or t == TokenKind.TK_STRING_LIT or t == TokenKind.TK_REGEX_LIT or t == TokenKind.TK_MINUS or t == TokenKind.TK_L_BRACKET or t == TokenKind.TK_L_PAREN or t == TokenKind.TK_L_BRACE or t == TokenKind.TK_KW_IN
@@ -8431,10 +8431,10 @@ impl Parser:
             skip_newlines()
             or_patterns.push(parse_pattern() as i32)
         let or_start = pool.extra_len()
-        let or_count = or_patterns.len() as i32
+        let or_count = or_patterns.len()
         for oi in 0..or_count:
             pool.add_extra(or_patterns[oi])
-        pool.add_node(NodeKind.NK_PAT_OR, start, prev_end(), or_start, or_count, 0)
+        pool.add_node(NodeKind.NK_PAT_OR, start, prev_end(), or_start, or_count as i32, 0)
 
     // The value of the integer or char literal token at the cursor, consumed.
     mut fn pattern_int_value() -> i64:
@@ -8445,7 +8445,7 @@ impl Parser:
 
     // Parses an optional `(pat, pat, ...)` variant payload pattern list and writes
     // the pattern nodes to `pool.extra`. Returns `(extra_start, count)` or `(0, 0)`.
-    mut fn parse_variant_payload_patterns() -> (i32, i32):
+    mut fn parse_variant_payload_patterns() -> (i32, isize):
         if peek() != TokenKind.TK_L_PAREN: return (0, 0)
         advance()
         skip_newlines()
@@ -8461,7 +8461,7 @@ impl Parser:
         let extra_start = pool.extra_len()
         for pat in payload_patterns:
             pool.add_extra(pat)
-        (extra_start, payload_patterns.len() as i32)
+        (extra_start, payload_patterns.len())
 
     mut fn parse_pattern() -> NodeId:
         let start = current_start()
@@ -8573,13 +8573,13 @@ impl Parser:
                     variant_name = intern.intern(dot_text) as i32
                     advance()
                 let (extra_start, binding_count) = parse_variant_payload_patterns()
-                let pat = pool.add_node(NodeKind.NK_PAT_VARIANT, start, prev_end(), variant_name, extra_start, binding_count)
+                let pat = pool.add_node(NodeKind.NK_PAT_VARIANT, start, prev_end(), variant_name, extra_start, binding_count as i32)
                 pool.add_pattern_qualifier(pat, name)
                 return pat
             // Variant with payload
             if peek() == TokenKind.TK_L_PAREN:
                 let (extra_start, binding_count) = parse_variant_payload_patterns()
-                return pool.add_node(NodeKind.NK_PAT_VARIANT, start, prev_end(), name, extra_start, binding_count)
+                return pool.add_node(NodeKind.NK_PAT_VARIANT, start, prev_end(), name, extra_start, binding_count as i32)
             // Uppercase = unit variant
             if name_str.len() > 0 and name_str[0] >= 'A' and name_str[0] <= 'Z':
                 if peek() == TokenKind.TK_L_BRACE:
@@ -8604,7 +8604,7 @@ impl Parser:
             let name = intern.intern(text)
             advance()
             let (extra_start, binding_count) = parse_variant_payload_patterns()
-            return pool.add_node(NodeKind.NK_PAT_ENUM_SHORTHAND, start, prev_end(), name, extra_start, binding_count)
+            return pool.add_node(NodeKind.NK_PAT_ENUM_SHORTHAND, start, prev_end(), name, extra_start, binding_count as i32)
 
         if t == TokenKind.TK_L_PAREN:
             advance()
@@ -8627,12 +8627,12 @@ impl Parser:
             skip_newlines()
             expect(TokenKind.TK_R_PAREN)
             let extra_start = pool.extra_len()
-            let count = tuple_patterns.len() as i32
+            let count = tuple_patterns.len()
             if count == 1 and not saw_comma:
                 return tuple_patterns[0] as NodeId
             for ti in 0..count:
                 pool.add_extra(tuple_patterns[ti])
-            return pool.add_node(NodeKind.NK_PAT_TUPLE, start, prev_end(), extra_start, count, 0)
+            return pool.add_node(NodeKind.NK_PAT_TUPLE, start, prev_end(), extra_start, count as i32, 0)
 
         if t == TokenKind.TK_L_BRACE:
             return parse_struct_pattern(0, start)
@@ -8683,10 +8683,10 @@ impl Parser:
         expect(TokenKind.TK_R_BRACE)
         let extra_start = pool.extra_len()
         pool.add_extra(has_rest)
-        let field_count = field_entries.len() as i32 / 2
+        let field_count = field_entries.len() / 2
         for field_entrie in field_entries:
             pool.add_extra(field_entrie)
-        pool.add_node(NodeKind.NK_PAT_STRUCT, start, prev_end(), type_name, extra_start, field_count)
+        pool.add_node(NodeKind.NK_PAT_STRUCT, start, prev_end(), type_name, extra_start, field_count as i32)
 
     mut fn parse_slice_pattern(start: i32) -> NodeId:
         advance()  // consume [
@@ -9017,9 +9017,9 @@ impl Parser:
         let extra_start = pool.extra_len()
         for stmt in stmts:
             pool.add_extra(stmt)
-        let stmt_count = stmts.len() as i32
+        let stmt_count = stmts.len()
         let first = if stmt_count > 0: stmts[0] else: last_expr as i32
-        pool.add_node(NodeKind.NK_BLOCK, pool.get_start(first as NodeId), pool.get_end(last_expr), extra_start, stmt_count, last_expr)
+        pool.add_node(NodeKind.NK_BLOCK, pool.get_start(first as NodeId), pool.get_end(last_expr), extra_start, stmt_count as i32, last_expr)
 
     // A statement whose effect belongs to its enclosing scope: a binding
     // (`let`, `var`, `const`, a pattern `let`, `let ... else`) or a `defer` /
@@ -9106,7 +9106,7 @@ impl Parser:
                             skip_newlines()
 
                         expect(TokenKind.TK_R_BRACKET)
-                        let clause_count = patterns.len() as i32
+                        let clause_count = patterns.len()
                         let comp_extra_start = pool.extra_len()
                         pool.add_extra(first as i32)
                         pool.add_extra(value_expr as i32)
@@ -9114,7 +9114,7 @@ impl Parser:
                             pool.add_extra(patterns[ci])
                             pool.add_extra(iterables[ci])
                             pool.add_extra(if ci == clause_count - 1: filter as i32 else: 0)
-                        let map_comp_node = pool.add_node(NodeKind.NK_MAP_COMPREHENSION, start, prev_end(), comp_extra_start, clause_count, 0)
+                        let map_comp_node = pool.add_node(NodeKind.NK_MAP_COMPREHENSION, start, prev_end(), comp_extra_start, clause_count as i32, 0)
                         for pci in 0..clause_count:
                             pool.mark_pattern_binding(map_comp_node, patterns[pci])
                         return map_comp_node
@@ -9129,12 +9129,12 @@ impl Parser:
                     keys.push(parse_expr() as i32)
                     skip_newlines()
                 expect(TokenKind.TK_R_BRACKET)
-                let pair_count = keys.len() as i32
+                let pair_count = keys.len()
                 let map_extra_start = pool.extra_len()
                 for mi in 0..pair_count:
                     pool.add_extra(keys[mi])
                     pool.add_extra(values[mi])
-                return pool.add_node(NodeKind.NK_MAP_LIT, start, prev_end(), map_extra_start, pair_count, 0)
+                return pool.add_node(NodeKind.NK_MAP_LIT, start, prev_end(), map_extra_start, pair_count as i32, 0)
 
             // Array fill: [value; N], and D119's `[value; 2, 3]`, which is
             // `[[value; 3]; 2]`: the fills nest from the last dimension out.
@@ -9183,13 +9183,13 @@ impl Parser:
                     filters.push(clause_filter as i32)
 
                 expect(TokenKind.TK_R_BRACKET)
-                let clause_count = patterns.len() as i32
+                let clause_count = patterns.len()
                 let extra_start = pool.extra_len()
                 for ci in 0..clause_count:
                     pool.add_extra(patterns[ci])
                     pool.add_extra(iterables[ci])
                     pool.add_extra(filters[ci])
-                let arr_comp_node = pool.add_node(NodeKind.NK_ARRAY_COMPREHENSION, start, prev_end(), first, extra_start, clause_count)
+                let arr_comp_node = pool.add_node(NodeKind.NK_ARRAY_COMPREHENSION, start, prev_end(), first, extra_start, clause_count as i32)
                 for pci in 0..clause_count:
                     pool.mark_pattern_binding(arr_comp_node, patterns[pci])
                 // D185 (§13.6a): over an Option or Result first clause the
@@ -9228,10 +9228,10 @@ impl Parser:
 
         expect(TokenKind.TK_R_BRACKET)
         let extra_start = pool.extra_len()
-        let count = elems.len() as i32
+        let count = elems.len()
         for ei in 0..count:
             pool.add_extra(elems[ei])
-        pool.add_node(NodeKind.NK_ARRAY_LIT, start, prev_end(), extra_start, count, 0)
+        pool.add_node(NodeKind.NK_ARRAY_LIT, start, prev_end(), extra_start, count as i32, 0)
 
     // ── Closure ──────────────────────────────────────────────────────
 
@@ -10168,16 +10168,16 @@ impl Parser:
 
     mut fn emit_pending_comptime_with_params() -> i32:
         let pattern_start = pool.fn_param_patterns_len()
-        let count = pending_comptime_with_names.len() as i32
+        let count = pending_comptime_with_names.len()
         for ci in 0..count:
             pool.add_extra(pending_comptime_with_names[ci])
             pool.add_extra(pending_comptime_with_types[ci])
             pool.add_extra(0)
             pool.add_fn_param_pattern_value(0 as NodeId)
         last_param_pattern_start = pattern_start
-        last_param_pattern_count = count
-        last_param_required_count = count
-        count
+        last_param_pattern_count = count as i32
+        last_param_required_count = count as i32
+        count as i32
 
     mut fn parse_one_param() -> i32:
         let param_flags = parse_param_attrs()
@@ -10333,8 +10333,9 @@ impl Parser:
             advance()
         // Now write to extra pool: [type_param, bound_count, bounds...]*
         last_where_start = pool.extra_len()
-        last_where_count = wp_syms.len() as i32
-        for wi in 0..last_where_count:
+        let where_count = wp_syms.len()
+        last_where_count = where_count as i32
+        for wi in 0..where_count:
             pool.add_extra(wp_syms[wi])
             let bc = wp_bound_counts[wi]
             pool.add_extra(bc)

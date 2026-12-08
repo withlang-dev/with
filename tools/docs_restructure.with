@@ -289,7 +289,7 @@ fn read_lines(path: &str) -> List[str]:
     for line in text.split("\n"): out.push(line.clone())
     out
 
-fn push_range(dst: List[str], src: &List[str], from: i32, to: i32) -> List[str]:
+fn push_range(dst: List[str], src: &List[str], from: isize, to: isize) -> List[str]:
     var out = dst
     for i in from..to: out.push(src[i].clone())
     out
@@ -302,7 +302,7 @@ fn rfind_byte(text: &str, c: i32) -> i32:
 
 // Index of the next heading line at or after `from` that is outside a code fence
 // (fence state is tracked from `start`), or `end`.
-fn next_heading(lines: &List[str], start: i32, from: i32, end: i32) -> i32:
+fn next_heading(lines: &List[str], start: isize, from: isize, end: isize) -> isize:
     var fence = false
     for i in start..end:
         if is_fence(lines[i]): fence = not fence
@@ -318,10 +318,10 @@ fn split_spec:
     let chapters = parse_pairs(chapter_table())
     let sections = parse_pairs(section_table())
     let lines = read_lines("docs/with-specification.md")
-    let n = lines.len() as i32
+    let n = lines.len()
 
     // Front matter: everything before `# Part I`.
-    var part_start: i32 = -1
+    var part_start: isize = -1
     for i in 0..n:
         if lines[i].starts_with("# Part I "):
             part_start = i
@@ -336,7 +336,7 @@ fn split_spec:
     // Walk the parts and chapters.
     var i = part_start
     var fence = false
-    var chapter_start: i32 = -1
+    var chapter_start: isize = -1
     var chapter_id_now = ""
     var pending_part = ""
     while i <= n:
@@ -369,12 +369,12 @@ fn split_spec:
     assert(remove_file("docs/with-specification.md").is_ok())
     print("split-spec: wrote docs/spec/README.md and the chapter files")
 
-fn part_line_index(lines: &List[str], heading: &str, from: i32, to: i32) -> i32:
+fn part_line_index(lines: &List[str], heading: &str, from: isize, to: isize) -> isize:
     for i in from..to:
         if lines[i] == heading: return i
     -1
 
-fn emit_chapter(lines: &List[str], start: i32, end: i32, id: &str, chapters: &List[Pair], sections: &List[Pair], toc: List[str]) -> List[str]:
+fn emit_chapter(lines: &List[str], start: isize, end: isize, id: &str, chapters: &List[Pair], sections: &List[Pair], toc: List[str]) -> List[str]:
     var readme = toc
     let file = lookup(chapters, id)
     if file.len() == 0:
@@ -462,7 +462,7 @@ fn inline_chapter(path: &str, acc: List[str]) -> List[str]:
         if sfile.len() > 0:
             let sec = read_lines("docs/spec/" ++ sfile)
             out.push("##" ++ sec[0])
-            out = push_range(out, sec, 1, sec.len() as i32)
+            out = push_range(out, sec, 1, sec.len())
             if sec.len() > 1 and sec[sec.len() - 1].len() == 0 and i + 1 < lines.len() and lines[i + 1].len() == 0: i = i + 1
         else:
             out.push(lines[i].clone())
@@ -487,7 +487,7 @@ fn report_compare(label: &str, rebuilt: &List[str], original_path: &str) -> i32:
 
 // ---------------------------------------------------------------- split-decisions
 
-fn entry_date(lines: &List[str], start: i32, end: i32) -> str:
+fn entry_date(lines: &List[str], start: isize, end: isize) -> str:
     for i in start..end:
         if lines[i].starts_with("**Date:** "): return lines[i].slice(10, 20)
     ""
@@ -501,9 +501,9 @@ fn entry_id(title: &str) -> str:
 
 fn split_decisions:
     let lines = read_lines("docs/decisions.md")
-    let n = lines.len() as i32
+    let n = lines.len()
     var readme: List[str] = List.new()
-    var first: i32 = -1
+    var first: isize = -1
     var fence = false
     for i in 0..n:
         if is_fence(lines[i]): fence = not fence
@@ -545,18 +545,18 @@ fn split_decisions:
 fn reassemble_decisions -> List[str]:
     let readme = read_lines("docs/meetings/README.md")
     var out: List[str] = List.new()
-    var idx: i32 = -1
+    var idx: isize = -1
     for i in 0..readme.len():
         if readme[i] == "## Decisions":
-            idx = i as i32
+            idx = i
             break
     assert(idx > 0)
     out = push_range(out, readme, 0, idx)
-    for i in idx..readme.len() as i32:
+    for i in idx..readme.len():
         if not readme[i].starts_with("- ["): continue
         let entry = read_lines("docs/meetings/" ++ link_target(readme[i]))
         out.push("#" ++ entry[0])
-        out = push_range(out, entry, 1, entry.len() as i32)
+        out = push_range(out, entry, 1, entry.len())
     out
 
 // ---------------------------------------------------------------- move

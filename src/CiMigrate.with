@@ -3673,11 +3673,11 @@ fn ci_migrate_writes_note_path(path: &str):
     if not g_migrate_writes_paths.contains(path):
         g_migrate_writes_paths.push(with_str_clone_ref(path))
 
-fn ci_migrate_token_text(text: &str, tokens: &TokenList, i: i32):
+fn ci_migrate_token_text(text: &str, tokens: &TokenList, i: isize):
     text.slice(tokens.get_start(i), tokens.get_end(i))
 
 // The token after a place's projections from `k` (`.f`, `.F`, `[…]`).
-fn ci_migrate_skip_place_projections(tokens: &TokenList, k0: i32):
+fn ci_migrate_skip_place_projections(tokens: &TokenList, k0: isize):
     var k = k0
     let n = tokens.len()
     while k < n:
@@ -3703,7 +3703,7 @@ fn ci_migrate_skip_place_projections(tokens: &TokenList, k0: i32):
 
 // Whether token `i` (a global's name) is taken by `&raw mut`, through
 // grouping parentheses.
-fn ci_migrate_taken_raw_mut(text: &str, tokens: &TokenList, i: i32) -> bool:
+fn ci_migrate_taken_raw_mut(text: &str, tokens: &TokenList, i: isize) -> bool:
     var j = i - 1
     while j >= 0 and tokens.get_tag(j) == TokenKind.TK_L_PAREN:
         j = j - 1

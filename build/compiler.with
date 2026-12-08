@@ -40,7 +40,7 @@ const COMPILER_SELF_ID_SLOT_WIDTH: i32 = 82
 type StackBudgetReport {
     path: str,
     format: str,
-    frame_count: i32,
+    frame_count: isize,
     max_frame: i32,
     ge_16k: i32,
     ge_64k: i32,
@@ -931,7 +931,7 @@ fn comp_stack_summarize(path: &str, format: &str, sizes: List[i32]) -> StackBudg
     StackBudgetReport {
         path: compiler_owned_text(path),
         format: compiler_owned_text(format),
-        frame_count: sizes.len() as i32,
+        frame_count: sizes.len(),
         max_frame,
         ge_16k,
         ge_64k,
