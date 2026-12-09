@@ -17220,7 +17220,7 @@ impl Sema:
             let payload_value = if get_type_kind(payload) == TypeKind.TY_REF: get_type_d0(payload) else: payload as i32
             // `&` of one (`m.get(k) ?? &-1`) views the payload's type.
             let rhs_is_literal_ref = ast.kind(rhs_node as NodeId) == NodeKind.NK_UNARY and ast.get_data0(rhs_node as NodeId) == UnaryOp.UOP_REF and expr_is_untyped_literal_arith(ast.get_data1(rhs_node as NodeId))
-            let literal_peer = if join_expected == 0 and rhs_is_num_lit and is_numeric_type(payload_value): payload_value else if rhs_is_literal_ref and payload as i32 != payload_value and is_numeric_type(payload_value): payload as i32 else: join_expected
+            let literal_peer = if join_expected == 0 and rhs_is_num_lit and is_numeric_type(payload_value): payload_value else if rhs_is_literal_ref and payload as i32 != payload_value and is_numeric_type(payload_value): payload as i32 else if join_expected == 0 and expr_is_empty_bracket_literal(rhs_node): payload_value else: join_expected
             rhs = if literal_peer != 0: check_expr_with_expected(rhs_node, literal_peer as TypeId) else: check_expr_value_context(rhs_node)
             if rhs == 0:
                 return 0
@@ -19868,9 +19868,12 @@ impl Sema:
         if scoped:
             pop_scope()
 
-    // A bare `[]`: no elements, no `[value; N]` count.
+    // A bare `[]` or `[:]`: no elements, no `[value; N]` count.
     fn expr_is_empty_bracket_literal(node: i32) -> bool:
-        node > 0 and ast.kind(node as NodeId) == NodeKind.NK_ARRAY_LIT and ast.get_data1(node as NodeId) == 0 and ast.get_data2(node as NodeId) == 0
+        if node <= 0:
+            return false
+        let k = ast.kind(node as NodeId)
+        (k == NodeKind.NK_ARRAY_LIT and ast.get_data1(node as NodeId) == 0 and ast.get_data2(node as NodeId) == 0) or (k == NodeKind.NK_MAP_LIT and ast.get_data1(node as NodeId) == 0)
 
     mut fn check_if_expr(node: i32) -> i32:
         let cond = ast.get_data0(node as NodeId)

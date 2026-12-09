@@ -1,0 +1,40 @@
+//! expect-stdout: ok
+
+use std.collections.HashMap
+
+fn ok_bytes() -> Result[List[u8], str]: Ok([1u8, 2u8, 3u8])
+fn err_bytes() -> Result[List[u8], str]: Err("nope")
+
+fn ok_strs() -> Result[List[str], str]: Ok(["a", "b"])
+fn err_strs() -> Result[List[str], str]: Err("nope")
+
+fn some_ints() -> Option[List[i32]]: Some([10, 20, 30, 40])
+fn none_ints() -> Option[List[i32]]: None
+
+fn some_map() -> Option[HashMap[str, i32]]:
+    var m: HashMap[str, i32] = [:]
+    m.insert("x", 7)
+    Some(m)
+
+fn none_map() -> Option[HashMap[str, i32]]: None
+
+fn ok_map() -> Result[HashMap[str, i32], str]:
+    var m: HashMap[str, i32] = [:]
+    m.insert("a", 1)
+    m.insert("b", 2)
+    Ok(m)
+
+fn err_map() -> Result[HashMap[str, i32], str]: Err("nope")
+
+fn main:
+    assert((ok_bytes() ?? []).len() == 3)
+    assert((err_bytes() ?? []).len() == 0)
+    assert((ok_strs() ?? []).len() == 2)
+    assert((err_strs() ?? []).len() == 0)
+    assert((some_ints() ?? []).len() == 4)
+    assert((none_ints() ?? []).len() == 0)
+    assert((some_map() ?? [:]).len() == 1)
+    assert((none_map() ?? [:]).len() == 0)
+    assert((ok_map() ?? [:]).len() == 2)
+    assert((err_map() ?? [:]).len() == 0)
+    print("ok")
