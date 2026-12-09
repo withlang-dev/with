@@ -1,0 +1,35 @@
+//! expect-check-fail: this call stores a view of `x` into `self`
+//! expect-check-fail: `x` is a copy of the element bound by value by this observing `for` loop (§13.5)
+//! expect-check-fail: iterate with `xs.iter_ref()`
+//! expect-check-fail: view `out` may originate from `y`, which no longer lives here
+//! expect-check-fail: `y` is a copy of the element bound by value by this observing `for` loop (§13.5)
+//! expect-check-fail: iterate with `ys.iter_ref()`
+//! expect-check-fail: view `h` may originate from `z`, which no longer lives here
+//! expect-check-fail: `z` is a copy of the element bound by value by this observing `for` loop (§13.5)
+//! expect-check-fail: iterate with `zs.iter_ref()`
+
+// §13.5: storing a view whose origin is a plain-bits loop variable bound by
+// value explains that the variable is a copy of the element and names `iter_ref()`.
+
+use std.collections
+
+type Holder ephemeral { v: List[&i32] }
+impl Holder:
+    mut fn keep_all(xs: &List[i32]):
+        for x in xs:
+            self.v.push(&x)
+
+type BoxRef ephemeral { r: Option[&i32] }
+
+fn main:
+    let ys: List[i32] = [1, 2, 3]
+    var out: List[&i32] = []
+    for y in ys:
+        out.push(&y)
+    print(out.len())
+
+    let zs: List[i32] = [4, 5, 6]
+    var h = BoxRef { r: None }
+    for z in zs:
+        h.r = Some(&z)
+    print(h.r.is_some())
