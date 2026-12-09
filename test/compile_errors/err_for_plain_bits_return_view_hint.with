@@ -1,0 +1,36 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin 'x'
+//! expect-check-fail: `x` is a copy of the element bound by value by this observing `for` loop (§13.5)
+//! expect-check-fail: iterate with `xs.iter_ref()`
+//! expect-check-fail: returned view may outlive its origin 'y'
+//! expect-check-fail: `y` is a copy of the element bound by value by this observing `for` loop (§13.5)
+//! expect-check-fail: iterate with `ys.iter_ref()`
+//! expect-check-fail: returned ephemeral value may outlive its origin 'v'
+//! expect-check-fail: `v` is a copy of the element bound by value by this observing `for` loop (§13.5)
+//! expect-check-fail: iter_ref()
+
+// §13.5: returning a view whose origin is a plain-bits loop variable bound by
+// value explains that the variable is a copy of the element and names `iter_ref()`.
+
+use std.collections
+
+fn find_opt(xs: &List[i32], want: i32) -> Option[&i32]:
+    for x in xs:
+        if x == want: return Some(x)
+    None
+
+fn find_ref(ys: &List[i32], want: i32) -> &i32:
+    for y in ys:
+        if y == want: return &y
+    &ys[0]
+
+fn find_map(m: &HashMap[str, i32], want: &str) -> Option[&i32]:
+    for (k, v) in m:
+        if k == want: return Some(&v)
+    None
+
+fn main:
+    let xs: List[i32] = [10, 20, 30]
+    let _ = find_opt(&xs, 20)
+    let _ = find_ref(&xs, 20)
+    let m: HashMap[str, i32] = ["a": 1]
+    let _ = find_map(&m, "a")

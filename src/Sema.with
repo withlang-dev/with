@@ -1833,6 +1833,10 @@ type Sema {
     d179_detached_bindings: HashMap[i32, i32, Minted],
     d179_detached_decl_nodes: HashMap[i32, i32, Minted],
     d179_detached_origin_nodes: HashMap[i64, i32, Minted],
+    // §13.5: plain-bits observing `for` loop bindings mapped to their `NK_FOR`
+    // node across the function body so post-loop view-escape diagnostics still
+    // name `.iter_ref()` after `pop_scope` removes `d179_detached_decl_nodes`.
+    for_detached_decl_nodes: HashMap[i32, i32, Minted],
     has_global_view_or_value_dep: bool,
     any_global_state_moved: bool,
     any_poison_recorded: bool,
@@ -4552,6 +4556,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         d179_detached_bindings: sema_new_map_i32_i32(),
         d179_detached_decl_nodes: sema_new_map_i32_i32(),
         d179_detached_origin_nodes: sema_new_map_i64_i32(),
+        for_detached_decl_nodes: sema_new_map_i32_i32(),
         has_global_view_or_value_dep: false,
         any_global_state_moved: false,
         any_poison_recorded: false,
@@ -9303,6 +9308,7 @@ impl Sema:
         // element — in the loop's body or later in the function (no-shadowing
         // holds across sibling scopes) — keeps that loop as it is.
         if ceremony_fn_elem_syms.contains(sym): ceremony_loop_written.insert(ceremony_fn_elem_syms.get(sym).unwrap(), 1)
+        for_detached_decl_nodes.remove(sym)
         scope_name_map.insert(sym, idx)
         idx
 
@@ -10921,6 +10927,7 @@ impl Sema:
             diag.add_help("declare `" ++ view_name ++ "` after `" ++ origin_name ++ "`, or clear/drop `" ++ view_name ++ "` before `" ++ origin_name ++ "` goes out of scope")
         // §8, §57: a facade resource that depends on the origin says why.
         diag = with_facade_dependency_notes(diag, scope_lookup(view_sym))
+        diag = with_for_plain_bits_view_escape_notes(diag, origin_sym, primary_node)
         diags.emit(diag)
 
     // D51 stage 7 (ruling §38, spec §16.2b.7): a view a foreign call
@@ -10980,6 +10987,7 @@ impl Sema:
             diag.add_label(Span { file: local_file_id, start: ast.get_start(use_node as NodeId), end: ast.get_end(use_node as NodeId) }, "view is used here after a possible origin died")
         diag.add_help("copy the data out before the origin's scope ends, or declare `" ++ origin_name ++ "` in the outer scope")
         diag = with_facade_dependency_notes(diag, scope_lookup(view_sym))
+        diag = with_for_plain_bits_view_escape_notes(diag, origin_sym, use_node)
         diags.emit(diag)
 
     fn binding_decl_node(sym: i32) -> i32:
@@ -11052,6 +11060,8 @@ impl Sema:
                     diag.add_help("a view ends at its last use: read what you need from `" ++ view_name ++ "` in a `let` on an earlier line, then move `" ++ origin_name ++ "`")
                 diag = with_copy_view_fixit(diag, view_sym, true)
                 diag = with_facade_dependency_notes(diag, view_ty)
+                if not moved:
+                    diag = with_for_plain_bits_view_escape_notes(diag, origin_sym, err_node)
                 diags.emit(diag)
                 return
 

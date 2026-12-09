@@ -18,7 +18,7 @@ type Node { v: i32, next: Option[Box[Node]] }
 type Holder { r: Option[*const i32], n: i64 }
 
 fn find(xs: &List[i32], want: i32) -> Option[&i32]:
-    for x in xs:
+    for x in xs.iter_ref():
         if x == want: return Some(x)
     None
 

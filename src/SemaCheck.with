@@ -21305,10 +21305,12 @@ impl Sema:
             else:
                 emit_error_with_help("iterator '" ++ type_name(report_ty) ++ "' may outlive its source '" ++ origin_name ++ "', which is dropped at the end of this block (§13.5)", report_node, "materialize it with `.collect[List]()` before the block ends")
             return
-        if block_scope_start < 0:
-            emit_error("returned view may outlive its origin '" ++ origin_name ++ "'", report_node)
-        else:
-            emit_error("view may outlive its origin '" ++ origin_name ++ "', which is dropped at the end of this block", report_node)
+        if suppress_errors != 0:
+            return
+        let msg = if block_scope_start < 0: "returned view may outlive its origin '" ++ origin_name ++ "'" else: "view may outlive its origin '" ++ origin_name ++ "', which is dropped at the end of this block"
+        var diag = Diagnostic.err(msg, Span { file: local_file_id, start: ast.get_start(report_node as NodeId), end: ast.get_end(report_node as NodeId) })
+        diag = with_for_plain_bits_view_escape_notes(diag, origin_sym, report_node)
+        diags.emit(diag)
 
     mut fn check_view_escape_origins(expr_node: i32, report_node: i32, block_scope_start: isize):
         if expr_node == 0:
@@ -21699,6 +21701,7 @@ impl Sema:
                         var diag = Diagnostic.err("returned ephemeral value may outlive its origin '" ++ origin_name ++ "'", Span { file: local_file_id, start: ast.get_start(report_node as NodeId), end: ast.get_end(report_node as NodeId) })
                         diag = with_facade_dependency_notes(diag, ty)
                         diag = attach_materialized_cliff_notes(diag, expr_node, ty)
+                        diag = with_for_plain_bits_view_escape_notes(diag, origin_sym, report_node)
                         diags.emit(diag)
                 return
 
@@ -23054,22 +23057,22 @@ impl Sema:
         if gen_elem != 0:
             register_gen_loop_view_borrows(iterable)
         register_iter_literal_bindings(binding, ast.for_binding_is_pattern(node as NodeId), iterable)
-        var for_detached_syms = []
+        let for_detached_raw_type = if gen_elem == 0: for_plain_bits_by_value_raw_type(iterable, iter_type as i32, stepped_type, raw_elem_type, elem_type, is_explicit_iter_ref) else: 0
         if ast.for_binding_is_pattern(node as NodeId):
             check_pattern(binding, elem_type)
             record_pattern_view_bindings(binding, iterable)
             for sym in pattern_binding_syms(binding):
                 if type_is_ephemeral_value(scope_lookup(sym)):
                     register_for_binding_borrow(sym, iterable)
-            if raw_elem_type != 0 and raw_elem_type != elem_type:
-                for_detached_syms = record_for_detached_pattern_bindings(binding, raw_elem_type, elem_type, node, for_detached_syms)
+            if for_detached_raw_type != 0 and for_detached_raw_type != elem_type:
+                record_for_detached_pattern_bindings(binding, for_detached_raw_type, elem_type, node)
         else:
             scope_put_at(binding, elem_type, 0, node)
             if range_literal and binding != 0: int_local_for_decls.insert(binding, node)
-            if binding != 0 and raw_elem_type != 0 and raw_elem_type != elem_type:
-                d179_detached_bindings.insert(binding, raw_elem_type)
+            if binding != 0 and for_detached_raw_type != 0 and for_detached_raw_type != elem_type:
+                d179_detached_bindings.insert(binding, for_detached_raw_type)
                 d179_detached_decl_nodes.insert(binding, node)
-                for_detached_syms.push(binding)
+                for_detached_decl_nodes.insert(binding, node)
         if yields_views and binding != 0 and not ast.for_binding_is_pattern(node as NodeId) and type_is_ephemeral_value(elem_type):
             scope_set_is_view_bound(binding)
         if binding != 0 and not ast.for_binding_is_pattern(node as NodeId) and type_is_ephemeral_value(elem_type):
@@ -23114,9 +23117,6 @@ impl Sema:
                 ceremony_let_paths.insert(node, ceremony_node_path(node))
         push_live_loop(body, for_live_depth)
         let for_body_type = check_expr_statement_context(body)
-        for dsym in for_detached_syms:
-            d179_detached_bindings.remove(dsym)
-            d179_detached_decl_nodes.remove(dsym)
         if range_literal and binding != 0 and not ast.for_binding_is_pattern(node as NodeId): int_local_for_decls.remove(binding)
         if binding != 0 and ceremony_active_index_loops.contains(binding):
             ceremony_active_index_loops.remove(binding)
@@ -23681,20 +23681,109 @@ impl Sema:
                 return ensure_tuple_type(new_elems, count) as i32
         raw_elem
 
-    // Record detached plain-bits bindings in a `for` pattern so `*x` produces
-    // the targeted §13.5 deref diagnostic.
-    mut fn record_for_detached_pattern_bindings(pat: i32, raw_ty: i32, bound_ty: i32, for_node: i32, acc: List[i32]) -> List[i32]:
-        var out = acc
+    // §13.5: return the raw reference element type (or tuple containing `&`
+    // for plain-bits components) when an observing `for` loop binds plain-bits
+    // elements by value rather than as views, or 0 for owning/range/iter_ref
+    // loops. Covers both `for_element_binding_type`-peeled iterators and
+    // built-in observing traversals (`List`, arrays, slices, `HashMap`) that
+    // already yielded plain-bits elements by value.
+    mut fn for_plain_bits_by_value_raw_type(iterable: i32, iter_type: i32, stepped_type: i32, raw_elem_type: i32, elem_type: i32, is_explicit_iter_ref: bool) -> i32:
+        if is_explicit_iter_ref or elem_type == 0:
+            return 0
+        if raw_elem_type != 0 and raw_elem_type != elem_type:
+            return raw_elem_type
+        if for_list_iter_recvs.contains(iterable):
+            if type_is_plain_bits(elem_type) and not type_is_ephemeral_value(elem_type as TypeId):
+                return ensure_exact_type(TypeKind.TY_REF, elem_type, 0, 0) as i32
+            return 0
+        if stepped_type != iter_type or iter_type == 0:
+            return 0
+        var base_r = resolve_alias(iter_type as TypeId)
+        if get_type_kind(base_r) == TypeKind.TY_REF:
+            base_r = resolve_alias(get_type_d0(base_r) as TypeId)
+        let base_k = get_type_kind(base_r)
+        if base_k == TypeKind.TY_ARRAY or base_k == TypeKind.TY_SLICE:
+            if type_is_plain_bits(elem_type) and not type_is_ephemeral_value(elem_type as TypeId):
+                return ensure_exact_type(TypeKind.TY_REF, elem_type, 0, 0) as i32
+            return 0
+        if base_k == TypeKind.TY_GENERIC_INST:
+            let sg = std_generic_of(base_r as i32)
+            if sg == StdGeneric.List:
+                if type_is_plain_bits(elem_type) and not type_is_ephemeral_value(elem_type as TypeId):
+                    return ensure_exact_type(TypeKind.TY_REF, elem_type, 0, 0) as i32
+                return 0
+            if sg == StdGeneric.HashMap and get_generic_inst_arg_count(base_r as i32) >= 2:
+                let k_ty = get_generic_inst_arg(base_r as i32, 0)
+                let v_ty = get_generic_inst_arg(base_r as i32, 1)
+                let rk = if type_is_plain_bits(k_ty) and not type_is_ephemeral_value(k_ty as TypeId): ensure_exact_type(TypeKind.TY_REF, k_ty, 0, 0) as i32 else: traversal_binding_type(k_ty)
+                let rv = if type_is_plain_bits(v_ty) and not type_is_ephemeral_value(v_ty as TypeId): ensure_exact_type(TypeKind.TY_REF, v_ty, 0, 0) as i32 else: traversal_binding_type(v_ty)
+                let elems: List[i32] = [rk, rv]
+                let tup = ensure_tuple_type(elems, 2) as i32
+                if tup != elem_type:
+                    return tup
+        0
+
+    // §13.5: return the `NK_FOR` node if `origin_sym` is a plain-bits loop
+    // variable bound by value by an observing `for` loop in this function,
+    // else 0.
+    fn for_detached_decl_for_origin(origin_sym: i32, report_node: i32) -> i32:
+        if origin_sym == 0:
+            return 0
+        if scope_has(origin_sym):
+            if d179_detached_decl_nodes.contains(origin_sym):
+                let decl = d179_detached_decl_nodes.get(origin_sym).unwrap()
+                if decl > 0 and ast.kind(decl as NodeId) == NodeKind.NK_FOR:
+                    return decl
+            return 0
+        let decl = for_detached_decl_nodes.get(origin_sym) ?? 0
+        if decl <= 0 or ast.kind(decl as NodeId) != NodeKind.NK_FOR:
+            return 0
+        if report_node > 0 and ast.file(decl as NodeId) != ast.file(report_node as NodeId):
+            return 0
+        if current_fn_decl_node > 0:
+            let ds = ast.get_start(decl as NodeId)
+            if ds < ast.get_start(current_fn_decl_node as NodeId) or ds > ast.get_end(current_fn_decl_node as NodeId):
+                return 0
+        decl
+
+    // §13.5: when a returned or stored view's origin is a plain-bits `for`
+    // loop variable bound by value, explain that the variable is a copy of
+    // the element and point to `.iter_ref()`.
+    mut fn with_for_plain_bits_view_escape_notes(diag0: Diagnostic, origin_sym: i32, report_node: i32) -> Diagnostic:
+        var diag = diag0
+        let for_node = for_detached_decl_for_origin(origin_sym, report_node)
+        if for_node <= 0:
+            return diag
+        let origin_name = with_str_clone_ref(pool_resolve(origin_sym))
+        diag.add_label(diagnostic_node_span(for_node), f"`{origin_name}` is a copy of the element bound by value here (§13.5)")
+        diag.add_note(f"`{origin_name}` is a copy of the element bound by value by this observing `for` loop (§13.5), not a view into the collection")
+        var iter_expr = ast.get_data1(for_node as NodeId)
+        if iter_expr > 0 and ast.kind(iter_expr as NodeId) == NodeKind.NK_UNARY and ast.get_data0(iter_expr as NodeId) == UnaryOp.UOP_REF:
+            iter_expr = ast.get_data1(iter_expr as NodeId)
+        else if iter_expr > 0 and ast.kind(iter_expr as NodeId) == NodeKind.NK_CALL:
+            let callee = ast.get_data0(iter_expr as NodeId)
+            if ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS and pool_resolve(ast.get_data1(callee as NodeId)) == "iter":
+                iter_expr = ast.get_data0(callee as NodeId)
+        let iter_text = if iter_expr > 0: render_expr(ast, pool, iter_expr as NodeId, 0) else: ""
+        if iter_text.len() > 0 and not iter_text.contains("\n"):
+            diag.add_help(f"iterate with `{iter_text}.iter_ref()` to borrow each element directly from the collection")
+        else:
+            diag.add_help("iterate with `.iter_ref()` to borrow each element directly from the collection")
+        diag
+
+    // Record detached plain-bits bindings in a `for` pattern so `*x` and
+    // escaping-view diagnostics produce the targeted §13.5 guidance.
+    mut fn record_for_detached_pattern_bindings(pat: i32, raw_ty: i32, bound_ty: i32, for_node: i32):
         if pat == 0 or raw_ty == 0 or bound_ty == 0 or raw_ty == bound_ty:
-            return out
+            return
         let pk = ast.kind(pat as NodeId)
         if pk == NodeKind.NK_PAT_IDENT:
             let sym = ast.get_data0(pat as NodeId)
             if sym != 0:
                 d179_detached_bindings.insert(sym, raw_ty)
                 d179_detached_decl_nodes.insert(sym, for_node)
-                out.push(sym)
-            return out
+                for_detached_decl_nodes.insert(sym, for_node)
+            return
         if pk == NodeKind.NK_PAT_TUPLE:
             let raw_r = resolve_alias(raw_ty as TypeId)
             let bnd_r = resolve_alias(bound_ty as TypeId)
@@ -23707,8 +23796,7 @@ impl Sema:
                 let b_count = get_type_d1(bnd_r)
                 for pi in 0..count:
                     if pi < r_count and pi < b_count:
-                        out = record_for_detached_pattern_bindings(ast.get_extra(start + pi), type_extra[r_start + pi], type_extra[b_start + pi], for_node, out)
-        out
+                        record_for_detached_pattern_bindings(ast.get_extra(start + pi), type_extra[r_start + pi], type_extra[b_start + pi], for_node)
 
     // §13.2a / §13.5 (C.5): return the iterator type returned by a legacy
     // observing `fn iter() -> It` (where `It: Iter[E]`) on `base_ty`, or 0.
@@ -42649,11 +42737,12 @@ impl Sema:
         let why = if param_index_for_sym(origin) >= 0: f"nothing states that `{oname}` lives as long as `{rname}`" else: f"`{oname}` does not live past this call"
         let hi = facade_handle_in(value_ty, 0)
         let via = if shared: " through its shared receiver" else: ""
-        let diag = Diagnostic.err(f"{how} stores a view of `{oname}` into `{rname}`{via}, and `{rname}` outlives this call: {why} (§21.1)", Span { file: local_file_id, start: ast.get_start(node as NodeId), end: ast.get_end(node as NodeId) })
+        var diag = Diagnostic.err(f"{how} stores a view of `{oname}` into `{rname}`{via}, and `{rname}` outlives this call: {why} (§21.1)", Span { file: local_file_id, start: ast.get_start(node as NodeId), end: ast.get_end(node as NodeId) })
         if hi >= 0:
             let hname = pool_resolve(facade_resources[hi].name)
             diag.add_note(f"'{hname}' is a callback-scope handle, borrowed for the callback's invocation, and cannot outlive it (§16.2b.9)")
         diag.add_help("store an owned value, or keep the view in storage that lives no longer than its origin")
+        diag = with_for_plain_bits_view_escape_notes(diag, origin, node)
         diags.emit(diag)
 
     fn sender_send_element_type(recv_type: i32, field: i32, arg_index: i32) -> i32:
