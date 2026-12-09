@@ -423,37 +423,50 @@ pub fn run_bootstrap_parity_check_action(ctx: ActionCtx) -> i32:
     var base_env = process_env()
     base_env = base_env.set("WITH_OUT_DIR", bs_abs(root, "out"))
 
-    // 1. Compile checked-in bootstrap/wasm2c.c (pure C99, zero hand-written C).
-    var cc_w2c = bs_c_compiler_argv(root, release_compiler)
-    cc_w2c.push("-O1")
-    cc_w2c.push("-std=c99")
-    cc_w2c.push("-Wno-unused-label")
-    if os() == "Windows": cc_w2c.push("-Wl,--stack,8388608")
-    cc_w2c.push(bs_abs(root, checked_wasm2c_c))
-    if os() != "Windows": cc_w2c.push("-lm")
-    cc_w2c.push("-o")
-    cc_w2c.push(bs_abs(root, wasm2c_bin))
-    var rc = bs_run_capture(ctx, "cc-wasm2c", cc_w2c, 300000, base_env)
-    if rc != 0: return rc
+    // 1-3. Obtain native `with1` from checked-in bootstrap/wasm2c.c + bootstrap/with1.wasm,
+    //      reusing the verified per-host cached binary when bootstrap/ matches PROVENANCE.txt.
+    let prov = bootstrap_provenance_read(fs)
+    let verify_err = bootstrap_verify_artifacts(fs, prov)
+    let cached_with1 = if verify_err.len() == 0: bs_join(bootstrap_host_cache_dir(prov), bs_exe("with1")) else: ""
+    var have_cached_with1 = false
+    if cached_with1.len() > 0 and fs.host_exists(cached_with1):
+        let cached_bytes = fs.host_read_text(cached_with1)
+        if cached_bytes.len() > 0 and fs.write_text(with1_bin, cached_bytes) == 0 and fs.chmod(with1_bin, 0o755) == 0:
+            print("bootstrap-parity-check: reusing cached with1 from " ++ cached_with1)
+            have_cached_with1 = true
+    var rc: i32 = 0
+    if not have_cached_with1:
+        // 1. Compile checked-in bootstrap/wasm2c.c (pure C99, zero hand-written C).
+        var cc_w2c = bs_c_compiler_argv(root, release_compiler)
+        cc_w2c.push("-O1")
+        cc_w2c.push("-std=c99")
+        cc_w2c.push("-Wno-unused-label")
+        if os() == "Windows": cc_w2c.push("-Wl,--stack,8388608")
+        cc_w2c.push(bs_abs(root, checked_wasm2c_c))
+        if os() != "Windows": cc_w2c.push("-lm")
+        cc_w2c.push("-o")
+        cc_w2c.push(bs_abs(root, wasm2c_bin))
+        rc = bs_run_capture(ctx, "cc-wasm2c", cc_w2c, 300000, base_env)
+        if rc != 0: return rc
 
-    // 2. Translate checked-in raw uncompressed bootstrap/with1.wasm -> standalone C99 with1.c.
-    let tr_with1 = [bs_abs(root, wasm2c_bin), bs_abs(root, checked_with1_wasm), bs_abs(root, with1_c), "--standalone"]
-    rc = bs_run_capture(ctx, "wasm2c-with1", tr_with1, 300000, base_env)
-    if rc != 0: return rc
+        // 2. Translate checked-in raw uncompressed bootstrap/with1.wasm -> standalone C99 with1.c.
+        let tr_with1 = [bs_abs(root, wasm2c_bin), bs_abs(root, checked_with1_wasm), bs_abs(root, with1_c), "--standalone"]
+        rc = bs_run_capture(ctx, "wasm2c-with1", tr_with1, 300000, base_env)
+        if rc != 0: return rc
 
-    // 3. Compile standalone C99 with1.c -> native with1 executable.
-    // Measured ~130-363 s on M-series Mac; 1800 s fits the 3x CI runner budget (#3700).
-    var cc_with1 = bs_c_compiler_argv(root, release_compiler)
-    cc_with1.push("-O1")
-    cc_with1.push("-std=c99")
-    cc_with1.push("-Wno-unused-label")
-    if os() == "Windows": cc_with1.push("-Wl,--stack,8388608")
-    cc_with1.push(bs_abs(root, with1_c))
-    if os() != "Windows": cc_with1.push("-lm")
-    cc_with1.push("-o")
-    cc_with1.push(bs_abs(root, with1_bin))
-    rc = bs_run_capture(ctx, "cc-with1", cc_with1, 1800000, base_env)
-    if rc != 0: return rc
+        // 3. Compile standalone C99 with1.c -> native with1 executable.
+        // Measured ~130-363 s on M-series Mac; 1800 s fits the 3x CI runner budget (#3700).
+        var cc_with1 = bs_c_compiler_argv(root, release_compiler)
+        cc_with1.push("-O1")
+        cc_with1.push("-std=c99")
+        cc_with1.push("-Wno-unused-label")
+        if os() == "Windows": cc_with1.push("-Wl,--stack,8388608")
+        cc_with1.push(bs_abs(root, with1_c))
+        if os() != "Windows": cc_with1.push("-lm")
+        cc_with1.push("-o")
+        cc_with1.push(bs_abs(root, with1_bin))
+        rc = bs_run_capture(ctx, "cc-with1", cc_with1, 1800000, base_env)
+        if rc != 0: return rc
 
     // 4. Compile full compiler (out/gen/main.with) via with1 --emit-c.
     // Measured ~180-220 s on M-series Mac; 1800 s fits the 3x CI runner budget (#3700).
