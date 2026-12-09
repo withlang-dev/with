@@ -384,12 +384,13 @@ jobs:
           # software OpenGL 4.5 the raylib spiral UAT renders through.
           sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri \
             libgl-dev libegl-dev libx11-dev libxext-dev libxfixes-dev libxi-dev \
-            libxinerama-dev libxrandr-dev libxcursor-dev
+            libxinerama-dev libxrandr-dev libxcursor-dev libxss-dev
 
       - name: Release UAT (Linux, under Xvfb)
         if: runner.os == 'Linux'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_AUDIO_DRIVER: "dummy"
         run: WITH="$GITHUB_WORKSPACE/src/main" xvfb-run -a -s "-screen 0 1280x800x24" ./src/main build :release-uat
 
       - name: Release UAT (macOS)
@@ -1280,11 +1281,12 @@ jobs:
           # software OpenGL 4.5 the raylib spiral UAT renders through.
           sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri \
             libgl-dev libegl-dev libx11-dev libxext-dev libxfixes-dev libxi-dev \
-            libxinerama-dev libxrandr-dev libxcursor-dev
+            libxinerama-dev libxrandr-dev libxcursor-dev libxss-dev
 
       - name: Release UAT (under Xvfb)
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_AUDIO_DRIVER: "dummy"
         run: WITH="$GITHUB_WORKSPACE/src/main" xvfb-run -a -s "-screen 0 1280x800x24" ./src/main build :release-uat
 
       # A red release UAT leaves its evidence in out/uat/<scenario>/step-N.*
