@@ -3,12 +3,12 @@
 # Note: :bootstrap-regen-check verifies deterministic consistency with the
 # generating compiler, not independent verification. Independent trust comes
 # from :bootstrap-parity-check and stage2 == stage3 fixpoint convergence.
-source_commit_sha=61190543d146f8d3041ade50e517ee087f4786e7
-generating_compiler_version=v0.16.0.8
+source_commit_sha=0a6fb9c55168cc35fe8684a47aacae276bcf3715
+generating_compiler_version=v0.16.1
 generating_compiler_path=out/bootstrap/bin/with-stage1
-generating_compiler_sha256=81fb168b6407739f4a14db08ed725ea6dd4d7275d1766e44dc3a1afb3c93dca8
+generating_compiler_sha256=9f790180857836bac688e87f3bad3e52d3d5d38ee657673d3b3f4ba9424c2039
 wasm2c_generating_compiler_path=out/release/bin/with
-wasm2c_generating_compiler_sha256=6d54af245ef5bff1c30d0d72cb7164fb57be402fb725bef227c91b8a01bd333a
+wasm2c_generating_compiler_sha256=c9def025b09dd5028b234068ba00070efd1bf873acc67fb4203a15cb74ce5d73
 build_host=Macos-aarch64
 build_target=wasm32
 build_config=with1.wasm: --target=wasm32 -O1 -g0 + --strip-custom (uncompressed raw wasm); wasm2c.c: tools/wasm2c.with --target=wasm32 -O1 -g0 -> --standalone (POSIX+Win32 C99 WASI)
@@ -18,5 +18,5 @@ sdk_sha256=d3abcdfd6f6ccc8094929e4053a15c28c45d1672108d5755460cd51607bd9406
 sdk_llvm_version=clang version 22.1.6 (git@github.com:withlang-dev/with.git 8cc883a7d7f323b3d710775b3ddbbd8c6af0aa5a)
 bootstrap_wasm2c_c_bytes=2627758
 bootstrap_wasm2c_c_sha256=6dbc7978e3e0bfcad871874b784f8b45d9d58eea6e55348cd203152bfc6f5c08
-bootstrap_with1_wasm_bytes=13934423
-bootstrap_with1_wasm_sha256=434ef4f174eb98501ec5d419c1faf271a3134be2c50214db199d1f1f85ba171c
+bootstrap_with1_wasm_bytes=13969355
+bootstrap_with1_wasm_sha256=df6e75432c83cd4d3a7b29f79d2e5fb744f6bdb866534660a1ae159911e0de75
