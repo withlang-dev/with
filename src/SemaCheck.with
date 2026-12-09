@@ -3417,40 +3417,36 @@ impl Sema:
         order_global_initializers()
         check_script_capture_order()
 
-    // #1473 (§21.1 Rule 6): a function whose declared return is a view — a
-    // reference, or a value carrying one (`Option[&T]`, an ephemeral value) —
-    // records which parameters the result may borrow from when its body is
-    // checked (EFF_ESCAPE_VIEW, sig_param_view_origin), and a call ties its
-    // result to those arguments from that summary (record_call_view_origins).
-    // A caller checked first read an empty summary and tied nothing:
+    // #1473 (§21.1 Rule 6): a function whose declared return can carry a view —
+    // a reference, an ephemeral value (`Option[&T]`), a callable (§12.4), or a
+    // task (`Task[T]` / `ScopedTask[T]` or a container holding one) — records
+    // which parameters the result may borrow from when its body is checked
+    // (EFF_ESCAPE_VIEW, sig_param_view_origin), and a call ties its result to
+    // those arguments from that summary (record_call_view_origins). A caller
+    // checked first read an empty summary and tied nothing:
     // `let r = first(v); v.push(2); print(r)` compiled when `first` was
     // declared below `main`. Such a function is checked before the first
     // declaration that calls it, as an unannotated one is (#1196).
-    fn decl_returns_view(decl: i32, di: i32) -> bool:
+    mut fn decl_returns_view(decl: i32, di: i32) -> bool:
         let sig = get_sig(fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di))
         if sig < 0:
             return false
         let ret = sig_return_type(sig)
-        if ret == 0:
-            return false
-        get_type_kind(resolve_alias(ret as TypeId)) == TypeKind.TY_REF or type_is_ephemeral_value(ret)
+        type_can_carry_view(ret)
 
     // #1783 (§21.1): a method may store a view of a parameter into its
     // receiver (EFF_STORE_IN_RECEIVER, note_view_store_into_root), and a
     // call ties its receiver to that argument from the summary, so such a
     // method is checked before its callers as a view-returning one is. Only
     // a parameter that can carry a view — a reference, an ephemeral value, a
-    // callable (§12.4) — can be stored as one.
-    fn decl_may_store_view_into_receiver(decl: i32, di: i32) -> bool:
+    // callable (§12.4), or a task — can be stored as one.
+    mut fn decl_may_store_view_into_receiver(decl: i32, di: i32) -> bool:
         let sig = get_sig(fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di))
         if sig < 0 or sig_receiver_mode(sig) == ReceiverMode.None:
             return false
         for pi in 1..sig_get_param_count(sig):
             let pt = sig_param_type(sig, pi)
-            if pt <= 0:
-                continue
-            let tk = get_type_kind(resolve_alias(pt as TypeId))
-            if tk == TypeKind.TY_REF or tk == TypeKind.TY_FN or type_is_ephemeral_value(pt):
+            if type_can_carry_view(pt):
                 return true
         false
 
@@ -3536,7 +3532,9 @@ impl Sema:
             return
         let decl = ast.get_decl(di)
         let meta = ast.find_fn_meta(decl)
-        if meta < 0 or ast.fn_meta_ret(meta) != 0 or ast.fn_meta_tp_count(meta) != 0 or fn_decl_is_entry_point(decl) != 0:
+        if meta < 0 or ast.fn_meta_tp_count(meta) != 0 or fn_decl_is_entry_point(decl) != 0:
+            return
+        if ast.fn_meta_ret(meta) != 0 and not decl_returns_view(decl, di) and not decl_may_store_view_into_receiver(decl, di):
             return
         check_decl_body_from_use(di)
 
@@ -11434,9 +11432,47 @@ impl Sema:
         get_type_kind(resolve_alias(tid as TypeId)) == TypeKind.TY_FN
 
     // Whether a value of this type can hold a view: an ephemeral type
-    // (Rule 1-3, §22.1), or one that can hold a callable (below).
+    // (Rule 1-3, §22.1), one that can hold a callable (below), or one that
+    // can hold a task (`Task[T]` / `ScopedTask[T]` can capture views of its
+    // arguments).
     mut fn type_can_carry_view(tid: i32) -> bool:
-        tid > 0 and (type_is_ephemeral_value(tid) or type_holds_callable(tid, 0))
+        tid > 0 and (type_is_ephemeral_value(tid) or type_holds_callable(tid, 0) or type_holds_task(tid, 0))
+
+    // Whether a value of this type can hold a task (`Task[T]` / `ScopedTask[T]`),
+    // which can carry views of borrowed arguments even though the type itself is
+    // not syntactically ephemeral.
+    mut fn type_holds_task(tid: i32, depth: i32) -> bool:
+        if tid <= 0 or depth > 8:
+            return false
+        let resolved = resolve_alias(tid as TypeId)
+        if type_is_awaitable_task(resolved as i32):
+            return true
+        let tk = get_type_kind(resolved)
+        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
+            return false
+        if tk == TypeKind.TY_TUPLE:
+            let te_start = get_type_d0(resolved)
+            for ei in 0..get_type_d1(resolved):
+                if type_holds_task(type_extra[(te_start + ei)], depth + 1):
+                    return true
+            return false
+        if tk == TypeKind.TY_ARRAY:
+            return type_holds_task(get_type_d0(resolved), depth + 1)
+        if tk == TypeKind.TY_GENERIC_INST:
+            let arg_start = get_type_d1(resolved)
+            for ai in 0..get_type_d2(resolved):
+                if type_holds_task(type_extra[(arg_start + ai)], depth + 1):
+                    return true
+        for fi in 0..type_reflection_field_count(resolved as i32):
+            let field_ty = type_reflection_field_type(resolved as i32, fi)
+            if type_holds_task(field_ty, depth + 1):
+                return true
+        for vi in 0..type_reflection_variant_count(resolved as i32):
+            for pi in 0..type_reflection_variant_payload_count(resolved as i32, vi):
+                let payload_ty = type_reflection_variant_payload_type(resolved as i32, vi, pi)
+                if type_holds_task(payload_ty, depth + 1):
+                    return true
+        false
 
     // Whether a value of this type can hold a callable — the one place a
     // view hides behind a type that is not ephemeral (§12.4, D63): `fn(A) ->
