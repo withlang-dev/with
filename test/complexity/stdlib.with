@@ -595,7 +595,11 @@ else:
     measure("deque", deque_work, 4000, 0)
     measure("sort", sort_work, 4000, 0)
     measure("unordered-set", unordered_set_work, 4000, 0)
-    measure("unordered-map", unordered_map_work, 4000, 0)
+    // n=1000: at 4000 → 16000 the map's 32k open-addressed slots cross a
+    // 4-core release runner's 512 KiB L2 and the row read 7.6x–9.2x in five
+    // of five rounds (linux-x86_64, run 48328599937); both sizes sit on one
+    // side of the cache cliff as hash-index and linked-list do.
+    measure("unordered-map", unordered_map_work, 1000, 0)
     measure("deque-words", deque_words_work, 4000, 0)
     measure("stable-sort", stable_sort_work, 4000, 0)
     measure("stack", stack_work, 4000, 0)
