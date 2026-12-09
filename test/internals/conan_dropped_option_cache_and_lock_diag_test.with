@@ -1,0 +1,95 @@
+//! expect-stdout: ok
+//! expect-stderr: error: cannot lock c.glib@2.90.1: missing metadata.json at
+// Auto-dropped `with_<req>=False` options must be recorded into
+// `recorded_options` (producing a distinct source build cache key), cached
+// builds whose `metadata.json` names an uninstalled or mismatched requirement
+// must never be served, and `LockFile` must emit an explicit error when
+// `metadata.json` is missing rather than exiting 1 silently.
+use compiler.RecipeInterp
+use compiler.ConanRecipe
+use compiler.ConanClient
+use compiler.LockFile
+use std.fs
+
+fn harfbuzz_like_recipe() -> str:
+    "class HarfbuzzConan(ConanFile):\n" ++
+    "    options = {\n" ++
+    "        \"shared\": [True, False],\n" ++
+    "        \"with_freetype\": [True, False],\n" ++
+    "        \"with_glib\": [True, False],\n" ++
+    "    }\n" ++
+    "    default_options = {\n" ++
+    "        \"shared\": False,\n" ++
+    "        \"with_freetype\": True,\n" ++
+    "        \"with_glib\": True,\n" ++
+    "    }\n" ++
+    "    def requirements(self):\n" ++
+    "        if self.options.with_freetype:\n" ++
+    "            self.requires(\"freetype/2.15.0\")\n" ++
+    "        if self.options.with_glib:\n" ++
+    "            self.requires(\"glib/2.90.1\")\n"
+
+fn main:
+    let recipe = harfbuzz_like_recipe()
+    let no_pins: List[str] = []
+    let default_env = conan_built_recipe_env("15.2.0", "")
+    assert(conan_can_drop_requirement(recipe, default_env, no_pins, "glib"))
+
+    let dropped_opts: List[str] = ["with_glib=False"]
+    let dropped_env = conan_built_recipe_env_with_options("15.2.0", "", dropped_opts)
+    let rec_default = conan_recorded_options(recipe, default_env, no_pins)
+    let rec_dropped = conan_recorded_options(recipe, dropped_env, no_pins)
+    assert(rec_default.len() == 0)
+    assert(rec_dropped.len() == 1 and rec_dropped[0] == "with_glib=False")
+
+    // Source build cache key must differ when `with_glib=False` was auto-dropped.
+    let fetched = ConanFetchedRecipe {
+        folder: "all",
+        data: "sources:\n  \"15.2.0\":\n    sha256: abc\n",
+        recipe: recipe,
+        recipe_cmake: "",
+        source: ConanSource { urls: [], sha256: "abc" },
+        problem: "",
+    }
+    let key_default = conan_source_cache_key("harfbuzz", "15.2.0", fetched, "selfid123", "", rec_default, "fsha", "", "psha")
+    let key_dropped = conan_source_cache_key("harfbuzz", "15.2.0", fetched, "selfid123", "", rec_dropped, "fsha", "", "psha")
+    assert(key_default != key_dropped)
+
+    // Cache-hit requirement validation + lockfile missing-metadata diagnostic.
+    let tmp = "out/tmp/conan_dropped_option_cache_and_lock_diag_test"
+    let _rm = remove_tree(tmp)
+    let hb_dir = tmp ++ "/.with/deps/c/harfbuzz/15.2.0"
+    let ft_dir = tmp ++ "/.with/deps/c/freetype/2.15.0"
+    let cache_with_glib = tmp ++ "/cache-with-glib"
+    let cache_no_glib = tmp ++ "/cache-no-glib"
+    assert(mkdir_p(hb_dir).is_ok())
+    assert(mkdir_p(ft_dir).is_ok())
+    assert(mkdir_p(cache_with_glib).is_ok())
+    assert(mkdir_p(cache_no_glib).is_ok())
+    let ft_meta = "{\n  \"name\": \"freetype\",\n  \"version\": \"2.15.0\",\n  \"recipe_revision\": \"built\",\n  \"package_id\": \"built\",\n  \"package_revision\": \"aaa\",\n  \"requires\": []\n}\n"
+    let hb_meta_with_glib = "{\n  \"name\": \"harfbuzz\",\n  \"version\": \"15.2.0\",\n  \"recipe_revision\": \"built\",\n  \"package_id\": \"built\",\n  \"package_revision\": \"bbb\",\n  \"requires\": [\"freetype/2.15.0\", \"glib/2.90.1\"]\n}\n"
+    let hb_meta_no_glib = "{\n  \"name\": \"harfbuzz\",\n  \"version\": \"15.2.0\",\n  \"recipe_revision\": \"built\",\n  \"package_id\": \"built\",\n  \"package_revision\": \"bbb\",\n  \"requires\": [\"freetype/2.15.0\"]\n}\n"
+    assert(write_file(ft_dir ++ "/metadata.json", ft_meta).is_ok())
+    assert(write_file(hb_dir ++ "/metadata.json", hb_meta_with_glib).is_ok())
+    assert(write_file(cache_with_glib ++ "/metadata.json", hb_meta_with_glib).is_ok())
+    assert(write_file(cache_no_glib ++ "/metadata.json", hb_meta_no_glib).is_ok())
+
+    let resolved_no_glib: List[str] = ["freetype/2.15.0"]
+    assert(not conan_cached_requires_installed(cache_with_glib, tmp, resolved_no_glib))
+    assert(conan_cached_requires_installed(cache_no_glib, tmp, resolved_no_glib))
+
+    // Lockfile writer must emit an explicit diagnostic when a required
+    // dependency's metadata.json is missing rather than returning silently.
+    let locked = lock_upsert_installed_c_dep_tree(lock_empty(), tmp, "harfbuzz", "15.2.0")
+    assert(locked.entries.len() == 0)
+
+    // Even if glib happens to sit in .with/deps/c/ from an unrelated install,
+    // a build whose resolved closure excludes glib must not serve a cached
+    // entry that requires glib.
+    let glib_dir = tmp ++ "/.with/deps/c/glib/2.90.1"
+    assert(mkdir_p(glib_dir).is_ok())
+    assert(write_file(glib_dir ++ "/metadata.json", ft_meta).is_ok())
+    assert(not conan_cached_requires_installed(cache_with_glib, tmp, resolved_no_glib))
+
+    let _clean = remove_tree(tmp)
+    print("ok")
