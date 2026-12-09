@@ -1178,7 +1178,149 @@ fn sdk_targets_include_wasm(targets: &str) -> bool:
 
 // Run on every host: packaging decisions for another platform must not
 // accidentally depend on the OS executing this test.
+type SdkTestBuf { bytes: List[u8] }
+
+impl SdkTestBuf:
+    mut fn push_le(v: i64, n: i32):
+        var cur = v
+        for _ in 0..n:
+            self.bytes.push((cur & 255) as u8)
+            cur = cur >> 8
+
+    mut fn push_byte(b: u8):
+        self.bytes.push(b)
+
+    mut fn extend_list(other: &List[u8]):
+        for b in other: self.bytes.push(b)
+
+fn sdk_test_minimal_abilists() -> str:
+    var sb = StringBuilder.new()
+    sb.push_char(8)
+    for name in ["m", "c", "ld", "resolv", "pthread", "dl", "rt", "util"]:
+        sb.push_str(name)
+        sb.push_char(0)
+    sb.push_char(1)
+    sb.push_char(2)
+    sb.push_char(28)
+    sb.push_char(0)
+    sb.push_char(1)
+    sb.push_str("x86_64-linux-gnu")
+    sb.push_char(0)
+    sb.push_char(0)
+    sb.push_char(0)
+    sb.push_char(0)
+    sb.push_char(0)
+    sb.to_str()
+
+fn sdk_test_synthetic_libc_elf() -> List[u8]:
+    var dynstr: List[u8] = [0]
+    let off_stdin: i64 = dynstr.len()
+    for b in "_IO_stdin_used".bytes(): dynstr.push(b)
+    dynstr.push(0)
+    let off_foo: i64 = dynstr.len()
+    for b in "foo".bytes(): dynstr.push(b)
+    dynstr.push(0)
+    let off_ver: i64 = dynstr.len()
+    for b in "GLIBC_2.34".bytes(): dynstr.push(b)
+    dynstr.push(0)
+    var dynsym = SdkTestBuf { bytes: [] }
+    for _ in 0..24: dynsym.push_byte(0)
+    dynsym.push_le(off_stdin, 4)
+    dynsym.push_byte(16)
+    dynsym.push_byte(0)
+    dynsym.push_le(0, 2)
+    dynsym.push_le(0, 8)
+    dynsym.push_le(0, 8)
+    dynsym.push_le(off_foo, 4)
+    dynsym.push_byte(18)
+    dynsym.push_byte(0)
+    dynsym.push_le(1, 2)
+    dynsym.push_le(0, 8)
+    dynsym.push_le(8, 8)
+    var versym = SdkTestBuf { bytes: [] }
+    versym.push_le(0, 2)
+    versym.push_le(1, 2)
+    versym.push_le(2, 2)
+    var verdef = SdkTestBuf { bytes: [] }
+    verdef.push_le(1, 2)
+    verdef.push_le(0, 2)
+    verdef.push_le(2, 2)
+    verdef.push_le(1, 2)
+    verdef.push_le(0, 4)
+    verdef.push_le(20, 4)
+    verdef.push_le(0, 4)
+    verdef.push_le(off_ver, 4)
+    verdef.push_le(0, 4)
+    let dynstr_off: i64 = 64
+    let dynsym_off: i64 = dynstr_off + dynstr.len()
+    let versym_off: i64 = dynsym_off + dynsym.bytes.len()
+    let verdef_off: i64 = versym_off + versym.bytes.len()
+    let shoff: i64 = verdef_off + verdef.bytes.len()
+    var elf = SdkTestBuf { bytes: [] }
+    elf.push_byte(127)
+    elf.push_byte('E')
+    elf.push_byte('L')
+    elf.push_byte('F')
+    elf.push_byte(2)
+    elf.push_byte(1)
+    elf.push_byte(1)
+    for _ in 7..40: elf.push_byte(0)
+    elf.push_le(shoff, 8)
+    for _ in 48..58: elf.push_byte(0)
+    elf.push_le(64, 2)
+    elf.push_le(5, 2)
+    elf.push_le(0, 2)
+    elf.extend_list(&dynstr)
+    elf.extend_list(&dynsym.bytes)
+    elf.extend_list(&versym.bytes)
+    elf.extend_list(&verdef.bytes)
+    for _ in 0..64: elf.push_byte(0)
+    elf.push_le(0, 4)
+    elf.push_le(3, 4)
+    elf.push_le(0, 16)
+    elf.push_le(dynstr_off, 8)
+    elf.push_le(dynstr.len(), 8)
+    elf.push_le(0, 24)
+    elf.push_le(0, 4)
+    elf.push_le(11, 4)
+    elf.push_le(0, 16)
+    elf.push_le(dynsym_off, 8)
+    elf.push_le(dynsym.bytes.len(), 8)
+    elf.push_le(1, 4)
+    elf.push_le(0, 20)
+    elf.push_le(0, 4)
+    elf.push_le(0x6fffffff, 4)
+    elf.push_le(0, 16)
+    elf.push_le(versym_off, 8)
+    elf.push_le(versym.bytes.len(), 8)
+    elf.push_le(2, 4)
+    elf.push_le(0, 20)
+    elf.push_le(0, 4)
+    elf.push_le(0x6ffffffd, 4)
+    elf.push_le(0, 16)
+    elf.push_le(verdef_off, 8)
+    elf.push_le(verdef.bytes.len(), 8)
+    elf.push_le(1, 4)
+    elf.push_le(0, 20)
+    elf.bytes
+
 pub fn run_sdk_contract_tests_action(ctx: ActionCtx) -> i32:
+    // Linux glibc stubs must reference `_IO_stdin_used` weakly (as real glibc
+    // does) so `--version-script` with `local: *;` (e.g. SDL3's CMake probe)
+    // does not fail with "non-exported symbol '_IO_stdin_used' referenced by
+    // DSO".
+    let stub_sources = sdk_glibc_stub_sources(sdk_test_minimal_abilists(), "x86_64-linux-gnu", 2, 28)
+    assert(stub_sources.len() == 9)
+    assert(stub_sources[2].contains(".weak _IO_stdin_used"))
+    assert(not stub_sources[2].contains(".globl _IO_stdin_used"))
+    let raw_elf = sdk_test_synthetic_libc_elf()
+    let patched_elf = sdk_elf_floor_stub(&raw_elf, 28)
+    assert(patched_elf.len() == raw_elf.len())
+    let test_dynsym_off: i32 = 64 + 1 + 15 + 4 + 11
+    let test_versym_off: i32 = test_dynsym_off + 72
+    assert(patched_elf[test_dynsym_off + 24 + 4] == 32)
+    assert(patched_elf[test_dynsym_off + 48 + 4] == 18)
+    assert((patched_elf[test_versym_off + 5] & 128) == 128)
     assert(sdk_str_compare("a", "z") < 0)
     assert(sdk_str_compare("z", "a") > 0)
     assert(sdk_str_compare("same", "same") == 0)
@@ -2604,9 +2746,14 @@ pub fn sdk_glibc_stub_sources(abilists: &str, target: &str, major: i32, minor: i
                 // from a pre-2.1 one (Zig's comment explains the reference);
                 // a writable section takes the reference's dynamic
                 // relocation, which lld refuses in .rodata of a shared object.
+                // Weak reference (matching real glibc): normal links still
+                // export Scrt1.o's `_IO_stdin_used` to `.dynsym`, while
+                // `--version-script` with `local: *;` (e.g. SDL3's CMake
+                // probe) does not fail with "non-exported symbol
+                // '_IO_stdin_used' referenced by DSO".
                 stub.push_str(".data\n")
                 if SDK_GLIBC_LIB_NAMES[lib] == "c":
-                    stub.push_str(".balign 8\n.globl _IO_stdin_used\n.quad _IO_stdin_used\n")
+                    stub.push_str(".balign 8\n.weak _IO_stdin_used\n.quad _IO_stdin_used\n")
         out.push(stub.to_str())
     if not r.ok: return List.new()
     out
@@ -3007,8 +3154,13 @@ pub fn sdk_elf_floor_stub(bytes: &List[u8], pin_minor: i32) -> List[u8]:
         let next = sdk_elf_le(bytes, vd + 16, 4)
         if next == 0: break
         vd = vd + next
-    // Each dynamic symbol: whether its version entry takes the hidden bit.
+    // Each dynamic symbol: whether its version entry takes the hidden bit, and
+    // whether an older SDK's strong undefined `_IO_stdin_used` reference is
+    // weakened (matching real glibc so `--version-script` with `local: *;`
+    // does not fail with "non-exported symbol '_IO_stdin_used' referenced by
+    // DSO").
     let hide = []
+    let weaken = []
     let count = versym_size / 2
     for i in 0..count:
         let entry = sdk_elf_le(bytes, versym_off + i * 2, 2)
@@ -3018,12 +3170,58 @@ pub fn sdk_elf_floor_stub(bytes: &List[u8], pin_minor: i32) -> List[u8]:
             if a == (entry & 0x7fff): is_above = true
         let defined = sdk_elf_le(bytes, sym + 6, 2) != 0
         let is_default = (entry & 0x8000) == 0
-        hide.push(is_above and defined and is_default and not sdk_floor_keeps(sdk_elf_cstr(bytes, dynstr_off + sdk_elf_le(bytes, sym, 4))))
+        let name = sdk_elf_cstr(bytes, dynstr_off + sdk_elf_le(bytes, sym, 4))
+        hide.push(is_above and defined and is_default and not sdk_floor_keeps(name))
+        let st_info = bytes[(sym + 4) as i32]
+        weaken.push(not defined and name == "_IO_stdin_used" and (st_info >> 4) == 1)
     for i in 0..len:
-        let b = bytes[i as i32]
+        var b = bytes[i as i32]
         let rel = i - versym_off
-        if rel >= 0 and rel < versym_size and rel % 2 == 1 and hide[(rel / 2) as i32]: out.push(b | 128)
-        else: out.push(b)
+        if rel >= 0 and rel < versym_size and rel % 2 == 1 and hide[(rel / 2) as i32]:
+            b = b | 128
+        let drel = i - dynsym_off
+        if drel >= 0 and drel < dynsym_size and drel % 24 == 4 and weaken[(drel / 24) as i32]:
+            b = (b & 15) | 32
+        out.push(b)
+    out
+
+// Weakens any strong undefined `_IO_stdin_used` entry in `.dynsym` of an
+// ELF64 stub library copied from an older prebuilt SDK.
+fn sdk_elf_weaken_io_stdin_used(bytes: &List[u8]) -> List[u8]:
+    let out = []
+    let len: i64 = bytes.len()
+    if len < 64 or bytes[0] != 127 or bytes[1] != 'E' or bytes[2] != 'L' or bytes[3] != 'F' or bytes[4] != 2 or bytes[5] != 1: return out
+    let shoff = sdk_elf_le(bytes, 40, 8)
+    let shentsize = sdk_elf_le(bytes, 58, 2)
+    let shnum = sdk_elf_le(bytes, 60, 2)
+    if shentsize != 64 or shoff <= 0 or shoff + shnum * 64 > len: return out
+    var dynsym_off: i64 = 0
+    var dynsym_size: i64 = 0
+    var dynstr_off: i64 = 0
+    for s in 0..shnum:
+        let sh = shoff + s * 64
+        if sdk_elf_le(bytes, sh + 4, 4) == 11:
+            let link = sdk_elf_le(bytes, sh + 40, 4)
+            dynsym_off = sdk_elf_le(bytes, sh + 24, 8)
+            dynsym_size = sdk_elf_le(bytes, sh + 32, 8)
+            dynstr_off = if link < shnum: sdk_elf_le(bytes, shoff + link * 64 + 24, 8) else: 0
+    if dynsym_off == 0 or dynstr_off == 0 or dynsym_off + dynsym_size > len: return out
+    let weaken = []
+    var any = false
+    for i in 0..(dynsym_size / 24):
+        let sym = dynsym_off + i * 24
+        let defined = sdk_elf_le(bytes, sym + 6, 2) != 0
+        let name = sdk_elf_cstr(bytes, dynstr_off + sdk_elf_le(bytes, sym, 4))
+        let w = not defined and name == "_IO_stdin_used" and (bytes[(sym + 4) as i32] >> 4) == 1
+        if w: any = true
+        weaken.push(w)
+    if not any: return out
+    for i in 0..len:
+        var b = bytes[i as i32]
+        let drel = i - dynsym_off
+        if drel >= 0 and drel < dynsym_size and drel % 24 == 4 and weaken[(drel / 24) as i32]:
+            b = (b & 15) | 32
+        out.push(b)
     out
 
 // usr/lib/floor under `tree`: every stub library through sdk_elf_floor_stub,
@@ -3043,6 +3241,10 @@ fn sdk_write_floor_stubs(ctx: &ActionCtx, tree: &str) -> i32:
         if rel.contains("/") or not (rel.starts_with("lib") or rel.starts_with("ld-")): continue
         let bytes = fs.read_binary(file)
         if rel.contains(".so."):
+            if rel.starts_with("libc.so."):
+                let weak_base = sdk_elf_weaken_io_stdin_used(&bytes)
+                if weak_base.len() == bytes.len() and fs.write_binary(file, weak_base) != 0:
+                    return sdk_fail(ctx, "could not update " ++ file)
             let patched = sdk_elf_floor_stub(&bytes, SDK_LINUX_GLIBC_MINOR)
             if patched.len() != bytes.len():
                 return sdk_fail(ctx, "the stub library " ++ file ++ " is not an ELF64 object with version definitions; its floor copy cannot be made")
