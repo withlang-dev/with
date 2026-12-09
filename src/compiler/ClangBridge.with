@@ -2440,6 +2440,12 @@ fn with_cimport_set_c_model(triple: &str, sysroot: &str):
 fn cimport_has_c_model() -> bool:
     unsafe { g_cimport_model_isysroot_buf[0] != 0 }
 
+// The active C model's sysroot path, or "" when no C model is set.
+fn cimport_c_model_sysroot() -> str:
+    unsafe:
+        if g_cimport_model_isysroot_buf[0] == 0: return ""
+        make_str(&g_cimport_model_isysroot_buf as *const [1100]u8 as *const u8)
+
 // Appends the target and sysroot (when set) to a parse's argv: the Windows
 // libc as --sysroot=, a named C model as -isysroot (where a Darwin target
 // also reads its SDK version) and --sysroot= (every other target's search).

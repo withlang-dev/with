@@ -1,0 +1,64 @@
+//! expect-stdout: ok
+// Bug 8.1/8.2 (#3700): uat_cross_sysroot_for must resolve arch-specific Linux
+// sysroots (`out/gen/linux-sysroot` vs `out/gen/linux-sysroot-aarch64`) and
+// Windows `libc/windows` (including via LLVM_PREFIX) without host-OS shortcuts.
+
+use Uat
+use std.fs
+use std.os
+
+fn temp_root() -> str:
+    for name in ["TMPDIR", "TEMP", "TMP"]:
+        var v = env(name)
+        while v.len() > 1 and (v[v.len() - 1] == '/' or v[v.len() - 1] == '\\'):
+            v = v.slice(0, v.len() - 1)
+        if v.len() > 0: return v
+    if os() == "Windows": "." else: "/tmp"
+
+fn main:
+    let work = f"{temp_root()}/with_uat_cross_sysroot_{pid()}"
+    let _ = remove_tree(work)
+    assert(mkdir_p(work).is_ok())
+
+    let saved_linux = env("WITH_LINUX_SYSROOT")
+    let saved_win = env("WITH_WINDOWS_LIBC_DIR")
+    let saved_llvm = env("LLVM_PREFIX")
+    let _ = set_env("WITH_LINUX_SYSROOT", "")
+    let _ = set_env("WITH_WINDOWS_LIBC_DIR", "")
+    let _ = set_env("LLVM_PREFIX", "")
+
+    // 1. Empty root: Linux cross-targets must NOT shortcut to (true, "").
+    let (lx64_empty, _) = uat_cross_sysroot_for(work, "linux_x86_64")
+    let (la64_empty, _) = uat_cross_sysroot_for(work, "linux_aarch64")
+    assert(not lx64_empty)
+    assert(not la64_empty)
+
+    // 2. Materializing linux-sysroot satisfies only linux_x86_64, not linux_aarch64.
+    assert(mkdir_p(work ++ "/out/gen/linux-sysroot/usr/include").is_ok())
+    assert(write_file(work ++ "/out/gen/linux-sysroot/usr/include/stdio.h", "/* x64 */\n").is_ok())
+    let (lx64_ok, lx64_dir) = uat_cross_sysroot_for(work, "linux_x86_64")
+    let (la64_still_missing, _) = uat_cross_sysroot_for(work, "linux_aarch64")
+    assert(lx64_ok and lx64_dir == work ++ "/out/gen/linux-sysroot")
+    assert(not la64_still_missing)
+
+    // 3. Materializing linux-sysroot-aarch64 satisfies linux_aarch64.
+    assert(mkdir_p(work ++ "/out/gen/linux-sysroot-aarch64/usr/include").is_ok())
+    assert(write_file(work ++ "/out/gen/linux-sysroot-aarch64/usr/include/stdio.h", "/* aarch64 */\n").is_ok())
+    let (la64_ok, la64_dir) = uat_cross_sysroot_for(work, "linux_aarch64")
+    assert(la64_ok and la64_dir == work ++ "/out/gen/linux-sysroot-aarch64")
+
+    // 4. Windows libc/windows resolves via LLVM_PREFIX.
+    let fake_llvm = work ++ "/fake-llvm"
+    assert(mkdir_p(fake_llvm ++ "/libc/windows/include").is_ok())
+    assert(write_file(fake_llvm ++ "/libc/windows/include/stdio.h", "/* win */\n").is_ok())
+    let _ = set_env("LLVM_PREFIX", fake_llvm)
+    let (wx64_ok, wx64_dir) = uat_cross_sysroot_for(work, "windows_x86_64")
+    let (wa64_ok, wa64_dir) = uat_cross_sysroot_for(work, "windows_aarch64")
+    assert(wx64_ok and wx64_dir == fake_llvm ++ "/libc/windows")
+    assert(wa64_ok and wa64_dir == fake_llvm ++ "/libc/windows")
+
+    let _ = set_env("WITH_LINUX_SYSROOT", saved_linux)
+    let _ = set_env("WITH_WINDOWS_LIBC_DIR", saved_win)
+    let _ = set_env("LLVM_PREFIX", saved_llvm)
+    let _ = remove_tree(work)
+    print("ok")

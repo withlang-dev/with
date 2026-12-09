@@ -997,14 +997,27 @@ fn process_c_import(header_spec: &str):
     let defines: List[str] = []
     process_c_import_with_defines(header_spec, defines)
 
+fn ci_active_sysroot() -> str:
+    if cimport_has_c_model(): return cimport_c_model_sysroot()
+    if not target_spec_is_native(): return ci_resolve_cross_target_sysroot()
+    host_c_sysroot()
+
+fn ci_c_model_triple_for_sysroot(triple: &str, sysroot: &str) -> str:
+    // Mingw-w64 libc/windows headers expect a windows-gnu triple even when
+    // TargetSpec's LLVM triple for windows_aarch64 is aarch64-pc-windows-msvc.
+    if triple == "aarch64-pc-windows-msvc" and sysroot.len() > 0 and with_fs_file_exists(sysroot ++ "/include/_mingw.h") != 0:
+        return "aarch64-w64-windows-gnu"
+    triple.to_owned()
+
 fn ci_resolve_cross_target_sysroot() -> str:
     let tos = target_spec_os()
     if tos == "Windows":
         let env_dir = with_getenv_str("WITH_WINDOWS_LIBC_DIR")
         if env_dir.len() > 0 and with_fs_is_dir(env_dir) != 0: return env_dir
-        if target_spec_arch() == "x86_64":
-            let embedded = embedded_windows_sysroot_dir()
-            if embedded.len() > 0 and with_fs_is_dir(embedded) != 0: return embedded
+        let embedded = embedded_windows_sysroot_dir()
+        if embedded.len() > 0:
+            let libc = embedded ++ "/libc/windows"
+            if with_fs_file_exists(libc ++ "/include/stdio.h") != 0: return libc
         return ""
     if tos == "Linux":
         let env_dir = with_getenv_str("WITH_LINUX_SYSROOT")
@@ -1036,7 +1049,7 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
         if not cimport_has_c_model():
             let sysroot = ci_resolve_cross_target_sysroot()
             if sysroot.len() > 0:
-                ci_set_c_model(target_spec_llvm_triple(), sysroot)
+                ci_set_c_model(ci_c_model_triple_for_sysroot(target_spec_llvm_triple(), sysroot), sysroot)
         if not cimport_has_c_model():
             g_cimport_last_error = "c_import with --target " ++ target_spec_name() ++ " needs a target sysroot (pass --c-sysroot <dir> or set WITH_WINDOWS_LIBC_DIR / WITH_LINUX_SYSROOT / WITH_SDKROOT)"
             return ""

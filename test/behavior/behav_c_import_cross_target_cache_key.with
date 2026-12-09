@@ -1,0 +1,62 @@
+//! expect-stdout: ok
+
+// Bug 8.4 (#3700): the c_import filesystem cache key must include the resolved
+// target and active C model sysroot so a cross-target `with check --target ...`
+// cannot silently be served from a cached host translation.
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    for name in ["TMPDIR", "TEMP", "TMP"]:
+        var v = env(name)
+        while v.len() > 1 and (v[v.len() - 1] == '/' or v[v.len() - 1] == '\\'):
+            v = v.slice(0, v.len() - 1)
+        if v.len() > 0: return v
+    if os() == "Windows": "." else: "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let work = f"{temp_root()}/with_cross_cimport_cache_key_{pid()}"
+    let fake_home = f"{work}/home"
+    assert(mkdir_p(fake_home).is_ok())
+    // Isolate HOME so this test owns its c_import FS cache directory, and clear
+    // cross-sysroot env vars so the cross-target check has no sysroot.
+    let saved_home = env("HOME")
+    let saved_linux = env("WITH_LINUX_SYSROOT")
+    let saved_win = env("WITH_WINDOWS_LIBC_DIR")
+    let _ = set_env("HOME", fake_home)
+    let _ = set_env("WITH_LINUX_SYSROOT", "")
+    let _ = set_env("WITH_WINDOWS_LIBC_DIR", "")
+
+    let src_path = f"{work}/app.with"
+    let src = "use c_import(\"stdio.h\")\nfn main:\n    let _x: i32 = 1\n"
+    assert(write_file(src_path, src).is_ok())
+
+    // 1. Warm the host c_import FS cache.
+    let warm = run_to_files(&[compiler, "check", src_path], f"{work}/warm.out", f"{work}/warm.err", 120000)
+    if warm.code != 0:
+        eprint(read_file(f"{work}/warm.err") ?? "")
+    assert(warm.code == 0)
+
+    // 2. Cross-check a non-native OS without any target sysroot: must NOT hit
+    //    the host FS cache entry and must fail loudly naming the missing sysroot.
+    let cross_target = if os() == "Linux": "windows_x86_64" else: "linux_x86_64"
+    let cross = run_to_files(&[compiler, "check", "--target", cross_target, src_path], f"{work}/cross.out", f"{work}/cross.err", 120000)
+    let cross_err = read_file(f"{work}/cross.err") ?? ""
+
+    let _ = set_env("HOME", saved_home)
+    let _ = set_env("WITH_LINUX_SYSROOT", saved_linux)
+    let _ = set_env("WITH_WINDOWS_LIBC_DIR", saved_win)
+
+    if cross.code == 0:
+        eprint(f"BUG: cross-target check --target {cross_target} unexpectedly succeeded from host cache!\nstderr:\n{cross_err}")
+    assert(cross.code != 0)
+    if not cross_err.contains("needs a target sysroot"):
+        eprint(f"expected 'needs a target sysroot', got:\n{cross_err}")
+    assert(cross_err.contains("needs a target sysroot"))
+
+    let _ = remove_tree(work)
+    print("ok")

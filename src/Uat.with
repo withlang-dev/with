@@ -571,7 +571,9 @@ fn uat_record_pass_entry(root: &str, scenario: &str, platform: &str, sha256: &st
 
 // Available C sysroot on this host for cross-checking a target's UAT program
 // (#3700 class 5). Returns (available, sysroot_path); empty sysroot_path with
-// available=true means the host's own compiler sysroot handles the target.
+// available=true is only valid when the host SDK is universal across arches
+// (macOS Darwin SDK). Same-OS cross-arch on Linux and Windows must resolve an
+// explicit target sysroot rather than relying on the host's own arch headers.
 fn uat_cross_sysroot_for(root: &str, target: &str) -> (bool, str):
     let host_os = uat_host_platform()
     if target.starts_with("darwin_"):
@@ -579,14 +581,18 @@ fn uat_cross_sysroot_for(root: &str, target: &str) -> (bool, str):
         for v in [env("WITH_SDKROOT"), env("SDKROOT"), uat_join(root, ".deps/llvm-22.1.6-darwin-arm64/sysroot")]:
             if v.len() > 0 and with_fs_file_exists(v ++ "/usr/include/stdio.h") != 0: return (true, v)
         return (false, "")
-    if target.starts_with("linux_"):
-        if host_os == "linux": return (true, "")
-        for v in [env("WITH_LINUX_SYSROOT"), uat_join(root, ".deps/llvm-22.1.6-linux-x86_64/sysroot"), uat_join(root, ".deps/llvm-22.1.6-linux-aarch64/sysroot")]:
+    if target == "linux_x86_64":
+        for v in [env("WITH_LINUX_SYSROOT"), uat_join(root, "out/gen/linux-sysroot"), uat_join(root, ".deps/llvm-22.1.6-linux-x86_64/sysroot")]:
+            if v.len() > 0 and with_fs_file_exists(v ++ "/usr/include/stdio.h") != 0: return (true, v)
+        return (false, "")
+    if target == "linux_aarch64":
+        for v in [env("WITH_LINUX_SYSROOT"), uat_join(root, "out/gen/linux-sysroot-aarch64"), uat_join(root, ".deps/llvm-22.1.6-linux-aarch64/sysroot")]:
             if v.len() > 0 and with_fs_file_exists(v ++ "/usr/include/stdio.h") != 0: return (true, v)
         return (false, "")
     if target.starts_with("windows_"):
-        if host_os == "windows": return (true, "")
-        for v in [env("WITH_WINDOWS_LIBC_DIR"), uat_join(root, ".deps/llvm-22.1.6-windows-x86_64-msvc/libc/windows"), uat_join(root, ".deps/llvm-22.1.6-windows-aarch64-msvc/libc/windows")]:
+        let llvm_prefix = env("LLVM_PREFIX")
+        let llvm_win = if llvm_prefix.len() > 0: llvm_prefix ++ "/libc/windows" else: ""
+        for v in [env("WITH_WINDOWS_LIBC_DIR"), llvm_win, uat_join(root, ".deps/llvm-22.1.6-windows-x86_64-msvc/libc/windows"), uat_join(root, ".deps/llvm-22.1.6-windows-aarch64-msvc/libc/windows")]:
             if v.len() > 0 and with_fs_file_exists(v ++ "/include/stdio.h") != 0: return (true, v)
         return (false, "")
     (false, "")
@@ -758,7 +764,10 @@ fn uat_cross_check_project(sc: &UatScenario, root: &str, self_path: &str, temp_d
             let same_os = plat.starts_with(host_os ++ "-")
             if not same_os and not cross_os_c: continue
             let (avail, dir) = uat_cross_sysroot_for(root, target)
-            if not avail: continue
+            if not avail:
+                if cross_res.len() > 0 and prev_res.len() == 0:
+                    let _unset = set_env("WITH_CLANG_RESOURCE_DIR", "")
+                return UatOutcome { verdict: "FAIL", detail: f"cross-check ({target}): not run — missing target sysroot (materialize out/gen/linux-sysroot[-aarch64] or set WITH_LINUX_SYSROOT / WITH_WINDOWS_LIBC_DIR / WITH_SDKROOT)", stderr_path: "", steps, human }
             sysroot = dir
         let argv = [tool.to_owned(), "check", "--target", target.to_owned()]
         if sysroot.len() > 0:
