@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.102
+# The With Programming Language — Specification v7.103
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -11,6 +11,8 @@ implementation is still in progress.** The D22 rules are normative now. The
 compiler, comptime evaluator, backends, standard library, diagnostics, and
 tests are NON-COMPLIANT wherever they do not yet implement them. Existing
 implementation behavior must not be treated as precedent against D22.
+
+**Changelog v7.103:** Eric, 2026-12-09 (words blessed the same day). toolchain/package-management.md: `with get` checks the host for the components of a `<name>/system` requirement before a source build, and when one is missing stops and names them, the install command and the option that builds without each; `with get --install-system-packages` runs the install. Implemented.
 
 **Changelog v7.102:** D266 (Eric, 2026-12-03; extends D142, amends D168). §13.5, §9.6: implicit iteration applies to a method call on a sequence (`xs.map(f)` is `xs.iter().map(f)`), as it does to `for` and `|>`; the result is the iterator method's result with no implicit collection, own methods never fall back, and consuming/mutable traversal remain explicit. Implemented.
 
