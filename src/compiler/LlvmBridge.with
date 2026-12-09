@@ -1549,9 +1549,37 @@ fn llvm_wasm_disable_lp64_libc_builtins(m: *mut u8):
                 LLVMAddAttributeAtIndex(f, 4294967295 as u32, a_malloc)
             f = LLVMGetNextFunction(f)
 
+fn llvm_windows_enable_uwtable(m: *mut u8):
+    unsafe:
+        let triple = LLVMGetTarget(m)
+        if triple as i64 == 0:
+            return
+        let p = triple as i64
+        let n = c_strlen(triple)
+        var is_win = false
+        var i: i64 = 0
+        while i + 7 <= n:
+            if *((p + i) as *const u8) == 'w' and *((p + i + 1) as *const u8) == 'i' and *((p + i + 2) as *const u8) == 'n' and *((p + i + 3) as *const u8) == 'd' and *((p + i + 4) as *const u8) == 'o' and *((p + i + 5) as *const u8) == 'w' and *((p + i + 6) as *const u8) == 's':
+                is_win = true
+                break
+            i = i + 1
+        if not is_win:
+            return
+        let ctx = LLVMGetModuleContext(m)
+        let uw_kind = LLVMGetEnumAttributeKindForName(c"uwtable".ptr as *const u8, 7 as u64)
+        if uw_kind == 0:
+            return
+        let a_uw = LLVMCreateEnumAttribute(ctx, uw_kind, 2 as u64)
+        var f = LLVMGetFirstFunction(m)
+        while f as i64 != 0:
+            if LLVMIsDeclaration(f) == 0:
+                LLVMAddAttributeAtIndex(f, 4294967295 as u32, a_uw)
+            f = LLVMGetNextFunction(f)
+
 fn wl_optimize(m: i64, tm: i64, level: i32):
     unsafe:
         llvm_wasm_disable_lp64_libc_builtins(m as *mut u8)
+        llvm_windows_enable_uwtable(m as *mut u8)
         let passes = if level == 0: "default<O0>"
             else if level == 1: "default<O1>"
             else if level == 3: "default<O3>"

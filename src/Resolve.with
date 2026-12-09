@@ -1902,7 +1902,7 @@ fn resolve_join(a: &str, b: &str) -> str:
 fn resolve_dirname(path: &str) -> str:
     var last = -1
     for i in 0..path.len():
-        if path[i] == 47:
+        if path[i] == 47 or path[i] == 92:
             last = i as i32
     if last < 0:
         return "."

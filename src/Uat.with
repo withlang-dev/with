@@ -448,6 +448,16 @@ fn uat_declared_platforms(sc: &UatScenario) -> List[str]:
                 matched = true
                 break
         if matched: out.push(plat.to_owned())
+    // Include any explicitly declared `os-arch` platform (such as non-gating
+    // `windows-aarch64`, D137) not already expanded from `uat_supported_platforms`.
+    for entry in sc.platforms:
+        if entry.contains("-"):
+            var seen = false
+            for p in out:
+                if p == entry:
+                    seen = true
+                    break
+            if not seen: out.push(entry.to_owned())
     out
 
 // #3700 (class 14): D49 input digest of a UAT scenario — its `.uat` script,

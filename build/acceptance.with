@@ -29,7 +29,7 @@ fn acc_basename(path: &str) -> str:
     path.slice(start as i64, path.len())
 
 fn acc_abs(ctx: &ActionCtx, path: &str) -> str:
-    if path.starts_with("/"): path.clone() else: ctx.project_info().project_root() ++ "/" ++ path
+    if (path.len() > 0 and (path[0] == '/' or path[0] == '\\')) or (path.len() >= 3 and path[1] == ':' and (path[2] == '/' or path[2] == '\\')): path.clone() else: ctx.project_info().project_root() ++ "/" ++ path
 
 fn acc_sort(items: List[str]) -> List[str]:
     let out = items

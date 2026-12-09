@@ -10,14 +10,16 @@ use std.process
 fn main:
     let compiler = env("WITH_TEST_COMPILER")
     assert(compiler.len() > 0)
-    let tmp = env("TMPDIR")
-    let base = (if tmp.len() > 0: tmp else: "/tmp") ++ f"/with-behav-2703-{pid()}"
+    let tmp = if env("TMPDIR").len() > 0: env("TMPDIR") else if env("TEMP").len() > 0: env("TEMP") else if env("TMP").len() > 0: env("TMP") else: "/tmp"
+    let base = tmp ++ f"/with-behav-2703-{pid()}"
     let _clean = remove_tree(base)
     assert(mkdir_p(base ++ "/bin").is_ok())
     // A copy outside any checkout: a compiler inside one falls back to the
     // tree's lib/std sources and would pass without its embedded bundles.
     let exe = base ++ "/bin/" ++ (if compiler.ends_with(".exe"): "with.exe" else: "with")
-    assert(write_file(exe, read_file(compiler) ?? "").is_ok())
+    let bin = read_bytes(compiler) ?? panic("cannot read compiler " ++ compiler)
+    assert(bin.len() > 0)
+    assert(write_bytes(exe, bin).is_ok())
     assert(chmod(exe, 0o755).is_ok())
     assert(write_file(base ++ "/main.with", "fn main:\n    let xs = [3, 1, 2]\n    print(xs.len())\n").is_ok())
     for target in ["linux_x86_64", "linux_aarch64", "windows_x86_64", "windows_aarch64"]:

@@ -3558,7 +3558,7 @@ impl Sema:
     mut fn require_alloc_tier_for_symbol(sym: i32, node: i32) -> bool:
         if core_without_alloc() == false:
             return true
-        if current_module_is_std_implementation():
+        if current_module_is_std_implementation() or current_module_path.starts_with("<embedded-rt>/"):
             return true
         if symbol_requires_alloc_tier(sym) == false:
             return true
@@ -3569,7 +3569,7 @@ impl Sema:
     mut fn require_std_tier_for_symbol(sym: i32, node: i32) -> bool:
         if no_std == 0:
             return true
-        if current_module_is_std_implementation():
+        if current_module_is_std_implementation() or current_module_path.starts_with("<embedded-rt>/"):
             return true
         if symbol_requires_std_tier(sym) == false:
             return true

@@ -1,5 +1,4 @@
 //! expect-stdout: ok
-//! skip-on: windows-aarch64 #876 loopback TCP exchange on windows-11-arm CI runner
 
 // Wave 6C (D274, D276): comprehensive adversarial UTF-8 invariant suite
 // exercising every former UTF-8 hole in safe With code end-to-end.

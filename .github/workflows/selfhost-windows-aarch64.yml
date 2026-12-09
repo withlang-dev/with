@@ -10,6 +10,12 @@ on:
   # machine gates a PR and is posted on it. The SDK is built only on
   # release (sdk-release.yml), never here.
   workflow_dispatch:
+    inputs:
+      run_bootstrap_parity:
+        description: "Also run D270 :bootstrap-parity-check"
+        required: false
+        type: boolean
+        default: false
 
 # Never cancel a run: it is the evidence for that night's main.
 # Hardcode the platform token (not ${{ github.workflow }}) so a workflow
@@ -34,7 +40,7 @@ jobs:
       run:
         shell: bash
     env:
-      # Native Windows-on-ARM64 self-host (held per D225; uses bootstrap/with1.wasm).
+      # Native Windows-on-ARM64 self-host (uses bootstrap/with1.wasm).
       WITH_SDK_REPO: withlang-dev/with
       WITH_SDK_VERSION: sdk-windows-aarch64
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-windows-aarch64.tar.gz
@@ -67,14 +73,6 @@ jobs:
           prefix=".deps/llvm-22.1.6-windows-aarch64-msvc"
           test -f "$prefix/lib/libclang.a" || { echo "SDK libclang.a missing"; ls -la "$prefix/lib" | head; exit 1; }
           test -f "$prefix/bin/lld-link.exe" || { echo "SDK lld-link.exe missing"; ls -la "$prefix/bin" | head; exit 1; }
-
-      - name: Bootstrap windows-aarch64 seed
-        uses: ./.github/actions/bootstrap-seed
-        with:
-          output: src/main.exe
-
-      - name: Verify bootstrap seed version
-        run: ./src/main.exe version
 
       - name: Configure native toolchain env
         run: |
@@ -125,6 +123,14 @@ jobs:
           # nm through bs_build_w_tool_from_env("NM", ...).
           echo "NM=$(cygpath -m "$PWD/.deps/llvm-22.1.6-windows-aarch64-msvc/bin/llvm-nm.exe")" >> "$GITHUB_ENV"
 
+      - name: Bootstrap windows-aarch64 seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main.exe
+
+      - name: Verify bootstrap seed version
+        run: ./src/main.exe version
+
       - name: Report toolchain
         run: |
           set -euo pipefail
@@ -147,6 +153,10 @@ jobs:
 
       - name: Fixpoint (stage2 == stage3)
         run: ./src/main.exe build :fixpoint
+
+      - name: D270 bootstrap parity check
+        if: ${{ inputs.run_bootstrap_parity }}
+        run: ./src/main.exe build :bootstrap-parity-check
 
       - name: Green battery (build :test)
         run: |

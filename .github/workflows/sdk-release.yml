@@ -374,9 +374,6 @@ jobs:
 
   sdk-windows-aarch64:
     name: SDK windows-aarch64
-    # D225 (Eric, 2026-11-20): windows-aarch64 is not a supported platform
-    # until someone asks to use With there. The job is kept, disabled.
-    if: false
     # GitHub's ARM64 Windows runner (public preview / GA). If unavailable to
     # this repo the job stays queued rather than failing — the seed and nightly
     # jobs do not depend on it.
@@ -386,7 +383,7 @@ jobs:
       run:
         shell: bash
     env:
-      # Native Windows-on-ARM64 self-host (held per D225; uses bootstrap/with1.wasm).
+      # Native Windows-on-ARM64 self-host (uses bootstrap/with1.wasm).
       WITH_SDK_REPO: withlang-dev/with
       WITH_SDK_VERSION: sdk-windows-aarch64
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-windows-aarch64.tar.gz
@@ -414,14 +411,6 @@ jobs:
           prefix=".deps/llvm-22.1.6-windows-aarch64-msvc"
           test -f "$prefix/lib/libclang.a" || { echo "SDK libclang.a missing"; ls -la "$prefix/lib" | head; exit 1; }
           test -f "$prefix/bin/lld-link.exe" || { echo "SDK lld-link.exe missing"; ls -la "$prefix/bin" | head; exit 1; }
-
-      - name: Bootstrap windows-aarch64 seed
-        uses: ./.github/actions/bootstrap-seed
-        with:
-          output: src/main.exe
-
-      - name: Verify bootstrap seed version
-        run: ./src/main.exe version
 
       - name: Configure native toolchain env
         run: |
@@ -471,6 +460,14 @@ jobs:
           # it does not depend on PATH-search order) — the build action resolves
           # nm through bs_build_w_tool_from_env("NM", ...).
           echo "NM=$(cygpath -m "$PWD/.deps/llvm-22.1.6-windows-aarch64-msvc/bin/llvm-nm.exe")" >> "$GITHUB_ENV"
+
+      - name: Bootstrap windows-aarch64 seed
+        uses: ./.github/actions/bootstrap-seed
+        with:
+          output: src/main.exe
+
+      - name: Verify bootstrap seed version
+        run: ./src/main.exe version
 
       - name: Report toolchain
         run: |

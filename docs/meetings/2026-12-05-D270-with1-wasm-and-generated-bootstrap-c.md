@@ -1,7 +1,7 @@
 # D270 — Bootstrap via checked-in raw `bootstrap/with1.wasm` and generated C strictly from `tools/wasm2c.with` (#2363)
 
 **Date:** 2026-12-05
-**Status:** Implemented — Option 1 verified on all 4 supported platforms (`windows-aarch64` held per D225); `seed.lock` retired under Condition 6
+**Status:** Implemented — Option 1 verified natively on all 5 platforms (`darwin-aarch64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `windows-aarch64`); `seed.lock` retired under Condition 6
 **Tracking issue:** `#2363`
 **Related:** D131 (validation tiers), D171 (bootstrapped toolchain), D269 (PR `:battery` vs `:release-checks` tiering)
 
@@ -183,12 +183,12 @@ zero decompressor needed in bootstrap).
 
 ### Condition 7 — Honest host verification matrix
 
-Verified natively on PR #3827 (`40c150caf` / `c0bf1cca3`) across all 4 supported platforms (`windows-aarch64` is held/unsupported per **D225**):
+Verified natively across all 5 platforms:
 
-| Platform | C99 compiler | WASI host branch | Status (`40c150caf` / `c0bf1cca3`) |
+| Platform | C99 compiler | WASI host branch | Status |
 |---|---|---|---|
-| `darwin-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check`, `:fixpoint`, and `:bootstrap-parity-check` PASS in `460.2s` — byte-identical object units AND linked compiler executable, SHA-256 `e8f5122a4731b4b736f494b9492ea8e239853d26669e2222e83489604359beeb`) |
-| `linux-x86_64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` PASS in `4.8s`; `:bootstrap-parity-check` PASS in `538.9s` — byte-identical object units AND linked compiler executable, SHA-256 `644f65aad6b37f3c24c87adaa48c1c3b3e259dea04cb839efe7bfbae055c10ae`) |
-| `linux-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` PASS in `4.4s`; `:bootstrap-parity-check` PASS in `544.3s` — byte-identical object units AND linked compiler executable, SHA-256 `9d77ecb2f1a2863649e84aca5ee0bd8b7a0d334cc70e41a10cd109fdaa4a9dda`) |
-| `windows-x86_64` | Bundled MinGW Clang 22 (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Tested — PASS** (`:bootstrap-regen-check` PASS in `7.1s`; `:bootstrap-parity-check` PASS in `558.2s` — byte-identical object units AND linked compiler executable, SHA-256 `4316f35c7663f9c858a1c574df4c074bf8c82051c74457c92520ab493d7e1c09`) |
-| `windows-aarch64` | Clang-MSVC / MSVC (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Held (D225)** — not a supported platform until requested (`clang --target=aarch64-pc-windows-msvc -std=c99 -O1` compile-checked with 0 warnings) |
+| `darwin-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`40c150caf`; `:bootstrap-regen-check`, `:fixpoint`, and `:bootstrap-parity-check` PASS in `460.2s` — byte-identical object units AND linked compiler executable, SHA-256 `e8f5122a4731b4b736f494b9492ea8e239853d26669e2222e83489604359beeb`) |
+| `linux-x86_64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`40c150caf`; `:bootstrap-regen-check` PASS in `4.8s`; `:bootstrap-parity-check` PASS in `538.9s` — byte-identical object units AND linked compiler executable, SHA-256 `644f65aad6b37f3c24c87adaa48c1c3b3e259dea04cb839efe7bfbae055c10ae`) |
+| `linux-aarch64` | Bundled Clang 22 (`-std=c99 -O1`) | POSIX (`#ifndef _WIN32`) | **Tested — PASS** (`40c150caf`; `:bootstrap-regen-check` PASS in `4.4s`; `:bootstrap-parity-check` PASS in `544.3s` — byte-identical object units AND linked compiler executable, SHA-256 `9d77ecb2f1a2863649e84aca5ee0bd8b7a0d334cc70e41a10cd109fdaa4a9dda`) |
+| `windows-x86_64` | Bundled MinGW Clang 22 (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Tested — PASS** (`40c150caf`; `:bootstrap-regen-check` PASS in `7.1s`; `:bootstrap-parity-check` PASS in `558.2s` — byte-identical object units AND linked compiler executable, SHA-256 `4316f35c7663f9c858a1c574df4c074bf8c82051c74457c92520ab493d7e1c09`) |
+| `windows-aarch64` | Bundled MinGW Clang 22 (`-std=c99 -O1`) | Win32 (`#ifdef _WIN32`) | **Tested — PASS** (PR #3829 `4fd594eb4` on `windows-11-arm`, run `48167797411`; `:fixpoint` and `:bootstrap-parity-check` PASS in `734.0s` — byte-identical object units AND linked compiler executable, SHA-256 `407e3d00470b13ea29f294dab86a89f8238fa21bba44809048c8b2b5a3cbdc58`) |

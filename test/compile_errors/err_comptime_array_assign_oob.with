@@ -1,0 +1,11 @@
+//! expect-check-fail: comptime index out of bounds
+
+comptime fn oob_array_assign() -> i32:
+    var a: [3]i32 = [10, 20, 30]
+    a[3] = 99
+    a[0]
+
+const BAD = comptime oob_array_assign()
+
+fn main:
+    assert(BAD == 0)

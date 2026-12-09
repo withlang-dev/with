@@ -57,3 +57,11 @@ test/uat/**/*.txt text eol=lf
 # two trees is text; pin LF so each reads the same bytes on every platform.
 lib/std/engines/** text eol=lf
 docs/spec/** text eol=lf
+
+# D270 bootstrap artifacts: bootstrap/wasm2c.c is SHA-256 verified against
+# bootstrap/PROVENANCE.txt by both .github/actions/bootstrap-seed and
+# `with build :seed`. Under core.autocrlf=true a Windows checkout rewrites
+# wasm2c.c to CRLF and fails the digest check before bootstrap begins.
+bootstrap/wasm2c.c text eol=lf
+bootstrap/PROVENANCE.txt text eol=lf
+bootstrap/with1.wasm binary
