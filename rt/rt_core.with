@@ -79,6 +79,7 @@ extern fn rt_mkdir(path: *const c_char, mode: i32) -> i32
 extern fn rt_unlink(path: *const c_char) -> i32
 extern fn rt_rmdir(path: *const c_char) -> i32
 extern fn rt_rename(old_path: *const c_char, new_path: *const c_char) -> i32
+extern fn rt_settle_linked_image(path: *const c_char) -> i32
 extern fn rt_remove_tree(path: *const c_char) -> i32
 extern fn rt_copy_tree(src: *const c_char, dst: *const c_char) -> i32
 extern fn rt_symlink(target: *const c_char, link_path: *const c_char) -> i32
@@ -6129,6 +6130,14 @@ pub fn with_fs_readlink(path: &str) -> str:
     let target = rt_readlink(cpath)
     cstr_free(cpath)
     target
+
+/// Settles a freshly linked executable so it can be started: 0, or a
+/// negative error. See the Windows backends' rt_settle_linked_image.
+pub fn with_fs_settle_linked_image(path: &str) -> i32:
+    let cpath = str_to_cstr(path)
+    let rc = rt_settle_linked_image(cpath)
+    cstr_free(cpath)
+    rc
 
 pub fn with_fs_rename_file(old_path: &str, new_path: &str) -> i32:
     let cold = str_to_cstr(old_path)
