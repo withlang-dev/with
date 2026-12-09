@@ -315,34 +315,15 @@ jobs:
           symbol="$("$LLVM_PREFIX/bin/llvm-nm" -g "$LLVM_PREFIX/lib/libclang.a" | ./src/main -n 'if line.ends_with("clang_createIndex"): print(line)')"
           test -n "$symbol"
 
-      - name: Verify dependency graph
+      - name: Build, fixpoint, full battery, and record last-green (build :release-pre-uat)
+        # Single graph invocation covering :deps, release compiler build,
+        # :fixpoint, :wasm-tests, full-suite :test (WITH_TEST_FULL=1), and
+        # :last-green-record — avoiding 5 redundant build.with evaluations and
+        # duplicate PR-subset + full-suite runs when :release-uat runs next.
         env:
           WITH: ${{ github.workspace }}/src/main
-        run: src/main build :deps
-
-      - name: Build seed to release compiler
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build
-
-      - name: Verify fixpoint
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build :fixpoint
-
-      - name: WebAssembly fixtures
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build :wasm-tests
-
-      - name: Green battery (build :test)
-        # The release UAT gate requires last-green, and last-green requires the
-        # test-green evidence `:test` records: the asset this job publishes is
-        # the one the battery blessed, not merely the one that fixpointed.
-        # Driven by the pinned seed: seed-driver refuses any other driver.
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build :test
+          WITH_TEST_FULL: "1"
+        run: src/main build :release-pre-uat
 
       # A red battery leaves its evidence on the runner: the per-test captures
       # and the complexity rows are what a fix needs (D137: a red run is filed
@@ -362,11 +343,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Record last-green (the release UAT gate reads it)
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build :last-green-record
-
       # Packaging and publish run the rebuilt binary. The release UAT below
       # stays seed-driven, as every gate is and as the Windows lanes and the
       # local legs run it: seed-driver refuses any other driver, and the
@@ -374,6 +350,15 @@ jobs:
       # binary ("is not the pinned seed").
       - name: Select rebuilt compiler for packaging and publish
         run: echo "WITH=$GITHUB_WORKSPACE/out/release/bin/with" >> "$GITHUB_ENV"
+
+      - name: Restore C package source build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/with/c-builds
+          key: with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-${{ github.sha }}
+          restore-keys: |
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Provide a display and software OpenGL (Linux)
         if: runner.os == 'Linux'
@@ -391,6 +376,7 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           SDL_AUDIO_DRIVER: "dummy"
+          WITH_TEST_FULL: "1"
         run: WITH="$GITHUB_WORKSPACE/src/main" xvfb-run -a -s "-screen 0 1280x800x24" ./src/main build :release-uat
 
       - name: Release UAT (macOS)
@@ -401,6 +387,7 @@ jobs:
         # software rasterizer, and the spiral draws into a real window.
         env:
           WITH_GET_CMAKE_RAYLIB: "PLATFORM=RGFW;OPENGL_VERSION=Software;USE_EXTERNAL_GLFW=OFF"
+          WITH_TEST_FULL: "1"
         if: runner.os == 'macOS'
         # raylib's own sources include Apple framework headers (IOKit,
         # CoreAudio) that only Apple's SDK carries, and the compiler reads no
@@ -614,30 +601,11 @@ jobs:
           symbol="$("$LLVM_PREFIX/bin/llvm-nm" -g "$LLVM_PREFIX/lib/libclang.a" | ./src/main -n 'if line.ends_with("clang_createIndex"): print(line)')"
           test -n "$symbol"
 
-      - name: Verify dependency graph
+      - name: Build, fixpoint, full battery, and record last-green (build :release-pre-uat)
         env:
           WITH: ${{ github.workspace }}/src/main
-        run: src/main build :deps
-
-      - name: Build seed to release compiler
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build
-
-      - name: Verify fixpoint
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build :fixpoint
-
-      - name: WebAssembly fixtures
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build :wasm-tests
-
-      - name: Green battery (build :test)
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build :test
+          WITH_TEST_FULL: "1"
+        run: src/main build :release-pre-uat
 
       # A red battery leaves its evidence on the runner: the per-test captures
       # and the complexity rows are what a fix needs (D137: a red run is filed
@@ -657,11 +625,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Record last-green (the release UAT gate reads it)
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: src/main build :last-green-record
-
       # Packaging and publish run the rebuilt binary. The release UAT below
       # stays seed-driven, as every gate is and as the Windows lanes and the
       # local legs run it: seed-driver refuses any other driver, and the
@@ -669,6 +632,15 @@ jobs:
       # binary ("is not the pinned seed").
       - name: Select rebuilt compiler for packaging and publish
         run: echo "WITH=$GITHUB_WORKSPACE/out/release/bin/with" >> "$GITHUB_ENV"
+
+      - name: Restore C package source build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/with/c-builds
+          key: with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-${{ github.sha }}
+          restore-keys: |
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Release UAT (macOS)
         # The runner's session has a WindowServer but no GPU: NSGL finds no
@@ -678,6 +650,7 @@ jobs:
         # software rasterizer, and the spiral draws into a real window.
         env:
           WITH_GET_CMAKE_RAYLIB: "PLATFORM=RGFW;OPENGL_VERSION=Software;USE_EXTERNAL_GLFW=OFF"
+          WITH_TEST_FULL: "1"
         # raylib's own sources include Apple framework headers (IOKit,
         # CoreAudio) that only Apple's SDK carries, and the compiler reads no
         # host SDK unless one is named (§16.1, D81). The runner has Xcode: name
@@ -879,45 +852,14 @@ jobs:
       - name: Verify bootstrap seed version
         run: ./src/main.exe version
 
-      - name: Build seed to release compiler
-        run: ./src/main.exe build
-
-      # #2922: on the windows-aarch64 runner the HTTPS fetch helper connected
-      # to zlib.net and read no response, under the seed, while every other
-      # platform fetched in seconds. The seed-built helper is the lane's; the
-      # release-built one carries this tree's std.tls trace. Evidence only.
-      - name: Diagnose HTTPS fetch (test channel)
-        if: inputs.channel == 'test'
-        continue-on-error: true
+      - name: Build, fixpoint, full battery, and record last-green (build :release-pre-uat)
         env:
-          WITH_TLS_TRACE: "1"
+          WITH_TEST_FULL: "1"
         run: |
-          mkdir -p out/fetch-diag
-          for who in seed release; do
-            if [ "$who" = seed ]; then c=./src/main.exe; else c=./out/release/bin/with.exe; fi
-            "$c" build build/https_fetch.with -o "out/fetch-diag/https_fetch_$who.exe" > "out/fetch-diag/compile_$who.log" 2>&1 || true
-            for url in https://zlib.net/fossils/zlib-1.3.2.tar.gz https://github.com/withlang-dev/with/releases/download/seed-windows-aarch64/with-windows-aarch64.exe.sha256; do
-              name=$(basename "$url")
-              timeout 120 "out/fetch-diag/https_fetch_$who.exe" --probe "$url" > "out/fetch-diag/probe_${who}_$name.log" 2>&1 || echo "probe rc=$?" >> "out/fetch-diag/probe_${who}_$name.log"
-              timeout 240 "out/fetch-diag/https_fetch_$who.exe" "$url" "out/fetch-diag/$name.$who" > "out/fetch-diag/fetch_${who}_$name.log" 2>&1 || echo "fetch rc=$?" >> "out/fetch-diag/fetch_${who}_$name.log"
-              ls -l "out/fetch-diag/$name.$who" >> "out/fetch-diag/fetch_${who}_$name.log" 2>&1 || true
-            done
-          done
-          ./src/main.exe run test/behavior/behav_crypto_kats.with > out/fetch-diag/crypto_kats_seed.log 2>&1 || echo "rc=$?" >> out/fetch-diag/crypto_kats_seed.log
-          ./out/release/bin/with.exe run test/behavior/behav_crypto_kats.with > out/fetch-diag/crypto_kats_release.log 2>&1 || echo "rc=$?" >> out/fetch-diag/crypto_kats_release.log
-          rm -f out/fetch-diag/*.seed out/fetch-diag/*.release
-
-      - name: Preserve HTTPS fetch diagnostics (test channel)
-        if: inputs.channel == 'test'
-        uses: actions/upload-artifact@v4
-        with:
-          name: fetch-diagnostics-${{ github.job }}
-          path: out/fetch-diag/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Verify fixpoint
-        run: ./src/main.exe build :fixpoint
+          mkdir -p out/.ci-jobserver
+          export WITH_BUILD_JOBSERVER="$(cygpath -m "$PWD/out/.ci-jobserver")"
+          export WITH_BUILD_JOBSERVER_SLOTS=6
+          ./src/main.exe build :release-pre-uat
 
       - name: Regex smoke test (guard against poison seed)
         # build and :fixpoint never compile a regex, so a compiler that crashes
@@ -926,22 +868,6 @@ jobs:
         # no member imports, so a poison binary aborts and this step fails instead
         # of packaging it green.
         run: ./out/release/bin/with.exe check test/behavior/behav_regex_language_semantics.with
-
-      - name: WebAssembly fixtures
-        run: ./src/main.exe build :wasm-tests
-
-      - name: Green battery (build :test)
-        # last-green requires the test-green evidence `:test` records; driven
-        # with the seed as the selfhost lane does.
-        # Seed-bound (#3031), deleted with the seed pin that carries
-        # build_graph_test_window_for: the pinned seed's driver lets a
-        # critical-path lane run 32 tests at once; a driver handed a
-        # jobserver names no critical lane (see selfhost-windows.yml).
-        run: |
-          mkdir -p out/.ci-jobserver
-          export WITH_BUILD_JOBSERVER="$(cygpath -m "$PWD/out/.ci-jobserver")"
-          export WITH_BUILD_JOBSERVER_SLOTS=6
-          ./src/main.exe build :test
 
       # A red battery leaves its evidence on the runner: the per-test captures
       # and the complexity rows are what a fix needs (D137: a red run is filed
@@ -961,8 +887,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Record last-green (the release UAT gate reads it)
-        run: ./src/main.exe build :last-green-record
+      - name: Restore C package source build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/with/c-builds
+          key: with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-${{ github.sha }}
+          restore-keys: |
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Provide software OpenGL (Mesa llvmpipe)
         # The runner's stock driver stops at OpenGL 1.1; raylib needs 3.3. The
@@ -986,6 +918,8 @@ jobs:
         # it, and its `build` dependency relinks out/release/bin/with.exe on
         # every invocation (#1157) — Windows cannot replace a running
         # executable ("could not rename out/release/bin/with.exe.tmp").
+        env:
+          WITH_TEST_FULL: "1"
         run: ./src/main.exe build :release-uat
 
       - name: Fetch native hang capture tool (test channel)
@@ -1227,28 +1161,11 @@ jobs:
           printf 'fn main:\n    print("seed links")\n' > "$RUNNER_TEMP/seedcheck.with"
           ./src/main run "$RUNNER_TEMP/seedcheck.with"
 
-      - name: Build seed to release compiler
-        run: ./src/main build
-
-      - name: Verify fixpoint
-        run: ./src/main build :fixpoint
-
-      - name: WebAssembly fixtures
+      - name: Build, fixpoint, no-host-toolchain, full battery, and record last-green (build :release-pre-uat)
         env:
           WITH: ${{ github.workspace }}/src/main
-        run: ./src/main build :wasm-tests
-
-      - name: No host toolchain
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: ./src/main build :no-host-toolchain
-
-      - name: Green battery (build :test)
-        # last-green requires the test-green evidence `:test` records; driven
-        # by the pinned seed (seed-driver refuses any other driver).
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: ./src/main build :test
+          WITH_TEST_FULL: "1"
+        run: ./src/main build :release-pre-uat
 
       # A red battery leaves its evidence on the runner: the per-test captures
       # and the complexity rows are what a fix needs (D137: a red run is filed
@@ -1268,10 +1185,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Record last-green (the release UAT gate reads it)
-        env:
-          WITH: ${{ github.workspace }}/src/main
-        run: ./src/main build :last-green-record
+      - name: Restore C package source build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/with/c-builds
+          key: with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-${{ github.sha }}
+          restore-keys: |
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Provide a display and software OpenGL
         run: |
@@ -1287,6 +1208,7 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           SDL_AUDIO_DRIVER: "dummy"
+          WITH_TEST_FULL: "1"
         run: WITH="$GITHUB_WORKSPACE/src/main" xvfb-run -a -s "-screen 0 1280x800x24" ./src/main build :release-uat
 
       # A red release UAT leaves its evidence in out/uat/<scenario>/step-N.*
@@ -1492,61 +1414,14 @@ jobs:
       - name: Verify bootstrap seed version
         run: ./src/main.exe version
 
-      - name: Build seed to release compiler
-        run: ./src/main.exe build
-
-      # #2922: on the windows-aarch64 runner the HTTPS fetch helper connected
-      # to zlib.net and read no response, under the seed, while every other
-      # platform fetched in seconds. The seed-built helper is the lane's; the
-      # release-built one carries this tree's std.tls trace. Evidence only.
-      - name: Diagnose HTTPS fetch (test channel)
-        if: inputs.channel == 'test'
-        continue-on-error: true
+      - name: Build, fixpoint, full battery, and record last-green (build :release-pre-uat)
         env:
-          WITH_TLS_TRACE: "1"
-        run: |
-          mkdir -p out/fetch-diag
-          for who in seed release; do
-            if [ "$who" = seed ]; then c=./src/main.exe; else c=./out/release/bin/with.exe; fi
-            "$c" build build/https_fetch.with -o "out/fetch-diag/https_fetch_$who.exe" > "out/fetch-diag/compile_$who.log" 2>&1 || true
-            for url in https://zlib.net/fossils/zlib-1.3.2.tar.gz https://github.com/withlang-dev/with/releases/download/seed-windows-aarch64/with-windows-aarch64.exe.sha256; do
-              name=$(basename "$url")
-              timeout 120 "out/fetch-diag/https_fetch_$who.exe" --probe "$url" > "out/fetch-diag/probe_${who}_$name.log" 2>&1 || echo "probe rc=$?" >> "out/fetch-diag/probe_${who}_$name.log"
-              timeout 240 "out/fetch-diag/https_fetch_$who.exe" "$url" "out/fetch-diag/$name.$who" > "out/fetch-diag/fetch_${who}_$name.log" 2>&1 || echo "fetch rc=$?" >> "out/fetch-diag/fetch_${who}_$name.log"
-              ls -l "out/fetch-diag/$name.$who" >> "out/fetch-diag/fetch_${who}_$name.log" 2>&1 || true
-            done
-          done
-          ./src/main.exe run test/behavior/behav_crypto_kats.with > out/fetch-diag/crypto_kats_seed.log 2>&1 || echo "rc=$?" >> out/fetch-diag/crypto_kats_seed.log
-          ./out/release/bin/with.exe run test/behavior/behav_crypto_kats.with > out/fetch-diag/crypto_kats_release.log 2>&1 || echo "rc=$?" >> out/fetch-diag/crypto_kats_release.log
-          rm -f out/fetch-diag/*.seed out/fetch-diag/*.release
-
-      - name: Preserve HTTPS fetch diagnostics (test channel)
-        if: inputs.channel == 'test'
-        uses: actions/upload-artifact@v4
-        with:
-          name: fetch-diagnostics-${{ github.job }}
-          path: out/fetch-diag/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Verify fixpoint
-        run: ./src/main.exe build :fixpoint
-
-      - name: WebAssembly fixtures
-        run: ./src/main.exe build :wasm-tests
-
-      - name: Green battery (build :test)
-        # last-green requires the test-green evidence `:test` records; driven
-        # with the seed as the selfhost lane does.
-        # Seed-bound (#3031), deleted with the seed pin that carries
-        # build_graph_test_window_for: the pinned seed's driver lets a
-        # critical-path lane run 32 tests at once; a driver handed a
-        # jobserver names no critical lane (see selfhost-windows.yml).
+          WITH_TEST_FULL: "1"
         run: |
           mkdir -p out/.ci-jobserver
           export WITH_BUILD_JOBSERVER="$(cygpath -m "$PWD/out/.ci-jobserver")"
           export WITH_BUILD_JOBSERVER_SLOTS=6
-          ./src/main.exe build :test
+          ./src/main.exe build :release-pre-uat
 
       # A red battery leaves its evidence on the runner: the per-test captures
       # and the complexity rows are what a fix needs (D137: a red run is filed
@@ -1566,8 +1441,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Record last-green (the release UAT gate reads it)
-        run: ./src/main.exe build :last-green-record
+      - name: Restore C package source build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/with/c-builds
+          key: with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-${{ github.sha }}
+          restore-keys: |
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-
+            with-c-builds-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Provide software OpenGL (Mesa llvmpipe, arm64)
         # As on windows-x86_64: the spiral UAT places this opengl32.dll beside
@@ -1590,6 +1471,8 @@ jobs:
         # it, and its `build` dependency relinks out/release/bin/with.exe on
         # every invocation (#1157) — Windows cannot replace a running
         # executable ("could not rename out/release/bin/with.exe.tmp").
+        env:
+          WITH_TEST_FULL: "1"
         run: ./src/main.exe build :release-uat
 
       - name: Fetch native hang capture tool (test channel)
