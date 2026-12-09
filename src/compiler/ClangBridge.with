@@ -2494,6 +2494,15 @@ fn with_cimport_set_resource_dir(path: &str) -> Unit:
 
 // ── Parse ───────────────────────────────────────────────────
 
+// linux-x86_64 (#1915): when a Linux host cross-checks another Linux
+// architecture against a target sysroot, libc comes from `--sysroot`, while
+// arch-independent system library headers that the sysroot does not carry
+// (such as Mesa's `GL/gl.h` included by `GLFW/glfw3.h`) are looked up in
+// `/usr/include` after every sysroot directory — never in the host's
+// multiarch directory (`/usr/include/<host>-linux-gnu`).
+fn cimport_should_push_linux_cross_usr_include(host_os: &str, has_c_model: bool, target_triple: &str) -> bool:
+    host_os == "Linux" and has_c_model and bridge_contains(target_triple, "-linux-")
+
 // Every declaration parse and macro probe uses the same language and target.
 unsafe fn cimport_build_args(args: *mut *const u8, cxx: bool):
     var n: i32 = 0
@@ -2505,6 +2514,10 @@ unsafe fn cimport_build_args(args: *mut *const u8, cxx: bool):
         n += 2
         n = cimport_push_host_library_dirs(args, n)
     n = cimport_push_target_args(args, n)
+    if cimport_should_push_linux_cross_usr_include(with_sysinfo_os(), cimport_has_c_model(), with_cimport_target_triple()):
+        args[n] = "-idirafter\0" as *const u8
+        args[n + 1] = "/usr/include\0" as *const u8
+        n += 2
     let resdir = get_clang_resource_dir()
     if resdir as i64 != 0:
         args[n] = "-resource-dir\0" as *const u8
@@ -2538,9 +2551,9 @@ unsafe fn cimport_build_args(args: *mut *const u8, cxx: bool):
 unsafe fn cimport_parse_translation_unit(index: *mut u8, path: *const u8, cxx: bool, options: u32) -> *mut u8:
     if g_cimport_include_error: return 0 as *mut u8
     // At most fifteen fixed arguments: sysroot(2), host library dirs(4),
-    // target(3), resource(2), mode(4) — or, with a C model, target(5) in
-    // place of the first nine.
-    let capacity = 15 + g_cimport_include_count as i64 * 2 + g_cimport_extra_arg_count as i64
+    // target(3), resource(2), mode(4) — or, with a C model, target(5),
+    // optional Linux cross-target /usr/include(2), resource(2), mode(4).
+    let capacity = 17 + g_cimport_include_count as i64 * 2 + g_cimport_extra_arg_count as i64
     let args = with_alloc(capacity * 8) as *mut *const u8
     if args as i64 == 0: return 0 as *mut u8
     let nargs = cimport_build_args(args, cxx)
