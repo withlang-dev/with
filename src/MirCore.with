@@ -1739,6 +1739,19 @@ fn mir_switch_target(body: &MirBody, bb: i32, value: i64) -> i32:
                 return body.switch_table_targets[start + i]
     body.term_data2(bb)
 
+// Whether `place` projects through a dereference (`*`): what lies behind a
+// reference or pointer belongs to the pointee's owner or the pointer's own
+// drop, not directly to the enclosing enum payload.
+fn mir_place_has_deref(body: &MirBody, place: i32) -> bool:
+    if place < 0 or place >= body.place_proj_starts.len():
+        return false
+    let start = body.place_proj_starts[place]
+    let count = body.place_proj_counts[place]
+    for pi in 0..count:
+        if body.proj_kinds[start + pi] == ProjKind.PK_DEREF:
+            return true
+    false
+
 // #3467: the place whose discriminant the switch ending `bb` tests, when it
 // is a consumed match subject or a place inside one (a nested pattern tests
 // a payload's own variant), or -1.
@@ -1759,7 +1772,7 @@ fn mir_consumed_subject_switched(body: &MirBody, bb: i32) -> i32:
         let rv = body.stmt_data1(stmt_id)
         if body.rval_kinds[rv] == RvalueKind.RK_DISCRIMINANT:
             let of = body.rval_d0[rv]
-            if body.consumed_match_subjects.contains(body.place_locals[of]): subject = of
+            if body.consumed_match_subjects.contains(body.place_locals[of]) and not mir_place_has_deref(body, of): subject = of
     subject
 
 // The variant of `tested` that `place` lies in: `place` is `tested`, then a
@@ -2730,14 +2743,14 @@ fn mir_consumed_subject_payload_left(mir_mod: &MirModule, body: &MirBody, keys: 
         let place: i32 = key_places[key]
         // A payload of the subject itself: not what a pointer payload points
         // at, which another owner or the pointer's own drop frees.
-        if place < 0 or body.proj_kinds[body.place_proj_starts[place]] != ProjKind.PK_DOWNCAST or body.proj_kinds[body.place_proj_starts[place] + body.place_proj_counts[place] - 1] == ProjKind.PK_DOWNCAST:
+        if place < 0 or body.place_proj_counts[place] <= 0 or mir_place_has_deref(body, place) or body.proj_kinds[body.place_proj_starts[place]] != ProjKind.PK_DOWNCAST or body.proj_kinds[body.place_proj_starts[place] + body.place_proj_counts[place] - 1] == ProjKind.PK_DOWNCAST:
             continue
         if not mir_mod.sema_moved_drop_types.contains(mir_validate_place_type(mir_mod, body, place)):
             continue
         var leaf = true
         for cj in start..end:
             let other: i32 = keys.children[cj]
-            if other != key and mir_drop_state_key_is_descendant(keys.names[other], keys.names[key]): leaf = false
+            if other != key and not mir_place_has_deref(body, key_places[other]) and mir_drop_state_key_is_descendant(keys.names[other], keys.names[key]): leaf = false
         if leaf:
             return key
     -1

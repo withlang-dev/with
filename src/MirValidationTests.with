@@ -631,6 +631,84 @@ pub fn mir_test_consumed_match_subject:
     assert(consumed_subject_verdict(2, 0, true).contains("payload _1<as v1>.f0"))
     // A subject the match observes is its owner's to drop: not this rule's.
     assert(consumed_subject_verdict(0, 0, false) == "")
+    // A consumed match on `Option[&Enum]` inspects through `.*` without
+    // owning the pointee: deref'd projections under the subject are not
+    // payloads of the subject itself.
+    assert(consumed_subject_deref_verdict(false, false) == "")
+    // A consumed match on `Option[Box[Enum]]` that inspects through `.*`
+    // without moving or dropping the owned pointer payload still leaks that
+    // pointer payload (the `.*` descendant must not mask it as a non-leaf).
+    assert(consumed_subject_deref_verdict(true, false).contains("payload _1<as v1>.f0 of the consumed match subject _1 still holds its value at return"))
+    assert(consumed_subject_deref_verdict(true, true) == "")
+
+fn consumed_subject_deref_verdict(pointer_drops: bool, drop_pointer: bool) -> str:
+    var mir_mod = MirModule.init()
+    let ptr_kind = if pointer_drops: TypeKind.TY_PTR else: TypeKind.TY_REF
+    for kind in [0, TypeKind.TY_INT, TypeKind.TY_INT, TypeKind.TY_ENUM, ptr_kind, TypeKind.TY_ENUM]:
+        mir_mod.sema_type_kinds.push(kind)
+        mir_mod.sema_type_d0.push(0)
+        mir_mod.sema_type_d1.push(0)
+        mir_mod.sema_type_d2.push(0)
+    let tag_ty = 1
+    let leaf_ty = 2
+    let inner_enum_ty = 3
+    let ptr_ty = 4
+    let outer_enum_ty = 5
+    // Inner enum: variant 0 carries drop-bearing `leaf_ty`, variant 1 is empty.
+    mir_mod.sema_type_d0[inner_enum_ty] = 8
+    mir_mod.sema_type_d1[inner_enum_ty] = mir_mod.sema_type_extra.len()
+    mir_mod.sema_type_d2[inner_enum_ty] = 2
+    mir_mod.sema_type_extra.push(0)
+    mir_mod.sema_type_extra.push(1)
+    mir_mod.sema_type_extra.push(leaf_ty)
+    mir_mod.sema_type_extra.push(0)
+    mir_mod.sema_type_extra.push(0)
+    // Pointer/reference to the inner enum.
+    mir_mod.sema_type_d0[ptr_ty] = inner_enum_ty
+    // Outer enum (like Option[&Inner] or Option[Box[Inner]]): variant 0 is empty, variant 1 carries `ptr_ty`.
+    mir_mod.sema_type_d0[outer_enum_ty] = 9
+    mir_mod.sema_type_d1[outer_enum_ty] = mir_mod.sema_type_extra.len()
+    mir_mod.sema_type_d2[outer_enum_ty] = 2
+    mir_mod.sema_type_extra.push(0)
+    mir_mod.sema_type_extra.push(0)
+    mir_mod.sema_type_extra.push(0)
+    mir_mod.sema_type_extra.push(1)
+    mir_mod.sema_type_extra.push(ptr_ty)
+    mir_mod.sema_moved_drop_types.insert(leaf_ty, 1)
+    if pointer_drops:
+        mir_mod.sema_moved_drop_types.insert(ptr_ty, 1)
+    var body = MirBody.init_for_fn(1)
+    body.n_params = 1
+    let subject_local = body.new_temp(outer_enum_ty)
+    let subject = body.new_place(subject_local)
+    body.consumed_match_subjects.push(subject_local)
+    let outer_tag = body.new_place(body.new_temp(tag_ty))
+    let inner_tag = body.new_place(body.new_temp(tag_ty))
+    let entry = body.new_block()
+    let none_arm = body.new_block()
+    let some_arm = body.new_block()
+    let inner_v0 = body.new_block()
+    let inner_v1 = body.new_block()
+    let done = body.new_block()
+    body.push_stmt(entry, StmtKind.Assign, outer_tag, body.new_rvalue(RvalueKind.RK_DISCRIMINANT, subject, 0, 0), 0)
+    let outer_table = body.new_switch_table([0i64], [none_arm])
+    body.set_terminator(entry, TermKind.TK_SWITCH_INT, body.new_operand(OperandKind.OK_COPY, outer_tag), outer_table, some_arm, 0, 0)
+    body.set_terminator(none_arm, TermKind.TK_GOTO, done, 0, 0, 0, 0)
+    let ptr_payload = body.new_field_place(body.new_downcast_place(subject, 1), 0, ptr_ty)
+    let deref_inner = body.new_deref_place(ptr_payload, inner_enum_ty)
+    body.push_stmt(some_arm, StmtKind.Assign, inner_tag, body.new_rvalue(RvalueKind.RK_DISCRIMINANT, deref_inner, 0, 0), 0)
+    let inner_table = body.new_switch_table([0i64], [inner_v0])
+    body.set_terminator(some_arm, TermKind.TK_SWITCH_INT, body.new_operand(OperandKind.OK_COPY, inner_tag), inner_table, inner_v1, 0, 0)
+    let inner_payload = body.new_field_place(body.new_downcast_place(deref_inner, 0), 0, leaf_ty)
+    let seen_leaf = body.new_place(body.new_temp(leaf_ty))
+    body.push_stmt(inner_v0, StmtKind.Assign, seen_leaf, body.new_rvalue(RvalueKind.RK_USE, body.new_operand(OperandKind.OK_COPY, inner_payload), 0, 0), 0)
+    if drop_pointer:
+        body.push_stmt(inner_v0, StmtKind.Drop, ptr_payload, 0, 0)
+        body.push_stmt(inner_v1, StmtKind.Drop, ptr_payload, 0, 0)
+    body.set_terminator(inner_v0, TermKind.TK_GOTO, done, 0, 0, 0, 0)
+    body.set_terminator(inner_v1, TermKind.TK_GOTO, done, 0, 0, 0, 0)
+    body.set_terminator(done, TermKind.TK_RETURN, 0, 0, 0, 0, 0)
+    validate_ownership_body(mir_mod, body)
 
 // #1414: a move of a drop-bearing place a path reaching it already moved
 // out. A failed match guard's arm bound `move _3<as v0>.f0` and the next arm
