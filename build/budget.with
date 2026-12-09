@@ -18,9 +18,12 @@ const BUDGET_RUNNER_FACTOR: i64 = 3
 
 pub fn budget_start() -> i64: now_ns()
 
-// A runner is the machine the limit is for: there the step has its whole
-// limit (`CI` is set by the workflow host).
-fn budget_factor() -> i64: if env("CI").len() > 0: 1 else: BUDGET_RUNNER_FACTOR
+// The machine the limit is for has the step's whole limit: a CI runner (`CI`
+// is set by the workflow host), and a release leg on one of our own hosts
+// (`WITH_RELEASE_LEG`, set by the leg: the Linux box, the container and the
+// Windows VM are slower than the Mac the factor was measured on, and a leg
+// there is the release's own verdict, not a forecast of a runner's).
+fn budget_factor() -> i64: if env("CI").len() > 0 or env("WITH_RELEASE_LEG").len() > 0: 1 else: BUDGET_RUNNER_FACTOR
 
 // "" when the step that began at `started_ns` fits its budget; otherwise
 // what to say. `limit_ms` is the limit the step ran under.
