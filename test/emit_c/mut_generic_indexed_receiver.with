@@ -1,0 +1,39 @@
+//! expect-stdout: i32=2,3 outer=2,3 str=1,2 ext=1,7
+
+// Generic and constrained-extension `mut self` receivers (`xs[0].push(3)`,
+// `xss[0].push("a")`, `cells[0].bump_ext(7)`) are mutable places, never
+// contextual Copy views. Previously, Sema recorded a contextual Copy adjustment
+// on the indexed receiver, causing emitted C to pass `const with_vec *` /
+// `const Cell_i32_ *` to mutating calls (failing
+// -Werror=incompatible-pointer-types-discards-qualifiers).
+
+trait HasVal[T]:
+    mut fn set_val(v: T)
+
+type Cell[T] { v: T }
+
+impl[T] HasVal[T] for Cell[T]:
+    mut fn set_val(nv: T): self.v = nv
+
+extend[T] HasVal[T]:
+    mut fn bump_ext(nv: T):
+        self.set_val(nv)
+
+fn main():
+    var shared: List[i32] = [1, 2]
+    var xs: List[List[i32]] = [shared]
+    xs[0].push(3)
+
+    var oa: List[List[i32]] = [[1, 2]]
+    var ob = oa
+    oa[0].push(3)
+
+    var s_shared: List[str] = ["init"]
+    var xss: List[List[str]] = [s_shared]
+    xss[0].push("a")
+
+    var cells: List[Cell[i32]] = [Cell { v: 1 }]
+    var cells_copy = cells
+    cells[0].bump_ext(7)
+
+    print(f"i32={shared.len()},{xs[0].len()} outer={ob[0].len()},{oa[0].len()} str={s_shared.len()},{xss[0].len()} ext={cells_copy[0].v},{cells[0].v}")

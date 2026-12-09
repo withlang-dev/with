@@ -30801,7 +30801,7 @@ impl Sema:
                         sc_mut_args.push(a_node)
                     if sc_kind == 0:
                         emit_argument_type_mismatch(with_str_clone_ref(pool_resolve(field)), fn_sym, ai3, pi3, expected_ty, actual_ty, a_node)
-                else:
+                else if fn_param_is_mut_self(ast.fn_param_flags(param_start, pi3)) == 0:
                     note_call_arg_coercion(expected_ty, actual_ty, a_node, node)
             if actual_ty != 0 and type_is_ephemeral_value(actual_ty as TypeId) and a_node > 0:
                 check_ephemeral_task_arg_escape(a_node, 0, 0, fn_sym, ai3)
@@ -30831,7 +30831,7 @@ impl Sema:
                 record_generator_call_ref_origins(node, concrete_sig, 0, 0, extra_start, arg_count, false)
             else:
                 let eff_recv = if pipeline_implicit_iter.contains(node): 0 else: recv_expr
-                if eff_recv != 0 and sig_get_param_count(concrete_sig) > 0:
+                if eff_recv != 0 and sig_get_param_count(concrete_sig) > 0 and sig_receiver_mode(concrete_sig) != ReceiverMode.Mut and not sig_param_is_mut(concrete_sig, 0):
                     let exact_recv_ty = recorded_expr_type_or_zero(eff_recv)
                     if exact_recv_ty != 0:
                         record_contextual_copy_adjustment(eff_recv, sig_param_type(concrete_sig, 0), exact_recv_ty)
@@ -31679,7 +31679,7 @@ impl Sema:
                     if slice_k == 0:
                         emit_argument_type_mismatch(safe_symbol_text(stage_sym), stage_sym, 0, 0, p0_ty, lhs_ty as i32, lhs)
                         return 0
-                else if p0_ty != 0:
+                else if p0_ty != 0 and not sig_param_is_mut(stage_sig, 0):
                     note_call_arg_coercion(p0_ty, lhs_ty as i32, lhs, node)
             let filled = resolve_named_call_args(node, stage_sig, stage_sym, 1, 0, 0)
             if has_resolved_call_args(node):
@@ -32768,7 +32768,7 @@ impl Sema:
                 if type_is_dyn_object(exp_resolved) == 0:
                     if call_arg_type_compatible(expected_ty, arg_ty) == 0:
                         emit_argument_type_mismatch(call_name, 0, ai, param_i, expected_ty, arg_ty, if cur_arg_node > 0: cur_arg_node else: node)
-                    else:
+                    else if not fn_type_param_is_mut(fn_tid, param_i):
                         note_call_arg_coercion(expected_ty, arg_ty, cur_arg_node, node)
             // D218 (§3.8a): a `mut` parameter of the function value's type
             // takes a mutable place, as in a direct call.
@@ -33289,7 +33289,7 @@ impl Sema:
             if expected_ty != 0 and actual_ty != 0:
                 if call_arg_type_compatible(expected_ty, actual_ty) == 0:
                     emit_argument_type_mismatch(pkg_name ++ "." ++ method_name, fn_sym, ai, ai, expected_ty, actual_ty, arg_node)
-                else:
+                else if not sig_param_is_mut(sig_idx, ai):
                     note_call_arg_coercion(expected_ty, actual_ty, arg_node, node)
         note_call_resolution(node, fn_sym)
         qualified_extension_call_nodes.insert(node, 1)
@@ -33400,7 +33400,7 @@ impl Sema:
             if expected_ty != 0 and actual_ty != 0:
                 if call_arg_type_compatible(expected_ty, actual_ty) == 0:
                     emit_argument_type_mismatch(call_name, fn_sym, ai, ai, expected_ty, actual_ty, arg_node)
-                else:
+                else if not sig_param_is_mut(sig_idx, ai):
                     note_call_arg_coercion(expected_ty, actual_ty, arg_node, node)
         note_call_resolution(node, fn_sym)
         qualified_extension_call_nodes.insert(node, 1)
@@ -36125,7 +36125,8 @@ impl Sema:
                 if slice_kind == 0:
                     emit_argument_type_mismatch(safe_symbol_text(fn_sym), fn_sym, ai, ai, expected_ty, actual_ty, if arg_node > 0: arg_node else: call_node)
             else:
-                note_call_arg_coercion(expected_ty, actual_ty, arg_node, call_node)
+                if not sig_param_is_mut(sig_idx, ai):
+                    note_call_arg_coercion(expected_ty, actual_ty, arg_node, call_node)
                 facade_check_callback_arg(fn_sym, ai, actual_ty, arg_node)
         if slice_mut_args.len() > 0:
             check_mut_slice_call_exclusivity(slice_mut_args, arg_nodes)
@@ -41050,7 +41051,8 @@ impl Sema:
                         let gm_call_name = if owner_sym != 0 and not gm_raw_name.contains("."): pool_resolve(owner_sym) ++ "." ++ gm_raw_name else: gm_raw_name
                         emit_argument_type_mismatch(gm_call_name, method_fn_sym, ai3, pi3, expected_ty, actual_ty, gen_method_arg)
                 else:
-                    note_call_arg_coercion(expected_ty, actual_ty, gen_method_arg, node)
+                    if fn_param_is_mut_self(ast.fn_param_flags(param_start, pi3)) == 0:
+                        note_call_arg_coercion(expected_ty, actual_ty, gen_method_arg, node)
                     // Stage 9 (§16.2b.10): a facade callback method's
                     // userdata under `callback_thread any`.
                     facade_check_callback_arg(method_fn_sym, ai3, actual_ty, gen_method_arg)
@@ -41086,7 +41088,12 @@ impl Sema:
             let recv_param_offset = (not (is_static != 0)) as i32
             let receiver = if is_static != 0: 0 else: recv_node
             let eff_receiver = if is_static != 0 or pipeline_implicit_iter.contains(node): 0 else: recv_node
-            if eff_receiver != 0 and sig_get_param_count(concrete_sig) > 0:
+            // A `mut self` receiver is the place the method mutates, never a
+            // copied view (mirroring check_method_call, #2850): recording a
+            // contextual Copy adjustment on an element view (`xs[0].push(3)`)
+            // makes MIR lower it through a shared view (`const with_vec *` in
+            // emitted C) instead of the mutable element place.
+            if eff_receiver != 0 and sig_get_param_count(concrete_sig) > 0 and sig_receiver_mode(concrete_sig) != ReceiverMode.Mut and not sig_param_is_mut(concrete_sig, 0):
                 let exact_receiver_ty = recorded_expr_type_or_zero(eff_receiver)
                 if exact_receiver_ty != 0:
                     record_contextual_copy_adjustment(eff_receiver, sig_param_type(concrete_sig, 0), exact_receiver_ty)
@@ -43072,7 +43079,7 @@ impl Sema:
                 if call_arg_type_compatible(expected_ty, actual_ty) == 0:
                     let err_arg = if has_resolved_args: get_resolved_call_arg(node, ai) else: ast.get_extra(extra_start + ai)
                     emit_argument_type_mismatch(pool_resolve(found_trait) ++ "." ++ pool_resolve(method_sym), found_fn, ai, param_i, expected_ty, actual_ty, if err_arg > 0: err_arg else: node)
-                else:
+                else if fn_param_is_mut_self(ast.fn_param_flags(found_info.param_start, param_i)) == 0:
                     let note_arg = if has_resolved_args: get_resolved_call_arg(node, ai) else: ast.get_extra(extra_start + ai)
                     note_call_arg_coercion(expected_ty, actual_ty, note_arg, node)
 
@@ -44062,7 +44069,9 @@ impl Sema:
             if ai == facade_pair_ud_arg: facade_check_pair_userdata_arg(obj_type as i32, field, mc_arg_ty as i32, mc_arg_node)
             // Record the value read before viral view-origin propagation below:
             // storing a copied pointee stores T, not the argument's &T view.
-            if mc_expected != 0:
+            // A `mut` parameter takes the caller's place, never a copied view.
+            let mc_arg_is_mut_param = mc_sig_idx_for_effect >= 0 and sig_param_is_mut(mc_sig_idx_for_effect, ai + mc_param_offset_for_resolution)
+            if mc_expected != 0 and not mc_arg_is_mut_param:
                 record_contextual_copy_adjustment(mc_arg_node, mc_expected, mc_arg_ty as i32)
             // #764: an enum constructor OWNS its payload — a plain named
             // argument is consumed exactly like a container store below
@@ -44514,7 +44523,7 @@ impl Sema:
                 // never copied out. With the copy recorded, MIR lowered the
                 // receiver through a shared view and mutated through it (the
                 // emitted C passed 589 `const with_vec *` to mutating calls).
-                if call_param_offset == 1 and sig_get_param_count(sig_idx) > 0 and method_has_mut_self_flag(type_name_sym, field) == false:
+                if call_param_offset == 1 and sig_get_param_count(sig_idx) > 0 and method_has_mut_self_flag(type_name_sym, field) == false and sig_receiver_mode(sig_idx) != ReceiverMode.Mut:
                     let exact_receiver_ty = recorded_expr_type_or_zero(expr)
                     if exact_receiver_ty != 0:
                         record_contextual_copy_adjustment(expr, sig_param_type(sig_idx, 0), exact_receiver_ty)
@@ -44575,7 +44584,7 @@ impl Sema:
                                         mc_sc_mut_args.push(mc_perr_arg)
                                     if mc_sc_kind == 0:
                                         emit_argument_type_mismatch(mc_plain_name, method_fn_sym, mc_pai, mc_plain_pi, mc_exp_ty, mc_act_ty, if mc_perr_arg > 0: mc_perr_arg else: node)
-                                else:
+                                else if not sig_param_is_mut(sig_idx, mc_plain_pi):
                                     note_call_arg_coercion(mc_exp_ty, mc_act_ty, mc_perr_arg, node)
                     if mc_sc_mut_args.len() > 0:
                         check_mut_slice_call_exclusivity(mc_sc_mut_args, mc_sc_all_args)
@@ -44605,7 +44614,7 @@ impl Sema:
                                     let mc_err_arg = if mc_has_resolved_args: get_resolved_call_arg(node, mc_ai) else: ast.get_extra(extra_start + mc_ai)
                                     if call_arg_type_compatible(exp_ty, arg_ty) == 0:
                                         emit_argument_type_mismatch(mc_method_name, method_fn_sym, mc_ai, mc_sig_pi, exp_ty, arg_ty, if mc_err_arg > 0: mc_err_arg else: node)
-                                    else:
+                                    else if not sig_param_is_mut(sig_idx, mc_sig_pi):
                                         note_call_arg_coercion(exp_ty, arg_ty, mc_err_arg, node)
                     generic_subst_param_syms = saved_mc_subst_syms
                     generic_subst_type_ids = saved_mc_subst_tys

@@ -1,0 +1,74 @@
+//! expect-stdout: inner_i32=2,3 outer_i32=2,3 str=2,2,3 ext=1,42 mut_param=2,3 nested=1,99
+
+// Bug 7b: generic and constrained-extension `mut self` receivers (e.g.
+// `xs[0].push(3)`, `cells[0].bump_ext(42)`) are mutable places, never
+// contextual Copy views. Recording a contextual Copy adjustment caused MIR to
+// lower the receiver through a shared view (const pointer in C, discarding
+// qualifiers), and `make_unique_before_mutation` must make enclosing indexed
+// CoW List bases unique from outer to inner so mutating through an element
+// never corrupts a shared copy of the outer list.
+
+trait HasVal[T]:
+    fn get_val() -> T
+    mut fn set_val(v: T)
+
+type Cell[T] { v: T }
+
+impl[T] HasVal[T] for Cell[T]:
+    fn get_val() -> T: self.v
+    mut fn set_val(nv: T): self.v = nv
+
+extend[T] HasVal[T]:
+    mut fn bump_ext(nv: T):
+        self.set_val(nv)
+
+type Helper {}
+
+impl Helper:
+    fn push_val(mut dst: List[i32], x: i32):
+        dst.push(x)
+
+fn main():
+    // 1. Inner-shared List[List[i32]]
+    var shared: List[i32] = [1, 2]
+    var xs: List[List[i32]] = [shared]
+    xs[0].push(3)
+    assert(shared.len() == 2 and shared[0] == 1 and shared[1] == 2)
+    assert(xs[0].len() == 3 and xs[0][0] == 1 and xs[0][1] == 2 and xs[0][2] == 3)
+
+    // 2. Outer-shared List[List[i32]]
+    var oa: List[List[i32]] = [[1, 2]]
+    var ob = oa
+    oa[0].push(3)
+    assert(ob[0].len() == 2 and ob[0][0] == 1 and ob[0][1] == 2)
+    assert(oa[0].len() == 3 and oa[0][2] == 3)
+
+    // 3. List[List[str]] with owned/CoW strings (both inner- and outer-shared)
+    var shared_s: List[str] = ["alpha" ++ "_1", "beta" ++ "_2"]
+    var xss: List[List[str]] = [shared_s]
+    var xss_copy = xss
+    xss[0].push("gamma" ++ "_3")
+    assert(shared_s.len() == 2 and shared_s[0] == "alpha_1" and shared_s[1] == "beta_2")
+    assert(xss_copy[0].len() == 2 and xss_copy[0][0] == "alpha_1" and xss_copy[0][1] == "beta_2")
+    assert(xss[0].len() == 3 and xss[0][2] == "gamma_3")
+
+    // 4. Constrained trait extension `mut self` on shared List[Cell[i32]]
+    var cs: List[Cell[i32]] = [Cell { v: 1 }]
+    var cs_copy = cs
+    cs[0].bump_ext(42)
+    assert(cs_copy[0].v == 1 and cs[0].v == 42)
+
+    // 5. `mut` method parameter on indexed element of shared outer List
+    let h = Helper {}
+    var ma: List[List[i32]] = [[1, 2]]
+    var mb = ma
+    h.push_val(mut ma[0], 3)
+    assert(mb[0].len() == 2 and ma[0].len() == 3)
+
+    // 6. Nested index assignment on shared outer List
+    var na: List[List[i32]] = [[1, 2]]
+    var nb = na
+    na[0][0] = 99
+    assert(nb[0][0] == 1 and na[0][0] == 99)
+
+    print(f"inner_i32={shared.len()},{xs[0].len()} outer_i32={ob[0].len()},{oa[0].len()} str={shared_s.len()},{xss_copy[0].len()},{xss[0].len()} ext={cs_copy[0].v},{cs[0].v} mut_param={mb[0].len()},{ma[0].len()} nested={nb[0][0]},{na[0][0]}")

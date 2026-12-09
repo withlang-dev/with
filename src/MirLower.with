@@ -15891,7 +15891,7 @@ impl MirBuilder:
     // collection of resources moves and is never shared, so it takes no
     // check. Where the check sits is MIR's (D65); the uniqueness proof and
     // the hoisting out of loops are the plan's stage 4.
-    mut fn make_unique_before_mutation(list_place: i32):
+    mut fn make_unique_single_place(list_place: i32):
         if list_place < 0 or list_place >= body.place_sema_types.len():
             return
         let ty = body.place_sema_types[list_place]
@@ -15909,6 +15909,10 @@ impl MirBuilder:
         let next_bb = new_block()
         terminate(TermKind.TK_CALL, fn_op, args_id, result_place, next_bb)
         switch_to(next_bb)
+
+    mut fn make_unique_before_mutation(list_place: i32):
+        make_unique_indexed_bases_of_place(list_place)
+        make_unique_single_place(list_place)
 
     // D120 stage 5: when `&raw mut xs[i]` (or `xs[i].field = v`, `xs[i][j]`)
     // mutates through an index projection of a CoW List, make every indexed
@@ -15934,7 +15938,7 @@ impl MirBuilder:
             cur = next
         var bi = bases.len() - 1
         while bi >= 0:
-            make_unique_before_mutation(bases[bi])
+            make_unique_single_place(bases[bi])
             bi = bi - 1
 
     mut fn emit_list_push(list_place: i32, elem_op: i32, span: i32):
