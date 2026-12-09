@@ -16,6 +16,8 @@ With one-liners are not interpreted. The CLI builds a small With program, compil
 | `-e CODE` | Run `CODE` once as top-level statements |
 | `-n CODE` | Loop over input lines, run `CODE` for each |
 | `-p CODE` | Like `-n`, then print `line` after `CODE` |
+| `-i` | With `-p` and input files: write each file back in place instead of printing |
+| `--lossy` | With `-n` or `-p`: replace invalid UTF-8 bytes with `U+FFFD` instead of exiting with an error |
 
 `-n` and `-p` are mutually exclusive. `-e` can be combined
 with either mode to execute setup or finalization statements.
@@ -59,13 +61,13 @@ cat access.log | with -n 'print(line)'
 | `filename` | `str` | `-n`, `-p` | Current file name (v0.17+) |
 | `fnr` | `i64` | `-n`, `-p` | Line number within current file (v0.17+) |
 | `last` | `bool` | `-n`, `-p` | True on the final input line (v0.17+) |
-| `args` | List[str] | all modes | Arguments after `--` |
+| `args` | `List[str]` | all modes | Arguments after `--` |
 
 ```bash
 with -e 'for a in args: print(a)' -- x y
 ```
 
-Every mode implicitly imports `std.io`, `std.str`, `std.regex` and `std.math`. `std.json` is **not** implicit: name it with `use std.json`.
+Every mode implicitly imports `std.io`, `std.str`, `std.regex`, `std.math`, `std.collections`, and `std.algorithms`. `std.json` is **not** implicit: name it with `use std.json`.
 
 ---
 
@@ -78,9 +80,9 @@ Every mode implicitly imports `std.io`, `std.str`, `std.regex` and `std.math`. `
 | `grep -v pat file` | `with -n 'if not line.contains("pat"): print(line)' file` |
 | `grep -n pat file` | `with -n 'if line.contains("pat"): print(f"{nr}: {line}")' file` |
 | `grep -o '[0-9]+' file` | `with -n 'if line =~ /(\d+)/: print($1)' file` *(first match per line)* |
-| `grep -c pat file` | `with -e 'var n = 0; for l in stdin.lines() { if l.contains("pat") { n += 1 } }; print(n)' < file` |
+| `grep -c pat file` | `with -e 'var n = 0' -n 'if line.contains("pat"): n += 1' -e 'print(n)' file` |
 
-`grep -c` has no dedicated counter flag, so it becomes an `-e` program with an explicit loop. The example uses stdin redirection to make its input source explicit. Verify the behavior against your target build.
+`-e` before `-n` initializes `n`, `-n` increments it for each matching line, and `-e` after `-n` prints the total.
 
 ---
 
@@ -89,6 +91,7 @@ Every mode implicitly imports `std.io`, `std.str`, `std.regex` and `std.math`. `
 | You know | With |
 |----------|------|
 | `sed 's/old/new/g' file` | `with -p 'line = line.replace("old", "new")' file` |
+| `sed -i 's/old/new/g' file` | `with -i -p 'line = line.replace("old", "new")' file` |
 | `sed -n '2,3p' file` | `with -n 'if nr >= 2 and nr <= 3: print(line)' file` |
 | `sed '/pat/d' file` | `with -n 'if not line.contains("pat"): print(line)' file` |
 | `sed -E 's/(\w+) (\d+)/\2 \1/'` | `with -p 'line = /(\w+) (\d+)/.replace(line, "$2 $1")' file` |
@@ -109,7 +112,7 @@ This trips people up. On the input `banana`:
 | Form | Result | Rule |
 |------|--------|------|
 | `line.replace("a", "A")` | `bAnAnA` | plain strings, **every** occurrence |
-| `/p/.replace(line, "A")` | `bAnana` | regex, **first** match only |
+| `/a/.replace(line, "A")` | `bAnana` | regex, **first** match only |
 | `/a/g.replace(line, "A")` | `bAnAnA` | regex with `g`, **every** match |
 
 So `str.replace` is already global, while a regex needs the `g` flag to be global. That is the opposite of what sed habits suggest.
@@ -124,7 +127,7 @@ So `str.replace` is already global, while a regex needs the `g` flag to be globa
 | `awk -F' ' '{print $1}' file` | `with -n 'print(line.split(" ")[0])' file` |
 | `awk 'NF > 1' file` | `with -n 'if line.fields().len() > 1: print(line)' file` |
 | `awk 'NR % 2 == 0' file` | `with -n 'if nr % 2 == 0: print(line)' file` |
-| `awk '{s+=$2} END{print s}' file` | `with -e 'var s = 0; for l in stdin.lines() { s += parse(l.fields()[1]) }; print(s)' < file` |
+| `awk '{s+=$2} END{print s}' file` | `with -e 'var s = 0' -n 's += parse(line.fields()[1])' -e 'print(s)' file` |
 
 Fields are **0-based**, so awk's `$2` is `[1]`.
 
@@ -142,13 +145,19 @@ with -n 'let f = line.fields(); if f.len() > 1: print(f[1])' file
 
 ### `BEGIN` and `END`
 
-There is no `BEGIN`/`END` block syntax. An `-e` program with a loop over `stdin.lines()` is the equivalent, and it reads the same way: declare, loop, report.
+`-e` before `-n`/`-p` acts as `BEGIN`, and `-e` after acts as `END` — streaming line by line without buffering the whole file:
+
+```bash
+with -e 'var s = 0' -n 's += parse(line.fields()[1])' -e 'print(s)' file
+```
+
+When you want all lines in memory (for sorting or random access), a single `-e` program can loop over `stdin.lines()`:
 
 ```bash
 with -e 'var s = 0; for l in stdin.lines() { s += parse(l.fields()[1]) }; print(s)' < file
 ```
 
-`parse` is the free function `parse(s) -> i32`. A typed `x.parse[i32]` is now available in v0.17+ (`let x: i32 = "42".parse().unwrap()`.)
+`parse` is the free function `parse(s) -> i32`. You can also parse into any numeric type via demand inference (`let x: i32 = "42".parse().unwrap()`), or convert directly with `"42" as i32`.
 
 ---
 
@@ -157,10 +166,10 @@ with -e 'var s = 0; for l in stdin.lines() { s += parse(l.fields()[1]) }; print(
 | You know | With |
 |----------|------|
 | `head -n 2 file` | `with -n 'if nr <= 2: print(line)' file` |
-| `tail -n 1 file` | `with -e 'let l = stdin.lines(); if l.len() > 0: print(l[l.len()-1])' < file` |
+| `tail -n 1 file` | `with -n 'if last: print(line)' file` |
 | `wc -l file` | `with -e 'print(stdin.lines().len())' < file` |
 
-`stdin.lines()` materialises the input as a `List[str]`, so indexing the last element and taking the length are both direct. The trade-off is that a very large file is held in memory.
+`last` is `true` on the final input line, so `tail -n 1` streams without buffering the file. `stdin.lines()` materialises the input as a `List[str]`, which is convenient for `wc -l` or sorting, at the cost of holding the input in memory.
 
 ---
 
@@ -174,22 +183,22 @@ with -e 'var s = 0; for l in stdin.lines() { s += parse(l.fields()[1]) }; print(
 | `paste -sd, file` | `with -e 'print(stdin.lines().join(","))' < file` |
 | `cut -c1-5 file` | `with -p 'line = line.slice(0, if line.len() < 5: line.len() else: 5)' file` |
 
-`line.len()` counts **bytes**. The `cut` clamps the end index because slicing past the end is an error, and an inline `if` expression is allowed as an argument.
+`line.len()` counts **bytes**, and `line.slice(0, ...)` slices by byte offset (clamping to `line.len()` avoids slicing past the end; slicing inside a multi-byte UTF-8 character panics with `panic: string slice inside a UTF-8 character`).
 
 ---
 
 ## jq: read JSON
 
-`std.json` is not an implicit import, so name it. `read_all()` slurps stdin:
+`std.json` is not an implicit import, so name it. `read_all()?` reads all of stdin as UTF-8 (`Result[str, IoError]`):
 
 ```bash
-with -e 'use std.json; print(JsonDocument.parse(read_all()).root().field("name").raw())' < file.json
+with -e 'use std.json; print(JsonDocument.parse(read_all()?).root().field("name").raw())' < file.json
 ```
 
 Nested fields chain:
 
 ```bash
-with -e 'use std.json; print(JsonDocument.parse(read_all()).root().field("user").field("email").raw())' < file.json
+with -e 'use std.json; print(JsonDocument.parse(read_all()?).root().field("user").field("email").raw())' < file.json
 ```
 
 In v0.17+, `JsonView` has `.at(i)`, `.items()`, `.keys()`, `.pretty()`, `.compact()`, `.len()`, `.as_str()`, `.as_i64()`, `.as_bool()`, `.as_f64()`, and `.is_null()`.
@@ -322,16 +331,7 @@ If you are using the older v0.16.0.8 release tarball, the following features are
 2. **`-e` beside the loop, and `last`:** `-e`, `-n`, and `-p` are mutually exclusive, and `last` is undefined. Use the aggregate-input loop approach shown in the awk section, adapted to the v0.16 CLI restrictions.
 3. **Typed parse**: Use the free function `parse(s) -> i32` instead of `"42".parse().unwrap()`.
 4. **List.sort / str.reverse**: These are not yet available in v0.16.
-
----
-
-## How this guide was verified
-
-Examples describe the documented current `main` (v0.17+) interface. Execute each example against the target binary with fixed input files and compare expected output before considering it verified. Compatibility notes describe the known differences in the v0.16.0.8 release.
-
-The replacement examples illustrate the documented first-match versus global-match distinction. Verify them against the target compiler.
-
-If an example does not behave as documented, report the command, compiler version, input, and actual output so the example can be corrected.
+5. **`read_all()` return type**: v0.16 returned `str` directly rather than `Result[str, IoError]` (`read_all()?`).
 
 ---
 
