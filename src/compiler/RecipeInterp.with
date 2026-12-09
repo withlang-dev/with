@@ -912,6 +912,12 @@ type RecipeComponent { name: str, libs: List[str], system_libs: List[str], frame
 // the order the recipe names them, and every decision that could not be made
 // (`notes`). `ok` is false when the recipe or the method could not be read
 // at all (`problem`).
+// One `install` a system recipe's `system_requirements` asks of a host
+// package manager, under the name Conan gives the manager's tool (`apt-get`,
+// `dnf`, `pacman`): the packages, and for `install_substitutes` the set that
+// stands in for them where a distribution names them otherwise.
+type RecipeSystemInstall { tool: str, packages: List[str], substitutes: List[str] }
+
 type RecipePackageInfo { ok: bool, problem: str, notes: List[str], root: RecipeComponent, components: List[RecipeComponent] }
 
 const PY_NORMAL = 0
@@ -921,7 +927,7 @@ const PY_CONTINUE = 3
 
 const PY_STEP_LIMIT = 400000
 
-type PyInterp { nodes: List[PyNode], lists: List[PyList], dkeys: List[PyList], dvals: List[PyList], objs: List[PyObj], recv: List[PyVal], frame_names: List[PyNames], frame_vals: List[PyList], method_names: List[str], method_nodes: List[i32], attr_names: List[str], attr_vals: List[PyVal], func_names: List[str], func_nodes: List[i32], self_obj: i32, env: RecipeEnv, notes: List[str], ret: PyVal, steps: i32, depth: i32, problem: str, reqs: List[str], tool_reqs: List[str], toolchains: List[i32] }
+type PyInterp { nodes: List[PyNode], lists: List[PyList], dkeys: List[PyList], dvals: List[PyList], objs: List[PyObj], recv: List[PyVal], frame_names: List[PyNames], frame_vals: List[PyList], method_names: List[str], method_nodes: List[i32], attr_names: List[str], attr_vals: List[PyVal], func_names: List[str], func_nodes: List[i32], self_obj: i32, env: RecipeEnv, notes: List[str], ret: PyVal, steps: i32, depth: i32, problem: str, reqs: List[str], tool_reqs: List[str], toolchains: List[i32], system_installs: List[RecipeSystemInstall] }
 
 // Numeric order of two versions, component by component; a missing
 // component is 0, and a component that is not a number orders as text.
@@ -1195,6 +1201,7 @@ impl PyInterp:
             if at >= 0: return pv_copy(objs[obj].vals[at])
             return pv_none()
         if cls == "toolchain" and obj_find(obj, name) < 0: return pv_sink()
+        if cls == "pkgmgr": return bound(target, name)
         let at = obj_find(obj, name)
         if at >= 0: return pv_copy(objs[obj].vals[at])
         pv_unknown()
@@ -1345,6 +1352,16 @@ impl PyInterp:
         let obj = receiver.n as i32
         let cls = objs[obj].cls
         if cls == "cppinfo": return if name == "set_property": pv_none() else: pv_unknown()
+        if cls == "pkgmgr":
+            if name != "install" and name != "install_substitutes": return pv_unknown()
+            let tool_at = obj_find(obj, "tool")
+            let packages = text_items(arg0)
+            let substitutes = if name == "install_substitutes" and args.len() > 1: text_items(plain(args[1])) else: []
+            if tool_at < 0 or packages.len() == 0:
+                note(line, "a system package list could not be evaluated")
+                return pv_none()
+            system_installs.push(RecipeSystemInstall { tool: objs[obj].vals[tool_at].s.to_owned(), packages, substitutes })
+            return pv_none()
         if cls == "self":
             if name == "test_requires": return pv_none()
             if name == "requires" or name == "tool_requires" or name == "build_requires":
@@ -1458,6 +1475,13 @@ impl PyInterp:
             obj_set(tc, "cache_variables", cache)
             toolchains.push(tc)
             return pv(V_OBJ, tc, "")
+        // `package_manager.Apt(self)`, or `Apt(self)` imported by name: the
+        // host package manager a system recipe asks to install its packages.
+        let manager = py_package_manager_tool(name)
+        if manager.len() > 0:
+            let pm = new_obj("pkgmgr")
+            obj_set(pm, "tool", pv_str(manager))
+            return pv(V_OBJ, pm, "")
         if name == "PkgConfig" or name == "VirtualBuildEnv" or name == "VirtualRunEnv" or name == "Environment": return pv_sink()
         pv_unknown()
 
@@ -1800,6 +1824,15 @@ impl PyInterp:
         pv(V_OBJ, obj, "")
 
     // A cpp_info list attribute as text; an entry that is not text is noted.
+    // The strings of a list value; an entry that is not text is left out.
+    fn text_items(list: &PyVal) -> List[str]:
+        let out = []
+        if list.k != V_LIST: return out
+        for item in lists[list.n as i32].items:
+            let text = to_text(item)
+            if text.k == V_STR: out.push(text.s.trim().to_owned())
+        out
+
     mut fn component_strings(obj: i32, name: &str, component: &str) -> List[str]:
         let out: List[str] = []
         let list = cppinfo_attr(obj, name)
@@ -1821,6 +1854,21 @@ impl PyInterp:
             return true
         false
 
+// The tool behind a `conan.tools.system.package_manager` class, by the name
+// the recipe calls it under; "" for any other name.
+fn py_package_manager_tool(name: &str) -> str:
+    let cls = if name.starts_with("package_manager."): name.slice(16, name.len()) else: name
+    if cls == "Apt": return "apt-get"
+    if cls == "Dnf": return "dnf"
+    if cls == "Yum": return "yum"
+    if cls == "Zypper": return "zypper"
+    if cls == "PacMan": return "pacman"
+    if cls == "Apk": return "apk"
+    if cls == "Pkg": return "pkg"
+    if cls == "Brew": return "brew"
+    if cls == "Chocolatey": return "choco"
+    ""
+
 // The recipe's ConanFile class: the one that defines `package_info`, else
 // the last class in the file.
 fn recipe_class(tree: &PyModule) -> i32:
@@ -1834,7 +1882,7 @@ fn recipe_class(tree: &PyModule) -> i32:
 
 fn recipe_interp(recipe: &str, env: &RecipeEnv) -> (PyInterp, str):
     var tree = py_parse(recipe)
-    let ip = PyInterp { nodes: [], lists: [], dkeys: [], dvals: [], objs: [], recv: [], frame_names: [], frame_vals: [], method_names: [], method_nodes: [], attr_names: [], attr_vals: [], func_names: [], func_nodes: [], self_obj: 0, env: RecipeEnv { os: env.os, arch: env.arch, compiler: env.compiler, compiler_version: env.compiler_version, build_type: env.build_type, version: env.version, package_folder: env.package_folder, source_folder: env.source_folder, options: [], options_known: env.options_known }, notes: [], ret: pv_none(), steps: 0, depth: 0, problem: "", reqs: [], tool_reqs: [], toolchains: [] }
+    let ip = PyInterp { nodes: [], lists: [], dkeys: [], dvals: [], objs: [], recv: [], frame_names: [], frame_vals: [], method_names: [], method_nodes: [], attr_names: [], attr_vals: [], func_names: [], func_nodes: [], self_obj: 0, env: RecipeEnv { os: env.os, arch: env.arch, compiler: env.compiler, compiler_version: env.compiler_version, build_type: env.build_type, version: env.version, package_folder: env.package_folder, source_folder: env.source_folder, options: [], options_known: env.options_known }, notes: [], ret: pv_none(), steps: 0, depth: 0, problem: "", reqs: [], tool_reqs: [], toolchains: [], system_installs: [] }
     if tree.problem.len() > 0: return (ip, "the recipe could not be read: " ++ tree.problem)
     let cls_node = recipe_class(tree)
     if cls_node < 0: return (ip, "the recipe defines no class")
@@ -2017,6 +2065,17 @@ fn recipe_requirements(recipe: &str, env: &RecipeEnv) -> RecipeRequirements:
     let _b = ip.run_method("build_requirements")
     if ip.problem.len() > 0: return RecipeRequirements { ok: false, problem: move ip.problem, notes: [], requires: [], tool_requires: [] }
     RecipeRequirements { ok: true, problem: "", notes: move ip.notes, requires: move ip.reqs, tool_requires: move ip.tool_reqs }
+
+// What a system recipe's `system_requirements` asks each host package
+// manager to install, in the order the recipe says it. Empty when the recipe
+// has no such method or it could not be read.
+fn recipe_system_installs(recipe: &str, env: &RecipeEnv) -> List[RecipeSystemInstall]:
+    let (ip0, problem) = recipe_interp(recipe, env)
+    if problem.len() > 0: return []
+    var ip = ip0
+    let _s = ip.run_method("system_requirements")
+    if ip.problem.len() > 0: return []
+    ip.system_installs
 
 // The recipe methods whose bodies construct a CMakeToolchain, by name.
 fn recipe_cmake_toolchain_methods(recipe: &str):
