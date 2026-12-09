@@ -1164,7 +1164,7 @@ fn conan_can_drop_requirement(recipe: &str, recipe_env: &RecipeEnv, pinned: &Lis
 // install itself.
 var g_conan_install_system_packages: bool = false
 
-fn conan_set_install_system_packages(enabled: bool) -> Unit:
+fn conan_set_install_system_packages(enabled: bool):
     g_conan_install_system_packages = enabled
 
 // The components of the system package `pkg` that a recipe's `package_info`
