@@ -53,6 +53,14 @@ type PackageBundlePlan {
     error_msg: str,
 }
 
+// How long one bundle's own compile may take. It is a child of a build that
+// already has a limit of its own, so this one only has to end a compile that
+// will never finish. 300 s was not that: building `std.process` for wasm32
+// takes about a minute alone and ran past 300 s on a 32-core host while
+// thirty-four package builds shared it (linux-x86_64 release leg,
+// 2026-12-09: `failed to build stdlib bundle 'std.process' (exit 124)`).
+const BUNDLE_BUILD_LIMIT_MS: i32 = 1800000
+
 fn pkg_bundle_cache_root() -> str:
     let explicit = runtime_getenv("WITH_PACKAGE_BUNDLE_DIR")
     if explicit.len() > 0:
@@ -607,7 +615,7 @@ fn pkg_bundle_build_slot(pkg_dir: &str, pkg_name: &str, rel_files: &List[str], i
         let spec = if dep.pkg_dir.len() > 0: dep.pkg_dir ++ "=" ++ dep.prefix else: with_str_clone_ref(dep.prefix)
         argv = link_stage_argv_append(argv, spec)
 
-    let rc = runtime_exec_argv_capture(argv, tmp_stdout, tmp_stderr, 300000)
+    let rc = runtime_exec_argv_capture(argv, tmp_stdout, tmp_stderr, BUNDLE_BUILD_LIMIT_MS)
     if rc != 0:
         let out_txt = runtime_read_file(tmp_stdout)
         let err_txt = runtime_read_file(tmp_stderr)
@@ -720,7 +728,7 @@ fn pkg_bundle_build_std_slot(unit: &str, rel_files: &List[str], overflow_mode: i
         let spec = if dep.pkg_dir.len() > 0: dep.pkg_dir ++ "=" ++ dep.prefix else: with_str_clone_ref(dep.prefix)
         argv = link_stage_argv_append(argv, spec)
 
-    let rc = runtime_exec_argv_capture(argv, tmp_stdout, tmp_stderr, 300000)
+    let rc = runtime_exec_argv_capture(argv, tmp_stdout, tmp_stderr, BUNDLE_BUILD_LIMIT_MS)
     if rc != 0:
         let out_txt = runtime_read_file(tmp_stdout)
         let err_txt = runtime_read_file(tmp_stderr)
