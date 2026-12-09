@@ -68,6 +68,68 @@ fn te_dirname(path: &str) -> str:
         if path[i] == '/' or path[i] == '\\': last = i as i32
     if last <= 0: "" else: path.slice(0, last)
 
+fn te_is_abs_link(link: &str) -> bool:
+    if link.len() == 0: return false
+    if link[0] == '/' or link[0] == '\\': return true
+    if link.len() >= 2 and link[1] == ':': return true
+    false
+
+// Splits a path on `/` and `\` and resolves `.` and `..` segments cleanly.
+fn te_norm_segments(path: &str) -> List[str]:
+    var out = []
+    var start: i64 = 0
+    for i in 0..(path.len() + 1):
+        let is_sep = i == path.len() or path[i] == '/' or path[i] == '\\'
+        if not is_sep: continue
+        if i > start:
+            let part = path.slice(start, i)
+            if part == "..":
+                if out.len() > 0:
+                    out.pop()
+                else:
+                    out.push("..")
+            else if part != ".":
+                out.push(part)
+        start = i + 1
+    out
+
+// Resolves a relative symlink `link` placed at `out` under extraction root
+// `dest`, returning the resolved target path if it stays inside `dest`, or ""
+// if it is absolute or climbs outside `dest`.
+fn te_resolve_symlink_target(dest: &str, out: &str, link: &str) -> str:
+    if link.len() == 0 or te_is_abs_link(link): return ""
+    let dest_segs = te_norm_segments(dest)
+    let parent = te_dirname(out)
+    let joined = if parent.len() > 0: parent ++ "/" ++ link else: link.to_owned()
+    let target_segs = te_norm_segments(joined)
+    if target_segs.len() < dest_segs.len(): return ""
+    for (i, seg) in dest_segs.enumerate():
+        if target_segs[i] != seg: return ""
+    let rel_count = target_segs.len() - dest_segs.len()
+    if rel_count == 0: return dest.to_owned()
+    var resolved = dest.to_owned()
+    for i in dest_segs.len()..target_segs.len():
+        resolved = resolved ++ "/" ++ target_segs[i]
+    resolved
+
+// Fallback for Windows hosts without Developer Mode / SeCreateSymbolicLinkPrivilege:
+// materializes a tar symlink by copying its validated target inside `dest`.
+fn te_materialize_symlink_fallback(dest: &str, out: &str, link: &str) -> str:
+    let target = te_resolve_symlink_target(dest, out, link)
+    if target.len() == 0:
+        return "an unsafe symlink in the archive: " ++ link
+    if with_fs_is_dir(target) != 0:
+        let _old = runtime_remove_tree(out)
+        if with_fs_copy_tree(target, out) != 0:
+            return "could not materialize directory symlink " ++ out ++ " to " ++ link
+        return ""
+    if runtime_file_exists(target) == 0:
+        return "could not link " ++ out ++ " to " ++ link ++ " (fallback target missing: " ++ target ++ ")"
+    let bytes = runtime_read_file(target)
+    if runtime_write_file(out, bytes) != 0:
+        return "could not materialize symlink " ++ out ++ " to " ++ link
+    ""
+
 // Unpacks the tar image `data` into `dest`, dropping the first `strip`
 // components of every name. "" on success, else why not.
 fn tar_extract_text(data: &str, dest: &str, strip: i32):
@@ -90,6 +152,8 @@ fn tar_extract_text_keep(data: &str, dest: &str, strip: i32, keep: &List[str]) -
     var at: i64 = 0
     var long_name = ""
     var long_link = ""
+    var deferred_out = []
+    var deferred_link = []
     while at + 512 <= data.len():
         let header = at
         var zero = true
@@ -97,7 +161,7 @@ fn tar_extract_text_keep(data: &str, dest: &str, strip: i32, keep: &List[str]) -
             if data[at + i] != 0:
                 zero = false
                 break
-        if zero: return ""
+        if zero: break
         let size = te_octal(data, at + 124, 12)
         let mode = te_octal(data, at + 100, 8)
         if size < 0 or mode < 0: return f"a malformed tar header at offset {at}"
@@ -137,8 +201,12 @@ fn tar_extract_text_keep(data: &str, dest: &str, strip: i32, keep: &List[str]) -
         if kind == '5':
             if runtime_mkdir_p(out) != 0: return "could not create " ++ out
         else if kind == '2':
+            if te_resolve_symlink_target(dest, out, link).len() == 0:
+                return "an unsafe symlink in the archive: " ++ link
             let _old = runtime_remove_file(out)
-            if with_fs_symlink(link, out) != 0: return "could not link " ++ out ++ " to " ++ link
+            if with_fs_symlink(link, out) != 0:
+                deferred_out.push(out)
+                deferred_link.push(link)
         else if kind == '1':
             let target = te_strip(link, strip)
             if not te_safe(link) or target.len() == 0: return "an unsafe hard link in the archive: " ++ link
@@ -147,6 +215,12 @@ fn tar_extract_text_keep(data: &str, dest: &str, strip: i32, keep: &List[str]) -
             if runtime_write_file(out, payload) != 0: return "could not write " ++ out
             if mode > 0: with_fs_chmod(out, (mode % 4096) as i32)
         // Device, fifo and other entries have no place in a package.
+    for (di, out) in deferred_out.enumerate():
+        let link = deferred_link[di]
+        let _old = runtime_remove_file(out)
+        if with_fs_symlink(link, out) != 0:
+            let fb_err = te_materialize_symlink_fallback(dest, out, link)
+            if fb_err.len() > 0: return fb_err
     ""
 
 fn te_bytes(text: &str):

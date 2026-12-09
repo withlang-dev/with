@@ -419,6 +419,11 @@ jobs:
           path: |
             out/uat/**/step-*.stdout
             out/uat/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/step-*.stdout
+            out/battery-uat-full/scenarios/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/cross-*.stdout
+            out/battery-uat-full/scenarios/**/cross-*.stderr
+            out/battery-uat-full/scenarios/**/uat.stdout
             out/release-uat/
           if-no-files-found: ignore
           retention-days: 7
@@ -690,6 +695,11 @@ jobs:
           path: |
             out/uat/**/step-*.stdout
             out/uat/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/step-*.stdout
+            out/battery-uat-full/scenarios/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/cross-*.stdout
+            out/battery-uat-full/scenarios/**/cross-*.stderr
+            out/battery-uat-full/scenarios/**/uat.stdout
             out/release-uat/
           if-no-files-found: ignore
           retention-days: 7
@@ -1034,6 +1044,11 @@ jobs:
           path: |
             out/uat/**/step-*.stdout
             out/uat/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/step-*.stdout
+            out/battery-uat-full/scenarios/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/cross-*.stdout
+            out/battery-uat-full/scenarios/**/cross-*.stderr
+            out/battery-uat-full/scenarios/**/uat.stdout
             out/release-uat/
           if-no-files-found: ignore
           retention-days: 7
@@ -1284,6 +1299,11 @@ jobs:
           path: |
             out/uat/**/step-*.stdout
             out/uat/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/step-*.stdout
+            out/battery-uat-full/scenarios/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/cross-*.stdout
+            out/battery-uat-full/scenarios/**/cross-*.stderr
+            out/battery-uat-full/scenarios/**/uat.stdout
             out/release-uat/
           if-no-files-found: ignore
           retention-days: 7
@@ -1627,6 +1647,11 @@ jobs:
           path: |
             out/uat/**/step-*.stdout
             out/uat/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/step-*.stdout
+            out/battery-uat-full/scenarios/**/step-*.stderr
+            out/battery-uat-full/scenarios/**/cross-*.stdout
+            out/battery-uat-full/scenarios/**/cross-*.stderr
+            out/battery-uat-full/scenarios/**/uat.stdout
             out/release-uat/
           if-no-files-found: ignore
           retention-days: 7
