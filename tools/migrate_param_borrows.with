@@ -132,7 +132,7 @@ fn main -> i32:
             let at = offsets[oi] as i64
             out = out.slice(0, at) ++ "&" ++ out.slice(at, out.len())
             oi = oi - 1
-        if write_file(path, out).is_err():
+        if write_file(path, out) != 0:
             eprint("migrate-param-borrows: cannot write " ++ path)
             return 1
         print(f"{path}: {offsets.len()} params borrowed")
