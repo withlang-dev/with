@@ -1855,12 +1855,13 @@ fn conan_write_launcher_named(dir: &str, name: &str, self_exe: &str, command: &s
 
 // #1915: every archive is unpacked in-process (compiler.TarExtract): gzip,
 // xz and bzip2 tarballs and zips, told apart by their first bytes.
-fn conan_extract_any(archive: &str, dest: &str) -> bool:
+// Returns "" on success, else the specific extraction problem.
+fn conan_extract_any(archive: &str, dest: &str) -> str:
     let problem = archive_extract(archive, dest)
     if problem.len() > 0:
         runtime_eprint("error: could not unpack " ++ problem)
-        return true
-    false
+        return problem
+    ""
 
 // An archive usually holds one top-level directory; the source is inside it.
 fn conan_source_root(raw_dir: &str) -> str:
@@ -2196,8 +2197,9 @@ fn conan_fetch_source_tree(name: &str, version: &str, fetched: &ConanFetchedReci
     let archive = picked.path
     if archive.len() == 0: return ConanSourceTree { source_dir: "", problem: "no source archive of " ++ name ++ "/" ++ version ++ " could be used:" ++ picked.tried }
     if picked.tried.len() > 0: runtime_eprint("  note: " ++ conan_path_basename(archive) ++ " came from a later mirror of the recipe, after:" ++ picked.tried)
-    if conan_extract_any(archive, raw_dir):
-        return ConanSourceTree { source_dir: "", problem: "could not extract " ++ conan_path_basename(archive) ++ " (it needs `tar`" ++ (if archive.ends_with(".zip"): " with zip support, or `unzip`" else: if archive.ends_with(".xz"): " and `xz`" else: "") ++ ")" }
+    let extract_problem = conan_extract_any(archive, raw_dir)
+    if extract_problem.len() > 0:
+        return ConanSourceTree { source_dir: "", problem: "could not extract " ++ conan_path_basename(archive) ++ ": " ++ extract_problem }
     let source_dir = conan_source_root(raw_dir)
     for patch_file in conan_data_patches(fetched.data, version):
         let patch = conan_http_get(conan_recipe_file_url(name, fetched.folder, patch_file))
@@ -3684,15 +3686,16 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     let configure_args = if openssl_style: [shell_in_step, source_dir ++ "/config", "--prefix=" ++ dep_dir, "--libdir=lib", "no-shared", "no-tests", "no-docs"] else: [shell_in_step, source_dir ++ "/configure", "--prefix=" ++ dep_dir, "--libdir=" ++ dep_dir ++ "/lib", "--disable-shared", "--enable-static", "--disable-dependency-tracking", "--disable-nls"]
     // OpenSSL's `config` asks uname, which under msys answers MSYS_NT, a
     // target Configure does not have. The compiler's is windows-gnu, which
-    // OpenSSL calls mingw64: Configure is run with it named.
+    // OpenSSL calls mingw64 (x86_64) or mingwarm64 (aarch64).
     if windows and openssl_style:
         configure_args[0] = "/usr/bin/perl"
         configure_args[1] = source_dir ++ "/Configure"
-        configure_args.push("mingw64")
+        configure_args.push(if link_stage_windows_arch() == "aarch64": "mingwarm64" else: "mingw64")
     // configure would guess the msys shell's own platform; the compiler's is windows-gnu.
     if windows and not openssl_style:
-        configure_args.push("--host=x86_64-w64-mingw32")
-        configure_args.push("--build=x86_64-w64-mingw32")
+        let gnu_triple = link_stage_windows_arch() ++ "-w64-mingw32"
+        configure_args.push("--host=" ++ gnu_triple)
+        configure_args.push("--build=" ++ gnu_triple)
     // sh reads a backslash as an escape: every path goes to it with `/`.
     // The script itself is named the msys way: configure finds its source
     // directory from its own name, and takes `C:/...` for no directory

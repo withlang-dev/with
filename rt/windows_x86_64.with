@@ -418,6 +418,73 @@ fn win_utf8_to_utf16_buf(src: *const c_char, dst: *mut u16, cap: i64) -> i32:
         return -WIN_EINVAL
     win_utf8_to_utf16(src as *const u8, win_cstr_len(src as *const u8), dst, cap)
 
+// Extended-length Win32 path support (> MAX_PATH = 260, dirs > 248):
+// Short paths (< 240 UTF-16 units) stay unchanged. Long absolute drive paths
+// (`X:/...` or `X:\...`) are normalized (`/` -> `\`, collapsing empty, `.`,
+// and `..` segments) and prefixed with `\\?\` so Win32 APIs accept paths up
+// to `cap` units (e.g. harfbuzz-15.2.0.tar.xz's 290+ char paths on CI).
+fn win_extend_long_wpath(wpath: *mut u16, cap: i64) -> i32:
+    let n = win_strlen16(wpath as *const u16)
+    if n < 240:
+        return 0
+    if win_u16_at(wpath as *const u16, 0) == 92 and win_u16_at(wpath as *const u16, 1) == 92:
+        return 0
+    let c0 = win_u16_at(wpath as *const u16, 0)
+    let is_drive = ((c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122)) and win_u16_at(wpath as *const u16, 1) == 58 and (win_u16_at(wpath as *const u16, 2) == 47 or win_u16_at(wpath as *const u16, 2) == 92)
+    if not is_drive:
+        return 0
+    var norm: [4096]u16 = [0; 4096]
+    let norm_ptr = &raw mut norm as *mut [4096]u16 as *mut u16
+    if cap < 8 or cap > 4096:
+        return -WIN_ENAMETOOLONG
+    win_put_u16(norm_ptr, 0, 92)
+    win_put_u16(norm_ptr, 1, 92)
+    win_put_u16(norm_ptr, 2, 63)
+    win_put_u16(norm_ptr, 3, 92)
+    win_put_u16(norm_ptr, 4, c0)
+    win_put_u16(norm_ptr, 5, 58)
+    win_put_u16(norm_ptr, 6, 92)
+    var out_len: i64 = 7
+    var i: i64 = 3
+    while i < n:
+        while i < n and (win_u16_at(wpath as *const u16, i) == 47 or win_u16_at(wpath as *const u16, i) == 92):
+            i = i + 1
+        let seg_start = i
+        while i < n and win_u16_at(wpath as *const u16, i) != 47 and win_u16_at(wpath as *const u16, i) != 92:
+            i = i + 1
+        let seg_len = i - seg_start
+        if seg_len == 0:
+            continue
+        if seg_len == 1 and win_u16_at(wpath as *const u16, seg_start) == 46:
+            continue
+        if seg_len == 2 and win_u16_at(wpath as *const u16, seg_start) == 46 and win_u16_at(wpath as *const u16, seg_start + 1) == 46:
+            if out_len > 7:
+                out_len = out_len - 1
+                while out_len > 7 and win_u16_at(norm_ptr as *const u16, out_len - 1) != 92:
+                    out_len = out_len - 1
+                if out_len > 7 and win_u16_at(norm_ptr as *const u16, out_len - 1) == 92:
+                    out_len = out_len - 1
+            continue
+        let need_sep: i64 = (out_len > 7) as i64
+        if out_len + need_sep + seg_len + 1 > cap:
+            return -WIN_ENAMETOOLONG
+        if need_sep == 1:
+            win_put_u16(norm_ptr, out_len, 92)
+            out_len = out_len + 1
+        for k in 0..seg_len:
+            win_put_u16(norm_ptr, out_len + k, win_u16_at(wpath as *const u16, seg_start + k))
+        out_len = out_len + seg_len
+    win_put_u16(norm_ptr, out_len, 0)
+    for k in 0..(out_len + 1):
+        win_put_u16(wpath, k, win_u16_at(norm_ptr as *const u16, k))
+    0
+
+fn win_path_to_utf16_buf(src: *const c_char, dst: *mut u16, cap: i64) -> i32:
+    let rc = win_utf8_to_utf16_buf(src, dst, cap)
+    if rc != 0:
+        return rc
+    win_extend_long_wpath(dst, cap)
+
 fn win_str_data(s: &str) -> *const u8:
     unsafe *(s as *const str as *const *const u8)
 
@@ -618,7 +685,7 @@ pub fn rt_read(fd: i32, buf: *mut u8, len: i64) -> i64:
 
 pub fn rt_open(path: *const c_char, flags: i32, mode: i32) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0:
         return rc
     win_open_w(&wpath as *const [4096]u16 as *const u16, flags)
@@ -672,7 +739,7 @@ fn win_filetime_to_ns(low: u32, high: u32) -> i64:
 pub fn rt_stat(path: *const c_char, out_raw: *mut u8) -> i32:
     let out = out_raw as *mut RtStatBuf
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0:
         return rc
     var info: [64]u8 = [0; 64]
@@ -692,7 +759,7 @@ pub fn rt_stat(path: *const c_char, out_raw: *mut u8) -> i32:
 
 pub fn rt_file_mode(path: *const c_char) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0:
         return rc
     // The lstat answer, as the POSIX backends give it: a name-surrogate
@@ -712,7 +779,7 @@ pub fn rt_file_mode(path: *const c_char) -> i32:
 
 pub fn rt_chmod(path: *const c_char, mode: i32) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0:
         return rc
     var attrs = GetFileAttributesW(&wpath as *const [4096]u16 as *const u16)
@@ -899,19 +966,19 @@ fn win_wpath_join(parent: *const u16, name: *const u16, out: *mut u16, cap: i64)
     let parent_len = win_strlen16(parent)
     let name_len = win_strlen16(name)
     var at = parent_len
-    let last: i32 = if parent_len > 0: win_u16_at(parent, parent_len - 1) else: 47
+    let last: i32 = if parent_len > 0: win_u16_at(parent, parent_len - 1) else: 92
     let slash_len: i64 = if last == 47 or last == 92: 0 else: 1
     if parent_len + slash_len + name_len + 1 > cap:
         return -WIN_ENAMETOOLONG
     for i in 0..parent_len:
         win_put_u16(out, i, win_u16_at(parent, i))
     if slash_len == 1:
-        win_put_u16(out, at, 47)
+        win_put_u16(out, at, 92)
         at = at + 1
     for j in 0..name_len:
         win_put_u16(out, at + j, win_u16_at(name, j))
     win_put_u16(out, at + name_len, 0)
-    0
+    win_extend_long_wpath(out, cap)
 
 fn win_is_dot_or_dotdot(name: *const u16) -> bool:
     if win_u16_at(name, 0) != 46:
@@ -952,26 +1019,26 @@ fn win_rmdir_w(wpath: *const u16) -> i32:
 
 pub fn rt_mkdir(path: *const c_char, mode: i32) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0: rc else: win_mkdir_w(&wpath as *const [4096]u16 as *const u16)
 
 pub fn rt_unlink(path: *const c_char) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0: rc else: win_unlink_w(&wpath as *const [4096]u16 as *const u16)
 
 pub fn rt_rmdir(path: *const c_char) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0: rc else: win_rmdir_w(&wpath as *const [4096]u16 as *const u16)
 
 pub fn rt_rename(old_path: *const c_char, new_path: *const c_char) -> i32:
     var oldw: [4096]u16 = [0; 4096]
     var neww: [4096]u16 = [0; 4096]
-    let old_rc = win_utf8_to_utf16_buf(old_path, &raw mut oldw as *mut [4096]u16 as *mut u16, 4096)
+    let old_rc = win_path_to_utf16_buf(old_path, &raw mut oldw as *mut [4096]u16 as *mut u16, 4096)
     if old_rc != 0:
         return old_rc
-    let new_rc = win_utf8_to_utf16_buf(new_path, &raw mut neww as *mut [4096]u16 as *mut u16, 4096)
+    let new_rc = win_path_to_utf16_buf(new_path, &raw mut neww as *mut [4096]u16 as *mut u16, 4096)
     if new_rc != 0:
         return new_rc
     if MoveFileExW(&oldw as *const [4096]u16 as *const u16, &neww as *const [4096]u16 as *const u16, MOVEFILE_REPLACE_EXISTING) == 0:
@@ -1065,7 +1132,7 @@ fn win_remove_tree_top(wpath: *const u16) -> i32:
 
 pub fn rt_remove_tree(path: *const c_char) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut u16, 4096)
     if rc != 0: rc else: win_remove_tree_top(&wpath as *const u16)
 
 fn win_copy_file(src: *const u16, dst: *const u16) -> i32:
@@ -1153,10 +1220,10 @@ fn win_copy_tree_w(src: *const u16, dst: *const u16, attrs: u32, tag: u32) -> i3
 pub fn rt_copy_tree(src: *const c_char, dst: *const c_char) -> i32:
     var srcw: [4096]u16 = [0; 4096]
     var dstw: [4096]u16 = [0; 4096]
-    let src_rc = win_utf8_to_utf16_buf(src, &raw mut srcw as *mut [4096]u16 as *mut u16, 4096)
+    let src_rc = win_path_to_utf16_buf(src, &raw mut srcw as *mut [4096]u16 as *mut u16, 4096)
     if src_rc != 0:
         return src_rc
-    let dst_rc = win_utf8_to_utf16_buf(dst, &raw mut dstw as *mut [4096]u16 as *mut u16, 4096)
+    let dst_rc = win_path_to_utf16_buf(dst, &raw mut dstw as *mut [4096]u16 as *mut u16, 4096)
     if dst_rc != 0:
         return dst_rc
     var attrs: u32 = 0
@@ -1172,7 +1239,7 @@ pub fn rt_symlink(target: *const c_char, link_path: *const c_char) -> i32:
     let target_rc = win_utf8_to_utf16_buf(target, &raw mut targetw as *mut [4096]u16 as *mut u16, 4096)
     if target_rc != 0:
         return target_rc
-    let link_rc = win_utf8_to_utf16_buf(link_path, &raw mut linkw as *mut [4096]u16 as *mut u16, 4096)
+    let link_rc = win_path_to_utf16_buf(link_path, &raw mut linkw as *mut [4096]u16 as *mut u16, 4096)
     if link_rc != 0:
         return link_rc
     // CreateSymbolicLinkW stores the target verbatim, and Windows resolves
@@ -1213,7 +1280,7 @@ pub fn rt_symlink(target: *const c_char, link_path: *const c_char) -> i32:
 // directory link) and its reparse data read with FSCTL_GET_REPARSE_POINT.
 pub fn rt_readlink(path: *const c_char) -> str:
     var pathw: [4096]u16 = [0; 4096]
-    if win_utf8_to_utf16_buf(path, &raw mut pathw as *mut [4096]u16 as *mut u16, 4096) != 0:
+    if win_path_to_utf16_buf(path, &raw mut pathw as *mut [4096]u16 as *mut u16, 4096) != 0:
         return win_empty_str()
     let handle = CreateFileW(&pathw as *const [4096]u16 as *const u16, 0, 7, null, 3, 0x02200000, 0)
     if handle == -1:
@@ -1337,7 +1404,7 @@ fn win_list_files_walk(wpath: *const u16, path: &str, attrs: u32, tag: u32, acc:
 // A path that is not UTF-8 names nothing, so it lists nothing, like a missing one.
 pub fn rt_list_files(path: *const c_char) -> str:
     var wpath: [4096]u16 = [0; 4096]
-    if win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096) != 0:
+    if win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096) != 0:
         return win_empty_str()
     let path_text = with_str_from_cstr(path)
     var attrs: u32 = 0
@@ -1352,7 +1419,7 @@ pub fn rt_list_files(path: *const c_char) -> str:
 // anything that is not a directory.
 pub fn rt_list_dir(path: *const c_char) -> str:
     var wpath: [4096]u16 = [0; 4096]
-    if win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096) != 0:
+    if win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096) != 0:
         return win_empty_str()
     var attrs: u32 = 0
     var tag: u32 = 0
@@ -1412,7 +1479,7 @@ fn win_list_files_walk_raw(wpath: *const u16, path: &str, attrs: u32, tag: u32, 
 
 pub fn rt_list_files_status(path: *const c_char, out_vec: *mut u8) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let conv_rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let conv_rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if conv_rc != 0:
         return conv_rc
     let path_text = with_str_from_cstr(path)
@@ -1425,7 +1492,7 @@ pub fn rt_list_files_status(path: *const c_char, out_vec: *mut u8) -> i32:
 
 pub fn rt_list_dir_status(path: *const c_char, out_vec: *mut u8) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let conv_rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let conv_rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if conv_rc != 0:
         return conv_rc
     var attrs: u32 = 0
@@ -1459,7 +1526,7 @@ pub fn rt_list_dir_status(path: *const c_char, out_vec: *mut u8) -> i32:
 
 pub fn rt_access(path: *const c_char, mode: i32) -> i32:
     var wpath: [4096]u16 = [0; 4096]
-    let rc = win_utf8_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0:
         return rc
     if GetFileAttributesW(&wpath as *const [4096]u16 as *const u16) == 0xffffffff:

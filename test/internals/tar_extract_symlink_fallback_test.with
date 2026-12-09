@@ -1,0 +1,92 @@
+//! expect-stdout: ok
+
+// Bug 9: TarExtract must handle symlinks safely (refuse targets escaping dest,
+// support out-of-order symlinks, and materialize a copy fallback when
+// with_fs_symlink fails on Windows without SeCreateSymbolicLinkPrivilege) and
+// unpack deep >175-char paths like harfbuzz-15.2.0.tar.xz.
+
+use compiler.TarExtract
+use compiler.Runtime
+
+fn octal(value: i64, width: i64) -> str:
+    var rev: List[str] = []
+    var v = value
+    while v > 0:
+        rev.push(f"{v % 8}")
+        v = v / 8
+    var out: List[str] = []
+    for _ in 0..(width - 1 - rev.len()): out.push("0")
+    var i = rev.len() - 1
+    while i >= 0:
+        out.push(rev[i])
+        i -= 1
+    out.push("\0")
+    out.join("")
+
+fn padded(text: &str, width: i64) -> str:
+    var out = text.to_owned()
+    while out.len() < width: out = out ++ "\0"
+    out
+
+fn header(name: &str, size: i64, kind: &str, link: &str) -> str:
+    var h = padded(name, 100) ++ octal(420, 8) ++ octal(0, 8) ++ octal(0, 8) ++ octal(size, 12) ++ octal(0, 12)
+    h = h ++ "        " ++ kind ++ padded(link, 100) ++ "ustar\0" ++ "00"
+    h = padded(h, 512)
+    var sum: i64 = 0
+    for i in 0..512: sum = sum + h[i] as i64
+    h.slice(0, 148) ++ octal(sum, 7) ++ " " ++ h.slice(156, 512)
+
+fn entry(name: &str, kind: &str, body: &str, link: &str) -> str:
+    padded(header(name, body.len(), kind, link) ++ body, 512 + ((body.len() + 511) / 512) * 512)
+
+fn pax_entry(path: &str) -> str:
+    let body = " path=" ++ path ++ "\n"
+    var total = body.len() + 1
+    while f"{total}".len() + body.len() != total: total = f"{total}".len() + body.len()
+    entry("pkg/PaxHeaders/x", "x", f"{total}" ++ body, "")
+
+fn main:
+    let tmp = runtime_temp_dir() ++ f"/with-tar-symlink-fallback-{runtime_getpid()}"
+    let _clean = runtime_remove_tree(tmp)
+    assert(runtime_mkdir_p(tmp) == 0)
+
+    // 1. Archive with symlink escaping dest must be refused loudly.
+    let evil_tar = entry("pkg/escape", "2", "", "../../../etc/passwd") ++ padded("", 1024)
+    let evil_err = tar_extract_text(evil_tar, tmp ++ "/evil", 1)
+    assert(evil_err.contains("unsafe symlink"))
+
+    // 2. Archive with out-of-order symlink (CLAUDE.md -> AGENTS.md before AGENTS.md),
+    //    parent-relative symlink (sub/ref.md -> ../AGENTS.md), and a 175+ char path.
+    let long_rel = "test/subset/data/expected/layout.gsub6.empty_input_classdef/gsub_chaining2_empty_input_classdef_f1.layout-test-retain-gids.28,30,31,32,33,34,35,36,37,38,39.otf"
+    var ok_tar = entry("pkg/", "5", "", "")
+    ok_tar = ok_tar ++ entry("pkg/CLAUDE.md", "2", "", "AGENTS.md")
+    ok_tar = ok_tar ++ entry("pkg/AGENTS.md", "0", "agent rules\n", "")
+    ok_tar = ok_tar ++ entry("pkg/sub/", "5", "", "")
+    ok_tar = ok_tar ++ entry("pkg/sub/ref.md", "2", "", "../AGENTS.md")
+    ok_tar = ok_tar ++ pax_entry("pkg/" ++ long_rel)
+    ok_tar = ok_tar ++ entry("ignored", "0", "font bytes", "")
+    ok_tar = ok_tar ++ padded("", 1024)
+    let ok_dest = tmp ++ "/ok"
+    assert(tar_extract_text(ok_tar, ok_dest, 1) == "")
+    assert(runtime_read_file(ok_dest ++ "/CLAUDE.md") == "agent rules\n")
+    assert(runtime_read_file(ok_dest ++ "/sub/ref.md") == "agent rules\n")
+    assert(runtime_read_file(ok_dest ++ "/" ++ long_rel) == "font bytes")
+
+    // 3. Direct fallback copy test (Windows without SeCreateSymbolicLinkPrivilege):
+    //    copies file target, copies parent-relative target, copies dir target,
+    //    and refuses escaping symlink.
+    let fb = tmp ++ "/fb"
+    assert(runtime_mkdir_p(fb ++ "/sub") == 0)
+    assert(runtime_mkdir_p(fb ++ "/dir_src") == 0)
+    assert(runtime_write_file(fb ++ "/AGENTS.md", "fallback rules\n") == 0)
+    assert(runtime_write_file(fb ++ "/dir_src/a.txt", "dir payload") == 0)
+    assert(te_materialize_symlink_fallback(fb, fb ++ "/CLAUDE.md", "AGENTS.md") == "")
+    assert(runtime_read_file(fb ++ "/CLAUDE.md") == "fallback rules\n")
+    assert(te_materialize_symlink_fallback(fb, fb ++ "/sub/ref.md", "../AGENTS.md") == "")
+    assert(runtime_read_file(fb ++ "/sub/ref.md") == "fallback rules\n")
+    assert(te_materialize_symlink_fallback(fb, fb ++ "/dir_link", "dir_src") == "")
+    assert(runtime_read_file(fb ++ "/dir_link/a.txt") == "dir payload")
+    assert(te_materialize_symlink_fallback(fb, fb ++ "/bad", "../../outside").contains("unsafe symlink"))
+
+    let _done = runtime_remove_tree(tmp)
+    print("ok")
