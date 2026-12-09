@@ -716,7 +716,7 @@ fn zcu_package_key(path: &str) -> str:
     var dir = zcu_parent_dir(path)
     while true:
         let manifest = if dir.len() == 0: "with.toml" else: dir ++ "/with.toml"
-        if resolve_file_exists(manifest): return if dir.len() == 0: "." else: dir
+        if resolve_file_exists(manifest): return if dir.len() == 0: "." else: runtime_path_normalize(dir)
         if dir.len() == 0 or dir == "/": break
         dir = zcu_parent_dir(dir)
     "<program>"

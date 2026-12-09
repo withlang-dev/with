@@ -11842,7 +11842,14 @@ impl Codegen:
                 if fn_val == 0:
                     fn_val = wl_add_function(llmod, "__intrinsic_setjmpex", fty)
                 wl_add_fn_attr(context, fn_val, "returns_twice")
-                let cargs = [env_ptr, wl_const_null(ptr_ty)]
+                var frame_ptr = wl_const_null(ptr_ty)
+                if target_spec_arch() == "aarch64":
+                    let sp_fty = wl_function_type(ptr_ty, 0, 0, 0)
+                    var sp_fn = wl_get_named_function(llmod, "llvm.sponentry.p0")
+                    if sp_fn == 0:
+                        sp_fn = wl_add_function(llmod, "llvm.sponentry.p0", sp_fty)
+                    frame_ptr = wl_build_call(builder, sp_fty, sp_fn, 0, 0)
+                let cargs = [env_ptr, frame_ptr]
                 result = wl_build_call(builder, fty, fn_val, list_data_i64(cargs), 2)
                 wl_add_call_attr(context, result, "returns_twice")
             else:
