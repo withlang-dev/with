@@ -2628,31 +2628,31 @@ fn run_uat_tests_action(ctx: ActionCtx) -> i32:
     print("uat-tests: every verb and verdict reported as expected")
     0
 
-// `with uat` over uat/*.uat with the release asset (§18.5d). One stamp per
-// scenario — `<name>.passed` or `<name>.skipped` — so the runbook can see
-// which checks this host actually ran; any FAIL fails the target.
+// Aggregates the parallel full-mode `battery-uat-full` run (executed with the
+// release platform asset under `--strict --from-source --cold-and-warm
+// --cross-check`, §18.5d) into `out/release-uat/report.txt` and per-scenario
+// `<name>.passed` / `<name>.skipped` stamps without re-running all 34 UATs a
+// second time. Any FAIL, BLOCKED, or missing/empty report fails the target.
 fn run_release_uat_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()
-    if inputs.len() == 0:
-        ctx.diagnostics().error("release-uat: missing release asset input")
+    if inputs.len() < 2:
+        ctx.diagnostics().error("release-uat: missing release asset or battery-uat-full report input")
     let fs = ctx.fs()
     let report_rel = ctx.output()
     let out_dir = build_project_dirname(report_rel)
     fs.remove_tree(out_dir)
-    fs.remove_tree("out/uat")
     if fs.mkdir_all(out_dir) != 0:
         ctx.diagnostics().error("release-uat: could not create output dir: " ++ out_dir)
-    let root = ctx.project_info().project_root()
-    let compiler = build_project_abs(root, inputs[0])
-    let args: List[str] = List.new()
-    args.push(compiler.clone())
-    args.push("uat")
-    var envs = process_env()
-    envs = envs.set("WITH_UAT_WITH", compiler.clone())
-    envs = envs.set("PWD", root.clone())
-    let result = ctx.process_runner().run_capture_cwd_with_env(args, build_project_abs(root, report_rel), build_project_abs(root, build_project_join(out_dir, "report.stderr")), RELEASE_UAT_LIMIT_MS, root.clone(), envs)
-    let report = fs.read_text(report_rel)
+    let full_report_rel = inputs[1]
+    if not fs.exists(full_report_rel):
+        ctx.diagnostics().error("release-uat: missing battery-uat-full report: " ++ full_report_rel)
+    let report = fs.read_text(full_report_rel)
+    if report.trim().len() == 0:
+        ctx.diagnostics().error("release-uat: empty battery-uat-full report: " ++ full_report_rel)
+    if fs.write_text(report_rel, report) != 0:
+        ctx.diagnostics().error("release-uat: could not write report: " ++ report_rel)
     print(report)
+    var passed = 0
     var failed = 0
     let lines = report.split("\n")
     for i in 0..lines.len():
@@ -2667,14 +2667,15 @@ fn run_release_uat_action(ctx: ActionCtx) -> i32:
         var stamp = ""
         if verdict.contains(" pass "):
             stamp = ".passed"
+            passed = passed + 1
         if verdict.contains(" skip "):
             stamp = ".skipped"
-        if verdict.contains(" FAIL "):
+        if verdict.contains(" FAIL ") or verdict.contains(" BLOCKED "):
             failed = failed + 1
         if stamp.len() > 0:
             fs.write_text(build_project_join(out_dir, name ++ stamp), verdict.trim() ++ "\n")
-    if result.rc != 0 or failed > 0:
-        eprint(f"error: release-uat: `with uat` exited {result.rc} with {failed} failing scenario(s); stderr: " ++ build_project_abs(root, build_project_join(out_dir, "report.stderr")))
+    if failed > 0 or passed == 0:
+        eprint(f"error: release-uat: battery-uat-full reported {passed} passing and {failed} failing/blocked scenario(s); report: " ++ report_rel)
         return 1
     0
 
@@ -5181,6 +5182,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     var battery_uat_full = target_new(.Action, "battery-uat-full", "").output("out/battery-uat-full/uat.stdout")
     battery_uat_full.action = run_battery_uat_aggregate_action
     battery_uat_full = battery_uat_full.write_scope("out/battery-uat-full")
+    let uat_full_opengl = ctx.env_input("WITH_UAT_OPENGL32_DLL")
     for sc in uat_scenarios:
         let tname = "battery-uat-full-" ++ sc
         let dir = "out/battery-uat-full/scenarios/" ++ sc
@@ -5191,11 +5193,17 @@ pub fn build(ctx: BuildCtx) -> Build:
         st = st.arg("scenario=" ++ sc)
         st = st.arg("mode=full")
         st = st.arg("uat-out=" ++ dir ++ "/work")
-        st = st.input(release_compiler_bin("with"))
+        // Run full release UATs against the packaged platform release asset
+        // binary so `:release-uat` aggregates these results directly without
+        // executing all 34 scenarios a second time.
+        st = st.input(release_platform_asset_bin())
         st = st.input("uat/" ++ sc ++ ".uat")
         st = st.input("uat/fixtures")
         st = st.input("registry")
+        if uat_full_opengl.len() > 0:
+            st = st.input(build_owned_text(uat_full_opengl))
         st = st.dep("build")
+        st = release_uat_platform_asset_dep(st)
         if os() == "Linux" and (arch() == "x86_64" or arch() == "aarch64"):
             let other_arch = if arch() == "x86_64": "aarch64" else: "x86_64"
             st = st.dep(linux_sysroot_target_name(other_arch))
@@ -5628,10 +5636,13 @@ pub fn build(ctx: BuildCtx) -> Build:
     runtime_generation_regression = runtime_generation_regression.dep("runtime-producer")
     out = out.add_target(runtime_generation_regression)
 
+    let test_full = ctx.env_input("WITH_TEST_FULL") == "1"
+
     var emit_c_smoke = test_lane(.Action, "emit-c-smoke", "").output("out/test-graph/emit-c-smoke")
     emit_c_smoke = emit_c_smoke.allow_parallel()
     emit_c_smoke.action = run_emit_c_smoke_action
-    emit_c_smoke = emit_c_smoke.arg("mode=pr")
+    if not test_full:
+        emit_c_smoke = emit_c_smoke.arg("mode=pr")
     emit_c_smoke = emit_c_smoke.input(release_compiler_bin("with"))
     emit_c_smoke = emit_c_smoke.input("test/hello.with")
     emit_c_smoke = emit_c_smoke.input("test/emit_c")
@@ -5680,7 +5691,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("native-compile-error-tests")
     tests = tests.dep("internals-tests")
     tests = tests.dep("runtime-tests")
-    tests = tests.dep("d-acceptance-tests")
+    tests = tests.dep(if test_full: "d-acceptance-tests-full" else: "d-acceptance-tests")
     tests = tests.dep("native-codegen-tests")
     tests = tests.dep("native-spec-tests")
     tests = tests.dep("native-phase-tests")
@@ -5691,7 +5702,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // silent debt. 14 s, input-keyed (skips when compiler+fixtures fresh).
     tests = tests.dep("debug-alloc-tests")
     // #2011: the async/cancel/defer corpus under `check --validate-all`.
-    tests = tests.dep("validate-all-tests")
+    tests = tests.dep(if test_full: "validate-all-tests-full" else: "validate-all-tests")
     tests = tests.dep("package-interface-check")
     tests = tests.dep("standalone-objects-check")
     tests = tests.dep("internals-compiler-tests")
@@ -5700,7 +5711,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("deep-debug-tool-tests")
     // The migrator's own cases (C fixtures written for them): a feature's
     // tests like any other, on every platform `:test` runs on.
-    tests = tests.dep("c-migrator-tests")
+    tests = tests.dep(if test_full: "c-migrator-tests-full" else: "c-migrator-tests")
     tests = tests.dep("contract-view-tests")
     tests = tests.dep("uat-tests")
     tests = tests.dep("abi-hash-check")
@@ -5712,7 +5723,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("cli-selfhost-build-w-tests")
     tests = tests.dep("build-helper-programs")
     tests = tests.dep("examples-tests")
-    tests = tests.dep("tools-tests")
+    tests = tests.dep(if test_full: "tools-tests-full" else: "tools-tests")
     tests = tests.dep("cli-selfhost-project-tests")
     tests = tests.dep("cli-selfhost-lsp-tests")
     tests = tests.dep("cli-selfhost-edge-tests")
@@ -5773,6 +5784,8 @@ pub fn build(ctx: BuildCtx) -> Build:
     // nothing it blesses beyond that: a rebuild of unchanged inputs is a
     // cutoff, never a different compiler (D49, D50).
     last_green = last_green.dep("test-green")
+    if test_full:
+        last_green = last_green.dep("fixpoint")
     last_green = last_green.input(host_bin("out/bin/with-sha256"))
     last_green = last_green.input(release_compiler_bin("with"))
     last_green = last_green.input("out/.build-state/seed-input.json")
@@ -5861,11 +5874,28 @@ pub fn build(ctx: BuildCtx) -> Build:
     release_checks = release_checks.dep("d-acceptance-tests-full")
     release_checks = release_checks.dep("c-migrator-tests-full")
     release_checks = release_checks.dep("tools-tests-full")
-    release_checks = release_checks.dep("emit-c-smoke-full")
+    release_checks = release_checks.dep(if test_full: "emit-c-smoke" else: "emit-c-smoke-full")
     // The corpora lane (stdlib_sourcing_plan.md): every migrated
     // container corpus runs its upstream test programs under With.
     release_checks = corpora_test_deps(release_checks)
     out = out.add_target(release_checks)
+
+    // Single-invocation pre-UAT release gate for CI release/nightly legs:
+    // avoids evaluating `build.with` 5-6 separate times across `:deps`, default
+    // build, `:fixpoint`, `:wasm-tests`, `:no-host-toolchain`, `:test`, and
+    // `:last-green-record`. When invoked with `WITH_TEST_FULL=1`, `:test` runs
+    // the full D269 suites once so `:release-checks` reuses them directly.
+    var release_pre_uat = target_new(.Group, "release-pre-uat", "")
+    if os() != "Windows":
+        release_pre_uat = release_pre_uat.dep("deps")
+    release_pre_uat = release_pre_uat.dep("build")
+    release_pre_uat = release_pre_uat.dep("fixpoint")
+    release_pre_uat = release_pre_uat.dep("wasm-tests")
+    if os() == "Linux" and arch() == "aarch64":
+        release_pre_uat = release_pre_uat.dep("no-host-toolchain")
+    release_pre_uat = release_pre_uat.dep("test")
+    release_pre_uat = release_pre_uat.dep("last-green-record")
+    out = out.add_target(release_pre_uat)
 
     var require_last_green = target_new(.Action, "require-last-green", "").output("out/command/require-last-green/ok")
     require_last_green.action = run_require_last_green_action
@@ -5891,19 +5921,15 @@ pub fn build(ctx: BuildCtx) -> Build:
         release_platform_asset = release_platform_asset.dep("build")
         out = out.add_target(release_platform_asset)
 
-    // The release UATs are `uat/*.uat` (spec §18.5d), run by the release
-    // asset's own `with uat` from the repo root; the report is the gate and
-    // the per-scenario stamps under out/release-uat record what it said.
+    // The release UATs are `uat/*.uat` (spec §18.5d), executed once in parallel
+    // by `battery-uat-full` against the packaged platform release asset and
+    // aggregated here into `out/release-uat/report.txt` and per-scenario stamps.
     var release_uat = target_new(.Action, "release-uat", "").output("out/release-uat/report.txt")
     release_uat.action = run_release_uat_action
     release_uat = release_uat.input(release_platform_asset_bin())
-    release_uat = release_uat.input("uat")
-    let uat_opengl = ctx.env_input("WITH_UAT_OPENGL32_DLL")
-    if uat_opengl.len() > 0:
-        release_uat = release_uat.input(uat_opengl)
-    release_uat = release_uat.write_scope("out/release-uat").write_scope("out/uat")
-    release_uat = release_uat.allow_network()
-    release_uat = release_uat.timeout(RELEASE_UAT_LIMIT_MS + 300000)
+    release_uat = release_uat.input("out/battery-uat-full/uat.stdout")
+    release_uat = release_uat.write_scope("out/release-uat")
+    release_uat = release_uat.timeout(300000)
     release_uat = release_uat.dep("require-last-green")
     // D131: a release runs the seed-cut tier the battery no longer does.
     release_uat = release_uat.dep("release-checks")
