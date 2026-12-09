@@ -782,6 +782,11 @@ pub fn rt_unlink(path: *const c_char) -> i32:
 pub fn rt_rmdir(path: *const c_char) -> i32:
     wasm_path_call(path as *const u8, 2)
 
+// A linked executable, settled before anything starts it: the Windows
+// backends flush it (rt_settle_linked_image there says why). Here a file
+// written and closed can be started as it is.
+pub fn rt_settle_linked_image(path: *const c_char) -> i32: 0
+
 pub fn rt_rename(old_path: *const c_char, new_path: *const c_char) -> i32:
     var old_rel: [4096]u8 = [0 as u8; 4096]
     var new_rel: [4096]u8 = [0 as u8; 4096]

@@ -45,6 +45,7 @@ extern fn CreateDirectoryW(path: *const u16, security: *mut u8) -> i32
 extern fn DeleteFileW(path: *const u16) -> i32
 extern fn RemoveDirectoryW(path: *const u16) -> i32
 extern fn MoveFileExW(old_path: *const u16, new_path: *const u16, flags: u32) -> i32
+extern fn FlushFileBuffers(handle: i64) -> i32
 extern fn FindFirstFileW(pattern: *const u16, data: *mut u8) -> i64
 extern fn FindNextFileW(handle: i64, data: *mut u8) -> i32
 extern fn FindClose(handle: i64) -> i32
@@ -1031,6 +1032,29 @@ pub fn rt_rmdir(path: *const c_char) -> i32:
     var wpath: [4096]u16 = [0; 4096]
     let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
     if rc != 0: rc else: win_rmdir_w(&wpath as *const [4096]u16 as *const u16)
+
+// A linked executable, settled before anything starts it. lld writes its
+// output through a file mapping; starting that file while its pages are
+// still dirty can deadlock the Windows kernel: process creation holds the
+// file's NTFS lock and waits for the page write, and the mapped page writer
+// needs the same lock to post the change-journal record. One such deadlock
+// stops every write on the machine (win10 release leg, 2026-12-09: a
+// `with test` executable, 7 GB of dirty pages, sshd frozen). LLVM's
+// mapped_file_region::unmapImpl names the trigger ("writing an executable
+// and executing it right after, under high I/O pressure") and the cure,
+// FlushFileBuffers on a write handle, but applies it only before build
+// 17763.
+pub fn rt_settle_linked_image(path: *const c_char) -> i32:
+    var wpath: [4096]u16 = [0; 4096]
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    if rc != 0:
+        return rc
+    let handle = CreateFileW(&wpath as *const [4096]u16 as *const u16, GENERIC_WRITE, FILE_SHARE_ALL, 0 as *mut u8, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0)
+    if handle == 0 or handle == INVALID_HANDLE_VALUE:
+        return win_neg_error()
+    let result = if FlushFileBuffers(handle) == 0: win_neg_error() else: 0
+    CloseHandle(handle)
+    result
 
 pub fn rt_rename(old_path: *const c_char, new_path: *const c_char) -> i32:
     var oldw: [4096]u16 = [0; 4096]
@@ -2651,6 +2675,7 @@ c contract win32:
     fn DeleteFileW
     fn RemoveDirectoryW
     fn MoveFileExW
+    fn FlushFileBuffers
     fn FindFirstFileW
     fn FindNextFileW
     fn FindClose
