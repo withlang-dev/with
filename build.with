@@ -5182,7 +5182,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     var battery_uat_full = target_new(.Action, "battery-uat-full", "").output("out/battery-uat-full/uat.stdout")
     battery_uat_full.action = run_battery_uat_aggregate_action
     battery_uat_full = battery_uat_full.write_scope("out/battery-uat-full")
-    let uat_full_opengl = ctx.env_input("WITH_UAT_OPENGL32_DLL")
     for sc in uat_scenarios:
         let tname = "battery-uat-full-" ++ sc
         let dir = "out/battery-uat-full/scenarios/" ++ sc
@@ -5200,8 +5199,6 @@ pub fn build(ctx: BuildCtx) -> Build:
         st = st.input("uat/" ++ sc ++ ".uat")
         st = st.input("uat/fixtures")
         st = st.input("registry")
-        if uat_full_opengl.len() > 0:
-            st = st.input(build_owned_text(uat_full_opengl))
         st = st.dep("build")
         st = release_uat_platform_asset_dep(st)
         if os() == "Linux" and (arch() == "x86_64" or arch() == "aarch64"):

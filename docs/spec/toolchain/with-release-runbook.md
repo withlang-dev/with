@@ -269,11 +269,7 @@ has a WindowServer but no GPU (NSGL finds no OpenGL 3.3 pixel format,
 `WITH_GET_CMAKE_RAYLIB=PLATFORM=RGFW;OPENGL_VERSION=Software;USE_EXTERNAL_GLFW=OFF` and `with get
 c.raylib` builds raylib from source on rlsw, raylib's software rasterizer,
 drawing into a real window without a GPU; Linux runs under `xvfb-run` with
-Mesa's llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`); Windows names a Mesa llvmpipe
-`opengl32.dll` in `WITH_UAT_OPENGL32_DLL`, which the spiral UAT places
-beside the program it builds (keep that DLL outside `out/release-uat`: the
-target clears that directory before its scenarios run, so a DLL placed there
-is gone by the time the scenario copies it; the lanes use `out/uat-mesa`).
+Mesa's llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`).
 A pass on one platform says nothing about another: the Windows
 gate found a C-runtime mismatch (prebuilt Conan libraries expect the DLL
 runtime) that macOS could never show.
@@ -308,11 +304,9 @@ lists. The scenarios:
   (D66) and the failure case, without network access past `with get`.
 - `install_layout`: the platform asset copied into a local install-style
   `bin/with` layout and run from there.
-- `raylib_spiral` (darwin, linux) and `raylib_spiral_windows`, which need a
-  display and either OpenGL 3.3 or the software provisions above (a
-  GPU-less macOS host builds raylib on rlsw through `WITH_GET_CMAKE_RAYLIB`;
-  the Windows scenario copies `WITH_UAT_OPENGL32_DLL` beside the program
-  `with run` builds). They validate the user-facing C interop path
+- `raylib_spiral` (darwin, linux, windows), which draws on raylib's memory
+  platform with its software renderer and needs no display (the scenario
+  sets `WITH_GET_CMAKE_RAYLIB` itself). It validates the user-facing C interop path
   end to end: `with init`, `with get c.raylib`, writing the spiral program
   to the initialized project's `src/main.with`, and `with run`. The generated
   raylib app renders a deterministic spiral, reads back the rendered
