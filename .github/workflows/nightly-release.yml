@@ -47,88 +47,6 @@ env:
   WITH_VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '' }}
 
 jobs:
-  dll-copy-diagnostics:
-    name: Diagnose Mesa copy on windows-${{ matrix.arch }}
-    if: github.event_name == 'workflow_dispatch' && inputs.diagnostic_run != ''
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: windows-latest
-            mesa_arch: x64
-            mesa_sha256: 418f1938dc48d401538cf6440d3c718e2f456ef2023e44133105263f483e903f
-          - arch: aarch64
-            runner: windows-11-arm
-            mesa_arch: arm64
-            mesa_sha256: bd1c00a49504b3efe20037cf29fa437380cfb5cbe73f196272624b94938330f1
-    steps:
-      - name: Require diagnostic channel
-        run: test "${{ inputs.channel }}" = test
-      - name: Checkout copy fixture
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Bootstrap diagnostic driver
-        uses: ./.github/actions/bootstrap-seed
-        with:
-          output: out/diagnostic-seed.exe
-      - name: Fetch actual Mesa library
-        run: |
-          mkdir -p out/dll-copy-probe
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o out/mesa.7z "https://github.com/mmozeiko/build-mesa/releases/download/26.2.2/mesa-llvmpipe-${{ matrix.mesa_arch }}-26.2.2.7z"
-          printf '%s  %s\n' '${{ matrix.mesa_sha256 }}' out/mesa.7z | sha256sum -c -
-          7z x -y -oout/dll-copy-probe out/mesa.7z opengl32.dll
-          mv out/dll-copy-probe/opengl32.dll out/dll-copy-probe/source.dll
-      - name: Initialize isolated copy project
-        working-directory: out/dll-copy-probe
-        run: ../diagnostic-seed.exe init .
-      - name: Install copy action
-        run: cp tools/diagnose_dll_copy_build.with out/dll-copy-probe/build.with
-      - name: Copy through the pinned evaluator
-        working-directory: out/dll-copy-probe
-        run: ../diagnostic-seed.exe build --strict-effects
-      - name: Compare original and copied DLL bytes
-        if: always()
-        working-directory: out/dll-copy-probe
-        run: |
-          ls -l source.dll out/copied.dll
-          file source.dll out/copied.dll
-          sha256sum source.dll out/copied.dll
-          cmp source.dll out/copied.dll
-      - name: Reproduce the UAT's external absolute source
-        working-directory: out/dll-copy-probe
-        continue-on-error: true
-        run: |
-          cp out/copied.dll out/relative-copy.dll
-          cp source.dll ../external-source.dll
-          rm out/copied.dll
-          export WITH_UAT_OPENGL32_DLL="$(cygpath -m "$PWD/../external-source.dll")"
-          ../diagnostic-seed.exe build --strict-effects
-      - name: Inspect external-path copy result
-        if: always()
-        working-directory: out/dll-copy-probe
-        run: |
-          ls -l source.dll out/copied.dll
-          file source.dll out/copied.dll
-          sha256sum source.dll out/copied.dll
-          cmp source.dll out/copied.dll
-      - name: Preserve DLL evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dll-copy-windows-${{ matrix.arch }}
-          retention-days: 7
-          path: |
-            out/dll-copy-probe/source.dll
-            out/dll-copy-probe/out/copied.dll
-            out/dll-copy-probe/out/relative-copy.dll
-
   package-diagnostics:
     name: Diagnose ${{ matrix.package }} on windows-${{ matrix.arch }}
     if: github.event_name == 'workflow_dispatch' && inputs.diagnostic_run != ''
@@ -896,22 +814,6 @@ jobs:
             with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-
             with-c-builds-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Provide software OpenGL (Mesa llvmpipe)
-        # The runner's stock driver stops at OpenGL 1.1; raylib needs 3.3. The
-        # spiral UAT places this opengl32.dll beside the program it builds
-        # (WITH_UAT_OPENGL32_DLL; Windows loads a DLL from the program's own
-        # directory first). Pinned llvmpipe build from mmozeiko/build-mesa.
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/mesa-llvmpipe-x64-26.2.2.7z"
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o "$archive" \
-            "https://github.com/mmozeiko/build-mesa/releases/download/26.2.2/mesa-llvmpipe-x64-26.2.2.7z"
-          printf '%s  %s\n' "418f1938dc48d401538cf6440d3c718e2f456ef2023e44133105263f483e903f" "$archive" | sha256sum -c -
-          mkdir -p out/uat-mesa
-          7z x -y -oout/uat-mesa "$archive" opengl32.dll > /dev/null
-          test -f out/uat-mesa/opengl32.dll
-          echo "WITH_UAT_OPENGL32_DLL=out/uat-mesa/opengl32.dll" >> "$GITHUB_ENV"
-
       - name: Release UAT
         # Driven by the seed, not the rebuilt binary: the UAT tests the
         # platform asset (release_platform_asset_bin) whichever driver runs
@@ -947,14 +849,6 @@ jobs:
           WITH_PROFILE: '1'
         run: ../../../procdump/procdump64.exe -accepteula -mm -n 3 -s 15 -x ../../../package-dumps/libcurl ../../../release/bin/with.exe check src/main.with
 
-      - name: Inspect spiral DLL integrity (test channel)
-        if: ${{ failure() && inputs.channel == 'test' }}
-        continue-on-error: true
-        run: |
-          sha256sum "$WITH_UAT_OPENGL32_DLL" out/uat/raylib_spiral_windows/tmp/out/bin/opengl32.dll
-          "$LLVM_PREFIX/bin/llvm-readobj.exe" --file-headers "$WITH_UAT_OPENGL32_DLL" out/uat/raylib_spiral_windows/tmp/out/bin/opengl32.dll
-          ls -l out/uat/raylib_spiral_windows/tmp/out/bin
-
       - name: Preserve native package failure evidence (test channel)
         if: ${{ failure() && inputs.channel == 'test' }}
         uses: actions/upload-artifact@v4
@@ -965,7 +859,6 @@ jobs:
             out/package-dumps
             out/release/bin/with.exe
             out/release/bin/*.pdb
-            out/uat/raylib_spiral_windows/tmp/out/bin/opengl32.dll
 
       # A red release UAT leaves its evidence in out/uat/<scenario>/step-N.*
       # and out/release-uat/; the log carries one line per scenario (the
@@ -1450,21 +1343,6 @@ jobs:
             with-c-builds-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/compiler/ConanClient.with', 'src/compiler/RecipeInterp.with', 'registry/**', 'sdk.lock') }}-
             with-c-builds-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Provide software OpenGL (Mesa llvmpipe, arm64)
-        # As on windows-x86_64: the spiral UAT places this opengl32.dll beside
-        # the program it builds (WITH_UAT_OPENGL32_DLL). Pinned arm64 llvmpipe
-        # build from mmozeiko/build-mesa.
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/mesa-llvmpipe-arm64-26.2.2.7z"
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o "$archive" \
-            "https://github.com/mmozeiko/build-mesa/releases/download/26.2.2/mesa-llvmpipe-arm64-26.2.2.7z"
-          printf '%s  %s\n' "bd1c00a49504b3efe20037cf29fa437380cfb5cbe73f196272624b94938330f1" "$archive" | sha256sum -c -
-          mkdir -p out/uat-mesa
-          7z x -y -oout/uat-mesa "$archive" opengl32.dll > /dev/null
-          test -f out/uat-mesa/opengl32.dll
-          echo "WITH_UAT_OPENGL32_DLL=out/uat-mesa/opengl32.dll" >> "$GITHUB_ENV"
-
       - name: Release UAT
         # Driven by the seed, not the rebuilt binary: the UAT tests the
         # platform asset (release_platform_asset_bin) whichever driver runs
@@ -1500,14 +1378,6 @@ jobs:
           WITH_PROFILE: '1'
         run: ../../../procdump/procdump64a.exe -accepteula -mm -n 3 -s 15 -x ../../../package-dumps/libcurl ../../../release/bin/with.exe check src/main.with
 
-      - name: Inspect spiral DLL integrity (test channel)
-        if: ${{ failure() && inputs.channel == 'test' }}
-        continue-on-error: true
-        run: |
-          sha256sum "$WITH_UAT_OPENGL32_DLL" out/uat/raylib_spiral_windows/tmp/out/bin/opengl32.dll
-          "$LLVM_PREFIX/bin/llvm-readobj.exe" --file-headers "$WITH_UAT_OPENGL32_DLL" out/uat/raylib_spiral_windows/tmp/out/bin/opengl32.dll
-          ls -l out/uat/raylib_spiral_windows/tmp/out/bin
-
       - name: Preserve native package failure evidence (test channel)
         if: ${{ failure() && inputs.channel == 'test' }}
         uses: actions/upload-artifact@v4
@@ -1518,7 +1388,6 @@ jobs:
             out/package-dumps
             out/release/bin/with.exe
             out/release/bin/*.pdb
-            out/uat/raylib_spiral_windows/tmp/out/bin/opengl32.dll
 
       # A red release UAT leaves its evidence in out/uat/<scenario>/step-N.*
       # and out/release-uat/; the log carries one line per scenario (the
