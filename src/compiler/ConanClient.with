@@ -1071,15 +1071,82 @@ fn conan_can_fallback_tls_to_mbedtls(recipe: &str, recipe_env: &RecipeEnv, pinne
     if recipe_option_value(recipe, recipe_env, "with_ssl") != "openssl": return false
     conan_list_contains(recipe_option_choices(recipe, "with_ssl"), "mbedtls")
 
-// Whether a requirement that could not be installed is one the recipe
-// takes only under its own `with_<requirement>` option, which is on, can
-// be off, and was not pinned by the user.
-fn conan_can_drop_requirement(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], required: &str) -> bool:
-    if required.len() == 0: return false
-    let option = "with_" ++ required
+fn conan_req_list_has_pkg(reqs: &List[str], pkg: &str) -> bool:
+    for r in reqs:
+        if conan_ref_name(r) == pkg: return true
+    false
+
+fn conan_option_can_be_disabled(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], option: &str) -> bool:
+    if option.len() == 0: return false
     if conan_options_has_key(pinned, option): return false
     if recipe_option_value(recipe, recipe_env, option) != "True": return false
     conan_list_contains(recipe_option_choices(recipe, option), "False")
+
+// How many requirements disabling `option=False` removes (including `required`),
+// or -1 when disabling it does not cleanly remove `required`, adds a new
+// requirement, or alters/drops a user-pinned option.
+fn conan_option_drops_requirement_count(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], before: &List[str], option: &str, required: &str) -> i32:
+    let test_opts = conan_options_set(recipe_env.options, option, "False")
+    let test_env = RecipeEnv { os: recipe_env.os.to_owned(), arch: recipe_env.arch.to_owned(), compiler: recipe_env.compiler.to_owned(), compiler_version: recipe_env.compiler_version.to_owned(), build_type: recipe_env.build_type.to_owned(), version: recipe_env.version.to_owned(), package_folder: recipe_env.package_folder.to_owned(), source_folder: recipe_env.source_folder.to_owned(), options: test_opts, options_known: recipe_env.options_known }
+    for pin in pinned:
+        let eq = pin.find("=")
+        if eq > 0:
+            let pk = pin.slice(0, eq)
+            let pv = pin.slice(eq + 1, pin.len())
+            if recipe_option_value(recipe, test_env, pk) != pv: return -1
+    let after = recipe_requirements(recipe, test_env)
+    if not after.ok: return -1
+    if conan_req_list_has_pkg(after.requires, required): return -1
+    for a in after.requires:
+        if not conan_req_list_has_pkg(before, conan_ref_name(a)): return -1
+    var removed = 0
+    for b in before:
+        if not conan_req_list_has_pkg(after.requires, conan_ref_name(b)): removed += 1
+    if removed <= 0: return -1
+    removed
+
+// The unpinned boolean option that removes an unbuildable optional requirement
+// (e.g. `with_glib` for `glib`, `dbus` for `dbus`, `alsa` for `libalsa`,
+// `wayland` for `xkbcommon`), or "" when the requirement cannot be dropped
+// cleanly without violating a user pin.
+fn conan_drop_requirement_option(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], required: &str) -> str:
+    if required.len() == 0: return ""
+    let before = recipe_requirements(recipe, recipe_env)
+    if not before.ok or not conan_req_list_has_pkg(before.requires, required): return ""
+    let with_opt = "with_" ++ required
+    if conan_option_can_be_disabled(recipe, recipe_env, pinned, with_opt) and conan_option_drops_requirement_count(recipe, recipe_env, pinned, before.requires, with_opt, required) > 0:
+        return with_opt
+    if conan_option_can_be_disabled(recipe, recipe_env, pinned, required) and conan_option_drops_requirement_count(recipe, recipe_env, pinned, before.requires, required, required) > 0:
+        return required.to_owned()
+    var best_named = ""
+    var best_named_removed = 0
+    var best_any = ""
+    var best_any_removed = 0
+    for entry in recipe_built_options(recipe, recipe_env):
+        let eq = entry.find("=")
+        if eq <= 0: continue
+        let key = entry.slice(0, eq)
+        let val = entry.slice(eq + 1, entry.len())
+        if val != "True": continue
+        if conan_options_has_key(pinned, key): continue
+        if not conan_list_contains(recipe_option_choices(recipe, key), "False"): continue
+        let removed = conan_option_drops_requirement_count(recipe, recipe_env, pinned, before.requires, key, required)
+        if removed <= 0: continue
+        if required.contains(key) or key.contains(required):
+            if best_named.len() == 0 or removed < best_named_removed:
+                best_named = key.to_owned()
+                best_named_removed = removed
+        else:
+            if best_any.len() == 0 or removed < best_any_removed:
+                best_any = key.to_owned()
+                best_any_removed = removed
+    if best_named.len() > 0: return best_named
+    best_any
+
+// Whether a requirement that could not be installed can be disabled via an
+// unpinned boolean option on the recipe.
+fn conan_can_drop_requirement(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], required: &str) -> bool:
+    conan_drop_requirement_option(recipe, recipe_env, pinned, required).len() > 0
 
 // One component of a package, as the build links it: `requires` names a
 // sibling component, or `name/version:component` of another package.
@@ -3223,14 +3290,14 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
         recipe_env = conan_built_recipe_env_with_options(version, "", effective_options)
         req_res = conan_install_recipe_requirements(name, version, recipe, recipe_env, project_root, depth, true)
     // A requirement the recipe takes only under an option of its own
-    // (`with_glib`, on by default) and that cannot be installed here: the
-    // package is built without it, and says so. Pinning the option on
-    // refuses instead. harfbuzz needs glib only for its glib bindings, and
-    // glib (Meson, elfutils) builds on no platform Conan Center has no
-    // binary for.
+    // (such as harfbuzz's `with_glib` or sdl's `dbus`/`pulseaudio`/`alsa`/
+    // `sndio`/`wayland`, on by default) and that cannot be installed here:
+    // the package is built without it, and says so. Pinning the option on
+    // refuses instead.
     var dropped = 0
-    while not req_res.ok and dropped < 4 and conan_can_drop_requirement(recipe, recipe_env, pinned, req_res.failed_pkg):
-        let option = "with_" ++ req_res.failed_pkg
+    while not req_res.ok and dropped < 8:
+        let option = conan_drop_requirement_option(recipe, recipe_env, pinned, req_res.failed_pkg)
+        if option.len() == 0: break
         g_conan_suppressed_error = ""
         runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": " ++ req_res.failed_pkg ++ " cannot be installed on " ++ platform ++ "; building without it (" ++ option ++ "=False; pin [deps.options.c." ++ name ++ "] " ++ option ++ " = true to refuse instead)")
         effective_options = conan_options_set(effective_options, option, "False")

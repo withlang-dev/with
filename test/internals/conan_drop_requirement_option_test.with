@@ -1,0 +1,97 @@
+//! expect-stdout: ok
+// `conan_drop_requirement_option` must identify the minimal unpinned boolean
+// option that removes an unbuildable optional requirement — covering `with_<req>`,
+// bare `<req>` (e.g. SDL's `dbus`, `pulseaudio`), related-name options (`alsa`
+// for `libalsa`, `sndio` for `libsndio`), and feature gates (`wayland` for
+// `xkbcommon`), without picking coarser subsystems (`audio`, `video`) or
+// bypassing user-pinned options.
+use compiler.RecipeInterp
+use compiler.ConanClient
+
+fn sdl_like_recipe() -> str:
+    "class SdlLikeConan(ConanFile):\n" ++
+    "    options = {\n" ++
+    "        \"shared\": [True, False],\n" ++
+    "        \"audio\": [True, False],\n" ++
+    "        \"video\": [True, False],\n" ++
+    "        \"alsa\": [True, False],\n" ++
+    "        \"pulseaudio\": [True, False],\n" ++
+    "        \"sndio\": [True, False],\n" ++
+    "        \"opengl\": [True, False],\n" ++
+    "        \"x11\": [True, False],\n" ++
+    "        \"wayland\": [True, False],\n" ++
+    "        \"dbus\": [True, False],\n" ++
+    "        \"with_glib\": [True, False],\n" ++
+    "    }\n" ++
+    "    default_options = {\n" ++
+    "        \"shared\": False,\n" ++
+    "        \"audio\": True,\n" ++
+    "        \"video\": True,\n" ++
+    "        \"alsa\": True,\n" ++
+    "        \"pulseaudio\": True,\n" ++
+    "        \"sndio\": True,\n" ++
+    "        \"opengl\": True,\n" ++
+    "        \"x11\": True,\n" ++
+    "        \"wayland\": True,\n" ++
+    "        \"dbus\": True,\n" ++
+    "        \"with_glib\": True,\n" ++
+    "    }\n" ++
+    "    def configure(self):\n" ++
+    "        if not self.options.get_safe(\"audio\"):\n" ++
+    "            self.options.rm_safe(\"alsa\")\n" ++
+    "            self.options.rm_safe(\"pulseaudio\")\n" ++
+    "            self.options.rm_safe(\"sndio\")\n" ++
+    "        if not self.options.get_safe(\"video\"):\n" ++
+    "            self.options.rm_safe(\"opengl\")\n" ++
+    "            self.options.rm_safe(\"x11\")\n" ++
+    "            self.options.rm_safe(\"wayland\")\n" ++
+    "    def requirements(self):\n" ++
+    "        self.requires(\"zlib/1.3.1\")\n" ++
+    "        if self.options.get_safe(\"opengl\"):\n" ++
+    "            self.requires(\"opengl/system\")\n" ++
+    "        if self.options.get_safe(\"x11\"):\n" ++
+    "            self.requires(\"xorg/system\")\n" ++
+    "        if self.options.get_safe(\"dbus\"):\n" ++
+    "            self.requires(\"dbus/1.15.8\")\n" ++
+    "        if self.options.get_safe(\"pulseaudio\"):\n" ++
+    "            self.requires(\"pulseaudio/17.0\")\n" ++
+    "        if self.options.get_safe(\"alsa\"):\n" ++
+    "            self.requires(\"libalsa/[>=1.2 <1.3]\")\n" ++
+    "        if self.options.get_safe(\"sndio\"):\n" ++
+    "            self.requires(\"libsndio/1.9.0\")\n" ++
+    "        if self.options.get_safe(\"wayland\"):\n" ++
+    "            self.requires(\"xkbcommon/1.6.0\")\n" ++
+    "            self.requires(\"wayland/1.22.0\")\n" ++
+    "            self.requires(\"egl/system\")\n" ++
+    "        if self.options.get_safe(\"with_glib\"):\n" ++
+    "            self.requires(\"glib/2.90.1\")\n"
+
+fn main:
+    let recipe = sdl_like_recipe()
+    let no_pins: List[str] = []
+    let env = RecipeEnv { os: "Linux", arch: "x86_64", compiler: "clang", compiler_version: "", build_type: "Release", version: "3.4.16", package_folder: "", source_folder: "", options: [], options_known: false }
+
+    // 1. with_<req> fast path
+    assert(conan_drop_requirement_option(recipe, env, no_pins, "glib") == "with_glib")
+    // 2. bare <req> fast path
+    assert(conan_drop_requirement_option(recipe, env, no_pins, "dbus") == "dbus")
+    assert(conan_drop_requirement_option(recipe, env, no_pins, "pulseaudio") == "pulseaudio")
+    // 3. related-name option beats coarser `audio`
+    assert(conan_drop_requirement_option(recipe, env, no_pins, "libalsa") == "alsa")
+    assert(conan_drop_requirement_option(recipe, env, no_pins, "libsndio") == "sndio")
+    // Even after pulseaudio and alsa are already off, sndio still beats audio.
+    let env_last_audio = RecipeEnv { os: "Linux", arch: "x86_64", compiler: "clang", compiler_version: "", build_type: "Release", version: "3.4.16", package_folder: "", source_folder: "", options: ["pulseaudio=False", "alsa=False"], options_known: false }
+    assert(conan_drop_requirement_option(recipe, env_last_audio, no_pins, "libsndio") == "sndio")
+    // 4. feature gate `wayland` beats coarser `video` for `xkbcommon`
+    assert(conan_drop_requirement_option(recipe, env, no_pins, "xkbcommon") == "wayland")
+    // 5. unconditional requirement cannot be dropped
+    assert(conan_drop_requirement_option(recipe, env, no_pins, "zlib") == "")
+    // 6. user-pinned option must never be dropped or bypassed via a parent subsystem
+    let pin_dbus: List[str] = ["dbus=True"]
+    assert(conan_drop_requirement_option(recipe, env, pin_dbus, "dbus") == "")
+    let pin_alsa: List[str] = ["alsa=True"]
+    assert(conan_drop_requirement_option(recipe, env, pin_alsa, "libalsa") == "")
+    let pin_wayland: List[str] = ["wayland=True"]
+    assert(conan_drop_requirement_option(recipe, env, pin_wayland, "xkbcommon") == "")
+
+    print("ok")
