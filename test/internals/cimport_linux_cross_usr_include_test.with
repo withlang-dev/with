@@ -1,0 +1,28 @@
+//! expect-stdout: ok
+// Linux-to-Linux cross-target c_import against a target sysroot must append
+// arch-independent `/usr/include` after the sysroot (so system library headers
+// like Mesa's `GL/gl.h` needed by `GLFW/glfw3.h` resolve), while never leaking
+// `/usr/include` on non-Linux hosts, without a C model, or for non-Linux targets.
+use compiler.ClangBridge
+
+fn main:
+    // Linux host cross-checking another Linux architecture against a target sysroot.
+    assert(cimport_should_push_linux_cross_usr_include("Linux", true, "x86_64-unknown-linux-gnu"))
+    assert(cimport_should_push_linux_cross_usr_include("Linux", true, "aarch64-unknown-linux-gnu"))
+    assert(cimport_should_push_linux_cross_usr_include("Linux", true, "aarch64-linux-musl"))
+
+    // Never on non-Linux hosts.
+    assert(not cimport_should_push_linux_cross_usr_include("Macos", true, "x86_64-unknown-linux-gnu"))
+    assert(not cimport_should_push_linux_cross_usr_include("Windows", true, "x86_64-unknown-linux-gnu"))
+
+    // Never without an active C model (native Linux uses cimport_push_host_library_dirs).
+    assert(not cimport_should_push_linux_cross_usr_include("Linux", false, "x86_64-unknown-linux-gnu"))
+    assert(not cimport_should_push_linux_cross_usr_include("Linux", false, ""))
+
+    // Never when cross-targeting non-Linux OSes from a Linux host.
+    assert(not cimport_should_push_linux_cross_usr_include("Linux", true, "x86_64-w64-windows-gnu"))
+    assert(not cimport_should_push_linux_cross_usr_include("Linux", true, "aarch64-apple-darwin"))
+    assert(not cimport_should_push_linux_cross_usr_include("Linux", true, "wasm32-unknown-unknown"))
+    assert(not cimport_should_push_linux_cross_usr_include("Linux", true, ""))
+
+    print("ok")
