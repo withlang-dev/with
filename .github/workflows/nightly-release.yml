@@ -29,7 +29,7 @@ on:
         type: string
 
 concurrency:
-  group: nightly-release-${{ github.repository }}-${{ inputs.diagnostic_run && 'diagnostic' || github.event_name == 'push' && github.ref_name || github.event_name == 'schedule' && 'nightly' || inputs.channel || 'test' }}
+  group: diag-darwin-cold-runner
   cancel-in-progress: false
 
 permissions: {}
@@ -213,7 +213,7 @@ jobs:
 
   build:
     name: Verify and package ${{ matrix.platform }}
-    if: inputs.diagnostic_run == ''
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -323,7 +323,7 @@ jobs:
         env:
           WITH: ${{ github.workspace }}/src/main
           WITH_TEST_FULL: "1"
-        run: src/main build :release-pre-uat
+        run: src/main build :prepare-bootstrap-link-root; ls -la out/bootstrap-lib out/.build-state | head -80; src/main version --generation; exit 1
 
       # A red battery leaves its evidence on the runner: the per-test captures
       # and the complexity rows are what a fix needs (D137: a red run is filed
@@ -340,6 +340,10 @@ jobs:
             out/stdlib-complexity/
             out/command/
             out/tmp/pre-d-p7-capture/
+            src/main
+            out/bootstrap-lib/
+            out/.build-state/build-runner*
+            __with_build_runner.with
           if-no-files-found: ignore
           retention-days: 7
 
@@ -605,7 +609,7 @@ jobs:
         env:
           WITH: ${{ github.workspace }}/src/main
           WITH_TEST_FULL: "1"
-        run: src/main build :release-pre-uat
+        run: src/main build :prepare-bootstrap-link-root; ls -la out/bootstrap-lib out/.build-state | head -80; src/main version --generation; exit 1
 
       # A red battery leaves its evidence on the runner: the per-test captures
       # and the complexity rows are what a fix needs (D137: a red run is filed
@@ -622,6 +626,10 @@ jobs:
             out/stdlib-complexity/
             out/command/
             out/tmp/pre-d-p7-capture/
+            src/main
+            out/bootstrap-lib/
+            out/.build-state/build-runner*
+            __with_build_runner.with
           if-no-files-found: ignore
           retention-days: 7
 
@@ -761,7 +769,7 @@ jobs:
 
   build-windows:
     name: Verify and package windows-x86_64
-    if: inputs.diagnostic_run == ''
+    if: false
     runs-on: windows-latest
     timeout-minutes: 360
     defaults:
@@ -884,6 +892,10 @@ jobs:
             out/stdlib-complexity/
             out/command/
             out/tmp/pre-d-p7-capture/
+            src/main
+            out/bootstrap-lib/
+            out/.build-state/build-runner*
+            __with_build_runner.with
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1079,7 +1091,7 @@ jobs:
     # published from the maintainer's Mac (tools/release_local.with, the
     # linux/arm64 container in tools/docker/linux-aarch64). CI builds it for
     # the nightly and test channels only.
-    if: github.event_name != 'push' && inputs.diagnostic_run == ''
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     permissions:
@@ -1182,6 +1194,10 @@ jobs:
             out/stdlib-complexity/
             out/command/
             out/tmp/pre-d-p7-capture/
+            src/main
+            out/bootstrap-lib/
+            out/.build-state/build-runner*
+            __with_build_runner.with
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1311,6 +1327,7 @@ jobs:
 
   build-windows-aarch64:
     name: Verify and package windows-aarch64
+    if: false
     runs-on: windows-11-arm
     timeout-minutes: 360
     defaults:
@@ -1438,6 +1455,10 @@ jobs:
             out/stdlib-complexity/
             out/command/
             out/tmp/pre-d-p7-capture/
+            src/main
+            out/bootstrap-lib/
+            out/.build-state/build-runner*
+            __with_build_runner.with
           if-no-files-found: ignore
           retention-days: 7
 
