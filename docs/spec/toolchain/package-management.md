@@ -94,6 +94,7 @@ link = ["custom"]
 | `with get --option k=v c.X` | Pin a Conan recipe option in `[deps.options.c.X]` (e.g. `--option with_ssl=openssl`) |
 | `with get --force-reinstall c.X@2.78` | Delete and recreate the local installed C package |
 | `with get --from-source c.X` | Build the C package from source even when a binary exists |
+| `with get --install-system-packages c.X` | Install the host packages the C package's source build needs, with the host's package manager |
 | `with remove c.X` | Remove dependency |
 | `with update` | Update all deps to latest compatible |
 | `with get` (no args) | Restore deps from lock file |
@@ -120,6 +121,17 @@ refuses. Effective per-platform options (including `with_ssl` even when
 default) are recorded under `"options"` in `.with/lock.json` keyed by platform
 (e.g. `"macos-aarch64": "with_ssl=openssl"`, `"linux-aarch64": "with_ssl=mbedtls"`),
 so cross-platform differences are visible in the lock and reported on restore.
+
+**System packages.** A `<name>/system` requirement stands for a library the
+host provides (X11 on Linux). Before a source build, `with get` checks that
+the host has the development files of every component of it that the recipe
+links. When one is missing, `with get` stops before building and names the
+missing components, the command that installs them (the system recipe's own
+package list for the host's package manager, less what is already
+installed), and the recipe option that builds without each one.
+`--install-system-packages` runs that command, under `sudo` unless already
+root, and continues. Without the flag `with get` never installs a host
+package.
 
 **Build variables for a source build.** `WITH_GET_CMAKE_<PACKAGE>` (the
 package name uppercased, `-` as `_`) carries CMake cache variables into that
