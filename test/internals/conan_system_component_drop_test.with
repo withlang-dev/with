@@ -1,0 +1,135 @@
+//! expect-stdout: ok
+// A recipe's `package_info` names the components of a system package it
+// links under each option (SDL: `xorg::xscrnsaver` under `xscrnsaver`). When
+// the host has no development files for one of them, `with get` builds
+// without that feature and says so, instead of handing the user the library's
+// own configure error (secret shopper: `with get c.sdl` on a Linux host
+// without the X11 screen saver headers). The option chosen is the smallest
+// one that removes exactly that component; a pinned option is never dropped.
+use compiler.RecipeInterp
+use compiler.ConanClient
+use std.fs
+
+fn sdl_like_recipe() -> str:
+    "class SdlLikeConan(ConanFile):\n" ++
+    "    options = {\n" ++
+    "        \"shared\": [True, False],\n" ++
+    "        \"x11\": [True, False],\n" ++
+    "        \"xcursor\": [True, False],\n" ++
+    "        \"xscrnsaver\": [True, False],\n" ++
+    "        \"dbus\": [True, False],\n" ++
+    "    }\n" ++
+    "    default_options = {\n" ++
+    "        \"shared\": False,\n" ++
+    "        \"x11\": True,\n" ++
+    "        \"xcursor\": True,\n" ++
+    "        \"xscrnsaver\": True,\n" ++
+    "        \"dbus\": True,\n" ++
+    "    }\n" ++
+    "    def configure(self):\n" ++
+    "        if not self.options.get_safe(\"x11\"):\n" ++
+    "            self.options.rm_safe(\"xcursor\")\n" ++
+    "            self.options.rm_safe(\"xscrnsaver\")\n" ++
+    "    def requirements(self):\n" ++
+    "        if self.options.get_safe(\"x11\"):\n" ++
+    "            self.requires(\"xorg/system\")\n" ++
+    "        if self.options.get_safe(\"dbus\"):\n" ++
+    "            self.requires(\"dbus/1.15.8\")\n" ++
+    "    def package_info(self):\n" ++
+    "        self.cpp_info.components[\"sdl3\"].libs = [\"SDL3\"]\n" ++
+    "        if self.options.get_safe(\"x11\"):\n" ++
+    "            self.cpp_info.components[\"sdl3\"].requires.extend([\"xorg::x11\", \"xorg::xext\"])\n" ++
+    "            if self.options.xcursor:\n" ++
+    "                self.cpp_info.components[\"sdl3\"].requires.append(\"xorg::xcursor\")\n" ++
+    "            if self.options.xscrnsaver:\n" ++
+    "                self.cpp_info.components[\"sdl3\"].requires.append(\"xorg::xscrnsaver\")\n" ++
+    "        if self.options.get_safe(\"dbus\"):\n" ++
+    "            self.cpp_info.components[\"sdl3\"].requires.append(\"dbus::dbus\")\n"
+
+fn xorg_like_recipe() -> str:
+    "from conan import ConanFile, conan_version\n" ++
+    "from conan.tools.system import package_manager\n" ++
+    "from conan.tools.scm import Version\n" ++
+    "class XorgLikeConan(ConanFile):\n" ++
+    "    name = \"xorg\"\n" ++
+    "    version = \"system\"\n" ++
+    "    def system_requirements(self):\n" ++
+    "        apt = package_manager.Apt(self)\n" ++
+    "        apt.install([\"libx11-dev\",\n" ++
+    "                     \"libxss-dev\"], update=True, check=True)\n" ++
+    "        apt.install_substitutes(\n" ++
+    "            [\"libxcb-util-dev\"], [\"libxcb-util0-dev\"], update=True, check=True)\n" ++
+    "        dnf = package_manager.Dnf(self)\n" ++
+    "        dnf.install([\"libXScrnSaver-devel\"], update=True, check=True)\n" ++
+    "        package_manager.Pkg(self).install([\"libXScrnSaver\"], update=True, check=True)\n" ++
+    "        if Version(conan_version) >= \"2.0.10\":\n" ++
+    "            alpine = package_manager.Apk(self)\n" ++
+    "            alpine.install([\"libxscrnsaver-dev\"], update=True, check=True)\n"
+
+fn env_with(options: List[str]) -> RecipeEnv:
+    RecipeEnv { os: "Linux", arch: "x86_64", compiler: "clang", compiler_version: "", build_type: "Release", version: "3.4.16", package_folder: "", source_folder: "", options: options, options_known: false }
+
+fn main:
+    let recipe = sdl_like_recipe()
+    let no_pins: List[str] = []
+    let env = env_with([])
+
+    // 1. The components of `xorg` the recipe links, in recipe order; another
+    //    package's components are not among them.
+    let comps = conan_recipe_system_components(recipe, env, "xorg")
+    assert(comps.len() == 4)
+    assert(comps[0] == "x11" and comps[1] == "xext" and comps[2] == "xcursor" and comps[3] == "xscrnsaver")
+    assert(conan_recipe_system_components(recipe, env_with(["xscrnsaver=False"]), "xorg").len() == 3)
+
+    // 2. The option that removes exactly one component.
+    assert(conan_drop_system_component_option(recipe, env, no_pins, "xorg", "xscrnsaver") == "xscrnsaver")
+    assert(conan_drop_system_component_option(recipe, env, no_pins, "xorg", "xcursor") == "xcursor")
+    // 3. A component only the whole subsystem removes takes the subsystem.
+    assert(conan_drop_system_component_option(recipe, env, no_pins, "xorg", "x11") == "x11")
+    // 4. A pinned option is never dropped, nor bypassed through its parent.
+    let pin_saver: List[str] = ["xscrnsaver=True"]
+    assert(conan_drop_system_component_option(recipe, env, pin_saver, "xorg", "xscrnsaver") == "")
+    // 5. A component the recipe does not link has nothing to drop.
+    assert(conan_drop_system_component_option(recipe, env, no_pins, "xorg", "xtst") == "")
+
+    // 6. The host's answer: a component is present when its `.pc` file is
+    //    in one of the host's pkg-config directories.
+    let tmp = "out/tmp/conan_system_component_drop_test"
+    let _rm = remove_tree(tmp)
+    assert(mkdir_p(tmp ++ "/pc").is_ok())
+    assert(write_file(tmp ++ "/pc/x11.pc", "Name: X11\n").is_ok())
+    let dirs: List[str] = [tmp ++ "/missing", tmp ++ "/pc"]
+    assert(conan_system_component_present(dirs, "x11"))
+    assert(not conan_system_component_present(dirs, "xscrnsaver"))
+    // Nothing known about the host: nothing is called missing.
+    let nowhere: List[str] = []
+    assert(conan_system_components_missing(nowhere, comps).len() == 0)
+    let missing = conan_system_components_missing(dirs, comps)
+    assert(missing.len() == 3 and missing[0] == "xext" and missing[2] == "xscrnsaver")
+    let _clean = remove_tree(tmp)
+
+    // 7. The packages come from the system recipe's own
+    //    `system_requirements`, per package manager, in the forms
+    //    conan-center-index's xorg/system uses.
+    let installs = recipe_system_installs(xorg_like_recipe(), env)
+    assert(installs.len() == 4)
+    assert(installs[0].tool == "apt-get" and installs[0].packages.len() == 2 and installs[0].packages[1] == "libxss-dev" and installs[0].substitutes.len() == 0)
+    assert(installs[1].tool == "apt-get" and installs[1].packages[0] == "libxcb-util-dev" and installs[1].substitutes[0] == "libxcb-util0-dev")
+    assert(installs[2].tool == "dnf" and installs[2].packages[0] == "libXScrnSaver-devel")
+    assert(installs[3].tool == "pkg" and installs[3].packages[0] == "libXScrnSaver")
+    // A recipe with no system requirements asks for nothing.
+    assert(recipe_system_installs(recipe, env).len() == 0)
+
+    // 8. The command a user is told, and the flag runs: under sudo unless
+    //    already root, and never one that asks the terminal a question.
+    let pkgs: List[str] = ["libxss-dev"]
+    assert(conan_system_install_argv("apt-get", pkgs, false).join(" ") == "sudo apt-get install -y --no-install-recommends libxss-dev")
+    assert(conan_system_install_argv("apt-get", pkgs, true).join(" ") == "apt-get install -y --no-install-recommends libxss-dev")
+    assert(conan_system_install_argv("dnf", pkgs, false).join(" ") == "sudo dnf install -y libxss-dev")
+    assert(conan_system_install_argv("zypper", pkgs, true).join(" ") == "zypper --non-interactive install libxss-dev")
+    assert(conan_system_install_argv("pacman", pkgs, true).join(" ") == "pacman -S --noconfirm --needed libxss-dev")
+    assert(conan_system_install_argv("apk", pkgs, true).join(" ") == "apk add libxss-dev")
+    assert(conan_host_package_query_argv("apt-get", "libxss-dev").join(" ") == "dpkg-query -W -f=${Status} libxss-dev")
+    assert(conan_host_package_query_argv("dnf", "libXScrnSaver-devel").join(" ") == "rpm -q libXScrnSaver-devel")
+
+    print("ok")

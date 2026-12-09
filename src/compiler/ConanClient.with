@@ -1082,18 +1082,25 @@ fn conan_option_can_be_disabled(recipe: &str, recipe_env: &RecipeEnv, pinned: &L
     if recipe_option_value(recipe, recipe_env, option) != "True": return false
     conan_list_contains(recipe_option_choices(recipe, option), "False")
 
+// `recipe_env` with one more option set.
+fn conan_recipe_env_with_option(recipe_env: &RecipeEnv, option: &str, value: &str) -> RecipeEnv:
+    RecipeEnv { os: recipe_env.os.to_owned(), arch: recipe_env.arch.to_owned(), compiler: recipe_env.compiler.to_owned(), compiler_version: recipe_env.compiler_version.to_owned(), build_type: recipe_env.build_type.to_owned(), version: recipe_env.version.to_owned(), package_folder: recipe_env.package_folder.to_owned(), source_folder: recipe_env.source_folder.to_owned(), options: conan_options_set(recipe_env.options, option, value), options_known: recipe_env.options_known }
+
+// Whether every option the user pinned still has its pinned value under
+// `test_env`: a recipe's `configure` may remove one option when another is
+// turned off.
+fn conan_recipe_env_keeps_pins(recipe: &str, test_env: &RecipeEnv, pinned: &List[str]) -> bool:
+    for pin in pinned:
+        let eq = pin.find("=")
+        if eq > 0 and recipe_option_value(recipe, test_env, pin.slice(0, eq)) != pin.slice(eq + 1, pin.len()): return false
+    true
+
 // How many requirements disabling `option=False` removes (including `required`),
 // or -1 when disabling it does not cleanly remove `required`, adds a new
 // requirement, or alters/drops a user-pinned option.
 fn conan_option_drops_requirement_count(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], before: &List[str], option: &str, required: &str) -> i32:
-    let test_opts = conan_options_set(recipe_env.options, option, "False")
-    let test_env = RecipeEnv { os: recipe_env.os.to_owned(), arch: recipe_env.arch.to_owned(), compiler: recipe_env.compiler.to_owned(), compiler_version: recipe_env.compiler_version.to_owned(), build_type: recipe_env.build_type.to_owned(), version: recipe_env.version.to_owned(), package_folder: recipe_env.package_folder.to_owned(), source_folder: recipe_env.source_folder.to_owned(), options: test_opts, options_known: recipe_env.options_known }
-    for pin in pinned:
-        let eq = pin.find("=")
-        if eq > 0:
-            let pk = pin.slice(0, eq)
-            let pv = pin.slice(eq + 1, pin.len())
-            if recipe_option_value(recipe, test_env, pk) != pv: return -1
+    let test_env = conan_recipe_env_with_option(recipe_env, option, "False")
+    if not conan_recipe_env_keeps_pins(recipe, test_env, pinned): return -1
     let after = recipe_requirements(recipe, test_env)
     if not after.ok: return -1
     if conan_req_list_has_pkg(after.requires, required): return -1
@@ -1147,6 +1154,210 @@ fn conan_drop_requirement_option(recipe: &str, recipe_env: &RecipeEnv, pinned: &
 // unpinned boolean option on the recipe.
 fn conan_can_drop_requirement(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], required: &str) -> bool:
     conan_drop_requirement_option(recipe, recipe_env, pinned, required).len() > 0
+
+// ── System packages (`<name>/system`) ────────────────────────────────
+// A `<name>/system` requirement is the host's own library. `with get` does
+// not build it, so before a source build it asks the host whether each
+// component the recipe links is there, and when one is not it stops and
+// names the packages to install, from the system recipe's own list for the
+// host's package manager. `with get --install-system-packages` runs that
+// install itself.
+var g_conan_install_system_packages: bool = false
+
+fn conan_set_install_system_packages(enabled: bool) -> Unit:
+    g_conan_install_system_packages = enabled
+
+// The components of the system package `pkg` that a recipe's `package_info`
+// links under `recipe_env` (`xorg::xscrnsaver` is `xscrnsaver`), in the
+// recipe's order. `pkg::pkg` is the whole package, not a component.
+fn conan_recipe_system_components(recipe: &str, recipe_env: &RecipeEnv, pkg: &str) -> List[str]:
+    let out = []
+    let info = recipe_package_info(recipe, recipe_env)
+    if not info.ok: return out
+    let prefix = pkg ++ "::"
+    let linked = []
+    for r in info.root.requires: linked.push(r.to_owned())
+    for comp in info.components:
+        for r in comp.requires: linked.push(r.to_owned())
+    for r in linked:
+        if not r.starts_with(prefix): continue
+        let component = r.slice(prefix.len(), r.len()).to_owned()
+        if component == pkg or out.contains(component): continue
+        out.push(component)
+    out
+
+// The unpinned boolean option whose `False` removes `component` of the
+// system package `pkg` from what the recipe links, adds nothing, and removes
+// the fewest other components; "" when there is none.
+fn conan_drop_system_component_option(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], pkg: &str, component: &str) -> str:
+    let before = conan_recipe_system_components(recipe, recipe_env, pkg)
+    if not before.contains(component): return ""
+    let before_reqs = recipe_requirements(recipe, recipe_env)
+    if not before_reqs.ok: return ""
+    var best = ""
+    var best_removed = 0
+    for entry in recipe_built_options(recipe, recipe_env):
+        let eq = entry.find("=")
+        if eq <= 0 or entry.slice(eq + 1, entry.len()) != "True": continue
+        let key = entry.slice(0, eq)
+        if conan_options_has_key(pinned, key) or not conan_list_contains(recipe_option_choices(recipe, key), "False"): continue
+        let test_env = conan_recipe_env_with_option(recipe_env, key, "False")
+        if not conan_recipe_env_keeps_pins(recipe, test_env, pinned): continue
+        let after = conan_recipe_system_components(recipe, test_env, pkg)
+        if after.contains(component): continue
+        let after_reqs = recipe_requirements(recipe, test_env)
+        if not after_reqs.ok: continue
+        var adds = false
+        for a in after:
+            if not before.contains(a): adds = true
+        for a in after_reqs.requires:
+            if not conan_req_list_has_pkg(before_reqs.requires, conan_ref_name(a)): adds = true
+        if adds: continue
+        let removed = before.len() - after.len()
+        if best.len() == 0 or removed < best_removed:
+            best = key.to_owned()
+            best_removed = removed
+    best
+
+// Where this host keeps `.pc` files: PKG_CONFIG_PATH, then the directories
+// a Linux distribution installs development packages' `.pc` files into.
+fn conan_host_pc_dirs() -> List[str]:
+    let out = []
+    let multiarch = if runtime_sysinfo_arch() == "aarch64": "aarch64-linux-gnu" else: "x86_64-linux-gnu"
+    let candidates = []
+    for dir in runtime_getenv("PKG_CONFIG_PATH").split(":"): candidates.push(dir.to_owned())
+    for dir in ["/usr/lib/" ++ multiarch ++ "/pkgconfig", "/usr/lib64/pkgconfig", "/usr/lib/pkgconfig", "/usr/share/pkgconfig", "/usr/local/lib/pkgconfig", "/usr/local/share/pkgconfig"]: candidates.push(dir)
+    for dir in candidates:
+        if dir.len() > 0 and runtime_is_dir(dir) != 0 and not out.contains(dir): out.push(dir)
+    out
+
+// Whether one of `dirs` holds `component`'s `.pc` file: a system
+// component is named by its pkg-config module (Conan's xorg/system fills
+// each from `pkg-config <component>`).
+fn conan_system_component_present(dirs: &List[str], component: &str) -> bool:
+    for dir in dirs:
+        if runtime_file_exists(dir ++ "/" ++ component ++ ".pc") != 0: return true
+    false
+
+// The `components` none of `dirs` holds. A host with none of these
+// directories has told us nothing, and nothing is called missing.
+fn conan_system_components_missing(dirs: &List[str], components: &List[str]) -> List[str]:
+    let out = []
+    var known = false
+    for dir in dirs:
+        if runtime_is_dir(dir) != 0: known = true
+    if not known: return out
+    for component in components:
+        if not conan_system_component_present(dirs, component): out.push(component.to_owned())
+    out
+
+// The host's package manager, by the tool Conan's recipes name it: the
+// first on PATH; "" when none is.
+fn conan_host_package_tool() -> str:
+    for tool in ["apt-get", "dnf", "yum", "zypper", "pacman", "apk"]:
+        if conan_find_program(tool).len() > 0: return tool.to_owned()
+    ""
+
+// The query that answers whether `pkg` is installed, for the manager whose
+// tool is `tool`; the exit code answers, and for dpkg its Status line.
+fn conan_host_package_query_argv(tool: &str, pkg: &str) -> List[str]:
+    if tool == "apt-get": return ["dpkg-query", "-W", "-f=${Status}", pkg.to_owned()]
+    if tool == "pacman": return ["pacman", "-Q", pkg.to_owned()]
+    if tool == "apk": return ["apk", "info", "-e", pkg.to_owned()]
+    ["rpm", "-q", pkg.to_owned()]
+
+fn conan_host_package_installed(tool: &str, pkg: &str) -> bool:
+    let scratch = conan_scratch_dir()
+    if scratch.len() == 0: return false
+    var argv = ""
+    for word in conan_host_package_query_argv(tool, pkg): argv = conan_argv_append(argv, word)
+    let rc = runtime_exec_argv_capture(argv, scratch ++ "/stdout", scratch ++ "/stderr", 30000)
+    let status = runtime_read_file(scratch ++ "/stdout")
+    runtime_remove_tree(scratch)
+    rc == 0 and (tool != "apt-get" or status.contains("install ok installed"))
+
+// The packages `installs` asks `tool` for that are not installed here. An
+// `install_substitutes` set is satisfied by either of its lists.
+fn conan_system_packages_wanted(installs: &List[RecipeSystemInstall], tool: &str) -> List[str]:
+    let out = []
+    for install in installs:
+        if install.tool != tool: continue
+        let absent = []
+        for pkg in install.packages:
+            if not conan_host_package_installed(tool, pkg): absent.push(pkg.to_owned())
+        if absent.len() == 0: continue
+        var substituted = install.substitutes.len() > 0
+        for pkg in install.substitutes:
+            if not conan_host_package_installed(tool, pkg): substituted = false
+        if substituted: continue
+        for pkg in absent:
+            if not out.contains(pkg): out.push(pkg)
+    out
+
+// The command that installs `packages` with `tool`, under `sudo` unless
+// `as_root`: no questions asked of the terminal, as a script runs it.
+fn conan_system_install_argv(tool: &str, packages: &List[str], as_root: bool) -> List[str]:
+    let out = []
+    if not as_root: out.push("sudo")
+    out.push(tool.to_owned())
+    if tool == "apt-get":
+        for word in ["install", "-y", "--no-install-recommends"]: out.push(word)
+    else if tool == "zypper":
+        for word in ["--non-interactive", "install"]: out.push(word)
+    else if tool == "pacman":
+        for word in ["-S", "--noconfirm", "--needed"]: out.push(word)
+    else if tool == "apk": out.push("add")
+    else:
+        for word in ["install", "-y"]: out.push(word)
+    for pkg in packages: out.push(pkg.to_owned())
+    out
+
+// Whether this process is root (`id -u` prints 0).
+fn conan_host_is_root() -> bool:
+    let scratch = conan_scratch_dir()
+    if scratch.len() == 0: return false
+    let rc = runtime_exec_argv_capture(conan_argv_append(conan_argv_append("", "id"), "-u"), scratch ++ "/stdout", scratch ++ "/stderr", 30000)
+    let uid = runtime_read_file(scratch ++ "/stdout").trim().to_owned()
+    runtime_remove_tree(scratch)
+    rc == 0 and uid == "0"
+
+// What stops a source build of `name` on this host: a component of a system
+// package (`requires` names `<pkg>/system`) the recipe links and the host
+// has no development files for. "" when there is none, or when
+// `--install-system-packages` installed what was missing. The message names
+// the components, the command that installs them, and the option that
+// builds without each one.
+fn conan_system_components_problem(name: &str, version: &str, recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], requires: &List[str]) -> str:
+    if conan_detect_os() != "Linux": return ""
+    let dirs = conan_host_pc_dirs()
+    for req in requires:
+        if conan_ref_version(req) != "system": continue
+        let pkg = conan_ref_name(req)
+        let components = conan_recipe_system_components(recipe, recipe_env, pkg)
+        var missing = conan_system_components_missing(dirs, components)
+        if missing.len() == 0: continue
+        let tool = conan_host_package_tool()
+        let folder = conan_recipe_folder(pkg, "system")
+        let system_recipe = if folder.len() > 0: conan_http_get(conan_recipe_file_url(pkg, folder, "conanfile.py")) else: ""
+        let wanted = if tool.len() > 0 and system_recipe.len() > 0: conan_system_packages_wanted(recipe_system_installs(system_recipe, recipe_env), tool) else: []
+        let install = if wanted.len() > 0: conan_system_install_argv(tool, wanted, conan_host_is_root()) else: []
+        if g_conan_install_system_packages and install.len() > 0:
+            runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": installing the " ++ pkg ++ " development packages this machine lacks: " ++ install.join(" "))
+            var argv = ""
+            for word in install: argv = conan_argv_append(argv, word)
+            if runtime_exec_argv(argv) != 0: return "the system package install failed: " ++ install.join(" ")
+            missing = conan_system_components_missing(dirs, components)
+            if missing.len() == 0: continue
+        var message = "c." ++ name ++ "@" ++ version ++ " links " ++ pkg ++ " components this machine has no development files for: " ++ missing.join(", ")
+        if install.len() > 0:
+            message = message ++ "\n  install them: " ++ install.join(" ") ++ "\n  or have with get run that: with get --install-system-packages c." ++ name
+        else:
+            message = message ++ "\n  install the development packages that provide " ++ [m ++ ".pc" for m in missing].join(", ")
+        for component in missing:
+            let option = conan_drop_system_component_option(recipe, recipe_env, pinned, pkg, component)
+            if option.len() > 0: message = message ++ "\n  or build without " ++ component ++ ": with get --option " ++ option ++ "=False c." ++ name
+        return message
+    ""
 
 // One component of a package, as the build links it: `requires` names a
 // sibling component, or `name/version:component` of another package.
@@ -3311,6 +3522,12 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
             g_conan_suppressed_error = ""
         return conan_source_fail("", req_res.problem)
     let resolved = req_res.resolved
+    // The host's own libraries are checked before anything is built: the
+    // library's configure step would only say what it could not find.
+    let system_problem = conan_system_components_problem(name, version, recipe, recipe_env, pinned, resolved)
+    if system_problem.len() > 0:
+        if pre_work.len() > 0: let _gone = runtime_remove_tree(pre_work)
+        return conan_source_fail("", system_problem)
     let recorded_options = conan_recorded_options(recipe, recipe_env, pinned)
 
     let dep_dir = conan_absolute(project_root ++ "/.with/deps/c/" ++ name ++ "/" ++ version)

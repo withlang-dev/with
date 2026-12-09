@@ -8,7 +8,7 @@ platforms: darwin, windows, linux-x86_64
 
 new directory
 run: with init .
-run: with get c.sdl
+run: with get --install-system-packages c.sdl
 expect stderr contains: facade sdl:
 write src/main.with from sdl_main.with
 run: with check src/main.with
