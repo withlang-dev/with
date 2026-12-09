@@ -545,7 +545,11 @@ fn emitc_build_compiler_c(ctx: &ActionCtx, compiler_path: &str, main_c: &str) ->
     argv |> push("std/engines/pcre2")
     argv |> push("-o")
     argv |> push(emitc_abs(root, main_c))
-    emitc_run_capture(ctx, "emit-compiler-c", argv, 900000)
+    // Measured on M-series Mac solo: 186.7 s before indexing CCodegen's
+    // owner/method signature scans (~57.4 s c_emit_module), 155.4 s after
+    // (15.3 s c_emit_module, 3.76x faster); 1500 s fits the 3x CI runner
+    // budget under parallel load (#3700).
+    emitc_run_capture(ctx, "emit-compiler-c", argv, 1500000)
 
 pub fn run_bootstrap_c_emit_sources_action(ctx: ActionCtx) -> i32:
     let args = ctx.args()

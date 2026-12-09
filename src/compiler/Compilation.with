@@ -1959,7 +1959,10 @@ impl Compilation:
             return ""
 
         if zcu.last_sema.pool.symbol_count() > 0: zcu.pool.require_same_storage(zcu.last_sema.pool, "Compilation.emit_c")
+        let t_c_emit = profile_now()
         let emitted = c_emit_module(move self.zcu.last_mir_module, typed_pool, zcu.pool, move self.zcu.last_sema, zcu.current_source_path, zcu.current_source_text, zcu.project_config.overflow_mode, emit_all)
+        if profile_enabled():
+            profile_emit("c_emit_module", t_c_emit, f"bytes={emitted.source.len()}")
         if emitted.ok == 0:
             runtime_eprint("error: C emission failed: " ++ emitted.err_msg)
             return ""
