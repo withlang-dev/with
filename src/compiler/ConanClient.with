@@ -1025,12 +1025,24 @@ fn conan_options_validate(name: &str, version: &str, recipe: &str, pinned: &List
     ""
 
 // Options recorded into `metadata.json` and `.with/lock.json` for a package:
-// every user-pinned option, plus `with_ssl=<backend>` whenever the recipe
-// declares a `with_ssl` option (so the lock records the TLS backend per
-// platform even where `openssl` is the default, #2757).
+// every user-pinned option, every auto-adjusted source-build option carried in
+// `env.options` (such as an auto-dropped `with_<req>=False` or TLS fallback),
+// plus `with_ssl=<backend>` whenever the recipe declares a `with_ssl` option
+// (so the lock records the TLS backend per platform even where `openssl` is
+// the default, #2757).
 fn conan_recorded_options(recipe: &str, env: &RecipeEnv, pinned: &List[str]) -> List[str]:
     var out = []
-    for opt in pinned: out.push(opt.to_owned())
+    if not env.options_known:
+        for opt in env.options:
+            let eq = opt.find("=")
+            if eq > 0:
+                out = conan_options_set(out, opt.slice(0, eq), opt.slice(eq + 1, opt.len()))
+    for opt in pinned:
+        let eq = opt.find("=")
+        if eq > 0:
+            out = conan_options_set(out, opt.slice(0, eq), opt.slice(eq + 1, opt.len()))
+        else:
+            out.push(opt.to_owned())
     let ssl = recipe_option_value(recipe, env, "with_ssl")
     if ssl.len() > 0:
         out = conan_options_set(out, "with_ssl", ssl)
@@ -1723,6 +1735,10 @@ fn conan_setting_names(settings: &List[str]):
 // gave, and the registry's facts for the package and for the platform C
 // library. "" when this compiler has no identity to
 // key on (an unstamped development build), which builds every time.
+fn conan_source_cache_key(name: &str, version: &str, fetched: &ConanFetchedRecipe, self_id: &str, cmake_env_text: &str, recorded_options: &List[str], facts_sha: &str, facts_note: &str, platform_sha: &str) -> str:
+    let key = "v1|" ++ name ++ "|" ++ version ++ "|" ++ fetched.source.sha256 ++ "|" ++ conan_sha256_text(fetched.recipe ++ "\n" ++ fetched.data ++ "\n" ++ fetched.recipe_cmake) ++ "|" ++ conan_detect_os() ++ "/" ++ conan_detect_arch() ++ "|" ++ self_id ++ "|" ++ cmake_env_text ++ "|" ++ recorded_options.join(",") ++ "|" ++ facts_sha ++ "|" ++ facts_note ++ "|" ++ platform_sha
+    name ++ "-" ++ version ++ "-" ++ conan_sha256_text(key).slice(0, 16)
+
 fn conan_source_cache_dir(name: &str, version: &str, fetched: &ConanFetchedRecipe, cmake_env_text: &str, recorded_options: &List[str]) -> str:
     if not compiler_self_id_is_stamped() or runtime_getenv("WITH_NO_BUILD_CACHE").len() > 0: return ""
     let override_dir = runtime_getenv("WITH_C_BUILD_CACHE_DIR")
@@ -1732,8 +1748,26 @@ fn conan_source_cache_dir(name: &str, version: &str, fetched: &ConanFetchedRecip
     let facts = conan_registry_facts(name, scratch)
     let platform = conan_registry_facts(CONAN_PLATFORM_FACTS(), scratch)
     let _gone = runtime_remove_tree(scratch)
-    let key = "v1|" ++ name ++ "|" ++ version ++ "|" ++ fetched.source.sha256 ++ "|" ++ conan_sha256_text(fetched.recipe ++ "\n" ++ fetched.data ++ "\n" ++ fetched.recipe_cmake) ++ "|" ++ conan_detect_os() ++ "/" ++ conan_detect_arch() ++ "|" ++ compiler_self_id() ++ "|" ++ cmake_env_text ++ "|" ++ recorded_options.join(",") ++ "|" ++ facts.sha256 ++ "|" ++ facts.note ++ "|" ++ platform.sha256
-    root ++ "/" ++ name ++ "-" ++ version ++ "-" ++ conan_sha256_text(key).slice(0, 16)
+    root ++ "/" ++ conan_source_cache_key(name, version, fetched, compiler_self_id(), cmake_env_text, recorded_options, facts.sha256, facts.note, platform.sha256)
+
+// Every dependency listed in a cached build's `metadata.json` must exist in
+// `.with/deps/c/` (with its own `metadata.json`) and belong to the resolved
+// requirement closure for this build; never serve a cached build whose
+// `"requires"` references an uninstalled or mismatched package.
+fn conan_cached_requires_installed(cached_dir: &str, project_root: &str, resolved: &List[str]) -> bool:
+    let meta = runtime_read_file(cached_dir ++ "/metadata.json")
+    if meta.len() == 0: return false
+    let reqs = project_config_json_str_array(meta, "requires")
+    if reqs.len() == 0: return true
+    let closure = conan_requirement_closure(project_root, resolved)
+    for req in reqs:
+        let req_name = conan_ref_name(req)
+        let req_ver = conan_ref_version(req)
+        if req_name.len() == 0 or req_ver.len() == 0: return false
+        let req_meta = conan_absolute(project_root ++ "/.with/deps/c/" ++ req_name ++ "/" ++ req_ver ++ "/metadata.json")
+        if runtime_file_exists(req_meta) == 0: return false
+        if not conan_list_contains(closure, req): return false
+    true
 
 // Deterministic content digest of an installed build-cache tree, excluding
 // the `.complete` marker itself, so a corrupted or truncated cache entry is
@@ -2183,17 +2217,19 @@ type ConanReqResult { ok: bool, resolved: List[str], failed_pkg: str, problem: s
 
 // The packages the recipe requires, each installed (a version range asks
 // for the newest release Conan Center has in it), as `name/version`.
-fn conan_install_recipe_requirements(name: &str, version: &str, recipe: &str, recipe_env: &RecipeEnv, project_root: &str, depth: i32, suppress_openssl_error: bool) -> ConanReqResult:
+fn conan_install_recipe_requirements(name: &str, version: &str, recipe: &str, recipe_env: &RecipeEnv, project_root: &str, depth: i32, suppress_fallback_errors: bool) -> ConanReqResult:
     let requires = recipe_requirements(recipe, recipe_env)
     if not requires.ok: return ConanReqResult { ok: false, resolved: [], failed_pkg: "", problem: name ++ "/" ++ version ++ ": " ++ requires.problem }
     for undecided in requires.notes:
         runtime_eprint("  note: " ++ name ++ " recipe " ++ undecided ++ "; a requirement under it is not installed")
+    let pinned = conan_options_for_pkg_blob(g_conan_pinned_options, name)
     let resolved = []
     for reference in requires.requires:
         let required = conan_ref_name(reference)
         let written = conan_adjust_requirement_version(required, conan_ref_version(reference))
+        let can_suppress = suppress_fallback_errors and ((required == "openssl" and conan_can_fallback_tls_to_mbedtls(recipe, recipe_env, pinned)) or conan_can_drop_requirement(recipe, recipe_env, pinned, required))
         let prev_suppress = g_conan_suppress_errors
-        if suppress_openssl_error and required == "openssl":
+        if can_suppress:
             g_conan_suppress_errors = true
             g_conan_suppressed_error = ""
         let installed = conan_install_internal(required, written, project_root, depth + 1, false)
@@ -3183,7 +3219,7 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
         runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": openssl cannot be built on " ++ platform ++ "; using with_ssl=mbedtls (pin [deps.options.c." ++ name ++ "] with_ssl = \"openssl\" to refuse instead)")
         effective_options = conan_options_set(effective_options, "with_ssl", "mbedtls")
         recipe_env = conan_built_recipe_env_with_options(version, "", effective_options)
-        req_res = conan_install_recipe_requirements(name, version, recipe, recipe_env, project_root, depth, false)
+        req_res = conan_install_recipe_requirements(name, version, recipe, recipe_env, project_root, depth, true)
     // A requirement the recipe takes only under an option of its own
     // (`with_glib`, on by default) and that cannot be installed here: the
     // package is built without it, and says so. Pinning the option on
@@ -3224,22 +3260,25 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
         let marker = runtime_read_file(cached ++ "/.complete").trim()
         let expected = "v1:" ++ conan_cache_tree_digest(cached)
         if marker == expected:
-            // The package's directory in a fresh project does not exist yet.
-            if runtime_mkdir_p(conan_absolute(project_root ++ "/.with/deps/c/" ++ name)) == 0 and with_fs_copy_tree(cached, dep_dir) == 0:
-                if pre_work.len() > 0: let _gone = runtime_remove_tree(pre_work)
-                let _mark = runtime_remove_file(dep_dir ++ "/.complete")
-                // A cached requirement that drew no contract (no header of
-                // its own to import) has no report: its first line is "".
-                let report = runtime_read_file(dep_dir ++ "/contract-report.txt")
-                let line_end = report.find("\n")
-                let summary = if line_end >= 0: report.slice(0, line_end) else: report
-                if summary.starts_with("facade "):
-                    let explain = if summary.contains(", 0 raw"): "" else: "; `with contract report c." ++ name ++ "` says why each raw one is raw"
-                    runtime_eprint("  " ++ summary ++ explain ++ " (.with/deps/c/" ++ name ++ "/" ++ version ++ "/contract-report.txt)")
-                if as_requirement: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source as a requirement (this machine's build cache); its contract is from its headers and the registry")
-                else: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source (this machine's build cache); its contract is drawn from that build (`with contract report c." ++ name ++ "`)")
-                return version.to_owned()
-            let _partial = runtime_remove_tree(dep_dir)
+            if not conan_cached_requires_installed(cached, project_root, resolved):
+                runtime_eprint("  note: build cache entry for c." ++ name ++ "@" ++ version ++ " requires a package not installed for this build; rebuilding from source")
+            else:
+                // The package's directory in a fresh project does not exist yet.
+                if runtime_mkdir_p(conan_absolute(project_root ++ "/.with/deps/c/" ++ name)) == 0 and with_fs_copy_tree(cached, dep_dir) == 0:
+                    if pre_work.len() > 0: let _gone = runtime_remove_tree(pre_work)
+                    let _mark = runtime_remove_file(dep_dir ++ "/.complete")
+                    // A cached requirement that drew no contract (no header of
+                    // its own to import) has no report: its first line is "".
+                    let report = runtime_read_file(dep_dir ++ "/contract-report.txt")
+                    let line_end = report.find("\n")
+                    let summary = if line_end >= 0: report.slice(0, line_end) else: report
+                    if summary.starts_with("facade "):
+                        let explain = if summary.contains(", 0 raw"): "" else: "; `with contract report c." ++ name ++ "` says why each raw one is raw"
+                        runtime_eprint("  " ++ summary ++ explain ++ " (.with/deps/c/" ++ name ++ "/" ++ version ++ "/contract-report.txt)")
+                    if as_requirement: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source as a requirement (this machine's build cache); its contract is from its headers and the registry")
+                    else: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source (this machine's build cache); its contract is drawn from that build (`with contract report c." ++ name ++ "`)")
+                    return version.to_owned()
+                let _partial = runtime_remove_tree(dep_dir)
         else:
             runtime_eprint("  warning: build cache entry for c." ++ name ++ "@" ++ version ++ " failed integrity check; rebuilding from source")
             let _corrupt = runtime_remove_tree(cached)

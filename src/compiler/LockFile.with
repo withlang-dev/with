@@ -442,7 +442,11 @@ fn lock_write(project_root: &str, lock: &LockFile) -> i32:
         text = text ++ "    }" ++ suffix ++ "\n"
     text = text ++ "  }\n"
     text = text ++ "}\n"
-    runtime_write_file(lock_file_path(project_root), text)
+    let lock_path = lock_file_path(project_root)
+    let rc = runtime_write_file(lock_path, text)
+    if rc != 0:
+        runtime_eprint("error: failed to write lock file " ++ lock_path)
+    rc
 
 fn lock_sha256_text(data: &str):
     let digest: [32]u8 = [0 as u8; 32]
@@ -475,8 +479,10 @@ fn lock_ref_version(req: &str) -> str:
 
 fn lock_entry_from_installed_c_dep(project_root: &str, name: &str, version: &str) -> LockEntry:
     let dep_dir = lock_c_dep_dir(project_root, name, version)
-    let meta = runtime_read_file(dep_dir ++ "/metadata.json")
+    let meta_path = dep_dir ++ "/metadata.json"
+    let meta = runtime_read_file(meta_path)
     if meta.len() == 0:
+        runtime_eprint("error: cannot lock c." ++ name ++ "@" ++ version ++ ": missing metadata.json at " ++ meta_path)
         return lock_entry_none()
     let recipe_rev = lock_json_extract_string(meta, "recipe_revision")
     let package_id = lock_json_extract_string(meta, "package_id")
