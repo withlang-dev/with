@@ -342,8 +342,10 @@ fn cli_apply_c_sysroot(argc: i32) -> bool:
         with_eprint("error: --c-sysroot " ++ c_sysroot ++ " is not a directory")
         return false
     var triple = driver_first_flag_value(argc, "--c-target")
+    let explicit_triple = triple.len() > 0
     if triple.len() == 0: triple = target_spec_llvm_triple()
     if triple.len() == 0: triple = target_spec_kind_llvm_triple(target_spec_host_kind())
+    if not explicit_triple: triple = ci_c_model_triple_for_sysroot(triple, c_sysroot)
     ci_set_c_model(triple, c_sysroot)
     true
 

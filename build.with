@@ -5196,6 +5196,9 @@ pub fn build(ctx: BuildCtx) -> Build:
         st = st.input("uat/fixtures")
         st = st.input("registry")
         st = st.dep("build")
+        if os() == "Linux" and (arch() == "x86_64" or arch() == "aarch64"):
+            let other_arch = if arch() == "x86_64": "aarch64" else: "x86_64"
+            st = st.dep(linux_sysroot_target_name(other_arch))
         st = st.write_scope(build_owned_text(dir))
         st = st.timeout(BATTERY_UAT_FULL_SCENARIO_LIMIT_MS + 300000)
         out = out.add_target(st)
