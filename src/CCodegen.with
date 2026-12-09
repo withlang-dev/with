@@ -263,6 +263,7 @@ type CCodegen ephemeral {
     fn_decl_by_sym: HashMap[i32, i32],
     fn_decls_indexed: bool,
     sig_base_index: HashMap[str, List[i32]],
+    sig_owner_method_index: HashMap[str, List[i32]],
     sig_base_indexed: isize,
     body_base_index: HashMap[str, List[i32]],
     body_base_indexed: isize,
@@ -388,6 +389,7 @@ fn c_emit_module(mir_mod: MirModule, ast: &AstPool, intern: &InternPool, sema: S
         fn_decl_by_sym: [:],
         fn_decls_indexed: false,
         sig_base_index: [:],
+        sig_owner_method_index: [:],
         sig_base_indexed: 0,
         body_base_index: [:],
         body_base_indexed: 0,
@@ -450,6 +452,10 @@ fn c_emit_module(mir_mod: MirModule, ast: &AstPool, intern: &InternPool, sema: S
     for i in 0..cg.mir_mod.body_fn_syms.len():
         let sym: i32 = cg.mir_mod.body_fn_syms[i]
         cg.body_fn_map.insert(sym, 1)
+        let name = cc_intern_resolve(cg.intern, sym)
+        if name.len() > 0 and not cg.body_fn_name_map.contains(name):
+            cg.body_fn_name_map.insert(name, sym)
+    cg.ensure_sig_base_index()
     let src = cg.emit_module()
     if cg.had_error != 0:
         return CEmitResult { ok: 0, source: "", err_msg: move cg.err_msg }
@@ -1074,6 +1080,8 @@ impl CCodegen:
     fn fn_callconv_name(meta: isize) -> str:
         if meta < 0:
             return ""
+        if ast.fn_meta_tp_count(meta) != 0:
+            return ""
         let cc_sym = ast.fn_meta_tp_start(meta)
         if cc_sym == 0:
             return ""
@@ -1090,7 +1098,7 @@ impl CCodegen:
         let cc_name = fn_callconv_name(meta)
         if cc_name.len() <= 9:
             return ""
-        if cc_name.slice(0, 9) != "c_export:":
+        if not cc_name.starts_with("c_export:"):
             return ""
         cc_name.slice(9, cc_name.len())
 
@@ -1194,29 +1202,36 @@ impl CCodegen:
     mut fn lookup_body_sym_by_name(name: &str) -> i32:
         if name.len() == 0:
             return 0
-        let cached = body_fn_name_map.get(name)
-        if cached.is_some():
-            return cached.unwrap()
-        var out: i32 = 0
-        for i in 0..mir_mod.body_fn_syms.len():
-            let sym = mir_mod.body_fn_syms[i]
-            if cc_intern_resolve(intern, sym) == name:
-                out = sym
-                break
-        body_fn_name_map.insert(with_str_clone_ref(name), out)
-        out
+        body_fn_name_map.get(name) ?? 0
+
+    mut fn ensure_sig_base_index():
+        while sig_base_indexed < sema.sig_names.len():
+            let si = sig_base_indexed as i32
+            let sym_text = cc_intern_resolve(intern, sema.sig_names[si])
+            let key = cc_base_name(sym_text)
+            var bucket: List[i32] = sig_base_index.remove(key) ?? []
+            bucket.push(si)
+            sig_base_index.insert(key.to_owned(), bucket)
+            let owner = cc_owner_prefix(sym_text)
+            if owner.len() > 0:
+                let om_key = cc_base_name(owner) ++ "." ++ key
+                var om_bucket: List[i32] = sig_owner_method_index.remove(om_key) ?? []
+                om_bucket.push(si)
+                sig_owner_method_index.insert(om_key, om_bucket)
+            sig_base_indexed += 1
 
     // The signature indexes whose name's last segment is `base`, in
     // signature order (the scans keep the first of equal scores).
     mut fn sig_candidates(base: &str) -> List[i32]:
-        while sig_base_indexed < sema.sig_names.len():
-            let si = sig_base_indexed as i32
-            let key = cc_base_name(cc_intern_resolve(intern, sema.sig_names[si]))
-            var bucket: List[i32] = sig_base_index.remove(key) ?? []
-            bucket.push(si)
-            sig_base_index.insert(key.to_owned(), bucket)
-            sig_base_indexed += 1
+        ensure_sig_base_index()
         sig_base_index.get(base).cloned() ?? []
+
+    // The signature indexes whose owner's last segment is `cc_base_name(owner_text)`
+    // and whose method's last segment is `method_base`, in signature order.
+    mut fn sig_owner_method_candidates(owner_text: &str, method_base: &str) -> List[i32]:
+        ensure_sig_base_index()
+        let om_key = cc_base_name(owner_text) ++ "." ++ method_base
+        sig_owner_method_index.get(om_key).cloned() ?? []
 
     // The body symbols whose name's last segment is `base`, in body order.
     mut fn body_candidates(base: &str) -> List[i32]:
@@ -4871,7 +4886,7 @@ impl CCodegen:
         let wanted = "." ++ raw
         let arg_count = call_arg_count(body, args_id)
         var out = ""
-        for si in 0..sema.sig_names.len():
+        for si in sig_candidates(cc_base_name(raw)):
             let sym = sema.sig_names[si]
             if only_local_defs != 0 and has_body_for_sym(sym) == false:
                 continue
@@ -5259,19 +5274,22 @@ impl CCodegen:
         let wanted = "." ++ raw
         let arg_count = call_arg_count(body, args_id)
         var out = ""
-        for si in 0..sema.sig_names.len():
-            if sema.sig_get_param_count(si as i32) != arg_count:
-                continue
-            let sym_text = cc_intern_resolve(intern, sema.sig_names[si])
-            if cc_str_ends_with(sym_text, wanted) == false:
-                continue
-            let owner = cc_owner_prefix(sym_text)
-            if owner.len() == 0:
-                continue
-            if out.len() == 0:
-                out = owner
-            else if out != owner:
-                return ""
+        match sig_base_index.get(raw):
+            .None => return ""
+            .Some(cands) =>
+                for si in cands:
+                    if sema.sig_get_param_count(si) != arg_count:
+                        continue
+                    let sym_text = cc_intern_resolve(intern, sema.sig_names[si])
+                    if cc_str_ends_with(sym_text, wanted) == false:
+                        continue
+                    let owner = cc_owner_prefix(sym_text)
+                    if owner.len() == 0:
+                        continue
+                    if out.len() == 0:
+                        out = owner
+                    else if out != owner:
+                        return ""
         out
 
     fn local_owner_hint_depth(body: &MirBody, local_id: i32, depth: i32) -> str:
@@ -5454,7 +5472,7 @@ impl CCodegen:
         let want_ret_tid = call_dest_expected_tid(body, dest_place)
         var match_sym: i32 = 0
         var match_score = -1
-        for si in 0..sema.sig_names.len():
+        for si in sig_owner_method_candidates(owner_text, raw):
             let sym: i32 = sema.sig_names[si]
             if only_local_defs != 0 and has_body_for_sym(sym) == false:
                 continue

@@ -1,0 +1,40 @@
+//! expect-stdout: alpha=22 beta=230 gamma=7
+
+// Exercises CCodegen's owner/method signature index (`sig_owner_method_index`,
+// `sig_base_index`) when multiple types define colliding method names, and
+// ensures generic functions do not misread `fn_meta_tp_start` as a callconv
+// symbol when UTF-8 string literals are interned alongside them.
+
+type Alpha { v: i32 }
+type Beta { v: i32 }
+type Gamma { v: i32 }
+
+impl Alpha:
+    fn compute(k: i32) -> i32: self.v + k
+    mut fn bump(d: i32): self.v += d
+
+impl Beta:
+    fn compute(k: i32) -> i32: self.v * k
+    mut fn bump(d: i32): self.v += d * 10
+
+impl Gamma:
+    fn compute(k: i32) -> i32: self.v - k
+    mut fn bump(d: i32): self.v += d
+
+fn id[T](x: T) -> T: x
+
+fn main:
+    // Non-ASCII strings interned alongside generic `id[T]` verify
+    // `CCodegen.fn_callconv_name` ignores `tp_start` when `tp_count > 0`.
+    let _u1 = "café—test—utf8"
+    let _u2 = "αβγδεζηθικλμ"
+    var a = Alpha { v: 10 }
+    var b = Beta { v: 3 }
+    var g = Gamma { v: 10 }
+    a.bump(2)
+    b.bump(2)
+    g.bump(2)
+    let ra = id(a.compute(10))
+    let rb = id(b.compute(10))
+    let rg = id(g.compute(5))
+    print(f"alpha={ra} beta={rb} gamma={rg}")
