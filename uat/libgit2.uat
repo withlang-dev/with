@@ -15,7 +15,7 @@ write sample/hello.txt:
     hello v2
 run: git -C sample add hello.txt
 run: git -C sample commit -m "second commit"
-run: with get c.libgit2
+run: with get --install-system-packages c.libgit2
 write src/main.with from libgit2_main.with
 run: with run
 expect exit: 0

@@ -4,7 +4,7 @@ platforms: darwin, linux, windows
 
 new directory
 run: with init .
-run: with get c.libsodium
+run: with get --install-system-packages c.libsodium
 write src/main.with from libsodium_main.with
 run: with run
 expect exit: 0

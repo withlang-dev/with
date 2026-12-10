@@ -1321,6 +1321,26 @@ fn conan_host_is_root() -> bool:
     runtime_remove_tree(scratch)
     rc == 0 and uid == "0"
 
+// A build tool a source build runs on this host (`make`, `perl`) that is not
+// on PATH. Returns "" when `--install-system-packages` installed it, else the
+// problem: `why`, the tool, and the command that installs it. Every package
+// manager `conan_host_package_tool` knows names these tools' packages as the
+// tools themselves.
+fn conan_missing_host_tool_problem(name: &str, why: &str, tool: &str) -> str:
+    let manager = conan_host_package_tool()
+    let wanted = [tool.to_owned()]
+    let install = if manager.len() > 0: conan_system_install_argv(manager, wanted, conan_host_is_root()) else: []
+    if g_conan_install_system_packages and install.len() > 0:
+        runtime_eprint("  c." ++ name ++ ": installing " ++ tool ++ ", which this machine lacks: " ++ install.join(" "))
+        var argv = ""
+        for word in install: argv = conan_argv_append(argv, word)
+        if runtime_exec_argv(argv) == 0 and conan_find_program(tool).len() > 0: return ""
+        return "the system package install failed: " ++ install.join(" ")
+    var message = why ++ ", which needs " ++ tool ++ " on this machine (not on PATH)"
+    if install.len() > 0:
+        message = message ++ "\n  install it: " ++ install.join(" ") ++ "\n  or have with get run that: with get --install-system-packages c." ++ name
+    message
+
 // What stops a source build of `name` on this host: a component of a system
 // package (`requires` names `<pkg>/system`) the recipe links and the host
 // has no development files for. "" when there is none, or when
@@ -3928,6 +3948,20 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
         saved = conan_setenv_saving(saved, "SHELL", "/usr/bin/sh")
         saved = conan_setenv_saving(saved, "CONFIG_SHELL", "/usr/bin/sh")
         saved = conan_setenv_saving(saved, "MAKE", "/usr/bin/make")
+    // Off Windows a missing tool is the host package manager's to install:
+    // the user is told the command, and `--install-system-packages` runs it.
+    if not windows and openssl_style and perl.len() == 0:
+        let problem = conan_missing_host_tool_problem(name, what ++ " builds with its own Configure script", "perl")
+        if problem.len() > 0:
+            conan_restore_env(saved)
+            return problem
+        perl = conan_find_program("perl")
+    if not windows and sh.len() > 0 and make.len() == 0:
+        let problem = conan_missing_host_tool_problem(name, what ++ " builds with autotools", "make")
+        if problem.len() > 0:
+            conan_restore_env(saved)
+            return problem
+        make = conan_find_program("make")
     if openssl_style and (perl.len() == 0 or runtime_file_exists(perl) == 0):
         conan_restore_env(saved)
         return what ++ " builds with its own Configure script, which needs Perl on this machine (not on PATH)"

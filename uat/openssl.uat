@@ -7,7 +7,7 @@ platforms: darwin, linux
 
 new directory
 run: with init .
-run: with get c.openssl
+run: with get --install-system-packages c.openssl
 write src/main.with from openssl_main.with
 run: with run
 expect exit: 0
