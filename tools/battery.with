@@ -507,7 +507,7 @@ if run_rc != 0:
 // What only another gating host would refuse, said here first: the lanes'
 // recorded command lines against Windows' limit (tools/portable_limits.with,
 // #3572). A battery green on this host and red there is not green.
-let limits_rc = run_logged(&["with", "run", "tools/portable_limits.with"], "out/battery/portable-limits.log")
+let limits_rc = run_logged(&[seed_path, "run", "tools/portable_limits.with"], "out/battery/portable-limits.log")
 if limits_rc != 0:
     rc = limits_rc
     let limits = read_file("out/battery/portable-limits.log") ?? ""
