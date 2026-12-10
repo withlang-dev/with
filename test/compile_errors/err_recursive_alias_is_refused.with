@@ -1,0 +1,14 @@
+//! expect-check-fail: the alias `Node` refers to itself
+//! expect-check-fail: the alias `A` refers to itself
+
+// An alias names a type that already exists, so one that names itself names
+// nothing. It was accepted, and the first walk of the type overflowed the
+// compiler's stack. A recursive record is a declared type.
+type Node = (i64, Option[Box[Node]])
+
+// The same through a second alias.
+type A = (i64, Option[Box[B]])
+type B = (i64, Option[Box[A]])
+
+fn main:
+    print(1)

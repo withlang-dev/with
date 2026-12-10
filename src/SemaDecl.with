@@ -291,7 +291,8 @@ impl Sema:
             return ast.get_data0(impl_node as NodeId)
         owner_key_symbol_from(ast.get_data0(impl_node as NodeId), impl_node)
 
-    fn owner_key_symbol_from(owner: i32, decl: i32) -> i32:
+    fn owner_key_symbol_from(written: i32, decl: i32) -> i32:
+        let owner = owner_through_alias(written)
         if owner == 0 or not colliding_type_names.contains(owner):
             return owner
         let own_path = decl_source_path_for_node(decl)
@@ -302,6 +303,17 @@ impl Sema:
         if tid == 0:
             return owner
         type_identity_symbol_for_tid(owner, tid)
+
+    // An `impl` or `extend` written on an alias belongs to the type the alias
+    // names. A method is found by its receiver's type, never by a name that
+    // type was reached through: keyed by the alias's own name, the methods of
+    // `type Id = i64` + `extend Id:` were accepted and then found by nothing.
+    fn owner_through_alias(owner: i32) -> i32:
+        if owner == 0: return owner
+        let tid = lookup_named_type_visible(owner)
+        if tid == 0 or get_type_kind(tid as TypeId) != TypeKind.TY_ALIAS: return owner
+        let target = method_owner_symbol_for_type(tid)
+        if target != 0: target else: owner
 
     // The identity symbol of the registered declaration `tid` of `name_sym`,
     // from the candidate that registered it.
@@ -822,6 +834,25 @@ impl Sema:
     mut fn resolve_deferred_non_generic_type_decls():
         resolve_deferred_non_generic_type_decls_range(0, ast.decl_count())
 
+    // Whether `target`, read through the structural types an alias is
+    // transparent to, reaches the alias `alias_tid`. Every alias resolved
+    // before this one is acyclic, so the walk ends.
+    fn alias_target_mentions(target: i32, alias_tid: i32) -> bool:
+        if target <= 0: return false
+        if target == alias_tid: return true
+        let kind = get_type_kind(target as TypeId)
+        if kind == TypeKind.TY_ALIAS or kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF or kind == TypeKind.TY_ARRAY or kind == TypeKind.TY_SLICE:
+            return alias_target_mentions(get_type_d0(target as TypeId), alias_tid)
+        if kind == TypeKind.TY_TUPLE or kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN:
+            let extra_start = get_type_d0(target as TypeId)
+            for part in 0..get_type_d1(target as TypeId):
+                if alias_target_mentions(type_extra[extra_start + part], alias_tid): return true
+            return kind != TypeKind.TY_TUPLE and alias_target_mentions(get_type_d2(target as TypeId), alias_tid)
+        if kind == TypeKind.TY_GENERIC_INST:
+            for arg in 0..get_type_d2(target as TypeId):
+                if alias_target_mentions(get_generic_inst_arg(target, arg), alias_tid): return true
+        false
+
     fn type_has_unresolved_parts(tid: i32) -> i32:
         if tid <= 0:
             return 1
@@ -951,6 +982,12 @@ impl Sema:
                 return
             let aliased_node = ast.get_extra(extra_start)
             let target_tid = resolve_type_expr(aliased_node)
+            if target_tid != 0 and alias_target_mentions(target_tid as i32, tid):
+                // An alias names a type that already exists; one that names
+                // itself names nothing, and every walk of it never ended.
+                let alias_name = pool_resolve(ast.get_data0(decl as NodeId))
+                emit_error_with_help(f"the alias `{alias_name}` refers to itself", aliased_node, f"an alias names a type that already exists; a recursive record is a declared type: `type {alias_name} {{ ... }}`")
+                return
             if target_tid != 0:
                 type_d0[tid] = target_tid as i32
             return
@@ -2928,6 +2965,16 @@ impl Sema:
     mut fn register_method_sig_alias(node: i32, fn_sym: i32, parsed_fn_sym: i32, sig_idx: i32, decl_index: i32):
         if sig_idx < 0:
             return
+
+        // A tuple or a function type has no method table yet. Written through
+        // an alias, such a method was accepted and then found by nothing.
+        let written_owner = method_decl_owner_symbol(node, parsed_fn_sym)
+        let written_tid = if written_owner != 0: lookup_named_type_visible(written_owner) else: 0
+        if written_tid != 0 and get_type_kind(written_tid as TypeId) == TypeKind.TY_ALIAS:
+            let target_kind = get_type_kind(resolve_alias(written_tid as TypeId))
+            if target_kind == TypeKind.TY_TUPLE or target_kind == TypeKind.TY_FN or target_kind == TypeKind.TY_EXTERN_FN:
+                emit_error_with_help(f"`{pool_resolve(written_owner)}` is an alias for `{type_name(resolve_alias(written_tid as TypeId))}`, and a tuple or function type cannot carry methods", node, "declare a type to give it methods, or write a function that takes it")
+                return
 
         if register_extension_method_candidate(node, fn_sym, parsed_fn_sym, sig_idx, decl_index):
             return
