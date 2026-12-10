@@ -1211,7 +1211,7 @@ fn gate_fixed_targets() -> List[str]:
     // Built by push: the pinned seed evaluating build.with cannot take .len() of a
     // collection literal (the #1122 class).
     var fixed: List[str] = List.new()
-    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check seq-overlap-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check uat-platform-passes-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check release-publish-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
+    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check seq-overlap-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check uat-platform-passes-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check release-publish-check bootstrap-version-source-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
     fixed
 
 fn gate_times_ledger_path() -> str: "out/.build-state/battery-times.tsv"
@@ -3628,6 +3628,13 @@ pub fn build(ctx: BuildCtx) -> Build:
     compiler_version_sources = compiler_version_sources.extra_output("out/gen/version.txt")
     compiler_version_sources = target_with_version_inputs(compiler_version_sources, ctx)
     out = out.add_target(compiler_version_sources)
+
+    var bootstrap_version_source = target_new(.Action, "bootstrap-version-source-check", "").output("out/gen/.bootstrap-version-source-check")
+    bootstrap_version_source.action = run_bootstrap_version_source_check_action
+    bootstrap_version_source = bootstrap_version_source.input("src/version").input("out/gen/bootstrap_main.with")
+    bootstrap_version_source = target_with_version_inputs(bootstrap_version_source, ctx)
+    bootstrap_version_source = bootstrap_version_source.dep("compiler-version-sources")
+    out = out.add_target(bootstrap_version_source)
 
     var compiler_sources = target_new(.Group, "compiler-sources", "")
     compiler_sources = compiler_sources.dep("compiler-main-source")

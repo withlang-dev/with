@@ -2739,13 +2739,27 @@ pub fn run_generate_compiler_version_sources_action(ctx: ActionCtx) -> i32:
         return comp_fail(ctx, "compiler version source slot width does not match patch slot width")
     var rc = comp_write_replaced_source(ctx, "src/main.with", "out/gen/versioned_main.with", COMPILER_VERSION_SOURCE_SLOT, version)
     if rc != 0: return rc
-    rc = comp_write_versioned_source(ctx, "src/bootstrap_main.with", "out/gen/bootstrap_main.with", version)
+    // bootstrap/with1.wasm is compiled from this file and checked in: its
+    // bytes are the tree's alone. The resolved version names WITH_VERSION or
+    // the commit of a clone (not of a worktree, whose .git is a file), so the
+    // wasm regenerated in a clone was never the one checked in (#3854).
+    rc = comp_write_versioned_source(ctx, "src/bootstrap_main.with", "out/gen/bootstrap_main.with", comp_first_trimmed_line(ctx.fs().read_text("src/version")))
     if rc != 0: return rc
     let fs = ctx.fs()
     if fs.write_text("out/gen/version.txt", version ++ "\n") != 0:
         return comp_fail(ctx, "could not write: out/gen/version.txt")
     if fs.write_text(stamp_path, version ++ "\n") != 0:
         return comp_fail(ctx, "could not write stamp: " ++ stamp_path)
+    0
+
+/// `bootstrap-version-source-check` (the gate): the source of the checked-in
+/// wasm says the tree's version, whatever the environment and the checkout.
+pub fn run_bootstrap_version_source_check_action(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    let want = "with_write(\"with " ++ comp_first_trimmed_line(fs.read_text("src/version")) ++ "\\n\")"
+    if not fs.read_text("out/gen/bootstrap_main.with").contains(want):
+        return comp_fail(ctx, "out/gen/bootstrap_main.with does not print src/version's version (" ++ want ++ "): bootstrap/with1.wasm would depend on WITH_VERSION or the checkout (#3854)")
+    if fs.write_text(ctx.output(), "ok\n") != 0: return comp_fail(ctx, "could not write " ++ ctx.output())
     0
 
 pub fn run_print_version_action(ctx: ActionCtx) -> i32:
