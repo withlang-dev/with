@@ -247,7 +247,7 @@ written more than once under distinct `rename`s.
 are compile-time constants of `OsKind` and `ArchKind`; a per-target value
 is an exhaustive `comptime match`; a branch not taken is parsed and not
 compiled; `with check --target <t>` checks a program as target `t`
-compiles it. The implementation is NON-COMPLIANT until it catches up.
+compiles it.
 **Changelog v7.20:** what a literal already says, 2026-10-04 (D88, D89).
 §4.2.1: a `const` without a type whose initializer is unsuffixed numeric
 literals has no numeric type of its own; each use is typed as the
