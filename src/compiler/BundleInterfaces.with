@@ -397,6 +397,11 @@ fn bundle_init_symbol(corpus: &str) -> str:
         return fn_abi_module_link_prefix(mapped) ++ "bundle_init"
     fn_abi_module_link_prefix(bundle_corpus_base(corpus)) ++ "bundle_init"
 
+// The finalizer beside an initializer: the same object defines both, and a
+// program that calls one at start calls the other at exit.
+fn bundle_fini_symbol(init_symbol: &str) -> str:
+    init_symbol.slice(0, init_symbol.len() - "bundle_init".len()) ++ "bundle_fini"
+
 // `<embedded-std>/std/engines/pcre2/defs.with` → `std.engines.pcre2.defs`, `<embedded-rt>/rt/rt_core.with`
 // → `rt.rt_core`; "" for any other path.
 fn bundle_module_dotted_name(canonical_path: &str) -> str:

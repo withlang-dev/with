@@ -8175,13 +8175,39 @@ impl Codegen:
 
     // #3351: a tree bundle's object defines one initializer, which the
     // program that links it calls before its own (wrap_main_for_exit); the
-    // manifest names it (`init <symbol>`).
+    // manifest names it (`init <symbol>`). Beside it, one finalizer: the
+    // bundle's globals are its own to drop (#777), and the program calls it
+    // at exit. Without it every table an initializer built was a leak.
     mut fn emit_bundle_initializer():
         if module_object_mode == 0 or not bundle_corpus_is_tree(bundle_corpus): return
-        let function = wl_add_function(llmod, bundle_init_symbol(bundle_corpus), wl_function_type(wl_void_type(context), 0, 0, 0))
+        let void_fn = wl_function_type(wl_void_type(context), 0, 0, 0)
+        let init_symbol = bundle_init_symbol(bundle_corpus)
+        let function = wl_add_function(llmod, init_symbol, void_fn)
         wl_position_at_end(builder, wl_append_bb(context, function, "entry"))
         emit_run_module_runtime_inits()
         wl_build_ret_void(builder)
+
+        let fini = wl_add_function(llmod, bundle_fini_symbol(init_symbol), void_fn)
+        // Opens the entry block and positions the builder in it.
+        let saved = enter_synthesized_fn_state(fini, 0, wl_void_type(context), 0)
+        emit_module_global_drops(fini)
+        wl_build_ret_void(builder)
+        saved.restore_into(self)
+
+    // Drops every droppable module global of this unit, in reverse
+    // definition order (the order a scope drops its locals). The
+    // rt_value_is_zero guard skips storage that was never assigned.
+    mut fn emit_module_global_drops(function: i64):
+        current_function = function
+        current_drop_needs_guard = true
+        mir_set_current_drop_origin(0)
+        var gd = module_drop_global_syms.len()
+        while gd > 0:
+            gd = gd - 1
+            let gd_opt = module_constants.get(module_drop_global_syms[gd])
+            if gd_opt.is_some():
+                let gd_global = gd_opt.unwrap() as i64
+                mir_emit_drop_ptr_for_sema_type(gd_global, wl_global_get_value_type(gd_global), module_drop_global_tids[gd])
 
     mut fn wrap_main_for_exit() -> Unit:
         if sema.no_std != 0:
@@ -8300,19 +8326,14 @@ impl Codegen:
 
         // #777: drop droppable module globals after the fibers drain, before
         // shutdown. A leaked global is a defect, not process-exit noise.
-        // Reverse definition order matches local scope-exit order; the
-        // rt_value_is_zero guard skips never-assigned zeroed storage.
-        current_function = wrapper
-        current_drop_needs_guard = true
-        mir_set_current_drop_origin(0)
-        var gd = module_drop_global_syms.len()
-        while gd > 0:
-            gd = gd - 1
-            let gd_sym = module_drop_global_syms[gd]
-            let gd_opt = module_constants.get(gd_sym)
-            if gd_opt.is_some():
-                let gd_global = gd_opt.unwrap() as i64
-                mir_emit_drop_ptr_for_sema_type(gd_global, wl_global_get_value_type(gd_global), module_drop_global_tids[gd])
+        emit_module_global_drops(wrapper)
+        // Then each bundle's own, in the reverse of the order they were
+        // initialized: a bundle's globals outlive those of its importers.
+        let bundle_inits = bundle_init_symbols()
+        var bi = bundle_inits.len()
+        while bi > 0:
+            bi = bi - 1
+            wl_build_call(builder, bundle_init_ft, wl_add_function(llmod, bundle_fini_symbol(bundle_inits[bi]), bundle_init_ft), 0, 0)
 
         // #1036/#2049: a regex literal's compiled code lives in its
         // per-site slot for the program, and the exit frees it. Only a
