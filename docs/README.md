@@ -14,8 +14,7 @@ You can find:
   [ABI](spec/abi), the [toolchain](spec/toolchain), the
   [implementation notes](spec/implementation) and the
   [guides](spec/guide).
-- Live plans and design proposals in the [proposals folder](proposals)
-  (superseded ones under [proposals/inactive](proposals/inactive)).
+- Live plans and design proposals in the [proposals folder](proposals).
 - The decision log — one file per ruling, plus Eric's canonical rulings
   — in the [meetings folder](meetings).
 - A summary of the [language version history](Language-Version-History.md).
@@ -42,7 +41,6 @@ docs/
     implementation/             implementation notes and internal designs
     guide/                      idioms, examples, migration guides
   proposals/                    live plans and proposals
-    inactive/                   superseded plans, kept for the record
   meetings/                     the decision log, one file per decision
   completed/                    finished phases, debug logs, handoffs
 ```
