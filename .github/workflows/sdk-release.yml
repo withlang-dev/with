@@ -26,6 +26,14 @@ on:
         description: Existing release tag the SDK assets are attached to
         required: true
         type: string
+      platform:
+        # One platform's SDK is rebuilt without spending four other runners
+        # on SDKs nobody asked for (#3835: windows-aarch64 alone was stale).
+        description: The platform to build, or all
+        required: false
+        default: all
+        type: choice
+        options: [all, darwin-aarch64, linux-x86_64, linux-aarch64, windows-x86_64, windows-aarch64]
 
 concurrency:
   group: sdk-release-${{ inputs.tag }}
@@ -37,6 +45,7 @@ permissions:
 jobs:
   sdk-darwin-aarch64:
     name: SDK darwin-aarch64
+    if: inputs.platform == 'all' || inputs.platform == 'darwin-aarch64'
     runs-on: macos-latest
     timeout-minutes: 360
     env:
@@ -135,6 +144,7 @@ jobs:
 
   sdk-linux-x86_64:
     name: SDK linux-x86_64
+    if: inputs.platform == 'all' || inputs.platform == 'linux-x86_64'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
@@ -222,6 +232,7 @@ jobs:
 
   sdk-linux-aarch64:
     name: SDK linux-aarch64
+    if: inputs.platform == 'all' || inputs.platform == 'linux-aarch64'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     env:
@@ -280,6 +291,7 @@ jobs:
 
   sdk-windows-x86_64:
     name: SDK windows-x86_64
+    if: inputs.platform == 'all' || inputs.platform == 'windows-x86_64'
     runs-on: windows-latest
     timeout-minutes: 360
     defaults:
@@ -374,6 +386,7 @@ jobs:
 
   sdk-windows-aarch64:
     name: SDK windows-aarch64
+    if: inputs.platform == 'all' || inputs.platform == 'windows-aarch64'
     # GitHub's ARM64 Windows runner (public preview / GA). If unavailable to
     # this repo the job stays queued rather than failing — the seed and nightly
     # jobs do not depend on it.
