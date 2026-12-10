@@ -2,7 +2,7 @@
 
 **Date:** 2026-10-08. **Status:** ruled (Eric Hartford). Amends how
 `corpus-drift-check` enforces the SDLC ruling in
-`docs/proposals/harden_migrate.md`; the ruling itself stands.
+`docs/proposals/harden_plan.md`; the ruling itself stands.
 
 **Context.** The SDLC ruling says migrated code is "a pinned, regenerated
 artifact… Upstream ships a version we want → update the pin → re-migrate."

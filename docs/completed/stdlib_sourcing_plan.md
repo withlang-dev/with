@@ -29,7 +29,7 @@ bundles compile on each seed platform, and the joint seed
 Phase 3 "pending" rows predate 2026-10-22 and are refreshed separately).
 Module grouping follows D146: engines under `std.engines.<library>`, facades
 named for their function under `std.collections` and `std.algorithms`.
-Companion: `docs/proposals/harden_migrate.md` (the migrator plan this
+Companion: `docs/proposals/harden_plan.md` (the migrator plan this
 campaign exercises), `docs/proposals/harden_plan.md` item 7.
 
 ## The ruling
