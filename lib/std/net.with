@@ -15,6 +15,11 @@ use rt.platform
 pub fn tcp_listen(port: i32) -> i32:
     with_net_tcp_listen(port, 128)
 
+/// Create a TCP listener that only this machine can reach (127.0.0.1).
+/// Port 0 picks an ephemeral port. Returns fd >= 0, or -errno.
+pub fn tcp_listen_loopback(port: i32) -> i32:
+    with_net_tcp_listen_loopback(port, 128)
+
 /// Accept a connection on a listening socket. Returns client fd >= 0, or -errno.
 pub fn tcp_accept(listen_fd: i32) -> i32:
     with_net_tcp_accept(listen_fd)

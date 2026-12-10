@@ -1,0 +1,64 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// std.http.server frees everything it takes: the listener, each connection's
+// request and response, the handler's closure. The same exchanges as
+// behav_http_serve, under the debug allocator.
+use std.fs
+use std.net
+use std.process
+use std.http.server
+
+fn exchange(server: &Server, raw: &str, handler: &fn(&Request) -> Response) -> str:
+    let client = tcp_connect("127.0.0.1", server.port())
+    assert(client >= 0)
+    assert(send(client, raw) == raw.len())
+    server.handle_one(handler)
+    let answer: List[u8] = []
+    loop:
+        let chunk = recv(client, 4096)
+        if chunk.len() == 0: break
+        for b in chunk: answer.push(b)
+    socket_close(client)
+    str.from_utf8_lossy(answer)
+
+fn main:
+    let server = Server.bind(0).unwrap()
+    assert(server.port() > 0)
+
+    let hello = exchange(server, "GET /greet%20me?x=1 HTTP/1.1\r\nHost: t\r\n\r\n", request => Response.text(f"{request.method} {request.path} {request.query}"))
+    assert(hello.starts_with("HTTP/1.1 200 OK\r\n"))
+    assert(hello.contains("Content-Type: text/plain; charset=utf-8\r\n"))
+    assert(hello.contains("Content-Length: 17\r\n"))
+    assert(hello.ends_with("\r\n\r\nGET /greet me x=1"))
+
+    let posted = exchange(server, "POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\r\nhello", request => Response.json(request.text()).with_status(201))
+    assert(posted.starts_with("HTTP/1.1 201 Created\r\n"))
+    assert(posted.ends_with("\r\n\r\nhello"))
+
+    let garbage = exchange(server, "not http at all\r\n\r\n", request => Response.text("handler ran"))
+    assert(garbage.starts_with("HTTP/1.1 400 Bad Request\r\n"))
+    assert(not garbage.contains("handler ran"))
+
+    let root = f"out/tmp/http-serve-{pid()}"
+    assert(mkdir_p(root ++ "/sub").is_ok())
+    assert(write_file(root ++ "/page.html", "<p>page</p>").is_ok())
+    assert(write_file(root ++ "/sub/index.html", "<p>index</p>").is_ok())
+    assert(write_file(root ++ "/../http-serve-secret.txt", "secret").is_ok())
+    // One handler, lent to each exchange.
+    let files = request => file_response(root, request)
+
+    let page = exchange(server, "GET /page.html HTTP/1.1\r\nHost: t\r\n\r\n", files)
+    assert(page.starts_with("HTTP/1.1 200 OK\r\n"))
+    assert(page.contains("Content-Type: text/html; charset=utf-8\r\n"))
+    assert(page.ends_with("<p>page</p>"))
+    assert(exchange(server, "GET /sub/ HTTP/1.1\r\nHost: t\r\n\r\n", files).ends_with("<p>index</p>"))
+    assert(exchange(server, "GET /nope.txt HTTP/1.1\r\nHost: t\r\n\r\n", files).starts_with("HTTP/1.1 404 Not Found\r\n"))
+    let climbed = exchange(server, "GET /../http-serve-secret.txt HTTP/1.1\r\nHost: t\r\n\r\n", files)
+    assert(climbed.starts_with("HTTP/1.1 403 Forbidden\r\n"))
+    assert(not climbed.contains("secret"))
+    let encoded = exchange(server, "GET /%2e%2e/http-serve-secret.txt HTTP/1.1\r\nHost: t\r\n\r\n", files)
+    assert(encoded.starts_with("HTTP/1.1 403 Forbidden\r\n"))
+    assert(exchange(server, "DELETE /page.html HTTP/1.1\r\nHost: t\r\n\r\n", files).starts_with("HTTP/1.1 405 "))
+
+    print("ok")

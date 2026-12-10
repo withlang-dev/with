@@ -242,6 +242,7 @@ int32_t with_process_alive(int32_t pid);
 void with_fill_random(uint8_t *buf, int64_t len);
 
 int32_t with_net_tcp_listen(int32_t port, int32_t backlog);
+int32_t with_net_tcp_listen_loopback(int32_t port, int32_t backlog);
 int32_t with_net_tcp_accept(int32_t listen_fd);
 int32_t with_net_tcp_connect(with_str host, int32_t port);
 int64_t with_net_send(int32_t fd, with_str data);

@@ -1079,16 +1079,27 @@ pub fn with_net_set_timeout(sock: i32, timeout_ms: i32) -> i32:
 pub fn with_net_udp_connect(host: &str, port: i32) -> i32:
     rt_net_connect_any(host, port, 2, 17, 0)
 
-fn rt_net_bind_inaddr_any(fd: i32, port: i32) -> i32:
+// IPv4, on every local address or on loopback (127.0.0.1) only.
+fn rt_net_bind_v4(fd: i32, port: i32, loopback: bool) -> i32:
     // Darwin sockaddr_in: sin_len, sin_family, sin_port (BE), sin_addr, pad.
     var sa: [16]u8 = [0 as u8; 16]
     sa[0] = 16 as u8
     sa[1] = 2 as u8
     sa[2] = ((port >> 8) & 255) as u8
     sa[3] = (port & 255) as u8
+    if loopback:
+        sa[4] = 127 as u8
+        sa[7] = 1 as u8
     rt_libc_bind(fd, &sa as *const [16]u8 as *const u8, 16 as u32)
 
 pub fn with_net_tcp_listen(port: i32, backlog: i32) -> i32:
+    rt_net_tcp_listen(port, backlog, false)
+
+// A listener only this machine can reach.
+pub fn with_net_tcp_listen_loopback(port: i32, backlog: i32) -> i32:
+    rt_net_tcp_listen(port, backlog, true)
+
+fn rt_net_tcp_listen(port: i32, backlog: i32, loopback: bool) -> i32:
     if port < 0 or port > 65535:
         return -22
     let fd = rt_libc_socket(2, 1, 6)
@@ -1097,7 +1108,7 @@ pub fn with_net_tcp_listen(port: i32, backlog: i32) -> i32:
     var one: i32 = 1
     // SOL_SOCKET / SO_REUSEADDR (Darwin values)
     rt_libc_setsockopt(fd, 65535, 4, &one as *const i32 as *const u8, 4 as u32)
-    if rt_net_bind_inaddr_any(fd, port) < 0:
+    if rt_net_bind_v4(fd, port, loopback) < 0:
         let bind_err = get_errno()
         rt_close(fd)
         return -bind_err
@@ -1121,7 +1132,7 @@ pub fn with_net_udp_bind(port: i32) -> i32:
     let fd = rt_libc_socket(2, 2, 17)
     if fd < 0:
         return -get_errno()
-    if rt_net_bind_inaddr_any(fd, port) < 0:
+    if rt_net_bind_v4(fd, port, false) < 0:
         let bind_err = get_errno()
         rt_close(fd)
         return -bind_err
