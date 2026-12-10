@@ -96,7 +96,9 @@ runs:
           *) echo "no seed asset for ${RUNNER_OS}_${RUNNER_ARCH}"; exit 1 ;;
         esac
         test -f seed.lock || { echo "seed.lock is missing: the tree has no pinned seed"; exit 1; }
-        lock_value() { grep "^$1=" seed.lock | head -1 | cut -d= -f2 | tr -d '\r\n '; }
+        # A key the lock does not carry is an empty value, not a failed step:
+        # under pipefail a grep with no match ended the script with no message.
+        lock_value() { { grep "^$1=" seed.lock || true; } | head -1 | cut -d= -f2 | tr -d '\r\n '; }
         tag="$(lock_value "$asset.version")"
         if [[ -z "$tag" ]]; then tag="$(lock_value version)"; fi
         pinned="$(lock_value "$asset")"
