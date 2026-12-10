@@ -46,6 +46,7 @@ fn run_host_step(host: &str, sha: &str, argv: &List[str], out_dir: &str) -> (i32
     // 97-99: the host never reached the commit (the Windows script's own
     // codes; the Linux scripts stop under `set -e`). Nothing was built.
     let reason = match res.code:
+        96 => ": could not fetch the pinned seed (build :seed)"
         97 => ": could not fetch the commit"
         98 => ": could not check the commit out"
         99 => ": HEAD is not the commit after checkout"
@@ -64,21 +65,21 @@ fn build_linux_x64_argv(sha: &str, gate_only: bool) -> List[str]:
     let host = env_or("WITH_HOST_LINUX_X64", "eric-5090")
     let dir = env_or("WITH_HOST_LINUX_X64_DIR", "~/.local/with-staging/la")
     let uat_cmd = if gate_only: "" else: " && ./out/release/bin/with uat --strict"
-    let script = f"set -e; cd {dir}; git fetch origin {sha}; git checkout --force {sha}; test $(git rev-parse HEAD) = {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
+    let script = f"set -e; cd {dir}; git fetch origin {sha}; git checkout --force {sha}; test $(git rev-parse HEAD) = {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :seed; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
     ["ssh", "-o", "BatchMode=yes", host, f"bash -lc '{script}'"]
 
 fn build_linux_arm64_argv(sha: &str, gate_only: bool) -> List[str]:
     let image = env_or("WITH_HOST_LINUX_ARM64_IMAGE", "with-wg-aarch64")
     let vol = env_or("WITH_HOST_LINUX_ARM64_VOL", "with-aarch64")
     let uat_cmd = if gate_only: "" else: " && ./out/release/bin/with uat --strict"
-    let script = f"set -e; cd /work; git fetch origin {sha}; git checkout --force {sha}; test $(git rev-parse HEAD) = {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
+    let script = f"set -e; cd /work; git fetch origin {sha}; git checkout --force {sha}; test $(git rev-parse HEAD) = {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :seed; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
     ["docker", "run", "--rm", "--platform", "linux/arm64", "-v", f"{vol}:/work", image, "bash", "-lc", script]
 
 fn build_windows_x64_argv(sha: &str, gate_only: bool) -> List[str]:
     let host = env_or("WITH_HOST_WIN_X64", "win10")
     let dir = env_or("WITH_HOST_WIN_X64_DIR", "C:\\n\\wsdk")
     let uat_cmd = if gate_only: "" else: "; & .\\out\\release\\bin\\with.exe uat --strict; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
-    let ps = f"$ErrorActionPreference = 'Stop'; Set-Location {dir}; git fetch origin {sha}; if ($LASTEXITCODE -ne 0) {{ exit 97 }}; git checkout --force {sha}; if ($LASTEXITCODE -ne 0) {{ exit 98 }}; if ((git rev-parse HEAD) -ne '{sha}') {{ exit 99 }}; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out\\lib, out\\bootstrap-lib, out\\tmp\\with_runtime; $env:WITH = '{dir}\\src\\main.exe'; & .\\src\\main.exe build :gate; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}{uat_cmd}"
+    let ps = f"$ErrorActionPreference = 'Stop'; Set-Location {dir}; git fetch origin {sha}; if ($LASTEXITCODE -ne 0) {{ exit 97 }}; git checkout --force {sha}; if ($LASTEXITCODE -ne 0) {{ exit 98 }}; if ((git rev-parse HEAD) -ne '{sha}') {{ exit 99 }}; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out\\lib, out\\bootstrap-lib, out\\tmp\\with_runtime; $env:WITH = '{dir}\\src\\main.exe'; & .\\src\\main.exe build :seed; if ($LASTEXITCODE -ne 0) {{ exit 96 }}; & .\\src\\main.exe build :gate; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}{uat_cmd}"
     ["ssh", "-o", "BatchMode=yes", host, f"powershell -NoProfile -Command \"{ps}\""]
 
 fn main:
