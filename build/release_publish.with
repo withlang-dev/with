@@ -69,15 +69,46 @@ fn rp_release_args(sub: &str, tag: &str, repo: &str, rest: &List[str]) -> List[s
     for r in rest: out.push(r ++ "")
     out
 
+// An upload's limit ends only a hung one. A release is some 650 MB per
+// platform; a host on a slow link (0.4 MB/s measured on eric-5090's Wi-Fi,
+// v0.16.1) needs half an hour for it, and the ten minutes every other gh
+// call gets killed that upload with its small files already published.
+const RP_CALL_LIMIT_MS: i32 = 600000
+const RP_UPLOAD_LIMIT_MS: i32 = 14400000
+
 /// `gh <args...>` captured; the result carries rc, stdout and stderr.
-fn rp_gh(ctx: &ActionCtx, scratch: &str, label: &str, args: &List[str]) -> ToolProcessResult:
+fn rp_gh(ctx: &ActionCtx, scratch: &str, label: &str, args: &List[str]) -> ToolProcessResult: rp_gh_within(ctx, scratch, label, args, RP_CALL_LIMIT_MS)
+
+/// What a release already holds under an asset's name.
+enum RpPublished:
+    Absent
+    SameBytes
+    OtherBytes
+
+/// `rows` are the release's assets, one `name sha256:<digest>` each (a name
+/// alone where the API gave no digest, which is never taken for the same
+/// bytes).
+fn rp_published_state(name: &str, digest: &str, rows: &List[str]) -> RpPublished:
+    var state = RpPublished.Absent
+    for row in rows:
+        if row == name or row.starts_with(name ++ " "):
+            state = if digest.len() == 64 and row == name ++ " sha256:" ++ digest: .SameBytes else: .OtherBytes
+    state
+
+/// Why a gh call failed: its own words, or that its time ran out (a killed
+/// gh has printed nothing).
+fn rp_gh_reason(result: &ToolProcessResult, limit_ms: i32) -> str:
+    if result.timed_out or result.rc == 124: return f"no answer within {limit_ms / 60000} minutes"
+    result.stderr.trim().to_owned()
+
+fn rp_gh_within(ctx: &ActionCtx, scratch: &str, label: &str, args: &List[str], limit_ms: i32) -> ToolProcessResult:
     let root = ctx.project_info().project_root()
     var argv: List[str] = List.new()
     argv.push("gh")
     for a in args: argv.push(a ++ "")
     let out_path = rp_join(scratch, label ++ ".stdout")
     let err_path = rp_join(scratch, label ++ ".stderr")
-    ctx.process_runner().run_capture(argv, rp_join(root, out_path), rp_join(root, err_path), 600000)
+    ctx.process_runner().run_capture(argv, rp_join(root, out_path), rp_join(root, err_path), limit_ms)
 
 fn rp_trim_lines(text: &str) -> List[str]:
     var out: List[str] = List.new()
@@ -255,11 +286,22 @@ pub fn run_publish_release_asset_action(ctx: ActionCtx) -> i32:
     let names = rp_gh(&ctx, scratch, "names", &names_args)
     if names.rc != 0: return rp_fail(&ctx, "could not list the assets of " ++ tag ++ ": " ++ names.stderr)
     let present = rp_trim_lines(names.stdout)
+    // The same bytes under the same name are the same asset: an upload that
+    // was cut off after some of its files is finished by running it again.
+    let digests_args = ["api", "repos/" ++ repo ++ "/releases/tags/" ++ tag, "--jq", ".assets[] | .name + \" \" + (.digest // \"\")"]
+    let digests = rp_gh(&ctx, scratch, "digests", &digests_args)
+    if digests.rc != 0: return rp_fail(&ctx, "could not read the asset digests of " ++ tag ++ ": " ++ digests.stderr)
+    let published_digests = rp_trim_lines(digests.stdout)
+    var assets_to_upload = []
     for asset in assets:
         let name = rp_basename(asset)
-        for p in present:
-            if p == name:
-                return rp_fail(&ctx, name ++ " is already published on " ++ tag ++ "; assets are add-only (a different build needs a different tag)")
+        let state = rp_published_state(name, rp_sidecar_digest(fs, asset), &published_digests)
+        if state == .Absent:
+            assets_to_upload.push(asset ++ "")
+            continue
+        if state == .OtherBytes:
+            return rp_fail(&ctx, name ++ " is already published on " ++ tag ++ " with other bytes; assets are add-only (a different build needs a different tag)")
+        print("publish: " ++ name ++ " is already on " ++ tag ++ " with these bytes")
     // Extra files (the SDK archive and sidecars) are shared between the
     // platforms that reuse the same SDK; one already present is skipped,
     // never replaced.
@@ -281,9 +323,12 @@ pub fn run_publish_release_asset_action(ctx: ActionCtx) -> i32:
     if channel == "release" and fixpoint != "verified":
         return rp_fail(&ctx, "refusing to publish to the release channel: this tree's compiler has no fixpoint evidence (run `with build :fixpoint` on it, then package and publish again)")
 
-    // Provenance sidecars, then one upload of everything.
+    // The files a reader downloads go first, their sidecars after: a release
+    // never shows a digest or a provenance for a binary that is not there.
     let no_rest: List[str] = List.new()
     var upload = rp_release_args("upload", tag, repo, &no_rest)
+    var sidecars = rp_release_args("upload", tag, repo, &no_rest)
+    var sidecar_count = 0
     var date_args: List[str] = List.new()
     date_args.push("date")
     date_args.push("-u")
@@ -302,13 +347,22 @@ pub fn run_publish_release_asset_action(ctx: ActionCtx) -> i32:
             "fixpoint=" ++ fixpoint ++ "\n" ++
             "built_at=" ++ built_at ++ "\n"
         if fs.write_text(provenance, text) != 0: return rp_fail(&ctx, "could not write " ++ provenance)
-        upload.push(asset ++ "")
-        upload.push(asset ++ ".sha256")
-        upload.push(provenance)
+        for side in [asset ++ ".sha256", provenance]:
+            var side_present = false
+            for p in present:
+                if p == rp_basename(side): side_present = true
+            if not side_present:
+                sidecars.push(side ++ "")
+                sidecar_count += 1
+    for asset in assets_to_upload: upload.push(asset ++ "")
     for extra in extras_to_upload: upload.push(extra ++ "")
-    print(f"publish: uploading {assets.len()} asset(s) and {extras_to_upload.len()} extra file(s) to {tag}")
-    let uploaded = rp_gh(&ctx, scratch, "upload", &upload)
-    if uploaded.rc != 0: return rp_fail(&ctx, "upload to " ++ tag ++ " failed: " ++ uploaded.stderr)
+    print(f"publish: uploading {assets_to_upload.len()} asset(s) and {extras_to_upload.len()} extra file(s) to {tag}")
+    if assets_to_upload.len() + extras_to_upload.len() > 0:
+        let uploaded = rp_gh_within(&ctx, scratch, "upload", &upload, RP_UPLOAD_LIMIT_MS)
+        if uploaded.rc != 0: return rp_fail(&ctx, "upload to " ++ tag ++ " failed: " ++ rp_gh_reason(&uploaded, RP_UPLOAD_LIMIT_MS))
+    if sidecar_count > 0:
+        let sent = rp_gh(&ctx, scratch, "upload-sidecars", &sidecars)
+        if sent.rc != 0: return rp_fail(&ctx, "upload of the sidecars to " ++ tag ++ " failed: " ++ rp_gh_reason(&sent, RP_CALL_LIMIT_MS))
 
     // Every name we sent is on the release, by the API's own listing: an
     // upload that "succeeded" without producing the asset is a loud failure,
@@ -391,3 +445,33 @@ pub fn run_publish_release_asset_action(ctx: ActionCtx) -> i32:
         fs.mkdir_all(output_dir)
         fs.write_text(rp_join(output_dir, ".stamp"), tag ++ "\n")
     0
+
+/// `release-publish-check` (the gate): the two decisions v0.16.1's publish
+/// got wrong on a slow link. A gh call that ran out of time said nothing
+/// (a killed gh has an empty stderr), and an asset already on the release
+/// stopped the rerun that would have finished a cut-off upload.
+pub fn run_release_publish_check_action(ctx: ActionCtx) -> i32:
+    let d = "d51020c53ce0a03872aa80632bf2fef03c0a213089528ee190ef1df71429b6e0"
+    let other = "2de166bf1725d5e54745f46ca6e56127113114d32729c06a397aceafc1f4854c"
+    let rows = ["with-linux-x86_64.sha256 sha256:" ++ other, "with-linux-x86_64 sha256:" ++ d, "install.sh"]
+    var wrong = []
+    if rp_published_state("with-linux-x86_64", d, &rows) != .SameBytes: wrong.push("the same bytes under the same name are the same asset")
+    if rp_published_state("with-linux-x86_64", other, &rows) != .OtherBytes: wrong.push("other bytes under a published name are refused")
+    if rp_published_state("with-linux", d, &rows) != .Absent: wrong.push("a longer name that starts with this one is another asset")
+    if rp_published_state("with-darwin-aarch64", d, &rows) != .Absent: wrong.push("a name the release does not list is absent")
+    if rp_published_state("install.sh", d, &rows) != .OtherBytes: wrong.push("an asset the API gave no digest for is never the same bytes")
+    if rp_published_state("with-linux-x86_64", "", &rows) != .OtherBytes: wrong.push("an asset with no digest of our own is never the same bytes")
+    let killed = ToolProcessResult { rc: 124, stdout: "", stderr: "", timed_out: true }
+    if rp_gh_reason(&killed, RP_CALL_LIMIT_MS) != "no answer within 10 minutes": wrong.push("a gh call that ran out of time says so")
+    let refused = ToolProcessResult { rc: 1, stdout: "", stderr: "HTTP 422: already exists\n", timed_out: false }
+    if rp_gh_reason(&refused, RP_CALL_LIMIT_MS) != "HTTP 422: already exists": wrong.push("a gh call that failed gives gh's words")
+    if RP_UPLOAD_LIMIT_MS < 3600000: wrong.push("an upload's limit ends only a hung one: 650 MB at 0.4 MB/s is half an hour")
+    if wrong.len() > 0: return rp_fail(&ctx, "these rules do not hold: " ++ wrong.join("; "))
+    if ctx.fs().write_text(ctx.output(), "ok\n") != 0: return rp_fail(&ctx, "cannot write " ++ ctx.output())
+    0
+
+pub fn release_publish_check_target() -> Target:
+    var check = target_new(.Action, "release-publish-check", "").output("out/release-publish-check/publish.ok")
+    check.action = run_release_publish_check_action
+    check = check.input("build/release_publish.with").write_scope("out/release-publish-check").allow_parallel()
+    check
