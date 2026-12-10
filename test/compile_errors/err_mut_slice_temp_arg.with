@@ -1,17 +1,13 @@
-//! expect-check-fail: pass a named variable
+//! expect-check-fail: this argument is written in place ([]mut) but its value is a temporary
 
-// #604: a temporary collection cannot back a slice view argument — it would
-// be freed while the callee still uses it.
-
-use std.builtins.print_i32
-fn total(xs: []i32) -> i32:
-    xs[0]
+// #604: a temporary collection cannot back a `[]mut` argument: what the
+// callee writes would die with the temporary at the end of the statement.
+// A read-only `[]T` argument takes one (da_temporary_collection_as_slice_argument).
+fn bump(xs: []mut i32):
+    xs[0] = xs[0] + 1
 
 fn make() -> List[i32]:
-    let v: List[i32] = List.new()
-    v.push(1)
-    v
+    [1]
 
 fn main:
-    let n = total(make())
-    print_i32(n)
+    bump(make())

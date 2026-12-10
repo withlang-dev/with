@@ -1,0 +1,14 @@
+//! expect-check-fail: temporary
+
+// The other half of taking a temporary for a `[]T` argument: a view the
+// callee returns from that argument cannot be bound, because the temporary
+// dies at the end of the statement (§3, D174).
+fn first(xs: []str) -> &str from xs:
+    xs[0]
+
+fn names() -> List[str]:
+    ["a".repeat(40)]
+
+fn main:
+    let v: &str = first(names())
+    print(v)

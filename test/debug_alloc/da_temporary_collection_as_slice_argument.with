@@ -1,0 +1,27 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 6 3 hi 2
+
+// A temporary collection backs a read-only `[]T` argument: it is a statement
+// temporary, alive for the call and freed once at the end of the statement.
+// `total(make())` was refused ("pass a named variable here"), asking for a
+// name the compiler did not need; an array literal was already accepted.
+fn total(xs: []i32) -> i32:
+    var sum = 0
+    for x in xs: sum += x
+    sum
+
+fn make() -> List[i32]:
+    [1, 2, 3]
+
+fn names() -> List[str]:
+    ["a".repeat(40), "b".repeat(40)]
+
+fn count(xs: []str) -> isize: xs.len()
+
+fn bytes() -> List[u8]:
+    [104, 105]
+
+fn main:
+    let n = total(make())
+    let text = str.from_utf8_lossy(bytes())
+    print(f"{n} {make().len()} {text} {count(names())}")
