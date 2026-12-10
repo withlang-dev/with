@@ -1,5 +1,7 @@
 ## Eliminating External Tool Dependencies
 
+> **Finished; archived 2026-12-10.** The build runs no `ar`, `llvm-config`, `git` or host C compiler: archives are written in With, the version and committed-state checks read the repository directly, and C is compiled by `with cc` from the pinned SDK.
+
 ### Principle
 
 The With compiler and build system must be self-sufficient. Every operation — compilation, assembly, archiving, path discovery, version detection — uses either LLVM APIs (already statically linked) or With runtime system calls. No `cc`, no `ar`, no `llvm-config`, no `xcrun`, no `git`.

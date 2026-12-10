@@ -1,5 +1,7 @@
 # zlib Migration Proposal
 
+> **Finished; archived 2026-12-10.** The migrated engine is `std.engines.zlib` and the library module is `std.zlib` (not `std.compress.zlib` as written below): compress, decompress and the gzip forms, with `std.png` and `std.zip` built on it.
+
 Migrate zlib to With using `with migrate`, providing native compression and decompression as `std.compress.zlib`.
 
 ---

@@ -1,5 +1,7 @@
 # UAT plan — `with uat`: scenarios a person writes, a runner every project has
 
+> **Finished; archived 2026-12-10.** `with uat` runs a project's scenarios, `with init` writes one that passes, the compiler's own acceptance scenarios are `uat/*.uat`, and no scenario logic is left in the build layer.
+
 Status: PLAN (2026-09-25; Eric: "if I was gonna write UATs by hand, no AI,
 it'd be with some set of verbs and nouns" … "make sure it's written in a
 way that users can use too … `with init` should set up their project with

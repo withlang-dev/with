@@ -1,5 +1,7 @@
 # D66 retained variadic pairs (#1652): implementation notes
 
+> **Finished; archived 2026-12-10.** D66's retained variadic pairs landed with #1652. The file paths below predate the removal of `lib/facades`.
+
 Execution notes, subordinate to D51, the D66 amendments in the specification
 (§16.2b.5, §16.2b.9) and the decision log. This file grants no
 foreign-library facts.

@@ -1,5 +1,7 @@
 # D21 Mutator Pipeline Implementation Plan
 
+> **Finished; archived 2026-12-10.** The status line below says planned; it is implemented. A pipeline threads the receiver place through unit-returning mutators, `pop` returns an Option, and the behavior and compile-error lanes hold 78 D21 fixtures.
+
 **Status:** Planned, not implemented. Specification §9.5/§9.6 and decision D21
 lead; the compiler, runtime-facing intrinsics, stdlib, and tests are currently
 non-compliant.

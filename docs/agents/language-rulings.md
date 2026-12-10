@@ -108,7 +108,7 @@ byte-copy a non-`Copy` element out of a container.
 **D51 has one canonical, complete source:
 `docs/meetings/Ruling-modeled-C-ownership-effects-conventions-and-foreign-lifetimes.md`.**
 Don't edit, reinterpret, narrow or broaden it; the spec and decision log
-conform to it and `docs/proposals/modeled-c-implementation-plan.md` can't
+conform to it and `docs/completed/modeled-c-implementation-plan.md` can't
 amend it. Its test for every C-interop inference: *what happens if this
 inference is wrong?* Infer silently only what can at worst remove capability
 or reject a valid program (dependency, invalidation, nullable, thread-bound,

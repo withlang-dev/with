@@ -1,5 +1,7 @@
 # Regex Integration Plan
 
+> **Finished; archived 2026-12-10.** Run on v0.16.1: regex literals, `=~` and `!~`, the `$0`, `$1` and `$name` bindings, regex arms in `match`, and the `Regex` API.
+
 ## Summary
 
 Implement regex as a **normal stdlib/prelude type** backed by the existing migrated PCRE2 engine, with **compiler-known syntax** for `/.../flags`, `=~`, `!~`, and regex `match` arms.
