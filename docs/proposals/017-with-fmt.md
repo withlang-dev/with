@@ -1,5 +1,17 @@
 # `with fmt` — Specification
 
+> **Part of v0.17** (Eric, 2026-12-10; `017-plan.md`, the editors track: it
+> is the formatter behind format-on-save). **Largely implemented.** Run on
+> v0.16.1: spacing around operators and after commas and colons, blank-line
+> collapsing, folding a one-expression body onto its header, `--check`
+> (exit 1 when a file would change), `-l`, `--max-width`, `--prefer-brace`,
+> `-w`, and a second run that changes nothing. Not checked: comment
+> alignment (§1.10), trailing commas (§1.9), skipping (§3), the no-argument
+> recursive form with `.withignore`, and the interaction with `with
+> migrate` (§4). One thing seen: an expression inside an f-string
+> interpolation is left as written (`{add(1,2)}`); this document does not
+> say whether that is intended.
+
 > **Status (2026-11-26, Law 13 / D238):** Updated to follow **Law 13**
 > (*Meaning belongs to the compiler; presentation belongs to the formatter*).
 > `with fmt` owns layout and presentation only — configurable, idempotent,
