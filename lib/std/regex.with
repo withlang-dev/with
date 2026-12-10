@@ -22,6 +22,11 @@ use rt.rt_core
 
 
 const REGEX_FLAG_GLOBAL: i32 = 1
+// PCRE2_UTF | PCRE2_UCP. A `str` is UTF-8 (D274), so every pattern matches
+// characters: `.` is one character, classes and case follow Unicode, and a
+// match never begins or ends inside one. Set where the pattern is compiled
+// (regex_compile_code), so no flag asks for it.
+const REGEX_CHARACTER_MODE: i32 = 0x00080000 | 0x00020000
 
 pub type Match {
     pub text: str,
@@ -81,6 +86,16 @@ fn regex_attach_global_state(r: Regex) -> Regex:
     out.global_subject_ptr = (block as i64 + 8) as *mut i64
     out.global_subject_len = (block as i64 + 16) as *mut i64
     out
+
+// Where the search resumes after an empty match at `at`: past the next
+// character, or past the end when there is none (which ends the walk).
+fn regex_after_empty_match(text: &str, at: i32) -> i32:
+    if at as i64 >= text.len():
+        return (text.len() + 1) as i32
+    var next: i64 = at as i64 + 1
+    while next < text.len() and (text[next] & 0xC0) == 0x80:
+        next = next + 1
+    next as i32
 
 fn regex_make_flags(options: i32, flags: i32) -> RegexFlags:
     RegexFlags { options: options, flags: flags, }
@@ -159,7 +174,7 @@ unsafe fn regex_compile_code(pattern: &str, options: i32, err_code: *mut i32, er
     let compiled = pcre2_compile_8(
         c_pattern,
         pattern.len() as u64,
-        options as c_uint,
+        (options | REGEX_CHARACTER_MODE) as c_uint,
         &raw mut raw_err_code,
         &raw mut raw_err_offset,
         &raw mut ccontext
@@ -202,6 +217,8 @@ unsafe fn regex_match_spans_at(code: *const i8, text: &str, start_offset: i32) -
     let spans: List[i32] = []
     if code as i64 == 0 or start_offset < 0 or start_offset as i64 > text.len():
         return spans
+    if (start_offset as i64) < text.len() and (text[start_offset as i64] & 0xC0) == 0x80:
+        panic("regex: start offset inside a UTF-8 character")
     let gcontext = regex_general_context("Regex.captures_at")
     let match_data = regex_match_data(code, gcontext, "Regex.captures_at")
     let rc = unsafe { pcre2_match_8(
@@ -298,9 +315,8 @@ fn regex_compile_flags(flags: &str) -> Result[RegexFlags, RegexError]:
             options = options | 128
         else if flag_byte == 85:
             options = options | 262144
-        else if flag_byte == 117:
-            options = options | 524288 | 131072
-        else:
+        else if flag_byte != 117:
+            // `u` (117) is accepted and sets nothing: REGEX_CHARACTER_MODE.
             return Err(RegexError {
                 code: -1000,
                 offset: i as i32,
@@ -482,10 +498,7 @@ impl Regex:
                 match captures.get(0):
                     Some(found) => {
                         if found.end == found.start:
-                            if found.end >= text.len():
-                                unsafe *global_pos = (text.len() + 1) as i32
-                            else:
-                                unsafe *global_pos = found.end + 1
+                            unsafe *global_pos = regex_after_empty_match(text, found.end)
                         else:
                             unsafe *global_pos = found.end
                         Some(captures)
@@ -520,9 +533,7 @@ impl Regex:
                     let f_end = found.end
                     out.push(found)
                     if f_end == f_start:
-                        if f_end >= text.len():
-                            break
-                        cursor = f_end + 1
+                        cursor = regex_after_empty_match(text, f_end)
                     else:
                         cursor = f_end
                 }
@@ -539,9 +550,7 @@ impl Regex:
                         Some(found) => {
                             out.push(captures)
                             if found.end == found.start:
-                                if found.end >= text.len():
-                                    break
-                                cursor = found.end + 1
+                                cursor = regex_after_empty_match(text, found.end)
                             else:
                                 cursor = found.end
                         }
@@ -632,14 +641,10 @@ impl Regex:
                                 out = out ++ with_str_slice_ref(text, found.end, text.len())
                                 break
                             if found.end == found.start:
-                                if found.end >= text.len():
-                                    cursor = (text.len() + 1) as i32
-                                else:
-                                    var next: i64 = found.start + 1
-                                    while next < text.len() and (text[next] & 0xC0) == 0x80:
-                                        next = next + 1
+                                let next = regex_after_empty_match(text, found.end)
+                                if next as i64 <= text.len():
                                     out = out ++ with_str_slice_ref(text, found.start, next)
-                                    cursor = next as i32
+                                cursor = next
                             else:
                                 cursor = found.end
                         }
@@ -687,14 +692,10 @@ impl Regex:
                         Some(found) => {
                             out = out ++ with_str_slice_ref(text, cursor, found.start) ++ replacement_callback(captures)
                             if found.end == found.start:
-                                if found.end >= text.len():
-                                    cursor = (text.len() + 1) as i32
-                                else:
-                                    var next: i64 = found.start + 1
-                                    while next < text.len() and (text[next] & 0xC0) == 0x80:
-                                        next = next + 1
+                                let next = regex_after_empty_match(text, found.end)
+                                if next as i64 <= text.len():
                                     out = out ++ with_str_slice_ref(text, found.start, next)
-                                    cursor = next as i32
+                                cursor = next
                             else:
                                 cursor = found.end
                         }

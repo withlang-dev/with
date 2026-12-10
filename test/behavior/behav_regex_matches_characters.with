@@ -1,0 +1,36 @@
+//! expect-stdout: dot naïve
+//! expect-stdout: prop naïve
+//! expect-stdout: word naïve
+//! expect-stdout: case É
+//! expect-stdout: compiled naïve
+//! expect-stdout: empty 3 3 3
+//! expect-stdout: replaced -ï-a-
+//! expect-stdout: digit true false
+//! expect-stdout: u naïve
+// A `str` is UTF-8 (D274), so a regular expression matches characters, never
+// bytes. In byte mode `.` did not match `ï` (two bytes), `\p{L}+` ended a
+// match inside it and `$0` panicked ("string slice inside a UTF-8
+// character"), and a walk over empty matches stepped one byte and visited
+// the middle of a character. `u` asked for what the compiler already knew;
+// it is accepted and changes nothing. `(?a)` in the pattern is the ASCII
+// spelling of `\d`, `\w` and `\s`.
+use std.regex
+
+fn main:
+    if "naïve" =~ /na.ve/: print(f"dot {$0}")
+    if "naïve" =~ /\p{L}+/: print(f"prop {$0}")
+    if "naïve" =~ /\w+/: print(f"word {$0}")
+    if "É" =~ /é/i: print(f"case {$0}")
+    let re = Regex.compile("na.ve") ?? panic("compile")
+    match re.find("naïve"):
+        Some(m) => print(f"compiled {m.text}")
+        None => print("compiled: no match")
+    let star = Regex.compile("x*") ?? panic("compile")
+    var walked = 0
+    while "ïa" =~ /x*/g:
+        walked += 1
+        if walked > 10: break
+    print(f"empty {star.find_all("ïa").len()} {star.captures_all("ïa").len()} {walked}")
+    print(f"replaced {star.replace_all("ïa", "-")}")
+    print(f"digit {"٣" =~ /\d/} {"٣" =~ /(?a)\d/}")
+    if "naïve" =~ /na.ve/u: print(f"u {$0}")
