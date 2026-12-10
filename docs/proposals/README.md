@@ -23,7 +23,6 @@ finished phase is archived in [docs/completed](../completed).
 - [Claims for a migrated engine: implementation plan](claims.md)
 - [i128/u128 End-to-End Implementation Plan (#914)](i128.md)
 - [The WebAssembly target](wasm-target.md)
-- [Fiber Backend: minicoro Convergence Port](async-proposal.md)
 - [State Machine Async — Specification & Implementation Notes](state_machine_async.md)
 - [Implementation Plan: mutability](mutability-impl.md)
 - [`with fmt` — Specification](with-fmt.md)
