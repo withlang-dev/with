@@ -51,10 +51,10 @@ with-llvm-sdk-22.1.6-windows-x86_64.tar.gz=e04dcacaa8f63e152a818058c7a99992d551d
 with-llvm-sdk-22.1.6-windows-x86_64.tar.gz.sha256=68d177c8eca292126e0f7c79460e5f809c91262a7a43ca36de0e9ffb16800f43
 with-llvm-sdk-22.1.6-windows-x86_64.tar.gz.manifest=7e13aacfae941f97c32aa7f80aecf20825a55e50020b802b9653b35b926b34fb
 
-with-llvm-sdk-22.1.6-windows-aarch64.tar.gz.version=sdk-windows-aarch64
-with-llvm-sdk-22.1.6-windows-aarch64.tar.gz=f137ee12d0f55348da94e5e55b4ee43ef60e4a1788f23156f93f9d4f645454ee
-with-llvm-sdk-22.1.6-windows-aarch64.tar.gz.sha256=950a902a7125995a65f6cb4fb4c8b90fa28a06a67645d86acb5eba2047e1cc54
-with-llvm-sdk-22.1.6-windows-aarch64.tar.gz.manifest=6ac1fe02b5225d329019f0d5536d1587bbccaa482dbb5162531a093effdc7b6b
+with-llvm-sdk-22.1.6-windows-aarch64.tar.gz.version=nightly-sdk-20261210-ac58980d029d
+with-llvm-sdk-22.1.6-windows-aarch64.tar.gz=12014727b66e70b548f98880092d8476765b0217f4511916ea31fb1a2249d191
+with-llvm-sdk-22.1.6-windows-aarch64.tar.gz.sha256=1d69a1099f0d47a30c45a5b9b890827e22d7ee229bbc19515a1cc91d0b4828cd
+with-llvm-sdk-22.1.6-windows-aarch64.tar.gz.manifest=857232ff6b8fc7c658de3dadc0e7750b03d8dc908b9133f63a7be86951ffc41f
 
 # The v0.15.1 .tar.zst SDKs are the bootstrap inputs sdk-release.yml and the
 # windows legs read.
