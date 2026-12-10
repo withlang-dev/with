@@ -7416,7 +7416,11 @@ impl MirBuilder:
             // borrowing use (the derived `eq` of `none == None`, #2946)
             // reads it from a statement temp.
             let names_variant = sema.variant_lookup.contains(if sema.comp_resolved.contains(node): sema.comp_resolved.get(node).unwrap() else: sym)
-            if magic_kind != 0 or names_variant:
+            // A function's name is a value as well: lent to a `&fn(...)`
+            // parameter (`apply(twice)`), it is read from a statement temp.
+            let ident_ty = expr_type(node)
+            let names_fn = ident_ty != 0 and sema.get_type_kind(sema.resolve_alias(ident_ty as TypeId)) == TypeKind.TY_FN
+            if magic_kind != 0 or names_variant or names_fn:
                 let op = if magic_kind != 0: lower_magic_ident(magic_kind, node) else: lower_expr(node)
                 let ty = expr_type(node)
                 let tmp = new_temp(ty)
