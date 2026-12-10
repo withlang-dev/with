@@ -1,5 +1,14 @@
 # `c_import` of `steam_api_flat.h`: The Minimum
 
+> **Finished; archived 2026-12-10.** Every stage landed. `c_import` takes
+> `lang: "c++"`; the fixtures this plan names exist (`behav_c_import_cxx_flat`,
+> `behav_c_import_language_modes`, `behav_c_import_lang_cache_entries` and the
+> `err_c_import_cxx_*` refusals); `[link] rpath` is read from `with.toml`
+> (§5, with `link_rpath_args_test`); and the wording of §6 is in the
+> specification at §16.1, word for word, so its heading "not yet in the
+> spec" no longer holds. Stage 3, the acceptance against Valve's SDK, was
+> out of tree by design: WIPE runs on Steam through it (Eric).
+
 ## Scope
 
 This is the smallest change that lets `c_import` read Valve's

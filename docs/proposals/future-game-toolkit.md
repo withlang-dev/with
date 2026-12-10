@@ -344,6 +344,22 @@ Console backends, one at a time: `platform.xbox`, `platform.switch`,
 `platform.ps5`. Each is its own plan, begins with vendor access, and
 replaces the drawing module of §2 rule 4 for its renderer. Then mobile.
 
+### What the v0.17 plan said
+
+This toolkit was in the v0.17 plan until 2026-12-10, when Eric moved it
+after that release. The plan's own summary of it, kept for what it adds
+(bundling, the Steam runtime check, the wording for consoles):
+
+WIPE already proves the stack: raylib for rendering and audio, SDL3 for controllers, both through `with get`. The package turns what WIPE wrote for itself into something every game starts from:
+
+- **Facades** where every GPU and audio handle is an owned resource whose drop unloads it (textures, sounds, shaders, render targets), and SDL3 gamepad input.
+- **A fixed-timestep loop** helper, asset paths resolved from the executable's directory, and save files written atomically with a backup (both already in WIPE).
+- **Packaging:** `with build --bundle` produces a macOS `.app`, a Windows executable with its icon and assets, and a Linux tarball.
+- **Steam Deck** is the Linux x86\_64 build running in Steam's Linux runtime; which runtime and its glibc version should be checked against With's glibc 2.28 floor. Steamworks comes through its flat C API facade, as already planned.
+- **Acceptance:** WIPE ported onto the package and shipped as a Steam playtest or demo built by a tagged release compiler.
+
+**Consoles (stretch):** "not blocked" rather than "supported". Switch, Xbox and PlayStation SDKs are under NDA, cannot be redistributed and cannot appear in public CI. The deliverable is that `--target` accepts a private sysroot and SDK path, and nothing in the toolchain assumes a public platform, so a licensed studio can port. Say exactly that on the release page.
+
 ## 6. Acceptance
 
 - `with init demo --type game --template basic --platforms pc,mac,linux,steam-deck --store steam --org com.example --yes` produces a project that builds and passes its tests on Mac, Linux and Windows without further input.

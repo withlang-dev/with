@@ -1,5 +1,12 @@
 # Impossible With One-Liners
 
+> **Finished; archived 2026-12-10.** No recipe is impossible any more. The
+> HTML entity codec landed (#673). The listener functions are real (#658,
+> closed 2026-07-17): the web-server recipe was run on v0.16.1, serving a
+> file with 200 and a missing one with 404. The same day `serve` and
+> `serve_dir` landed in `std.http.server` (#3887), and the recipe in
+> `with_oneliners.md` is one call.
+
 This document groups the `IMPOSSIBLE_ONELINER` entries in
 [`with_oneliners.md`](with_oneliners.md) by the capability that is missing
 today. “Impossible” means there is no working, reusable With API from which to

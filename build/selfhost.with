@@ -1612,7 +1612,7 @@ pub fn run_cli_selfhost_one_liner_action(ctx: ActionCtx) -> i32:
     rc = bs_expect_cli_success_exact(ctx, compiler_path, "implicit-run-forwards-driver-flags", args, "-n\n5")
     if rc != 0: return rc
 
-    // sed/awk/coreutils/jq parity (017-oneliners-improve.md, 2026-09-03):
+    // sed/awk/coreutils/jq parity (the 2026-09-03 parity audit; its issues #957-#961 are closed):
     // every idiom that works today stays working. The rows that do not
     // are #957–#961; each joins here when its gap closes.
     let parity_in = "alpha 10 x\nbeta  20 y\ngamma 30 x\nSTART\ndelta 40 y\nEND\nalpha 10 x\n"

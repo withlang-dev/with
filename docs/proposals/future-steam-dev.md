@@ -17,7 +17,7 @@ Ethernet through a USB-C hub (§3.4). The bar is that this feels effortless:
 one tap on the Deck to pair, no passwords, no BIOS, no Desktop Mode.
 
 This is the development loop around the game toolkit
-(`docs/proposals/017-game-toolkit.md`), the part that Milestone 4 of that plan
+(`docs/proposals/future-game-toolkit.md`), the part that Milestone 4 of that plan
 ("the Deck, end to end") needs every day and that no native language
 ships. Valve's SteamOS Devkit Client covers pairing and upload for
 engines that integrate it; it has no notion of a With build, a With
@@ -607,7 +607,7 @@ each a private backend implementing the same four verbs.
 
 ## 12. References
 
-- `docs/proposals/017-game-toolkit.md`: the `game` package, `game.record`,
+- `docs/proposals/future-game-toolkit.md`: the `game` package, `game.record`,
   `game.package`, the `Platform` seam this plan's device seam mirrors.
 - WIPE: SURVIVAL `docs/steam-and-steam-deck-support.md` §8 (the Linux build)
   and §9 (the Verified checklist).

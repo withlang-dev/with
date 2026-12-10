@@ -473,7 +473,7 @@ with build :install-user  # install to ~/.local/bin/with
 
 Architecture, testing and debugging are in [CONTRIBUTING.md](CONTRIBUTING.md);
 editor setup for VS Code, Neovim, Vim, Emacs, Zed and Helix is in
-[docs/proposals/017-editor-support.md](docs/proposals/017-editor-support.md).
+[docs/toolchain/editor-support.md](docs/toolchain/editor-support.md).
 
 ## License
 

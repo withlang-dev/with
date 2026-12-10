@@ -1,103 +1,84 @@
-# Structural Types and Anonymous Struct Literals
+# Anonymous Records and Structural Types
 
-**Status:** Proposal, not started; part of v0.17 (Eric, 2026-12-10; see `017-plan.md`).  
-**Checked 2026-12-10 on v0.16.1:** none of it is implemented. A brace literal with no type name is a parse error, there is no `to_json` or `from_json`, and neither the spec nor the decision log mentions it.  
-**Written against:** specification v6.6. The spec is now v7.103. Before this is briefed, its `struct` and `type` split, its field-mutability rules and its list of derived traits need re-reading against D95 (structural types derive: tuples, arrays, `Option`), D120 (a struct of values is a value), D172 (declared mutation) and the trait work of v0.16.1 (associated types, `IntoIter`, `FromIter`).
+**Status:** Proposal, not started; part of v0.17 (`017-plan.md`, the language track).
+**Revision:** 2026-12-10. Replaces the text written against specification v6.6. The design was revised in discussion between Eric and his reviewers that day; this copy is the maintained one.
+
+**Checked on v0.16.1 (2026-12-10), by running:**
+
+- None of this is implemented. A brace literal with no type name is a parse error.
+- `struct` is not a keyword. `type Name { … }` is nominal: two types with the same fields are refused for each other.
+- `type Id = i64` is a transparent alias. There are 751 aliases of this form in the standard library and the compiler.
+- Tuples are the only structural type that holds several values.
+- Braces open a body or a block and nothing else. The map literal is `["a": 1]` and the map comprehension is `[k: v for k in …]`.
+- Field shorthand works on declared types: `P { x, y }`.
+- `extend i64:` adds a method. `extend Id:` on an alias is accepted and the method is then missing (a bug). `extend (f64, f64):` and `impl Trait for (f64, f64)` are parse errors.
+- A recursive alias, `type Node = (i64, Option[Box[Node]])`, crashes the compiler (a bug).
+- Reading JSON today panics on a wrong kind of value, a missing field and a malformed document. An integer above 2^53 is read back exactly.
+
+## What is ruled and what is proposed
+
+**Ruled (Eric, 2026-12-10).** These are directions. The specification's words are still to be written and blessed. Rulings 1 and 2 are Eric's own. The rest he ruled in one sentence, "I bless the points on which you both agree", meaning his reviewers and the agent who checked the design against the compiler. Rulings 3, 4 and 5 were put to him by name. Rulings 6, 8, 9, 10 and 11 were agreed in that discussion and fall under the sentence. Ruling 7 was confirmed, and rulings 12 to 18 made, in his rulings of the same day.
+
+1. There is no `struct` keyword.
+2. `type Point = { x: f64, y: f64 }` is legal. It is the alias form that exists, pointed at a shape. `type Point { … }` keeps its nominal meaning.
+3. A brace literal builds a declared type when one is expected.
+4. A shape behind a reference in a parameter is an implicit generic.
+5. A field of a literal that nothing has constrained takes its type from the binding's uses, as D93 rules for collection literals.
+6. Width applies at every site that demands a type and never inside a container.
+7. A shape or a tuple may implement a trait its author owns and may be extended; both are made true for tuples and shapes together.
+8. A recursive alias is refused. A declared type is how a recursive record is written.
+9. A mismatch between a shape and a declared type says which is which, and `impl` on an alias of a shape says to remove the `=`.
+10. A shape's layout is by alignment and then by name. A shape has no C layout.
+11. Reading typed JSON returns a `Result`.
+
+12. The brace table below: a record needs a colon or a comma; a brace holding one bare name is a block; the one-name form stays valid in a pattern.
+13. A shape may be written as a generic bound, `[T: { name: str }]`. A shape behind a reference in a parameter is shorthand for it with an unnamed type parameter.
+14. Duplicate keys in a JSON object: the last one wins; `from_json_strict` reports a duplicate as an error with its path.
+15. An integer too large for `i64` is preserved on read, never rounded and never rejected. `Json` has a variant holding the exact digits. Reading it into a typed field reads the digits into the target type exactly, or is an error. Arithmetic on the preserved form is an error, not a conversion.
+16. A declared type serializes in declaration order. A shape serializes in field-name order, not in layout order.
+17. The existing accessors change with the new path: none panics on the content of a document. A wrong kind is an error and a missing key is null.
+18. `std.json`'s owned value is the public enum with `Int(i64)` and `Float(f64)` and the variant of ruling 15: a deliberate exception to the sourcing rule (D37).
+
+The first phase does not wait on rulings 14 to 18.
+
+**For Eric: two facts found while writing the specification's words.**
+
+- **`type UserId = distinct i64` exists** (§4.5) and makes a new type with `=`. The rule "`=` names a type that already exists; braces without `=` make a new one" is therefore true of every alias except this one, where the word `distinct` is what makes the new type. The words below say it that way. `type Meters = distinct { v: f64 }` would then be a declared-like type over a shape; whether that is allowed is not ruled.
+- **`{ base with field: value }` exists** (§4.3, record update). It is a third thing a brace opens in an expression today, beside a body and a block. It does not collide with the ruled table, because its second token is `with`, and it is added to the table as a row. It also works on a shape with no new rule.
 
 ## Summary
 
-This proposal introduces **structural types** to With: anonymous struct types that are identified by the shape of their fields rather than by a declared name. The feature adds:
-
-1. **Anonymous struct literals** — JavaScript-style inline syntax (`{ name: "Alice", age: 30 }`) that produces a statically-typed, zero-cost struct value.
-2. **Anonymous struct types in signatures** — functions can accept parameters typed by shape alone, without requiring a declared struct.
-3. **Structural type aliases** — the existing `type Foo { ... }` form gains structural semantics, making it distinct from nominal `struct Foo { ... }`.
-4. **Width subtyping** — values with more fields can be passed where values with fewer fields are expected.
-5. **Auto-derived standard traits** — `Eq`, `Hash`, `Clone`, `ToString`, `Serializable`, `Deserializable` are automatically implemented for anonymous struct types whose fields support them.
-6. **Typed JSON interop** — as a direct consequence of auto-derived serialization, `to_json` and `from_json` work on any serializable type, including anonymous structs, with a dynamic `Json` value type as an escape hatch.
-
-The combined effect is JavaScript-like ergonomics for structured data with full static typing, zero runtime cost, and compile-time error checking.
-
-## Motivation
-
-With targets users who want the ergonomics of Python and Kotlin with the performance of C. The most visible ergonomic gap in the current language is the creation of structured data: every struct used anywhere in a program must be declared upfront with a name. This creates friction at every use site where the data is transient, one-off, or simply doesn't warrant a permanent named type.
-
-Consider a common JavaScript pattern:
-
-```javascript
-const payload = {
-    user: { name: "Alice", age: 30 },
-    action: "create",
-    metadata: { source: "web", retries: 3 },
-};
-```
-
-The equivalent in current With requires declaring three struct types before writing any logic. This is the dominant reason users coming from dynamic languages find systems languages uncomfortable, and it is not a necessary consequence of static typing. TypeScript, Crystal, Scala 3, and Dart all offer structural type inference that closes this gap.
-
-Structural types are the mechanism. Anonymous struct literals are the user-facing syntax. JSON interop is the most immediate concrete benefit, because structural types map cleanly to JSON's shape-based model.
-
-### Goals
-
-- Users can write structured data inline with JavaScript-like syntax
-- The resulting types participate in the type system as first-class structural types
-- Typos and field mismatches are compile errors; no runtime type checking
-- The runtime representation is identical to named structs; zero overhead
-- Serialization and deserialization to/from JSON are ergonomic for the common case
-- A dynamic escape hatch exists for genuinely unknown-shape data
-
-### Non-goals
-
-- Python-style runtime field addition or deletion
-- JavaScript-style implicit type coercion
-- First-class support for deeply irregular JSON (handled by the escape hatch)
-- Preservation of field order in serialization (implementation-defined)
-- Bounded structural generics (may be added in a future revision)
-
-## Core Concept: Structural vs Nominal Types
-
-With currently has one mechanism for naming a set of fields: `struct Foo { ... }`. This proposal introduces a distinct mechanism: the structural type. Both mechanisms can be used to describe the same fields, but they differ in identity and intent.
-
-**Nominal types (`struct Foo { ... }`):** Each declaration creates a unique type identity. Two named structs with identical fields are *different* types. Named structs may have `impl` blocks and participate in user-defined trait implementations.
-
-**Structural types (anonymous or via `type Foo { ... }`):** The type is identified by its fields alone. Two structural types with the same fields are the *same* type. Structural types do not accept `impl` blocks and cannot participate in user-defined trait implementations.
-
-The rule for users:
-
-> Use `type Foo { ... }` when you want a convenient name for a shape.  
-> Use `struct Foo { ... }` when you want the type system to enforce a boundary.
-
-This distinction matters most at security or domain boundaries:
-
-```with
-struct Password:
-    hash: str
-    salt: str
-
-struct Login:
-    hash: str
-    salt: str
-
-fn authenticate(p: Password) -> Result[Session, AuthError]:
-    // ...
-
-let login = Login { hash: "...", salt: "..." }
-authenticate(login)  // error: Login is not Password
-```
-
-Nominal distinctness prevents the mistake. Under structural typing, this would compile (both have the same fields). Users choose the mechanism based on whether the type represents *this shape of data* or *this particular concept*.
-
-## Anonymous Struct Literals
-
-### Syntax
-
-An anonymous struct literal is a brace-delimited sequence of `identifier: expression` pairs:
+This proposal lets a program write structured data inline, without declaring a type first:
 
 ```with
 let user = { name: "Alice", age: 30 }
 ```
 
-Keys are bare identifiers, not string literals. This matches the JavaScript shorthand form and simplifies parsing. For keys that are not valid With identifiers, users must use a `HashMap[str, V]` explicitly.
+The value is statically typed. Its type is a **shape**: a record identified by its field names and field types, not by a declared name.
 
-Nested literals are supported:
+The proposal adds:
+
+1. **Anonymous record literals**, `{ name: "Alice", age: 30 }`.
+2. **Shapes as types**, usable anywhere a type is written, including function signatures.
+3. **Width**: a record with more fields can be given where a shape with fewer is expected.
+4. **Derived traits** for shapes, by the rule tuples already follow.
+5. **Typed JSON**: `to_json` and `from_json` for any type whose parts can be serialized.
+
+It adds no keyword. `type` keeps both meanings it has today.
+
+## Motivation
+
+The most visible gap in everyday With is creating structured data. Every record must be declared and named before it is used, even when it is built once and consumed on the next line. A JavaScript programmer writes:
+
+```javascript
+const server = {
+    host: "localhost",
+    port: 8080,
+    tls: { enabled: true, cert_path: "/etc/cert.pem" },
+};
+```
+
+Today the same thing in With needs two type declarations before any logic. The field names and the types of the values are all in the literal.
 
 ```with
 let server = {
@@ -107,545 +88,455 @@ let server = {
 }
 ```
 
-Trailing commas are permitted.
+### Goals
 
-### Types Produced
+- Structured data can be written inline.
+- The result is an ordinary static type. A misspelled field is a compile error.
+- No boxing, no heap allocation, no runtime type information.
+- JSON reads and writes typed values without boilerplate.
 
-An anonymous struct literal produces an anonymous structural type determined by its field names and their inferred types:
+### Non-goals
+
+- Adding or removing fields at run time.
+- Implicit conversion between two declared types with the same fields.
+- Keys that are not identifiers. Those belong in a `HashMap[str, V]`.
+
+## The model: one keyword, two forms, and identity
+
+With has one keyword for record types, and it stays that way.
 
 ```with
-let a = { x: 1, y: 2 }        // type: { x: i32, y: i32 }
-let b = { y: 4, x: 3 }        // same type as a (field order is irrelevant)
-let c = { x: 1, z: 2 }        // different type (different field names)
+type Point { x: f64, y: f64 }      // declares a new type
+type Coord = { x: f64, y: f64 }    // names a type that already exists
 ```
 
-Two anonymous struct types are the same type if and only if they have the same set of field names with the same field types, regardless of declaration order.
+**`type Point { … }` declares a type.** This is today's meaning, unchanged. `Point` has its own identity. Another type with the same fields is a different type.
 
-### Inline Types in Signatures
+**`type Coord = { … }` is an alias.** This is today's alias form, the one in `type Id = i64`. The right side is a type that already exists, here a shape. `Coord` and `{ x: f64, y: f64 }` are the same type, and two aliases of the same shape are the same type.
 
-Anonymous struct types may appear directly in function signatures:
+The `=` means what it means everywhere else: the name on the left stands for the thing on the right. Braces without `=` mean a new thing is being made.
+
+### What identity is for
+
+The difference between the two forms is whether the type has an identity of its own. Four things require one, so they require the declared form:
+
+| Needs a declared type | Why |
+|---|---|
+| Private fields and invariants | If anyone may write the fields, nothing can promise what they contain. `str` could not promise valid UTF-8. |
+| A custom `Drop` | A destructor attached to a shape would attach to every record with those fields. |
+| Implementing a trait the author does not own | Two packages could implement it differently for the same shape, and nothing could choose. |
+| Staying distinct from a look-alike | `UserId` and `OrderId` have the same fields and must not mix. |
+
+Everything else a shape can do. It can have extension methods, it can implement a trait in that trait's own package, and it can hold resources in its fields. See *Methods and traits*.
+
+Recursion is the one further limit, and it is a choice, not a necessity: a recursive alias is refused (ruling 8). A list node is a declared type.
+
+### Choosing
+
+> Write a shape when the data is just its fields.
+> Declare a type when the name means something the fields do not say.
 
 ```with
-fn greet(u: { name: str }) -> str:
-    f"hello {u.name}"
+type Password { hash: str, salt: str }
+type Login    { hash: str, salt: str }
 
-greet({ name: "Alice" })
+fn authenticate(p: Password) -> Result[Session, AuthError]: …
+
+let login = Login { hash: h, salt: s }
+authenticate(login)      // error: Login is not Password
 ```
 
-This is the usage pattern that turns "shape" into a first-class type: functions can depend on structure without introducing a shared named type. Any value with at least the specified fields can be passed (see *Structural Subtyping*).
+### Two diagnostics the split depends on
 
-### Structural Type Aliases
+One character separates the two forms, so the messages carry the weight.
 
-The `type Foo { ... }` form names a structural type:
+- `impl` or a custom `Drop` on an alias of a shape: "`Coord` is an alias for a shape and cannot have this; remove the `=` to declare a type."
+- A declared type given where a different declared type is expected, when their fields match: the message says both are declared types, that declared types do not convert, and names the alias form for data that should be interchangeable.
+
+## Anonymous record literals
+
+### Syntax
+
+A record literal is a brace-delimited list of fields. A field is `identifier: expression`, or a bare identifier standing for `identifier: identifier`, as declared types already allow. A trailing comma is allowed. Literals nest.
+
+```with
+let user = { name: "Alice", age: 30 }
+let p = { x, y }
+```
+
+A brace holding one bare name and nothing else is a block, not a one-field record (see the brace table). That record is written `{ x: x }`.
+
+### The type of a literal
+
+A literal has the shape made of its field names and the types of its values.
+
+```with
+let a = { x: 1.0, y: 2.0 }     // { x: f64, y: f64 }
+let b = { y: 4.0, x: 3.0 }     // the same type: field order does not matter
+let c = { x: 1.0, z: 2.0 }     // a different type: different field names
+```
+
+Two shapes are the same type exactly when they have the same field names with the same field types.
+
+**A field nothing has constrained (ruling 5).** A number literal has no width of its own. The field's type comes from how the binding is used, as a collection literal's element type does under D93:
+
+```with
+fn older(u: { name: str, age: i64 }) -> bool: u.age > 40
+
+let u = { name: "Alice", age: 30 }
+older(u)                 // age is i64, from this use
+```
+
+Two uses that disagree are an error at the second, naming both. A field no use constrains takes the default an unconstrained literal already has. This is one rule for literals, not a second rule for records.
+
+### A literal takes a declared type from context (ruling 3)
+
+When a declared type is expected, a brace literal builds that type. The name does not need repeating.
 
 ```with
 type Point { x: f64, y: f64 }
 
-fn distance(p: Point) -> f64:
-    sqrt(p.x * p.x + p.y * p.y)
+fn distance(p: Point) -> f64: …
 
-distance({ x: 3.0, y: 4.0 })  // OK; anonymous literal matches Point structurally
+distance({ x: 3.0, y: 4.0 })          // builds a Point
+let origin: Point = { x: 0.0, y: 0.0 }
 ```
 
-The alias is transparent. `Point` and `{ x: f64, y: f64 }` are interchangeable everywhere in the type system. Two `type` declarations with identical fields refer to the same structural type.
+This is a literal typed by what is expected, as `[]`, a number literal and a variant shorthand already are. It is not a conversion between types. A variable of type `Login` still cannot be passed as a `Password`, and a type with private fields still cannot be built outside its module. `Point { x: 3.0, y: 4.0 }` remains valid.
 
-**Empty type aliases (`type Foo { }`) are not supported.** A structural type with no fields has no useful content. Users who want a marker with no data should declare a named struct: `struct Foo`.
+### Shapes in signatures
 
-### Field Access and Mutability
-
-Fields are accessed with dot syntax, identical to named structs:
+A shape can be written directly as a parameter or return type.
 
 ```with
-let user = { name: "Alice", age: 30 }
-print(user.name)       // "Alice"
-print(user.age + 1)    // 31
-print(user.nmae)       // error: no field 'nmae' on { name: str, age: i32 }
+fn greet(u: { name: str }) -> str: f"hello {u.name}"
+
+greet({ name: "Alice" })
+
+fn fetch_user(id: i64) -> Result[{ name: str, email: str }, HttpError]: …
 ```
 
-Mutability follows existing With rules:
+### Field access and mutation
+
+Fields are read with a dot. Mutation follows the existing rules for any record: a `var` binding may assign to a field, a `let` binding may not.
 
 ```with
 var user = { name: "Alice", age: 30 }
-user.age = 31                       // OK
-user = { name: "Bob", age: 25 }     // OK, same type
-
-let user2 = { name: "Alice", age: 30 }
-user2.age = 31                      // error: cannot assign to field of immutable binding
+user.age = 31
+print(user.nmae)     // error: no field 'nmae' on { name: str, age: … }
 ```
 
-### Structural Subtyping
+### Patterns
 
-Width subtyping is supported: a struct with additional fields is assignable where fewer fields are expected.
-
-```with
-fn print_name(u: { name: str }):
-    print(u.name)
-
-print_name({ name: "Alice" })              // OK; exact match
-print_name({ name: "Bob", age: 30 })       // OK; extra field ignored
-```
-
-Width subtyping applies to anonymous struct types and structural `type` aliases. It does **not** apply to nominal `struct` types — those require exact type match.
-
-Depth subtyping is not supported in the initial specification. A field of type `{ x: i32 }` does not accept a value of type `{ x: i32, y: i32 }`; exact type match is required at nested positions. This avoids variance complexity and may be relaxed in a future revision based on usage.
-
-### Cross-Module Identity
-
-Structural types are interned globally across modules. Two modules that independently produce literals of the same shape receive the same TypeId, enabling interoperation without shared declarations.
-
-A consequence: **adding a field to an anonymous struct return type is source-compatible** for callers that use width subtyping. Removing or renaming fields is breaking. This is a significant ergonomic win for evolving APIs.
-
-### Construction Rules
-
-All fields must be specified in anonymous literals:
-
-```with
-let p: { x: i32, y: i32 } = { x: 1 }  // error: missing field 'y'
-```
-
-Fields with default values may be omitted, but only when the target type is a named struct or type alias with declared defaults:
-
-```with
-type Config { host: str = "localhost", port: i32 = 8080 }
-let c: Config = {}  // uses defaults
-```
-
-Default values are not specifiable in anonymous struct literals directly.
-
-### Pattern Matching
-
-Anonymous struct types support destructuring:
+Shapes destructure and match like other records. In a pattern a brace can only open a record, so the one-name form is allowed there: `let { x } = point` binds `x`. The rule that a record needs a `:` or a `,` is about expressions, where `{ x }` already means a block.
 
 ```with
 let { x, y } = get_point()
+let { name, .. } = user
 
 match pt:
-    { x: 0, y: 0 } => "origin"
-    { x, y: 0 } => f"on x-axis at {x}"
-    _ => "other"
-
-let { name, .. } = user   // partial destructuring
+    { x: 0.0, y: 0.0 } => "origin"
+    { x, y: 0.0 }      => f"on the x axis at {x}"
+    _                  => "elsewhere"
 ```
 
-### Representation
+### All fields are required
 
-An anonymous struct literal compiles to a stack-allocated record with fields in alphabetical order. No heap allocation, no boxing, no runtime type information beyond what is required for auto-derived traits. Performance is identical to a hand-declared named struct with the same fields.
+A literal for a shape must give every field. Where a declared type gives defaults for its fields, a literal typed by that declared type may omit them.
 
-Alphabetical ordering is a deterministic canonicalization. It ensures two anonymous struct types with the same fields have the same layout regardless of source order. Users who need a specific layout order must use a named struct.
+## A shape is a tuple with named fields
 
-## Empty Structs and Marker Types
+With already has one structural type that holds several values: the tuple. A shape is defined as the same thing with names in place of positions. Shapes then inherit rules that exist and are tested:
 
-Three rules govern "empty" cases:
+- **Derived traits.** A shape gets what a tuple of the same component types gets under D95 and D96: equality, use as a key, and the observing traits its parts have. This document does not restate the list, so it cannot drift from the tuple rule.
+- **Values and resources.** A shape whose fields are all values is a value (D120). A shape with a resource field owns that resource and drops it when the shape is dropped.
+- **Views.** The componentwise rules for tuples apply to shapes: demand conversion (§3.8, D139), unannotated bindings (D179) and `Materialized[T]` (§3.8b). A `{ name: &str, file: &File }` behaves as `(&str, &File)` does.
+- **Coherence.** A shape is non-nominal for the orphan rule (§11.4), as a tuple is.
 
-**`{}` in expression position is always an empty block.** Not an empty struct, not an empty HashMap. Users who want an empty HashMap write `HashMap.new()`.
+Where a tuple rule and this document disagree, the tuple rule wins and the document is wrong.
 
-**Empty type aliases (`type Foo { }`) are not permitted.** Structural types with no fields have no useful content.
+## Width
 
-**Empty named structs (`struct Foo`) are permitted and create marker types.** Nominal identity is the only reason to declare a type with no fields; only `struct` provides it.
+A record with more fields may be given where a shape with fewer is expected. The source may be an anonymous record or a declared type.
 
 ```with
-// Marker / signal types:
-struct Ready
-struct Done
+fn print_name(u: { name: str }): print(u.name)
 
-impl Event for Done:
-    fn name(self: &Self) -> str:
-        "done"
+print_name({ name: "Alice" })
+print_name({ name: "Bob", age: 30 })
 
-let d = Done {}
+type User { name: str, age: i64, email: str }
+print_name(user)                       // a User has a name
 ```
 
-## Auto-Derived Traits
-
-Anonymous struct types automatically derive a fixed set of traits, provided their fields' types also implement those traits:
-
-- `Eq` — structural equality; two values are equal iff all corresponding fields are equal
-- `Hash` — derived from field values in canonical order
-- `Clone` — field-by-field clone
-- `ToString` — produces a representation like `"{field: value, ...}"`
-- `Serializable` / `Deserializable` — enables JSON interop (see *JSON Interop*)
-
-User-defined traits are **not** auto-derived. Structural types cannot have custom trait implementations; users who need custom behavior must declare a named struct.
-
-This design is analogous to Rust's `#[derive(...)]` but automatic. The auto-derived set is exactly the traits whose implementation can be mechanically determined from structure. Traits requiring user logic cannot be mechanically derived and therefore require nominal types.
-
-## Impl Blocks and Coherence
-
-Structural types (anonymous and `type`-aliased) **cannot** have `impl` blocks. This avoids the coherence problem: if two modules both implemented the same trait for the same shape, there would be no principled way to choose between them.
-
-Users who want methods or custom trait implementations declare a named struct:
+**Where it applies (ruling 6).** At every site that demands a type and is given a value: an argument, an annotated binding, a return, a field initializer. A wider value written into a narrower field is width like any other, and works by building the field's shape:
 
 ```with
-// Not allowed:
-impl ToString for { name: str }:
-    // ...
+type Line { start: { x: f64, y: f64 }, label: str }
 
-// Use a named struct instead:
-struct NamedThing:
-    name: str
-
-impl ToString for NamedThing:
-    // ...
+let p = { x: 1.0, y: 2.0, z: 3.0 }
+let l = Line { start: p, label: "a" }     // start is built from p's x and y
 ```
 
-## Generics
+**Where it does not: inside another type.** Width converts a value at a demand site. It never makes one type equal to another. A `List[{ name: str, age: i64 }]` is not a `List[{ name: str }]`, and an `Option` or a tuple component is not narrowed either. The same holds for a record whose field has a wider type: `{ start: { x: f64, y: f64, z: f64 } }` is not a `{ start: { x: f64, y: f64 } }`. This is what "no depth" means: the outer record's own fields are matched by name, and each field's type must then be the same type.
 
-Structural types participate as type arguments in generic code:
+**Only fields the caller can see count.** A declared type satisfies a shape through its fields that are visible where the conversion is written. A `User` whose `name` is private satisfies `{ name: str }` inside its own module and is refused outside it, with a message that says the field exists and is private.
+
+**By value.** The callee's shape is built from the named fields. When those fields are values, building it only reads the source, and the source stays usable. When a record is consumed, its other fields are dropped as for any consumed value. The cost is the copy of the named fields; it is fixed by the type and involves no allocation.
+
+**Through a reference (ruling 4).** `fn f(u: &{ name: str })` cannot be satisfied by copying, and a wider record does not have the narrower one's layout. A shape behind a reference in a parameter is therefore an implicit generic bound: the function is compiled once for each record type it is called with, reads the field where that type keeps it, and costs nothing at run time. What follows from that, and has to be said in the specification:
+
+- **Function values.** Such a function has no single address. Used as a value, it is instantiated at the record type the expected function type names, as any generic function is; with no record type known there, it is refused.
+- **Across packages.** Its body crosses a package boundary the way a generic function's does, in the interface.
+- **Exported to C.** Refused: a foreign caller has no record type to instantiate it with.
+- **Trait methods.** It follows the rule for a generic method, including where that rule excludes a method from `dyn`.
+- **Code size.** One copy per record type it is called with. Passing the narrowed shape by value is the way to share one.
+
+**A `mut` parameter of shape type** is compiled the same way, for the same reason: a copy would lose what the callee writes.
+
+**A reference anywhere else.** A binding, a field or a return type of `&{ name: str }` cannot be generic. It needs a record of exactly that shape; a wider one is refused, and the message names the by-value form.
+
+**The bound, written out (ruling 13).** Ruling 6 stops width at a container: a `List[User]` is not a `List[{ name: str }]`. "Print every user's name" is one of the first things someone will write, and the implicit generic is already the mechanism that answers it. The bound can be written:
 
 ```with
-fn identity[T](x: T) -> T:
-    x
-
-let p = identity({ x: 1, y: 2 })
-// T = { x: i32, y: i32 }; return type identical
+fn print_names[T: { name: str }](users: &List[T]):
+    for u in users: print(u.name)
 ```
 
-Generic types parameterized over structural types monomorphize per unique shape. `Vec[{ x: i32, y: i32 }]` and `Vec[{ x: i32 }]` produce distinct monomorphizations.
+`T: { name: str }` reads "any record with at least a `name: str`". A shape behind a reference in a parameter is then defined as shorthand for this, with a type parameter the programmer did not have to name. The earlier text deferred this as bounded structural generics; ruling 4 needs the mechanism, so the two are one feature.
 
-Parametric anonymous struct types are supported:
+A shape bound combines with trait bounds by `+`, in any order, and a parameter has at most one shape bound: `[T: { name: str } + Display]`. Two shapes are written as one, `{ name: str, age: i64 }`. Inside the function `T` has exactly the fields the bound names and the methods the trait bounds give; a field the record has and the bound does not name is not visible. A `where` clause accepts the same form.
+
+**A consequence.** Adding a field to a returned shape does not break callers that name only the fields they use. Removing or renaming a field does.
+
+## Methods and traits
+
+A shape has no home package, and that decides what can be attached to it.
+
+- **Extension methods: yes.** Under §11.4 an `extend` block may extend any type and is scoped by import. That includes a shape, a tuple, or an alias of either. Two extensions of the same shape that collide follow the ordinary ambiguity rule.
+- **A trait the author owns: yes.** The orphan rule allows an impl where the trait is local, as for any non-nominal type.
+- **A trait the author does not own: no.** Declare a type.
+- **`Drop` and private fields: no.** Declare a type.
 
 ```with
-fn make_pair[T](a: T, b: T) -> { first: T, second: T }:
-    { first: a, second: b }
+type Coord = { x: f64, y: f64 }
+
+extend Coord:
+    fn length() -> f64: sqrt(self.x * self.x + self.y * self.y)
 ```
 
-**Bounded structural generics** (constraints of the form `T: { name: str }` meaning "any type with at least a `name: str` field") are out of scope for the initial specification. Such constraints would require more complex type inference and may be added in a future revision if users require them.
+None of this is true of tuples today: `extend (f64, f64):` and `impl Trait for (f64, f64)` do not parse, and `extend` on an alias loses its methods. Ruling 7 makes it true for tuples and shapes together; the alias defect is fixed on its own, before this.
 
-## Grammar Disambiguation
+## Representation
 
-The token `{` currently begins a block in With. Anonymous struct literals introduce a parsing ambiguity in expression contexts.
+A shape compiles to a plain record on the stack. Its fields are laid out by alignment, largest first, and by name within one alignment, so two shapes with the same fields share a layout whatever order the source wrote them in and small fields waste no padding. There is no boxing and no runtime type information.
 
-**Rule:** In an expression position, if the token sequence after `{` matches `identifier :` followed by an expression, it is an anonymous struct literal. Otherwise it is a block.
+A shape has no C layout and cannot cross a C boundary. A program that needs a particular field order declares a type.
 
-Examples:
+## Empty braces
+
+`{}` in expression position is an empty block. There is no empty shape. The empty map remains `[:]`. A marker with no data is a declared type.
+
+## Braces: what opens what (ruling 12)
+
+Today a brace opens a body, a block, or a record update (`{ base with x: 1 }`). This proposal adds the record literal and the shape type. Maps are written in square brackets, so they are not in this table.
+
+**The rule.** After a header that takes a body, a brace opens the body. In a position where a type is written, it opens a shape. Anywhere else an expression may start, the tokens after `{` decide: an identifier followed by `:` or `,` opens a record; anything else opens a block.
+
+| Position | Example | Opens |
+|---|---|---|
+| After a `fn` signature | `fn origin() -> Point { … }` | The body |
+| After `if`, `while`, `for`, `match`, `else` and their conditions, and after `unsafe` | `if ready { go() }` | The body |
+| A type position | `fn f(u: { name: str })` | A shape |
+| After `=` | `let u = { name: n }` | A record |
+| After `return`, as an argument, in a list | `send({ id: 1 })` | A record |
+| After `=>` in a match arm or a lambda | `x => { name: x.name }` | A record |
+| After `:` of a colon-form body | `fn origin(): { x: 0.0, y: 0.0 }` | A record |
+| Inside an f-string interpolation | `f"{ { x: 1 }.x }"` | A record, inside the interpolation's own braces |
+| An expression followed by `with` | `{ p with x: 3.0 }` | A record update (§4.3), as today |
+| Any of the above, not starting `identifier` then `:` or `,` | `let n = { let a = f(); a + 1 }`, `x => { x }` | A block |
+
+No other existing code changes meaning. A loop or block label is written with a tick (`'outer:`), so it cannot be read as a field. In the tree on 2026-12-10, a brace holding one bare name appears after a header, after `unsafe`, and as field shorthand on a declared type (`Tok { n }`, 59 times), and in no other position.
+
+**The ambiguous rows, and what each does.**
+
+- **A record at the start of a condition.** `if { ready: true }.ready { … }` reads the first brace as the body. It is refused with: "a record literal cannot begin a condition; put it in parentheses".
+- **A brace body whose first statement looks like a field.** `fn origin() -> Point { x: 0.0, y: 0.0 }` is a body, and `x: 0.0` is not a statement. It is refused with: "this brace opens the function's body; to return a record write `{ { x: 0.0, y: 0.0 } }` or use the colon form".
+- **A brace holding one bare name.** `{ x }` is a block that yields `x`, as it is today. `x => { x }` and `Some(v) => { v }` compile now and keep their meaning; read as one-field records they would change silently, and a type error would not always catch it. This is the one place where field shorthand does not apply: a record needs a `:` or a `,`.
+- **A lambda returning a record.** `x => { name: x.name }` is a record. This is the row where JavaScript reads a block; here the token rule applies as everywhere else.
+
+## JSON
+
+Typed JSON is the first practical use of shapes, because a shape maps directly onto a JSON object.
+
+### Functions
 
 ```with
-let x = { name: "Alice" }           // struct literal
-let y = { let z = 5; z }            // block
-let a = { do_work(); 42 }           // block
-fn foo: { field: 1 }                // struct literal (return position)
+fn to_json[T: Serialize](value: T) -> str
+fn to_json_pretty[T: Serialize](value: T, indent: i64) -> str
+fn from_json[T: Deserialize](input: &str) -> Result[T, JsonError]
+fn from_json_strict[T: Deserialize](input: &str) -> Result[T, JsonError]
 ```
 
-`{}` is never parsed as an empty anonymous struct. In expression position it is always an empty block.
-
-Ambiguous cases require explicit disambiguation via parentheses:
+The target of `from_json` is given by the expected type or by an explicit type argument (§11.2b).
 
 ```with
-let x = ({ label: compute() })      // block with labeled expression
-let x = { label: compute() }        // struct literal
+let cfg: Config = from_json(text)?
+let user = from_json[{ name: str, email: str }](body)?
 ```
 
-This rule is implementable with one-token lookahead.
+### What changes in `std.json`
 
-## JSON Interop
+`Serialize` and `Deserialize` exist. `Deserialize` is `fn deserialize(input: JsonView) -> Self`: it cannot fail, so today a wrong kind of value, a missing field and a malformed document each panic. For `from_json` to return a `Result` (ruling 11) the trait's method returns one, and the existing implementations change with it. The panicking accessors on `JsonView` (`as_i64`, `as_str`, `field`) are a separate question, listed at the end.
 
-### Overview
+### What can be serialized
 
-With provides `to_json` and `from_json` functions in `std.json`. These are the direct beneficiary of auto-derived serialization on structural types. Users serialize and deserialize between concrete types and JSON strings without declaring any boilerplate.
+- Integers, floats, `bool`, `str`.
+- `Option[T]`: `null` when absent.
+- `List[T]`: an array.
+- `HashMap[str, V]`: an object.
+- A shape, or a declared type, whose fields can all be serialized: an object.
+- `Json` itself.
 
-The design centers the typed path. A dynamic `Json` value type exists for cases where the shape is unknown.
+A type with a field that cannot be serialized is a compile error at the call.
 
-### Core Functions
+### Field names
 
-```with
-// Serialize any serializable type to a JSON string
-fn to_json[T: Serializable](value: T) -> str
-
-// Serialize with pretty-printing
-fn to_json_pretty[T: Serializable](value: T, indent: i32) -> str
-
-// Deserialize a JSON string into a specified type
-fn from_json[T: Deserializable](input: str) -> Result[T, JsonError]
-
-// Strict variant: errors on extra JSON fields
-fn from_json_strict[T: Deserializable](input: str) -> Result[T, JsonError]
-```
-
-### Serializable Types
-
-A type is serializable if it is one of:
-
-- Integer types: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` → JSON number
-- Floating-point types: `f32`, `f64` → JSON number
-- `bool` → JSON boolean
-- `str` → JSON string
-- `Option[T]` where `T` is serializable → JSON `null` if `None`, else `T`'s encoding
-- `Vec[T]` where `T` is serializable → JSON array
-- `HashMap[str, V]` where `V` is serializable → JSON object
-- Named struct with all fields serializable → JSON object
-- Anonymous struct or structural type alias with all fields serializable → JSON object
-- `Json` (the dynamic value type) → itself
-
-Types with non-serializable fields (raw pointers, function references, opaque types) cannot be serialized. This is a compile-time error at the call site.
-
-Serialization is implemented via compile-time derivation; no reflection or runtime type inspection is required.
-
-### Field Naming
-
-By default, struct field names map directly to JSON keys:
+Field names are the JSON keys. A declared type may rename a field with an attribute; a shape cannot carry attributes.
 
 ```with
-let u = { first_name: "Alice" }
-to_json(u)  // {"first_name":"Alice"}
-```
-
-For interop with external APIs that use different casing, named struct fields may declare explicit JSON names via an attribute:
-
-```with
-struct User:
-    #[json(name = "firstName")]
+type User:
+    @[json(name = "firstName")]
     first_name: str
 ```
 
-Anonymous struct literals do not support attributes. Users who need field renaming must use named structs.
+### Reading
 
-### Deserialization Semantics
-
-`from_json[T](input)` parses `input` as JSON, then matches its structure against `T`.
-
-**Required fields:** Absence is an error.
-
-**Optional fields (`Option[U]`):** `None` when absent, `Some(u)` when present.
-
-**Default fields:** Apply when the JSON key is absent.
-
-**Extra fields:** Ignored by default (matches JavaScript expectations). `from_json_strict` errors on extras.
-
-**Type coercion:** JSON numbers are parsed as f64 and converted to the target integer or float type. Fractional values fail conversion to integer targets. String-to-number and number-to-string coercion is **never** performed.
-
-**Null:** Maps to `None` for `Option[T]`; error for non-Option targets.
+- A required field that is absent is an error.
+- An `Option` field that is absent is `None`.
+- Extra fields are ignored; `from_json_strict` reports them.
+- A key that appears twice takes its last value; `from_json_strict` reports the duplicate, with its path (ruling 14).
+- An integer is read as an integer. A value that does not fit the target type is an error, never a rounding. An integer too large for `i64` is read exactly into a wider target (`u64`, `i128`, a big integer) when the field is one (ruling 15).
+- No conversion between strings and numbers is ever performed.
+- `null` is `None` for an `Option` and an error otherwise.
 
 ### Errors
 
 ```with
 enum JsonError:
-    SyntaxError(message: str, offset: i32)
+    Syntax(message: str, offset: i64)
     TypeMismatch(expected: str, got: str, path: str)
     MissingField(field: str, path: str)
     InvalidValue(message: str, path: str)
 ```
 
-The `path` field uses JSON Pointer notation (`/user/name`) to locate errors.
+`path` is a JSON Pointer such as `/user/name`.
 
-### Dynamic Values: `Json`
+### Writing
 
-For cases where the JSON shape is not known at compile time:
+A declared type writes its fields in declaration order. A shape writes them in field-name order, which is not its layout order (ruling 16). So the output of a shape does not depend on how the compiler laid it out, and the output of a declared type is what its author wrote.
+
+### Unknown shapes: `Json` (ruling 18)
 
 ```with
 enum Json:
     Null
     Bool(bool)
-    Number(f64)
+    Int(i64)
+    Float(f64)
+    BigInt(str)
     String(str)
-    Array(Vec[Json])
+    Array(List[Json])
     Object(HashMap[str, Json])
 ```
 
-`Json` is itself serializable and deserializable. Parsing unknown JSON works via `from_json[Json](input)`.
+This is `std.json`'s one owned value, and a deliberate exception to the rule that the library's engines are migrated (D37): a value type this small must be matchable, typed JSON derives against it, and a program that only reads JSON should link no query engine.
 
-Accessor methods on `Json`:
+- `Int` keeps a 64-bit integer exactly as written, which today's reader already does.
+- `BigInt` holds the exact digits of an integer outside the `i64` range (ruling 15). The name is proposed: it says what the value is, and when `std.math` gains its big integer the payload can become that type. Arithmetic on it is an error; reading it into a typed field parses the digits into that field's type.
+- `1` is an `Int` and `1.0` is a `Float`, and each is written back as it was read.
+- A map iterates in insertion order (D96), so an object keeps the order its keys were read in. A duplicate key keeps its first position and its last value.
 
-```with
-impl Json:
-    fn get(self: &Json, key: str) -> Option[&Json]
-    fn at(self: &Json, index: i64) -> Option[&Json]
-    fn as_bool(self: &Json) -> Option[bool]
-    fn as_i64(self: &Json) -> Option[i64]
-    fn as_f64(self: &Json) -> Option[f64]
-    fn as_str(self: &Json) -> Option[str]
-    fn as_array(self: &Json) -> Option[&Vec[Json]]
-    fn as_object(self: &Json) -> Option[&HashMap[str, Json]]
-    fn is_null(self: &Json) -> bool
-```
-
-### Mixed Typed and Dynamic
-
-`Json` may appear as a field type in an otherwise-typed struct, allowing partial typing:
+`Json` may be a field of an otherwise typed record, which is the common case: the envelope is known and the payload is not.
 
 ```with
-type Response { status: i32, headers: HashMap[str, str], body: Json }
-
-let r = from_json[Response](api_response).unwrap()
-// r.status is i32 (typed)
-// r.body is Json (shape varies by endpoint)
+type Response = { status: i64, headers: HashMap[str, str], body: Json }
 ```
 
-This composition is essential. Users typically know the outer envelope of an API response but not the inner payload.
+### The accessors that exist (ruling 17)
+
+`JsonView.as_i64`, `as_str`, `as_bool`, `as_f64` and `field` panic today on a wrong kind of value or a missing key. They change with the typed path: a wrong kind is an error, a missing key is null, and nothing panics on what a document contains. The tree has 6 calls of the `as_` accessors and 27 of `field`, in 11 files (counted 2026-12-10), so the change is small.
 
 ## Examples
 
 ### Configuration
 
 ```with
-type Config {
-    server: {
-        host: str,
-        port: i32,
-        tls: { enabled: bool, cert_path: Option[str] },
-    },
-    logging: {
-        level: str,
-        targets: Vec[str],
-    },
+type Config = {
+    server: { host: str, port: i64, tls: { enabled: bool, cert_path: Option[str] } },
+    logging: { level: str, targets: List[str] },
 }
 
-fn load_config(path: str) -> Result[Config, ConfigError]:
-    let contents = fs.read_to_string(path)?
-    match from_json[Config](contents):
-        Ok(c) => Ok(c)
-        Err(e) => Err(ConfigError.InvalidJson(e))
+fn load_config(path: &str) -> Result[Config, ConfigError]:
+    let text = fs.read_file(path)?
+    from_json[Config](text).map_err(ConfigError.InvalidJson)
 ```
 
-### Structural function parameter
+### A payload built inline
 
 ```with
-fn greet(u: { name: str }) -> str:
-    f"hello {u.name}"
-
-greet({ name: "Alice" })                    // exact match
-greet({ name: "Bob", age: 30 })             // width subtyping
+let payload = {
+    user: { name: "Alice", age: 30 },
+    action: "create",
+    metadata: { source: "web", retries: 3 },
+}
+send(to_json(payload))
 ```
 
-### API client
+### A boundary that must hold
 
 ```with
-fn fetch_user(id: i32) -> Result[{ name: str, email: str }, HttpError]:
-    let response = http.get(f"/users/{id}")?
-    from_json[{ name: str, email: str }](response.body)
-        .map_err(HttpError.InvalidResponse)
+type Password     { hash: str, salt: str }
+type SessionToken { token: str, expires_at: i64 }
 ```
 
-### Domain boundary with named structs
+## Mission fit
 
-```with
-struct Password:
-    hash: str
-    salt: str
+**Law 1.** *Test: does this make the programmer state something the compiler can establish, or something with no consequence?* Today a record used once needs a declared name, and the name has no consequence: nothing else refers to it. The literal already holds the field names and the values' types. The alias form states a name only when the programmer wants one.
 
-struct SessionToken:
-    token: str
-    expires_at: i64
+**Law 2.** *Test: is this "the compiler figures X out from context" written as an instance of this law, with both guardrails and the order?* Three things here are demand propagation and nothing else. A brace literal demanded as a declared type builds it: a demand binding what the expression leaves open, with exactly one way to do it. A field's width comes from the binding's uses, as D93 already rules. Width is a conversion between two known types at a demand site, which is why it never reaches inside a container and never guides inference.
 
-// Password and SessionToken are nominal; even with identical fields,
-// the type system keeps them distinct.
-```
+**Law 9.** *Test: is this route still the unique way to say something, or a habit?* A `struct` keyword would be a second spelling of what `type Name { … }` says. A second rule for record literals beside D93 would be a second route for one question. `Point { x: 1.0 }` beside `{ x: 1.0 }` under a demand is the one place two spellings remain; the first is the only spelling where nothing is demanded, so it is not a habit.
 
-### Unknown JSON shape
+**Law 7.** *Test: did I make the success condition true by doing the work, or by redefining it?* A shape behind a reference is compiled per record type, not refused and not silently copied. Reading JSON reports a wrong kind of value and an integer that does not fit; it never rounds and never invents a value.
 
-```with
-fn inspect_payload(raw: str):
-    let v = from_json[Json](raw).unwrap()
-    match v:
-        Json.Object(map) =>
-            for (k, val) in map:
-                print(f"{k}: {val}")
-        _ => print("not an object")
-```
+**Law 11.** *Test: is this needed to keep a guarantee, or does it only protect the programmer from themselves?* Declared types do not convert to each other. That is needed for a guarantee: a type with an invariant or a resource must not be forged from its fields. For plain data the protection would only be from oneself, and the alias form is how the programmer says so.
 
-### Marker type
+## Rejected alternatives
 
-```with
-struct RequestComplete
+- **A `struct` keyword.** A second keyword for what `type Name { … }` already says.
+- **Making `type Name { … }` structural.** It would silently make every existing type interchangeable with its look-alikes.
+- **`HashMap[str, Any]` as the literal's type.** Boxes every value and moves typos to run time.
+- **Each literal a distinct nominal type.** A literal could then never cross a function boundary.
+- **Implicit conversion between declared types with the same fields.** Unnecessary once a shape can be named with an alias, and it would remove the protection `UserId` and `OrderId` have by default.
+- **Parenthesised named tuples, `(name: "Alice", age: 30)`.** Avoids the brace table, and gives up the syntax every JSON reader already knows.
 
-fn on_complete(e: RequestComplete):
-    print("done")
-```
+## Implementation outline
 
-## Design Principles
+**Before either phase.** Two defects in today's compiler: `extend` on an alias loses its methods, and a recursive alias crashes the compiler. Both are fixed on their own.
 
-**Structural equivalence for shapes; nominal distinctness for concepts.** Two tools with two purposes. Users choose based on whether they need type-system-enforced boundaries.
+**Phase 1, shapes.**
 
-**Zero-cost abstraction.** Structural types compile identically to equivalent named structs. No boxing, no runtime type information beyond what auto-derived traits require.
+- Parser: the record literal, the shape type, patterns, the brace table and its four diagnostics; `extend` and `impl` on a tuple or a shape.
+- Types: a shape kind, interned across modules by its canonical field order; recursive aliases refused.
+- Sema: literal typing, including by an expected declared type and by the binding's uses; width at demand sites; field access; the two diagnostics of the model.
+- Generics: a shape behind a reference as an implicit bound, with the function-value, package-boundary and C-export rules above.
+- Derivation by the tuple rule.
+- MIR and codegen: a shape lowers as a record with the layout above.
 
-**Typed first, dynamic escape hatch.** The primary API targets users who know their data's shape. `Json` exists for the minority case.
+**Phase 2, JSON.** The `Json` value, reader and writer. `Deserialize` returning a `Result`, with its existing implementations. Derived `Serialize` and `Deserialize` for shapes and declared types. The four entry points. Errors with paths. The rename attribute.
 
-**Fail at compile time when possible.** Typos, type mismatches, and missing fields are compile errors. Runtime errors are confined to the JSON deserialization boundary, which is inherently a runtime operation.
+## Open questions
 
-**Auto-derive only mechanically-deriveable traits.** `Eq`, `Hash`, `Clone`, `ToString`, `Serializable`, `Deserializable` all derive from structure alone. Traits requiring user logic need nominal types.
-
-## Implementation Outline
-
-### Phase 1: Structural types and anonymous struct literals
-
-1. **Parser.** Anonymous struct literal as primary expression. Disambiguation rule for `{` in expression contexts. Pattern destructuring support.
-2. **Type system.** Structural type kind. Structural equivalence via canonical field ordering and global interning. Distinguish structural aliases from nominal structs throughout the type system.
-3. **Semantic analysis.** Type inference for anonymous literals. Width subtyping at function boundaries. Field access resolution on structural types.
-4. **Auto-derive machinery.** Generate `Eq`, `Hash`, `Clone`, `ToString`, `Serializable`, `Deserializable` implementations for each structural type when field types support them.
-5. **MIR lowering.** Identical treatment of structural and nominal structs at the MIR level.
-6. **Code generation.** Alphabetical field layout matches the type system's canonical ordering.
-7. **Cross-module identity.** Shared TypeIds across modules for shapes that unify.
-
-Estimated scope: 7–10 implementation sessions.
-
-### Phase 2: JSON interop
-
-1. **JSON parser and tokenizer.** Pure With implementation. Produces `Json` values.
-2. **JSON serializer for `Json` values.** Inverse of parser.
-3. **Type-directed derivation.** Compiler-generated serialize and deserialize code for any serializable type. Relies on Phase 1 auto-derive infrastructure.
-4. **Generic entry points.** `to_json[T]`, `from_json[T]`, `to_json_pretty[T]`, `from_json_strict[T]`.
-5. **Error types and path tracking.** Full `JsonError` with JSON Pointer locations.
-6. **Field renaming attribute.** `#[json(name = "...")]` on named struct fields.
-
-Estimated scope: 4–5 implementation sessions.
-
-### Combined scope
-
-11–15 implementation sessions. Non-trivial. Should follow completion of the current compiler and migrator bug backlog rather than running in parallel.
-
-## Alternatives Considered
-
-### HashMap[str, Any] as the literal type
-
-Rejected: violates zero-cost principle (boxing), defers typos to runtime, requires adding `Any` as a base type with attendant complexity, does not match the common case (fixed-shape structured data).
-
-### HashMap[str, str] via stringification
-
-Rejected: lossy, non-local behavior (type depends on whether any value is a string), contradicts user expectations of value preservation.
-
-### Kotlin-style `mapOf` factory without new syntax
-
-Rejected: does not address the stated ergonomic goal. Kotlin's tolerance for this friction reflects a different design target.
-
-### Nominal anonymous types
-
-Rejected: prevents using anonymous literals across function boundaries (each call site would have a distinct type). Defeats the purpose of anonymous types.
-
-### User-implementable traits on structural types
-
-Rejected: creates coherence problems with no principled solution. Users who want custom trait implementations can declare a named struct.
-
-### Allowing `{}` as an empty HashMap or empty struct literal
-
-Rejected: non-local type determination (absence of fields vs presence produces different types) and overlapping interpretations (empty block, empty struct, empty map). `{}` remains an empty block in all expression contexts.
-
-## Open Questions
-
-**Unicode handling in JSON strings.** UTF-8 pass-through vs `\uXXXX` escaping. Recommend UTF-8 default with strict-ASCII option.
-
-**Integer overflow during deserialization.** Error by default. Alternative: `from_json_lossy` with saturation or truncation. Recommend keeping error-by-default.
-
-**Field order in serialized output.** Alphabetical (deterministic) vs declaration order (intuitive). Recommend alphabetical; declaration order available for named structs via explicit attributes.
-
-**`Json` namespace.** Top-level export from `std.json` vs `std.json.Value`. Recommend top-level `Json` because it is frequently reached for.
-
-**Depth subtyping.** Disallowed initially. Reconsider based on usage.
-
-**Bounded structural generics (`T: { name: str }`).** Deferred from initial specification. Evaluate after anonymous literals ship.
-
-**Recursive type aliases and literal inference.** Type inference for nested literals matching recursive type aliases needs care. Some cases may require explicit annotation.
-
-## Summary
-
-This proposal adds structural types to With's type system, with anonymous struct literals as the user-facing syntax and typed JSON interop as the immediate practical benefit. The feature set composes cleanly with existing language features and gives users three clear choices for structured data:
-
-| Tool | Use when |
-|---|---|
-| Anonymous literal `{ field: value }` | One-off structured data, inline use |
-| Type alias `type Foo { ... }` | Convenient name for a shape, reusable across modules |
-| Named struct `struct Foo { ... }` | Type system boundary, supports methods and traits |
-
-The rule is simple enough to remember:
-
-> Use `type` for shapes. Use `struct` for concepts.
-
-The resulting language combines JavaScript syntax, Kotlin ergonomics, and C performance for the structured-data case — a combination no existing systems language offers cleanly.
+1. **`type Meters = distinct { v: f64 }`.** Whether a distinct type may wrap a shape. See the note for Eric above.
+2. **How an integer survives jq.** Ruled as a condition, with the mechanism to be stated: `017-from-query-expressions.md`.

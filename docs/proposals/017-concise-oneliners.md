@@ -649,7 +649,51 @@ iterates.
 | **Sequence stages to add** | `grep(regex)`, `mean`, `tail(n)`, `counts` (`(count, value)` pairs, first-seen order), and `join(sep)` on a stream as well as a list. These exist today and are used as they are: `count`, `sum`, `min`, `max`, `take`, `skip`, `dedup`, `unique`, `sorted`, `sorted_by` (D268), `reversed`, `shuffled`. The lazy ones must not read more input than they need. |
 | **`str`** | `int()`, `float()`: parse, panicking on text that is not a number. `matches(regex)`, `reversed()`. |
 | **`walk(path)`** | Every path under a directory, lazily. |
+| **`str.split` takes a regex** as well as a `str` | `line.split(/\s*,\s*/)`. `Regex.split(text)` exists; the receiver-first spelling is the one every other split has, and the one a reader tries first. |
+| **Transliteration** on `str`: each character of one set becomes the matching character of another | `tr a-z A-Z` and `sed 'y/xy/XY/'`. Today it is one `replace` per character. The method's name and whether a set may be a range (`a-z`) come as a brief. |
+| **The text before and after a match**, on `Match` | `m.start` and `m.end` exist, so it is `text.slice(0, m.start)` today; two methods say it. |
 | **The one-liner prelude module** (§6) | Exports `run`, `walk` and whatever else the table uses without a receiver. |
+
+### Library gaps the cookbook found
+
+The one-liner cookbook (`docs/toolchain/with_oneliners.md`, 125 recipes)
+was sorted in July 2026 by why each recipe was long. Two of its causes,
+writing the loop and the `print` by hand and parsing by hand, are what
+this design removes. The rest were standard-library gaps, and rule 5 sends
+them to the library. This table is what remained of that list after each
+item was probed by compiling it on v0.16.1 (2026-12-10). About a third of
+the original list already existed and is not here: `sum`, `product`,
+`count`, `min`, `max`, `unique`, `flat_map`, `step_by`, `trim_start`,
+`trim_end`, `sorted`, `reversed` on a list, `join` on a list, base64 and
+HTML entities.
+
+| Gap | July group (its recipes) | Where it goes |
+|---|---|---|
+| On a sequence: `counts` (frequencies), `max_by_key`, `sum_by`, `duplicates`, `last` and `take_last(n)` on a stream, `rev`, `mean`, `join` on a stream | whole-stream queries (19) | `std.iter`. `counts`, `mean`, `tail` and `join` are already in the table above |
+| A stage for a range of records: `between(start, end)`, inclusive, for `sed '/a/,/b/'` | whole-stream queries | `std.iter`. It is a named stage, not a flip-flop operator; §13 leaves the address syntax out |
+| `ngrams(n)`, `permutations()`, `combinations(k)`, all lazy | collection analysis (10); math and random (12) | `std.iter` |
+| `to_set()` on a sequence; `contains_all` on a set | collection analysis | `std.collections` |
+| A list prints: `print(xs)` and `f"{xs}"` | numeric formatting (2); ranges (3) | The formatting protocol. Today every element is mapped to a string by hand |
+| `gcd`, `lcm`, `is_prime` | math and random | `std.math` |
+| `shuffle`, `choose`, `sample(n)`, `random_string(n, alphabet)`, and a secure generator that password recipes must use | math and random | `std.random`. `shuffle` exists somewhere (one definition found); the others were not found under these names |
+| On `str`: the characters of a string as a sequence, `words()`, `reversed()`, `swapcase()`, `capitalize()` | text conveniences (11) | `str`. `reversed()` is already in the table above; transliteration is its own row there |
+| Dates: the current date and time in one call, an ISO form, calendar arithmetic ("a day ago" is not 86,400 seconds) | date and time (8) | `std.time` has `DateTime` and `DateTimeOffset`. The recipes need short constructors and a format; probe the existing API first |
+| Percent-encoding, named by what is being encoded (a path segment, a query component, a form) | codecs (8) | `std.encoding` |
+| JSON from a value: a list or a map encoded in one call | codecs | `std.json`, with the owned JSON value above |
+| `IpAddr` with checked parsing and conversion to and from a 32-bit number | domain value types (4) | `std.net` |
+| A character range: `'a'..='z'` iterates characters | ranges | The language, and §13 leaves a character type out. Until then a named library sequence |
+| `serve(port, handler)` and `serve_dir(port, path)` | the web-server recipe | **Done** (`std.http.server`, #3887): loopback by default, bounded requests, no TLS. The recipe went from 290 characters to `serve_dir(8080,".")`. What is left is the prelude export (§6), so the `use` goes too |
+| Typed sockets: a `TcpListener` that owns and closes its descriptor and yields connections | the web-server recipe | `std.net`. `tcp_listen` returns a bare `i32` that is a descriptor or a negated error |
+
+Not going into the library: an `Rgb` colour type and the Dice, Jaccard and
+cosine formulas. They belong in packages; the library's job is the set and
+frequency primitives that make such a package small.
+
+**The cookbook's markers are stale until this design lands.** Each
+`POSSIBLE_IMPROVE` was computed by hand against the long form: 91 of the
+125 recipes carry a `print` or `write` and 13 a `use`, all of which this
+design removes. When it lands, a With tool runs every recipe and computes
+the markers; they are not edited by hand before then.
 
 ## 13. What is left out, and why
 
