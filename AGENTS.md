@@ -98,6 +98,10 @@ without cited Law numbers and *Test* answers is incomplete.
   and published code are contracts. A skipped UAT is not green.
 - **An application developer never writes `unsafe`.** If a user program
   needs it, the compiler is wrong.
+- **Never estimate by time, and never call work too big.** This project
+  writes a compiler's worth of code a month; see "The pace of this project"
+  in `docs/agents/conduct.md`. Say what a piece of work is made of, which
+  parts need a ruling, and how it is verified. Volume is not a constraint.
 - **Never `git stash`.** Use a worktree.
 
 ## The language
