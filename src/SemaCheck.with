@@ -2082,17 +2082,19 @@ impl Sema:
         let sc_exp = resolve_alias(expected as TypeId)
         let sc_is_mut = get_type_d1(sc_exp) != 0
         let sc_packed = classify_place(arg_node)
-        // #1229: an array literal is the obvious spelling of `let xs = [...];
-        // f(xs)`. It is a statement temporary that outlives the call, so a
-        // read-only view of it is sound; MIR materializes it and slices it
-        // exactly like the named form. Writes through a `[]mut` view would
-        // die with the temporary — only a binding keeps them.
+        // #1229: a temporary (`f([1, 2])`, `f(make())`) is a statement
+        // temporary: it outlives the call, so a read-only view of it is sound.
+        // MIR materializes it and slices it exactly like the named form, and
+        // it drops at the end of the statement, as a temporary borrowed for a
+        // `&T` parameter does. Asking for a name was asking for nothing. Writes
+        // through a `[]mut` view would die with the temporary; only a binding
+        // keeps them.
         let sc_is_literal = ast.kind(arg_node as NodeId) == NodeKind.NK_ARRAY_LIT
-        if unpack_place_kind(sc_packed) == PlaceKind.PK_NotPlace and not sc_is_literal:
-            emit_error("pass a named variable here: a temporary collection would be freed while the callee still uses it", err_node)
-            return 1
         if sc_is_mut and sc_is_literal:
             emit_error("this argument is written in place ([]mut) but an array literal is a temporary; bind it with `var xs = [...]` and pass xs", err_node)
+            return 1
+        if sc_is_mut and unpack_place_kind(sc_packed) == PlaceKind.PK_NotPlace:
+            emit_error("this argument is written in place ([]mut) but its value is a temporary; bind it with `var` and pass the binding", err_node)
             return 1
         if sc_is_mut:
             if unpack_place_mut(sc_packed) == PlaceMut.PM_ReadOnly or place_base_is_read_only_ref(arg_node) != 0:
