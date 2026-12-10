@@ -43,29 +43,42 @@ fn run_host_step(host: &str, sha: &str, argv: &List[str], out_dir: &str) -> (i32
     let t0 = now_ns()
     let res = run_to_files(argv, outp, errp, 7200000)
     let elapsed_s = (now_ns() - t0) / 1000000000
-    let status = if res.code == 0: "green" else: f"FAIL (rc={res.code})"
+    // 97-99: the host never reached the commit (the Windows script's own
+    // codes; the Linux scripts stop under `set -e`). Nothing was built.
+    let reason = match res.code:
+        97 => ": could not fetch the commit"
+        98 => ": could not check the commit out"
+        99 => ": HEAD is not the commit after checkout"
+        _ => ""
+    let status = if res.code == 0: "green" else: f"FAIL (rc={res.code}){reason}"
     print(f"verify_hosts: [{host}] {status} in {elapsed_s}s (logs: {outp}, {errp})")
     (res.code, elapsed_s, outp)
 
+// Every host fetches the commit by its hash and proves HEAD is that commit
+// before it builds. `git fetch origin` alone fetched only what the host's
+// clone tracks (the Windows worktree tracks `main`), so a commit on a branch
+// was "unable to read tree"; PowerShell did not stop, and the gate went on to
+// build whatever was checked out (2026-12-10). The commit that merges is the
+// commit that ran, or the run is red.
 fn build_linux_x64_argv(sha: &str, gate_only: bool) -> List[str]:
     let host = env_or("WITH_HOST_LINUX_X64", "eric-5090")
     let dir = env_or("WITH_HOST_LINUX_X64_DIR", "~/.local/with-staging/la")
     let uat_cmd = if gate_only: "" else: " && ./out/release/bin/with uat --strict"
-    let script = f"set -e; cd {dir}; git fetch origin; git checkout --force {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
+    let script = f"set -e; cd {dir}; git fetch origin {sha}; git checkout --force {sha}; test $(git rev-parse HEAD) = {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
     ["ssh", "-o", "BatchMode=yes", host, f"bash -lc '{script}'"]
 
 fn build_linux_arm64_argv(sha: &str, gate_only: bool) -> List[str]:
     let image = env_or("WITH_HOST_LINUX_ARM64_IMAGE", "with-wg-aarch64")
     let vol = env_or("WITH_HOST_LINUX_ARM64_VOL", "with-aarch64")
     let uat_cmd = if gate_only: "" else: " && ./out/release/bin/with uat --strict"
-    let script = f"set -e; cd /work; git fetch origin; git checkout --force {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
+    let script = f"set -e; cd /work; git fetch origin {sha}; git checkout --force {sha}; test $(git rev-parse HEAD) = {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
     ["docker", "run", "--rm", "--platform", "linux/arm64", "-v", f"{vol}:/work", image, "bash", "-lc", script]
 
 fn build_windows_x64_argv(sha: &str, gate_only: bool) -> List[str]:
     let host = env_or("WITH_HOST_WIN_X64", "win10")
     let dir = env_or("WITH_HOST_WIN_X64_DIR", "C:\\n\\wsdk")
     let uat_cmd = if gate_only: "" else: "; & .\\out\\release\\bin\\with.exe uat --strict; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
-    let ps = f"$ErrorActionPreference = 'Stop'; Set-Location {dir}; git fetch origin; git checkout --force {sha}; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out\\lib, out\\bootstrap-lib, out\\tmp\\with_runtime; $env:WITH = '{dir}\\src\\main.exe'; & .\\src\\main.exe build :gate; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}{uat_cmd}"
+    let ps = f"$ErrorActionPreference = 'Stop'; Set-Location {dir}; git fetch origin {sha}; if ($LASTEXITCODE -ne 0) {{ exit 97 }}; git checkout --force {sha}; if ($LASTEXITCODE -ne 0) {{ exit 98 }}; if ((git rev-parse HEAD) -ne '{sha}') {{ exit 99 }}; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out\\lib, out\\bootstrap-lib, out\\tmp\\with_runtime; $env:WITH = '{dir}\\src\\main.exe'; & .\\src\\main.exe build :gate; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}{uat_cmd}"
     ["ssh", "-o", "BatchMode=yes", host, f"powershell -NoProfile -Command \"{ps}\""]
 
 fn main:
