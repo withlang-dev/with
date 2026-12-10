@@ -28,14 +28,13 @@ machine with no pre-installed `with` binary:
    fetched from the pinned SDK release asset) to link the full LLVM-capable
    compiler (`with0`).
 
-> **Note (`seed.lock` status):** **Retired** under D270 Condition 6. Conditions
-> 2–4 (`:bootstrap-parity-check` and `:fixpoint`) passed natively across all 5
-> platforms (`darwin-aarch64`, `linux-x86_64`, `linux-aarch64`,
-> `windows-x86_64`, and `windows-aarch64`).
-> `with build :seed` now bootstraps `src/main` directly from
-> `bootstrap/with1.wasm` + `bootstrap/wasm2c.c` (verified against
-> `bootstrap/PROVENANCE.txt`) and caches the native `with1` and `with0`
-> binaries per machine under `~/.local/with-bootstrap/`.
+> **This is the route for a machine with no published compiler.** A tree is
+> built, tested and released from the published compiler `seed.lock` pins
+> (`with build :seed` fetches it to `src/main`). The wasm route builds a
+> native compiler from nothing: by hand as below, or with `with build
+> :bootstrap-seed`, which writes `out/seed-bootstrap/main` and caches the
+> native `with1` and `with0` per machine under `~/.local/with-bootstrap/`.
+> A new platform's first seed is cut from what it builds.
 
 ---
 
@@ -172,28 +171,27 @@ Both verification targets are wired into `:release-checks` (not ordinary PR
 
 ---
 
-## `seed.lock` Retirement, Per-Machine Caching, and Seed Raises (Condition 6)
+## The pinned seed, the per-machine cache, and regenerating the wasm
 
-1. **Retirement gate (satisfied):** `:bootstrap-parity-check` and `:fixpoint`
-   passed natively across all 5 platforms (`darwin-aarch64`, `linux-x86_64`,
-   `linux-aarch64`, `windows-x86_64`, and `windows-aarch64`). `seed.lock` has
-   been retired.
-2. **Active bootstrap & per-machine cache:** `bootstrap/with1.wasm` +
-   `bootstrap/wasm2c.c` + `bootstrap/PROVENANCE.txt` are the single
-   platform-independent seed committed in git. `with build :seed` verifies both
-   files against `bootstrap/PROVENANCE.txt`, compiles native `with1` and
-   full `.wo`-embedded `with0` (copied to `src/main`), and caches them under
-   `${WITH_BOOTSTRAP_CACHE_DIR:-~/.local/with-bootstrap}/<with1-sha256>-<wasm2c-sha256[0..16]>-<os>_<arch>/{with1,with0,with0.sha256,sdk.sha256}`
-   so repeated worktrees and batteries restore `src/main` in ~1–2s.
-3. **Seed-raise procedure:**
-   1. Ensure `src/` and `build.with` still build with the existing
-      `bootstrap/with1.wasm`.
-   2. Run `with build :bootstrap-update` to regenerate `bootstrap/wasm2c.c`,
+1. **The pinned seed drives the tree.** `seed.lock` names a published
+   release and one digest per platform. Condition 6 retired it on
+   2026-12-08 (#3828) and it was restored on 2026-12-10: every change to
+   `bootstrap/with1.wasm` cost every host a full rebuild of the compiler,
+   and a release was bootstrapped from nothing (Eric, 2026-12-09: a build
+   and a release start from the previous seed).
+2. **The wasm route and its cache.** `with build :bootstrap-seed` verifies
+   `bootstrap/with1.wasm` and `bootstrap/wasm2c.c` against
+   `bootstrap/PROVENANCE.txt`, compiles native `with1` and the full `with0`
+   (written to `out/seed-bootstrap/main`), and caches them under
+   `${WITH_BOOTSTRAP_CACHE_DIR:-~/.local/with-bootstrap}/<with1-sha256>-<wasm2c-sha256[0..16]>-<os>_<arch>/{with1,with0,with0.sha256,sdk.sha256}`.
+3. **Regenerating the wasm:**
+   1. Run `with build :bootstrap-update` to regenerate `bootstrap/wasm2c.c`,
       `bootstrap/with1.wasm`, and `bootstrap/PROVENANCE.txt`.
-   3. Run `with build :release-checks` (confirming `:bootstrap-regen-check`,
-      `:bootstrap-parity-check`, and `stage2 == stage3` `:fixpoint`).
-   4. Commit the updated `bootstrap/` directory in its own PR before landing
-      compiler changes that depend on the raised seed.
+   2. Run `:bootstrap-regen-check` and `:bootstrap-parity-check`.
+   3. Commit the updated `bootstrap/` directory in its own PR.
+
+   A change that needs a newer compiler than the pinned seed is a seed
+   cut: publish the seed, bump `seed.lock`, then land the change.
 
 ---
 

@@ -43,7 +43,7 @@ fn tl_checked_only(fs: &ToolFs, source: &str) -> bool:
 // D269: PR `tools-tests` builds the core active toolchain/battery tools;
 // `:tools-tests-full` (in `:release-checks`) compiles every `tools/*.with`.
 fn tl_is_pr_core_tool(source: &str) -> bool:
-    for name in "battery verdict ceremony_census ceremony_audit drop_audit move_audit pub_lint rt_decl_audit sema_order_check unit_return_review portable_limits insert_std_uses debug_drop with-sha256 release_local contract_coverage".split(" "):
+    for name in "battery verdict ceremony_census ceremony_audit drop_audit move_audit pub_lint rt_decl_audit sema_order_check unit_return_review portable_limits insert_std_uses debug_drop with-sha256 bump_seed_pins release_local contract_coverage".split(" "):
         if source == "tools/" ++ name ++ ".with": return true
     false
 

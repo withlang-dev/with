@@ -1,85 +1,33 @@
-name: Bootstrap With seed from bootstrap/with1.wasm (D270, #2363)
-description: Verify checked-in bootstrap/ artifacts and restore or build the cached host seed binary
+name: Fetch the pinned With seed (seed.lock)
+description: Download the published compiler seed.lock pins for this runner, verify its digest, and place it as the seed
+# A build and a release start from the previous seed, never from the wasm
+# (Eric, 2026-12-09). The wasm route (bootstrap/with1.wasm, D270) is for a
+# machine with no published compiler: `with build :bootstrap-seed`, and
+# bootstrap/README.md for doing it by hand. `mode: with1` still builds the
+# C-only compiler from the checked-in wasm for the lanes that test that route.
 inputs:
   output:
-    description: Destination path for the bootstrapped seed executable
+    description: Destination path for the seed executable
     required: false
     default: src/main
   mode:
-    description: "'with0' (full LLVM-capable native compiler, default) or 'with1' (C-only compiler, no LLVM SDK required)"
+    description: "'seed' (the compiler seed.lock pins, default) or 'with1' (the C-only compiler built from bootstrap/with1.wasm)"
     required: false
-    default: with0
+    default: seed
   working-directory:
-    description: Repository checkout directory containing bootstrap/PROVENANCE.txt
+    description: Repository checkout directory containing seed.lock
     required: false
     default: "."
 runs:
   using: composite
   steps:
-    - name: Verify bootstrap/PROVENANCE.txt and compute cache key
-      id: key
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      run: |
-        set -euo pipefail
-        sha_of() {
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$1" | cut -d' ' -f1
-          else
-            shasum -a 256 "$1" | cut -d' ' -f1
-          fi
-        }
-        prov="bootstrap/PROVENANCE.txt"
-        test -f "$prov" || { echo "missing $prov"; exit 1; }
-        w1_sha="$(grep '^bootstrap_with1_wasm_sha256=' "$prov" | cut -d= -f2 | tr -d '\r\n')"
-        w2c_sha="$(grep '^bootstrap_wasm2c_c_sha256=' "$prov" | cut -d= -f2 | tr -d '\r\n')"
-        test "${#w1_sha}" -eq 64 || { echo "invalid bootstrap_with1_wasm_sha256 in $prov"; exit 1; }
-        test "${#w2c_sha}" -eq 64 || { echo "invalid bootstrap_wasm2c_c_sha256 in $prov"; exit 1; }
-        actual_w1="$(sha_of bootstrap/with1.wasm)"
-        actual_w2c="$(sha_of bootstrap/wasm2c.c)"
-        test "$actual_w1" = "$w1_sha" || { echo "bootstrap/with1.wasm mismatch: $actual_w1 != $w1_sha"; exit 1; }
-        test "$actual_w2c" = "$w2c_sha" || { echo "bootstrap/wasm2c.c mismatch: $actual_w2c != $w2c_sha"; exit 1; }
-        case "$RUNNER_OS" in
-          macOS) os_name="Macos" ;;
-          Linux) os_name="Linux" ;;
-          Windows) os_name="Windows" ;;
-          *) echo "unsupported RUNNER_OS: $RUNNER_OS"; exit 1 ;;
-        esac
-        case "$RUNNER_ARCH" in
-          ARM64) arch_name="aarch64" ;;
-          X64) arch_name="x86_64" ;;
-          *) echo "unsupported RUNNER_ARCH: $RUNNER_ARCH"; exit 1 ;;
-        esac
-        host_key="${w1_sha}-${w2c_sha:0:16}-${os_name}_${arch_name}"
-        base_cache="${WITH_BOOTSTRAP_CACHE_DIR:-$HOME/.local/with-bootstrap}"
-        if [[ "$RUNNER_OS" == "Windows" ]] && command -v cygpath >/dev/null 2>&1; then
-          base_cache="$(cygpath -m "$base_cache")"
-        fi
-        cache_dir="${base_cache}/${host_key}"
-        echo "host_key=$host_key" >> "$GITHUB_OUTPUT"
-        echo "cache_dir=$cache_dir" >> "$GITHUB_OUTPUT"
-        echo "os_name=$os_name" >> "$GITHUB_OUTPUT"
-        echo "arch_name=$arch_name" >> "$GITHUB_OUTPUT"
-
-    - name: Restore per-host bootstrap cache
-      id: cache
-      uses: actions/cache@v4
-      with:
-        path: ${{ steps.key.outputs.cache_dir }}
-        # with0 is this tree's compiler sources compiled by with1: the sources
-        # are part of what it is. Keyed on the wasm alone, a hit served a
-        # compiler built from an earlier commit's sources (#3840).
-        key: with-bootstrap-${{ inputs.mode }}-${{ steps.key.outputs.host_key }}-${{ hashFiles('sdk.lock', '.github/actions/bootstrap-seed/action.yml') }}-${{ inputs.mode == 'with0' && hashFiles('src/**', 'rt/**', 'runtime/**', 'lib/std/**', 'build.with', 'build/**') || 'wasm-only' }}
-
-    - name: Provision seed binary from bootstrap cache or bootstrap/with1.wasm
+    - name: Provision the seed
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
-        GH_TOKEN: ${{ github.token }}
-        BOOTSTRAP_MODE: ${{ inputs.mode }}
-        BOOTSTRAP_OUTPUT: ${{ inputs.output }}
-        BOOTSTRAP_CACHE_DIR: ${{ steps.key.outputs.cache_dir }}
-        BOOTSTRAP_HOST_KEY: ${{ steps.key.outputs.host_key }}
+        SEED_MODE: ${{ inputs.mode }}
+        SEED_OUTPUT: ${{ inputs.output }}
+        SEED_REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
         sha_of() {
@@ -95,22 +43,16 @@ runs:
           exe=".exe"
           lm=""
         fi
-        mkdir -p "$BOOTSTRAP_CACHE_DIR" "$(dirname "$BOOTSTRAP_OUTPUT")"
+        mkdir -p "$(dirname "$SEED_OUTPUT")"
 
-        # Fast path: warm cache hit for with0
-        if [[ "$BOOTSTRAP_MODE" == "with0" && -f "$BOOTSTRAP_CACHE_DIR/with0$exe" && -f "$BOOTSTRAP_CACHE_DIR/with0.sha256" ]]; then
-          expected="$(tr -d '\r\n ' < "$BOOTSTRAP_CACHE_DIR/with0.sha256")"
-          actual="$(sha_of "$BOOTSTRAP_CACHE_DIR/with0$exe")"
-          if [[ "${#expected}" -eq 64 && "$actual" == "$expected" ]]; then
-            cp "$BOOTSTRAP_CACHE_DIR/with0$exe" "$BOOTSTRAP_OUTPUT"
-            chmod +x "$BOOTSTRAP_OUTPUT"
-            echo "Restored cached bootstrap seed ($BOOTSTRAP_HOST_KEY) -> $BOOTSTRAP_OUTPUT ($actual)"
-            exit 0
-          fi
-        fi
-
-        # Build native with1 from checked-in bootstrap/wasm2c.c + bootstrap/with1.wasm
-        if [[ ! -x "$BOOTSTRAP_CACHE_DIR/with1$exe" ]]; then
+        if [[ "$SEED_MODE" == "with1" ]]; then
+          # The C-only compiler, from the checked-in wasm and its generated
+          # translator, verified against bootstrap/PROVENANCE.txt.
+          prov="bootstrap/PROVENANCE.txt"
+          w1_sha="$(grep '^bootstrap_with1_wasm_sha256=' "$prov" | cut -d= -f2 | tr -d '\r\n')"
+          w2c_sha="$(grep '^bootstrap_wasm2c_c_sha256=' "$prov" | cut -d= -f2 | tr -d '\r\n')"
+          test "$(sha_of bootstrap/with1.wasm)" = "$w1_sha" || { echo "bootstrap/with1.wasm does not match $prov"; exit 1; }
+          test "$(sha_of bootstrap/wasm2c.c)" = "$w2c_sha" || { echo "bootstrap/wasm2c.c does not match $prov"; exit 1; }
           cc_bin="${WITH_BOOTSTRAP_CC:-${CC:-cc}}"
           extra_cc_flags=()
           if [[ "$RUNNER_OS" == "Windows" ]]; then
@@ -138,72 +80,36 @@ runs:
           mkdir -p "$work_dir"
           "$cc_bin" -O1 -std=c99 -Wno-unused-label ${extra_cc_flags[@]+"${extra_cc_flags[@]}"} bootstrap/wasm2c.c $lm -o "$work_dir/wasm2c$exe"
           "$work_dir/wasm2c$exe" bootstrap/with1.wasm "$work_dir/with1.c" --standalone
-          "$cc_bin" -O1 -std=c99 -Wno-unused-label ${extra_cc_flags[@]+"${extra_cc_flags[@]}"} "$work_dir/with1.c" $lm -o "$BOOTSTRAP_CACHE_DIR/with1$exe"
-          chmod +x "$BOOTSTRAP_CACHE_DIR/with1$exe"
-        fi
-
-        if [[ "$BOOTSTRAP_MODE" == "with1" ]]; then
-          cp "$BOOTSTRAP_CACHE_DIR/with1$exe" "$BOOTSTRAP_OUTPUT"
-          chmod +x "$BOOTSTRAP_OUTPUT"
-          echo "Provisioned bootstrap with1 ($BOOTSTRAP_HOST_KEY) -> $BOOTSTRAP_OUTPUT"
+          "$cc_bin" -O1 -std=c99 -Wno-unused-label ${extra_cc_flags[@]+"${extra_cc_flags[@]}"} "$work_dir/with1.c" $lm -o "$SEED_OUTPUT"
+          chmod +x "$SEED_OUTPUT"
+          echo "Built the C-only compiler from bootstrap/with1.wasm -> $SEED_OUTPUT"
           exit 0
         fi
 
-        # Full with0 build via `with build :seed`. On a fresh GitHub runner with
-        # no pre-installed `with`, download the latest published host binary as
-        # an ephemeral driver only to drive `build :seed` (which still compiles
-        # `src/main` strictly from checked-in `bootstrap/with1.wasm` and caches
-        # `with0` in `$BOOTSTRAP_CACHE_DIR`).
-        driver=""
-        ephemeral_driver=""
-        if command -v with >/dev/null 2>&1; then
-          driver="$(command -v with)"
-        elif command -v gh >/dev/null 2>&1 && [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
-          case "${RUNNER_OS}_${RUNNER_ARCH}" in
-            macOS_ARM64) asset="with-darwin-aarch64" ;;
-            Linux_X64) asset="with-linux-x86_64" ;;
-            Linux_ARM64) asset="with-linux-aarch64" ;;
-            Windows_X64) asset="with-windows-x86_64.exe" ;;
-            Windows_ARM64) asset="with-windows-aarch64.exe" ;;
-            *) asset="" ;;
-          esac
-          if [[ -n "$asset" ]]; then
-            tags="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 25 --json tagName --jq '.[] | select(.tagName | startswith("nightly-") and (startswith("nightly-sdk-") | not)) | .tagName')"
-            if [[ "${RUNNER_OS}_${RUNNER_ARCH}" == "Windows_ARM64" ]]; then
-              tags="$(printf '%s\nseed-windows-aarch64\n' "$tags")"
-            fi
-            mkdir -p out/seed-bootstrap-ci
-            for tag in $tags; do
-              if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --pattern "$asset.sha256" --dir out/seed-bootstrap-ci --clobber 2>/dev/null; then
-                expected="$(cut -d' ' -f1 < "out/seed-bootstrap-ci/$asset.sha256" | tr -d '\r\n')"
-                actual="$(sha_of "out/seed-bootstrap-ci/$asset")"
-                if [[ "${#expected}" -eq 64 && "$actual" == "$expected" ]]; then
-                  chmod +x "out/seed-bootstrap-ci/$asset"
-                  driver="$PWD/out/seed-bootstrap-ci/$asset"
-                  ephemeral_driver="$driver"
-                  break
-                fi
-              fi
-            done
-          fi
+        # The pinned seed: seed.lock names the release and this asset's digest.
+        case "${RUNNER_OS}_${RUNNER_ARCH}" in
+          macOS_ARM64) asset="with-darwin-aarch64" ;;
+          Linux_X64) asset="with-linux-x86_64" ;;
+          Linux_ARM64) asset="with-linux-aarch64" ;;
+          Windows_X64) asset="with-windows-x86_64.exe" ;;
+          Windows_ARM64) asset="with-windows-aarch64.exe" ;;
+          *) echo "no seed asset for ${RUNNER_OS}_${RUNNER_ARCH}"; exit 1 ;;
+        esac
+        test -f seed.lock || { echo "seed.lock is missing: the tree has no pinned seed"; exit 1; }
+        lock_value() { grep "^$1=" seed.lock | head -1 | cut -d= -f2 | tr -d '\r\n '; }
+        tag="$(lock_value "$asset.version")"
+        if [[ -z "$tag" ]]; then tag="$(lock_value version)"; fi
+        pinned="$(lock_value "$asset")"
+        test -n "$tag" || { echo "seed.lock has no version for $asset"; exit 1; }
+        test "${#pinned}" -eq 64 || { echo "seed.lock has no 64-hex digest for $asset"; exit 1; }
+        curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o "$SEED_OUTPUT.download" \
+          "https://github.com/$SEED_REPO/releases/download/$tag/$asset"
+        actual="$(sha_of "$SEED_OUTPUT.download")"
+        if [[ "$actual" != "$pinned" ]]; then
+          rm -f "$SEED_OUTPUT.download"
+          echo "$asset $tag digest $actual does not match seed.lock's $pinned"
+          exit 1
         fi
-
-        if [[ -n "$driver" ]]; then
-          driver_with="$driver"
-          if [[ "$RUNNER_OS" == "Windows" ]] && command -v cygpath >/dev/null 2>&1; then
-            driver_with="$(cygpath -m "$driver")"
-          fi
-          WITH_BOOTSTRAP_CACHE_DIR="$(dirname "$BOOTSTRAP_CACHE_DIR")" WITH="$driver_with" "$driver" build :seed
-          if [[ -n "$ephemeral_driver" ]]; then
-            rm -f "$ephemeral_driver" "${ephemeral_driver}.sha256"
-          fi
-          if [[ "$BOOTSTRAP_OUTPUT" != "src/main$exe" ]]; then
-            cp "src/main$exe" "$BOOTSTRAP_OUTPUT"
-            chmod +x "$BOOTSTRAP_OUTPUT"
-          fi
-          exit 0
-        fi
-
-        echo "error: cold CI bootstrap cache miss for $BOOTSTRAP_HOST_KEY with no pre-installed 'with' driver" >&2
-        echo "See bootstrap/README.md for the fresh-host with1 -> with0 sequence." >&2
-        exit 1
+        mv "$SEED_OUTPUT.download" "$SEED_OUTPUT"
+        chmod +x "$SEED_OUTPUT"
+        echo "Pinned seed $tag ($asset, $pinned) -> $SEED_OUTPUT"

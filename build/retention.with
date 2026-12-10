@@ -780,19 +780,21 @@ fn ret_seed_asset_arg(ctx: &ActionCtx) -> str:
     let args = ctx.args()
     if args.len() > 0: args[0].clone() else: ""
 
-/// The pinned digest for the bootstrap seed when the driving compiler is that
-/// seed; "" after a diagnostic naming the driver, its digest and the fix.
-fn ret_require_pinned_driver(ctx: &ActionCtx, _asset: &str) -> str:
+/// The pinned digest for `asset` when the driving compiler is that seed;
+/// "" after a diagnostic naming the driver, its digest and the fix.
+fn ret_require_pinned_driver(ctx: &ActionCtx, asset: &str) -> str:
     let fs = ctx.fs()
-    let prov = bootstrap_provenance_read(fs)
-    let verify_err = bootstrap_verify_artifacts(fs, prov)
-    if verify_err.len() > 0:
-        ret_fail(ctx, verify_err)
+    let lock = seed_lock_read(fs)
+    if lock.len() == 0:
+        ret_fail(ctx, "seed.lock is missing: the tree has no pinned seed")
         return ""
-    let version = bootstrap_short_key(prov)
-    let expected = bootstrap_cached_seed_sha256(fs)
+    if asset.len() == 0:
+        ret_fail(ctx, "no host seed asset (release_asset_for_host) for " ++ os() ++ "/" ++ arch())
+        return ""
+    let expected = seed_lock_value(lock, asset)
+    let version = seed_lock_version_for(lock, asset)
     if version.len() == 0 or expected.len() != 64:
-        ret_fail(ctx, ret_pinned_driver_fix("no cached bootstrap seed digest found for " ++ version))
+        ret_fail(ctx, "seed.lock has no version or no 64-hex digest for " ++ asset)
         return ""
     let capture_dir = ret_join("out/command", ctx.target_name())
     if fs.mkdir_all(capture_dir) != 0:
@@ -805,14 +807,14 @@ fn ret_require_pinned_driver(ctx: &ActionCtx, _asset: &str) -> str:
         ret_fail(ctx, "could not hash the driving compiler: " ++ driver)
         return ""
     if actual != expected:
-        ret_fail(ctx, ret_pinned_driver_fix("the driving compiler " ++ driver ++ " (sha256 " ++ actual ++ ") is not the bootstrap seed " ++ version ++ " (" ++ expected ++ ")"))
+        ret_fail(ctx, ret_pinned_driver_fix("the driving compiler " ++ driver ++ " (sha256 " ++ actual ++ ") is not the pinned seed " ++ version ++ " (" ++ expected ++ ")"))
         return ""
     if ret_driver_ancestry_verdict(ctx, expected, version) != 0:
         return ""
     expected
 
 fn ret_pinned_driver_fix(problem: &str) -> str:
-    problem ++ "; the battery is driven by the bootstrap seed from bootstrap/with1.wasm, as CI is: `with build :seed` (once per bootstrap/ update), then `WITH=$PWD/src/main src/main build :test`"
+    problem ++ "; the battery is driven by the pinned seed, as CI is: `with build :seed` (once per seed.lock bump), then `WITH=$PWD/src/main src/main build :test`"
 
 /// Linux: this action's ancestors from the kernel's own records, hashed by
 /// the build's own tool (`with-sha256 --ancestors`), with no host command: a
@@ -875,18 +877,18 @@ fn ret_driver_ancestry_verdict(ctx: &ActionCtx, expected: &str, version: &str) -
     for i in 0..seen.len(): message = message ++ "\n  " ++ seen[i]
     ret_fail(ctx, ret_pinned_driver_fix(message))
 
-/// `with build :seed-driver`. Fails fast, first in `:test`, when the driver is
-/// not the bootstrap seed from `bootstrap/with1.wasm`, when a workflow still
-/// carries a retired `seed.lock` pin, or when a workflow SDK pin disagrees
-/// with `sdk.lock`.
+/// `with build :seed-driver` (arg: host seed asset). Fails fast, first in
+/// `:test`, when the driver is not the pinned seed or a workflow pin
+/// disagrees with seed.lock.
 pub fn run_seed_driver_action(ctx: ActionCtx) -> i32:
     let asset = ret_seed_asset_arg(ctx)
     let expected = ret_require_pinned_driver(ctx, asset)
     if expected.len() == 0:
         return 1
-    let drift = bootstrap_workflow_retired_pin_drift(ctx.fs())
+    let lock = seed_lock_read(ctx.fs())
+    let drift = seed_lock_workflow_drift(ctx.fs(), lock)
     if drift.len() > 0:
-        var message = "these workflows still carry retired seed.lock pins (D270 Condition 6; use ./.github/actions/bootstrap-seed):"
+        var message = "these workflow seed pins disagree with seed.lock (" ++ seed_lock_version_for(lock, asset) ++ "); `with run tools/bump_seed_pins.with` rewrites them:"
         for i in 0..drift.len(): message = message ++ "\n  " ++ drift[i]
         return ret_fail(ctx, message)
     let sdk_drift = sdk_lock_workflow_drift(ctx.fs(), sdk_lock_read(ctx.fs()))
@@ -894,8 +896,7 @@ pub fn run_seed_driver_action(ctx: ActionCtx) -> i32:
         var message = "these workflow LLVM SDK pins disagree with sdk.lock (#1826):"
         for i in 0..sdk_drift.len(): message = message ++ "\n  " ++ sdk_drift[i]
         return ret_fail(ctx, message)
-    let short_key = bootstrap_short_key(bootstrap_provenance_read(ctx.fs()))
-    print("[seed-driver] the driver is the bootstrap seed " ++ short_key ++ "; bootstrap artifacts and workflow sdk.lock pins agree")
+    print("[seed-driver] the driver is the pinned seed " ++ seed_lock_version_for(lock, asset) ++ "; workflow pins agree with seed.lock and sdk.lock")
     ret_write_output_stamp(ctx)
 
 pub fn run_test_green_action(ctx: ActionCtx) -> i32:
@@ -923,7 +924,7 @@ pub fn run_test_green_action(ctx: ActionCtx) -> i32:
         "  \"host\": \"" ++ ret_json_escape(os() ++ "/" ++ arch()) ++ "\",\n" ++
         "  \"compiler_sha256\": \"" ++ ret_json_escape(compiler_sha) ++ "\",\n" ++
         "  \"driver_sha256\": \"" ++ ret_json_escape(driver_sha) ++ "\",\n" ++
-        "  \"seed_lock_version\": \"" ++ ret_json_escape(bootstrap_short_key(bootstrap_provenance_read(fs))) ++ "\",\n" ++
+        "  \"seed_lock_version\": \"" ++ ret_json_escape(seed_lock_version_for(seed_lock_read(fs), asset)) ++ "\",\n" ++
         "  \"test_inputs_fingerprint\": \"" ++ ret_json_escape(fingerprint) ++ "\"\n" ++
         "}\n"
     if fs.write_text("out/.build-state/test-green.json", manifest) != 0:
@@ -1150,8 +1151,8 @@ fn ret_green_by_identity(ctx: &ActionCtx) -> bool:
 /// `require-last-green` and `sources-green`.
 fn ret_green_commit(ctx: &ActionCtx, driver_sha: &str) -> str:
     let fs = ctx.fs()
-    // the chain is driven by the bootstrap seed recorded for bootstrap/PROVENANCE.txt
-    if driver_sha.len() != 64 or bootstrap_cached_seed_sha256(fs) != driver_sha: return ""
+    // the chain is driven by a compiler seed.lock pins
+    if driver_sha.len() != 64 or not seed_lock_read(fs).contains(driver_sha): return ""
     let identity = ret_source_identity(ctx, driver_sha)
     let line = ret_green_store_line(fs.host_read_text(ret_green_store_path()), identity)
     if line.len() == 0: return ""
