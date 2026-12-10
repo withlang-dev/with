@@ -2266,41 +2266,45 @@ fn run_debug_alloc_tests_action(ctx: ActionCtx) -> i32:
     if br.rc != 0:
         ctx.diagnostics().error(f"debug-alloc-tests: driver build failed rc={br.rc}; stderr={berr}")
 
-    let fixtures = fs.list_files("test/debug_alloc")
-    let cout = build_project_abs(root, build_project_join(out_dir, "check.stdout"))
-    let cerr = build_project_abs(root, build_project_join(out_dir, "check.stderr"))
-    // Batch fixture paths to stay well below Windows CreateProcess's 32767-char
-    // command-line limit (portable-limits) even in long worktree paths.
+    // Fixture paths go in batches that stay well below Windows
+    // CreateProcess's 32767-char command-line limit (portable-limits) even
+    // in long worktree paths.
     let budget: i64 = 16000
-    var batch = List[str].new()
-    batch.push(build_owned_text(driver_bin))
-    batch.push("check")
-    batch.push(build_owned_text(compiler))
+    var batches = []
+    var batch = []
     var used: i64 = 0
-    var batch_count: i32 = 0
-    for i in 0..fixtures.len():
-        let p = fixtures[i]
-        if p.ends_with(".with"):
-            let abs = build_project_abs(root, p)
-            if used > 0 and used + abs.len() + 3 > budget:
-                let lane_timeout_ms = 60000 + batch_count * 60000
-                let cr = ctx.process_runner().run_capture_cwd(batch, cout, cerr, lane_timeout_ms, root)
-                if cr.rc != 0:
-                    ctx.diagnostics().error(f"debug-alloc-tests: lane failed rc={cr.rc}\n" ++ cr.stdout)
-                batch = List[str].new()
-                batch.push(build_owned_text(driver_bin))
-                batch.push("check")
-                batch.push(build_owned_text(compiler))
-                used = 0
-                batch_count = 0
-            used = used + abs.len() + 3
-            batch.push(abs)
-            batch_count = batch_count + 1
-    if batch_count > 0:
-        let lane_timeout_ms = 60000 + batch_count * 60000
-        let cr = ctx.process_runner().run_capture_cwd(batch, cout, cerr, lane_timeout_ms, root)
-        if cr.rc != 0:
-            ctx.diagnostics().error(f"debug-alloc-tests: lane failed rc={cr.rc}\n" ++ cr.stdout)
+    for p in fs.list_files("test/debug_alloc"):
+        if not p.ends_with(".with"): continue
+        let abs = build_project_abs(root, p)
+        if used > 0 and used + abs.len() + 3 > budget:
+            batches.push(batch)
+            batch = []
+            used = 0
+        used = used + abs.len() + 3
+        batch.push(abs)
+    if batch.len() > 0: batches.push(batch)
+
+    // check.stdout is every batch's output, in order. Each batch wrote the
+    // one file before, so a green lane's log showed only its last batch.
+    var log = ""
+    var failed = ""
+    for (n, fixtures) in batches.enumerate():
+        var argv = []
+        argv.push(build_owned_text(driver_bin))
+        argv.push("check")
+        argv.push(build_owned_text(compiler))
+        // A minute for the batch and a minute for each fixture in it.
+        var timeout_ms = 60000
+        for fixture in fixtures:
+            argv.push(build_owned_text(fixture))
+            timeout_ms = timeout_ms + 60000
+        let bout_n = build_project_abs(root, build_project_join(out_dir, f"check-{n}.stdout"))
+        let berr_n = build_project_abs(root, build_project_join(out_dir, f"check-{n}.stderr"))
+        let cr = ctx.process_runner().run_capture_cwd(argv, bout_n, berr_n, timeout_ms, root)
+        log = log ++ cr.stdout
+        if cr.rc != 0 and failed.len() == 0: failed = f"debug-alloc-tests: lane failed rc={cr.rc}\n" ++ cr.stdout
+    fs.write_text(build_project_join(out_dir, "check.stdout"), log)
+    if failed.len() > 0: ctx.diagnostics().error(failed)
     fs.write_text(build_project_join(out_dir, ".stamp"), "ok")
     0
 
