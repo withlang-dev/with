@@ -1,305 +1,141 @@
-# Claims: a human-known fact enters the type system through the front door
+# Claims for a migrated engine: implementation plan
 
-Status: proposal (Eric, 2026-10-25: "write both tiers into a proposal, not
-a decision"). Nothing here is normative until its words land in the spec.
+Status: plan, not started. It carries out the part of the claims proposal
+that Eric adopted on 2026-10-25 ("declaration-site claims: adopt now"); his
+reply and the constraints it fixes are in
+`docs/meetings/2026-10-25-claims-brief-and-reply.md`. The plan cannot amend
+the specification: step 0 brings the words it needs as a brief, and nothing
+after step 1 starts before they are blessed.
 
-## Summary
+## What this is for
 
-`unsafe` carries responsibility; it cannot carry a fact. With's checker runs
-on facts — a view's origin, a pointer's non-nullness, an index's range — and
-today a fact the programmer knows but the compiler cannot prove has one
-spelling, `unsafe`, which says neither what is claimed nor why, so nothing
-can check it, count it by kind, or carry it forward in a type. A modeled-C
-facade already has the other spelling: a clause the compiler treats as true
-(`returns borrow R from param N`, `nullable param N`), cited, reviewed,
-applied below a proof. This proposal gives With code the same door, in two
-tiers that ask different amounts of the language:
+D159 made the migrator emit a safe signature wherever a migrated function's
+body proves its contract. One refusal is left that a person can lift and a
+proof cannot: a function that returns a pointer loaded from a field and
+stepped (`self->data + k`). The contracts artifact names it "returns a
+pointer the receiver's view cannot carry" or "returns a pointer loaded from
+the parameter". The body cannot show the pointer is inside the engine's own
+storage, so the function stays `pub unsafe fn`.
 
-1. **Declaration-site claims about a migrated engine**, written in the
-   package's facts file that D121 step 4 already reads, under the precedence
-   D121 already fixed. No new syntax, no new concept.
-2. **Expression-site claims in With code**: `let v = claim p != null`,
-   `let v = claim r from self`. A declaration, not a block; typed, so the
-   checker carries the fact forward; checked at run time in a debug build
-   where the fact is decidable; counted by kind.
+Measured on main, 2026-12-10, from each corpus's `contracts.tsv`:
 
-A tool never writes a claim. The migrator proves or stays raw; a human
-writes the facts line.
+| Corpus | Functions refused for this reason |
+|---|---|
+| stc | 64 |
+| c_algorithms | 31 |
+| bearssl | 24 |
+| tommyds | 22 |
+| mlib | 20 |
+| llhttp | 2 |
+| zlib | 1 |
 
-## Motivation
+The standard library calls 39 of those functions, at 64 places. Each of
+those places is inside an `unsafe` today for this reason alone or among
+others.
 
-D159 (steps 1–5, `docs/proposals/migrator-contracts-plan.md`) made the
-migrator emit a safe signature wherever a migrated function's body proves
-its contract: a mutating or read-only receiver, an out-parameter returned as
-a value, a returned pointer that is the receiver or the address of one of
-its members. The proof stops exactly where a C body stops saying: STC's
-`stc_word_stack_at`, `_top`, `_front` and `_back` return `self->data + k`,
-a pointer loaded from a field and stepped, which the body cannot show is
-non-null or inside the engine's own storage (the body *asserts* `idx <
-size`; the proof does not read assertions). Those 58 STC rows stay `pub
-unsafe fn`, and the facades' element reads (`s[i]`, `peek`, `front`) keep
-their `unsafe { &*self.place(i) }`: 285 blocks across `lib/std/collections`
-after step 5, most of them this shape.
+## What this is not for
 
-The STC maintainer knows the fact: after `idx < size`, `data + idx` is a
-valid element of the stack's own buffer, never null. For a `c_import`'d
-header the With author would state exactly that in a facade clause, with a
-citation, and the compiler would treat it as true. For a migrated engine
-and for With code there is no such form. The reference projects offer only
-the unchecked escape: Rust's `unsafe { NonNull::new_unchecked(p) }` and
-`unwrap_unchecked`, C's `__builtin_assume`, Zig's `orelse unreachable` with
-runtime safety off; Swift's `unsafelyUnwrapped` is the one that checks in a
-debug build and trusts in release, which is the split this proposal keeps.
-SPARK's `pragma Assume` and Dafny's `assume` are the proof-system form: a
-stated fact the prover takes, flagged for review. Nobody ties the claim to a
-citation; With already does, for facades.
+`lib/std/collections` holds 285 uses of `unsafe`. This plan does not remove
+most of them, and an earlier draft of this document was wrong to say it
+would. The larger share is a different pattern: a generic facade stores a
+pointer to a typed slot inside an engine that only knows words, and casts it
+back on every read (50 casts to `StcSlot[T]`, 26 slot helper calls, and the
+engine calls that store a slot, which the artifact marks `stored-unknown`).
+A claim about a buffer says nothing about that cast. That work needs its
+own design and is not planned here.
 
-The mission line fits exactly: the compiler cannot decide, so the programmer
-spells the choice, and the spelling is a guardrail. `unsafe` fails the
-guardrail half.
+## The claim
 
-## Detailed design
+A person states one fact per record, with a citation: the record's pointer
+field addresses storage that holds at least as many elements as its count
+field says. The migrator proves each accessor's return from that claim plus
+the check the body already makes. The migrated `stc_word_stack_at` keeps the
+C assertion `idx < size` and aborts when it is false, before the pointer is
+formed.
 
-### Tier 1: declaration-site claims about a migrated engine
+One line per record is preferred to one line per function because a new
+accessor in a later version of the library needs no new human line, and
+because the proof engine can check that every function writing the two
+fields keeps the invariant, where a per-function `nonnull` can only be
+believed. If the proof cannot carry "invariant plus check" through
+`data + idx`, the per-function form (`returns borrow T from param 0`, with
+`nonnull`) is the fallback: the same file, the same citation rule. Step 1
+decides which, by building it.
 
-**Where.** The package's facts file (`CiFacts.with`, §16.2b.15 item 3), the
-file a facade registry already uses, in the facade language's own spelling.
-A corpus's facts file lives beside the corpus's build record (`build/stc.with`
-names it), never inside the generated modules (D112: a corpus is never
-edited by hand; the facts file is the human's input to the migrator).
-
-**What a line says.** The existing clauses, applied to a function the
-corpus defines rather than a header it imports: `returns borrow R from
-param N`, `nullable param N`, and one addition, `nonnull`, on a return,
-which the facade language does not need (a header's nullability is a
-separate import rule, §16.2b.9) and a migrated engine does:
+A sketch of the line, not proposed wording:
 
 ```
 facts stc:
-    fn stc_word_stack_at
-        returns borrow u64 from param 0, nonnull    // stack.h 5.0: asserts idx < size; data + idx is inside self->data
-    fn stc_word_stack_top
-        returns borrow u64 from param 0, nonnull    // stack.h 5.0: asserts self->size; data + size - 1 is inside self->data
-    fn stc_word_stack_front
-        returns borrow u64 from param 0, nonnull    // stack.h 5.0: asserts self->size
+    record stc_word_stack
+        buffer field data count field size    // <citation: the source lines that establish it>
 ```
 
-**Precedence.** Unchanged from D121: a proof first, then the library's own
-annotations, then the facts file, then a convention profile. A claim applies
-only where the proof said nothing: the migrator's `receiver`/`receiver-mut`
-verdict is the proof's, and the facts line supplies the return's origin and
-non-nullness that inference (c) could not. A facts line that contradicts a
-proof is an error naming both (the engine already says `DISAGREES` for a
-facade; a corpus gets the same).
+The constraints from the 2026-10-25 reply apply as they stand: a tool never
+writes the line, an uncited claim in the standard library is refused, and
+the artifact keeps "proved" and "claimed" apart.
 
-**What the migrator does with it.** A read receiver whose return the facts
-file makes `returns borrow R from param 0, nonnull` is printed
-`pub fn <m>(…) -> &R from self`, exactly as inference (c) prints one it
-proved; a mutating receiver likewise `pub mut fn`. The contracts artifact
-records the provenance beside the verdict: `receiver:stc_word_stack,
-ret-from:0:registry` against `ret-from:0` (a proof), so the drift report and
-the promotion's printed diff show which rows rest on a human's word. A
-claimed row changes when the facts file changes, which the PR shows.
+## Steps
 
-**Citation is mandatory, the cap on uncited claims is zero.** CiFacts refuses
-a fact without a citation; for a corpus the rule is the same, and in the
-standard library an uncited claim is refused, not merely reviewed. The
-citation names the source line or document that proves the fact.
+**Step 0. The brief.** Two things need Eric's words: the sentence that makes
+a migrated corpus function a subject of the contract language (§31.2 lists
+it as "proposed; planned"), and the clause that states a record's buffer
+invariant. The brief quotes the existing `buffer field p remaining field n`
+(D210) and says how the new clause differs.
 
-**What tier 1 does not do.** It never infers: a tool never writes a facts
-line, and the migrator's proof tier never consults the facts file to widen a
-verdict it could not reach (the facts are read at emission, after the
-contracts are drawn, so `proof:` and `registry:` never blur). It does not
-reach the slot pushes (`stored-unknown`: the facade owns the slot by D148,
-and ownership is a record's property, `docs/proposals/` owned-field
-proposal) nor the destroyers (a `drop` that frees a part of the record is
-consuming; a facts line cannot make it a receiver).
+**Step 1. Prove it on one shape.** On STC's word stack only, with the claim
+supplied by hand in a test, extend the migrator's verdict so `at`, `top`,
+`front` and `back` are drawn as borrowed returns. This answers the open
+question above before any grammar or file format is built. The verdicts are
+drawn in `src/CiContracts.with`.
 
-**Effect on the facades.** A dozen cited lines for STC's word and slot
-shapes turn `at`/`top`/`front`/`back` into `-> &u64 from self` methods; the
-facades' `unsafe fn place(i)` and the `unsafe { &*self.place(i) }` around
-every element read go. What remains `unsafe` in a facade after tier 1 is
-the slot-lifetime step the facade owns and the raw pointer the slot shape
-stores.
+**Step 2. The facts file for a corpus.** `src/CiFacts.with` reads the claim
+from a facts file the corpus's build record names (`build/stc.with`), never
+from inside the generated modules (D112). The facts are read when
+signatures are emitted, after the body proofs are drawn, so a claim never
+widens a proof. `src/CiMigrate.with` prints the safe signature.
 
-### Tier 2: expression-site claims in With code
+**Step 3. Provenance and refusals.** The contracts artifact marks a row that
+rests on a claim, naming the claim. Fixtures in the migrator's own test
+(`bs_check_migrate_contracts`) for: a claimed return; a claim a body
+contradicts, refused naming both; an uncited claim, refused; a function
+that writes the pointer or count field without keeping the invariant.
 
-**Spelling.** A declaration, never a block:
+**Step 4. STC.** The cited lines for STC's word and slot stacks, deques and
+the other shapes the facades use, then one re-promotion of the corpus under
+a stated trigger (D112, D206: promotion is the only time a corpus
+migrates). The promotion's printed diff shows every row that moved.
 
-```
-let v = claim p != null          // from here, p: *const T is non-null
-let e = claim r from self        // from here, the view r has self's origin
-let k = claim i < n              // from here, i is in 0..n (a range the checker tracks)
-```
+**Step 5. The facades.** The 64 call sites take the methods. A word-shaped
+read loses its `unsafe`. A slot-shaped read keeps the cast to its typed
+slot and loses only the engine call's.
 
-`claim <fact>` is an expression whose value is the fact's subject with its
-type strengthened by the fact; it binds like any other initializer. The
-vocabulary is the checker's own: the facts it proves today and carries in
-types — non-null, view origin, range — and nothing a type does not carry.
-Block syntax is deliberately absent: a region invites wrapping, the
-`unsafe {}` habit this exists to replace.
+**Step 6. The other corpora**, one promotion each, where the standard
+library calls a refused function: c_algorithms, tommyds, mlib, bearssl.
 
-**A claim is a boundary, not a paint.** Two rules keep it one:
+## Done means
 
-- A claim is stated once, where the fact enters the program (where the
-  pointer comes out of the engine, where the view is made), and the type
-  carries it from there. The checker refuses a claim on a value whose fact
-  it already knows, with a fix-it to delete it: a redundant claim is the
-  same defect as a redundant `unsafe` prefix (#1704).
-- A claim only strengthens a value's type; it never changes a program's
-  meaning. Removing every claim from a program gives the same program with
-  more checker errors, never a different behavior. (So a claim can never be
-  the reason a value is moved, dropped, copied or evaluated differently.)
+- The refused-for-this-reason count in each promoted corpus's
+  `contracts.tsv` falls, and every row that fell names its claim.
+- Every claim line is cited; the uncited count is zero.
+- The count of `unsafe` in `lib/std/collections` is recorded here before
+  and after, by shape, so the remainder is known and not assumed.
 
-**The debug check is mandatory for every decidable claim.** `claim p !=
-null` and `claim i < n` are decidable: a debug build (`with build` without
-`--release`, `with run`, `with test`) evaluates the fact at the claim and
-panics with the claim's own text when it is false; a release build trusts
-it. This is Swift's `unsafelyUnwrapped` split, and it is what makes a claim
-better than `unsafe` rather than a politer spelling of it: a wrong claim
-traps on the first debug run instead of corrupting memory in release. An
-origin claim is not decidable at run time and is trusted outright.
+## Not in this plan
 
-**Counted by kind.** The ceremony census counts claims in two buckets:
-checked (non-null, range) and unchecked (origin), the unchecked ones in
-their own bucket because they are the ones nothing will ever catch. The
-bar is main's own count, as for every other pattern; `:user-programs-safe`
-treats an unchecked claim in a user program as it treats `unsafe` (an
-application developer writes neither; the compiler forced it).
+- **An expression form in With code** (`let v = claim p != null`). The
+  earlier draft called it tier 2. It is removed: no use for it has been
+  measured, its main use (a view's origin) is the kind that cannot be
+  checked at run time, and §31.2 already sets a different direction for
+  With code as a subject. If a need is measured after step 5, the reply of
+  2026-10-25 holds the constraints a design must meet.
+- **The typed-slot casts**, described above.
+- **The naming of the With Contract Language.** Done; §31 and the decision
+  log (D202, D263) carry it.
 
-**How a claim reaches the checker.** A claim is a Sema fact (D65: Sema
-decides what): it adds the stated fact to the value's record — the non-null
-bit on a raw pointer type, the origin set on a view, the range on an index —
-exactly as a proof would have, and the typed tree carries it. MIR lowers a
-decidable claim to the debug check (a branch to a panic carrying the claim
-text) and nothing else; codegen sees no new construct. A claim's subject
-must be a place or a binding, never a temporary: the fact must have
-something to attach to.
+## References
 
-**Interaction with `unsafe`.** A claim does not make a raw operation safe by
-itself: `claim p != null` yields a non-null raw pointer, and dereferencing
-it is still a raw operation. The composition that removes an `unsafe` is the
-origin claim on the view: `let e = claim &*p from self` states that the
-deref is valid and the view is of `self`, the two facts the facade's
-`unsafe { &*self.place(i) }` asserted without saying. Whether the deref
-inside an origin claim needs its own `unsafe` prefix is an open question
-below.
-
-**What tier 2 does not do.** A claim is never written by a tool: not by the
-migrator, not by a fix-it, not by a formatter. An agent answering a checker
-complaint with a claim is the failure mode the boundary rules exist for;
-the redundancy refusal and the census bar are the mechanical halves, the PR
-the rest.
-
-## Why this is not `unsafe` with a nicer name
-
-A `claim` states *what* is claimed; it is checked where it can be; it is
-typed, so the checker carries it forward and refuses it where it is already
-known; it is counted by kind. `unsafe` does none of those. The decision
-record, when there is one, should say this in these words.
-
-## Drawbacks
-
-- A new keyword and a new Sema fact source. The vocabulary must stay the
-  checker's own, or claims become a second type system.
-- Two census buckets to watch. An unchecked claim is as dangerous as an
-  `unsafe` block and easier to type.
-- Tier 1 adds a second input to a corpus's migration (the facts file) that
-  the drift report must show moving; the provenance mark in the artifact is
-  the mitigation.
-
-## Alternatives considered
-
-- **Keep `unsafe`.** It carries no fact into the type system; the facades'
-  element reads would stay `unsafe` forever, and the ruling on the read
-  receiver left exactly that gap.
-- **A runtime-checked operator** (`p!`, Kotlin's `!!`): checked in every
-  build, never typed as a fact, no origin form. Rejected as a type-system
-  door; the debug check in tier 2 keeps its one virtue.
-- **`Option[&T]` returns from the migrator** for a loaded pointer: sound for
-  null, silent on validity (`data + idx` on an empty stack is non-null and
-  wrong), and it moves a check the C body already made into every caller.
-  Rejected; a facts line states what the C assert established.
-- **Proving non-nullness from the C assertions** (`assert(idx < size)` as
-  evidence that `data + idx` is inside the buffer): a real proof tier, worth
-  its own brief, not a reason to withhold the human form.
-- **A block form** `claim p != null:` over a region: invites wrapping, the
-  habit this replaces; rejected (constraint 3).
-
-## Unresolved questions
-
-1. The keyword: `claim` (Eric's word, names what it is), `trust` (reads as
-   the compiler's act), `assume` (the proof-system word). This proposal
-   writes `claim`.
-2. Whether an expression claim may appear outside an initializer (`f(claim p
-   != null)`): the declaration form is the ruling's; the rest is open.
-3. Whether the deref inside an origin claim (`claim &*p from self`) carries
-   its own `unsafe` prefix or the claim subsumes it: the claim states
-   validity, which is what the prefix would state.
-4. Whether a claim in a facade cites like a facts line. This proposal says
-   no: the citation is a review device for a corpus's facts; a claim in
-   code is reviewed as code.
-5. The exact fact vocabulary beyond non-null, origin and range (non-aliasing
-   between two views? a length relation between a pointer and a count?):
-   each is its own spec sentence and its own census row.
-6. Where a debug check lands in MIR (a conditional panic at the claim) and
-   whether `--release` strips it or `-O1` alone does: a build-system line.
-
-## Implementation sketch
-
-Tier 1, one PR: `nonnull` in the facts grammar; `CiMigrate` reads the
-package's facts file for a migrated corpus and applies `returns borrow R
-from param N, nonnull` at emission under D121's precedence; the artifact's
-`:registry` provenance; `bs_check_migrate_contracts` rows for a claimed
-return, a claim contradicting a proof, an uncited claim refused;
-`build/stc.with` names the facts file; the STC lines; re-promotion under
-`migrator-pin`; the facades call `at`/`top`/`front`/`back` as methods and
-drop `unsafe fn place`.
-
-Tier 2, spec words first (§19 a new section, §29 the keyword, §21.1 the
-origin claim beside rule 6), then Sema's fact entry, MIR's debug check, the
-census buckets, the redundancy refusal, behavior fixtures for each fact and
-each refusal, and only then the facades that a tier-1 line does not reach.
-
-## Design meetings
-
-**2026-10-25, brief and reply.** The brief proposed the two tiers (facts
-file for an engine; `claim <fact>` for With code, checked in debug where
-decidable, counted by kind, never written by a tool). Eric:
-
-> Yes, it belongs, and the argument that convinces me is the one about
-> types: `unsafe` can carry responsibility but it can't carry an origin or a
-> non-null into the checker, and With's whole model runs on origins. A claim
-> is the form that lets a human-known fact enter the type system through the
-> front door.
-
-> **Declaration-site claims: adopt now.** … The one requirement I'd add is a
-> per-corpus cap on *uncited* claims of zero, the same rule CiFacts already
-> enforces for facades: in the standard library a claim without a citation
-> is refused, not merely reviewed.
-
-> **Expression-site claims: adopt the form, with three constraints** …
-> 1. The debug check is mandatory for every decidable claim, not optional.
-> … Origin and range claims that can't be checked at run time are trusted
-> outright, and the census should count them in their own bucket, because
-> they're the ones nothing will ever catch.
-> 2. A claim is a boundary, not a paint. … a claim must be stated once at
-> the point the fact enters the program … the checker should refuse a claim
-> on a value whose fact is already known, with a fix-it to delete it. … a
-> claim only strengthens a value's type and never changes a program's
-> meaning, so removing every claim gives the same program with more checker
-> errors, never a different behavior.
-> 3. The spelling should be a declaration, not a block. `let v = claim p !=
-> null` reads as "from here, `p` is non-null," which is what it is.
-
-> **One thing I'd keep off the table:** claims written by tools. … If the
-> migrator could emit a claim where its proof failed, "proved" and "claimed"
-> would blur within a generation. The migrator proves or stays raw; a human
-> writes the facts line.
-
-> Worth saying in the decision record why this isn't Rust's `unsafe` with a
-> nicer name: a `claim` states *what*, is checked where it can be, is typed
-> so the checker carries it forward, and is counted by kind. `unsafe` does
-> none of those.
-
-Asked for as a proposal, not a decision; the spec words wait for a ruling.
+- `docs/meetings/2026-10-25-claims-brief-and-reply.md`
+- `docs/completed/migrator-contracts-plan.md`: D159's steps and what it
+  does not infer.
+- `docs/spec/031_contract-language.md`: the language, provenance (§31.7)
+  and citations (§31.9).
