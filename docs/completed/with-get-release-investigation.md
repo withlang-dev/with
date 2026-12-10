@@ -1,5 +1,7 @@
 # Floating-package release investigation
 
+> **Finished; archived 2026-12-10.** The release this investigation blocked shipped long ago. Fetched packages are now built from source by default, pinned per platform and recorded in the lock (D212). Kept as the record of how the failures were traced.
+
 Work in progress, 2026-09-17. The release remains blocked. No package pins,
 platform exclusions, or relaxed UAT verdicts are proposed.
 

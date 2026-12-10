@@ -1,5 +1,7 @@
 # Modeled C Implementation Plan (D51)
 
+> **Finished; archived 2026-12-10.** Every stage landed and the result is the With Contract Language of section 31: contracts, resources with Drop, callbacks and threads, convention profiles, the contract view, the SQLite acceptance scenario and the runtime's own contracts. The spellings below (`c facade`) predate D202 and D263, and its closing section on non-compliance no longer holds.
+
 ## Authority and scope
 
 This is a derivative execution plan for D51. The controlling text is

@@ -66,7 +66,7 @@ in size, so it's worth getting that answer before the phases are fixed."
 - Value types: `std.decimal`, `std.time` (`Date`, `Time` to 100 ns,
   `DateTime`, `DateTimeOffset` with a fixed offset, no zones) and
   `std.guid` (canonical RFC 9562 byte order). Phase 2 of std.mssql waits on
-  them, and `Decimal` waits on `i128` (`docs/proposals/i128.md`); no
+  them, and `Decimal` waits on `i128` (`docs/completed/i128.md`); no
   two-word stand-in is built. The mixed-endian `uniqueidentifier`
   conversion lives only in the TDS data-types module.
 - Scope: the phases are fixed only after the customer says which login

@@ -1,5 +1,11 @@
 # `std.mssql`: Microsoft SQL Server from the standard library, written clean-room
 
+**Status (2026-12-10):** partly built. `std.mssql` exists (#3762): the
+packet layer, login, the token stream, the first-release types, `Config`,
+`Connection`, `Row` and `QueryResult`. Not built: NTLMv2 (phase 5), the
+test-server lane the phase gates name, `uat/mssql.uat` (phase 6) and the
+benchmarks (phase 7). The plan as written follows.
+
 **Status:** plan, 2026-10-09; the protocol design is `tds.md`. Licensing ruled (Eric, below); one question
 is open. **Why:** a customer needs With programs to talk to Microsoft SQL
 Server with no setup, the way `std.http` talks to a web server.
