@@ -469,6 +469,16 @@ fn least(a: i64, b: i64, c: i64):
 fn sample(work: &fn(i32) -> i32, n: i32):
     least(elapsed(work, n), elapsed(work, n), elapsed(work, n))
 
+// The control's size: the smallest doubling of 2000 whose small sample costs
+// twice the bound's 1 ms floor. At a fixed 2000 a fast idle host ran the
+// small size in 0.45 ms and the large in 6.7 ms: 15x growth, yet under the
+// floor's `1 ms * 6 + 1 ms`, so the control "met the linear bound" and the
+// lane failed on a machine with nothing else running (2026-12-10).
+fn control_size() -> i32:
+    var n = 2000
+    while sample(quadratic_work, n) < 2000000: n = n * 2
+    n
+
 // One round of the measurement: both sizes sampled, the row printed, and
 // whether the large size kept within the linear bound.
 fn measure_round(name: &str, work: &fn(i32) -> i32, n: i32) -> bool:
@@ -612,4 +622,4 @@ else:
     measure("linked-list", linked_list_work, 1000, 0)
     measure("priority-queue-slots", priority_queue_slots_work, 4000, 0)
     measure("unordered-set-slots", unordered_set_slots_work, 4000, 0)
-    measure("quadratic-control", quadratic_work, 2000, -1)
+    measure("quadratic-control", quadratic_work, control_size(), -1)

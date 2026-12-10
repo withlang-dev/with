@@ -482,6 +482,16 @@ var rc = 0
 // remaining path, so no phase waits for the slowest lane of the one before.
 // A red is reported as it happens (step_live) and, under --fail-fast, stops
 // the run at the first; otherwise every target runs and reports.
+// A timing measurement runs when nothing else does. `stdlib-complexity`
+// judges growth by the clock. Beside the graph's other lanes (load 23 on 32
+// cores) a memory-bound row read 6.2x for n×4 in every round and reddened a
+// battery whose change was regular expressions; the same binary alone read
+// 4.2x (2026-12-10). So it is built and run first, alone, and the graph run
+// below finds it done.
+let complexity_rc = step_live("stdlib-complexity", &[seed_path, "build", ":stdlib-complexity"], "out/battery/complexity.log", status)
+if complexity_rc != 0:
+    rc = complexity_rc
+    append(status, "failed: stdlib-complexity (measured alone)")
 var battery_argv: List[str] = List.new()
 battery_argv.push(seed_path)
 battery_argv.push("build")
