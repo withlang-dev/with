@@ -1,0 +1,12 @@
+//! expect-check-fail: `c contract` is now `contract`: the With Contract Language (D263)
+// D263 dropped the `c ` prefix. `c contract` stayed accepted while the
+// runtime, compiled by the pinned seed, still spelled its own contracts
+// that way; with the runtime respelled it is refused like `c facade`, and
+// the help line names the tool that respells a file.
+extern "C" fn tally_reset()
+
+c contract tally:
+    fn tally_reset
+
+fn main:
+    tally_reset()

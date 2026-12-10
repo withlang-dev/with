@@ -1410,7 +1410,7 @@ pub fn with_fiber_cross_thread_cancels() -> i64:
 // it, so the runtime-domain-audit lane records each call's effect by its C
 // symbol instead (build/compiler.with comp_process_state_alterers; spec
 // §16.2b.14, D76).
-c contract ucrt:
+contract ucrt:
     domain errno thread
     domain environ process written by any
     domain locale process written by any
