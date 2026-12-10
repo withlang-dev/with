@@ -1,6 +1,8 @@
 # Unified `from` Query Expressions
 
-The in-memory backend comes first; the jq and SQLite backends depend on those migrations (docs/feature_plans/stdlib_migration.md).
+**Status:** Proposal, not started; part of v0.17 (`017-plan.md`, the standard library track; Eric, 2026-12-10). Checked on v0.16.1: `from xs | where …` is a parse error.
+
+The in-memory backend comes first; the jq and SQLite backends depend on those migrations, neither of which has been done (the Makefile-era migration document this line used to cite is gone; a corpus is migrated and promoted under D112).
 
 ## Overview
 

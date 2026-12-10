@@ -16,7 +16,7 @@ finished phase is archived in [docs/completed](../completed).
 - [The With Steam Game Development Kit](steam-gdk.md)
 - [Storage Types and Caller-Place Parameters — Specification](storage-types-and-caller-places-spec.md)
 - [Structural Types and Anonymous Struct Literals (v0.17)](017-structural-types.md)
-- [Unified `from` Query Expressions](from-query-expressions.md)
+- [Unified `from` Query Expressions (v0.17)](017-from-query-expressions.md)
 - [Claims for a migrated engine: implementation plan](claims.md)
 - [State Machine Async — Specification & Implementation Notes](state_machine_async.md)
 - [`with fmt` — Specification](with-fmt.md)
