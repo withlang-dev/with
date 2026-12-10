@@ -20,7 +20,7 @@ folder. A finished phase is archived in [docs/completed](../completed).
 - [Storage Types and Caller-Place Parameters — Specification](storage-types-and-caller-places-spec.md)
 - [Structural Types and Anonymous Struct Literals](structural-types.md)
 - [Unified `from` Query Expressions](from-query-expressions.md)
-- [Claims: a human-known fact enters the type system through the front door](claims.md)
+- [Claims for a migrated engine: implementation plan](claims.md)
 - [i128/u128 End-to-End Implementation Plan (#914)](i128.md)
 - [The WebAssembly target](wasm-target.md)
 - [Fiber Backend: minicoro Convergence Port](async-proposal.md)
