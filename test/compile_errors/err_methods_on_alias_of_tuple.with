@@ -1,0 +1,12 @@
+//! expect-check-fail: `Pt` is an alias for `(i64, i64)`, and a tuple or function type cannot carry methods
+
+// A tuple has no method table. Written through an alias, the method was
+// accepted and then found by nothing.
+type Pt = (i64, i64)
+
+extend Pt:
+    fn sum() -> i64: self.0 + self.1
+
+fn main:
+    let p: Pt = (3, 4)
+    print(p.0)

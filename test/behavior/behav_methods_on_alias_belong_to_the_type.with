@@ -1,0 +1,30 @@
+//! expect-stdout: 8 10
+//! expect-stdout: 7
+//! expect-stdout: 12
+
+// An `impl` or `extend` written on an alias belongs to the type the alias
+// names: the methods are found on a value of that type however it was
+// spelled. They were registered under the alias's own name and found by
+// nothing, with no diagnostic.
+type Id = i64
+
+extend Id:
+    fn twice() -> i64: self * 2
+
+type P { x: i64 }
+type Q = P
+
+impl Q:
+    fn get() -> i64: self.x
+
+extend Q:
+    fn tripled() -> i64: self.x * 3
+
+fn main:
+    let a: Id = 4
+    let b: i64 = 5
+    print(f"{a.twice()} {b.twice()}")
+    let p = P { x: 3 }
+    let q: Q = P { x: 4 }
+    print(p.get() + q.get())
+    print(q.tripled())
