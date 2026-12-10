@@ -1,5 +1,5 @@
 // Embedded project templates for `with init`.
-// Generated from docs/spec/guide/with_for_ai.md by tools/gen_init_templates.with;
+// Generated from docs/guide/with_for_ai.md by tools/gen_init_templates.with;
 // rerun that tool whenever the guide changes.
 
 fn init_ai_guide_template -> str:
