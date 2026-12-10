@@ -66,7 +66,10 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ steps.key.outputs.cache_dir }}
-        key: with-bootstrap-${{ inputs.mode }}-${{ steps.key.outputs.host_key }}-${{ hashFiles('sdk.lock', '.github/actions/bootstrap-seed/action.yml') }}
+        # with0 is this tree's compiler sources compiled by with1: the sources
+        # are part of what it is. Keyed on the wasm alone, a hit served a
+        # compiler built from an earlier commit's sources (#3840).
+        key: with-bootstrap-${{ inputs.mode }}-${{ steps.key.outputs.host_key }}-${{ hashFiles('sdk.lock', '.github/actions/bootstrap-seed/action.yml') }}-${{ inputs.mode == 'with0' && hashFiles('src/**', 'rt/**', 'runtime/**', 'lib/std/**', 'build.with', 'build/**') || 'wasm-only' }}
 
     - name: Provision seed binary from bootstrap cache or bootstrap/with1.wasm
       shell: bash
