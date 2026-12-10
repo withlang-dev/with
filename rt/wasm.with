@@ -1641,7 +1641,7 @@ pub fn strlen(s: *const u8) -> u64:
 // the runtime-domain-audit lane records each call's effect by its C symbol
 // instead (spec §16.2b.14, D76). The memory.size/memory.grow declarations
 // are LLVM intrinsics, not foreign calls.
-c contract wasi:
+contract wasi:
     domain errno thread
     domain environ process written by any
     domain locale process written by any

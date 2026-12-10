@@ -1514,17 +1514,12 @@ impl Parser:
         // D263 (§31, §29.11): `convention pkg.vN:` — contextual declaration word.
         if at_convention_decl():
             return parse_c_convention(start)
-        // Transition (#3708, D263): `rt/*.with` is compiled by the pinned seed
-        // until the next seed cut, so `c contract` stays accepted until then;
-        // once the seed parses `contract`, switch `rt/*.with` and refuse `c contract`.
-        if t == TokenKind.TK_IDENT and token_text_is(pos, "c") and token_text_is(pos + 1, "contract"):
-            advance()
-            return parse_c_facade(start)
-        // Legacy spellings (`c facade`, `c convention`): refused with a pointer
+        // Legacy spellings (`c contract`, `c facade`, `c convention`): refused with a pointer
         // to `with fix-contracts`, still parsed so the block's own errors are
         // not hidden behind this one.
-        if t == TokenKind.TK_IDENT and token_text_is(pos, "c") and token_text_is(pos + 1, "facade"):
-            let old = Diagnostic.err("`c facade` is now `contract`: the With Contract Language (D263)", Span { file: file_id, start: current_start(), end: tokens.get_end(pos + 1) })
+        if t == TokenKind.TK_IDENT and token_text_is(pos, "c") and (token_text_is(pos + 1, "facade") or token_text_is(pos + 1, "contract")):
+            let retired = if token_text_is(pos + 1, "facade"): "facade" else: "contract"
+            let old = Diagnostic.err("`c " ++ retired ++ "` is now `contract`: the With Contract Language (D263)", Span { file: file_id, start: current_start(), end: tokens.get_end(pos + 1) })
             old.add_help("run `with fix-contracts --apply <file>` to respell it")
             diags.emit(old)
             advance()
