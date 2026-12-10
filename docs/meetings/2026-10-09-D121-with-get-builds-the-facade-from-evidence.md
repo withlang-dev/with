@@ -87,7 +87,7 @@ source a proof needs is reachable for Conan Center packages.
 **Status of the work.** Step 1 landed as D122 (#2318; the detach fact and
 the UTF-8 declaration are briefs still owed). Step 2 landed 2026-10-15 as
 `with migrate --facade NAME <dir>` (`src/CiFacadeDraft.w`, the walker in
-`CImport.w` beside D107's; `docs/spec/toolchain/with-migrate-spec.md`
+`CImport.w` beside D107's; `docs/toolchain/with-migrate-spec.md`
 "Usage"; the spellings it chose are D133): the proofs are a corpus fixed
 point over retention, destruction and returns, the draft pairs producers
 with the one unary destroyer of a representation, and everything else is
@@ -124,7 +124,7 @@ it, printing the summary. `use facades.<name>` reaches that facade when the
 project has none of its own; a `c facade <name>:` block in the project's
 source overrides any item the written block also has (`src/Resolve.w`,
 `src/compiler/Frontend.w merge_fetched_facades_frontend`,
-`src/compiler/ConanClient.w`, `docs/spec/toolchain/with-migrate-spec.md`).
+`src/compiler/ConanClient.w`, `docs/toolchain/with-migrate-spec.md`).
 Step 6 landed 2026-10-16: `uat/libxml2.uat` parses a file, walks the
 element tree and reads attributes and content over the facade `with get`
 wrote, with no hand facade and no `unsafe`. What it took: a proof fix (a

@@ -211,7 +211,7 @@ without cited Law numbers and *Test* answers is incomplete.
   <files>`. Show a new test failing before its fix.
 - **Results:** read a gate or battery with `with run tools/verdict.with
   <log>`, never by eye.
-- **Debugging routes:** `docs/spec/toolchain/deep-debugging-tools.md`.
+- **Debugging routes:** `docs/toolchain/deep-debugging-tools.md`.
 - **A bug you find is fixed, not filed**; an issue is for what must wait.
 
 ## Repository Layout

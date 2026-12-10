@@ -76,7 +76,24 @@ fn greet(name: &str): ...   // parameter context: callers can pass &str
 | `CStr` | NUL-terminated C string view (FFI only) |
 | `CString` | Owned NUL-terminated C string (FFI only) |
 
-*§15.2 Conversions moved to `docs/spec/stdlib/string-conversions.md`.*
+### 15.2 Conversions
+
+| From | To | How |
+|------|----|-----|
+| `str` | `&str` | auto-borrow or `.as_view()` |
+| `&str` | `str` | `.to_owned()` (allocates) |
+| `"literal"` | `str` | direct (default) |
+| `"literal"` | `&str` | when type context is `&str`, zero-cost static ref |
+| `str` | `CString` | `.to_cstring()` (appends NUL) |
+| `CString` | `CStr` | `.as_cstr()` |
+| `CStr` | `CString` | `.to_owned()` (allocates raw NUL-terminated copy) |
+| `CStr` | `[]u8` | `.as_bytes()` (borrows bytes before NUL) |
+| `CStr` | `Result[&str, Utf8Error]` | `.to_str()` (validates UTF-8) |
+| `CStr` | `str` | `.to_str_lossy()` (replaces ill-formed UTF-8 with `U+FFFD`) |
+| `str` / `&str` | `[]u8` | implicit at `[]u8` demand (§3.8), `s as []u8`, or `.as_bytes()` (infallible zero-copy view) |
+| `[]u8` | `Result[str, Utf8Error]` | `str.from_utf8(bytes)` (validates UTF-8, owned; `bytes as str` is a compile error, D204) |
+| `[]u8` | `Result[&str, Utf8Error]` | `str.from_utf8_view(bytes)` (validates UTF-8, zero-copy) |
+| `[]u8` | `str` | `str.from_utf8_lossy(bytes)` (replaces ill-formed UTF-8 with `U+FFFD`) |
 
 ### 15.3 String Literals
 
@@ -504,6 +521,109 @@ Decoding is always explicit:
 - `str.from_utf8_lossy(bytes: []u8) -> str` replaces every ill-formed sequence
   with `U+FFFD` into an owned `str`.
 
-*§15.7 Output Functions moved to `docs/spec/stdlib/output-functions.md`.*
+### 15.7 Output Functions
 
-*§15.8 Regular Expressions moved to `docs/spec/stdlib/regular-expressions.md`.*
+Four output functions. `print` and `eprint` append a newline.
+`write` and `ewrite` do not.
+
+| Function | Target | Newline |
+|----------|--------|---------|
+| `print(s)` | stdout | Always |
+| `eprint(s)` | stderr | Always |
+| `write(s)` | stdout | Never |
+| `ewrite(s)` | stderr | Never |
+
+```
+print("hello")               // stdout: hello\n
+print(f"count: {n}")         // stdout: count: 42\n
+eprint("warning: not found") // stderr: warning: not found\n
+write("loading...")           // stdout: loading... (no newline)
+write(f"\r{pct}%")           // overwrite current line
+ewrite("progress: ")          // stderr, no newline
+```
+
+All four take a single `str` argument. Formatting is done via
+f-strings, not via the output function itself. There are no format
+arguments, no varargs, no separator or end parameters.
+
+```
+let name = "alice"
+let score = 42
+print(f"{name}: {score}")    // alice: 42\n
+
+// Multiple values: use f-strings, not multiple arguments
+print(f"{x} {y} {z}")       // not print(x, y, z)
+```
+
+**`println` and `eprintln` do not exist.** `print` and `eprint`
+always append a newline. Use `write` when raw output without a
+newline is needed.
+
+**Design rationale:**
+- The overwhelmingly common case is line-terminated output
+- Forgetting a newline produces garbled terminal output; forgetting
+  to suppress one is harmless
+- The `ln` suffix is visual noise on nearly every print call
+- F-strings handle all formatting — no need for `sep`/`end` parameters
+- `write`/`ewrite` are the explicit opt-in for no-newline output
+  (progress bars, prompts, terminal control)
+
+### 15.8 Regular Expressions
+
+Regular expressions are first-class language surface, not a
+CLI-only feature. (The one-liner behavior in §18.5b.6 is this
+section applied to generated entry sources.)
+
+**Regex literals.** `/pattern/flags` is a literal of type `Regex`
+(`std.regex`):
+
+```
+let r = /hello/i
+r.is_match("HELLO")                  // true
+let words = /\w+/g
+```
+
+Flags: `g` (global), `i` (case-insensitive), `m` (multi-line),
+`s` (dot matches newline), `x` (extended), `U` (ungreedy),
+`u` (Unicode). An unknown flag is a compile-time error. The pattern
+syntax is owned by `std.regex` (a PCRE2-derived engine; see
+`docs/libstd-spec.md` for the full `Regex`, `Match`, and `Captures`
+API: `compile`, `compile_flags`, `is_match`, `find`, `find_all`,
+`captures`, `replace`, ...).
+
+**Match operators.** `=~` (matches) and `!~` (does not match) test a
+`str` against a `Regex`:
+
+```
+if line =~ /error/: alert(line)
+if line !~ /debug/: keep(line)
+```
+
+Both produce `bool`. They sit at precedence level 3 with `==`/`in`
+(§9.9) and are non-associative. The right operand may be a regex
+literal or any `Regex` value.
+
+**Capture bindings.** When the condition of an `if` (or a clause of
+a chained `if let`, §9.7) is a **direct positive** match whose right
+side is a regex literal, the captures bind in the success branch:
+`$0` (whole match), `$1`..`$N` (numbered groups), and `$name` (named
+groups, declared `(?<name>...)`):
+
+```
+if line =~ /status=(\d+)/:
+    print($1)                         // scoped to this branch
+
+if line =~ /^\[(?<level>ERROR|WARN)\]\s+(?<msg>.*)$/:
+    log(f"{$level}: {$msg}")
+```
+
+This is a refutable-binding condition form, like `if let`: the
+bindings exist only where the match succeeded. The `$` sigil keeps
+captures in their own namespace — they can never collide with the
+no-shadowing rule (§29.8). `!~` and compound boolean conditions do
+not create capture bindings (nest the logic when combining capture
+use with other conditions). For everything else — iteration over
+matches, replacement, splitting — use the `std.regex` API
+explicitly.
+
+---

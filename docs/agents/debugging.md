@@ -32,7 +32,7 @@ prints are hypotheses, not proof; never propose a fix or deferral from a
 characterization alone. Deferring is valid only after locating the bug at the
 instruction level and showing the fix needs foundation work you can point to.
 
-**Every bug has a route, and you state it.** `docs/spec/toolchain/deep-debugging-tools.md`
+**Every bug has a route, and you state it.** `docs/toolchain/deep-debugging-tools.md`
 orders the tools by bug class; every recipe in it was run as written
 (2026-10-05). Open it at the start of a hunt and follow the route's recipes as
 printed; improvising flags is how a hunt stalls (an unknown flag is refused,
@@ -98,7 +98,7 @@ prints. For fixpoint failures, run `with build :fixpoint-diff` first.
 
 **Memory bugs.** Any drop/lifetime/double-free/use-after-free/leak bug starts
 with the native debug allocator: `--debug-alloc` or `WITH_DEBUG_ALLOC=1`
-(`docs/spec/toolchain/debug-allocator.md`), then `tools/debug_drop.with` /
+(`docs/toolchain/debug-allocator.md`), then `tools/debug_drop.with` /
 `tools/debug_drop*.lldb` to turn its verdict into alloc/free sites, the
 `--dump-drop-state`/`--trace-ownership`/`--dump-drop-plan` dumps for MIR
 ownership state, then `lldb` on the branch that emitted the bad drop. Allocator
@@ -112,7 +112,7 @@ live and scheduled; debugger = why codegen emitted it.
 `reduce` and allocator recipe. For source you changed, use
 `out/bootstrap/bin/with-stage1` (`with build :dev`); lldb works on either.
 `out/stage/bin/with-stage2` exists only after a full build. The full catalog:
-`docs/spec/toolchain/deep-debugging-tools.md`.
+`docs/toolchain/deep-debugging-tools.md`.
 
 ### Quick repro
 ```
@@ -161,7 +161,7 @@ with analyze repro.with 'lldb:kind=call,name~function_name'
   block (WCL, §31 / ruling §63) with provenance and the suspicious-configuration audit.
 - `audit:resolution`: D65 — every MIR callee and argument count agrees with
   Sema's resolution (#1635; phase 1 of
-  `docs/spec/implementation/mir-sema-hardening.md`), and every expression's MIR
+  `docs/completed/mir-sema-hardening.md`), and every expression's MIR
   operand has the type Sema gave it (the D97 class).
 - `audit:calls|effects|storage|methods|mir|returns|receivers|receiver-surface|phase|pool-views|contract|resolution|codegen|trait-tables|all`:
   hard invariants (`all` covers typed/ownership validators, receiver contracts,

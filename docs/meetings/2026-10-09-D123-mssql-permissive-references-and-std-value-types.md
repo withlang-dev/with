@@ -1,7 +1,8 @@
 # D123 — std.mssql may read and port from permissive TDS drivers, recorded in `THIRD_PARTY` from day one; `Decimal`, the date and time types and `Guid` are std types, `Decimal` over a real `i128`
 
 **Date:** 2026-10-09. **Status:** ruled (Eric Hartford). Answers the two
-open questions in `docs/proposals/mssql.md` and `docs/proposals/tds.md`.
+open questions in `docs/proposals/mssql.md` and `docs/proposals/tds.md`
+(since merged into one plan, `docs/proposals/future-stdlib-mssql.md`).
 No specification text changes: both answers govern the proposals and the
 std modules they add, whose spec text comes with each module.
 

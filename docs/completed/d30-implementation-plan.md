@@ -557,7 +557,7 @@ every compile; std imports the interface, and the hand-written
 `out/bootstrap/lib/rt.{o,wi,manifest}` (stage1) and `out/lib/` (stage2),
 the stage compilers embedding the blobs in the `rt` slot, and
 `rt-bundle-fixpoint` in `:fixpoint` comparing the two bundles' sha256
-(docs/spec/toolchain/wo_bundles.md "The runtime bundle"). Under the lane
+(docs/toolchain/wo_bundles.md "The runtime bundle"). Under the lane
 the bundle joins every link of this compiler's generation, fiber_asm.o
 with it; hello world under the lane with the release is 0.20 s against
 0.19 s in the object world (it was 1.52 s). Two things the bytes taught:

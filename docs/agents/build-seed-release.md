@@ -90,7 +90,7 @@ compiler cannot be recovered.
 
 ## Releases
 
-Follow `docs/spec/toolchain/with-release-runbook.md`. Release work is packaging
+Follow `docs/toolchain/with-release-runbook.md`. Release work is packaging
 and verification: no compiler, runtime, stdlib, migrator, build-system or test
 changes unless the maintainer expands scope. An unrelated bug found in release
 prep is filed with its repro, not fixed, unless the maintainer says it blocks.

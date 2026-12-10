@@ -25,12 +25,12 @@ and word shapes, `test-mbptree.c` green). #937, #938, #939 and #940 are
 closed. D155/D156 (2026-10-23/24) fixed every corpus's data model so the five
 bundles compile on each seed platform, and the joint seed
 `nightly-20261024-local-4-0cca9aee2744` carries them.
-`docs/spec/stdlib/libstd-spec.md` maps its tiers onto these phases (its
+`docs/proposals/future-libstd-spec.md` maps its tiers onto these phases (its
 Phase 3 "pending" rows predate 2026-10-22 and are refreshed separately).
 Module grouping follows D146: engines under `std.engines.<library>`, facades
 named for their function under `std.collections` and `std.algorithms`.
-Companion: `docs/proposals/harden_plan.md` (the migrator plan this
-campaign exercises), `docs/proposals/harden_plan.md` item 7.
+Companion: `docs/proposals/future-harden_plan.md` (the migrator plan this
+campaign exercises), `docs/proposals/future-harden_plan.md` item 7.
 
 ## The ruling
 
@@ -203,7 +203,7 @@ it. That gives:
 ## The pipeline (pcre2's, reused)
 
 Per corpus (since 2026-09-14 the generic pipeline in `build/corpora.with`
-driven by the registry, `docs/spec/toolchain/wo_bundles.md` "The corpus registry"; a
+driven by the registry, `docs/toolchain/wo_bundles.md` "The corpus registry"; a
 corpus is a `Corpus` declaration in `build/<corpus>.with` plus its hooks):
 
 1. **Pin.** Upstream release tag, tarball URL, sha256 constant. Re-migration
@@ -223,7 +223,7 @@ corpus is a `Corpus` declaration in `build/<corpus>.with` plus its hooks):
    set in the migrate review) — then the corpus is re-migrated.
 
 Each corpus lands as a **`.wo` bundle** (decisions.md D38,
-`docs/spec/toolchain/wo_bundles.md`): its migrated source and tests live in the tree, its
+`docs/toolchain/wo_bundles.md`): its migrated source and tests live in the tree, its
 object, manifest and declarations-only interface are compiled once per
 target and With ABI, and a normal compiler build links the existing object
 instead of recompiling the corpus. The compiler embeds every bundle's
@@ -236,7 +236,7 @@ Layout: each bundle's source is checked in under `lib/std/engines/<corpus>/`
 bump it needs, or a ruling that breaks its output), and under the stdlib tree
 because a bundle's symbols hash the module's canonical `<embedded-std>/…`
 path, which that location names whether or not the source is embedded
-(`docs/spec/toolchain/wo_bundles.md`, "Object build"); facades in
+(`docs/toolchain/wo_bundles.md`, "Object build"); facades in
 `lib/std/collections.with`, `lib/std/collections/*.with` and `lib/std/algorithms.with`;
 the corpora lanes (`<corpus>-test`, `:test`) run every bundle's upstream
 tests, the fresh migrations (`<corpus>-test-fresh`, `corpus-migrator-gate`)
@@ -281,7 +281,7 @@ those two do; nothing is a new mechanism.
    shares its dotted path with the facade (`std.engines.zlib` / `std.zlib`,
    `std.engines.pcre2` / `std.regex`): the frontend's parent-module import fallback
    would otherwise pull the facade into the `--no-prelude` bundle build
-   (`docs/spec/toolchain/wo_bundles.md`). `std.regex` imports `std.engines.pcre2` through the
+   (`docs/toolchain/wo_bundles.md`). `std.regex` imports `std.engines.pcre2` through the
    bundle interface; C4 retired the `with_regex_*` runtime shims in #1101.
 2. *A With error type over engine codes.* `ZlibError { code, message }`
    with `zlib_code_error(Z_DATA_ERROR) -> "invalid or corrupt zlib data"`;
@@ -813,7 +813,7 @@ the tree does not have:
    or inside the buffer), the destroyers (consuming, not a receiver), the
    slot pushes and keyed `insert`/`erase` (a second pointer parameter),
    and the slot-lifetime steps the facade owns. The loaded-pointer reads
-   are `docs/proposals/claims.md` tier 1 (a cited facts line per shape),
+   are `docs/proposals/future-claims.md` tier 1 (a cited facts line per shape),
    proposed, not ruled; the stored arguments wait on the owned-field
    proposal (Amendment 2, B).
 7. **The compiler defects the facades found are closed** (2026-10-24):

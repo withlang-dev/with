@@ -91,7 +91,7 @@ e. The corpora re-promote within the campaign (D112, third trigger).
 
 The spec projection lands with this entry (docs/spec swept, reviewed:
 Rust's `Vec<T>` and `vec!` stay as Rust; `Vec2`/`Vec3` user math types and
-SIMD `Vector` stay). `docs/spec/guide/with_for_ai.md` moves with step a,
+SIMD `Vector` stay). `docs/guide/with_for_ai.md` moves with step a,
 since `with init` embeds it and must emit what the compiler accepts.
 
 **What would reopen it.** Nothing short of a reason the name misleads the

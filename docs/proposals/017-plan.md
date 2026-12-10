@@ -14,15 +14,16 @@ Everything here is measured against the commit `94195e2` (2026-11-27). Where thi
 
 ## Scope, non-goals and what done means
 
-The release has five tracks. Four can run in parallel once the session engine exists; the language track does not wait on it.
+The release has six tracks. Four can run in parallel once the session engine exists; the language track and the test foundations do not wait on it, and the test foundations come first.
 
 | Track | Items |
 | --- | --- |
 | Interactive | Session engine, Jupyter kernel, `with repl`, `with notebook`, one-liners |
 | Editors | A complete LSP server; first-party integrations for VS Code, JetBrains, Visual Studio, Vim/Neovim, Zed, Emacs (Eglot), Helix, Sublime Text; `with fmt` finished to its specification as the formatter behind format-on-save (`017-with-fmt.md`; added 2026-12-10) |
-| Packages | Game (PC, Mac, Linux, Steam Deck; consoles as a stretch), desktop application, MSSQL |
+| Packages | Game (PC, Mac, Linux, Steam Deck; consoles as a stretch), desktop application, SQL Server as a `from` backend (the client that exists; the full driver is later) |
 | Standard library | Math, jq, SQLite, `from` query expressions |
-| Language | Structural types and anonymous struct literals, with typed JSON (`017-structural-types.md`; added 2026-12-10) |
+| Test foundations | The compile-time evaluator as a differential oracle over the behavior corpus; a determinism lane (moved here from `future-harden_plan.md`, 2026-12-10) |
+| Language | Structural types and anonymous struct literals, with typed JSON (`017-structural-types.md`); product loops and enum iteration (`017-product-loops-and-enum-iteration.md`). Both added 2026-12-10 |
 
 **Non-goals for v0.17:**
 
@@ -250,6 +251,8 @@ Measure today's latency for `with -e 'print(1)'` and a typical `-n` filter first
 
 ## LSP server and the eight IDE integrations
 
+What a user can set up today, editor by editor, is `017-editor-support.md`; this section is where that page has to get to.
+
 With owns every integration on the list: one complete server, thin first-party clients, tested in the real editors, and published where each editor's users look. Bringing With to where developers are is a stated goal of the release, including the editors other new languages leave to volunteers.
 
 **The server today and what "complete" adds.** `src/Lsp.with` (about 2,100 lines, over the `Analysis` modules) handles diagnostics, completion, hover, signature help, go to definition, references, rename, document symbols and formatting. v0.17 adds:
@@ -276,7 +279,7 @@ With owns every integration on the list: one complete server, thin first-party c
 
 **Keeping eight clients honest.**
 
-- **A protocol conformance suite** in the compiler's tests drives `with lsp` directly. Every feature is tested there, so a client bug is almost always a few lines of client code.
+- **A protocol conformance suite** in the compiler's tests drives `with lsp` directly. Every feature is tested there, so a client bug is almost always a few lines of client code. Nothing of it exists today: the language server has no request-and-response fixtures at all (measured 2026-12-10), so this suite is the first piece of the track, not the last.
 - **A real-editor smoke matrix in CI:** open a file, see a diagnostic, complete, go to definition, rename, format. VS Code, Neovim, Emacs and JetBrains have headless test drivers; Zed, Helix and Sublime may need a scripted manual pass per release at first.
 - **Version handshake:** the server reports its version and each client warns when it is driving a different `with` than it expects.
 - **A page called "With comes to you"** lists every editor with its install line and its current matrix result. The page is the claim and the matrix is the evidence.
@@ -311,6 +314,10 @@ The With UI framework is its own track, so v0.17's desktop package covers what e
 
 ### MSSQL
 
+**Decided 2026-12-10 (Eric).** What v0.17 needs from SQL Server is narrow: it is the second SQL backend that keeps `from`'s provider interface honest. The interface lives in the standard library; the driver is a first-party package that plugs into it, as JDBC, Go's `database/sql` and .NET's data providers are arranged. The driver for this release is the client that already exists (`std.mssql`, #3762: login, parameterized queries, typed rows, TDS 7.4 and 8.0 over `std.tls`), moved toward a package. The full port of the protocol from microsoft/mssql-rs (bulk copy, cursors, session recovery, Always Encrypted, the 1,478 protocol tests) is not in this release; it is `future-stdlib-mssql.md`, and it waits on the decision about a Rust-to-With migrator, whose first corpus it would be.
+
+The three routes below were the question when this plan was written. It is settled: native, because the native client exists.
+
 Three routes
 
 | Route | For | Against |
@@ -319,9 +326,9 @@ Three routes
 | ODBC facade | Fastest; a demanding modeled-C showcase; the driver ships with Windows | macOS and Linux users must install unixODBC and Microsoft's driver |
 | FreeTDS facade | Mature, cross-platform | LGPL complicates static linking |
 
-Recommendation: **native TDS**, because "nothing else to install" is With's promise, and because it makes SQL Server the third SQL backend for `from`, after SQLite. LINQ's original database target was SQL Server, so that is a fitting demonstration of the lineage. Two prerequisites follow: `std.tls` is a TLS 1.2 client its own header says has had no outside security review, and SQL Server's strict encryption mode and Azure SQL depend on it, so a review belongs in this release; and authentication starts with SQL logins and Entra ID access tokens, with Windows integrated authentication later.
+Recommendation at the time: **native TDS**, because "nothing else to install" is With's promise, and because it makes SQL Server a SQL backend for `from`, beside SQLite. LINQ's original database target was SQL Server, so that is a fitting demonstration of the lineage. Two prerequisites follow: `std.tls` is a TLS 1.2 client its own header says has had no outside security review, and SQL Server's strict encryption mode and Azure SQL depend on it, so a review belongs in this release; and authentication starts with SQL logins and Entra ID access tokens, with Windows integrated authentication later.
 
-**Acceptance:** a battery lane against SQL Server's Linux container image (it needs Docker, so it is a battery, not the gate), and a documented manual run against Azure SQL.
+**Acceptance:** the `from` differential tests pass against SQL Server as they do against SQLite, in a lane that runs SQL Server's Linux container image on the Linux host (it needs Docker, so it is a lane of its own, not the battery); and a documented manual run against Azure SQL.
 
 ## Standard library: math, jq, SQLite, `from`
 
@@ -355,8 +362,17 @@ The library work follows the sourcing rule already in force (D37): migrate a pro
 - A query is a lazy iterator; `collect` materializes it. A lazy query over a local collection borrows it, so it is a view; `collect` gives an owned result.
 - Operators: `where`, `select`, `order by` (stable), `group by`, `take`, `skip`, `distinct` and the aggregates. `join` follows.
 - Differential tests compare each query against an equivalent hand-written loop.
-- Then the SQLite backend (SQL text with `$name` parameters, never interpolation), then jq for `Json`, then SQL Server through the MSSQL package.
+- **A provider interface in the standard library, not a table in the compiler.** A backend is a type that implements it; the compiler knows no backend by name (the question D123 left open on 2026-10-18).
+- Then the SQLite backend (SQL text with `$name` parameters, never interpolation), and SQL Server beside it through the same interface, so the two dialects are designed against together: `TOP` and `LIMIT`, `@p1` and `$name`, the type mappings, how a provider reports an error. Then jq for `Json`.
 - In a notebook, a query's result displays as a table with no extra code, which makes `from` the centrepiece of the kernel's tour.
+
+## Test foundations: the evaluator oracle and determinism
+
+Moved here from the hardening plan on 2026-12-10 (Eric). They are test lanes, not features. They come first because their value is in catching what is built after them, and this release puts new weight on the front end: a session engine, two language features and `from`.
+
+**The evaluator as a differential oracle.** The compile-time evaluator is a second implementation of With's semantics in the same binary, and it runs every `build.with`. A lane runs the whole behavior corpus (2,579 files on 2026-12-10) through the evaluator and natively, and compares standard output and exit status file by file. A program that cannot run interpreted (fibers, raw system calls) is excluded by a line in the file that says why; no test carries such a line today, so the first run produces the list. A difference is a bug in one of the two implementations and is fixed, not excluded. Today `test/comptime_diff` holds six files. Done means: the lane is in the battery, and the count of excluded files is recorded and only falls.
+
+**Determinism on other inputs.** The fixpoint proves the compiler compiles itself to the same bytes twice and says nothing about other programs. A lane compiles a fixed sample of behavior tests twice, each with a fresh compilation, and fails when two objects differ. Done means: the lane is in the battery.
 
 ## Language: structural types and typed JSON
 
@@ -365,6 +381,12 @@ Added 2026-12-10 (Eric: "this needs to be part of 017"). The design is `017-stru
 It belongs in this release because of who the release is for. Someone arriving from Python in a notebook writes a record inline and reads JSON in their first hour; today both need a declared type first.
 
 Nothing of it exists (checked on v0.16.1). The proposal was written against specification v6.6 and has to be brought up to the current language before it is briefed; its status line lists the rulings it must be read against. It needs specification words, which are Eric's, and its place among the milestones below is not set here.
+
+## Language: product loops and enum iteration
+
+Added 2026-12-10 (Eric: "this is critical. add it to 017"). The design is `017-product-loops-and-enum-iteration.md`. A `for` statement lists several clauses separated by commas and runs every combination, so a test matrix or a truth table is one loop whose shape is in its header instead of four levels of nesting. An enum whose variants carry no data is iterable where a loop expects a sequence, so `for region in regions, tier in Tier:` needs nothing declared beside the enum.
+
+Neither part exists (checked on v0.16.1). It needs specification words in §13.5, §13.6 and §4.4, which are Eric's, and one question settled first: a comprehension already spells a second generator with a second `for`, and the statement form proposes a comma.
 
 ## Milestones and sequencing
 
@@ -380,7 +402,8 @@ flowchart LR
   F["from: in-memory"] --> X
   F --> FS["from: SQLite backend"]
   S["SQLite migration"] --> FS
-  T["std.tls review"] --> M["MSSQL, native TDS"]
+  T["std.tls review"] --> M["SQL Server as a from backend"]
+  F --> M
   G["tree-sitter grammar"] --> ED["Zed, Helix,<br/>Neovim, Emacs"]
   L["LSP additions"] --> ED
   X --> REL["v0.17.0"]
@@ -393,7 +416,7 @@ The REPL and one-liners also hang off the engine; they are left out of the drawi
 | --- | --- | --- |
 | 1. Foundations | Session engine with JIT and cell lowering; `c_import` state behind a session handle; byte-slice I/O and poll in `std.net`; `from` front end and in-memory backend; tree-sitter grammar; LSP semantic tokens, inlay hints, code actions | Two sessions in one process give identical results; `from` differential tests green |
 | 2. Interactive | Kernel with ZMTP, signing and install; REPL and one-liners on the engine; `with notebook run`; first-party clients for VS Code, Neovim, Emacs, Helix, Zed, Sublime; protocol conformance suite | Kernel protocol UAT green on all five platforms |
-| 3. Breadth | Rich display and tables; percent-format notebooks and the browser UI; JetBrains and Visual Studio plugins; game package and WIPE port; desktop package; MSSQL; jq; math | Each item's UAT green on the platforms it claims |
+| 3. Breadth | Rich display and tables; percent-format notebooks and the browser UI; JetBrains and Visual Studio plugins; game package and WIPE port; desktop package; SQL Server as a `from` backend; jq; math | Each item's UAT green on the platforms it claims |
 | 4. Release | SQLite if its measurement passes; example notebooks executed in CI; the "With comes to you" page; guide pages; release UAT matrix | Every "done means" item in this document |
 
 No dates are set here. The first measurement worth having is how long milestone 1's session engine takes, because the rest of the interactive track is built on top of it.
@@ -413,7 +436,7 @@ The largest risk is the session engine, because four headline features depend on
 | Eight editors to maintain | Each editor's API moves on its own schedule | Thin clients; all behavior tested once in the protocol suite; a published matrix |
 | Third-party highlighting | JupyterLab extensions ship as Python packages; Pygments and other upstreams review on their own time | Submit upstream early; nothing in the release blocks on acceptance |
 | SQLite's size | A quarter of a million lines of migrated C may slow every compiler build | Measure first; move it to v0.18 if needed |
-| TLS for MSSQL | `std.tls` has had no outside review, and SQL Server's encryption depends on it | Start the review early; ship ODBC first if the review cannot finish in time |
+| TLS for MSSQL | `std.tls` has had no outside review, and SQL Server's encryption depends on it | Start the review early. Without it, SQL Server stays a backend for development servers until the review is done |
 | Steam runtime | The Steam Deck runs games inside a Linux runtime whose glibc must meet With's 2.28 floor | Check before the WIPE port starts |
 | Scope | The release is broad | The kernel and `with notebook run` are the release's core; the browser notebook UI, JetBrains native work and SQLite can move to v0.18 without changing what v0.17 means |
 
@@ -432,6 +455,6 @@ Twelve choices shape the work; each has a recommendation, and the first three af
 9. **Rich display.** A std trait named `Show` returning a MIME bundle, with tables generated from `T.fields()` for lists of structs. *Recommended: approve the shape; the name is yours.*
 10. **Kernel commands.** A fixed set of `%` commands shared by the kernel and the REPL, not user-extensible in v0.17. *Recommended: yes.*
 11. **Interrupts.** `interrupt_mode: "message"` on every platform, and interrupt checks compiled into session code only. *Recommended: yes.*
-12. **MSSQL route.** native TDS recommended, with the `std.tls` review as its prerequisite and ODBC as the fallback.
+12. **MSSQL route.** Decided 2026-12-10: native, the existing client as `from`'s second SQL backend behind a provider interface in the standard library; the driver a first-party package; the full port later (`future-stdlib-mssql.md`). The `std.tls` review remains its prerequisite for production servers.
 
 Sources: [Jupyter messaging protocol](https://jupyter-client.readthedocs.io/en/latest/messaging.html) · [Making kernels for Jupyter](https://jupyter-client.readthedocs.io/en/latest/kernels.html) · [JetBrains: open-sourcing the LSP client API](https://blog.jetbrains.com/platform/2026/06/open-sourcing-the-lsp-client-api-in-intellij-idea-2026-2/) · repository state from commit `94195e2`.
