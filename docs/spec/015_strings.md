@@ -584,8 +584,9 @@ let words = /\w+/g
 ```
 
 Flags: `g` (global), `i` (case-insensitive), `m` (multi-line),
-`s` (dot matches newline), `x` (extended), `U` (ungreedy). `u` is
-accepted and changes nothing. An unknown flag is a compile-time error.
+`s` (dot matches newline), `x` (extended), `U` (ungreedy). An unknown
+flag is a compile-time error. `u` is retired and refused: it asked for
+what every pattern now does.
 The pattern syntax is owned by `std.regex` (a PCRE2-derived engine),
 which also defines the `Regex`, `Match` and `Captures` API: `compile`,
 `compile_flags`, `is_match`, `find`, `find_all`, `captures`, `replace`, ...
@@ -596,7 +597,8 @@ character class match one whole character. `\w`, `\d`, `\s`, `\b` and
 case-insensitive matching follow Unicode; `(?a)` in a pattern restricts
 them to ASCII. A match begins and ends on a character boundary, and so
 does the step past an empty match. A start offset inside a character is a
-panic, as it is for a slice.
+panic, as it is for a slice. A match the engine abandons (a match or depth
+limit) is a panic, never "no match".
 
 **Match operators.** `=~` (matches) and `!~` (does not match) test a
 `str` against a `Regex`:

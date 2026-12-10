@@ -12,7 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
-- [D278 — A regular expression matches characters, never bytes; `u` is accepted and changes nothing (delegated under D237; amends §15.8)](2026-12-10-D278-a-regular-expression-matches-characters.md)
+- [D278 — A regular expression matches characters, never bytes; `u` is retired; an engine error is a panic (delegated under D237; amends §15.8)](2026-12-10-D278-a-regular-expression-matches-characters.md)
 - [D277 — vx (placement, machines and regions as language features) is rejected; the three proposals are deleted (ruled)](2026-12-10-D277-vx-placement-machines-and-regions-rejected.md)
 - [D276 — `str` UTF-8 invariant, literal escapes (`\x80..\xFF` rejected, `\u{H...}`), `CStr.to_owned`, §3.8 `str` → `[]u8`, `push_byte` retirement, OS I/O text/bytes split, and D112 `bearssl`/`tommyds` re-promotion (ruled; extends D112, D204, D274, D275)](2026-12-06-D276-str-utf8-invariant-literals-and-io-split.md)
 - [D275 — Campaign-scoped delegation protocol (Protocols A–E + stop list) and 2026-12-06 UTF-8 / `FromIter` sweep rulings (ruled; extends D98, D237, D274)](2026-12-06-D275-campaign-scoped-delegation-and-utf8-rulings.md)
