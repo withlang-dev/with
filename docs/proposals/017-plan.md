@@ -14,7 +14,7 @@ Everything here is measured against the commit `94195e2` (2026-11-27). Where thi
 
 ## Scope, non-goals and what done means
 
-The release has four tracks that can run in parallel once the session engine exists.
+The release has five tracks. Four can run in parallel once the session engine exists; the language track does not wait on it.
 
 | Track | Items |
 | --- | --- |
@@ -22,6 +22,7 @@ The release has four tracks that can run in parallel once the session engine exi
 | Editors | A complete LSP server; first-party integrations for VS Code, JetBrains, Visual Studio, Vim/Neovim, Zed, Emacs (Eglot), Helix, Sublime Text |
 | Packages | Game (PC, Mac, Linux, Steam Deck; consoles as a stretch), desktop application, MSSQL |
 | Standard library | Math, jq, SQLite, `from` query expressions |
+| Language | Structural types and anonymous struct literals, with typed JSON (`017-structural-types.md`; added 2026-12-10) |
 
 **Non-goals for v0.17:**
 
@@ -356,6 +357,14 @@ The library work follows the sourcing rule already in force (D37): migrate a pro
 - Differential tests compare each query against an equivalent hand-written loop.
 - Then the SQLite backend (SQL text with `$name` parameters, never interpolation), then jq for `Json`, then SQL Server through the MSSQL package.
 - In a notebook, a query's result displays as a table with no extra code, which makes `from` the centrepiece of the kernel's tour.
+
+## Language: structural types and typed JSON
+
+Added 2026-12-10 (Eric: "this needs to be part of 017"). The design is `017-structural-types.md`: an inline record written `{ name: "Alice", age: 30 }` that is a statically typed value with no declared type, shapes as parameter types, width subtyping, the standard traits derived for a shape whose fields have them, and `to_json` and `from_json` for any serializable type with a dynamic `Json` value for data of unknown shape.
+
+It belongs in this release because of who the release is for. Someone arriving from Python in a notebook writes a record inline and reads JSON in their first hour; today both need a declared type first.
+
+Nothing of it exists (checked on v0.16.1). The proposal was written against specification v6.6 and has to be brought up to the current language before it is briefed; its status line lists the rulings it must be read against. It needs specification words, which are Eric's, and its place among the milestones below is not set here.
 
 ## Milestones and sequencing
 
