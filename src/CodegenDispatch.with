@@ -361,8 +361,8 @@ fn codegen_regex_flag_options(flags: &str):
             options = options | 128
         else if flag_byte == 85:
             options = options | 262144
-        // `u` sets nothing: std.regex compiles every pattern to match
-        // characters (REGEX_CHARACTER_MODE).
+        // `u` is retired and sets nothing (Sema refuses it): std.regex
+        // compiles every pattern to match characters (REGEX_CHARACTER_MODE).
         i = i + 1
     options
 

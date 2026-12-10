@@ -1,0 +1,6 @@
+//! expect-check-fail: the `u` regex flag is retired: every pattern matches characters (D278)
+// A `str` is UTF-8, so every pattern matches characters and `u` says
+// nothing. Two spellings of one meaning is a defect (Law 9): it is refused,
+// and the help line names the rewrite.
+fn main:
+    if "naïve" =~ /na.ve/u: print($0)

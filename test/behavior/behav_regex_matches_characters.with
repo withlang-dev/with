@@ -6,13 +6,13 @@
 //! expect-stdout: empty 3 3 3
 //! expect-stdout: replaced -ï-a-
 //! expect-stdout: digit true false
-//! expect-stdout: u naïve
+//! expect-stdout: u retired
 // A `str` is UTF-8 (D274), so a regular expression matches characters, never
 // bytes. In byte mode `.` did not match `ï` (two bytes), `\p{L}+` ended a
 // match inside it and `$0` panicked ("string slice inside a UTF-8
 // character"), and a walk over empty matches stepped one byte and visited
-// the middle of a character. `u` asked for what the compiler already knew;
-// it is accepted and changes nothing. `(?a)` in the pattern is the ASCII
+// the middle of a character. `u` asked for what the compiler already knew
+// and is retired (err_regex_u_flag_is_retired). `(?a)` in the pattern is the ASCII
 // spelling of `\d`, `\w` and `\s`.
 use std.regex
 
@@ -33,4 +33,4 @@ fn main:
     print(f"empty {star.find_all("ïa").len()} {star.captures_all("ïa").len()} {walked}")
     print(f"replaced {star.replace_all("ïa", "-")}")
     print(f"digit {"٣" =~ /\d/} {"٣" =~ /(?a)\d/}")
-    if "naïve" =~ /na.ve/u: print(f"u {$0}")
+    if Regex.compile_flags("na.ve", "u").is_err(): print("u retired")

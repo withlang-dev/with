@@ -1,0 +1,26 @@
+//! expect-stdout: ok
+// `with fix-ceremony` deletes the retired `u` flag of a regex literal and
+// leaves the other flags; the program then checks and runs (D278).
+use std.fs
+use std.process
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let dir = f"out/tmp/fix-ceremony-regex-u-{pid()}"
+    assert(mkdir_p(dir).is_ok())
+    let program = dir ++ "/words.with"
+    assert(write_file(program, "fn main:\n    if \"Naïve\" =~ /na.ve/iu: print($0)\n    if \"x\" =~ /x/u: print($0)\n").is_ok())
+    let refused = run_to_files(&[compiler, "check", program], dir ++ "/check.out", dir ++ "/check.err", 600000)
+    assert(refused.code != 0)
+    assert(read_file(dir ++ "/check.err").unwrap().contains("fix-ceremony --apply"))
+    let applied = run_to_files(&[compiler, "fix-ceremony", "--apply", program], dir ++ "/apply.out", dir ++ "/apply.err", 600000)
+    if applied.code != 0: print(read_file(dir ++ "/apply.err").unwrap())
+    assert(applied.code == 0)
+    let after = read_file(program).unwrap()
+    if not after.contains("/na.ve/i:") or not after.contains("/x/:"): print(after)
+    assert(after.contains("/na.ve/i:") and after.contains("/x/:"))
+    let ran = run_to_files(&[compiler, "run", program], dir ++ "/run.out", dir ++ "/run.err", 600000)
+    assert(ran.code == 0)
+    assert(read_file(dir ++ "/run.out").unwrap().contains("Naïve"))
+    print("ok")

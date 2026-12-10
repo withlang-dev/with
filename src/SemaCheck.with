@@ -172,10 +172,7 @@ fn sema_regex_compile_options(flags: &str) -> i32:
     var i: i64 = 0
     while i < flags.len():
         let ch = flags[i]
-        if ch == 103:
-            // g is a With-level iteration/replacement flag, not a PCRE2 compile option.
-            options = options
-        else if ch == 105:
+        if ch == 105:
             options = options | 8
         else if ch == 109:
             options = options | 1024
@@ -185,9 +182,9 @@ fn sema_regex_compile_options(flags: &str) -> i32:
             options = options | 128
         else if ch == 85:
             options = options | 262144
-        else if ch == 117:
-            options = options | 524288 | 131072
-        else:
+        // `g` is With's iteration flag, not an engine option. `u` is
+        // retired and sets nothing; validate_regex_literal refuses it.
+        else if ch != 103 and ch != 117:
             return -1
         i = i + 1
     options
@@ -14777,6 +14774,11 @@ impl Sema:
             emit_error("invalid regex flag", node)
             regex_capture_counts.insert(node, 0)
             return
+        if flags.contains("u"):
+            if allow_retired_regex_u != 0:
+                ceremony_regex_u_paths.insert(node, ceremony_node_path(node))
+            else:
+                emit_error_with_help("the `u` regex flag is retired: every pattern matches characters (D278)", node, "delete the `u`, or run `with fix-ceremony --apply <entry.with>`")
         // The literal compiles through std.regex like any program's pattern;
         // the compiler is one more user of the facade (D30).
         match Regex.compile_flags(pattern, flags):
