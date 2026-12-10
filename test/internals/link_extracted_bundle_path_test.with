@@ -1,23 +1,40 @@
 //! expect-stdout: ok
-// Concurrent native and cross-target links share out/tmp/with_runtime, and
-// platform-independent .wi bundles (e.g. pcre2, zlib) share identical
-// interface-sha values across targets. Extracted bundle objects must include
-// the bundle's target so a cross-target link never overwrites a native link's
-// object mid-link.
+// Every compiler process in a tree shares out/tmp/with_runtime. An extracted
+// bundle object's name must keep apart everything that can differ:
+//
+// - the target: platform-independent .wi bundles (pcre2, zlib) have the same
+//   interface sha on every target, and a cross-target link must not replace
+//   a native link's object mid-link;
+// - the object's own bytes: two compiler generations run side by side (the
+//   seed beside the candidate) can share an interface while their objects
+//   differ, and each rewrote the other's file ("could not extract embedded
+//   bundle 'zlib'" on Windows, where the rename onto an open file fails).
 use compiler.Link
 
 fn main:
+    let dir = "out/tmp/with_runtime"
     let sha = "107e2e14f11f6b6e768e5d28d670f4405b25cb5cb83ed32e2d9ba91cd3df9202"
-    let darwin = link_stage_extracted_bundle_obj_path("out/tmp/with_runtime", "pcre2", "darwin_aarch64", sha)
-    let windows = link_stage_extracted_bundle_obj_path("out/tmp/with_runtime", "pcre2", "windows_x86_64", sha)
-    let linux = link_stage_extracted_bundle_obj_path("out/tmp/with_runtime", "pcre2", "linux_x86_64", sha)
-    assert(darwin == "out/tmp/with_runtime/wo_pcre2_darwin_aarch64_107e2e14f11f6b6e.o")
-    assert(windows == "out/tmp/with_runtime/wo_pcre2_windows_x86_64_107e2e14f11f6b6e.o")
-    assert(linux == "out/tmp/with_runtime/wo_pcre2_linux_x86_64_107e2e14f11f6b6e.o")
-    assert(darwin != windows)
-    assert(darwin != linux)
-    assert(windows != linux)
-    let rt = link_stage_extracted_bundle_obj_path("out/tmp/with_runtime", "rt", "darwin_aarch64", sha)
+    let seed_bytes = "object bytes as the seed compiled them"
+    let candidate_bytes = "object bytes as the candidate compiled them"
+
+    let darwin = link_stage_extracted_bundle_obj_path(dir, "pcre2", "darwin_aarch64", sha, seed_bytes)
+    let windows = link_stage_extracted_bundle_obj_path(dir, "pcre2", "windows_x86_64", sha, seed_bytes)
+    let linux = link_stage_extracted_bundle_obj_path(dir, "pcre2", "linux_x86_64", sha, seed_bytes)
+    assert(darwin.starts_with("out/tmp/with_runtime/wo_pcre2_darwin_aarch64_107e2e14f11f6b6e_"))
+    assert(windows.starts_with("out/tmp/with_runtime/wo_pcre2_windows_x86_64_107e2e14f11f6b6e_"))
+    assert(linux.starts_with("out/tmp/with_runtime/wo_pcre2_linux_x86_64_107e2e14f11f6b6e_"))
+    assert(darwin != windows and darwin != linux and windows != linux)
+
+    // The same bundle, target and interface, with different bytes: two files.
+    let seed = link_stage_extracted_bundle_obj_path(dir, "zlib", "windows_x86_64", sha, seed_bytes)
+    let candidate = link_stage_extracted_bundle_obj_path(dir, "zlib", "windows_x86_64", sha, candidate_bytes)
+    assert(seed != candidate)
+    // The same bytes: one file, so identical compilers still share it.
+    assert(seed == link_stage_extracted_bundle_obj_path(dir, "zlib", "windows_x86_64", sha, seed_bytes))
+    // Same length, different content: the hash tells them apart.
+    assert(link_stage_extracted_bundle_obj_path(dir, "zlib", "windows_x86_64", sha, "aaaa") != link_stage_extracted_bundle_obj_path(dir, "zlib", "windows_x86_64", sha, "aaab"))
+
+    let rt = link_stage_extracted_bundle_obj_path(dir, "rt", "darwin_aarch64", sha, seed_bytes)
     assert(rt.ends_with(".o"))
     assert(rt.contains("/wo_rt_"))
     print("ok")

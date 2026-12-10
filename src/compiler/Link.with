@@ -2238,9 +2238,9 @@ fn link_stage_runtime_root_bundle_object() -> str:
         return ""
     dir ++ "/rt.o"
 
-fn link_stage_extracted_bundle_obj_path(tmp_dir: &str, name: &str, bundle_target: &str, manifest_wi_sha: &str) -> str:
+fn link_stage_extracted_bundle_obj_path(tmp_dir: &str, name: &str, bundle_target: &str, manifest_wi_sha: &str, data: &str) -> str:
     let sha_tag = if manifest_wi_sha.len() > 16: manifest_wi_sha.slice(0, 16) else: manifest_wi_sha
-    tmp_dir ++ "/wo_" ++ name ++ "_" ++ bundle_target ++ "_" ++ sha_tag ++ ".o"
+    tmp_dir ++ "/wo_" ++ name ++ "_" ++ bundle_target ++ "_" ++ sha_tag ++ f"_{data.len()}_{with_str_hash(data)}.o"
 
 fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> List[str]:
     let out: List[str] = []
@@ -2326,15 +2326,19 @@ fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> List[
                 let failed: List[str] = []
                 failed.push(LINK_BUNDLE_FAILED())
                 return failed
-            // The extracted object is named by the bundle, its target, and its
-            // interface sha: every compiler process shares this directory — two
-            // generations (the drop audit runs the seed beside the candidate)
-            // and concurrent native + cross-target links whose .wi interface
-            // hashes match across targets. Including bundle_target prevents a
-            // cross-target extraction from overwriting a native link's object
-            // mid-link with a foreign COFF/ELF/Wasm object.
-            let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, name, bundle_target, manifest_wi_sha)
+            // The extracted object is named by the bundle, its target, its
+            // interface sha and its own bytes (length and hash): every
+            // compiler process shares this directory. Two generations run
+            // side by side (the drop audit and a test given WITH run the
+            // seed beside the candidate) and can share an interface while
+            // their objects differ; under the interface sha alone each
+            // rewrote the other's file, and on Windows the rename onto a
+            // file the other's linker held open failed ("could not extract
+            // embedded bundle 'zlib'", git_free_gates_test, 2026-12-09).
+            // bundle_target keeps a cross-target extraction from replacing a
+            // native link's object with a foreign COFF/ELF/Wasm one.
             let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
+            let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, name, bundle_target, manifest_wi_sha, data)
             if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(data, obj_path):
                 with_eprint("error: could not extract embedded bundle '" ++ name ++ "' to " ++ obj_path)
                 let failed: List[str] = []
