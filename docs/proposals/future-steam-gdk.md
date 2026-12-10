@@ -6,8 +6,8 @@
 
 A proposal. It gathers three plans into one product and says what that
 product is, for whom, and what it costs the compiler. The plans hold the
-detail: `docs/proposals/017-game-toolkit.md` (the `game` package and
-`with init --type game`), `docs/proposals/017-steam-dev.md` (the Deck loop) and
+detail: `docs/proposals/future-game-toolkit.md` (the `game` package and
+`with init --type game`), `docs/proposals/future-steam-dev.md` (the Deck loop) and
 `docs/proposals/incremental-compilation.md` (the rebuild). Where this document
 and a plan disagree, the plan is more recent or more careful; fix this one.
 
@@ -266,7 +266,7 @@ measurement asks; mobile last.
 
 ## References
 
-- `docs/proposals/017-game-toolkit.md`, `docs/proposals/017-steam-dev.md`,
+- `docs/proposals/future-game-toolkit.md`, `docs/proposals/future-steam-dev.md`,
   `docs/proposals/incremental-compilation.md`: the plans this proposal gathers,
   with every measurement, source and decision date.
 - WIPE: SURVIVAL (withlang-dev/wipe), `docs/steam-and-steam-deck-support.md`.

@@ -9,9 +9,9 @@ the reference's compact description-then-command style. The commands assume a
 POSIX shell unless the final section says otherwise.
 
 `POSSIBLE_IMPROVE` means the complete With command is more than 20% longer than
-the corresponding Perl command in the reference. `IMPOSSIBLE_ONELINER` means no
-correct generic With one-liner is currently available; the marker occupies the
-command's place and is not shell input.
+the corresponding Perl command in the reference. The markers were set by hand
+against today's long form and are stale until the concise one-liner design
+lands, when a tool recomputes them.
 
 ## Contents
 
@@ -653,7 +653,7 @@ Download a webpage, strip HTML, and decode all HTML entities
 
 Launch a simple web server
 
-    IMPOSSIBLE_ONELINER
+    with -e 'use std.http.server;serve_dir(8080,".")'
 
 ## Windows
 

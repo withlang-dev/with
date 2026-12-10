@@ -25,9 +25,8 @@ in 0..2, j in 0..2:` is a parse error at the comma, and `for s in Suit:` is
 refused because an enum type is not iterable. Two things nearby do exist
 and bear on the design: a comprehension already takes two generators,
 spelled with a second `for` (`[(i, j) for i in 0..2 for j in 0..2]`), and
-an enum's values can be listed with `Suit.variants()`. Whether the
-statement's comma and the comprehension's second `for` should become one
-spelling is a question for the brief.
+an enum's values can be listed with `Suit.variants()`. Ruled 2026-12-10: a comprehension accepts both spellings with one meaning,
+and the formatter converges on the comma (open question 1 below).
 
 Targets: §13.5 (for-in loops), §13.6 (comprehensions),
 §4.4 (enums, new subsection after §4.4a), §30.4 and §30.5 (grammar).
@@ -293,12 +292,7 @@ for rule in Rule, xb in [false, true], yb in [false, true], o in [false, true]:
 
 ## Open questions for ruling
 
-1. **One separator in comprehensions, or two?** Comprehensions already
-   write `for x in a for y in b`. This proposal accepts both that and the
-   comma form so existing code keeps compiling. Options: (a) accept both
-   permanently; (b) accept both, and have `with fmt` rewrite repeated
-   `for` to commas so the codebase converges on one spelling;
-   (c) commas only, as a breaking change. Recommended: (b).
+1. **One separator in comprehensions, or two?** Ruled (Eric, 2026-12-10): a comprehension accepts both the comma and a second `for`, with the same meaning, including a later source that depends on an earlier variable. `with fmt` converges on the comma, the form the loop statement uses; the specification calls it a *product clause*.
 2. **Bound for generic enum iteration.** A compiler-derived marker trait
    (name to be chosen) satisfied by every unit-variant enum would let
    `fn every[T: UnitEnum]()` write `for t in T`. Deferred until a program

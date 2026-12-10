@@ -136,7 +136,8 @@ never Python, bash, perl or awk. With IS a scripting language.
   - `sed -i 's/a/b/' f` → `with -p -i 'line = line.replace("a", "b")' f`;
     `awk '…' f1 f2` → `with -n '…' f1 f2`, with `filename` and `fnr` bound
     (FILENAME, FNR) beside `nr` (D222)
-  - Full matrix and open gaps: `docs/proposals/017-oneliners-improve.md`.
+  - The design, its acceptance table and the open library gaps:
+    `docs/proposals/017-concise-oneliners.md` (§11, §12).
 - **Implicit main** — a `.with` file needs no `fn main`; top-level statements are
   the program, beside helper `fn`s:
   ```

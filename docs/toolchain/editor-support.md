@@ -1,11 +1,11 @@
 # Editor Support
 
-> **Part of v0.17** (Eric, 2026-12-10). This page is the setup guide for
-> what exists today: `with lsp` and hand configuration for six editors. The
-> release's target is in `017-plan.md`, "LSP server and the eight IDE
-> integrations": a complete server and a first-party, published integration
-> for VS Code, JetBrains, Visual Studio, Vim/Neovim, Zed, Emacs, Helix and
-> Sublime Text. JetBrains, Visual Studio and Sublime Text have no section
+> This page is what a user can set up today: `with lsp` and hand
+> configuration for six editors. v0.17 replaces the hand configuration with
+> first-party, published integrations for VS Code, JetBrains, Visual Studio,
+> Vim/Neovim, Zed, Emacs, Helix and Sublime Text
+> (`docs/proposals/017-plan.md`, "LSP server and the eight IDE
+> integrations"). JetBrains, Visual Studio and Sublime Text have no section
 > here yet.
 
 The With compiler includes a built-in language server: `with lsp`. It provides
@@ -54,7 +54,7 @@ vim.api.nvim_create_autocmd('FileType', {
   end,
 })
 
-vim.filetype.add({ extension = { w = 'with' } })
+vim.filetype.add({ extension = { with = 'with' } })
 ```
 
 ## Vim
@@ -97,7 +97,7 @@ Using [lsp-mode](https://github.com/emacs-lsp/lsp-mode):
   "Major mode for the With language."
   (setq-local comment-start "// "))
 
-(add-to-list 'auto-mode-alist '("\\.w\\'" . with-mode))
+(add-to-list 'auto-mode-alist '("\\.with\\'" . with-mode))
 
 (with-eval-after-load 'lsp-mode
   (add-to-list 'lsp-language-id-configuration '(with-mode . "with"))
@@ -116,7 +116,7 @@ Using [eglot](https://github.com/joaotavora/eglot) (built into Emacs 29+):
 (define-derived-mode with-mode prog-mode "With"
   (setq-local comment-start "// "))
 
-(add-to-list 'auto-mode-alist '("\\.w\\'" . with-mode))
+(add-to-list 'auto-mode-alist '("\\.with\\'" . with-mode))
 
 (with-eval-after-load 'eglot
   (add-to-list 'eglot-server-programs '(with-mode . ("with" "lsp"))))
@@ -141,7 +141,7 @@ Add to your Zed settings (`~/.config/zed/settings.json`):
     }
   },
   "file_types": {
-    "With": ["w"]
+    "With": ["with"]
   }
 }
 ```
@@ -154,7 +154,7 @@ Add to `~/.config/helix/languages.toml`:
 [[language]]
 name = "with"
 scope = "source.with"
-file-types = ["w"]
+file-types = ["with"]
 comment-token = "//"
 indent = { tab-width = 4, unit = "    " }
 language-servers = ["with-lsp"]

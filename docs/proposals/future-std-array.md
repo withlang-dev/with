@@ -1,4 +1,19 @@
-# std.math — Design Specification
+# An array library for With (was: std.math — Design Specification)
+
+> **After v0.17** (2026-12-10). Written in April 2026 under the name
+> `std.math`. What v0.17 adds to `std.math` is `017-std-math.md`; this is
+> the n-dimensional array design, kept for when it is taken up. Read it
+> knowing what has changed since it was written:
+>
+> - It calls vendor BLAS, LAPACK and FFT libraries through `c_import` and
+>   also says "no external dependencies". The standard library takes its
+>   engines from migrated corpora (D37) and links nothing from the host.
+> - Its `Array` is a raw pointer with a hand-counted reference and a
+>   run-time element type. Values, copy-on-write and ownership have been
+>   ruled on since (D120, D172); the type needs redesigning on them.
+> - It names Crux and Weld as the GPU libraries beside it. Neither exists
+>   (D277).
+> - Whether this belongs in `std` or in a package is not decided.
 
 
 **The standard numerical computing library for With.**

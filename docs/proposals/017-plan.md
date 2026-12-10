@@ -4,7 +4,7 @@ Nov 27, 2026 · @Eric
 
 ## Summary
 
-v0.17.0 makes With a language people live in, not only one they compile with: a Jupyter kernel, a REPL, a notebook, fast one-liners, all eight major editors, first-party packages for games, desktop tools and SQL Server, and the next standard-library corpora.
+v0.17.0 makes With a language people live in, not only one they compile with: a Jupyter kernel, a REPL, a notebook, fast one-liners, all eight major editors, SQL Server as a second `from` backend, and the next standard-library corpora.
 
 The release rests on one new piece of engineering: a **session engine**, a compiler that stays alive between inputs and runs each new input with an in-process LLVM JIT, keeping every earlier binding, type and function. The Jupyter kernel, `with repl`, `with notebook` and the one-liners are four front ends over that one engine, and the language server shares its semantic analysis. Build it once, well, and four features fall out.
 
@@ -20,7 +20,7 @@ The release has six tracks. Four can run in parallel once the session engine exi
 | --- | --- |
 | Interactive | Session engine, Jupyter kernel, `with repl`, `with notebook`, one-liners |
 | Editors | A complete LSP server; first-party integrations for VS Code, JetBrains, Visual Studio, Vim/Neovim, Zed, Emacs (Eglot), Helix, Sublime Text; `with fmt` finished to its specification as the formatter behind format-on-save (`017-with-fmt.md`; added 2026-12-10) |
-| Packages | Game (PC, Mac, Linux, Steam Deck; consoles as a stretch), desktop application, SQL Server as a `from` backend (the client that exists; the full driver is later) |
+| Packages | SQL Server as a `from` backend (the client that exists; the full driver is later). The game toolkit and the desktop application package moved after v0.17 (Eric, 2026-12-10) |
 | Standard library | Math, jq, SQLite, `from` query expressions |
 | Test foundations | The compile-time evaluator as a differential oracle over the behavior corpus; a determinism lane (moved here from `future-harden_plan.md`, 2026-12-10) |
 | Language | Structural types and anonymous struct literals, with typed JSON (`017-structural-types.md`); product loops and enum iteration (`017-product-loops-and-enum-iteration.md`). Both added 2026-12-10 |
@@ -28,8 +28,8 @@ The release has six tracks. Four can run in parallel once the session engine exi
 **Non-goals for v0.17:**
 
 - ipywidgets and other Jupyter `comm` traffic. The kernel answers `comm_info_request` truthfully with no comms.
-- A With-native UI framework. The With UI proposal stays on its own track; the desktop package does not pre-empt it.
-- Console platform support as a shipped target. The goal is that nothing in With blocks a licensed studio (see the packages section).
+- A With-native UI framework. The With UI proposal stays on its own track.
+- The game toolkit and the Steam Deck development loop (`future-game-toolkit.md`, `future-steam-dev.md`) and the desktop application package (`future-desktop-package.md`). Eric, 2026-12-10: both are after v0.17. WIPE already ships on Steam without them.
 - An out-of-process executor for notebooks. The design keeps the door open; v0.17 runs cells in the kernel process.
 
 **What done means, for every item:**
@@ -251,7 +251,7 @@ Measure today's latency for `with -e 'print(1)'` and a typical `-n` filter first
 
 ## LSP server and the eight IDE integrations
 
-What a user can set up today, editor by editor, is `017-editor-support.md`; this section is where that page has to get to.
+What a user can set up today, editor by editor, is `docs/toolchain/editor-support.md`; this section is where that page has to get to.
 
 With owns every integration on the list: one complete server, thin first-party clients, tested in the real editors, and published where each editor's users look. Bringing With to where developers are is a stated goal of the release, including the editors other new languages leave to volunteers.
 
@@ -288,29 +288,7 @@ With owns every integration on the list: one complete server, thin first-party c
 
 **Debugging** is part of a complete IDE experience, especially for games: a Debug Adapter Protocol adapter over LLDB with formatters for `List`, `str`, `Option` and enums. Whether it belongs in v0.17 depends on whether the SDK can carry LLDB under D81 (decision 6 below).
 
-## First-party packages: game, desktop application, MSSQL
-
-Each package is With code over modeled-C facades where a C library does the work, so each one is also a showcase of the C interop With leads with.
-
-### Game: PC, Mac, Linux, Steam Deck
-
-WIPE already proves the stack: raylib for rendering and audio, SDL3 for controllers, both through `with get`. The package turns what WIPE wrote for itself into something every game starts from:
-
-- **Facades** where every GPU and audio handle is an owned resource whose drop unloads it (textures, sounds, shaders, render targets), and SDL3 gamepad input.
-- **A fixed-timestep loop** helper, asset paths resolved from the executable's directory, and save files written atomically with a backup (both already in WIPE).
-- **Packaging:** `with build --bundle` produces a macOS `.app`, a Windows executable with its icon and assets, and a Linux tarball.
-- **Steam Deck** is the Linux x86\_64 build running in Steam's Linux runtime; which runtime and its glibc version should be checked against With's glibc 2.28 floor. Steamworks comes through its flat C API facade, as already planned.
-- **Acceptance:** WIPE ported onto the package and shipped as a Steam playtest or demo built by a tagged release compiler.
-
-**Consoles (stretch):** "not blocked" rather than "supported". Switch, Xbox and PlayStation SDKs are under NDA, cannot be redistributed and cannot appear in public CI. The deliverable is that `--target` accepts a private sysroot and SDK path, and nothing in the toolchain assumes a public platform, so a licensed studio can port. Say exactly that on the release page.
-
-### Desktop application
-
-The With UI framework is its own track, so v0.17's desktop package covers what every desktop program needs regardless of UI:
-
-- **Bundling and signing hooks:** macOS `.app` with `Info.plist` and icon, signed and notarized with the developer's own identity; Windows icon, manifest and version resource; Linux `.desktop` file and AppImage.
-- **Native services:** open and save dialogs, message boxes, clipboard, notifications, through facades over each platform's API.
-- **UI for tools:** Dear ImGui through its C binding (cimgui) as a facade, which pairs with raylib and is what game developers already use for editors and debug tools (decision 7 below).
+## First-party package: MSSQL
 
 ### MSSQL
 
@@ -339,15 +317,17 @@ The library work follows the sourcing rule already in force (D37): migrate a pro
 - Integer functions: `gcd`, `lcm`, integer square root, integer power, modular power.
 - Float functions not covered by builtins: `hypot`, `copysign`, `next_after`, `frexp`/`ldexp`, and special functions (`erf`, `gamma`, `lgamma`), taken from a migrated libm corpus such as musl's (MIT licensed) rather than written by hand.
 - A general `BigInt` and a rational type in `std.math`. The crypto big integer should stay where it is, because constant-time arithmetic and fast general arithmetic want different code; libtommath (public domain) is the candidate engine.
-- Linear algebra stays with the Crux track.
+- Arrays and linear algebra are after v0.17: `future-std-array.md`.
+
+The design is `017-std-math.md`.
 
 **jq.**
 
 - Migrate from the release tarball, which ships bison and flex output already generated, so the migrator needs neither tool; `config.h` comes through the corpus `defines` hook.
-- Decide the regex dependency first: build without Oniguruma, or route jq's regex builtins to `std.regex` (PCRE2) through an overlay (decision 8 below). decNumber is optional and can come later.
+- Decide the regex dependency first: build without Oniguruma, or route jq's regex builtins to `std.regex` (PCRE2) through an overlay (decision 8 below). decNumber is part of this migration, not optional: it is how an integer a double cannot hold passes through a query unchanged (ruled 2026-12-10).
 - Check early for `setjmp`, which the migrator refuses.
 - Conformance is jq's own `--run-tests` files, with jq's `main` migrated as the harness.
-- A facade over jq's `jv` gives With the owned, dynamic JSON value it lacks today: `std.json` has `JsonDocument`, `JsonView` and `JsonWriter`, but nothing owned to build, change and return. Scripts, one-liners and notebooks need it.
+- The owned JSON value is not jq's. It is the public `Json` enum of `std.json` (ruled 2026-12-10, a deliberate exception to D37; `017-structural-types.md`). jq converts at its own boundary when a `from` runs over `Json`.
 
 **SQLite.**
 
@@ -363,7 +343,8 @@ The library work follows the sourcing rule already in force (D37): migrate a pro
 - Operators: `where`, `select`, `order by` (stable), `group by`, `take`, `skip`, `distinct` and the aggregates. `join` follows.
 - Differential tests compare each query against an equivalent hand-written loop.
 - **A provider interface in the standard library, not a table in the compiler.** A backend is a type that implements it; the compiler knows no backend by name (the question D123 left open on 2026-10-18).
-- Then the SQLite backend (SQL text with `$name` parameters, never interpolation), and SQL Server beside it through the same interface, so the two dialects are designed against together: `TOP` and `LIMIT`, `@p1` and `$name`, the type mappings, how a provider reports an error. Then jq for `Json`.
+- Ruled 2026-12-10: `.field` names the element's field in every `from`; a bare name is a With local passed as a bound parameter, with no `$`; over a sequence `from` is sugar for the pipeline stages; over `Json` a missing key is null and a wrong kind is an error in a `Result`.
+- Then the SQLite backend (SQL text with bound parameters, never interpolation), and SQL Server beside it through the same interface, so the two dialects are designed against together: `TOP` and `LIMIT`, `@p1` and `$name`, the type mappings, how a provider reports an error. Then jq for `Json`.
 - In a notebook, a query's result displays as a table with no extra code, which makes `from` the centrepiece of the kernel's tour.
 
 ## Test foundations: the evaluator oracle and determinism
@@ -380,13 +361,13 @@ Added 2026-12-10 (Eric: "this needs to be part of 017"). The design is `017-stru
 
 It belongs in this release because of who the release is for. Someone arriving from Python in a notebook writes a record inline and reads JSON in their first hour; today both need a declared type first.
 
-Nothing of it exists (checked on v0.16.1). The proposal was written against specification v6.6 and has to be brought up to the current language before it is briefed; its status line lists the rulings it must be read against. It needs specification words, which are Eric's, and its place among the milestones below is not set here.
+Nothing of it exists (checked on v0.16.1). The proposal was rewritten on 2026-12-10 against today's language, and Eric ruled its main directions the same day: no `struct` keyword, a shape named by the existing alias form (`type Point = { … }`) while `type Point { … }` stays nominal, a brace literal that builds a declared type when one is expected, width at every site that demands a type, and a shape behind a reference compiled as an implicit generic. Ruled the same day: the table of what a brace opens (a record needs a colon or a comma), a shape as a written generic bound, and one `Json` (the public enum, with `Int`, `Float` and a variant for integers beyond `i64`). It needs specification words, which are Eric's. Two compiler defects it depends on are fixed first: `extend` on an alias loses its methods, and a recursive alias crashes the compiler.
 
 ## Language: product loops and enum iteration
 
 Added 2026-12-10 (Eric: "this is critical. add it to 017"). The design is `017-product-loops-and-enum-iteration.md`. A `for` statement lists several clauses separated by commas and runs every combination, so a test matrix or a truth table is one loop whose shape is in its header instead of four levels of nesting. An enum whose variants carry no data is iterable where a loop expects a sequence, so `for region in regions, tier in Tier:` needs nothing declared beside the enum.
 
-Neither part exists (checked on v0.16.1). It needs specification words in §13.5, §13.6 and §4.4, which are Eric's, and one question settled first: a comprehension already spells a second generator with a second `for`, and the statement form proposes a comma.
+Neither part exists (checked on v0.16.1). It needs specification words in §13.5, §13.6 and §4.4, which are Eric's. The one question it had is ruled (2026-12-10): a comprehension accepts both the comma and a second `for` with one meaning, and the formatter converges on the comma.
 
 ## Milestones and sequencing
 
@@ -416,7 +397,7 @@ The REPL and one-liners also hang off the engine; they are left out of the drawi
 | --- | --- | --- |
 | 1. Foundations | Session engine with JIT and cell lowering; `c_import` state behind a session handle; byte-slice I/O and poll in `std.net`; `from` front end and in-memory backend; tree-sitter grammar; LSP semantic tokens, inlay hints, code actions | Two sessions in one process give identical results; `from` differential tests green |
 | 2. Interactive | Kernel with ZMTP, signing and install; REPL and one-liners on the engine; `with notebook run`; first-party clients for VS Code, Neovim, Emacs, Helix, Zed, Sublime; protocol conformance suite | Kernel protocol UAT green on all five platforms |
-| 3. Breadth | Rich display and tables; percent-format notebooks and the browser UI; JetBrains and Visual Studio plugins; game package and WIPE port; desktop package; SQL Server as a `from` backend; jq; math | Each item's UAT green on the platforms it claims |
+| 3. Breadth | Rich display and tables; percent-format notebooks and the browser UI; JetBrains and Visual Studio plugins; SQL Server as a `from` backend; jq; math | Each item's UAT green on the platforms it claims |
 | 4. Release | SQLite if its measurement passes; example notebooks executed in CI; the "With comes to you" page; guide pages; release UAT matrix | Every "done means" item in this document |
 
 No dates are set here. The first measurement worth having is how long milestone 1's session engine takes, because the rest of the interactive track is built on top of it.
@@ -437,7 +418,6 @@ The largest risk is the session engine, because four headline features depend on
 | Third-party highlighting | JupyterLab extensions ship as Python packages; Pygments and other upstreams review on their own time | Submit upstream early; nothing in the release blocks on acceptance |
 | SQLite's size | A quarter of a million lines of migrated C may slow every compiler build | Measure first; move it to v0.18 if needed |
 | TLS for MSSQL | `std.tls` has had no outside review, and SQL Server's encryption depends on it | Start the review early. Without it, SQL Server stays a backend for development servers until the review is done |
-| Steam runtime | The Steam Deck runs games inside a Linux runtime whose glibc must meet With's 2.28 floor | Check before the WIPE port starts |
 | Scope | The release is broad | The kernel and `with notebook run` are the release's core; the browser notebook UI, JetBrains native work and SQLite can move to v0.18 without changing what v0.17 means |
 
 ## Decisions for Eric
@@ -450,7 +430,7 @@ Twelve choices shape the work; each has a recommendation, and the first three af
 4. **Line editor for the REPL.** Migrate isocline as a corpus and present it as a standard-library line editor, or write one in With. *Recommended: migrate isocline.*
 5. **JetBrains depth.** A plugin over the platform LSP client API in v0.17; a native plugin on JetBrains' own language model later, as its own project. *Recommended: LSP-client plugin now.*
 6. **Debugging.** A Debug Adapter Protocol adapter over LLDB in v0.17 only if the SDK can carry LLDB under D81; otherwise v0.18. *Needs a check of the SDK first.*
-7. **Desktop UI.** Dear ImGui through a cimgui facade for tool UIs in v0.17, leaving the With UI framework on its own track. *Recommended: ImGui now.*
+7. **Desktop UI.** Moved after v0.17 with the desktop application package (2026-12-10); the question is in `future-desktop-package.md`.
 8. **jq's regex.** Build jq without Oniguruma first, then route its regex builtins to `std.regex` through an overlay. *Recommended: yes, in that order.*
 9. **Rich display.** A std trait named `Show` returning a MIME bundle, with tables generated from `T.fields()` for lists of structs. *Recommended: approve the shape; the name is yours.*
 10. **Kernel commands.** A fixed set of `%` commands shared by the kernel and the REPL, not user-extensible in v0.17. *Recommended: yes.*

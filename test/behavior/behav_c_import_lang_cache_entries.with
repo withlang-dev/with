@@ -1,6 +1,6 @@
 //! expect-stdout: ok
 
-// docs/proposals/c++_import.md §4: one header read as C and as C++ is two
+// c++_import.md §4: one header read as C and as C++ is two
 // entries in the persistent c_import cache, and `lang: "c"` is the import
 // with no `lang:` at all — the same entry, so the same translation.
 

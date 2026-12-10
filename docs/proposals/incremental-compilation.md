@@ -9,7 +9,7 @@ makes the rebuild proportional to the edit: first by removing work that is
 repeated for no reason, then by reusing machine code per codegen unit,
 then by re-analyzing only the declarations an edit can affect.
 
-It serves the Steam Dev loop (`docs/proposals/017-steam-dev.md` §4 and §7), where
+It serves the Steam Dev loop (`docs/proposals/future-steam-dev.md` §4 and §7), where
 the build is most of the reload time, and every With program after that.
 
 Eric asked for this research on 2026-10-18. This is a plan, not a
