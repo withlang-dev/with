@@ -66,6 +66,8 @@ fn xorg_like_recipe() -> str:
     "            alpine = package_manager.Apk(self)\n" ++
     "            alpine.install([\"libxscrnsaver-dev\"], update=True, check=True)\n"
 
+fn find_program_for_test(name: &str) -> str: conan_find_program(name)
+
 fn env_with(options: List[str]) -> RecipeEnv:
     RecipeEnv { os: "Linux", arch: "x86_64", compiler: "clang", compiler_version: "", build_type: "Release", version: "3.4.16", package_folder: "", source_folder: "", options: options, options_known: false }
 
@@ -131,5 +133,14 @@ fn main:
     assert(conan_system_install_argv("apk", pkgs, true).join(" ") == "apk add libxss-dev")
     assert(conan_host_package_query_argv("apt-get", "libxss-dev").join(" ") == "dpkg-query -W -f=${Status} libxss-dev")
     assert(conan_host_package_query_argv("dnf", "libXScrnSaver-devel").join(" ") == "rpm -q libXScrnSaver-devel")
+
+    // 9. A missing build tool says what needs it, and where a package
+    //    manager is known, the command that installs it and the flag.
+    if find_program_for_test("definitely-not-a-tool-xyzzy").len() == 0:
+        let problem = conan_missing_host_tool_problem("libfoo", "libfoo/1.0 builds with autotools", "definitely-not-a-tool-xyzzy")
+        assert(problem.starts_with("libfoo/1.0 builds with autotools, which needs definitely-not-a-tool-xyzzy on this machine (not on PATH)"))
+        if problem.contains("install it: "):
+            assert(problem.contains(" definitely-not-a-tool-xyzzy\n"))
+            assert(problem.ends_with("or have with get run that: with get --install-system-packages c.libfoo"))
 
     print("ok")
