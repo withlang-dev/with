@@ -138,7 +138,7 @@ places such as in-place receivers; an explicit `&T` is a reference value with
 that reference's ABI; a plain consuming `T` is owned even when its ABI is
 indirect. See
 `docs/meetings/2026-07-06-D6-fnabi-is-the-single-abi-source-of-truth-compute-once-both.md`
-and `docs/spec/abi/fn_abi_descriptor_design.md`.
+and `docs/abi/fn_abi_descriptor_design.md`.
 
 
 ## Ceremony is a design defect, not a user error

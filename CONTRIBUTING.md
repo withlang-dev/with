@@ -141,7 +141,7 @@ Each tier runs only what it must prove.
 
 **A fix.** Write the test first and watch it fail, then fix the root cause
 (the exact line, found with the route in
-[docs/spec/toolchain/deep-debugging-tools.md](docs/spec/toolchain/deep-debugging-tools.md)).
+[docs/toolchain/deep-debugging-tools.md](docs/toolchain/deep-debugging-tools.md)).
 Iterate with `with check` and `with build :dev` (stage1) and run the tests you
 wrote or touched with `out/bootstrap/bin/with-stage1 test <files>`. New code in
 `src/` also runs `with run tools/ceremony_census.with --diff HEAD`. Before calling
@@ -173,7 +173,7 @@ the two are byte-identical), the Sema regression rebuilds (issue61, the
 invariance perturbations), the corpora's own tests on the promoted corpora,
 and wo-drift. It migrates nothing (D206). A seed is cut, and a release made, only from a tree
 whose `:release-checks` is green; `release-uat` depends on it. Then follow
-[docs/spec/toolchain/with-release-runbook.md](docs/spec/toolchain/with-release-runbook.md).
+[docs/toolchain/with-release-runbook.md](docs/toolchain/with-release-runbook.md).
 A newer seed lands as its own PR: bump `seed.lock`, `with run
 tools/bump_seed_pins.with`, `with build :seed`.
 
@@ -315,7 +315,7 @@ with build :fixpoint-diff
 cat out/fixpoint-diff/report.txt
 ```
 
-See [docs/spec/toolchain/deep-debugging-tools.md](docs/spec/toolchain/deep-debugging-tools.md) for the exact
+See [docs/toolchain/deep-debugging-tools.md](docs/toolchain/deep-debugging-tools.md) for the exact
 command syntax and limits.
 
 ### Crashes: LLDB
@@ -372,7 +372,7 @@ lldb --batch -s tools/debug_drop_sites.lldb \
 
 Use `tools/debug_drop_fields.lldb` when the allocator verdict points at a
 drop/codegen bug and you need to observe which codegen drop path fired. See
-[docs/spec/toolchain/debug-allocator.md](docs/spec/toolchain/debug-allocator.md) and
+[docs/toolchain/debug-allocator.md](docs/toolchain/debug-allocator.md) and
 [test/debug_alloc/README.md](test/debug_alloc/README.md).
 
 ### Host Heap Corruption

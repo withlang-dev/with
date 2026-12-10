@@ -45,7 +45,7 @@ registry.
 **What the spec says.** §16.2b.15 item 3 names the registry and its
 place in the order; it does not say where the file lives, what it is
 written in, or how a fact is reviewed. Two sentences in
-`docs/spec/toolchain/package-management.md` predate D121 and contradict
+`docs/toolchain/package-management.md` predate D121 and contradict
 it: "A locally generated draft facade is never trusted automatically" and
 "The toolchain publishes no facade beyond the C standard library's". The
 proposed replacements are in the PR that lands this entry and wait on

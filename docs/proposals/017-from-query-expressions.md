@@ -2,6 +2,8 @@
 
 **Status:** Proposal, not started; part of v0.17 (`017-plan.md`, the standard library track; Eric, 2026-12-10). Checked on v0.16.1: `from xs | where …` is a parse error.
 
+**A backend is a provider, not an entry in the compiler** (Eric, 2026-12-10; `017-plan.md`). The table of backends below predates that decision: each is a type implementing a provider interface in the standard library, and SQL Server joins SQLite as a second SQL backend in v0.17 so the interface is designed against two dialects.
+
 The in-memory backend comes first; the jq and SQLite backends depend on those migrations, neither of which has been done (the Makefile-era migration document this line used to cite is gone; a corpus is migrated and promoted under D112).
 
 ## Overview

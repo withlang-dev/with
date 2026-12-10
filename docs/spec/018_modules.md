@@ -162,11 +162,59 @@ no manifest. The standard library is one package. Test files inside a
 package are part of it and see every declaration it has.
 Dependencies hash-pinned in lockfile.
 
-*§18.5 Toolchain moved to `docs/spec/toolchain/toolchain.md`.*
+*§18.5 Toolchain moved to `docs/toolchain/toolchain.md`.*
 
-*§18.5a Project Builds moved to `docs/spec/toolchain/project-builds.md`.*
+*§18.5a Project Builds moved to `docs/toolchain/project-builds.md`.*
 
-*§18.5b CLI One-Liners moved to `docs/spec/toolchain/cli-one-liners.md`.*
+### 18.5b CLI One-Liners
+
+The `with` CLI supports small programs directly on the command line:
+
+```
+with -e 'print("hello")'
+cat log.txt | with -n 'if line =~ /error (\d+)/: print($1)'
+cat names.txt | with -p 'line = line.upper()'
+```
+
+One-liners are not interpreted and do not use a separate execution
+model. The CLI constructs a synthetic With entry source file, compiles
+it through the normal build/run pipeline, runs the resulting binary,
+and returns that binary's exit code. The generated source uses
+top-level executable statements; the CLI does not generate an explicit
+`fn main` wrapper.
+
+A module file holds declarations. A file whose top level also holds
+executable statements is an entry source: those statements are its `main`,
+run in order, and it may not also declare `fn main`. An imported module may
+not hold executable statements. Every command that takes an entry file
+(`run`, `build`, `check`, `test`) applies the same rule (D74).
+
+An invocation uses one of `-e`, `-n` and `-p` as its mode; `-n` and `-p`
+are never combined:
+
+| Mode | Meaning |
+|------|---------|
+| `-e CODE` | Compile and run `CODE` as top-level executable statements |
+| `-n CODE` | Loop over stdin lines and run `CODE` for each line |
+| `-p CODE` | Like `-n`, then print the current `line` after `CODE` |
+| `-i` | With `-p` and input files: write each file back in place of printing |
+| `--lossy` | With `-n` or `-p`: replace invalid UTF-8 bytes in input lines with `U+FFFD` instead of exiting with an error |
+
+Multiple flags of the same mode are allowed and concatenate as separate
+generated lines:
+
+```
+with -e 'var total = 0' -e 'total = total + 1' -e 'print(total)'
+```
+
+Beside `-n` or `-p`, `-e` code runs once: before the loop when it comes
+before the first `-n` or `-p`, after the loop when it comes after the last
+(§18.5b.3). `-e` between two `-n` or `-p` parts is an error.
+
+`-e` code cannot be combined with a source file argument. Operands after
+`-n` or `-p` code are input files, read in order in place of stdin, with
+`filename` and `fnr` bound; `-i` with `-p` writes each file back
+(§18.5b.3).
 
 #### 18.5b.1 Generated Environment
 
@@ -394,11 +442,11 @@ REPL execution model, or a separate data-processing mini-language.
 Replacement, splitting, and more advanced regex operations use the
 normal `std.regex` API.
 
-*§18.5c Bundles and interfaces moved to `docs/spec/toolchain/bundles-and-interfaces.md`.*
+*§18.5c Bundles and interfaces moved to `docs/toolchain/bundles-and-interfaces.md`.*
 
-*§18.5d Acceptance scenarios moved to `docs/spec/toolchain/acceptance-scenarios.md`.*
+*§18.5d Acceptance scenarios moved to `docs/toolchain/acceptance-scenarios.md`.*
 
-*§18.6 Standard Library Design moved to `docs/spec/stdlib/standard-library-design.md`.*
+*§18.6 Standard Library Design moved to `docs/stdlib/standard-library-design.md`.*
 
 ### 18.7 Freestanding Mode (`no_std`)
 
@@ -547,4 +595,4 @@ Everything With gives you — ownership, borrow checking, `c_import`,
 `match`, `comptime`, type inference — works in freestanding mode.
 You're just writing With without a heap or an OS.
 
-*§18.8 Package Management moved to `docs/spec/toolchain/package-management.md`.*
+*§18.8 Package Management moved to `docs/toolchain/package-management.md`.*

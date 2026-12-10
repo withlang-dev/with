@@ -1,6 +1,9 @@
 # Bridge the implementation gap: everything between the spec and the compiler, and how it closes
 
-Status: finished and archived 2026-12-10. Every issue the work list names
+Status: finished and archived 2026-12-10. (Later the same day the conformance
+inventory and the open-fixtures lane described below were deleted at Eric's
+word: the inventory's completeness rule had never run, and 86 rulings had no
+row.) Every issue the work list names
 is closed. Of the mechanism, the conformance inventory
 (`test/conformance/conformance.tsv`) and the open-fixtures lane exist; the
 inventory holds 40 rulings, not every D-number, and the gate that would tie

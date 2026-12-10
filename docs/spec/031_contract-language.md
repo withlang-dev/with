@@ -6,8 +6,7 @@ opens with the list of those places and of its subsections that remain.
 The body states the rules the compiler implements and the rules adopted on
 2026-11-11. An adopted rule the compiler does not implement is marked
 **adopted 2026-11-11, not yet implemented**: the product is non-compliant
-with it until it lands. The order they land in is kept in
-wcl-landing-order.md.
+with it until it lands.
 
 The block headers are `contract`, `facts`, and `convention` (D263).
 
@@ -49,11 +48,11 @@ aliasing, domain state, or thread capability.
 
 | Subject | What it is | Status |
 |---|---|---|
-| C header imports (`c_import` and `with get c.<lib>`) | functions, types and constants imported from C headers — whether fetched via `with get` or imported directly with `c_import` | specified here; implemented (`contract`/`facts`/`convention` header spelling pending compiler migration, D263) |
+| C header imports (`c_import` and `with get c.<lib>`) | functions, types and constants imported from C headers — whether fetched via `with get` or imported directly with `c_import` | specified here; implemented |
 | Foreign ABI interfaces (`extern` declarations, dynamic libraries, syscalls, cross-language ABIs) | functions or vtables consumed across an ABI boundary (Rust, C++, Zig, OS/kernel, `dlopen`/COM/plugin tables) | direction set; planned |
 | Inline assembly and hardware / MMIO boundaries | `asm` blocks, register/memory effects, DMA buffers, and memory-mapped registers with explicit aliasing or lifetime contracts | direction set; planned |
-| Migrated corpus functions | With source the migrator emitted from C, combining body proofs with cited human claims in a facts file (claims.md tier 1) | proposed; planned |
-| With code (functions, allocators, intrusive/lock-free structures, expressions) | any With function (`unsafe fn` or developer-redefined boundary — custom arenas, pools, slab allocators, intrusive links, atomic handoffs) or expression (`claim <fact>`, claims.md tier 2) where the developer states or redefines what the checker knows | direction set (Eric, 2026-11-11 & 2026-11-29); planned |
+| Migrated corpus functions | With source the migrator emitted from C, combining body proofs with cited human claims in a facts file | proposed; planned |
+| With code (functions, allocators, intrusive/lock-free structures, expressions) | any With function (`unsafe fn` or developer-redefined boundary — custom arenas, pools, slab allocators, intrusive links, atomic handoffs) or expression (`claim <fact>`) where the developer states or redefines what the checker knows | direction set (Eric, 2026-11-11 & 2026-11-29); planned |
 
 The clause vocabulary — ownership, borrowing, retention, destruction,
 nullability, domains and thread capability — applies uniformly across every
@@ -783,9 +782,6 @@ library's code, not only this one:
 | A prebuilt binary (a Conan Center package): `with get --binary`, or a package that cannot be built from source | the package states its settings (os, arch, compiler, build type) and its options in `conaninfo.txt`. It does not state the flags its builder's environment added | evidence, not proof: printed in the report with the configuration analyzed, granting nothing. Configuring the source with the settings and options the package records does not establish that the builds are the same |
 | A system package (`c.<name> = "system"`) | nothing: there is no source | none |
 
-What `with get` does today is in the note in wcl-landing-order.md: it prints and
-trusts the third row's result as a proof.
-
 **What the proof is expected to cover, and what it will not.** It is
 expected to hold for leaf libraries whose only outside calls are to the C
 library: of the published programs' libraries, zlib, bzip2 and the
@@ -987,7 +983,6 @@ Open:
 1. **The `callback` field role** (#3124): a fifth role for a
    function-pointer field that holds the program's own function, whose
    arguments are lent for the call. It gets its own brief.
-2. **Corpus functions as a subject** (§31.2): the facts-file form of
-   claims.md tier 1.
+2. **Corpus functions as a subject** (§31.2): the facts-file form.
 3. **With functions as a subject**: not yet; the direction is recorded in
    §31.2.

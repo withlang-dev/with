@@ -5,7 +5,7 @@ decision. Eric asked for the design "as a proposal, not a decision"; nothing
 here is normative until its words land in the spec. **Relates to:** D51
 (modeled C), D112 (a corpus is never edited by hand), D121 (contracts from
 evidence), D159 (the migrator's proved signatures), §31 (the With Contract
-Language). **Proposal:** `docs/proposals/claims.md`.
+Language). **Proposal:** `docs/proposals/future-claims.md`.
 
 This record exists so the reply survives the proposal it was first written
 into. The quotations are the excerpts that proposal carried; an ellipsis

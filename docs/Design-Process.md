@@ -90,6 +90,15 @@ superseded is deleted (the ruling that replaced it is the record, and git
 keeps the text), and a phase that has finished moves to `docs/completed/`. A proposal is a derivative execution plan: it
 can't amend a ruling or the specification.
 
+The folder has no index. A proposal is found by its file name, so a new
+one is given a name that says what it is, and a first line that states its
+status. The name's prefix says when it is for: the release number (`017-`)
+for the next release, `future-` for what is wanted as soon as possible but is
+not in the next release, `pre-1.0-` for what gates 1.0 (`docs/v1.0.md`), `post-1.0-` for what is
+deliberately held until after. No prefix means unscheduled: worth doing,
+gating nothing, done when it is convenient. An issue with no milestone
+means the same.
+
 ## Landing a change
 
 ### Rebuild and verify (tiered — see D14, D19)

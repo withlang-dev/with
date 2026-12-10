@@ -113,7 +113,7 @@ body is in hand.
 2. The emitted signature carries the contract in With's own spellings
    (receiver modes, an owned parameter, `-> &T from <param>`), so a facade
    calls a proved function without `unsafe`.
-3. The drift lane (`wo-drift`, `docs/spec/toolchain/wo_bundles.md`) diffs
+3. The drift lane (`wo-drift`, `docs/toolchain/wo_bundles.md`) diffs
    the inferred contracts as a separate artifact and a contract change is
    red until a human has looked.
 4. A migrator generation bump (D112): new corpora and re-promotions get

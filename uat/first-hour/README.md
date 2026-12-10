@@ -50,7 +50,7 @@ is run on the platforms where it can.
 
 An open `first-hour` issue blocks a release: a first-hour failure costs more
 trust than a missing feature. The release runbook checks it
-(`docs/spec/toolchain/with-release-runbook.md`, "Verification"):
+(`docs/toolchain/with-release-runbook.md`, "Verification"):
 
     gh issue list --state open --label first-hour
 

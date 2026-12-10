@@ -1315,7 +1315,7 @@ let v = f32x4(1, 2, 3, 4)       // f32x4 is Vector[f32, 4]
 ```
 
 **Layout.** A vector has the target's representation for that shape,
-recorded in the ABI document (`docs/spec/abi/with-abi.md`). On every
+recorded in the ABI document (`docs/abi/with-abi.md`). On every
 supported target `N × size(T)` rounds up to a power of two, so a
 non-power-of-two `N` is legal in the generic (`Vector[f32, 3]` is 16
 bytes and 16-aligned, as clang's `ext_vector_type(3)` is) but has no

@@ -9,11 +9,11 @@ You can find:
 
 - The language specification, one file per chapter, in the
   [spec folder](spec) ([table of contents](spec/README.md)).
-- Reference material that is not language semantics, next to the
-  specification: the [standard library](spec/stdlib), the
-  [ABI](spec/abi), the [toolchain](spec/toolchain), the
-  [implementation notes](spec/implementation) and the
-  [guides](spec/guide).
+- Beside it, and not part of it: the [guides](guide), which teach the
+  language; the [ABI](abi), the compiler's binary convention; the
+  [toolchain](toolchain), with the CLI, the build, bundles, the debugging
+  tools and the runbooks; and the [standard library](stdlib), the documents
+  of modules that exist.
 - Live plans and design proposals in the [proposals folder](proposals).
 - The decision log — one file per ruling, plus Eric's canonical rulings
   — in the [meetings folder](meetings).
@@ -35,11 +35,10 @@ docs/
   mission.md                    the mission statement
   spec/                         the specification, one file per chapter
     README.md                   front matter, changelogs, table of contents
-    stdlib/                     standard library specifications
-    abi/                        ABI and calling-convention documents
-    toolchain/                  CLI, build, bundles, debugging tools, runbooks
-    implementation/             implementation notes and internal designs
-    guide/                      idioms, examples, migration guides
+  guide/                        the AI primer, idioms, migration, shell users
+  abi/                          the binary convention and how the compiler implements it
+  toolchain/                    CLI, build, bundles, debugging tools, runbooks
+  stdlib/                       documents of standard library modules that exist
   proposals/                    live plans and proposals
   meetings/                     the decision log, one file per decision
   completed/                    finished phases, debug logs, handoffs
