@@ -1,0 +1,39 @@
+//! expect-stdout: ok
+
+// A package bundle's module-level values are its own to drop. A bundle's
+// object had an initializer and no finalizer, so every heap-owning global a
+// dependency defined was still live at exit: `with run --debug-alloc`
+// reported a leak for each. Two packages, one importing the other, so the
+// finalizers also run in an order that keeps a dependency's globals alive
+// while its importer drops its own.
+use std.fs
+use std.process
+use pre_d_build_runner
+
+fn main:
+    let base = p7_case_dir("bundle_globals_dropped")
+    let _rm = remove_tree(base)
+    let ws = p7_join(base, "ws")
+    let cache_dir = p7_join(base, "pkg_cache")
+    assert(mkdir_p(cache_dir).is_ok())
+
+    p7_write(ws, "lib/leaf/with.toml", "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "lib/leaf/leaf.with", "pub let SQUARES: List[i64] = squares(200)\npub var LOG: str = \"leaf\" ++ \"-started\"\n\nfn squares(n: i64) -> List[i64]:\n    var out = []\n    for i in 0..n: out.push(i * i)\n    out\n\npub fn note(tag: &str) writes LOG:\n    LOG = LOG ++ \",\" ++ tag\n")
+    p7_write(ws, "lib/mid/with.toml", "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "lib/mid/mid.with", "use leaf.leaf\n\npub let NAMES: List[str] = names()\n\nfn names() -> List[str]:\n    note(\"mid\")\n    var out = []\n    for i in 0..20: out.push(f\"name-{SQUARES[i]}\")\n    out\n")
+    p7_write(ws, "app/with.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "app/main.with", "use leaf.leaf\nuse mid.mid\n\nfn main:\n    note(\"app\")\n    print(f\"{SQUARES[199]} {NAMES[19]} {LOG}\")\n")
+
+    let prev_cache = env("WITH_PACKAGE_BUNDLE_DIR")
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", cache_dir) == 0)
+    let r = p7_run_without_out_dir(ws, "debug-alloc-run", "run\0--debug-alloc\0app/main.with\0")
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", prev_cache) == 0)
+    p7_assert_success(r, "with run --debug-alloc")
+    assert(r.stdout.trim() == "39601 name-361 leaf-started,mid,app")
+    // Both dependencies were linked as bundles, not compiled into the program.
+    assert((list_dir_text(p7_join(cache_dir, "leaf")) ?? "").len() > 0)
+    assert((list_dir_text(p7_join(cache_dir, "mid")) ?? "").len() > 0)
+    if not r.stderr.contains("debug-alloc: leak count=0 "):
+        eprint(r.stderr)
+        assert(false)
+    print("ok")
