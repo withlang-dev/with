@@ -48,6 +48,11 @@ fn debug[T: Show + Clone](x: &T):
     print(f"{x.show()} and {x.clone().show()}")
 ```
 
+A bound may be a shape (§4.8b): `[T: { name: str }]` is satisfied by any
+record type with a visible field `name: str`, and combines with trait
+bounds by `+`. It is a contract like any other bound: the body is checked
+against the fields it names, at the declaration.
+
 Use bounds when they improve the public API contract or produce
 clearer caller-facing errors. Omit them when the body already makes
 the requirement obvious.

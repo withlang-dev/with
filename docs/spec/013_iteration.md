@@ -1373,6 +1373,39 @@ type is not `Unit` is a compile error. `continue` behaves as in other
 loops. `while`, `for`, and `do`-`while` loops are statements and do
 not produce values (§13.5a, §13.5c).
 
+### 13.5e Product Clauses
+
+A `for` header may list several clauses separated by commas. The loop runs
+its body once for every combination:
+
+```
+for region in regions, tier in Tier:
+    run_case(region, tier)
+```
+
+**Meaning.** `for p1 in e1, p2 in e2, …, pn in en: body` means the nested
+loops `for p1 in e1: for p2 in e2: … for pn in en: body`, except for `break`
+and `continue` below. Everything else follows from that expansion:
+
+1. The first clause is the outermost loop; the last varies fastest.
+2. A clause's iterable is evaluated each time the loop reaches that clause,
+   so it may use the variables of earlier clauses.
+3. Implicit iteration (§13.5) applies to each clause: a collection is
+   observed, not consumed. A clause other than the first whose iterable
+   consumes a binding from outside the loop is the error a move inside a
+   loop is; the message names the clause and the binding.
+4. A refutable pattern skips the elements of its own clause that do not
+   match.
+5. A clause's variables are in scope in later clauses and in the body.
+   Names are distinct across clauses (§29.8).
+
+**One loop.** A product loop is one loop. `break` leaves all of it.
+`continue` goes to the next combination. A label names the whole loop. To
+leave some dimensions and not others, the loops are written nested.
+
+**Lowering.** The nested loops, with those control-flow targets. No
+iterator, tuple or allocation is introduced.
+
 ### 13.6 Collection Comprehensions
 
 Comprehensions build collections from iteration with filtering.
@@ -1405,6 +1438,18 @@ let r: Ring[i32] = [x * 2 for x in xs]
 let index = [w.clone(): i for (i, w) in vocab.enumerate()]
 let sorted_index: BTreeMap[str, i32] = [w.clone(): i for (i, w) in vocab.enumerate()]
 ```
+
+**Several clauses.** A comprehension takes product clauses (§13.5e). A
+later clause is introduced by a comma or by a second `for`; the two mean
+the same, a later clause may use an earlier clause's variables, and an
+`if` applies to each combination. `with fmt` writes the comma.
+
+```
+let coords = [(x, y) for x in 0..3, y in 0..3 if x != y]
+let tris   = [(x, y) for x in 0..4, y in 0..x]
+```
+
+An enum without payloads may be the iterable of a clause (§4.4b).
 
 An element, key or value expression is an owned-value demand (§3.8,
 D22): a view of a Copy type materializes; a view of any other type is
@@ -1510,3 +1555,73 @@ an explicit `if`/`match` inside the comprehension body when guard
 failure must choose an `Err`.
 
 ---
+
+### 13.7 Query Expressions (`from`)
+
+```
+let adults = from users | where .age >= min_age | order by .age | select { name: .name }
+```
+
+`from SOURCE | CLAUSE | CLAUSE …` is an expression. The source is any
+expression. Each clause is a keyword and its operands; a clause may begin a
+new line with its `|`.
+
+**Names inside a clause.**
+
+1. `.name` is a field of the current element.
+2. A name the query binds (`o` in `join o in orders on …`) is that source's
+   element, and `o.name` is its field.
+3. Any other bare name is a local of the enclosing code. A provider that
+   sends the query elsewhere passes its value as a bound parameter. It is
+   never written into the text of a query.
+
+**`.name` and the variant shorthand.** Where the element has a field
+`name`, `.name` is that field. Otherwise it is the enum-variant shorthand
+(§4.4), under that rule's own condition that an enum type is demanded. In
+`where .status == .Active`, `.status` is a field and `.Active` a variant.
+Where a field and a variant that could be meant share a name, the field is
+meant, the variant is written with its enum's name, and the compiler says
+so in a note.
+
+**Over a sequence, `from` is the pipeline.** A query whose source is
+iterable is rewritten to the pipeline stages of §13.3, and `--expand`
+prints the rewrite. It has no meaning of its own:
+
+| Clause | Stage |
+|---|---|
+| `where C` | `filter(it => C)` |
+| `select E` | `map(it => E)` |
+| `order by K [desc]` | a stable sort by `K` |
+| `group by K` | grouping by `K` |
+| `take N`, `skip N` | `take(N)`, `skip(N)` |
+| `distinct` | `unique()` |
+| `join o in S on C` | the pairs of elements for which `C` holds |
+| `count`, `sum E`, `min E`, `max E`, `mean E` | the reduction of that name |
+
+In each row `.name` is `it.name`. The result is the lazy iterator the
+pipeline yields; over a local collection it borrows that collection.
+
+**Providers.** A source that is not iterable is a query source when its
+type implements the query interface of `std.query`. The compiler gives the
+provider the query as a value, with fields, bound names and captured locals
+distinguished, and the query's type is the provider's result type. The
+compiler knows no provider by name.
+
+A source that declares the shape of its elements yields records of the
+shape the query selects (§4.8b), lazily. A field the declared shape does
+not have is a compile-time error. Nothing outside the program is read to
+check a query.
+
+**`Json`.** Over `std.json`'s `Json`, a clause may be a path (`.users`,
+`.address.city`, `.items[0]`), a path applied to an array applies to each
+element, and the query yields one `Json`:
+
+| Situation | Result |
+|---|---|
+| A key an object does not have; an index past an array's end; a field of null | null |
+| A field of a number, string or boolean; a key into an array; an index into an object | an error |
+
+The query's type is `Result[Json, QueryError]`. An integer that a 64-bit
+float cannot represent exactly is unchanged by a query that only passes it
+along, and an operator that would change it is an error naming the value.
+

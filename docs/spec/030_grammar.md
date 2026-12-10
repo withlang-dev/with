@@ -91,6 +91,21 @@ FIELD       := [ PUB ] IDENT ':' TYPE [ '=' EXPR ]
              | [ PUB ] IDENT '=' EXPR
 ```
 
+**Type alias** (§4.8b) and **shape** (§4.8b):
+
+```
+ALIAS_DECL  := [ PUB ] 'type' IDENT [ TYPE_PARAMS ] '=' TYPE
+SHAPE_TYPE  := '{' SHAPE_FIELD { ',' SHAPE_FIELD } [ ',' ] '}'
+SHAPE_FIELD := IDENT ':' TYPE
+RECORD_LIT  := '{' RECORD_FIELD { ',' RECORD_FIELD } [ ',' ] '}'
+RECORD_FIELD := IDENT ':' EXPR | IDENT
+BOUND       := BOUND_TERM { '+' BOUND_TERM }
+BOUND_TERM  := PATH | SHAPE_TYPE
+```
+
+A `RECORD_LIT` with one field is written with its `:`; `{ IDENT }` is a
+block (§4.8b, "What a brace opens").
+
 **Enum declaration** (§4.4):
 
 ```
@@ -144,7 +159,8 @@ IF_STMT     := 'if' EXPR BODY { 'else' 'if' EXPR BODY } [ 'else' BODY ]
 MATCH_STMT  := 'match' EXPR BODY_ARMS
 MATCH_ARM   := PATTERN [ 'if' EXPR ] '=>' ARM_BODY
 ARM_BODY    := EXPR | NEWLINE INDENT STMT { NEWLINE STMT } DEDENT | BRACE_BODY
-FOR_STMT    := 'for' PATTERN 'in' EXPR BODY
+FOR_STMT    := 'for' FOR_CLAUSE { ',' FOR_CLAUSE } BODY
+FOR_CLAUSE  := PATTERN 'in' EXPR
 WHILE_STMT  := 'while' EXPR BODY
 DO_WHILE_STMT := 'do' BODY 'while' EXPR
 WITH_STMT   := 'with' EXPR 'as' [ 'mut' ] IDENT BODY

@@ -691,6 +691,9 @@ Positional form is inline only. Block form is named only. Field access
 is always by name, regardless of construction form. Inline forms use
 commas between fields; block form uses newlines.
 
+Where the type is demanded, the named inline form may be written without
+its name, `{ x: 1.0, y: 2.0 }` (§4.8b).
+
 **Record update syntax:**
 
 ```
@@ -1483,6 +1486,34 @@ variant.
 
 **Casting:** `value as i32` extracts the underlying integer (identity cast).
 
+### 4.4b Iterating an Enum
+
+In the iterable position of a `for` clause or a comprehension clause, the
+name of an enum all of whose variants carry no payload denotes the sequence
+of that enum's values:
+
+```
+enum Tier { Free | Pro | Enterprise }
+
+for t in Tier:
+    print(t)
+```
+
+1. The values come in declaration order. The element is the enum, by value.
+2. A discriminant enum (§4.4a) yields its variants, not the integers
+   between them.
+3. The rule holds only in the iterable position. A type is not a value
+   anywhere else, and `x in Tier` is not a membership test.
+4. An enum with a payload variant there is an error naming the first such
+   variant. A type parameter there is an error. Any other type there is the
+   ordinary error for a type used as a value, with a note that an enum
+   without payloads may be iterated by name.
+
+**The order of an enum's variants is part of its interface.** Reordering
+the variants of a public enum changes what a loop over it yields, and
+adding a variant adds an iteration to every such loop, as it makes every
+`match` without a wildcard incomplete.
+
 ### 4.5 Distinct Types
 
 ```
@@ -1698,6 +1729,168 @@ parameter position, `[]T` and `[]mut T` follow §3.8's borrow mode:
 the caller's collection coerces to the slice view, and the caller's
 binding remains valid after the call (for `[]mut T`, the exclusive
 borrow ends when the callee returns).
+
+### 4.8b Records and Shapes
+
+A **shape** is an anonymous product type whose components have names. It
+is a tuple (§4.8) with names in place of positions:
+
+```
+let user = { name: "Alice", age: 30 }
+fn greet(u: { name: str }) -> str: f"hello {u.name}"
+```
+
+**Identity.** Two shapes are the same type exactly when they have the same
+field names with the same field types. The order in which a type or a
+literal writes its fields is not part of the type. A shape has at least one
+field.
+
+**A shape is structural; a declared type is nominal.** `type Point { x:
+f64, y: f64 }` (§4.3) declares a type with its own identity: another
+declared type with the same fields is a different type and is never
+converted to it. A shape has no identity beyond its fields.
+
+**Naming a shape.** A type alias names a type that already exists:
+
+```
+type Id = i64
+type Coord = { x: f64, y: f64 }
+```
+
+`Coord` and `{ x: f64, y: f64 }` are the same type, and two aliases of one
+shape are the same type. An alias creates no type. The one form of `type
+Name = …` that creates a type is `distinct` (§4.5), and the word says so.
+An alias that refers to itself, directly or through another alias, is an
+error: a recursive record is a declared type.
+
+**What a shape is given, and what it cannot have.** A shape derives what a
+tuple of the same component types derives (§11.8, D95, D96). It is a value
+when its fields are values (§2.3); a field that is a resource is owned by
+the shape and dropped with it. The componentwise rules for tuples apply to
+it: demand conversion (§3.8), unannotated bindings and `Materialized[T]`
+(§3.8b). A shape, like a tuple, may be extended (§9.5) and may implement a
+trait in that trait's own package (§11.4). It cannot have a private field,
+a `Drop`, or an implementation of a trait declared elsewhere: each needs a
+declared type.
+
+Writing `impl` for a trait declared elsewhere, or `Drop`, on an alias of a
+shape is an error whose message says the alias names a shape and that
+removing the `=` declares a type.
+
+#### Record literals
+
+```
+RECORD_LIT := '{' RECORD_FIELD { ',' RECORD_FIELD } [ ',' ] '}'
+RECORD_FIELD := IDENT ':' EXPR | IDENT
+```
+
+A bare `IDENT` field stands for `IDENT: IDENT`. Every field of the type
+being built is given, except a field for which a declared type states a
+default (§4.3).
+
+**The type of a literal.** Where a declared type is demanded, a record
+literal builds that type, subject to the visibility of its fields, exactly
+as the literal written with the type's name would. Where a shape is
+demanded, it builds that shape. Where nothing is demanded, its type is the
+shape of its field names and the types of its values.
+
+This is demand propagation (§4.6): the literal has exactly one way to take
+the demanded type. It is not a conversion between types, and it does not
+make one declared type acceptable where another is demanded.
+
+**A field nothing constrains.** A field whose value is an unsuffixed
+numeric literal takes its type as such a literal does anywhere (§4.2.1).
+Where the literal is bound and the binding's later uses demand a type for
+the field, the field has that type, by the rule that gives a collection
+literal's binding its element type (§4.3c, D93). Two uses that demand
+different types are an error at the second, naming both.
+
+#### What a brace opens
+
+A `{` opens one of the following, decided by where it stands and by the
+tokens that follow it.
+
+| Position | Following tokens | Opens |
+|---|---|---|
+| After the header of `fn`, `if`, `while`, `for`, `match`, `else`, `do`, `loop`, `with`, or after `unsafe` | any | a body (§30) |
+| Where a type is written | any | a shape |
+| Where a pattern is written | any | a record pattern |
+| Where an expression may begin | an expression, then `with` | a record update (§4.3) |
+| Where an expression may begin | `IDENT` then `:` or `,` | a record literal |
+| Where an expression may begin | anything else | a block |
+
+A record literal therefore needs a `:` or a `,`. A brace holding one bare
+name, `{ x }`, is a block that yields `x`; the one-field record is written
+`{ x: x }`. In a pattern a brace opens only a record, so `let { x } = p`
+binds `x`.
+
+Three spellings are errors, each with a message that names the fix:
+
+- A record literal as the first token of a condition (`if { ok: true }.ok
+  { … }`) is read as the body. The literal is written in parentheses.
+- A brace body whose first statement is `IDENT: EXPR` (`fn origin() ->
+  Point { x: 0.0, y: 0.0 }`). To return a record from a brace body, the
+  record is written inside the body's braces, or the colon form is used.
+- An empty brace, `{}`, is an empty block. There is no empty shape; the
+  empty map is `[:]`.
+
+#### Width
+
+A record with more fields may be given where a shape with fewer is
+demanded. The source may be a shape or a declared type.
+
+```
+fn print_name(u: { name: str }): print(u.name)
+
+print_name({ name: "Bob", age: 30 })
+print_name(user)                    // a User with a visible `name: str`
+```
+
+1. **Where.** At every site that demands a shape and is given a value: an
+   argument, an annotated binding, a return, a field initializer.
+2. **How.** The demanded shape is built from the fields it names. A field
+   that is a value is copied and the source remains usable. A source that
+   is consumed has its remaining fields dropped, as for any consumed value.
+3. **Never inside another type.** Width converts a value; it does not make
+   two types equal. `List[{ name: str, age: i64 }]` is not `List[{ name:
+   str }]`, and neither an `Option`, a tuple component, nor a field's own
+   type is narrowed: `{ at: { x: f64, y: f64, z: f64 } }` is not `{ at: {
+   x: f64, y: f64 } }`.
+4. **Visibility.** A declared type satisfies a shape only through fields
+   visible where the conversion is written. A private field does not count
+   outside its module; the message says the field exists and is private.
+5. **Never between declared types.** A declared type is not converted to
+   another declared type, whatever their fields.
+
+#### A shape as a bound
+
+A shape may be written as a bound on a type parameter (§11.2):
+
+```
+fn print_names[T: { name: str }](users: &List[T]):
+    for u in users: print(u.name)
+```
+
+`T: { name: str }` is satisfied by any record type with a visible field
+`name: str`. Inside the function `T` has the fields the bound names and no
+others. A shape bound combines with trait bounds by `+`, in any order; a
+type parameter has at most one shape bound.
+
+**A shape behind a reference in a parameter** (`u: &{ name: str }`), and a
+`mut` parameter of shape type, is this bound with a type parameter the
+programmer did not name: the function is instantiated for each record type
+it is called with, and reads each field where that type keeps it. Such a
+function is generic in every respect: used as a value it is instantiated at
+the record type the demanded function type names; it cannot be exported to
+C; as a trait method it follows the rule for a generic method.
+
+A reference to a shape anywhere else (a binding, a field, a return type)
+is a reference to a record of exactly that shape.
+
+#### Representation
+
+A shape is laid out by alignment, largest first, and by field name within
+one alignment. It has no C layout and cannot appear in a foreign signature.
 
 ### 4.9 Implicit `Ok` Wrapping
 
