@@ -2099,19 +2099,25 @@ fn link_stage_bundle_needed(manifest: &str, undef: &str) -> bool:
 fn link_stage_extract_blob(data: &str, path: &str) -> bool:
     if data.len() == 0:
         return true
-    let existing = runtime_read_file(path)
-    if existing.len() == data.len() and existing == data:
-        return false
-    let tmp_path = path ++ f".{runtime_getpid()}.{runtime_clock_nanos()}.tmp"
-    if runtime_write_file(tmp_path, data) != 0:
-        return true
-    if runtime_rename(tmp_path, path) != 0:
-        runtime_remove_file(tmp_path)
-        let after = runtime_read_file(path)
-        if after.len() == data.len() and after == data:
+    // Many compiles extract the same object at once: a test lane right after
+    // a new compiler is built finds none of its objects extracted. On
+    // Windows a rename onto a file another process has open fails, and for
+    // that moment the file cannot be read either (windows-x86_64 trial,
+    // 2026-12-09: "could not extract embedded bundle 'zlib'" in one of
+    // sixteen parallel compiles). The object is extracted when it holds
+    // these bytes, whoever wrote them; a rename that lost is tried again.
+    for _ in 0..50:
+        let existing = runtime_read_file(path)
+        if existing.len() == data.len() and existing == data:
             return false
-        return true
-    false
+        let tmp_path = path ++ f".{runtime_getpid()}.{runtime_clock_nanos()}.tmp"
+        if runtime_write_file(tmp_path, data) != 0:
+            return true
+        if runtime_rename(tmp_path, path) == 0:
+            return false
+        runtime_remove_file(tmp_path)
+        runtime_nanosleep(20000000)
+    true
 
 // The extracted objects of every embedded bundle the program needs, in index
 // order. A needed bundle whose abi-sha or target differs from this link's,
