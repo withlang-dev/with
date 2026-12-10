@@ -2,7 +2,9 @@
 
 Status: decided 2026-11-28 as D260 (delegated, D237), spec v7.99 §9.5: §2
 below less its later-binding sentence, which Law 11 does not support; the
-items on that error in §3, §4 and §5 are struck with it. Not yet implemented.
+items on that error in §3, §4 and §5 are struck with it. Implemented:
+bare members throughout the package (#3687), the sweep of the tree (#3729)
+and the refusal of an explicit receiver outside a trait (#3730).
 Revised 2026-10-25 after Eric's review ("mostly yes, and
 … three things before blessing it", §8). The receiver half of this plan is
 the language and is recorded in D7 (`docs/meetings/2026-07-07-D7-…`) and

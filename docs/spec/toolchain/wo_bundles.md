@@ -833,7 +833,7 @@ seed-compatibility battery remains a separate landing requirement.
 ## The runtime bundle (D30 R3, 2026-10-20)
 
 The runtime is a bundle too, with this document's artifact shape and
-none of its store (docs/proposals/d30-implementation-plan.md §10):
+none of its store (docs/completed/d30-implementation-plan.md §10):
 
 - **Corpus.** `--bundle-corpus rt` names the embedded runtime tree
   `<embedded-rt>/rt` (`bundle_corpus_contains`), and `use rt.<module>`

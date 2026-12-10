@@ -72,7 +72,7 @@ or D21's place-threading pipeline rule.
 **D22 has one canonical, complete source: `docs/meetings/d22-Eric-Ruling.md`.**
 Any document, comment, test, TODO, plan or behavior that conflicts with it is
 non-conforming. Don't edit, reinterpret, narrow or broaden it;
-`docs/proposals/d22-implementation-plan.md` is a derivative plan that can't
+`docs/completed/d22-implementation-plan.md` is a derivative plan that can't
 amend it. **D22 map-view and contextual-Copy is implemented.** `HashMap[K,
 V].get` and `BTreeMap[K, V].get` uniformly return `Option[&V]`; `remove`
 transfers and returns `Option[V]`. Copy-ness never changes a lookup signature.
@@ -89,7 +89,7 @@ observes; `remove` transfers.** `xs[i]` denotes the element place; a positional
 collection has no `get` (D71): `xs[i]` is the one spelling and panics
 out-of-range (`Option` is for keyed maps); a binding names what's there, an
 annotation demands what it says. The element-view campaign is done
-(`docs/proposals/d27-implementation-plan.md`); the interim #715 element gate and
+(`docs/completed/d27-implementation-plan.md`); the interim #715 element gate and
 the #730 unannotated-let field gate are retired. Serialize/Deserialize
 signatures are correct as declared (`JsonView` is a Copy view token); don't
 "fix" the threaded sink into a borrow.

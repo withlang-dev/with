@@ -206,7 +206,7 @@ creation site per compilation.
 ### 1. The decisions list as of the morning
 
 1. **D120 — collections and structs of values are values (#2304).**
-   Plan: `docs/proposals/d120-implementation-plan.md`. All six stages are
+   Plan: `docs/completed/d120-implementation-plan.md`. All six stages are
    merged. Open: the merge-gate measurement the plan owes (self-host and
    the two corpus suites against the pre-CoW compiler, above), Eric's
    ruling on the held cumulative cost, and whatever that profile says is
@@ -228,7 +228,7 @@ creation site per compilation.
 ## 0-archive. D120 `resource type` merged: PR #2438 → main 007fdb2c3 (2026-10-16, battery 285 s idle); main's own battery + install in `~/.local/with-staging/main-battery-007fdb2c3.log` / `reseed-007fdb2c3-install.log`
 
 The copy-on-write half of D120 is in progress: the plan is
-`docs/proposals/d120-implementation-plan.md` (merged, #2439 → 60693617b);
+`docs/completed/d120-implementation-plan.md` (merged, #2439 → 60693617b);
 stage 1 (a List of values is a value) is built on branch `d120-cow1`
 (`~/.local/with-staging/d120-cow1`, pushed) and its **battery is green**
 and **merged as PR #2440 → main 1a69c26f3** under Eric's amended 5% bar

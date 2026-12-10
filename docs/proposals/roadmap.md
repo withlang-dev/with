@@ -3,7 +3,7 @@
 - Language: D22 uniform keyed-map views + transparent origins + contextual Copy
   (**accepted 2026-07-23; implementation in progress;
   `docs/meetings/d22-Eric-Ruling.md` is canonical, and
-  `docs/proposals/d22-implementation-plan.md` is the conforming execution plan**)
+  `docs/completed/d22-implementation-plan.md` is the conforming execution plan**)
 
 - App: Crux
 - App: Weld (depends on Crux)

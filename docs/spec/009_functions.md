@@ -589,7 +589,7 @@ fn Counter.zero() -> Counter: Counter { n: 0 }   // top level: associated
 receivers inside a `trait` body — are refused with a fix-it pointing to
 `fn` / `mut fn` / `move fn` (`with fix-ceremony --apply`, `with migrate-receivers`).
 Inside a `trait` body, `fn m(self: &Self)` remains the D7 read-receiver carve-out.
-See `docs/proposals/eliminate-self.md`.
+See `docs/completed/eliminate-self.md`.
 
 **Any owner type may be extended, primitives and `str` included — the
 receiver mode decides by-place behavior, not the owner's type (D12).** A `mut fn`

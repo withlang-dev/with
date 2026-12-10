@@ -1,7 +1,8 @@
 # The Windows SDK's own C runtime and C++ runtime (#1915, D81)
 
-Status: implemented on branch `win-own-sdk`; the SDK that carries it is not
-yet published or pinned in `sdk.lock`. Non-normative: D81 and spec §16.1
+Status: implemented; the SDK that carries it is published and pinned in
+`sdk.lock` (`nightly-sdk-20261129-100c11167a7b` for windows-x86_64).
+Non-normative: D81 and spec §16.1
 are the ruling; this note records what the Windows SDK carries, where it
 comes from, and under which licenses.
 
