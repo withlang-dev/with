@@ -19,7 +19,7 @@ The release has five tracks. Four can run in parallel once the session engine ex
 | Track | Items |
 | --- | --- |
 | Interactive | Session engine, Jupyter kernel, `with repl`, `with notebook`, one-liners |
-| Editors | A complete LSP server; first-party integrations for VS Code, JetBrains, Visual Studio, Vim/Neovim, Zed, Emacs (Eglot), Helix, Sublime Text |
+| Editors | A complete LSP server; first-party integrations for VS Code, JetBrains, Visual Studio, Vim/Neovim, Zed, Emacs (Eglot), Helix, Sublime Text; `with fmt` finished to its specification as the formatter behind format-on-save (`017-with-fmt.md`; added 2026-12-10) |
 | Packages | Game (PC, Mac, Linux, Steam Deck; consoles as a stretch), desktop application, MSSQL |
 | Standard library | Math, jq, SQLite, `from` query expressions |
 | Language | Structural types and anonymous struct literals, with typed JSON (`017-structural-types.md`; added 2026-12-10) |

@@ -19,7 +19,7 @@ finished phase is archived in [docs/completed](../completed).
 - [Unified `from` Query Expressions (v0.17)](017-from-query-expressions.md)
 - [Claims for a migrated engine: implementation plan](claims.md)
 - [State Machine Async — Specification & Implementation Notes](state_machine_async.md)
-- [`with fmt` — Specification](with-fmt.md)
+- [`with fmt` — Specification (v0.17)](017-with-fmt.md)
 - [Editor Support](editor-support.md)
 - [libgit2 Migration Proposal](libgit2.md)
 - [COBOL → With Migration Plan](COBOL-migrate.md)
