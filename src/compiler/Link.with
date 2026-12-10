@@ -306,6 +306,13 @@ impl LinkStageCommand:
         else:
             runtime_exec_argv(argv)
         link_stage_restore_env(saved)
+        // What this link wrote is settled before anything can start it
+        // (rt_settle_linked_image: the Windows mapped-page-writer deadlock).
+        if rc == 0:
+            for out in outputs:
+                if runtime_file_exists(out) != 0 and with_fs_settle_linked_image(out) != 0:
+                    with_eprint("error: could not flush the linked file " ++ out)
+                    return 1
         rc
 
 fn link_stage_make_link_command(linker: &str, obj_path: &str, bin_path: &str, extras: &List[str], link_libs: &List[str], link_args: &List[str]) -> LinkStageCommand:
