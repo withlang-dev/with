@@ -1312,6 +1312,34 @@ fn conan_system_install_argv(tool: &str, packages: &List[str], as_root: bool) ->
     for pkg in packages: out.push(pkg.to_owned())
     out
 
+// The command that refreshes `tool`'s package index before an install, empty
+// where the manager refreshes by itself. A container image usually ships
+// without the index (`rm -rf /var/lib/apt/lists/*`), and apt-get then knows
+// no package at all: "Package 'make' has no installation candidate"
+// (linux-aarch64 release container, 2026-12-10).
+fn conan_system_refresh_argv(tool: &str, as_root: bool) -> List[str]:
+    if tool != "apt-get": return []
+    if as_root: ["apt-get", "update"] else: ["sudo", "apt-get", "update"]
+
+// What a user is told to run: the refresh, when there is one, then the install.
+fn conan_system_install_text(tool: &str, install: &List[str], as_root: bool) -> str:
+    let refresh = conan_system_refresh_argv(tool, as_root)
+    if refresh.len() > 0: refresh.join(" ") ++ " && " ++ install.join(" ") else: install.join(" ")
+
+// Runs the refresh, when there is one, then the install: 0 when both succeed.
+fn conan_system_install_run(tool: &str, install: &List[str], as_root: bool) -> i32:
+    let refresh = conan_system_refresh_argv(tool, as_root)
+    if refresh.len() > 0:
+        let rc = conan_run_words(refresh)
+        if rc != 0: return rc
+    conan_run_words(install)
+
+// Runs one command given as its words, with this process's own terminal.
+fn conan_run_words(words: &List[str]) -> i32:
+    var argv = ""
+    for word in words: argv = conan_argv_append(argv, word)
+    runtime_exec_argv(argv)
+
 // Whether this process is root (`id -u` prints 0).
 fn conan_host_is_root() -> bool:
     let scratch = conan_scratch_dir()
@@ -1329,16 +1357,15 @@ fn conan_host_is_root() -> bool:
 fn conan_missing_host_tool_problem(name: &str, why: &str, tool: &str) -> str:
     let manager = conan_host_package_tool()
     let wanted = [tool.to_owned()]
-    let install = if manager.len() > 0: conan_system_install_argv(manager, wanted, conan_host_is_root()) else: []
+    let as_root = conan_host_is_root()
+    let install = if manager.len() > 0: conan_system_install_argv(manager, wanted, as_root) else: []
     if g_conan_install_system_packages and install.len() > 0:
-        runtime_eprint("  c." ++ name ++ ": installing " ++ tool ++ ", which this machine lacks: " ++ install.join(" "))
-        var argv = ""
-        for word in install: argv = conan_argv_append(argv, word)
-        if runtime_exec_argv(argv) == 0 and conan_find_program(tool).len() > 0: return ""
-        return "the system package install failed: " ++ install.join(" ")
+        runtime_eprint("  c." ++ name ++ ": installing " ++ tool ++ ", which this machine lacks: " ++ conan_system_install_text(manager, install, as_root))
+        if conan_system_install_run(manager, install, as_root) == 0 and conan_find_program(tool).len() > 0: return ""
+        return "the system package install failed: " ++ conan_system_install_text(manager, install, as_root)
     var message = why ++ ", which needs " ++ tool ++ " on this machine (not on PATH)"
     if install.len() > 0:
-        message = message ++ "\n  install it: " ++ install.join(" ") ++ "\n  or have with get run that: with get --install-system-packages c." ++ name
+        message = message ++ "\n  install it: " ++ conan_system_install_text(manager, install, as_root) ++ "\n  or have with get run that: with get --install-system-packages c." ++ name
     message
 
 // What stops a source build of `name` on this host: a component of a system
@@ -1360,17 +1387,16 @@ fn conan_system_components_problem(name: &str, version: &str, recipe: &str, reci
         let folder = conan_recipe_folder(pkg, "system")
         let system_recipe = if folder.len() > 0: conan_http_get(conan_recipe_file_url(pkg, folder, "conanfile.py")) else: ""
         let wanted = if tool.len() > 0 and system_recipe.len() > 0: conan_system_packages_wanted(recipe_system_installs(system_recipe, recipe_env), tool) else: []
-        let install = if wanted.len() > 0: conan_system_install_argv(tool, wanted, conan_host_is_root()) else: []
+        let as_root = conan_host_is_root()
+        let install = if wanted.len() > 0: conan_system_install_argv(tool, wanted, as_root) else: []
         if g_conan_install_system_packages and install.len() > 0:
-            runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": installing the " ++ pkg ++ " development packages this machine lacks: " ++ install.join(" "))
-            var argv = ""
-            for word in install: argv = conan_argv_append(argv, word)
-            if runtime_exec_argv(argv) != 0: return "the system package install failed: " ++ install.join(" ")
+            runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": installing the " ++ pkg ++ " development packages this machine lacks: " ++ conan_system_install_text(tool, install, as_root))
+            if conan_system_install_run(tool, install, as_root) != 0: return "the system package install failed: " ++ conan_system_install_text(tool, install, as_root)
             missing = conan_system_components_missing(dirs, components)
             if missing.len() == 0: continue
         var message = "c." ++ name ++ "@" ++ version ++ " links " ++ pkg ++ " components this machine has no development files for: " ++ missing.join(", ")
         if install.len() > 0:
-            message = message ++ "\n  install them: " ++ install.join(" ") ++ "\n  or have with get run that: with get --install-system-packages c." ++ name
+            message = message ++ "\n  install them: " ++ conan_system_install_text(tool, install, as_root) ++ "\n  or have with get run that: with get --install-system-packages c." ++ name
         else:
             message = message ++ "\n  install the development packages that provide " ++ [m ++ ".pc" for m in missing].join(", ")
         for component in missing:
