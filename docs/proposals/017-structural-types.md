@@ -1,8 +1,8 @@
 # Structural Types and Anonymous Struct Literals
 
-**Status:** Proposal  
-**Author:** (pending)  
-**Target:** With language specification, post-v6.6
+**Status:** Proposal, not started; part of v0.17 (Eric, 2026-12-10; see `017-plan.md`).  
+**Checked 2026-12-10 on v0.16.1:** none of it is implemented. A brace literal with no type name is a parse error, there is no `to_json` or `from_json`, and neither the spec nor the decision log mentions it.  
+**Written against:** specification v6.6. The spec is now v7.103. Before this is briefed, its `struct` and `type` split, its field-mutability rules and its list of derived traits need re-reading against D95 (structural types derive: tuples, arrays, `Option`), D120 (a struct of values is a value), D172 (declared mutation) and the trait work of v0.16.1 (associated types, `IntoIter`, `FromIter`).
 
 ## Summary
 
