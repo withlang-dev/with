@@ -1,0 +1,19 @@
+//! expect-stdout: ok
+// #3840: a runtime directory vouches for itself by bytes only when it holds
+// the runtime bundle. The stubs object is written first and is the same
+// bytes under every compiler; a directory with it alone is a set still
+// being built, and the build runner was linked against one.
+use compiler.Link
+
+fn main:
+    // The bundle, absent: not a root yet.
+    assert(link_stage_runtime_object_mismatch("rt.o", "", "abc", true) == "rt.o is not written yet: the set is still being built")
+    // An optional object, absent: nothing to compare.
+    assert(link_stage_runtime_object_mismatch("fiber_asm.o", "", "abc", false) == "")
+    // The same bytes.
+    assert(link_stage_runtime_object_mismatch("rt.o", "abc", "abc", true) == "")
+    assert(link_stage_runtime_object_mismatch("cimport_stubs.o", "abc", "abc", false) == "")
+    // Other bytes, of the same and of another length.
+    assert(link_stage_runtime_object_mismatch("rt.o", "abd", "abc", true) == "rt.o differs from the embedded one (3 bytes on disk, 3 embedded)")
+    assert(link_stage_runtime_object_mismatch("cimport_stubs.o", "abcd", "abc", false) == "cimport_stubs.o differs from the embedded one (4 bytes on disk, 3 embedded)")
+    print("ok")

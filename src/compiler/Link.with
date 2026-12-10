@@ -2446,20 +2446,31 @@ fn link_stage_runtime_dir_embedded_mismatch(dir: &str) -> str:
         if embedded_bundle_name(bi) != "rt" or not embedded_bundle_present(bi) or not embedded_bundle_for_this_target(bi):
             continue
         let on_disk = runtime_read_file(dir ++ "/rt.o")
-        if on_disk.len() == 0: continue
         let embedded = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
-        if embedded.len() != on_disk.len() or embedded != on_disk:
-            return f"rt.o differs from the embedded rt slot ({on_disk.len()} bytes on disk, {embedded.len()} embedded)"
+        let why = link_stage_runtime_object_mismatch("rt.o", on_disk, embedded, true)
+        if why.len() > 0: return why
         compared += 1
     let names = ["cimport_stubs.o", "fiber_asm.o"]
     for name in names:
         let on_disk = runtime_read_file(dir ++ "/" ++ name)
         if on_disk.len() == 0: continue
-        let embedded = link_stage_embedded_runtime_object(name)
-        if embedded.len() != on_disk.len() or embedded != on_disk:
-            return f"{name} differs from the embedded one ({on_disk.len()} bytes on disk, {embedded.len()} embedded)"
+        let why = link_stage_runtime_object_mismatch(name, on_disk, link_stage_embedded_runtime_object(name), false)
+        if why.len() > 0: return why
         compared += 1
     if compared == 0: "it holds none of rt.o, cimport_stubs.o, fiber_asm.o" else: ""
+
+// One object of a runtime directory against the one this compiler embeds: ""
+// when they are the same bytes. The runtime bundle is `required`: a directory
+// that does not hold it yet is a set still being built, and the stubs that
+// are written first are the same bytes under every compiler, so they vouch
+// for nothing. A cold macOS CI build named out/bootstrap-lib as the runner's
+// root as soon as cimport_stubs.o was there, before rt.o (#3840).
+fn link_stage_runtime_object_mismatch(name: &str, on_disk: &str, embedded: &str, required: bool) -> str:
+    if on_disk.len() == 0:
+        return if required: f"{name} is not written yet: the set is still being built" else: ""
+    if embedded.len() != on_disk.len() or embedded != on_disk:
+        return f"{name} differs from the embedded one ({on_disk.len()} bytes on disk, {embedded.len()} embedded)"
+    ""
 
 // The generation that compiled a runtime object set, as the build recorded it
 // (build/compiler.with run_write_runtime_producer_action); "" when none is.
