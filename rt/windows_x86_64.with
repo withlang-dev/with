@@ -2519,14 +2519,25 @@ pub fn with_net_set_timeout(sock: i32, timeout_ms: i32) -> i32:
 pub fn with_net_udp_connect(host: &str, port: i32) -> i32:
     rt_net_connect_any(host, port, 2, 17, 0)
 
-fn rt_net_bind_inaddr_any(fd: i64, port: i32) -> i32:
+// IPv4, on every local address or on loopback (127.0.0.1) only.
+fn rt_net_bind_v4(fd: i64, port: i32, loopback: bool) -> i32:
     var sa: [16]u8 = [0 as u8; 16]
     sa[0] = 2 as u8
     sa[2] = ((port >> 8) & 255) as u8
     sa[3] = (port & 255) as u8
+    if loopback:
+        sa[4] = 127 as u8
+        sa[7] = 1 as u8
     rt_libc_bind(fd, &sa as *const [16]u8 as *const u8, 16)
 
 pub fn with_net_tcp_listen(port: i32, backlog: i32) -> i32:
+    rt_net_tcp_listen(port, backlog, false)
+
+// A listener only this machine can reach.
+pub fn with_net_tcp_listen_loopback(port: i32, backlog: i32) -> i32:
+    rt_net_tcp_listen(port, backlog, true)
+
+fn rt_net_tcp_listen(port: i32, backlog: i32, loopback: bool) -> i32:
     if port < 0 or port > 65535:
         return -WIN_EINVAL
     let started = rt_net_wsa_ensure()
@@ -2535,7 +2546,7 @@ pub fn with_net_tcp_listen(port: i32, backlog: i32) -> i32:
     let fd = socket(2, 1, 6)
     if fd < 0:
         return rt_net_failed()
-    if rt_net_bind_inaddr_any(fd, port) != 0 or listen(fd, backlog) != 0:
+    if rt_net_bind_v4(fd, port, loopback) != 0 or listen(fd, backlog) != 0:
         let failed = rt_net_failed()
         closesocket(fd)
         return failed
@@ -2556,7 +2567,7 @@ pub fn with_net_udp_bind(port: i32) -> i32:
     let fd = socket(2, 2, 17)
     if fd < 0:
         return rt_net_failed()
-    if rt_net_bind_inaddr_any(fd, port) != 0:
+    if rt_net_bind_v4(fd, port, false) != 0:
         let failed = rt_net_failed()
         closesocket(fd)
         return failed

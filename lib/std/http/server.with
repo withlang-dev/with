@@ -1,0 +1,251 @@
+// std.http.server — a small HTTP/1.1 server for development and scripts.
+//
+//     serve(8080, request => Response.text("hello"))
+//     serve_dir(8080, ".")
+//
+// What it is: one connection at a time, one request per connection, the
+// request read whole and bounded, the answer written with its length. It
+// listens on loopback (127.0.0.1) unless asked otherwise, so starting one
+// does not publish a directory to the network.
+//
+// What it is not: a production server. No TLS, no keep-alive, no
+// concurrency, no streaming bodies. Those belong to a package.
+
+use std.collections
+use std.fs
+use std.net
+use std.http.parse
+
+/// The largest request, headers and body together, the server reads.
+pub let SERVE_MAX_REQUEST_BYTES: i64 = 1048576
+/// How long a connection may make no progress before it is dropped.
+pub let SERVE_IDLE_MS: i32 = 10000
+
+pub type Request {
+    pub method: str,
+    /// The path, percent-decoded, without the query: `/a b/c.txt`.
+    pub path: str,
+    /// The text after `?`, as sent; `""` when there is none.
+    pub query: str,
+    pub headers: List[HttpHeader],
+    pub body: List[u8],
+}
+
+impl Request:
+    /// The first header of that name, compared without regard to case.
+    pub fn header(name: &str) -> Option[str]:
+        for h in headers:
+            if h.name.lower() == name.lower(): return Some(h.value)
+        None
+
+    /// The body as text, replacing bytes that are not UTF-8.
+    pub fn text() -> str: str.from_utf8_lossy(body)
+
+pub type Response {
+    pub status: i32,
+    pub content_type: str,
+    pub body: List[u8],
+}
+
+fn serve_bytes_of(text: &str) -> List[u8]:
+    let out = []
+    for b in text.as_bytes(): out.push(b)
+    out
+
+pub fn Response.text(body: &str) -> Response:
+    Response { status: 200, content_type: "text/plain; charset=utf-8", body: serve_bytes_of(body) }
+
+pub fn Response.html(body: &str) -> Response:
+    Response { status: 200, content_type: "text/html; charset=utf-8", body: serve_bytes_of(body) }
+
+pub fn Response.json(body: &str) -> Response:
+    Response { status: 200, content_type: "application/json", body: serve_bytes_of(body) }
+
+pub fn Response.bytes(content_type: &str, body: List[u8]) -> Response:
+    Response { status: 200, content_type: content_type, body: body }
+
+/// A response that is only its status line: `Response.status(404)`.
+pub fn Response.status(status: i32) -> Response:
+    Response { status: status, content_type: "text/plain; charset=utf-8", body: serve_bytes_of(serve_reason(status)) }
+
+impl Response:
+    /// The same response with another status: `Response.text("gone").with_status(410)`.
+    pub move fn with_status(status: i32) -> Response:
+        Response { status: status, content_type: content_type, body: body }
+
+fn serve_reason(status: i32) -> str:
+    match status:
+        200 => "OK"
+        201 => "Created"
+        204 => "No Content"
+        301 => "Moved Permanently"
+        302 => "Found"
+        304 => "Not Modified"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        408 => "Request Timeout"
+        413 => "Content Too Large"
+        500 => "Internal Server Error"
+        _ => "Status"
+
+/// Why a server could not start.
+pub type ServeError {
+    /// The negated OS error from the listener (`-48` / `-98`: the port is in use).
+    pub code: i32,
+    pub message: str,
+}
+
+/// A bound listener. It owns its socket and closes it when dropped.
+pub type Server {
+    fd: i32,
+}
+
+impl Drop for Server:
+    move fn drop():
+        if fd >= 0: socket_close(fd)
+
+/// Listen on loopback. Port 0 picks a free port; ask `port()` which.
+pub fn Server.bind(port: i32) -> Result[Server, ServeError]:
+    serve_bound(tcp_listen_loopback(port), port)
+
+/// Listen on every local address: reachable from the network.
+pub fn Server.bind_public(port: i32) -> Result[Server, ServeError]:
+    serve_bound(tcp_listen(port), port)
+
+fn serve_bound(fd: i32, port: i32) -> Result[Server, ServeError]:
+    if fd < 0:
+        return Err(ServeError { code: fd, message: f"cannot listen on port {port} (OS error {-fd})" })
+    Ok(Server { fd: fd })
+
+impl Server:
+    /// The port the listener is on.
+    pub fn port() -> i32: sock_port(fd)
+
+    /// Accept one connection, answer its request, close it. A request that
+    /// cannot be read or parsed is answered 400 (or 413, 408) without
+    /// calling the handler.
+    pub fn handle_one(handler: &fn(&Request) -> Response):
+        let conn = tcp_accept(fd)
+        if conn < 0: return
+        let response = match serve_read_request(conn):
+            Ok(request) => handler(request)
+            Err(status) => Response.status(status)
+        serve_write_response(conn, response)
+
+    /// Answer requests until the process ends.
+    pub fn run(handler: &fn(&Request) -> Response):
+        loop: handle_one(handler)
+
+/// Serve on loopback until the process ends. Panics if the port is taken.
+pub fn serve(port: i32, handler: fn(&Request) -> Response):
+    match Server.bind(port):
+        Ok(server) => server.run(handler)
+        Err(e) => panic(e.message)
+
+/// Serve the files under `root` on loopback until the process ends.
+pub fn serve_dir(port: i32, root: &str):
+    let base = with_str_clone_ref(root)
+    serve(port, request => file_response(base, request))
+
+/// The file a request names under `root`, or 404; a directory answers with
+/// its `index.html`. A path that would leave `root` is 403.
+pub fn file_response(root: &str, request: &Request) -> Response:
+    if request.method != "GET" and request.method != "HEAD": return Response.status(405)
+    if not serve_path_is_contained(request.path): return Response.status(403)
+    var path = root ++ request.path
+    if path.ends_with("/"): path = path ++ "index.html"
+    match read_bytes(path):
+        Ok(bytes) => Response.bytes(serve_content_type(path), bytes)
+        Err(_) => Response.status(404)
+
+// A decoded path stays under the root when it is absolute and no segment is
+// `..`; a backslash or a NUL has no business in one.
+fn serve_path_is_contained(path: &str) -> bool:
+    if not path.starts_with("/"): return false
+    if path.contains("\\") or path.contains("\0"): return false
+    for segment in path.split("/"):
+        if segment == "..": return false
+    true
+
+fn serve_content_type(path: &str) -> str:
+    let dot = path.rfind(".")
+    let ext = if dot >= 0: path.slice(dot + 1, path.len()).lower() else: ""
+    match ext:
+        "html" | "htm" => "text/html; charset=utf-8"
+        "css" => "text/css; charset=utf-8"
+        "js" | "mjs" => "text/javascript; charset=utf-8"
+        "json" => "application/json"
+        "txt" | "md" | "with" => "text/plain; charset=utf-8"
+        "svg" => "image/svg+xml"
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "gif" => "image/gif"
+        "ico" => "image/x-icon"
+        "wasm" => "application/wasm"
+        "pdf" => "application/pdf"
+        _ => "application/octet-stream"
+
+fn serve_hex_value(b: u8) -> i32:
+    if b >= '0' and b <= '9': return (b - '0') as i32
+    if b >= 'a' and b <= 'f': return (b - 'a') as i32 + 10
+    if b >= 'A' and b <= 'F': return (b - 'A') as i32 + 10
+    -1
+
+// `%41` is `A`. A `%` that is not followed by two hex digits is an error,
+// and so is a result that is not UTF-8: the caller answers 400.
+fn serve_percent_decode(text: &str) -> Option[str]:
+    let out = []
+    let bytes = text.as_bytes()
+    var at: i64 = 0
+    while at < bytes.len():
+        if bytes[at] != '%':
+            out.push(bytes[at])
+            at += 1
+            continue
+        if at + 2 >= bytes.len(): return None
+        let hi = serve_hex_value(bytes[at + 1])
+        let lo = serve_hex_value(bytes[at + 2])
+        if hi < 0 or lo < 0: return None
+        out.push((hi * 16 + lo) as u8)
+        at += 3
+    match str.from_utf8(out):
+        Ok(decoded) => Some(decoded)
+        Err(_) => None
+
+// Read until the parser has a whole request. The status of the refusal on
+// failure: 408 nothing arrived, 413 too large, 400 not HTTP.
+fn serve_read_request(conn: i32) -> Result[Request, i32]:
+    set_timeout(conn, SERVE_IDLE_MS)
+    let raw = []
+    let options = HttpParseOptions.strict()
+    loop:
+        let chunk = recv(conn, 65536)
+        if chunk.len() == 0:
+            return Err(if raw.len() == 0: 408 else: 400)
+        for b in chunk: raw.push(b)
+        if raw.len() > SERVE_MAX_REQUEST_BYTES: return Err(413)
+        match parse_request_bytes(raw, options):
+            Ok(parsed) => {
+                if not parsed.complete: continue
+                let mark = parsed.url.index_of("?")
+                let raw_path = if mark >= 0: parsed.url.slice(0, mark) else: parsed.url
+                let query = if mark >= 0: parsed.url.slice(mark + 1, parsed.url.len()) else: ""
+                return match serve_percent_decode(raw_path):
+                    Some(path) => Ok(Request { method: parsed.method, path: path, query: query, headers: parsed.headers, body: parsed.body })
+                    None => Err(400)
+            }
+            Err(_) => return Err(400)
+
+// Write the response and close the connection.
+fn serve_write_response(conn: i32, response: Response):
+    let head = f"HTTP/1.1 {response.status} {serve_reason(response.status)}\r\nContent-Type: {response.content_type}\r\nContent-Length: {response.body.len()}\r\nConnection: close\r\n\r\n"
+    let out = serve_bytes_of(head)
+    for b in response.body: out.push(b)
+    var sent: i64 = 0
+    while sent < out.len():
+        let n = send(conn, out[sent..])
+        if n <= 0: break
+        sent += n
+    socket_close(conn)

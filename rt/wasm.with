@@ -1345,6 +1345,9 @@ pub fn with_net_udp_connect(host: &str, port: i32) -> i32:
 pub fn with_net_tcp_listen(port: i32, backlog: i32) -> i32:
     wasm_fail(WASI_ENOSYS)
 
+pub fn with_net_tcp_listen_loopback(port: i32, backlog: i32) -> i32:
+    wasm_fail(WASI_ENOSYS)
+
 pub fn with_net_tcp_accept(sock: i32) -> i32:
     wasm_fail(WASI_ENOSYS)
 
