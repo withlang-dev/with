@@ -349,7 +349,7 @@ The library work follows the sourcing rule already in force (D37): migrate a pro
 - Conformance is sqllogictest, with `shell.c` as the harness, as `minigzip` is for zlib.
 - `std.sqlite` presents the same API as today's facade (`lib/facades/sqlite3`), so user code is identical whether SQLite comes from the standard library or from `with get`.
 
-**`from` query expressions,** in-memory first, as already ruled:
+**`from` query expressions** (the design is `017-from-query-expressions.md`), in-memory first, as already ruled:
 
 - The front end parses, type-checks and lowers a query to a plan value; a query over an in-memory collection known at compile time is then specialized into fused loops as fast as hand-written ones.
 - A query is a lazy iterator; `collect` materializes it. A lazy query over a local collection borrows it, so it is a view; `collect` gives an owned result.

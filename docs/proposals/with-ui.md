@@ -1,6 +1,6 @@
 # With UI: big-picture architecture proposal
 
-This feature is highly dependent on docs/feature_plans/from-query-expressions.md - it cannot be implemented until `from` is done.
+This feature is highly dependent on docs/proposals/017-from-query-expressions.md - it cannot be implemented until `from` is done.
 
 ## Summary
 
