@@ -2,8 +2,9 @@
 
 - **Date:** 2026-12-10
 - **Status:** Delegated under D237 (mission-settled). Eric approved the
-  direction the same day ("yes" to: UTF mode always on for a `str`
-  subject, `u` accepted and ignored). He vetoes by revert.
+  direction the same day: "yes" to UTF mode always on for a `str` subject,
+  then "yes" to retiring `u` with a rewrite and to an engine error no
+  longer reading as "no match". He vetoes by revert.
 - **Amends:** §15.8. **Follows from:** D274 and D276 (a `str` is UTF-8).
 
 ## Decision
@@ -11,7 +12,9 @@
 Every pattern, a literal or one given to `Regex.compile`, is compiled to
 match Unicode scalar values and to follow Unicode for `\w`, `\d`, `\s`,
 `\b` and case-insensitive matching (PCRE2's `UTF` and `UCP`). The `u` flag
-is accepted and changes nothing. `(?a)` in a pattern is the ASCII
+is retired: a literal that writes it is refused, `Regex.compile_flags`
+returns an error for it, and `with fix-ceremony --apply` deletes it. A match
+the engine abandons (a match or depth limit) panics. `(?a)` in a pattern is the ASCII
 spelling. The step past an empty match is one character. A start offset
 inside a character panics.
 
@@ -52,9 +55,8 @@ reported as "no match" was a silent one. Both are gone; the offset inside
 a character now fails loudly.
 
 **Law 9.** *Test: is this route still the unique way to say something, or
-a habit?* `u` is now a habit: a second spelling of the only meaning. It is
-kept accepted for this release because Eric approved exactly that; retiring
-it with a rewrite is the open follow-up below.
+a habit?* `u` became a habit: a second spelling of the only meaning. It is
+retired, and the rewrite carries existing code across.
 
 ## One judgment inside the delegation
 
@@ -65,13 +67,12 @@ direction approved said `u` becomes redundant (and `u` set both), and the
 other choice leaves `\w+` stopping at the `ï` of `naïve`. The ASCII
 meaning keeps a spelling, `(?a)`.
 
-## Open
+## What a panic costs
 
-- Retire `u` (refuse it, with a `with fix` rewrite that deletes it), per
-  Law 9.
-- An engine error other than "no match" (a match limit, for one) is still
-  reported as no match. That is a silent failure of the same kind and
-  wants its own change: the matching functions return no `Result` today.
+`Regex.replace` already panicked on an engine error; matching now agrees
+with it. A program that must survive a pattern it did not write has no
+`Result` to catch today. That is a library addition for when one is
+wanted, not a reason to answer wrongly meanwhile.
 
 ## Prediction
 
