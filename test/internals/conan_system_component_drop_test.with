@@ -131,6 +131,10 @@ fn main:
     assert(conan_system_install_argv("zypper", pkgs, true).join(" ") == "zypper --non-interactive install libxss-dev")
     assert(conan_system_install_argv("pacman", pkgs, true).join(" ") == "pacman -S --noconfirm --needed libxss-dev")
     assert(conan_system_install_argv("apk", pkgs, true).join(" ") == "apk add libxss-dev")
+    // apt-get knows no package until its index is fetched: the refresh comes first.
+    assert(conan_system_install_text("apt-get", conan_system_install_argv("apt-get", pkgs, true), true) == "apt-get update && apt-get install -y --no-install-recommends libxss-dev")
+    assert(conan_system_install_text("apt-get", conan_system_install_argv("apt-get", pkgs, false), false) == "sudo apt-get update && sudo apt-get install -y --no-install-recommends libxss-dev")
+    assert(conan_system_install_text("dnf", conan_system_install_argv("dnf", pkgs, true), true) == "dnf install -y libxss-dev")
     assert(conan_host_package_query_argv("apt-get", "libxss-dev").join(" ") == "dpkg-query -W -f=${Status} libxss-dev")
     assert(conan_host_package_query_argv("dnf", "libXScrnSaver-devel").join(" ") == "rpm -q libXScrnSaver-devel")
 
