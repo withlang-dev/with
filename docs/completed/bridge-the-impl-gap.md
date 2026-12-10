@@ -1,9 +1,14 @@
 # Bridge the implementation gap: everything between the spec and the compiler, and how it closes
 
-Status: plan (Eric, 2026-11-02: "our #1 goal right now is to fix the lag
-between Spec and Implementation"). Nothing here is normative; the spec and
-the decision log are. This is the work list, the mechanism that keeps the
-list from growing back, and the order.
+Status: finished and archived 2026-12-10. Every issue the work list names
+is closed. Of the mechanism, the conformance inventory
+(`test/conformance/conformance.tsv`) and the open-fixtures lane exist; the
+inventory holds 40 rulings, not every D-number, and the gate that would tie
+a spec sentence to a row was not built, because the spec has no build or
+test connection (Eric, 2026-11-02, #2986). The plan as written on
+2026-11-02 follows (Eric: "our #1 goal right now is to fix the lag between
+Spec and Implementation"). Nothing here is normative; the spec and the
+decision log are.
 
 ## Summary
 
