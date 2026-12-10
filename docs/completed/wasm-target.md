@@ -1,5 +1,15 @@
 # The WebAssembly target
 
+> **Finished; archived 2026-12-10.** `--target=wasm32` builds and runs
+> (checked on v0.16.1 with a program run under Node), and the compiler's own
+> bootstrap is a wasm module (D270). Two parts below are out of date in the
+> right direction: a program that uses a corpus-backed library runs on wasm32
+> (a regex match was built and run), so "embedded corpus bundles are not yet
+> built for wasm32" no longer holds; and §16 of the specification describes
+> `@[import_module]`, so the section on items awaiting a ruling, and its
+> remark that `spec-inventory-check` stays red, no longer hold either. The
+> absence of fibers, threads and sockets on wasm was not re-tested.
+
 `--target=wasm32` (also spelled `wasm32-unknown-unknown`, `wasm32-wasi`,
 `wasm32-wasip1`) compiles a With program to a WebAssembly module plus a
 JavaScript host that runs it. With's runtime does not use libc, so there is
