@@ -105,5 +105,5 @@ as usual; this is decided from the syntax of the initializer, including nested
 constructors and both branches of a conditional, and does not track where a
 view came from through calls or earlier bindings. When `*` is written on a
 detached binding (or its unwrap/projection), Sema's diagnostic cites `§3.8`.
-Reconciled 501-site audit committed in `docs/proposals/d179-carrier-sites.md`.
+Reconciled 501-site audit committed in `docs/completed/d179-carrier-sites.md`.
 Spec words in §3.8.

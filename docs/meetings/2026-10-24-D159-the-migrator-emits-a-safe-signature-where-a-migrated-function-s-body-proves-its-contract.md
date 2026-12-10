@@ -145,4 +145,4 @@ Ruled on the two briefs after steps 1–4 (#2623, #2624, #2625):
 >
 > Three rows, all in c-algorithms, don't justify a representation change that touches every reader of the record atomically. And the right form is the one you name: an owned field with `Drop` at the record level, not a parameter attribute, because ownership is a property of where the value lives, and the parameter is only where it arrives. D148 already gives STC's slots to the facade, so the containers that matter don't need this. Until the proposal lands, the three functions stay `unsafe fn` with "stores an argument; ownership not modeled" in the generated comment, which is loud and correct.
 
-The briefs (`docs/proposals/migrator-contracts-plan.md`, the two follow-ups) carry the reference comparison and D51 analysis behind both.
+The briefs (`docs/completed/migrator-contracts-plan.md`, the two follow-ups) carry the reference comparison and D51 analysis behind both.

@@ -796,7 +796,7 @@ the tree does not have:
 5. **Generic heap utilities** (`heapify`, `push_heap` over a `List`): no
    use case beyond `PriorityQueue`/`BinaryHeap`; stays unexposed until one.
 6. **The engine boundary's `unsafe` — ruled, D159 (2026-10-24), landed
-   2026-10-25** (`docs/proposals/migrator-contracts-plan.md`, steps 1–5;
+   2026-10-25** (`docs/completed/migrator-contracts-plan.md`, steps 1–5;
    #2615 closed). The migrator emits a safe signature where the function's
    body proves the contract: a `mut self` receiver when the handle is the
    first parameter and the body writes through it, a `&self` receiver when

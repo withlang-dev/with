@@ -181,7 +181,7 @@ ownership boundary creates an independent value.
 knowledge for selected producers, but does not yet implement D22's general
 transparent-carrier transfer. In particular, a producer origin can be lost at
 an Option eliminator. Do not add another eliminator whitelist. The implementation
-must follow `docs/proposals/d22-implementation-plan.md` and use one semantic
+must follow `docs/completed/d22-implementation-plan.md` and use one semantic
 origin-transfer mechanism shared by all equivalent spellings. It must prove
 both rejection and non-rejection controls from §21.1 Rule 10 before this note is
 marked compliant.
@@ -3467,7 +3467,7 @@ guardrail). See decisions.md D4.
 still in progress.** This section records where the current implementation must
 be reconciled with `docs/meetings/d22-Eric-Ruling.md`, the canonical and complete ruling.
 The approved architecture and sequence are in
-`docs/proposals/d22-implementation-plan.md`; this non-normative inventory names the
+`docs/completed/d22-implementation-plan.md`; this non-normative inventory names the
 cross-layer seams that plan must close and cannot amend either document.
 
 - **Lookup contracts:** HashMap, BTreeMap, comptime evaluation, native LLVM,

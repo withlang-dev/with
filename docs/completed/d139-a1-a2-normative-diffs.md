@@ -2,7 +2,7 @@
 
 **Baseline commit:** `d0ad308e8f419d49315228e604adbc964cec8293` (`origin/main`)  
 **Compiler binary used for all empirical proofs:** `with` (`with v0.16.0.8`, built from `d0ad308e8`)  
-**Canonical proposal path:** `docs/proposals/d139-a1-a2-normative-diffs.md`  
+**Canonical proposal path:** `docs/completed/d139-a1-a2-normative-diffs.md`  
 **Status:** Revised per Eric's review of Brief A (all 5 A1 edits, 6-tree `TY_FN` identity sweep, 26-case Item 0 audit, D120 `&List[str]` audit, complete stdlib consumer table, and all 8 A2 edits applied and verified).
 
 ---
