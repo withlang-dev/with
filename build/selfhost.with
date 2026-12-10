@@ -382,7 +382,10 @@ pub fn run_wasm_link_regression_action(ctx: ActionCtx) -> i32:
     0
 // bridge-the-impl-gap.md: every fixture in test/conformance/open.txt spells
 // a ruling the compiler does not implement yet, so each must FAIL under
-// the release compiler; one that passes says the ruling landed: flip its
+// the release compiler, with the text its `//! open-because:` line names;
+// one that fails without it fails for another reason and proves nothing
+// (the D91 fixture failed on an unspelled import for a month after #2949
+// landed). One that passes says the ruling landed: flip its
 // row in test/conformance/conformance.tsv, delete the changelog's NON-COMPLIANT
 // sentence, and move the fixture to test/behavior. One that is missing is
 // an error too: the list is the queue.
@@ -409,6 +412,11 @@ pub fn run_conformance_open_action(ctx: ActionCtx) -> i32:
             return bs_fail(ctx, "conformance-open: " ++ line ++ " is listed but does not exist")
         ran = ran + 1
         let label = bs_basename(line)
+        var because = ""
+        for src_line in fs.read_text(line).split("\n"):
+            if src_line.starts_with("//! open-because:"): because = src_line.slice(17, src_line.len()).trim().to_owned()
+        if because.len() == 0:
+            return bs_fail(ctx, "conformance-open: " ++ line ++ " has no `//! open-because: <text of the refusal>` line: a fixture that may fail for any reason records nothing")
         var args: List[str] = List.new()
         args |> push(bs_abs(root, inputs[0]))
         args |> push("test")
@@ -418,6 +426,8 @@ pub fn run_conformance_open_action(ctx: ActionCtx) -> i32:
             return bs_fail(ctx, "conformance-open: " ++ line ++ " timed out")
         if result.rc == 0:
             passed.push(line)
+        else if not (result.stdout ++ result.stderr).contains(because):
+            return bs_fail(ctx, "conformance-open: " ++ line ++ " fails, but not with '" ++ because ++ "': it fails for another reason, so it does not show the ruling is unimplemented (see " ++ bs_join(output_dir, label ++ ".stderr") ++ ")")
     if passed.len() > 0:
         var names = ""
         for p in passed: names = names ++ "\n  " ++ p
