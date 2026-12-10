@@ -135,6 +135,26 @@ library calls a refused function: c_algorithms, tommyds, mlib, bearssl.
 - **The naming of the With Contract Language.** Done; §31 and the decision
   log (D202, D263) carry it.
 
+## Where the contract language goes next
+
+Moved here from §31.2 of the specification on 2026-12-10 (Eric), where
+they were listed as planned. The specification now states only the subject
+it specifies, C header imports. These four are the subjects the clause
+vocabulary was written to reach; the third is this plan. The rows are as
+the specification had them.
+
+| Subject | What it is | Status when moved |
+|---|---|---|
+| Foreign ABI interfaces (`extern` declarations, dynamic libraries, syscalls, cross-language ABIs) | functions or vtables consumed across an ABI boundary (Rust, C++, Zig, OS/kernel, `dlopen`/COM/plugin tables) | direction set; planned |
+| Inline assembly and hardware / MMIO boundaries | `asm` blocks, register/memory effects, DMA buffers, and memory-mapped registers with explicit aliasing or lifetime contracts | direction set; planned |
+| Migrated corpus functions | With source the migrator emitted from C, combining body proofs with cited human claims in a facts file | proposed; planned |
+| With code (functions, allocators, intrusive/lock-free structures, expressions) | any With function (`unsafe fn` or developer-redefined boundary — custom arenas, pools, slab allocators, intrusive links, atomic handoffs) or expression (`claim <fact>`) where the developer states or redefines what the checker knows | direction set (Eric, 2026-11-11 & 2026-11-29); planned |
+
+
+The chapter's closing list of open items left with them. Its first item,
+the `callback` field role, was implemented as D213; the other two are the
+third and fourth rows above.
+
 ## References
 
 - `docs/meetings/2026-10-25-claims-brief-and-reply.md`
