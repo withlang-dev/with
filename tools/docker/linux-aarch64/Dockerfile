@@ -11,7 +11,7 @@
 # clone and the seed, gh for :publish-release-asset, bubblewrap for :no-host-toolchain's sandbox (run the
 # container --privileged so it can make namespaces), strace for diagnosis, and
 # the X/GL packages the raylib release UAT renders through. The SDK, seed and
-# clone live on the mounted volume (see docs/spec/toolchain/with-release-runbook.md,
+# clone live on the mounted volume (see docs/toolchain/with-release-runbook.md,
 # "Linux aarch64 Release Host"), never in the image, so the image is pin-free.
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive

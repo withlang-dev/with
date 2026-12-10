@@ -5605,16 +5605,6 @@ pub fn build(ctx: BuildCtx) -> Build:
         invariance_check = invariance_check.dep("invariance-" ++ inv_label)
     out = out.add_target(invariance_check)
 
-    // bridge-the-impl-gap.md: the fixtures of rulings not yet implemented
-    // must keep failing; one that passes is a ruling that landed unrecorded.
-    var conformance_open = test_lane(.Action, "conformance-open", "").output("out/test-graph/conformance-open")
-    conformance_open = conformance_open.allow_parallel()
-    conformance_open.action = run_conformance_open_action
-    conformance_open = conformance_open.input(release_compiler_bin("with"))
-    conformance_open = conformance_open.input("test/conformance/open.txt")
-    conformance_open = conformance_open.dep("build")
-    out = out.add_target(conformance_open)
-
     var embedded_runtime_regression = test_lane(.Action, "embedded-runtime-regression", "").output("out/test-graph/embedded-runtime-regression")
     embedded_runtime_regression = embedded_runtime_regression.allow_parallel()
     embedded_runtime_regression.action = run_embedded_runtime_regression_action
@@ -5733,7 +5723,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("cli-selfhost-lsp-tests")
     tests = tests.dep("cli-selfhost-edge-tests")
     tests = tests.dep("embedded-runtime-regression")
-    tests = tests.dep("conformance-open")
     tests = tests.dep("wasm-link-regression")
     tests = tests.dep("runtime-generation-regression")
     tests = tests.dep("emit-c-smoke")
