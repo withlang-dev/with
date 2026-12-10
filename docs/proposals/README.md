@@ -24,7 +24,6 @@ finished phase is archived in [docs/completed](../completed).
 - [i128/u128 End-to-End Implementation Plan (#914)](i128.md)
 - [The WebAssembly target](wasm-target.md)
 - [State Machine Async — Specification & Implementation Notes](state_machine_async.md)
-- [Implementation Plan: mutability](mutability-impl.md)
 - [`with fmt` — Specification](with-fmt.md)
 - [Editor Support](editor-support.md)
 - [Regex Integration Plan](regex.md)

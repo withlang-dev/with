@@ -1,5 +1,14 @@
 # Implementation Plan: docs/mutability.md
 
+> **Finished; archived 2026-12-10.** Every phase below exists in the
+> compiler: call-site `copy`/`move`, Copy tracking for aggregates, the
+> receiver modes, per-parameter effect summaries, view origins and
+> `@[effect]` pins. The spellings have since changed: receivers are
+> implicit (`fn`, `mut fn`, `move fn`; D7, D260), mutation is declared
+> (D172), and an explicit `self` parameter is refused. `docs/mutability.md`
+> no longer exists, and the file and line references below are to a tree
+> that is gone. Do not execute this plan; it is the record of the phase.
+
 ## Context
 
 `docs/mutability.md` is a 786-line comprehensive specification for the With language's mutability and calling-convention model. The doc defines six axes: binding stability, value mutation, calling convention, receiver modes, effect summaries, and effect pinning.
