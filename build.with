@@ -5257,8 +5257,9 @@ pub fn build(ctx: BuildCtx) -> Build:
 
     // The wasm32 lane (wasm-target.md): each fixture is compiled for
     // wasm32 against out/lib/cross/wasm32/ and run through its emitted JS
-    // host under node. `with build :wasm-tests`; not in the standing
-    // battery because it needs node on PATH.
+    // host under node. `with build :wasm-tests`; in no release or battery
+    // path because it needs a JavaScript engine on PATH: it is one of the
+    // new-platform checks (`:bootstrap-checks`).
     var wasm_tests = test_lane(.Test, "wasm-tests", "test/wasm/*.with")
     wasm_tests = wasm_tests.allow_parallel()
     wasm_tests = wasm_tests.arg("compiler=" ++ release_compiler_bin("with"))
@@ -5861,9 +5862,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     // emitting itself again to the same bytes). It was in no lane, and
     // stopped compiling unseen.
     release_checks = release_checks.dep("emit-c-fixpoint")
-    // D270 (#2363): wasm bootstrap regeneration & wasm-vs-native byte-identity.
-    release_checks = release_checks.dep("bootstrap-regen-check")
-    release_checks = release_checks.dep("bootstrap-parity-check")
     // D269 (extends D131): full release/nightly verification suites.
     release_checks = release_checks.dep("battery-uat-full")
     release_checks = release_checks.dep("sema-order-check-full")
@@ -5877,9 +5875,21 @@ pub fn build(ctx: BuildCtx) -> Build:
     release_checks = corpora_test_deps(release_checks)
     out = out.add_target(release_checks)
 
+    // The new-platform checks (Eric, 2026-12-09): the wasm bootstrap is how a
+    // machine with no compiler gets one, and a release is built from the
+    // pinned seed, so nothing here runs in a release leg or the battery. The
+    // checked-in bootstrap regenerates to the same bytes, the compiler it
+    // builds is the native one byte for byte, and the wasm32 fixtures run
+    // (those need a JavaScript engine: `WITH_NODE`, default `node`).
+    var bootstrap_checks = target_new(.Group, "bootstrap-checks", "")
+    bootstrap_checks = bootstrap_checks.dep("bootstrap-regen-check")
+    bootstrap_checks = bootstrap_checks.dep("bootstrap-parity-check")
+    bootstrap_checks = bootstrap_checks.dep("wasm-tests")
+    out = out.add_target(bootstrap_checks)
+
     // Single-invocation pre-UAT release gate for CI release/nightly legs:
     // avoids evaluating `build.with` 5-6 separate times across `:deps`, default
-    // build, `:fixpoint`, `:wasm-tests`, `:no-host-toolchain`, `:test`, and
+    // build, `:fixpoint`, `:no-host-toolchain`, `:test`, and
     // `:last-green-record`. When invoked with `WITH_TEST_FULL=1`, `:test` runs
     // the full D269 suites once so `:release-checks` reuses them directly.
     var release_pre_uat = target_new(.Group, "release-pre-uat", "")
@@ -5887,7 +5897,6 @@ pub fn build(ctx: BuildCtx) -> Build:
         release_pre_uat = release_pre_uat.dep("deps")
     release_pre_uat = release_pre_uat.dep("build")
     release_pre_uat = release_pre_uat.dep("fixpoint")
-    release_pre_uat = release_pre_uat.dep("wasm-tests")
     if os() == "Linux" and arch() == "aarch64":
         release_pre_uat = release_pre_uat.dep("no-host-toolchain")
     release_pre_uat = release_pre_uat.dep("test")

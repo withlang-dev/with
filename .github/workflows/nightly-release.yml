@@ -235,7 +235,7 @@ jobs:
 
       - name: Build, fixpoint, full battery, and record last-green (build :release-pre-uat)
         # Single graph invocation covering :deps, release compiler build,
-        # :fixpoint, :wasm-tests, full-suite :test (WITH_TEST_FULL=1), and
+        # :fixpoint, full-suite :test (WITH_TEST_FULL=1), and
         # :last-green-record — avoiding 5 redundant build.with evaluations and
         # duplicate PR-subset + full-suite runs when :release-uat runs next.
         env:
