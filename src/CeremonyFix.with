@@ -9,6 +9,7 @@ use compiler.foundation.Ids.TypeId
 //                is typed without the annotation's demand: `: T` goes.
 //   var          a `var` whose binding is never assigned again and never
 //                passed to a `mut` parameter (§3.8a): `let`.
+//   regex u      the retired `u` flag of a regex literal (D278): deleted.
 //   receiver     an explicit `self` parameter outside the D7 trait-body read
 //                carve-out (#727): `fn` / `mut fn` / `move fn` with `self`
 //                removed from the parameter list.
@@ -333,6 +334,23 @@ fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool, 
             let start = pool.get_start(node as NodeId)
             if start + 3 <= text.len() and text.slice(start, start + 3) == "var":
                 edits.push(CeremonyEdit { path: with_str_clone_ref(path), start, end: start + 3, replacement: "let", what: "`var` is never rebound: `let`" })
+    edits
+
+// D278: the `u` flag of a regex literal is retired. The flags are the letters
+// between the literal's closing `/` and its end.
+fn cf_collect_regex_u(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool) -> List[CeremonyEdit]:
+    let edits = []
+    for (node, raw_path) in sema.ceremony_regex_u_paths:
+        let path = cf_disk_path(raw_path, std_too)
+        if not cf_rewritable(path, excludes, std_too): continue
+        let text = with_fs_read_file(path)
+        let end = pool.get_end(node as NodeId)
+        if end > text.len(): continue
+        var flags_start = end
+        while flags_start > 0 and text[flags_start - 1] != '/': flags_start = flags_start - 1
+        for at in flags_start..end:
+            if text[at] == 'u':
+                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: at, end: at + 1, replacement: "", what: "`u` on a regex literal: every pattern matches characters (D278)" })
     edits
 
 // #2522 (D183): the narrowing casts of a length, which no rewrite removes:
@@ -699,6 +717,8 @@ fn run_ceremony_fix() -> i32:
         return 2
     let comp = Compilation.init()
     comp.zcu.allow_legacy_explicit_self = 1
+    // Read, never on the recheck: the proof is that no `u` is left.
+    comp.zcu.allow_retired_regex_u = 1
     let pool = comp.compile_entry_file(entry)
     if pool.decl_count() == 0 or comp.zcu.diagnostics.has_errors():
         eprint(f"fix-ceremony: {entry} does not check; fix it first")
@@ -707,6 +727,7 @@ fn run_ceremony_fix() -> i32:
     let fn_rets = if only_self_member: [] else: cf_collect_fn_rets(comp.zcu.last_sema, pool, excludes, std_too)
     if not only_self_member:
         for re in cf_collect_explicit_receivers(comp.zcu.last_sema, pool, excludes, std_too): edits.push(re)
+        for ru in cf_collect_regex_u(comp.zcu.last_sema, pool, excludes, std_too): edits.push(ru)
         for fr in fn_rets: edits.push(fr.edit)
     let paths = []
     let path_idx: HashMap[str, isize] = [:]

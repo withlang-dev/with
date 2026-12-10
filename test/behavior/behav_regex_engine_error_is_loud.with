@@ -1,0 +1,9 @@
+//! expect-exit: 134
+//! expect-stderr: regex match: match limit exceeded
+// The engine giving up is not "no match". `(*LIMIT_MATCH=1)` makes it give
+// up at once; `is_match` answered false, a wrong answer with no sign.
+use std.regex
+
+fn main:
+    let re = Regex.compile("(*LIMIT_MATCH=1)a.*b.*c") ?? panic("compile")
+    print(f"{re.is_match("aXbXc")}")

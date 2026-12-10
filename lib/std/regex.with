@@ -238,6 +238,10 @@ unsafe fn regex_match_spans_at(code: *const i8, text: &str, start_offset: i32) -
             spans.push(unsafe { *((ovector as i64 + i as i64 * 16 + 8) as *const u64) } as i32)
     unsafe { pcre2_match_data_free_8(match_data) }
     unsafe { pcre2_general_context_free_8(gcontext) }
+    // Anything else the engine refuses (a match or depth limit, for one) is
+    // not "no match": reported as one, it was a wrong answer with no sign.
+    if rc < 0 and rc != PCRE2_ERROR_NOMATCH:
+        with_panic("regex match: " ++ regex_error_message(rc as i32), "", 0)
     spans
 
 unsafe fn regex_group_index(code: *const i8, name: &str) -> i32:
@@ -315,8 +319,13 @@ fn regex_compile_flags(flags: &str) -> Result[RegexFlags, RegexError]:
             options = options | 128
         else if flag_byte == 85:
             options = options | 262144
-        else if flag_byte != 117:
-            // `u` (117) is accepted and sets nothing: REGEX_CHARACTER_MODE.
+        else if flag_byte == 117:
+            return Err(RegexError {
+                code: -1001,
+                offset: i as i32,
+                message: "the `u` regex flag is retired: every pattern matches characters",
+            })
+        else:
             return Err(RegexError {
                 code: -1000,
                 offset: i as i32,
