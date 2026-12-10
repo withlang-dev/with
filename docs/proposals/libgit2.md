@@ -2,7 +2,9 @@
 
 Migrate libgit2 to With using `with migrate`, making git a native capability of the compiler, build system, and standard library.
 
-**Status: BLOCKED on zlib migration.** Git objects are zlib-compressed. Every read operation -- opening a commit, reading a blob, listing a tree -- requires zlib decompression. libgit2 cannot function without zlib. The zlib migration (~15K lines of clean C, public domain) must land first as `std.compress.zlib` before this proposal can begin.
+**Status (2026-12-10): BLOCKED by libgit2's license; this plan cannot be carried out as written.** libgit2 is not MIT. Its `COPYING` (read at v1.9.1, the version `with get c.libgit2` pins) is the GNU General Public License version 2 with a linking exception: "the authors give you unlimited permission to link the compiled version of this library", and "the General Public License restrictions do apply in other respects; for example, they cover modification of the file". A migration is a translation of the files, so migrated libgit2 would stay GPLv2 and cannot enter an MIT standard library (Eric, 2026-12-10: "this is correct"). Linking it through `with get c.libgit2` remains fine. Git in `std` needs another source: a Rust-to-With migrator applied to a permissive implementation, or a clean-room implementation (Eric, the same day). The zlib prerequisite below is met (`std.zlib`). The earlier status line follows.
+
+**Earlier status: BLOCKED on zlib migration.** Git objects are zlib-compressed. Every read operation -- opening a commit, reading a blob, listing a tree -- requires zlib decompression. libgit2 cannot function without zlib. The zlib migration (~15K lines of clean C, public domain) must land first as `std.compress.zlib` before this proposal can begin.
 
 ---
 
@@ -11,7 +13,7 @@ Migrate libgit2 to With using `with migrate`, making git a native capability of 
 libgit2 is a portable, pure C implementation of git core methods. It is a library, not a CLI wrapper around git. It provides programmatic access to git repositories without requiring git to be installed.
 
 - ~200K lines of C
-- MIT licensed
+- ~~MIT licensed~~ GPLv2 with a linking exception (see the status above)
 - No external dependencies beyond system libraries
 - Used in production by GitHub Desktop, Visual Studio, GitKraken, Sublime Merge, and others
 - Clean, well-documented API
