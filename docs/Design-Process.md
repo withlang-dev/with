@@ -86,8 +86,8 @@ live in the same folder and are never modified.
 ## Proposals
 
 Live plans and proposals are in `docs/proposals/`; a plan that has been
-superseded moves to `docs/proposals/inactive/`, and a phase that has finished
-moves to `docs/completed/`. A proposal is a derivative execution plan: it
+superseded is deleted (the ruling that replaced it is the record, and git
+keeps the text), and a phase that has finished moves to `docs/completed/`. A proposal is a derivative execution plan: it
 can't amend a ruling or the specification.
 
 ## Landing a change

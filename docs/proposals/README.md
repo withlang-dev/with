@@ -7,9 +7,9 @@ specification (`docs/spec/`) or a ruling (`docs/meetings/`); where they
 disagree, the specification and the ruling win.
 
 A proposal is *active* while it is being worked toward; it is stored
-directly in this folder. A proposal that has been superseded is moved to
-[inactive](inactive) so the record survives without cluttering the main
-folder. A finished phase is archived in [docs/completed](../completed).
+directly in this folder. A proposal that has been superseded is deleted:
+the ruling that replaced it is the record, and git keeps the text. A
+finished phase is archived in [docs/completed](../completed).
 
 ## Active
 
@@ -37,18 +37,9 @@ folder. A finished phase is archived in [docs/completed](../completed).
 - [Stdlib Migration Build System](stdlib_migration.md)
 - [Stdlib Issue: Build Action Environment Leakage](stdlib-action-env-leak.md)
 - [Stdlib Issue: `with_getenv_str` Lifetime](stdlib-getenv-lifetime.md)
-- [Stdlib Fluent Builder Follow-Up — Superseded](inactive/stdlib-fluent-builder-blocker.md)
 - [Three-tier library architecture](libs.md)
 - [Eliminating External Tool Dependencies](no-deps.md)
 - [UAT plan — `with uat`](uat-plan.md)
 - [With Language — Implementation Roadmap](roadmap.md)
 - [What Go, Rust, Swift, Vale, and Zig Do Right That With Does Wrong](build-perf-reference-study.md)
 - [Floating-package release investigation](with-get-release-investigation.md)
-
-## Inactive
-
-- [D22 Stage 0 Salvage Manifest](inactive/d22-stage0-salvage-manifest.md)
-- [Resume After Mutability Is Fixed — Historical Queue (Superseded)](inactive/resume_after_mutability_fixed.md)
-- [Share-place (D5) — Historical Gap Record (Superseded)](inactive/share_place_known_gaps.md)
-- [Share-Place: The Minimal Design (Historical — Superseded)](inactive/share_place_minimal_design.md)
-- [Share-Place Restoration — Historical Plan (Superseded)](inactive/share_place_restoration_plan.md)

@@ -357,8 +357,7 @@ function parameters have no equivalent: a plain `T` parameter is owned,
 `&T` is a read view, and there is no way to say "mutate the caller's
 storage" for a non-receiver argument. §1.5 rules out `&mut T` as a
 storable value, and the superseded free-parameter share-place design
-(`docs/proposals/inactive/share_place_minimal_design.md`) inferred mutation rather than
-declaring it, which D12/D21 rejected.
+inferred mutation rather than declaring it, which D12/D21 rejected.
 
 This feature adds the missing capability *explicitly*: two parameter
 modes that bind a caller-owned place, spelled at both declaration and
