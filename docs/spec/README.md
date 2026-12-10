@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.103
+# The With Programming Language — Specification v7.104
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,8 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.104:** Eric, 2026-12-10 (words approved the same day). §31.2: the section states the one subject the chapter specifies, C header imports; the table's four rows for subjects not yet specified (foreign ABI interfaces, inline assembly and hardware boundaries, migrated corpus functions, With code) leave the specification, as does the chapter's closing list of open items. The compiler refuses the retired `c contract` header, as it does `c facade`; the runtime's own contracts are spelled `contract`. A specification describes the language that exists.
 
 **Changelog v7.103:** Eric, 2026-12-09 (words blessed the same day). toolchain/package-management.md: `with get` checks the host for the components of a `<name>/system` requirement before a source build, and when one is missing stops and names them, the install command and the option that builds without each; `with get --install-system-packages` runs the install. Implemented.
 

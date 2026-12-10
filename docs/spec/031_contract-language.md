@@ -42,27 +42,15 @@ its callers remain safe With.
 
 ## 31.2 Subjects
 
-A contract applies to any boundary or operation where the developer states
-or redefines ownership, borrowing, retention, destruction, nullability,
-aliasing, domain state, or thread capability.
+A contract applies to a boundary where the developer states ownership,
+borrowing, retention, destruction, nullability, aliasing, domain state or
+thread capability. The subject this chapter specifies is C header imports:
+the functions, types and constants imported from C headers, whether fetched
+by `with get` or imported directly with `c_import`.
 
-| Subject | What it is | Status |
-|---|---|---|
-| C header imports (`c_import` and `with get c.<lib>`) | functions, types and constants imported from C headers — whether fetched via `with get` or imported directly with `c_import` | specified here; implemented, except that the compiler still accepts the retired `c contract` header beside `contract` (the runtime's own twelve contracts use it), D263 |
-| Foreign ABI interfaces (`extern` declarations, dynamic libraries, syscalls, cross-language ABIs) | functions or vtables consumed across an ABI boundary (Rust, C++, Zig, OS/kernel, `dlopen`/COM/plugin tables) | direction set; planned |
-| Inline assembly and hardware / MMIO boundaries | `asm` blocks, register/memory effects, DMA buffers, and memory-mapped registers with explicit aliasing or lifetime contracts | direction set; planned |
-| Migrated corpus functions | With source the migrator emitted from C, combining body proofs with cited human claims in a facts file | proposed; planned |
-| With code (functions, allocators, intrusive/lock-free structures, expressions) | any With function (`unsafe fn` or developer-redefined boundary — custom arenas, pools, slab allocators, intrusive links, atomic handoffs) or expression (`claim <fact>`) where the developer states or redefines what the checker knows | direction set (Eric, 2026-11-11 & 2026-11-29); planned |
-
-The clause vocabulary — ownership, borrowing, retention, destruction,
-nullability, domains and thread capability — applies uniformly across every
-subject. Everything from §31.3 on details the concrete syntax and checking
-rules for C header imports (§31.3 for declaration lookup, §31.4 for the
-unmodeled C base rule).
-
-A contract names declarations that the import brings into scope; a name
-beginning with `_`, or a function declared only under a macro the import
-omits, is outside scope and naming it is an error. §16.2b.13.
+The clause vocabulary is written to apply to any such boundary. Everything
+from §31.3 on gives the concrete syntax and checking rules for C header
+imports.
 
 ## 31.3 Lexical structure
 
@@ -977,12 +965,3 @@ be passed between threads. The clause that would say so is "the callback
 runs on the thread that calls into the library on that resource"; with it a
 sendable resource could carry a closure that is sendable and need not be
 shareable. Until it exists such a resource takes the default: any thread.
-
-Open:
-
-1. **The `callback` field role** (#3124): a fifth role for a
-   function-pointer field that holds the program's own function, whose
-   arguments are lent for the call. It gets its own brief.
-2. **Corpus functions as a subject** (§31.2): the facts-file form.
-3. **With functions as a subject**: not yet; the direction is recorded in
-   §31.2.
