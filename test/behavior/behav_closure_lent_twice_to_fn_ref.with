@@ -1,0 +1,33 @@
+//! expect-stdout: 4 160 6 30 12
+
+// A closure in a binding is lent to a `&fn(...)` parameter, not moved: it can
+// be lent again. The call lowered as `call(move f)` and zeroed `f`, so the
+// second `call(f)` passed a null function pointer and the program died on a
+// trap with no message (v0.16.1), though the checker had accepted it as a
+// borrow.
+type R { n: i32, s: str }
+
+fn make(root: &str, r: &R) -> R: R { n: r.n + 1, s: root ++ r.s }
+
+fn count(h: &fn(&R) -> R) -> i32:
+    let arg = R { n: 1, s: "a".repeat(40) }
+    h(arg).n
+
+fn text(h: &fn(&R) -> R) -> str:
+    let arg = R { n: 1, s: "a".repeat(40) }
+    h(arg).s
+
+fn twice(x: i32) -> i32: x * 2
+
+fn apply(h: &fn(i32) -> i32) -> i32: h(3)
+
+fn hand_on(h: &fn(i32) -> i32) -> i32: apply(h) + apply(h)
+
+fn main:
+    let root = "k".repeat(40)
+    let f = r => make(root, r)
+    let a = count(f) + count(f)
+    let b = text(f).len() + text(f).len()
+    let k = 5
+    let g = x => x * k
+    print(f"{a} {b} {apply(twice)} {apply(g) + apply(g)} {hand_on(twice)}")

@@ -405,6 +405,14 @@ impl Sema:
             return 1
         if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
             return -1
+        // A function value lent to `&fn(...)`: a closure in a binding, or a
+        // function, whose type the pointee accepts. It is a borrow like any
+        // other `&T` argument. Left to the by-value path, the checker saw a
+        // parameter that does not own and allowed a second use, while MIR
+        // moved the closure and zeroed its binding: the second `call(f)`
+        // passed a null function pointer.
+        if pointee_kind == TypeKind.TY_FN and actual_kind == TypeKind.TY_FN:
+            return -1
         0
 
     // D196: `HashMap[K, V, Minted]` / `HashSet[T, Minted]` receivers auto-ref
