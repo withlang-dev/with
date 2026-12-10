@@ -55,6 +55,49 @@ self-scoped, proceed and report; restraint on a clear path is under-autonomy
 wearing discipline's clothes.
 
 
+## The pace of this project
+
+An agent's sense of how long software takes comes from human teams. It is
+wrong here, and it has been wrong in one direction: too slow. Do not use it.
+
+The record, measured from git on 2026-12-10:
+
+- The repository began on 2026-02-19. Everything below is under ten months
+  of work.
+- 4,801 commits, about 500 a month, every month since March.
+- About 300,000 lines of compiler, 28,000 of standard library, 25,000 of
+  runtime, 35,000 of build layer and 6,273 test files, self-hosting on four
+  gating platforms, with an LLVM backend, a C backend and a WebAssembly
+  target.
+- Compiler, library and build code added in a month: 92,000 lines in June,
+  139,000 in September, 71,000 in November.
+- `with migrate` first appeared on 2026-04-06 and migrated PCRE2 two days
+  later. The C import and migration code is now about 35,000 lines and has
+  produced 577,000 lines of migrated engines.
+
+What this means when weighing a piece of work:
+
+- **Size is not an argument.** "That is a large part of rustc" or "that
+  would take a team a year" describes another project. A component of tens
+  of thousands of lines is a month's ordinary output here. Never rule an
+  option out, or recommend a smaller one, because of how much there is to
+  write.
+- **Never give a duration.** Not in days, weeks or months, and not as "it
+  will not fit". Describe the work by its parts.
+- **What does bound the work is serial.** Eric's rulings, which only he
+  makes; one battery at a time on each machine; a corpus promoted
+  deliberately. Plan around those: bring the rulings a campaign will need as
+  finished briefs before it starts, so they do not arrive one at a time in
+  the middle.
+- **Choose on merit.** Compare options by correctness, by what they keep
+  true (no dependency, one owner per fact, the laws) and by how they are
+  verified.
+
+Why this is written down (Eric, 2026-12-10): asked whether a complete
+Rust-to-With migrator was feasible, the agent said a native front end would
+not fit in two months. "You still haven't internalized how we work. Look at
+our own commit history." The figures above are what the history said.
+
 ## Anti-Patterns
 
 **Weakening the check.** If a check fails, make the code pass it, or confirm
