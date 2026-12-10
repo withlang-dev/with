@@ -382,7 +382,9 @@ pub fn run_wasm_link_regression_action(ctx: ActionCtx) -> i32:
     0
 // bridge-the-impl-gap.md: every fixture in test/conformance/open.txt spells
 // a ruling the compiler does not implement yet, so each must FAIL under
-// the release compiler, with the text its `//! open-because:` line names;
+// the release compiler, with the text its `// open-because:` line names (a
+// plain comment: the test runner refuses a `//!` line it does not know, and
+// quotes it, which would satisfy this check with the fixture's own words);
 // one that fails without it fails for another reason and proves nothing
 // (the D91 fixture failed on an unspelled import for a month after #2949
 // landed). One that passes says the ruling landed: flip its
@@ -414,9 +416,9 @@ pub fn run_conformance_open_action(ctx: ActionCtx) -> i32:
         let label = bs_basename(line)
         var because = ""
         for src_line in fs.read_text(line).split("\n"):
-            if src_line.starts_with("//! open-because:"): because = src_line.slice(17, src_line.len()).trim().to_owned()
+            if src_line.starts_with("// open-because:"): because = src_line.slice(16, src_line.len()).trim().to_owned()
         if because.len() == 0:
-            return bs_fail(ctx, "conformance-open: " ++ line ++ " has no `//! open-because: <text of the refusal>` line: a fixture that may fail for any reason records nothing")
+            return bs_fail(ctx, "conformance-open: " ++ line ++ " has no `// open-because: <text of the refusal>` line: a fixture that may fail for any reason records nothing")
         var args: List[str] = List.new()
         args |> push(bs_abs(root, inputs[0]))
         args |> push("test")
