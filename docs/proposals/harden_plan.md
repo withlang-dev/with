@@ -1,176 +1,171 @@
-# Hardening the whole project: wire the guardrails to where they bite
+# Hardening: what is still open
 
-Status: PLAN (2026-09-01, whole-project assessment). Nothing here is
-implemented yet. Owner: Eric. Companion: `docs/proposals/harden_migrate.md` (the
-migrator-specific plan; item 7 below points at it).
+Status: plan, rewritten 2026-12-10 (Eric: "rewrite and consolidate the two
+harden plans"). It replaces two documents of 2026-09-01: the whole-project
+plan that had this file's name, and `harden_migrate.md` for the migrator.
+Both were checked against the tree that day. About half of each was done;
+this file keeps only what is not, with today's measurements. Nothing here
+is normative.
 
-## The diagnosis
+## What was done, and is no longer in this plan
 
-172k lines of With; a 987-file behavior corpus, 746 compile-error
-fixtures, 211 spec tests, a drop-audit matrix, deep-debugging tooling
-(`analyze`/`audit:all`/`reduce`/MIR dumps), a byte-identical fixpoint
-invariant, CI with Linux and Windows self-host lanes. The skeleton is
-strong. The weak points are one species: **guardrails that exist but
-are not wired to the places that would make them fire.**
+From the whole-project plan:
 
-Evidence from a single day (2026-09-01):
-- `1c50ae46` — a ten-line borrow-return shape produced wrong code in the
-  seed, at -O0 and -O1, for months; found only when std.build first ran
-  natively.
-- #925 — `Vec[str].iter()` element views pass garbage to `&str` params,
-  silently.
-- #926 — compiler-source `into_iter()` links fail while `with check`
-  says ok.
-- #929 — unknown string escapes silently drop the backslash.
-- `analyze lib/std/build.with audit:all` → 11 violations nobody knew about,
-  because nothing runs audits over our own code.
+- **Audits and validators as ratchets.** `audit:all` is clean on the
+  compiler's own source and the battery keeps it there (#3427); every test
+  runs under every MIR validator (#3547).
+- **Loud, not silent.** #925, #926, #927 and #929 are closed.
+- **Ownership bookkeeping as validator invariants.** The ownership
+  validator exists and found three double frees in safe code (#3542,
+  #3543).
+- **D30**, the in-unit runtime.
+- **Windows** is a gating platform; tests skipped there fell from 18 to 12.
+- **The release sequence as targets**: the battery tool, `:gate`,
+  `:release-pre-uat`, `:release-checks`.
 
-Ranked by how much silent wrongness each item can hide.
+From the migrator plan:
 
-## 1. A differential oracle: comptime evaluator vs native
+- **The generality gate.** It asked for a third library migrated with no
+  engine edits. There are eleven migrated corpora.
+- **Recipes as data.** Each corpus has a build record (`build/pcre2.with`,
+  `build/stc.with`, `build/tommyds.with`, `build/bearssl.with`, …).
+- **The assignment bug it ranked highest.** Scalar-versus-memcpy
+  assignment was chosen by a `c_` name prefix; it is chosen by type now
+  (`ci_type_needs_memcpy_assignment`).
 
-The comptime evaluator is a second, independent implementation of With
-semantics in the same binary. `test/comptime_diff` (6 files) is the
-idea in embryo. Scale it:
+## Open: the whole project
 
-- A battery lane runs the ENTIRE `test/behavior` corpus through the
-  evaluator and natively, and diffs stdout/exit per file. Any divergence
-  is a real bug in one implementation.
-- Exclusions must be explicit per file (`//! no-comptime: <reason>` for
-  programs that genuinely can't run interpreted — fibers, raw syscalls),
-  never silent.
-- Expected first harvest: #925-class marshalling bugs, promotion/
-  conversion divergences, evaluator gaps (each of which is a real
-  finding: the evaluator runs every build.with).
+### 1. The evaluator as a differential oracle
 
-Gate: lane green; exclusion list reviewed as a number that only goes
-down.
+The compile-time evaluator is a second implementation of With's semantics
+in the same binary, and it runs every `build.with`. The original plan
+ranked this first of everything, and nothing was built:
+`test/comptime_diff` holds 6 files, the number it started with.
 
-## 2. Audit and validator ratchets over our own code
+- A lane runs the whole behavior corpus (2,579 files today) through the
+  evaluator and natively, and compares standard output and exit status
+  file by file.
+- A program that cannot run interpreted (fibers, raw system calls) is
+  excluded by a line in the file that says why. No test carries such a
+  line today, so the first run produces the list.
+- A difference is a bug in one of the two implementations and is fixed,
+  not excluded.
 
-`audit:all` / `--validate-all` / `--validate-ownership` run only on
-ad-hoc repros today.
+**Done means:** the lane is in the battery, and the count of excluded
+files is recorded here and only falls.
 
-- Battery + CI lane: `analyze <file> audit:all` over every `lib/std/*.with`
-  and a maintained list of `src/*.with` modules (start with MirLower,
-  SemaCheck, CodegenDispatch, ComptimeEval).
-- Baseline the current violation count PER FILE
-  (`out/.build-state/audit-baseline.tsv`, checked in); the lane fails on
-  any increase; the number is worked to zero and the baseline deleted.
-- #927 (std.build's 11 findings) is the first ratchet target.
+### 2. Determinism on other inputs
 
-## 3. Determinism beyond self-compile
+The fixpoint proves the compiler compiles itself to the same bytes twice.
+It says nothing about other programs. `sema-order-check` covers one cause
+(the order bodies are checked in); nothing compares objects.
 
-Fixpoint proves stage2 == stage3 for the compiler compiling itself;
-nondeterminism that only manifests on other inputs escapes.
+- A lane compiles a fixed sample of behavior tests twice, each with a
+  fresh compilation, and fails when two objects differ.
 
-- Battery lane: compile a sampled behavior subset twice (fresh
-  Compilation each), hash objects, fail on mismatch. Cheap; makes the
-  "no unordered-map iteration" discipline (2 sites in src today)
-  mechanical.
+**Done means:** the lane is in the battery.
 
-## 4. Loud-not-silent in the language surface
+### 3. The seed: pinned, and proven to build main
 
-- #929: unknown escape → compile error (five-line lexer fix, outsized
-  payoff); optionally support `\u{...}`.
-- #926: `with check` is structurally blind to missing symbols. The
-  iterate-tier gate for compiler-source changes is `:dev` (already the
-  doctrine); make the seed constraint (below, item 5) diagnosable so the
-  failure reads "not in seed stdlib" instead of "unknown type".
-- #925: fix + fixtures that pass a view of every fat element type to a
-  `&T` parameter (the exhaust-the-matrix discipline).
+The original item asked for a ring of earlier seeds and a lane that builds
+main from the one before. Neither was built, and on 2026-12-08 the pinned
+seed was removed altogether in favour of bootstrapping from
+`bootstrap/with1.wasm` on every host (#3828). Eric, 2026-12-09: "i do not
+want every release to be bootstrapped from nothing. I want it to be built
+from the previous seed", and "node will be a dependency only for new
+platforms, not for incremental builds."
 
-## 5. Seed resilience: a ring and a drill
+- Restore `seed.lock` and the fetch of the pinned seed for builds,
+  batteries and releases. The v0.16.1 binaries of the four gating
+  platforms are the seed to pin. The wasm route stays as the way onto a
+  machine with no compiler.
+- Then the original item: a lane that builds main from the pinned seed on
+  a clean checkout, so "every commit is buildable from the seed" is a
+  check. A compiler source that needs a runtime function the seed lacks
+  fails there with a message that says so.
 
-The seed is one binary from one release asset; recovery is a memory
-file; "every PR bootstrappable from a tagged seed" is prose.
+**Done means:** `seed.lock` is on main naming all four platforms; the
+battery refuses a seed the lock does not pin; the clean-checkout lane is
+green.
 
-- Keep a local seed ring (`src/main` plus the last N release seeds
-  under `out/seeds/`); `:seed` can fall back along the ring.
-- CI lane: build main from seed N-1. Turns the bootstrap rule into a
-  check, and catches the seed-API constraint (compiler sources resolve
-  `use std.*` against the seed's EMBEDDED stdlib; new stdlib API is
-  compiler-usable only post-reseed) as a class, with a diagnostic that
-  names it.
+### 4. Thin test areas
 
-## 6. Ownership bookkeeping → validator invariants
+Measured 2026-12-10:
 
-977 `unsafe` sites in src; reset-on-move queues, moved-field marks,
-three flush variants, statement frames, drop kinds. The bug class is
-"bookkeeping not undone when a later decision reverses an earlier one"
-(`1c50ae46`: adjust-after-lower; #695/#696: per-edge move transfer
-drift).
-
-- For each bug class, a MIR validator invariant so the next instance is
-  a loud validator failure: e.g. "no reset queued for a place borrowed
-  at return", "no StorageDead before the local's last read in the same
-  block", "moved-field marks cleared when the moving operand is
-  abandoned".
-- Extend the drop-audit matrix with the dimensions the bugs came from:
-  borrow-returned-after-statement, view-to-param per fat element type,
-  accessor-then-method chains.
-
-## 7. Corpus asymmetry
-
-| area | files | note |
+| Area | Files | Was (2026-09-01) |
 |---|---|---|
-| behavior | 987 | strong |
-| compile_errors | 746 | strong |
-| spec | 211 | vs 31 spec sections — audit which sections have none |
-| d_acceptance | 181 | good |
-| debug_alloc | 73 | good |
-| codegen | 16 | thin for a native compiler |
-| internals | 14 | thin |
-| migrate | 5 | vs a 16.5k-line engine — see harden_migrate.md |
-| non_compliant | 2 | the D22/D27 NON-COMPLIANT matrices should be here as xfail pins |
-| lsp | 0 | only exercised via selfhost intercept lanes |
+| behavior | 2,579 | 987 |
+| compile_errors | 2,424 | 746 |
+| internals | 179 | 14 |
+| debug_alloc | 239 | 73 |
+| codegen | 17 | 16 |
+| migrate | 5 | 5 |
+| lsp | none | none |
 
-- Every spec sentence the implementation doesn't meet gets an xfail
-  fixture (16 exist — extend the pattern), so the compliance gap is a
-  number that only goes down.
-- LSP gets direct fixtures (request/response pairs), not only the
-  intercept suites.
+- **Codegen:** 17 files for a native compiler with an LLVM backend and a C
+  backend.
+- **Migrate:** 5 files. The migrator's tests grew in its own lanes and in
+  the corpora, so this may be the wrong measure; decide whether
+  `test/migrate` should hold a fixture per engine rule or be retired.
+- **LSP:** no request-and-response fixtures at all. The v0.17 plan makes
+  the language server a release item, which makes this the most pressing
+  row.
+- **Spec promises without a fixture.** The mechanism exists
+  (`test/conformance/conformance.tsv`, 40 rulings of 274; an open fixture
+  must now fail for its stated reason). Whether to extend the inventory is
+  Eric's call, since the spec has no build connection (#2986).
 
-## 8. Finish D30 (in-unit runtime)
+**Done means:** an LSP fixture lane exists; the codegen and migrate rows
+each have a decision recorded here.
 
-Ruled, not done. 698 `extern fn` declarations in src over the
-deprecated `with_*` seam; five per-platform rt files edited by hand for
-one probe today; #901's user-segfault class; #761's mixed-generation
-link corruption. In-unit compilation deletes the corruption class rather
-than fencing it, and collapses the per-platform duplication to one
-source with platform arms.
+## Open: the migrator's special cases
 
-## 9. Windows: alive or labeled
+The migrator plan listed code in the engine that knows about one library
+or guesses from spelling. Searched by name on 2026-12-10, these remain:
 
-CI self-host lanes exist (good). RSS accounting stubs to 0, 18 tests
-carry `skip-on: windows`, build.with treats cross-target as unimplemented.
-Either the skip list ratchets down with an owner and a lane that counts
-it, or Windows is labeled best-effort in docs/mission.md. Half-maintained
-targets rot silently.
+| In the engine today | Where | What replaces it |
+|---|---|---|
+| Integer promotion decided by type-name lists, PCRE2's among them (`ci_type_is_small_int`, 14 uses) | `src/CImport.with` | The canonical type Clang reports |
+| A 32-entry table of PCRE2 file names that fixes their order (`ci_migrate_pcre2_order_rank`) | `src/CiMigrate.with` | Shared definitions merged without regard to order |
+| pcre2test's `cfprintf` lowered by hand (`lower_cfprintf_effect_ir`) | `src/CImport.with` | A shim header named by PCRE2's build record, or a loud refusal |
+| raylib's `CLITERAL` matched by name (4 places) | `src/CImport.with` | The same |
+| A macro recognised by being ALL CAPS (`ci_string_text_contains_macro_like_ident`) | `src/CImport.with` | Migrating after macro expansion |
+| Types rebuilt by parsing translated text (`type_from_translated_text`, 30 uses) | `src/CImport.with` | Carrying the type, not its spelling |
+| Declarations merged through `@@DECL\|` text markers | `src/CiMigrate.with` | The declaration pool (`CiDeclPool`), which exists and is only partly used |
+| `"-> void"` replaced as text across the output | `src/CiMigrate.with`, `src/CiPrint.with` | Emitting the right type at each site |
+| `pcre2` by name, 39 times in `CiMigrate.with` and 20 in `CImport.with` | both | Whatever is left after the rows above |
 
-## 10. Process into targets
+Each row is a way the next library can be translated wrongly without a
+message, which is the standard the migrator is held to elsewhere (no
+silent fallbacks).
 
-The battery/reseed checklist lives in CLAUDE.md prose and agent memory;
-the traps (commit before battery, never edit mid-battery, wake holds,
-never pipe `with build` through `tail`) are human discipline.
+**What changed under the original plan.** Its first goal was output that
+diffs cleanly when a library is re-migrated after a version bump. D112 and
+D206 later ruled that a corpus is migrated at promotion and never by
+anything routine. Diff quality across re-migrations therefore matters
+little now, and the phases it justified (the large one-time regeneration
+under "post-expansion migration") should be weighed on correctness alone.
+A row above is worth doing when it removes a wrong translation or a
+library-specific branch, not because it would tidy a diff.
 
-- One `:release-gate` target runs the whole sequence — build →
-  fixpoint → move-audit → drop-audit → audits (item 2) → determinism
-  (item 3) → oracle (item 1) → test → test-green → last-green — and
-  emits one verdict line. No partial batteries.
-- CI runs `:release-gate` (today it runs build + fixpoint + test only —
-  no audits).
+**Under the rules now in force**, removing a special case changes the
+migrator's generation, and a promoted corpus keeps its pin until it is
+deliberately re-promoted. So each row lands with a fixture for the general
+rule, and no corpus moves because of it.
 
-## If only three
+**Done means:** each row is gone or has a recorded reason to stay; the
+count of `pcre2` in the two engine files is recorded here and falls; each
+removal adds a fixture.
 
-1. Item 1 — the differential oracle (finds bugs we don't know exist).
-2. Item 2 — audit/validator ratchets (stops known classes regrowing).
-3. Items 5 + 10 — seed-N-1 lane and `:release-gate` (turn the two most
-   fragile processes into checks).
+## Order
 
-## Order of work
+1. The seed (item 3), because it is already half written and every
+   release depends on it.
+2. The evaluator oracle (item 1), the largest finder of unknown bugs.
+3. The migrator's special cases, the wrong-code rows first (the promotion
+   lists, the text-rebuilt types).
+4. The LSP fixture lane (item 4), with the v0.17 editor work.
+5. Determinism (item 2).
 
-Items 4 and 2 first (small, loud, immediately protective), then 1
-(largest finder), then 10, 5, 6, 3, 7, 9, 8. Each item is its own
-batch; ownership/codegen-touching items (4, 6) stay alone in their
-batteries per the isolation rule.
+Each is its own stack with one battery. Items that touch ownership or
+code generation stay alone in theirs.

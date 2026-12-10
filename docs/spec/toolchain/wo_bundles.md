@@ -7,7 +7,7 @@ drift lanes passed, including the SDK-macro and target-va_list fixes
 (#1107, #1108). Historical before/after
 descriptions below explain the transition. Ruled in direction by Eric
 (decisions.md D38, D39). Companions: `docs/completed/stdlib_sourcing_plan.md`
-(the corpora), `docs/proposals/harden_migrate.md` (the migrator), decisions.md D30
+(the corpora), `docs/proposals/harden_plan.md` (the migrator), decisions.md D30
 (runtime objects as a cache), #761 (the mixed-generation corruption
 class this design must never reintroduce).
 
