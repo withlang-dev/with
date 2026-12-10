@@ -37,7 +37,7 @@ Flags appear after the closing `/`:
 | `s` | Single-line — `.` matches `\n` |
 | `x` | Extended — ignore whitespace and `#` comments |
 | `g` | Global — find all matches (affects `=~` and `replace`) |
-| `u` | Unicode/UTF mode — enables Unicode properties such as `\p{L}` |
+| `u` | Accepted; changes nothing. Every pattern matches characters and follows Unicode (D278); `(?a)` in a pattern is the ASCII spelling |
 | `U` | Ungreedy — swap greedy/non-greedy defaults |
 
 ```
