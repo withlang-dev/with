@@ -81,20 +81,11 @@ fn publish_env(version: &str, channel: &str, assets: &str, extras: &str, builder
     set_env("RELEASE_REPO", "withlang-dev/with")
 
 /// Whether the committed sources already have a published green under the
-/// bootstrap seed (`:sources-green`, as tools/battery.with asks it).
-fn bootstrap_cached_sha(os_arch: &str) -> str:
-    let prov = text_of("bootstrap/PROVENANCE.txt")
-    let w1 = lock_value(prov, "bootstrap_with1_wasm_sha256")
-    let w2c = lock_value(prov, "bootstrap_wasm2c_c_sha256")
-    if w1.len() != 64 or w2c.len() != 64: return ""
-    let explicit = env("WITH_BOOTSTRAP_CACHE_DIR")
-    let root = if explicit.len() > 0: explicit else: env("HOME") ++ "/.local/with-bootstrap"
-    text_of(root ++ "/" ++ w1 ++ "-" ++ w2c.slice(0, 16) ++ "-" ++ os_arch ++ "/with0.sha256").trim().to_owned()
-
+/// pinned seed (`:sources-green`, as tools/battery.with asks it).
 fn sources_are_green(seed: &str) -> bool:
     run_to_files(&argv3("git", "rev-parse", "HEAD"), "out/release-local-head.txt", "out/release-local-head.stderr", 0)
     let head = text_of("out/release-local-head.txt").trim().to_owned()
-    set_env("WITH_DRIVER_SHA256", bootstrap_cached_sha("Macos_aarch64"))
+    set_env("WITH_DRIVER_SHA256", lock_value(text_of("seed.lock"), "with-darwin-aarch64"))
     set_env("WITH_SOURCES_COMMIT", head)
     let rc = step("darwin :sources-green", &argv3(seed, "build", ":sources-green"))
     set_env("WITH_DRIVER_SHA256", "")
@@ -142,16 +133,16 @@ fn darwin_leg(version: &str, channel: &str) -> i32:
     let publish_argv = argv3(release, "build", ":publish-release-asset")
     step("darwin :publish-release-asset", &publish_argv)
 
-/// The in-container script: bootstrap from bootstrap/with1.wasm (cached under
-/// /work/.with-bootstrap), then the same gates, packaging and publish.
-fn linux_aarch64_script(version: &str, channel: &str, sha: &str) -> str:
+/// The in-container script: bootstrap exactly as the linux-aarch64 lane
+/// does, then the same gates, packaging and publish. One string, one sh -c.
+fn linux_aarch64_script(version: &str, channel: &str, sha: &str, seed_version: &str, seed_sha: &str) -> str:
     "set -eu\n" ++
     "cd /work\n" ++
     "if [ ! -d with/.git ]; then git clone -q https://github.com/withlang-dev/with.git with; fi\n" ++
     "cd with && git fetch -q origin && git checkout -q " ++ sha ++ "\n" ++
-    "export WITH_BOOTSTRAP_CACHE_DIR=/work/.with-bootstrap\n" ++
+    "curl -fsSL -o src/main https://github.com/withlang-dev/with/releases/download/" ++ seed_version ++ "/with-linux-aarch64\n" ++
+    "echo '" ++ seed_sha ++ "  src/main' | sha256sum -c - && chmod +x src/main\n" ++
     "WITH=/work/with/src/main ./src/main build :deps\n" ++
-    "WITH=/work/with/src/main ./src/main build :seed\n" ++
     "export WITH_OUT_DIR=/work/with/out WITH_VERSION=" ++ version ++ "\n" ++
     "for t in '' :fixpoint :selfcheck :test :test-green :last-green; do WITH=/work/with/src/main ./src/main build $t; done\n" ++
     "LIBGL_ALWAYS_SOFTWARE=1 WITH=/work/with/src/main xvfb-run -a -s '-screen 0 1280x800x24' ./src/main build :release-uat\n" ++
@@ -172,6 +163,11 @@ fn linux_aarch64_script(version: &str, channel: &str, sha: &str) -> str:
 fn linux_aarch64_leg(version: &str, channel: &str) -> i32:
     let docker_version = argv2("docker", "--version")
     if step("docker available", &docker_version) != 0: return fail("docker is required for the linux-aarch64 leg")
+    let lock = text_of("seed.lock")
+    let seed_sha = lock_value(lock, "with-linux-aarch64")
+    var seed_version = lock_value(lock, "with-linux-aarch64.version")
+    if seed_version.len() == 0: seed_version = lock_value(lock, "version")
+    if seed_sha.len() != 64 or seed_version.len() == 0: return fail("seed.lock has no linux-aarch64 seed pin")
     let sha = env("RELEASE_SOURCE_SHA")
     if sha.len() == 0: return fail("set RELEASE_SOURCE_SHA to the tagged commit (git rev-parse " ++ version ++ ")")
     var build_args: List[str] = List.new()
@@ -205,7 +201,7 @@ fn linux_aarch64_leg(version: &str, channel: &str) -> i32:
     run_args.push("with-aarch64-host")
     run_args.push("sh")
     run_args.push("-c")
-    run_args.push(linux_aarch64_script(version, channel, sha))
+    run_args.push(linux_aarch64_script(version, channel, sha, seed_version, seed_sha))
     step("linux-aarch64 (container)", &run_args)
 
 /// Fetch `url` to `path` and refuse it unless its sha256 is `digest`: the

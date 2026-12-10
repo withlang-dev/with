@@ -1,0 +1,27 @@
+# The pinned seed: the published compiler this tree is built from.
+# `with build :seed` keeps src/main at it, every CI lane fetches it
+# (.github/actions/bootstrap-seed), and the battery and a release are driven
+# by it (`WITH=$PWD/src/main src/main build ...`). `with build :seed-driver`
+# refuses any other driver. Bump it, version and every digest, in the same
+# commit as the first change that needs a newer seed: publish the seed first.
+#
+# `<asset>.version=` pins one platform to another release while the pinned
+# version has no asset for it; say why, and remove it when fixed.
+#
+# The wasm route (bootstrap/with1.wasm, `with build :bootstrap-seed`) is for
+# a machine with no published compiler. It is not how this tree is built.
+version=v0.16.1
+# The four gating platforms are the v0.16.1 release (main b36a3ae3e,
+# 2026-12-09), each built on our own hosts to a stage2 == stage3 fixpoint
+# with the release checks and release UAT green: darwin on the laptop,
+# linux-x86_64 on eric-5090, windows-x86_64 on win10, linux-aarch64 in
+# tools/docker/linux-aarch64.
+with-darwin-aarch64=37bdd1fcb110c17df0fac8337d0dce99bed18f8fba64574304e583c786930b30
+with-linux-x86_64=d51020c53ce0a03872aa80632bf2fef03c0a213089528ee190ef1df71429b6e0
+with-linux-aarch64=dec6726059287968d6cbdb20f4cd29aa6cc4dbb78b98da1ac05638ea61eafa1e
+with-windows-x86_64.exe=2de166bf1725d5e54745f46ca6e56127113114d32729c06a397aceafc1f4854c
+# windows-aarch64: v0.16.1 published no asset for it. This is the cross-built
+# seed of the seed-windows-aarch64 workflow (asset of 2026-12-08), an
+# intermediate seed the native windows-aarch64 lane bootstraps from.
+with-windows-aarch64.exe.version=seed-windows-aarch64
+with-windows-aarch64.exe=0eb7e01dac595af648cf6258c7fa7242ec48707184d664348d9e6daf1783a013

@@ -1,7 +1,7 @@
 # D270 — Bootstrap via checked-in raw `bootstrap/with1.wasm` and generated C strictly from `tools/wasm2c.with` (#2363)
 
 **Date:** 2026-12-05
-**Status:** Implemented — Option 1 verified natively on all 5 platforms (`darwin-aarch64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `windows-aarch64`); `seed.lock` retired under Condition 6
+**Status:** Implemented — Option 1 verified natively on all 5 platforms (`darwin-aarch64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `windows-aarch64`); Condition 6 (`seed.lock` retired) was reversed on 2026-12-10, see its note
 **Tracking issue:** `#2363`
 **Related:** D131 (validation tiers), D171 (bootstrapped toolchain), D269 (PR `:battery` vs `:release-checks` tiering)
 
@@ -162,6 +162,15 @@ zero decompressor needed in bootstrap).
   `tools/wasm2c.with` changes.
 
 ### Condition 6 — `seed.lock` retirement, caching, and seed-raise procedure
+
+> **Reversed, 2026-12-10 (Eric, 2026-12-09).** "The purpose of wasm is
+> bootstrapping. We are already bootstrapped, we have a seed." and "I do
+> not want every release to be bootstrapped from nothing. I want it to be
+> built from the previous seed." `seed.lock` and `tools/bump_seed_pins.with`
+> are back: `with build :seed` fetches the pinned published compiler, and
+> the battery, CI and a release are driven by it. The wasm route stays as
+> `with build :bootstrap-seed`, for a machine with no published compiler.
+> The text below records what #3828 did.
 
 - **Implemented:** `seed.lock` and `tools/bump_seed_pins.with` are retired.
   `bootstrap/with1.wasm` + `bootstrap/wasm2c.c` + `bootstrap/PROVENANCE.txt`

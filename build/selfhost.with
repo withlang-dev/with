@@ -8354,22 +8354,15 @@ fn bs_check_build_w_comptime_evaluator(ctx: &ActionCtx, compiler_path: &str, bas
     if rc != 0: return rc
 
     // This tree's build layer, `:seed` under the evaluator: the tree's
-    // pinned src/main matches bootstrap/PROVENANCE.txt + host cache, so the
-    // action verifies it in place and never rebuilds.
+    // pinned src/main is the seed the lock names, so the action verifies it
+    // in place and never fetches.
     let seed_dir = bs_join(base_dir, "evaluator_seed")
-    let root_for_seed = ctx.project_info().project_root()
-    if fs.mkdir_all(bs_join(seed_dir, "src")) != 0 or fs.mkdir_all(bs_join(seed_dir, "bootstrap")) != 0:
+    if fs.mkdir_all(bs_join(seed_dir, "src")) != 0:
         return bs_fail(ctx, "could not create " ++ seed_dir)
     if fs.copy_file("build.with", bs_join(seed_dir, "build.with")) != 0:
         return bs_fail(ctx, "could not copy build.with into " ++ seed_dir)
-    if fs.copy_file("bootstrap/PROVENANCE.txt", bs_join(seed_dir, "bootstrap/PROVENANCE.txt")) != 0:
-        return bs_fail(ctx, "could not copy bootstrap/PROVENANCE.txt into " ++ seed_dir)
-    if fs.symlink(bs_abs(root_for_seed, "bootstrap/with1.wasm"), bs_join(seed_dir, "bootstrap/with1.wasm")) != 0:
-        return bs_fail(ctx, "could not link bootstrap/with1.wasm into " ++ seed_dir)
-    if fs.symlink(bs_abs(root_for_seed, "bootstrap/wasm2c.c"), bs_join(seed_dir, "bootstrap/wasm2c.c")) != 0:
-        return bs_fail(ctx, "could not link bootstrap/wasm2c.c into " ++ seed_dir)
-    if fs.copy_file("sdk.lock", bs_join(seed_dir, "sdk.lock")) != 0:
-        return bs_fail(ctx, "could not copy sdk.lock into " ++ seed_dir)
+    if fs.copy_file("seed.lock", bs_join(seed_dir, "seed.lock")) != 0:
+        return bs_fail(ctx, "could not copy seed.lock into " ++ seed_dir)
     // build.with's graph function reads the release version before any target.
     if fs.copy_file("src/version", bs_join(seed_dir, "src/version")) != 0:
         return bs_fail(ctx, "could not copy src/version into " ++ seed_dir)

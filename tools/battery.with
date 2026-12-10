@@ -395,33 +395,10 @@ assert(mkdir_p("out/battery").bat_fs_ok())
 if not file_exists(seed()):
     eprint("battery: no pinned seed at " ++ seed() ++ "; run `with build :seed` first")
     exit_code(1)
-// Verify src/main matches the cached host bootstrap seed for bootstrap/PROVENANCE.txt.
-fn bootstrap_kv(text: &str, key: &str) -> str:
-    let prefix = key ++ "="
-    for line in text.split("\n"):
-        if line.starts_with(prefix):
-            return line.slice(prefix.len(), line.len()).trim().to_owned()
-    ""
-
-fn bootstrap_expected_seed_sha256() -> str:
-    let prov = read_file("bootstrap/PROVENANCE.txt").bat_fs_text()
-    let w1 = bootstrap_kv(prov, "bootstrap_with1_wasm_sha256")
-    let w2c = bootstrap_kv(prov, "bootstrap_wasm2c_c_sha256")
-    if w1.len() != 64 or w2c.len() != 64:
-        return ""
-    let explicit = env("WITH_BOOTSTRAP_CACHE_DIR")
-    let root = if explicit.len() > 0:
-        explicit
-    else:
-        let home = env("HOME")
-        let base = if home.len() > 0: home else: env("USERPROFILE")
-        base ++ "/.local/with-bootstrap"
-    let key = w1 ++ "-" ++ w2c.slice(0, 16) ++ "-" ++ os() ++ "_" ++ arch()
-    read_file(root ++ "/" ++ key ++ "/with0.sha256").bat_fs_text().trim().to_owned()
-
-let expected_seed_sha = bootstrap_expected_seed_sha256()
-if expected_seed_sha.len() != 64 or sha256_of_file(seed()) != expected_seed_sha:
-    eprint("battery: " ++ seed() ++ " does not match the cached bootstrap seed for bootstrap/PROVENANCE.txt; run `with build :seed` first")
+// A worktree whose seed.lock moved under an older src/main ran a whole
+// survey before its seed-driver lane said so.
+if not (read_file("seed.lock") ?? "").contains("=" ++ sha256_of_file(seed()) ++ "\n"):
+    eprint("battery: " ++ seed() ++ " is not the seed that seed.lock pins; run `with build :seed` first")
     exit_code(1)
 if not tree_is_clean():
     eprint("battery: the worktree is not clean (out/battery/git-status.txt); commit first — a battery blesses committed sources")

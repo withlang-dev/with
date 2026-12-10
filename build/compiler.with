@@ -2560,21 +2560,12 @@ fn comp_record_seed_input(ctx: &ActionCtx, compiler_path: &str, capture_dir: &st
     if sha.len() == 0:
         return comp_fail(ctx, "could not hash seed compiler: " ++ resolved_path)
     // The stage is compiled by WITH, else `with` on PATH, else src/main. When
-    // that is not the bootstrap seed for bootstrap/PROVENANCE.txt, name it: a
-    // host whose PATH held an old `with` failed stage1 with type errors in the
-    // compiler's own source, and nothing said which compiler reported them
-    // (#2134).
-    let prov = if fs.exists("bootstrap/PROVENANCE.txt"): fs.read_text("bootstrap/PROVENANCE.txt") else: ""
-    let w1_sha = lock_value(prov, "bootstrap_with1_wasm_sha256")
-    let w2c_sha = lock_value(prov, "bootstrap_wasm2c_c_sha256")
-    var pinned = ""
-    if w1_sha.len() == 64 and w2c_sha.len() == 64:
-        let cache_root = if env("WITH_BOOTSTRAP_CACHE_DIR").len() > 0: env("WITH_BOOTSTRAP_CACHE_DIR") else: comp_home_dir_env() ++ "/.local/with-bootstrap"
-        let sha_path = cache_root ++ "/" ++ w1_sha ++ "-" ++ w2c_sha.slice(0, 16) ++ "-" ++ os() ++ "_" ++ arch() ++ "/with0.sha256"
-        if fs.host_exists(sha_path):
-            pinned = comp_trim(fs.host_read_text(sha_path))
-    if pinned.len() == 64 and pinned != sha:
-        print("[build] " ++ ctx.target_name() ++ " is compiled by " ++ resolved_path ++ " (" ++ version ++ "), not the cached bootstrap seed; after `with build :seed`, WITH=<root>/src/main compiles it as the battery does")
+    // that is not a seed that seed.lock pins, name it: a host whose PATH held
+    // an old `with` failed stage1 with type errors in the compiler's own
+    // source, and nothing said which compiler reported them (#2134).
+    let lock = if fs.exists("seed.lock"): fs.read_text("seed.lock") else: ""
+    if lock.len() > 0 and not lock.contains("=" ++ sha ++ "\n"):
+        print("[build] " ++ ctx.target_name() ++ " is compiled by " ++ resolved_path ++ " (" ++ version ++ "), not the seed that seed.lock pins; after `with build :seed`, WITH=<root>/src/main compiles it as the battery does")
     let text =
         "{\n" ++
         "  \"compiler_arg\": \"" ++ comp_json_escape(compiler_path) ++ "\",\n" ++

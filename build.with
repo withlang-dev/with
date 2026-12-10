@@ -5494,9 +5494,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // must agree with sdk.lock.
     var seed_driver = target_new(.Action, "seed-driver", "").output("out/command/seed-driver/ok")
     seed_driver.action = run_seed_driver_action
-    seed_driver = seed_driver.input("bootstrap/PROVENANCE.txt")
-    seed_driver = seed_driver.input("bootstrap/with1.wasm")
-    seed_driver = seed_driver.input("bootstrap/wasm2c.c")
+    seed_driver = seed_driver.input("seed.lock")
     seed_driver = seed_driver.input("sdk.lock")
     seed_driver = seed_driver.input(host_bin("out/bin/with-sha256"))
     for workflow in ctx.fs().list_files(".github/workflows"):
@@ -6014,31 +6012,49 @@ pub fn build(ctx: BuildCtx) -> Build:
     seed_llvm_link_metadata = seed_llvm_link_metadata.write_scope("out/command/seed-llvm-link-metadata")
     out = out.add_target(seed_llvm_link_metadata)
 
-    // `with build :seed` (D270 Condition 6, #2363): bootstraps src/main from
-    // checked-in bootstrap/with1.wasm + bootstrap/wasm2c.c (verified against
-    // bootstrap/PROVENANCE.txt) with per-machine caching under
-    // ~/.local/with-bootstrap/<host_key>/. Warm cache is an instant copy; cold
-    // cache builds with1 -> with0 once per host per bootstrap/ or sdk.lock bump.
+    // `with build :seed`: src/main is the published compiler seed.lock pins,
+    // fetched and verified against the lock (Eric, 2026-12-09: a build and a
+    // release start from the previous seed, never from the wasm).
     var seed = target_new(.Action, "seed", "").output("src/main" ++ host_exe_suffix())
-    seed.action = run_seed_bootstrap_action
-    seed = seed.input("bootstrap/PROVENANCE.txt")
-    seed = seed.input("bootstrap/with1.wasm")
-    seed = seed.input("bootstrap/wasm2c.c")
-    seed = seed.input("sdk.lock")
-    seed = seed.dep("compiler-main-source")
-    seed = seed.dep("compiler-version-sources")
-    seed = seed.dep("compat-runtime-source")
-    seed = seed.dep("rt-bundle-root")
-    seed = seed.dep("embedded-clang-resource-source")
-    seed = seed.dep("seed-llvm-link-metadata")
-    seed = seed.dep("bootstrap-fiber-asm-object")
-    seed = seed.dep("darwin-sysroot")
-    if os() == "Linux": seed = seed.dep("linux-link-pack")
-    seed = seed.write_scope("out/seed-bootstrap")
+    seed.action = run_seed_download_action
+    seed = seed.input("build/https_fetch.with")
+    // The lock is what the download is made from: without it as an input a
+    // checkout that ever ran :seed stayed "fresh" after a seed.lock bump and
+    // kept the old seed (2026-09-28, main after #1801).
+    seed = seed.input("seed.lock")
     seed = seed.write_scope("out/tmp")
-    seed = seed.write_scope("out/command/seed")
-    seed = seed.timeout(3600000)
+    seed = seed.allow_network()
+    seed = seed.arg("withlang-dev/with")
+    seed = seed.arg(release_asset_for_host())
     out = out.add_target(seed)
+
+    // `with build :bootstrap-seed` (D270, #2363): the route for a machine with
+    // no published compiler. Builds a native compiler from the checked-in
+    // bootstrap/with1.wasm + bootstrap/wasm2c.c (verified against
+    // bootstrap/PROVENANCE.txt), cached per machine under
+    // ~/.local/with-bootstrap/<host_key>/. Its output is not src/main: the
+    // tree's seed is the pinned one, and a new platform's first seed is cut
+    // from what this builds.
+    var bootstrap_seed = target_new(.Action, "bootstrap-seed", "").output("out/seed-bootstrap/main" ++ host_exe_suffix())
+    bootstrap_seed.action = run_seed_bootstrap_action
+    bootstrap_seed = bootstrap_seed.input("bootstrap/PROVENANCE.txt")
+    bootstrap_seed = bootstrap_seed.input("bootstrap/with1.wasm")
+    bootstrap_seed = bootstrap_seed.input("bootstrap/wasm2c.c")
+    bootstrap_seed = bootstrap_seed.input("sdk.lock")
+    bootstrap_seed = bootstrap_seed.dep("compiler-main-source")
+    bootstrap_seed = bootstrap_seed.dep("compiler-version-sources")
+    bootstrap_seed = bootstrap_seed.dep("compat-runtime-source")
+    bootstrap_seed = bootstrap_seed.dep("rt-bundle-root")
+    bootstrap_seed = bootstrap_seed.dep("embedded-clang-resource-source")
+    bootstrap_seed = bootstrap_seed.dep("seed-llvm-link-metadata")
+    bootstrap_seed = bootstrap_seed.dep("bootstrap-fiber-asm-object")
+    bootstrap_seed = bootstrap_seed.dep("darwin-sysroot")
+    if os() == "Linux": bootstrap_seed = bootstrap_seed.dep("linux-link-pack")
+    bootstrap_seed = bootstrap_seed.write_scope("out/seed-bootstrap")
+    bootstrap_seed = bootstrap_seed.write_scope("out/tmp")
+    bootstrap_seed = bootstrap_seed.write_scope("out/command/bootstrap-seed")
+    bootstrap_seed = bootstrap_seed.timeout(3600000)
+    out = out.add_target(bootstrap_seed)
 
     // `with build :publish-release-asset` — publish one platform's verified
     // asset to a GitHub release, add-only (build/release_publish.with). The
