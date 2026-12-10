@@ -14774,14 +14774,17 @@ impl Sema:
             emit_error("invalid regex flag", node)
             regex_capture_counts.insert(node, 0)
             return
-        if flags.contains("u"):
-            if allow_retired_regex_u != 0:
-                ceremony_regex_u_paths.insert(node, ceremony_node_path(node))
-            else:
-                emit_error_with_help("the `u` regex flag is retired: every pattern matches characters (D278)", node, "delete the `u`, or run `with fix-ceremony --apply <entry.with>`")
+        // `u` is retired (D278). Refused here, once; `with fix-ceremony` reads
+        // the program with the flag recorded, and the pattern is then checked
+        // without it, since std.regex refuses the flag too.
+        if flags.contains("u") and allow_retired_regex_u == 0:
+            emit_error_with_help("the `u` regex flag is retired: every pattern matches characters (D278)", node, "delete the `u`, or run `with fix-ceremony --apply <entry.with>`")
+            regex_capture_counts.insert(node, 0)
+            return
+        if flags.contains("u"): ceremony_regex_u_paths.insert(node, ceremony_node_path(node))
         // The literal compiles through std.regex like any program's pattern;
         // the compiler is one more user of the facade (D30).
-        match Regex.compile_flags(pattern, flags):
+        match Regex.compile_flags(pattern, flags.replace("u", "")):
             Err(err) => {
                 emit_error("invalid regex literal: " ++ err.message, node)
                 regex_capture_counts.insert(node, 0)
