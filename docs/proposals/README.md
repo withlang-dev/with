@@ -18,7 +18,6 @@ finished phase is archived in [docs/completed](../completed).
 - [Structural Types and Anonymous Struct Literals (v0.17)](017-structural-types.md)
 - [Unified `from` Query Expressions](from-query-expressions.md)
 - [Claims for a migrated engine: implementation plan](claims.md)
-- [The WebAssembly target](wasm-target.md)
 - [State Machine Async — Specification & Implementation Notes](state_machine_async.md)
 - [`with fmt` — Specification](with-fmt.md)
 - [Editor Support](editor-support.md)
