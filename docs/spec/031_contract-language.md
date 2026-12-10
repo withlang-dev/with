@@ -48,7 +48,7 @@ aliasing, domain state, or thread capability.
 
 | Subject | What it is | Status |
 |---|---|---|
-| C header imports (`c_import` and `with get c.<lib>`) | functions, types and constants imported from C headers — whether fetched via `with get` or imported directly with `c_import` | specified here; implemented |
+| C header imports (`c_import` and `with get c.<lib>`) | functions, types and constants imported from C headers — whether fetched via `with get` or imported directly with `c_import` | specified here; implemented, except that the compiler still accepts the retired `c contract` header beside `contract` (the runtime's own twelve contracts use it), D263 |
 | Foreign ABI interfaces (`extern` declarations, dynamic libraries, syscalls, cross-language ABIs) | functions or vtables consumed across an ABI boundary (Rust, C++, Zig, OS/kernel, `dlopen`/COM/plugin tables) | direction set; planned |
 | Inline assembly and hardware / MMIO boundaries | `asm` blocks, register/memory effects, DMA buffers, and memory-mapped registers with explicit aliasing or lifetime contracts | direction set; planned |
 | Migrated corpus functions | With source the migrator emitted from C, combining body proofs with cited human claims in a facts file | proposed; planned |
