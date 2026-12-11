@@ -1,0 +1,14 @@
+//! expect-stdout: 3 2
+//! expect-stdout: 0
+
+// A module constant that is an array of an enum's variants is data, and an
+// empty array constant is an array of nothing. The first did not fold to
+// data in a precompiled bundle; lowering the second read past its elements.
+enum Dir { North, East, South }
+
+const TURNS: [Dir; 3] = [Dir.North, Dir.East, Dir.South]
+const NONE: [Dir; 0] = []
+
+fn main:
+    print(f"{TURNS.len()} {TURNS[2] as i32}")
+    print(NONE.len())
