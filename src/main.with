@@ -3335,9 +3335,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                 if not build_graph_quiet_times: build_graph_times_report(root, timed_names, timed_ns, timed_rss, with_clock_nanos() - run_t0)
                 return 1
             timing_name = ""
-        if build_graph_kind_removed(target.kind):
-            with_eprint("error: build.with target kind " ++ build_graph_kind_name(target.kind) ++ f" ({target.kind}) was removed; regenerate your build graph")
-            return 1
         if not build_graph_kind_valid(target.kind):
             with_eprint("error: invalid build.with target kind " ++ build_graph_kind_name(target.kind) ++ " for '" ++ target.name ++ "'")
             return 1

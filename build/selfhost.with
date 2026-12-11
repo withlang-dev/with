@@ -9860,27 +9860,6 @@ fn bs_check_build_w_graph_v2(ctx: &ActionCtx, compiler_path: &str, case_dir: &st
         ctx.diagnostics().error("error: build_w_graph_v2 target selection outputs were wrong")
     0
 
-fn bs_check_removed_build_kind_diagnostic(ctx: &ActionCtx, compiler_path: &str, case_dir: &str) -> i32:
-    var rc = bs_write_project_manifest(ctx, case_dir, "removedkind")
-    if rc != 0: return rc
-    rc = bs_build_w_write_fixture(ctx, bs_join(case_dir, "src/main.with"), "fn main:\n    print(\"unused\")\n", ctx.target_name(), "removed kind source")
-    if rc != 0: return rc
-    let build_text =
-        "use std.build\n\n" ++
-        "fn removed_kind() -> BuildKind: 5 as BuildKind\n\n" ++
-        "pub fn build(ctx: BuildCtx) -> Build:\n" ++
-        "    var out = ctx.new_build()\n" ++
-        "    out = out.add_target(target_new(removed_kind(), \"old-generated-source\", \"\"))\n" ++
-        "    out.default(\"old-generated-source\")\n"
-    rc = bs_build_w_write_fixture(ctx, bs_join(case_dir, "build.with"), build_text, ctx.target_name(), "removed kind build.with")
-    if rc != 0: return rc
-    let result = bs_run_cli_capture_cwd(ctx, compiler_path, "build-w-removed-kind", bs_blob_to_args(bs_argv_append("", "build")), BS_HANG_GUARD_MS, case_dir)
-    if result.rc == 0:
-        ctx.diagnostics().error("error: build_w_removed_kind unexpectedly succeeded")
-    // A build script cannot make a kind that was removed: an integer is no
-    // `BuildKind` (§4.4a), so the script is refused before any graph exists.
-    bs_assert_contains(ctx, result.stderr, "cannot cast `i64` to the enum `BuildKind`", "build_w_removed_kind")
-
 fn bs_check_build_w_action_target(ctx: &ActionCtx, compiler_path: &str, case_dir: &str) -> i32:
     var rc = bs_write_project_manifest(ctx, case_dir, "buildwaction")
     if rc != 0: return rc
@@ -10461,8 +10440,6 @@ pub fn run_cli_selfhost_build_w_action(ctx: ActionCtx) -> i32:
     rc = bs_check_comptime_string_budget(ctx, compiler_path, bs_join(base_dir, "comptime_string_budget"))
     if rc != 0: return rc
     rc = bs_check_build_w_graph_v2(ctx, compiler_path, bs_join(base_dir, "graph_v2"))
-    if rc != 0: return rc
-    rc = bs_check_removed_build_kind_diagnostic(ctx, compiler_path, bs_join(base_dir, "removed_kind"))
     if rc != 0: return rc
     rc = bs_check_build_w_action_target(ctx, compiler_path, bs_join(base_dir, "action"))
     if rc != 0: return rc
