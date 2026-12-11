@@ -771,7 +771,11 @@ impl Sema:
         // Only static type reflection calls fold outside `comptime` blocks;
         // ordinary runtime static constructors/methods must stay calls so
         // pre-sema folding never evaluates runtime bodies or alters AST shape.
-        if method_name != "name" and method_name != "size" and method_name != "align" and method_name != "is_copy" and method_name != "implements" and method_name != "fields" and method_name != "variants":
+        // `fields()` and `variants()` are lists of compile-time records with
+        // no run-time form (§17.2): folded here they reached code generation
+        // as a literal of a type it cannot lay out. Left as calls, the
+        // checker refuses them outside compile-time code.
+        if method_name != "name" and method_name != "size" and method_name != "align" and method_name != "is_copy" and method_name != "implements":
             return node
         let recv = pool.get_data0(callee as NodeId)
         if static_receiver_type_is_known(recv) == false:

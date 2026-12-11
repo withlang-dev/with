@@ -1,0 +1,9 @@
+//! expect-error: `Dir.variants()` is a compile-time value and has no run-time form
+
+// §17.2: the list of an enum's variants is a compile-time value. Used in
+// run-time code it reached code generation and failed there with internal
+// errors ("type argument 0 of List[VariantInfo] has no LLVM type").
+enum Dir { North, South }
+
+fn main:
+    for v in Dir.variants(): print(v.name)
