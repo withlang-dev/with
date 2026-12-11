@@ -1,0 +1,18 @@
+//! expect-error: cannot cast `&isize` to `&dyn Shape`: `as` has no conversion between them
+
+// §4.2.6: a view casts to a view of a trait object where the value's type
+// implements the trait. Any type was accepted, and this one failed in code
+// generation: "missing vtable for type 'isize' implementing trait 'Shape'".
+trait Shape:
+    fn area(self: &Self) -> i32
+
+type Circle { radius: i32 }
+
+impl Shape for Circle:
+    fn area() -> i32: self.radius
+
+fn show(s: &dyn Shape): print(s.area())
+
+fn main:
+    let n = 7
+    show(&n as &dyn Shape)
