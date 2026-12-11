@@ -40,10 +40,11 @@ round or an hour when missed.
 
 ## Corpus promotes
 
-- D282 applies before any command, even a scratch migration. Compare the
-  engine's recorded upstream revision with its pinned upstream version.
-  After first promotion, only an actual version change permits migrating
-  that engine and its tests. No environment override exists.
+- D282 applies before any command, even a scratch migration. Identify the
+  human's explicit upstream version change for the named engine. Verify
+  the recorded revision and new pin against that request. A mismatch on
+  disk alone grants no permission. Never change a pin to work around a
+  failed build. Never loop over the registry to migrate or rebuild it.
 - Reuse the verified `.wo` bundle. A new compiler may reject the old
   source. Keep the corpus and stamp intact. Recover a missing artifact
   or report the incompatible contract. Never rebuild all corpora.

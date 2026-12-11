@@ -149,8 +149,9 @@ without cited Law numbers and *Test* answers is incomplete.
 - **Always `-O1`, never `-O0`.**
 - **User programs use the language and `std.*`.** `with_*` and `rt/` are
   the compiler's own; `@[c_export]` is foreign ABI only.
-- **Only a change to a corpus's pinned upstream version permits its
-  re-migration** (D282). Compile it once to make its `.wo`. Never edit it,
+- **Only a human's explicit change to one corpus's pinned upstream version
+  permits that corpus's re-migration** (D282). Never move a pin to get a
+  build through. Compile once to make its `.wo`. Never edit the corpus,
   refresh it for a ruling or a migrator change, or rebuild the fleet.
   Old source can stop compiling. Recover the verified bundle or report
   the specific incompatibility. Design for 100,000,000 corpora.

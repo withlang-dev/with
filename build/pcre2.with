@@ -691,6 +691,8 @@ fn pcre2_prepare_reference_tree(ctx: &ActionCtx, ref_dir: &str) -> i32:
     0
 
 pub fn run_pcre2_migrate_smoke_action(ctx: ActionCtx) -> i32:
+    let corpus = pcre2_corpus()
+    if corpus_require_pin_change(ctx, corpus) != 0: return 1
     let fs = ctx.fs()
     let inputs = ctx.inputs()
     let output_dir = ctx.output()
@@ -708,7 +710,6 @@ pub fn run_pcre2_migrate_smoke_action(ctx: ActionCtx) -> i32:
         return pcre2_fail(ctx, "could not create smoke output directory: " ++ output_dir)
 
     let out_w = pcre2_join(output_dir, "pcre2_compile.with")
-    let corpus = pcre2_corpus()
     var options = corpus_migrate_options(corpus, compile_c, out_w)
     options.include_paths = [pcre2_owned_text(source_dir)]
     options.exclude_basenames = List.new()
