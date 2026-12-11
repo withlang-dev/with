@@ -11,7 +11,12 @@ Every fact below was run on main unless it says otherwise. Other languages
 are cited from `.reference/rust` where a file is named, and from their
 language references otherwise.
 
-## Summary
+**Update after the rulings.** The recommendations below are historical.
+The rulings and revised §4.2.6 at the end govern review. Eric withdrew
+the re-promotion instruction in ruling 5. Only a changed upstream version
+permits re-migration. An unchanged engine keeps its compiled bundle.
+
+## Original recommendations
 
 | # | Question | Recommendation |
 |---|---|---|
@@ -243,7 +248,7 @@ you want for the Rust migrator.
 | 2 | A. Both directions are casts. A `bool` to an integer is 0 or 1. A number to a `bool` is whether it is not zero; a float zero and negative zero are false and NaN is true. A `bool` does not cast to a float. |
 | 3 | A. An enum none of whose variants carries a payload casts to an integer, and to a float in one cast. |
 | 4 | A. A `str` casts to a raw pointer: the address of its first byte, not NUL-terminated, valid while the text is. |
-| 5 | C. `x as *mut T` and `x as &T` where `x` is a `T` are refused everywhere, generated files included. The header translator, the facade renderer and `with migrate` write `&raw mut x` and `&x`; the affected corpora are re-promoted once under this ruling (D112's third trigger), which is D281. |
+| 5 | C, amended. Refuse `x as *mut T` and `x as &T` where `x` is a `T` everywhere, including generated files. The header translator, facade renderer and `with migrate` must use the address or borrow spelling. Existing bundles stay in use. No corpus moves for this ruling. |
 | 6 | A. #3898 is closed. |
 | 7 | `wg-la-test`, `repro-2774`, `fix-2134-linear-resource`, `i3100b` and `seed-bridge-20261023` are deleted. `d90-migrator-wip` is kept. |
 
@@ -310,12 +315,11 @@ says so and the fix lands with the words.
    `unsafe` (D198).
 3. **A slice does not cast to a pointer to its element.** The allow-list
    already refuses `v as *const T`; `v.as_ptr()` is the spelling. Code
-   generation still has a case for the cast, which nothing reaches; it is
-   left in place and removed with the ruling 5 work.
+   generation still has an unreachable case for that cast.
 4. **Item 3 says "its low bits are kept"** for an enum value that does not
    fit. `enum Wide: u16 { Hi = 300 }`, `Wide.Hi as u8` is 44.
 
-### What main got wrong, found by running the list
+### Findings fixed in #3915
 
 - `256 as bool`, `0.5 as bool` and NaN `as bool` are false: the cast keeps
   the low bit. A number cast to `bool` is refused in a `const`.
