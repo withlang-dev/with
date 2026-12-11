@@ -23037,6 +23037,7 @@ impl Sema:
         ast.set_data0(iterable as NodeId, first)
         ast.set_data1(iterable as NodeId, ast.enum_iter_alt_count(iterable, decl))
         ast.set_data2(iterable as NodeId, 0)
+        if ast.get_data1(iterable as NodeId) == 0: empty_enum_iterables.insert(iterable, resolved)
         true
 
     mut fn check_for(node: i32) -> i32:
@@ -26319,6 +26320,8 @@ impl Sema:
         if target_ty == 0 and target_base == 0:
             target_base = syms.list
         if elem_count == 0:
+            if target_ty == 0 and expected_elem == 0 and empty_enum_iterables.contains(node):
+                expected_elem = empty_enum_iterables.get(node) ?? 0
             if target_ty == 0 and expected_elem != 0:
                 let empty_args: List[i32] = []
                 empty_args.push(expected_elem)

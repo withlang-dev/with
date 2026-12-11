@@ -2948,8 +2948,11 @@ impl AstPool:
                 name = get_data1(iterable as NodeId)
             if name == 0 or not enums_by_name.contains(name): continue
             for decl in enums_by_name.get(name) ?? []:
-                let names = enum_decl_unit_variants(decl)
-                if names.len() == 0: continue
+                // An enum with a payload variant has no list; an enum with no
+                // variants has the empty one.
+                let listed = enum_decl_unit_variants(decl)
+                if listed.is_none(): continue
+                let names = listed.unwrap()
                 let start = get_start(iterable as NodeId)
                 let end = get_end(iterable as NodeId)
                 let elems = []
@@ -2968,9 +2971,9 @@ impl AstPool:
                 state.enum_iter_alts.push(first)
                 state.enum_iter_alts.push(count)
 
-    // The variant names of an enum declaration in declaration order, or none
-    // when a variant carries a payload.
-    fn enum_decl_unit_variants(decl: i32) -> List[i32]:
+    // The variant names of an enum declaration in declaration order, or
+    // `None` when a variant carries a payload.
+    fn enum_decl_unit_variants(decl: i32) -> Option[List[i32]]:
         let disc = type_decl_sub_kind(get_data2(decl as NodeId)) == TypeDeclKind.DiscEnum
         // A discriminant enum's list begins with its representation type,
         // and each of its variants carries a discriminant after the name.
@@ -2984,9 +2987,9 @@ impl AstPool:
             pos = pos + 1
             if disc: pos = pos + 1
             let payload_count = get_extra(pos)
-            if payload_count != 0: return []
+            if payload_count != 0: return None
             pos = pos + 1
-        names
+        Some(names)
 
     // The list prepared for `iterable` naming the enum declared at `decl`,
     // as (first element, count); (-1, 0) when there is none.
