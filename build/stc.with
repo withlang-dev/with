@@ -340,6 +340,7 @@ fn stc_finish_test_module(ctx: &ActionCtx, path: &str) -> i32:
 // units it links (upstream's shared libstc) and the ucd unit. The
 // migrations run together (par_run).
 pub fn run_stc_migrate_tests_action(ctx: ActionCtx) -> i32:
+    if corpus_require_pin_change(ctx, stc_corpus()) != 0: return 1
     let fs = ctx.fs()
     let reference = ctx.inputs()[0]
     let output = ctx.output()
@@ -381,6 +382,7 @@ pub fn run_stc_migrate_tests_action(ctx: ActionCtx) -> i32:
 // in and each programs/<name>/ keeps only what differs: the program's
 // defs.with (its types and globals) and its test module.
 pub fn run_stc_promote_tests_action(ctx: ActionCtx) -> i32:
+    if corpus_require_pin_change(ctx, stc_corpus()) != 0: return 1
     let fs = ctx.fs()
     let generated = ctx.inputs()[0] ++ "/tests"
     let final_destination = ctx.output()

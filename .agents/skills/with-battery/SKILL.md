@@ -40,14 +40,13 @@ round or an hour when missed.
 
 ## Corpus promotes
 
-- One promote target per `src/main build` invocation is no longer
-  required (driver fixed), but each promote still depends on `:build`,
-  whose release compiler needs `.wo` bundles built from the corpora
-  **currently in the tree**. If the in-tree corpus cannot bundle,
-  restore its last-green (main) state first, promote that corpus first,
-  then the rest. A corpus moves only by re-promotion (D112); the
-  temporary restore is scaffolding, and the committed state comes from
-  the promote run.
+- D282 applies before any command, even a scratch migration. Compare the
+  engine's recorded upstream revision with its pinned upstream version.
+  After first promotion, only an actual version change permits migrating
+  that engine and its tests. No environment override exists.
+- Reuse the verified `.wo` bundle. A new compiler may reject the old
+  source. Keep the corpus and stamp intact. Recover a missing artifact
+  or report the incompatible contract. Never rebuild all corpora.
 
 ## Running the battery
 
