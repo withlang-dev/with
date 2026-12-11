@@ -1,0 +1,55 @@
+//! expect-stdout: first empty
+//! expect-stdout: second empty
+//! expect-stdout: third empty
+//! expect-stdout: dependent source always empty
+//! expect-stdout: 3 1
+//! expect-stdout: end
+
+// §13.5e: a product loop is one loop, so its `else` runs when it yielded no
+// combination at all: any source empty, or a later source empty for every
+// value of the earlier one.
+fn main:
+    for a in 0..0, b in 0..2, c in 0..2:
+        print(a + b + c)
+    else:
+        print("first empty")
+
+    for a in 0..2, b in 0..0, c in 0..2:
+        print(a + b + c)
+    else:
+        print("second empty")
+
+    for a in 0..2, b in 0..2, c in 0..0:
+        print(a + b + c)
+    else:
+        print("third empty")
+
+    // 0..a is empty for a == 0, and that is every value here.
+    for a in 0..1, b in 0..a:
+        print(a + b)
+    else:
+        print("dependent source always empty")
+
+    // Empty for a == 0 only: the loop carries on and the body runs.
+    var ran = 0
+    for a in 0..3, b in 0..a:
+        ran = ran + 1
+    else:
+        print("WRONG: it ran")
+
+    // `break` leaves all of it; the body ran, so no `else`.
+    var before_break = 0
+    for a in 0..3, b in 0..3:
+        before_break = before_break + 1
+        break
+    else:
+        print("WRONG: left by break after running")
+    print(f"{ran} {before_break}")
+
+    // A full run.
+    for a in 0..2, b in 0..2:
+        let seen = a + b
+    else:
+        print("WRONG: after a full run")
+
+    print("end")
