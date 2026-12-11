@@ -46031,6 +46031,11 @@ impl Sema:
             typed_expr_types.insert(node, ty_bool as i32)
             return ty_bool as i32
 
+        // §17.2: the lists of fields and variants are compile-time values.
+        if (field == syms.fields or field == syms.variants) and in_comptime_fn == 0:
+            let method = pool_resolve(field)
+            emit_error_with_help(f"`{type_name(obj_type)}.{method}()` is a compile-time value and has no run-time form", node, f"iterate it with `comptime for`, or use it inside a `comptime` block or a `comptime fn` (§17.2)")
+            return -1
         if field == syms.fields:
             if arg_count != 0:
                 emit_error("type.fields() takes no arguments", node)

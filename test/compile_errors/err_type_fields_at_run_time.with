@@ -1,0 +1,7 @@
+//! expect-error: `Point.fields()` is a compile-time value and has no run-time form
+
+// §17.2: the list of a type's fields is a compile-time value.
+type Point { x: i32, y: i32 }
+
+fn main:
+    print(Point.fields().len())
