@@ -33,7 +33,7 @@ pub type Corpus ephemeral {
     // bundle name and the out/<name>_* stem: c_algorithms
     name: str,
     // target-name stem: <stem>-migrate, -check-generated, -promote,
-    // -bundle-root, -bundle-root-check, -test: c-algorithms
+    // -bundle-root-check, -test: c-algorithms
     stem: str,
     // the migrated modules' package: std.engines.c_algorithms
     package: str,
@@ -119,6 +119,33 @@ pub fn corpus_no_lanes(out: Build, ctx: &BuildCtx, corpus: &Corpus, release_comp
 
 pub fn corpus_fail(ctx: &ActionCtx, message: &str) -> i32:
     ctx.diagnostics().error(ctx.target_name() ++ ": " ++ message)
+
+// D282. Decide before running the migrator, including for test programs.
+// A damaged checkout cannot authorize a first migration.
+pub fn corpus_recorded_revision(text: &str) -> str:
+    if text.len() == 0: return ""
+    text.split("\n")[0].trim()
+
+pub fn corpus_promote_trigger(present: bool, recorded: &str, pinned: &str) -> str:
+    if pinned.len() == 0: return ""
+    if not present: return "first promotion"
+    if recorded.len() == 0 or recorded == pinned: return ""
+    "pin moved: " ++ recorded ++ " -> " ++ pinned
+
+pub fn corpus_promoted_revision(ctx: &ActionCtx, corpus: &Corpus) -> str:
+    let path = corpus.corpus_dir ++ "/UPSTREAM"
+    if not ctx.fs().exists(path): return ""
+    corpus_recorded_revision(ctx.fs().read_text(path))
+
+pub fn corpus_migration_trigger(ctx: &ActionCtx, corpus: &Corpus):
+    corpus_promote_trigger(ctx.fs().exists(corpus.corpus_dir), corpus_promoted_revision(ctx, corpus), corpus.upstream.revision)
+
+pub fn corpus_pin_refusal(ctx: &ActionCtx, corpus: &Corpus):
+    corpus_fail(ctx, corpus.name ++ ": migration refused (D282). Only a changed upstream version permits re-migration. Keep the existing .wo bundle. If UPSTREAM is missing or empty, restore it.")
+
+pub fn corpus_require_pin_change(ctx: &ActionCtx, corpus: &Corpus) -> i32:
+    if corpus_migration_trigger(ctx, corpus).len() > 0: return 0
+    corpus_pin_refusal(ctx, corpus)
 
 pub fn corpus_abs(ctx: &ActionCtx, path: &str) -> str:
     if (path.len() > 0 and (path[0] == '/' or path[0] == '\\')) or (path.len() >= 3 and path[1] == ':' and (path[2] == '/' or path[2] == '\\')): return corpus_owned_text(path)
