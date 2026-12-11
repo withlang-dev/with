@@ -627,7 +627,12 @@ impl Sema:
             return true
         // A place as its own address: `self as *mut T` where `self` is a `T`
         // (§16). The migrated C libraries take every receiver's address so.
-        if to_kind == TypeKind.TY_PTR and resolve_alias(distinct_underlying(get_type_d0(to)) as TypeId) == from:
+        // A place as a view of itself (`x as &T`, §4.5) is the same borrow.
+        if (to_kind == TypeKind.TY_PTR or to_kind == TypeKind.TY_REF) and resolve_alias(distinct_underlying(get_type_d0(to)) as TypeId) == from:
+            return true
+        // A `Box[T]` is its cell's address: `into_raw` hands the cell out as
+        // `self as *mut T`, and `ptr as Box[T]` takes it back (§16.2b.9).
+        if cast_is_box_of(from as i32, to as i32) or cast_is_box_of(to as i32, from as i32):
             return true
         if from_kind == TypeKind.TY_REF:
             // `&x as *T` (§16), and a view relabeled as a view (§4.5).
@@ -638,7 +643,8 @@ impl Sema:
             from = resolve_alias(distinct_underlying(get_type_d0(from)) as TypeId)
             from_kind = get_type_kind(from)
             if from == to: return true
-        let from_number = from_kind == TypeKind.TY_INT or from_kind == TypeKind.TY_FLOAT or from_kind == TypeKind.TY_CONST_INT
+        let from_enum = type_reflection_variant_base(from as i32) != 0
+        let from_number = from_kind == TypeKind.TY_INT or from_kind == TypeKind.TY_FLOAT or from_kind == TypeKind.TY_CONST_INT or from_enum
         let to_number = to_kind == TypeKind.TY_INT or to_kind == TypeKind.TY_FLOAT
         let to_fn = to_kind == TypeKind.TY_FN or to_kind == TypeKind.TY_EXTERN_FN
         if from_number and to_number: return true
@@ -646,7 +652,7 @@ impl Sema:
             // An enum's integer (§4.4a), a bit-packed value's backing
             // integer (§4.3), a pointer's or a function's address (§16),
             // and `bool` as 0 or 1.
-            return from_kind == TypeKind.TY_ENUM or from_kind == TypeKind.TY_BOOL or from_kind == TypeKind.TY_PTR or from_kind == TypeKind.TY_FN or from_kind == TypeKind.TY_EXTERN_FN or bitpacked_types.contains(from as i32)
+            return from_kind == TypeKind.TY_BOOL or from_kind == TypeKind.TY_PTR or from_kind == TypeKind.TY_FN or from_kind == TypeKind.TY_EXTERN_FN or bitpacked_types.contains(from as i32)
         if from_kind == TypeKind.TY_INT:
             return to_kind == TypeKind.TY_PTR or to_fn or bitpacked_types.contains(to as i32)
         if from_kind == TypeKind.TY_STR:
@@ -658,6 +664,11 @@ impl Sema:
         if from_kind == TypeKind.TY_FN or from_kind == TypeKind.TY_EXTERN_FN:
             return to_kind == TypeKind.TY_PTR or to_fn
         false
+
+    // Whether `owner` is `Box[T]` and `pointer` a raw pointer to that `T`.
+    fn cast_is_box_of(owner: i32, pointer: i32) -> bool:
+        if get_type_kind(owner as TypeId) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(owner) != syms.box: return false
+        get_type_kind(pointer as TypeId) == TypeKind.TY_PTR
 
     // §4.5 (D75): a cast from `src` to `target` relabels the value — into or
     // out of a distinct type, between two distinct types over one
