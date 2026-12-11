@@ -1,0 +1,33 @@
+//! expect-stdout: empty source
+//! expect-stdout: inner never ran
+//! expect-stdout: inner never ran
+//! expect-stdout: end
+
+// §13.5: `else` on a `for` runs when the loop's body never ran. It does
+// not run after a loop that ran to its end, nor after one left by `break`.
+fn main:
+    for x in 0..0:
+        print(x)
+    else:
+        print("empty source")
+
+    for x in 0..3:
+        let seen = x
+    else:
+        print("WRONG: after a full run")
+
+    for x in 0..3:
+        if x == 1: break
+    else:
+        print("WRONG: after a break")
+
+    // One inside another: each asks about its own loop.
+    for a in 0..2:
+        for b in 0..0:
+            print(b)
+        else:
+            print("inner never ran")
+    else:
+        print("WRONG: outer ran")
+
+    print("end")

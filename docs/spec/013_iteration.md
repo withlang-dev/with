@@ -872,6 +872,21 @@ continues. Reference-pattern ergonomics (§9.7) apply here too, so
 patterns over `.iter()` output usually bind references without
 explicit `&`.
 
+**`else` on a `for`.** A `for` may be followed by `else` at its own
+indentation. The `else` body runs when the loop's body never ran: the
+source yielded no element, or no element matched a refutable pattern. It
+does not run after a loop whose body ran, whether the loop reached its end
+or was left by `break`.
+
+```
+for row in rows:
+    show(row)
+else:
+    print("no rows")
+```
+
+`while`, `do`-`while` and `loop` take no `else`.
+
 ### 13.5a Labels, Labeled Break, and Continue
 
 
@@ -1405,6 +1420,11 @@ and `continue` below. Everything else follows from that expansion:
 any depth inside it. To leave some dimensions and not others, the loops are
 written nested. Only the first clause takes the index form (`for i, x in
 xs`).
+
+**`else`.** It means what it means on any `for` (§13.5): the `else` body
+runs when the product yielded no combination. That is the case when any
+source is empty, and when a later source is empty for every value of the
+clause before it.
 
 **Lowering.** The nested loops, with those control-flow targets. No
 iterator, tuple or allocation is introduced.

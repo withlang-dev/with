@@ -8086,7 +8086,7 @@ impl Parser:
             advance()
             let else_body = parse_body()
             // Build: var __for_ran: bool = false
-            let flag_sym = intern.intern("__for_ran")
+            let flag_sym = intern.intern(f"for ran {start}")
             let false_lit = pool.add_node(NodeKind.NK_BOOL_LIT, start, start, 0, 0, 0)
             let flag_decl = pool.add_node(NodeKind.NK_LET_BINDING, start, start, flag_sym, false_lit, 1)
             // Wrap original for body in: { __for_ran = true; original_body }
@@ -8143,13 +8143,25 @@ impl Parser:
         let frame = loop_frames[loop_frames.len() - 1]
         loop_frames.pop()
 
-        // `for … else` asks whether one loop ran; with several clauses the
-        // question has several answers. Refused, with the way to write it.
+        // §13.5: `else` runs when the loop's body never ran. A product loop
+        // is one loop, so that is when it yielded no combination: the flag
+        // is set by the innermost body.
         let save_pos = pos
         skip_newlines()
-        if peek() == TokenKind.TK_KW_ELSE and column_of(source, current_start()) == column_of(source, start):
-            emit_error("a product loop takes no `else`: nest the loops and put the `else` on the one it is about (§13.5e)")
-        pos = save_pos
+        let has_else = peek() == TokenKind.TK_KW_ELSE and column_of(source, current_start()) == column_of(source, start)
+        var else_body = 0 as NodeId
+        let flag_sym = intern.intern(f"for ran {start}")
+        if has_else:
+            advance()
+            else_body = parse_body()
+            let flag_ident = pool.add_node(NodeKind.NK_IDENT, start, start, flag_sym, 0, 0)
+            let true_lit = pool.add_node(NodeKind.NK_BOOL_LIT, start, start, 1, 0, 0)
+            let flag_set = pool.add_node(NodeKind.NK_ASSIGN, start, start, flag_ident, true_lit, 0)
+            let wrapped_extra = pool.extra_len()
+            pool.add_extra(flag_set)
+            body = pool.add_node(NodeKind.NK_BLOCK, start, start, wrapped_extra, 1, body)
+        else:
+            pos = save_pos
 
         var at = clauses.len()
         while at > 0:
@@ -8170,7 +8182,18 @@ impl Parser:
             add_for_carrier_alt(for_node, clause.is_pat, clause.index)
             // parse_labeled_statement wraps the user's label itself.
             body = if loop_label != 0 and loop_label != label: pool.add_node(NodeKind.NK_LABEL, start, prev_end(), loop_label, for_node, 0) else: for_node
-        body
+        if not has_else: return body
+
+        // { var ran = false; the loops; if not ran: else_body }
+        let false_lit = pool.add_node(NodeKind.NK_BOOL_LIT, start, start, 0, 0, 0)
+        let flag_decl = pool.add_node(NodeKind.NK_LET_BINDING, start, start, flag_sym, false_lit, 1)
+        let flag_read = pool.add_node(NodeKind.NK_IDENT, start, start, flag_sym, 0, 0)
+        let not_flag = pool.add_node(NodeKind.NK_UNARY, start, start, 1, flag_read, 0)
+        let if_else = pool.add_node(NodeKind.NK_IF_EXPR, start, prev_end(), not_flag, else_body, 0)
+        let block_extra = pool.extra_len()
+        pool.add_extra(flag_decl)
+        pool.add_extra(body)
+        pool.add_node(NodeKind.NK_BLOCK, start, prev_end(), block_extra, 2, if_else)
 
     // §13.6a: `for x in opt:` over an Option or Result is a one-clause
     // comprehension; Sema, which knows the iterable's type, chooses. A range
