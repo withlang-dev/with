@@ -13,8 +13,9 @@ pub fn Box.new[T](value: T) -> Box[T]:
     // drop (the heap slot now owns it). The old memcpy of `&raw const value`
     // left `value` owned on this side, so the payload was dropped while the
     // heap kept the same bytes — behav_box_drop's double-drop.
-    unsafe { *ptr = value }
-    ptr as Box[T]
+    unsafe:
+        *ptr = value
+        ptr as Box[T]
 
 impl[T] Box[T]:
     pub fn as_ref() -> &T:
@@ -29,12 +30,13 @@ impl[T] Box[T]:
         unsafe { *(self as *const *mut T) }
 
     /// The cell handed to foreign code that owns it from here on: nothing on
-    /// this side frees it. `ptr as Box[T]` takes it back (a `c facade`
-    /// hands consumed and retained userdata to C this way, §16.2b.9).
+    /// this side frees it. `unsafe { ptr as Box[T] }` takes it back as its
+    /// one owner (a `c facade` hands consumed and retained userdata to C
+    /// this way, §16.2b.9).
     pub move fn into_raw() -> *mut T: self as *mut T
 
     pub move fn into_inner() -> T:
-        let cell = self as *mut T
+        let cell = self.into_raw()
         let value = unsafe { *cell }
         with_free(cell as *mut u8)
         value

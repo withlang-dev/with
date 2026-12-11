@@ -1,0 +1,9 @@
+//! expect-error: conversion of `*mut isize` to `Box[isize]` requires unsafe context: the cast makes an owner of the cell
+
+// §16: a cast from a raw pointer to a `Box` makes an owner, and two casts of
+// one pointer make two. Safe code wrote this and freed the cell twice.
+fn main:
+    let a = Box.new(41)
+    let p = a.into_raw()
+    let b = p as Box[isize]
+    let c = p as Box[isize]

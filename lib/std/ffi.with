@@ -9,7 +9,7 @@
 // is not yet expressible: explicit type arguments on a free generic function
 // with value arguments are unsupported, so `T` must be carried by the argument.)
 //
-// `box_ctx` is `Box.new(value)` erased to `*mut c_void`: `Box.new` moves the
+// `box_ctx` is `Box.new(value).into_raw()` erased to `*mut c_void`: `Box.new` moves the
 // value to the heap (consuming it, so it is not dropped), and casting the box
 // to a raw pointer surrenders ownership of that allocation without running the
 // box's `Drop`. Recovery reads the value back and frees the same allocation, so
@@ -34,7 +34,7 @@ use rt.rt_core
 /// refuses it (§5.1: "an ephemeral value cannot be stored on the heap"), as it
 /// refuses `Box.new` of one (#987).
 pub fn box_ctx[T](value: T) -> *mut c_void:
-    Box.new(value) as *mut c_void
+    Box.new(value).into_raw() as *mut c_void
 
 /// Borrow the boxed context immutably. The caller recovers the type by casting
 /// (`ctx_ref(cb.ctx as *mut State)`) and asserts the pointer is a live `T`.

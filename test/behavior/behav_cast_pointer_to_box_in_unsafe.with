@@ -1,0 +1,9 @@
+//! expect-stdout: 41
+
+// §16: `into_raw()` gives the cell up; the cast in `unsafe` takes it back
+// as its one owner.
+fn main:
+    let a = Box.new(41)
+    let p = a.into_raw()
+    let b = unsafe { p as Box[isize] }
+    print(b.into_inner())

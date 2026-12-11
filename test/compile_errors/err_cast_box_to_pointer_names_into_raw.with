@@ -1,0 +1,7 @@
+//! expect-error: cannot cast `Box[isize]` to `*mut isize`: giving up a box is written `into_raw()`
+
+// §16: a box gives its cell up through `into_raw()`, the one spelling.
+fn main:
+    let a = Box.new(41)
+    let p = a as *mut isize
+    print(p as i64 != 0)
