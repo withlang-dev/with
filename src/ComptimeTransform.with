@@ -127,6 +127,11 @@ fn astpool_clone_deep(src: &AstPool):
         out.add_for_carrier_alt((*src.state.for_carrier_alts[carrier_alt]) as NodeId, (*(src.state.for_carrier_alts[carrier_alt + 1])) as NodeId)
         carrier_alt = carrier_alt + 2
 
+    // §4.4b: the variant lists prepared for clause iterables that name an
+    // enum (AstPool.prepare_enum_iterables); node and extra indices are the
+    // source tree's.
+    for alt in src.state.enum_iter_alts: out.state.enum_iter_alts.push(alt)
+
     for pbi in 0..src.state.pattern_binding_pairs.len():
         out.mark_pattern_binding_pair(src.state.pattern_binding_pairs[pbi])
 

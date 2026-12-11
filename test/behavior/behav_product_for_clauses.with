@@ -1,0 +1,80 @@
+//! expect-stdout: 00 01 02 10 11 12
+//! expect-stdout: 6
+//! expect-stdout: 4
+//! expect-stdout: 6
+//! expect-stdout: 6
+//! expect-stdout: 1xtrue 1xfalse 2ytrue 2yfalse
+//! expect-stdout: 12
+//! expect-stdout: 2 2 01 01
+//! expect-stdout: 3
+//! expect-stdout: 0
+
+// §13.5e: a `for` header lists several clauses and runs every combination,
+// as the nested loops would, except that it is one loop to `break`,
+// `continue` and a label.
+fn main:
+    // The last clause varies fastest.
+    var order = ""
+    for a in 0..2, b in 0..3:
+        order = order ++ f"{a}{b} "
+    print(order.trim())
+
+    // A later clause may use an earlier clause's variable.
+    var dependent = 0
+    for i in 0..4, j in 0..i:
+        dependent = dependent + 1
+    print(dependent)
+
+    // `break` leaves the whole product loop.
+    var before_break = 0
+    for a in 0..3, b in 0..3:
+        if a == 1 and b == 1: break
+        before_break = before_break + 1
+    print(before_break)
+
+    // `continue` goes to the next combination.
+    var kept = 0
+    for a in 0..3, b in 0..3:
+        if b == 1: continue
+        kept = kept + 1
+    print(kept)
+
+    // A label names the whole loop, from inside another loop too.
+    var labelled = 0
+    'grid for a in 0..3, b in 0..3:
+        for k in 0..2:
+            if k == 1: continue 'grid
+            if a == 2: break 'grid
+            labelled = labelled + 1
+    print(labelled)
+
+    // Three clauses: a pattern over a collection, a list, a range.
+    let pairs = [(1, "x"), (2, "y")]
+    var mixed = ""
+    for (num, name) in pairs, flag in [true, false], z in 0..1:
+        mixed = mixed ++ f"{num}{name}{flag} "
+    print(mixed.trim())
+
+    // A loop inside the body keeps its own `break`.
+    var inner = 0
+    for a in 0..2, b in 0..2:
+        var k = 0
+        while true:
+            k = k + 1
+            if k == 3: break
+        inner = inner + k
+    print(inner)
+
+    // §13.6: a comprehension takes a later clause by a comma or a second
+    // `for`, with one meaning.
+    let by_comma = [(a, b) for a in 0..2, b in 0..2 if a != b]
+    let by_for = [(a, b) for a in 0..2 for b in 0..2 if a != b]
+    print(f"{by_comma.len()} {by_for.len()} {by_comma[0].0}{by_comma[0].1} {by_for[0].0}{by_for[0].1}")
+    let triangle = [a * 10 + b for a in 0..3, b in 0..a]
+    print(triangle.len())
+
+    // A clause with no elements: the body does not run.
+    var never = 0
+    for a in 0..3, b in 0..0:
+        never = never + 1
+    print(never)

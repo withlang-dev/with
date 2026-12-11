@@ -1,0 +1,9 @@
+//! expect-check-fail: a product loop takes no `else`
+
+// §13.5e: `for … else` asks whether one loop ran. A product loop has
+// several, so the question is put to a nested loop.
+fn main:
+    for a in 0..2, b in 0..0:
+        print(a + b)
+    else:
+        print(0)

@@ -1,0 +1,15 @@
+//! expect-check-fail: a type parameter cannot be iterated: `T` is `Tier` only in this instantiation
+
+// §4.4b: iterating a type parameter needs a bound that says "an enum
+// without payloads", which does not exist. The loop is written over the
+// enum's own name.
+enum Tier { Free | Pro }
+
+fn count_all[T]() -> i64:
+    var n = 0
+    for t in T:
+        n = n + 1
+    n
+
+fn main:
+    print(count_all[Tier]())

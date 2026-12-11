@@ -219,8 +219,42 @@ fn flatten_nested_arrays_once(source: &str) -> str:
         return source.slice(0, tokens.get_start(i)) ++ flat ++ source.slice(tokens.get_end(outer_close), source.len())
     source
 
+// §13.6: a comprehension takes a later clause by a comma or by a second
+// `for`, with one meaning. The formatter writes the comma, the form the loop
+// statement uses: in a bracket, every `for` after the first at that
+// bracket's own depth becomes a `,` after the token before it.
+fn comprehension_clauses_by_comma(source: &str) -> str:
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize_with_comments()
+    // One entry per open group: the `for`s seen in a bracket, or -1 for a
+    // paren or a brace, whose `for`s are not this bracket's clauses.
+    let groups = []
+    var out = ""
+    var copied = 0
+    var last_end = 0
+    let n = tokens.len()
+    for i in 0..n:
+        let t = tokens.get_tag(i)
+        if t == TokenKind.TK_L_BRACKET: groups.push(0)
+        else if t == TokenKind.TK_L_PAREN or t == TokenKind.TK_L_BRACE: groups.push(-1)
+        else if (t == TokenKind.TK_R_BRACKET or t == TokenKind.TK_R_PAREN or t == TokenKind.TK_R_BRACE) and groups.len() > 0: groups.pop()
+        else if t == TokenKind.TK_KW_FOR and groups.len() > 0:
+            let top = groups.len() - 1
+            let seen = groups[top]
+            if seen > 0:
+                out = out ++ source.slice(copied, last_end) ++ "," ++ source.slice(last_end, tokens.get_start(i))
+                // The `for` and the one space after it go; the clause keeps
+                // its own line's indentation.
+                copied = tokens.get_end(i)
+                if copied < source.len() and source[copied] == ' ': copied = copied + 1
+            if seen >= 0: groups[top] = seen + 1
+        if t != TokenKind.TK_NEWLINE and t != TokenKind.TK_COMMENT and t != TokenKind.TK_INDENT and t != TokenKind.TK_DEDENT and t != TokenKind.TK_EOF:
+            last_end = tokens.get_end(i)
+    if copied == 0: return source.to_owned()
+    out ++ source.slice(copied, source.len())
+
 fn format_source_styled_tokens(input: &str, style: i32):
-    let source = flatten_nested_arrays(input)
+    let source = comprehension_clauses_by_comma(flatten_nested_arrays(input))
     let lexer = Lexer.init(source, 0)
     let tokens = lexer.tokenize_with_comments()
     let count = tokens.len()

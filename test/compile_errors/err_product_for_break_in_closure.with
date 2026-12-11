@@ -1,0 +1,8 @@
+//! expect-check-fail: break outside of loop
+
+// §13.5e: a bare `break` in a product loop leaves all of it. A closure's
+// body is not in the loop, so a `break` there is still its own error.
+fn main:
+    for a in 0..2, b in 0..2:
+        let stop = () => { break }
+        print(a + b)

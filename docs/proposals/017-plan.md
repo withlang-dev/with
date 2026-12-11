@@ -23,7 +23,7 @@ The release has six tracks. Four can run in parallel once the session engine exi
 | Packages | SQL Server as a `from` backend (the client that exists; the full driver is later). The game toolkit and the desktop application package moved after v0.17 (Eric, 2026-12-10) |
 | Standard library | Math, jq, SQLite, `from` query expressions |
 | Test foundations | The compile-time evaluator as a differential oracle over the behavior corpus; a determinism lane (moved here from `future-harden_plan.md`, 2026-12-10) |
-| Language | Structural types and anonymous struct literals, with typed JSON (`017-structural-types.md`); product loops and enum iteration (`017-product-loops-and-enum-iteration.md`). Both added 2026-12-10 |
+| Language | Structural types and anonymous struct literals, with typed JSON (`017-structural-types.md`); product loops and enum iteration (done, D279; `docs/completed/product-loops-and-enum-iteration.md`). Both added 2026-12-10 |
 
 **Non-goals for v0.17:**
 
@@ -365,9 +365,7 @@ Nothing of it exists (checked on v0.16.1). The proposal was rewritten on 2026-12
 
 ## Language: product loops and enum iteration
 
-Added 2026-12-10 (Eric: "this is critical. add it to 017"). The design is `017-product-loops-and-enum-iteration.md`. A `for` statement lists several clauses separated by commas and runs every combination, so a test matrix or a truth table is one loop whose shape is in its header instead of four levels of nesting. An enum whose variants carry no data is iterable where a loop expects a sequence, so `for region in regions, tier in Tier:` needs nothing declared beside the enum.
-
-Neither part exists (checked on v0.16.1). It needs specification words in §13.5, §13.6 and §4.4, which are Eric's. The one question it had is ruled (2026-12-10): a comprehension accepts both the comma and a second `for` with one meaning, and the formatter converges on the comma.
+**Done, 2026-12-10 (D279).** A `for` statement lists several clauses separated by commas and runs every combination, so a test matrix or a truth table is one loop whose shape is in its header. An enum whose variants carry no data is iterable where a loop expects a sequence, so `for region in regions, tier in Tier:` needs nothing declared beside the enum. A comprehension takes a later clause by a comma or a second `for`, and the formatter writes the comma. The specification is §13.5e, §13.6 and §4.4b; the design is archived as `docs/completed/product-loops-and-enum-iteration.md`.
 
 ## Milestones and sequencing
 

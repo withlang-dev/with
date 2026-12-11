@@ -10202,6 +10202,10 @@ impl ComptimeEvaluator:
             return eval_match(node)
         if kind == NodeKind.NK_FOR:
             return eval_for(node)
+        // A labelled loop: the loop carries its own label (for_meta), and
+        // the wrapper only declares it.
+        if kind == NodeKind.NK_LABEL and ast.kind(ast.get_data1(node as NodeId) as NodeId) == NodeKind.NK_FOR:
+            return eval_for(ast.get_data1(node as NodeId))
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
             return eval_array_comprehension(node)
         if kind == NodeKind.NK_WHILE:

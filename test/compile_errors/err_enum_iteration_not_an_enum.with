@@ -1,0 +1,10 @@
+//! expect-check-fail: `Point` is a type, not a value to iterate
+
+// §4.4b: only an enum none of whose variants carries a payload is iterable
+// by name. Any other type in the iterable position is a type used as a
+// value.
+type Point { x: i64, y: i64 }
+
+fn main:
+    for p in Point:
+        print(1)

@@ -13981,6 +13981,7 @@ impl Sema:
                     return chain_ty as TypeId
             if carrier_alt != 0 and clause_count > 0 and not untyped_list_literal_iterable(ast.get_extra(comp_start + 1)):
                 let first_iterable = ast.get_extra(comp_start + 1)
+                if not enum_name_iterable(first_iterable): return 0 as TypeId
                 let saved_loop_iterable = loop_iterable_node
                 loop_iterable_node = first_iterable
                 first_ty = check_expr_value_context(first_iterable) as i32
@@ -22984,10 +22985,65 @@ impl Sema:
             ceremony_loop_index_uses.insert(loop_node, (ceremony_loop_index_uses.get(loop_node) ?? 0) + 1)
             ceremony_loop_index_nodes.insert(index_node, loop_node)
 
+    // §4.4b: in the iterable position of a `for` or comprehension clause, the
+    // name of an enum none of whose variants carries a payload is the
+    // sequence of its values, in declaration order. The name's own node
+    // becomes the list of the variants, so every later reader of the loop
+    // sees an ordinary iterable. False when the name is an enum that cannot
+    // be iterated (reported here).
+    mut fn enum_name_iterable(iterable: i32) -> bool:
+        if iterable == 0: return true
+        let kind = ast.kind(iterable as NodeId)
+        var enum_tid = 0
+        if kind == NodeKind.NK_IDENT:
+            let name = ast.get_data0(iterable as NodeId)
+            // A binding of that name is a value, and wins.
+            if scope_name_map.contains(name): return true
+            enum_tid = lookup_named_type_visible(name)
+        else if kind == NodeKind.NK_FIELD_ACCESS:
+            // `billing.Tier`: a module-qualified type. A value's field and
+            // an enum's variant are values, and are left to the checker.
+            let owner = ast.get_data0(iterable as NodeId)
+            if ast.kind(owner as NodeId) != NodeKind.NK_IDENT: return true
+            let owner_name = ast.get_data0(owner as NodeId)
+            if scope_name_map.contains(owner_name) or lookup_named_type_visible(owner_name) != 0: return true
+            enum_tid = resolve_type_level_arg_expr_frozen(iterable)
+        if enum_tid == 0: return true
+        let resolved = resolve_alias(enum_tid as TypeId) as i32
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_ENUM:
+            emit_error_with_help(f"`{type_name(resolved as TypeId)}` is a type, not a value to iterate", iterable, "only an enum none of whose variants carries a payload is iterable by name (§4.4b)")
+            return false
+
+        let variant_count = type_reflection_variant_count(resolved)
+        for vi in 0..variant_count:
+            if type_reflection_variant_payload_count(resolved, vi) != 0:
+                emit_error_with_help(f"`{type_name(resolved as TypeId)}` cannot be iterated: its variant `{pool_resolve(type_reflection_variant_name(resolved, vi))}` carries a payload, so the enum has no finite list of values", iterable, "only an enum none of whose variants carries a payload is iterable by name (§4.4b)")
+                return false
+
+        // The list of variants was built before the tree froze
+        // (AstPool.prepare_enum_iterables); the name's node becomes it.
+        let decl = type_decl_nodes_by_tid.get(resolved) ?? 0
+        let first = ast.enum_iter_alt_first(iterable, decl)
+        if first < 0:
+            // A type parameter that stands for an enum: the loop would need
+            // a bound that says "an enum without payloads", which does not
+            // exist yet.
+            if kind == NodeKind.NK_IDENT and ast.get_data0(iterable as NodeId) != get_type_name(resolved as TypeId):
+                emit_error_with_help(f"a type parameter cannot be iterated: `{pool_resolve(ast.get_data0(iterable as NodeId))}` is `{type_name(resolved as TypeId)}` only in this instantiation", iterable, "write the loop over the enum's own name, or pass the values in (§4.4b)")
+                return false
+            emit_error(f"BUG: no variant list was prepared for iterating `{type_name(resolved as TypeId)}` (§4.4b)", iterable)
+            return false
+        ast.set_kind(iterable as NodeId, NodeKind.NK_ARRAY_LIT)
+        ast.set_data0(iterable as NodeId, first)
+        ast.set_data1(iterable as NodeId, ast.enum_iter_alt_count(iterable, decl))
+        ast.set_data2(iterable as NodeId, 0)
+        true
+
     mut fn check_for(node: i32) -> i32:
         let binding = ast.get_data0(node as NodeId)
         let iterable = ast.get_data1(node as NodeId)
         let body = ast.get_data2(node as NodeId)
+        if not enum_name_iterable(iterable): return 0
 
         union_clear_last_written()
         // #1349: the iterable is a value (`for p in if c: xs else: ys`).
@@ -23600,6 +23656,7 @@ impl Sema:
         int_local_for_decls.remove(sym)
 
     mut fn check_comprehension_clause_iterable(iterable: i32, prechecked: i32 = 0) -> i32:
+        if prechecked == 0 and not enum_name_iterable(iterable): return 0
         let outer_loop_iterable = loop_iterable_node
         loop_iterable_node = iterable
         // The collection demand is the comprehension's, never its iterable's

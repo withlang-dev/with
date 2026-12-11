@@ -1,0 +1,28 @@
+//! expect-stdout: ok
+
+// §13.6: a comprehension takes a later clause by a comma or by a second
+// `for`, with one meaning. `with fmt` writes the comma, the form the loop
+// statement uses (§13.5e), and a second run changes nothing.
+use pre_d_build_runner
+use std.fs
+
+fn assert_eq_str(actual: &str, expected: &str, label: &str):
+    if actual != expected:
+        eprint(f"FAIL {label}:\n--- actual ---\n{actual}--- expected ---\n{expected}")
+        assert(false)
+
+fn main:
+    let case_dir = p7_prepare_case("fmt_comprehension_clauses", "fmtclauses")
+    let written = "fn main:\n    let p = [(a, b) for a in xs for b in ys if a != b]\n    let m = [a: b for a in xs for b in ys]\n    let q = [f(a, b)\n        for a in xs\n        for b in ys]\n    let nested = [[c for c in row for d in row] for row in rows]\n    for a in xs,b in ys:\n        for c in zs: print(c)\n"
+    let expected = "fn main:\n    let p = [(a, b) for a in xs, b in ys if a != b]\n    let m = [a: b for a in xs, b in ys]\n    let q = [f(a, b)\n        for a in xs,\n        b in ys]\n    let nested = [[c for c in row, d in row] for row in rows]\n    for a in xs, b in ys:\n        for c in zs: print(c)\n"
+
+    p7_write(case_dir, "in.with", written)
+    let first = p7_run(case_dir, "fmt_first", "fmt\0in.with\0")
+    p7_assert_success(first, "fmt")
+    assert_eq_str(first.stdout, expected, "a second `for` becomes a comma")
+
+    p7_write(case_dir, "again.with", first.stdout)
+    let second = p7_run(case_dir, "fmt_second", "fmt\0again.with\0")
+    p7_assert_success(second, "fmt again")
+    assert_eq_str(second.stdout, expected, "a second run changes nothing")
+    print("ok")
