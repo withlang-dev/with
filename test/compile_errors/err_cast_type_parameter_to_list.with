@@ -1,0 +1,10 @@
+//! expect-error: cannot cast `i32` to `List[i32]`: `as` has no conversion between them
+
+// §4.2.6: `as` performs the conversions the specification names. This one
+// is none of them; it was accepted by the checker.
+// Written on a type parameter, the cast is checked at each instantiation.
+fn conv[T](n: i32) -> T: n as T
+
+fn main:
+    let xs: List[i32] = conv(7)
+    print(xs.len())
