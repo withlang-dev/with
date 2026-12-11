@@ -1,0 +1,18 @@
+//! expect-stdout: 3 10
+//! expect-stdout: 2 20
+
+// A function that returns a slice of a module-level constant is callable
+// at compile time, whole or in part. It was "comptime slicing is supported
+// on str only".
+const TABLE: [i32; 3] = [10, 20, 30]
+
+fn view() -> []i32: TABLE[..]
+fn tail() -> []i32: TABLE[1..]
+
+fn main:
+    let n = comptime { view().len() }
+    let first = comptime { view()[0] }
+    print(f"{n} {first}")
+    let m = comptime { tail().len() }
+    let second = comptime { tail()[0] }
+    print(f"{m} {second}")

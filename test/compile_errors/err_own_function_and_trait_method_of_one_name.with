@@ -1,0 +1,18 @@
+//! expect-error: `Side.make` is declared by the type itself and by `impl Maker` for it; a type has one function of a name
+
+// A type's own function and a trait impl's method of one name are refused
+// at the declaration. They were one symbol with two bodies and failed
+// inside the compiler ("invalid MIR before codegen: body index map
+// mismatch").
+trait Maker:
+    fn make() -> i32
+
+enum Side { Left, Right }
+
+impl Maker for Side:
+    fn make() -> i32: 1
+
+fn Side.make() -> i32: 2
+
+fn main:
+    print(Side.make())

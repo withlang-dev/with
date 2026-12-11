@@ -1,0 +1,8 @@
+//! expect-error: `loop` takes no `else`; `else` after a loop belongs to `for`, where it runs when the body never ran
+
+// §13.5: `else` after a loop belongs to `for` alone.
+fn main:
+    loop:
+        break
+    else:
+        print("never")

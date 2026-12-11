@@ -1,0 +1,23 @@
+//! expect-error: cannot mutate `names` while `n` is a live view into it
+//! expect-error: cannot mutate `guards` while `g` is a live view into it
+//! expect-error: cannot mutate `handles` while `h` is a live view into it
+
+// §13.5e rule 8: where a clause's variable is a view into its collection,
+// changing the collection is refused, in the first clause and in a later
+// one, as in a single `for`.
+type Guard { id: i32 }
+impl Drop for Guard:
+    move fn drop(): print(f"drop {self.id}")
+
+resource type Handle { id: i32 }
+
+fn main:
+    var names = ["a", "b"]
+    for n in names, k in 0..2:
+        names.push("x")
+    var guards: List[Guard] = []
+    for k in 0..2, g in guards:
+        guards.push(Guard { id: g.id + k })
+    var handles: List[Handle] = []
+    for k in 0..2, h in handles:
+        handles.push(Handle { id: h.id + k })

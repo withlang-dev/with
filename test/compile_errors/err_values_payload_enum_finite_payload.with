@@ -1,0 +1,8 @@
+//! expect-check-fail: `Lamp` does not implement `Values`: its variant `On` carries a payload, so the enum has no finite list of declared values
+
+// §4.4b: a payload that is itself finite does not make the enum's values a
+// list of declarations.
+enum Lamp { Off, On(bool) }
+
+fn main:
+    for l in Lamp: print(1)

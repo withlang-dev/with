@@ -1,0 +1,14 @@
+//! expect-stdout: 4
+//! expect-stdout: 4
+
+// §13.5e: a newline after a comma continues a `for` header and a
+// comprehension's clauses.
+fn main:
+    var n = 0
+    for x in 0..2,
+            y in 0..2:
+        n += 1
+    print(n)
+    let cells = [x * 10 + y for x in 0..2,
+                               y in 0..2]
+    print(cells.len())

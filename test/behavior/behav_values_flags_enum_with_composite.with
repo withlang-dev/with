@@ -1,0 +1,16 @@
+//! expect-stdout: 1 2 3
+//! expect-stdout: 3
+
+// §4.4b: a flags enum yields every declared variant in declaration order, a
+// composite declared by value included. These are the named flags, not
+// every value of the type.
+@[flags]
+enum Perm: u8 { Read, Write, RW = 3 }
+
+fn main:
+    var out = ""
+    for p in Perm:
+        if out.len() > 0: out = out ++ " "
+        out = out ++ f"{p as i32}"
+    print(out)
+    print(Perm.values().len())

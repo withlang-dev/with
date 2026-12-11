@@ -1,0 +1,6 @@
+//! expect-error: only the first clause of a `for` takes an index (`for i, x in xs`); write `y in ys.enumerate()` with a tuple pattern here
+
+// §13.5e: an index counts the passes of the outermost loop; only the first clause has one.
+fn main:
+    for x in 0..2, i, y in [5, 6]:
+        print(i + x + y)

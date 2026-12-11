@@ -1,0 +1,13 @@
+//! expect-stdout: 0
+//! expect-stdout: none
+
+// §4.4b: an enum with no variants yields the empty slice, and a loop's
+// `else` runs.
+enum Nothing {}
+
+fn main:
+    print(Nothing.values().len())
+    for n in Nothing:
+        print("WRONG")
+    else:
+        print("none")

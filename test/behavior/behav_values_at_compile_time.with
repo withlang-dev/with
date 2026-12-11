@@ -1,0 +1,16 @@
+//! expect-stdout: 3 2
+//! expect-stdout: 3
+
+// §4.4b: `values()` and a loop over a type name work in compile-time code.
+enum Color { Red, Green, Blue }
+
+comptime fn count_colors() -> i32:
+    var n = 0
+    for c in Color: n += 1
+    n
+
+fn main:
+    let direct = comptime { Color.values().len() }
+    let flags = comptime { bool.values().len() }
+    print(f"{direct} {flags}")
+    print(comptime { count_colors() })

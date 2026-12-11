@@ -1,0 +1,11 @@
+//! expect-stdout: 9 1 5
+
+// §4.4b: declaration order, never value order.
+enum Odd: i32 { Big = 9, Small = 1, Mid = 5 }
+
+fn main:
+    var out = ""
+    for o in Odd:
+        if out.len() > 0: out = out ++ " "
+        out = out ++ f"{o as i32}"
+    print(out)

@@ -1,0 +1,28 @@
+//! expect-stdout: true true
+//! expect-stdout: 4 4
+//! expect-stdout: 4 4
+
+// §13.6: a later clause is introduced by a comma or a second `for`, with
+// one meaning, in a list, a map and a collection chosen by the demand.
+use std.collections
+
+fn same(a: List[isize], b: List[isize]) -> bool:
+    if a.len() != b.len(): return false
+    var i = 0
+    for x in a:
+        if x != b[i]: return false
+        i += 1
+    true
+
+fn main:
+    let by_comma = [x * 10 + y for x in 0..3, y in 0..x]
+    let by_for = [x * 10 + y for x in 0..3 for y in 0..x]
+    let filtered_comma = [x * 10 + y for x in 0..3 if x > 0, y in 0..3 if y > x]
+    let filtered_for = [x * 10 + y for x in 0..3 if x > 0 for y in 0..3 if y > x]
+    print(f"{same(by_comma, by_for)} {same(filtered_comma, filtered_for)}")
+    let map_comma = [x * 10 + y: x for x in 0..2, y in 0..2]
+    let map_for = [x * 10 + y: x for x in 0..2 for y in 0..2]
+    print(f"{map_comma.len()} {map_for.len()}")
+    let set_comma: HashSet[isize] = [x * 10 + y for x in 0..2, y in 0..2]
+    let set_for: HashSet[isize] = [x * 10 + y for x in 0..2 for y in 0..2]
+    print(f"{set_comma.len()} {set_for.len()}")

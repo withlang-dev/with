@@ -1,0 +1,55 @@
+//! expect-stdout: else: a source is empty
+//! expect-stdout: else: the dependent source is empty every time
+//! expect-stdout: ran 3
+//! expect-stdout: else: the pattern skipped every element
+//! expect-stdout: broke on the first pass
+//! expect-stdout: continued on the first pass
+//! expect-stdout: else: single for over nothing
+
+// §13.5, §13.5e: `else` runs when the loop's body never ran. One case per
+// row of the specification's table.
+fn main:
+    let none: List[i32] = []
+    let some: List[i32] = [1, 2]
+    for x in 0..3, y in none:
+        print("WRONG")
+    else:
+        print("else: a source is empty")
+
+    let empties = [none, none]
+    for r in empties, v in r:
+        print("WRONG")
+    else:
+        print("else: the dependent source is empty every time")
+
+    let three: List[i32] = [3]
+    let mixed = [some, none, three]
+    var ran = 0
+    for r in mixed, v in r:
+        ran += 1
+    else:
+        print("WRONG: a combination ran")
+    print(f"ran {ran}")
+
+    let opts: List[Option[i32]] = [None, None]
+    for Some(v) in opts:
+        print("WRONG")
+    else:
+        print("else: the pattern skipped every element")
+
+    for x in 0..3, y in 0..3:
+        break
+    else:
+        print("WRONG: the body ran")
+    print("broke on the first pass")
+
+    for x in 0..1, y in 0..1:
+        continue
+    else:
+        print("WRONG: the body ran")
+    print("continued on the first pass")
+
+    for x in none:
+        print("WRONG")
+    else:
+        print("else: single for over nothing")

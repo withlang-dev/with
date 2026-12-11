@@ -1,0 +1,14 @@
+//! expect-error: cannot mutate `hs` while `h` is a live view into it
+
+// §13.5: an element that is not plain bits binds as a view into the
+// collection, and a resource type is not `Copy` whatever its fields are.
+// The loop copied the resource into the variable, so the mutation was
+// accepted.
+resource type Handle { id: i32 }
+
+fn main:
+    var hs: List[Handle] = []
+    hs.push(Handle { id: 1 })
+    for h in hs:
+        hs.push(Handle { id: h.id + 1 })
+    print(hs.len())

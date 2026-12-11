@@ -1,0 +1,10 @@
+//! expect-stdout: 0 0 0 8
+
+// §13.5e: if any source is empty the body does not run.
+fn runs(a: isize, b: isize, c: isize) -> isize:
+    var n = 0
+    for x in 0..a, y in 0..b, z in 0..c: n += 1
+    n
+
+fn main:
+    print(f"{runs(0, 2, 2)} {runs(2, 0, 2)} {runs(2, 2, 0)} {runs(2, 2, 2)}")

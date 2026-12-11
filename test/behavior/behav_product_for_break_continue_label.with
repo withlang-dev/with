@@ -1,0 +1,43 @@
+//! expect-stdout: 0 10
+//! expect-stdout: 0 1
+//! expect-stdout: 0 2 10 12
+//! expect-stdout: 0 2 10
+//! expect-stdout: no warning
+
+// §13.5e: a product loop is one loop to `break`, `continue` and a label,
+// from any depth inside it.
+fn show(xs: List[isize]):
+    var out = ""
+    for x in xs:
+        if out.len() > 0: out = out ++ " "
+        out = out ++ f"{x}"
+    print(out)
+
+fn main:
+    let a = []
+    for x in 0..3, y in 0..3:
+        if y == 1: continue
+        if x == 2: break
+        if y == 2: continue
+        a.push(x * 10 + y)
+    show(a)
+    let b = []
+    for x in 0..3, y in 0..3:
+        if y == 2: break
+        b.push(x * 10 + y)
+    show(b)
+    let c = []
+    'grid for x in 0..3, y in 0..3:
+        if y == 1:
+            if true: continue 'grid
+        if x == 2: break
+        c.push(x * 10 + y)
+    show(c)
+    let d = []
+    'scan for x in 0..3, y in 0..3:
+        if y == 1: continue 'scan
+        if x == 1 and y == 2:
+            if true: break 'scan
+        d.push(x * 10 + y)
+    show(d)
+    print("no warning")

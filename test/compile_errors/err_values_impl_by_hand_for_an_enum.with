@@ -1,0 +1,11 @@
+//! expect-error: `Values` cannot be implemented by hand for `Tier`
+
+// §4.4b: a hand-written impl is refused for an enum too, whether or not the
+// compiler already implements `Values` for it.
+enum Tier { Free, Pro }
+
+impl Values for Tier:
+    fn values() -> []Tier: []
+
+fn main:
+    print(1)

@@ -1,0 +1,21 @@
+//! expect-stdout: 2 2
+//! expect-stdout: 2
+//! expect-stdout: true
+
+// §4.4b: a payload-free generic enum implements `Values` for each
+// instantiation; each has its own table. `for s in Slot[i32]` crashed the
+// compiler ("index expression has no Sema element type").
+enum Slot[T] { Empty, Full }
+
+fn count[T: Values]() -> isize:
+    var n = 0
+    for v in T: n += 1
+    n
+
+fn main:
+    var n = 0
+    for s in Slot[str]: n += 1
+    print(f"{n} {Slot[i32].values().len()}")
+    print(count[Slot[i64]]())
+    let full: Slot[i32] = Slot.Full
+    print(Slot[i32].values()[1] == full)

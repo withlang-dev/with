@@ -1,0 +1,25 @@
+//! expect-stdout: 3 2
+//! expect-stdout: 3
+
+// §4.4b: `for v in T` under the written bound, on a function and on an
+// `impl` header.
+enum Color { Red, Green, Blue }
+enum Side { Left, Right }
+
+fn count[T: Values]() -> isize:
+    var n = 0
+    for v in T: n += 1
+    n
+
+type Tally[T] { seen: isize }
+
+impl[T: Values] Tally[T]:
+    fn all() -> isize:
+        var n = self.seen
+        for v in T: n += 1
+        n
+
+fn main:
+    print(f"{count[Color]()} {count[Side]()}")
+    let t: Tally[Color] = Tally { seen: 0 }
+    print(t.all())

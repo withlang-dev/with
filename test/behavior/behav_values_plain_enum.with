@@ -1,0 +1,51 @@
+//! expect-stdout: 3 Red Green Blue
+//! expect-stdout: 9 1 5
+//! expect-stdout: 1 2 4
+//! expect-stdout: 0
+//! expect-stdout: Red Green Blue
+//! expect-stdout: 2
+//! expect-stdout: Small Large
+//! expect-stdout: Red Green Blue
+
+// §4.4b: an enum whose variants carry no payload implements `Values`: the
+// declared variants, in declaration order. `for v in T` under the bound is
+// a loop over `T.values()`, and so is `for v in Color`.
+@[derive(Display)]
+enum Color { Red, Green, Blue }
+@[derive(Display)]
+enum Size { Small, Large }
+enum Odd: i32 { Big = 9, Small = 1, Mid = 5 }
+@[flags]
+enum Perm: u8 { Read, Write, Exec }
+enum Nothing {}
+type Paint = Color
+
+fn names[T: Values + Display]() -> List[str]:
+    [f"{v}" for v in T]
+
+fn count[T: Values]() -> isize:
+    var n = 0
+    for v in T: n += 1
+    n
+
+fn line(words: List[str]) -> str:
+    var out = ""
+    for w in words:
+        if out.len() > 0: out = out ++ " "
+        out = out ++ w
+    out
+
+fn main:
+    let colors = Color.values()
+    let color_names = line([f"{c}" for c in colors])
+    print(f"{colors.len()} {color_names}")
+    // Declaration order, not value order.
+    print(line([f"{o as i32}" for o in Odd.values()]))
+    // The named flags, not every value of the type.
+    print(line([f"{p as i32}" for p in Perm]))
+    print(Nothing.values().len())
+    let by_bound: List[str] = names[Color]()
+    print(line(by_bound))
+    print(count[Size]())
+    print(line(names[Size]()))
+    print(line([f"{c}" for c in Paint]))

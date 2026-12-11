@@ -608,13 +608,8 @@ type FmtLine {
     indent: i32,
 }
 
-// §29.13 (#2519): symmetric folding of comment-free single-expression bodies
-// against `max_width` (strictly a `with fmt` layout concern, never enforced
-// by the compiler).
-fn fmt_apply_single_expr_width(source: &str, max_width: i32) -> str:
-    if source.len() == 0 or max_width <= 0: return with_str_clone_ref(source)
-    let lexer = Lexer.init(source, 0)
-    let tokens = lexer.tokenize_with_comments()
+// The source's lines, each with the tokens on it.
+fn fmt_split_lines(source: &str, tokens: &TokenList) -> List[FmtLine]:
     let count = tokens.len()
     let lines = []
     var tok: i32 = 0
@@ -635,6 +630,52 @@ fn fmt_apply_single_expr_width(source: &str, max_width: i32) -> str:
         let indent = if end_tok > start_tok: column_of(source, tokens.get_start(start_tok)) else: 0
         lines.push(FmtLine { start_tok, end_tok, byte_start: byte_pos, text: line_text, indent })
         byte_pos = if nl < source.len(): nl + 1 else: source.len()
+    lines
+
+// §13.5e: a `for` header wider than `max_width` is written one clause to a
+// line. A continuation clause is indented one level deeper than the body,
+// so it is never read as the body's first statement.
+fn fmt_break_long_for_headers(source: &str, max_width: i32) -> str:
+    if source.len() == 0 or max_width <= 0: return with_str_clone_ref(source)
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize_with_comments()
+    var out = ""
+    for line in fmt_split_lines(source, tokens):
+        var first = line.start_tok
+        if first < line.end_tok and tokens.get_tag(first) == TokenKind.TK_LABEL: first = first + 1
+        let is_for = first < line.end_tok and tokens.get_tag(first) == TokenKind.TK_KW_FOR
+        if not is_for or fmt_line_columns(line.text) <= max_width:
+            out = out ++ line.text ++ "\n"
+            continue
+        // A clause ends at a comma outside every bracket that follows an
+        // `in`; the comma of the index form (`for i, x in xs`) follows none.
+        var depth = 0
+        var seen_in = false
+        var piece_start = line.byte_start
+        var broke = false
+        var j = first
+        while j < line.end_tok:
+            let tag = tokens.get_tag(j)
+            if is_open_delim(tag): depth += 1
+            else if is_close_delim(tag): depth -= 1
+            else if depth == 0 and tag == TokenKind.TK_KW_IN: seen_in = true
+            else if depth == 0 and tag == TokenKind.TK_COMMA and seen_in and j + 1 < line.end_tok:
+                out = out ++ (if broke: emit_indent(line.indent + 8) else: "") ++ source.slice(piece_start, tokens.get_end(j)) ++ "\n"
+                piece_start = tokens.get_start(j + 1)
+                broke = true
+                seen_in = false
+            j = j + 1
+        out = out ++ (if broke: emit_indent(line.indent + 8) else: "") ++ source.slice(piece_start, line.byte_start + line.text.len()) ++ "\n"
+    out
+
+// §29.13 (#2519): symmetric folding of comment-free single-expression bodies
+// against `max_width` (strictly a `with fmt` layout concern, never enforced
+// by the compiler).
+fn fmt_apply_single_expr_width(source: &str, max_width: i32) -> str:
+    if source.len() == 0 or max_width <= 0: return with_str_clone_ref(source)
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize_with_comments()
+    let lines = fmt_split_lines(source, tokens)
 
     let out_lines = []
     var li: isize = 0
@@ -686,7 +727,7 @@ fn fmt_apply_single_expr_width(source: &str, max_width: i32) -> str:
 fn format_source_with_options(input: &str, style: i32, max_width: i32) -> str:
     let formatted = format_source_styled_tokens(input, style)
     if style == 2: return formatted
-    fmt_apply_single_expr_width(formatted, max_width)
+    fmt_apply_single_expr_width(fmt_break_long_for_headers(formatted, max_width), max_width)
 
 fn format_source_styled(input: &str, style: i32):
     format_source_with_options(input, style, 100)

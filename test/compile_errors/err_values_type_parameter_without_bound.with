@@ -1,0 +1,14 @@
+//! expect-error: the type parameter `T` is iterated, so it needs the bound `T: Values`
+
+// §4.4b: a loop over a type parameter is part of what the function asks of
+// its type, so the bound is written.
+enum Color { Red, Green }
+
+fn count[T]() -> isize:
+    var n = 0
+    for v in T: n += 1
+    n
+
+fn main:
+    let n: isize = count[Color]()
+    print(n)

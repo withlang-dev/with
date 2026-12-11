@@ -1,0 +1,13 @@
+//! expect-error: does not implement trait 'Values' required by bound 'T: Values'
+
+// §4.4b: an enum with a payload variant has no finite list of values and
+// does not implement `Values`.
+enum Shape { Dot, Circle(i32) }
+
+fn count[T: Values]() -> isize:
+    var n = 0
+    for v in T: n += 1
+    n
+
+fn main:
+    print(count[Shape]())

@@ -1,0 +1,29 @@
+//! expect-stdout: ok
+
+// §13.5e: `with fmt` writes a `for` header that does not fit the line one
+// clause to a line, with continuation clauses one level deeper than the
+// body, and a second run changes nothing. A header that fits is left alone,
+// and the index form's comma is not a clause boundary.
+use pre_d_build_runner
+use std.fs
+
+fn assert_eq_str(actual: &str, expected: &str, label: &str):
+    if actual != expected:
+        eprint(f"FAIL {label}:\n--- actual ---\n{actual}--- expected ---\n{expected}")
+        assert(false)
+
+fn main:
+    let case_dir = p7_prepare_case("fmt_long_for_header", "fmtlongfor")
+    let written = "fn main:\n    for region_of_the_deployment in regions_under_test, tier_of_the_account in tiers_under_test, retries_allowed in retry_counts:\n        run_case(region_of_the_deployment, tier_of_the_account, retries_allowed)\n    for index, first_long_name_in_the_loop in some_collection_with_a_long_name, (left, right) in pairs_made_from(index, first_long_name_in_the_loop):\n        show(left, right)\n    for a in xs, b in ys:\n        show(a, b)\n"
+    let expected = "fn main:\n    for region_of_the_deployment in regions_under_test,\n            tier_of_the_account in tiers_under_test,\n            retries_allowed in retry_counts:\n        run_case(region_of_the_deployment, tier_of_the_account, retries_allowed)\n    for index, first_long_name_in_the_loop in some_collection_with_a_long_name,\n            (left, right) in pairs_made_from(index, first_long_name_in_the_loop):\n        show(left, right)\n    for a in xs, b in ys: show(a, b)\n"
+
+    p7_write(case_dir, "in.with", written)
+    let first = p7_run(case_dir, "fmt_first", "fmt\0in.with\0")
+    p7_assert_success(first, "fmt")
+    assert_eq_str(first.stdout, expected, "one clause to a line")
+
+    p7_write(case_dir, "again.with", first.stdout)
+    let second = p7_run(case_dir, "fmt_second", "fmt\0again.with\0")
+    p7_assert_success(second, "fmt again")
+    assert_eq_str(second.stdout, expected, "a second run changes nothing")
+    print("ok")

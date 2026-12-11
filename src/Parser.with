@@ -7940,6 +7940,33 @@ impl Parser:
 
     // ── Loop expressions ─────────────────────────────────────────────
 
+    // §13.5: `else` after a loop belongs to `for` alone, where it runs when
+    // the body never ran.
+    mut fn refuse_loop_else(loop_word: &str, start: i32):
+        let save = pos
+        skip_newlines()
+        if peek() == TokenKind.TK_KW_ELSE and column_of(source, current_start()) == column_of(source, start):
+            emit_error(loop_word ++ " takes no `else`; `else` after a loop belongs to `for`, where it runs when the body never ran (§13.5)")
+            advance()
+            let _else_body = parse_body()
+            return
+        pos = save
+
+    // §13.5: a `for` header takes no filter; a comprehension's clause does.
+    mut fn refuse_for_header_if():
+        if peek() != TokenKind.TK_KW_IF: return
+        emit_error("a `for` header takes no `if`; write the condition in the body: `if c: …` (§13.5)")
+        advance()
+        let _condition = parse_expr_no_brace()
+
+    // §13.6: a comprehension yields the empty collection when no element is
+    // produced; it has no `else`.
+    mut fn refuse_comprehension_else():
+        if peek() != TokenKind.TK_KW_ELSE: return
+        emit_error("a comprehension takes no `else`: it yields the empty collection when no element is produced (§13.6)")
+        advance()
+        let _else_value = parse_expr()
+
     mut fn parse_while(label: i32) -> NodeId:
         let start = current_start()
         advance()
@@ -7950,6 +7977,7 @@ impl Parser:
 
         let cond = parse_expr_no_brace()
         let body = parse_loop_body(label)
+        refuse_loop_else("`while`", start)
         pool.add_node(NodeKind.NK_WHILE, start, prev_end(), cond, body, label)
 
     mut fn parse_do_while(label: i32, stmt_start: i32) -> NodeId:
@@ -7966,6 +7994,7 @@ impl Parser:
                 advance()
                 skip_newlines()
                 let cond = parse_expr()
+                refuse_loop_else("`do`-`while`", stmt_start)
                 return pool.add_node(NodeKind.NK_DO_WHILE, start, prev_end(), body, cond, label)
         pos = save
         emit_error("expected 'while' after do body")
@@ -7994,6 +8023,7 @@ impl Parser:
         let start = current_start()
         advance()
         let body = parse_loop_body(label)
+        refuse_loop_else("`loop`", start)
         pool.add_node(NodeKind.NK_LOOP, start, prev_end(), body, label, 0)
 
     // A loop's body, with the loop on the frame stack while it is parsed.
@@ -8060,6 +8090,7 @@ impl Parser:
             return poisoned_expr()
         skip_newlines()
         let iterable = parse_expr_no_brace()
+        refuse_for_header_if()
 
         // For-comprehension: if followed by ';', parse as monadic chaining
         if peek() == TokenKind.TK_SEMICOLON:
@@ -8125,6 +8156,12 @@ impl Parser:
         while peek() == TokenKind.TK_COMMA:
             advance()
             skip_newlines()
+            // §13.5e: an index counts the passes of the whole statement's
+            // outermost loop; only the first clause has one.
+            if peek() == TokenKind.TK_IDENT and tokens.get_tag(pos + 1) == TokenKind.TK_COMMA:
+                emit_error("only the first clause of a `for` takes an index (`for i, x in xs`); write `y in ys.enumerate()` with a tuple pattern here (§13.5e)")
+                advance()
+                advance()
             var binding: i32 = 0
             var is_pat = false
             if for_binding_should_parse_pattern():
@@ -8136,6 +8173,19 @@ impl Parser:
                 return poisoned_expr()
             skip_newlines()
             clauses.push(ForClause { binding, is_pat, index: 0, iterable: parse_expr_no_brace() as i32 })
+            refuse_for_header_if()
+
+        // §29.8: the clauses of one `for` share a scope.
+        var later_no = 0
+        for later in clauses:
+            later_no += 1
+            var earlier_no = 0
+            for earlier in clauses:
+                earlier_no += 1
+                if earlier_no >= later_no: break
+                if not later.is_pat and not earlier.is_pat and later.binding == earlier.binding:
+                    let bound = intern.resolve(later.binding as Symbol)
+                    emit_error(f"clause {later_no} binds `{bound}`, which clause {earlier_no} already binds; the clauses of one `for` share a scope (§29.8)")
 
         let product = start + 1
         loop_frames.push(LoopFrame { user_label: label, product, break_used: false, continue_used: false })
@@ -8177,6 +8227,7 @@ impl Parser:
                 loop_label = product_label(product, "inner")
             let for_node = pool.add_node(NodeKind.NK_FOR, start, prev_end(), clause.binding, clause.iterable, body)
             pool.add_for_meta(for_node, clause.index, loop_label)
+            pool.add_product_clause(for_node as i32, product, at as i32 + 1)
             if clause.is_pat:
                 pool.mark_pattern_binding(for_node, clause.binding)
             add_for_carrier_alt(for_node, clause.is_pat, clause.index)
@@ -9223,6 +9274,7 @@ impl Parser:
                             filter = parse_expr()
                             skip_newlines()
 
+                        refuse_comprehension_else()
                         expect(TokenKind.TK_R_BRACKET)
                         let clause_count = patterns.len()
                         let comp_extra_start = pool.extra_len()
@@ -9301,6 +9353,7 @@ impl Parser:
                         skip_newlines()
                     filters.push(clause_filter as i32)
 
+                refuse_comprehension_else()
                 expect(TokenKind.TK_R_BRACKET)
                 let clause_count = patterns.len()
                 let extra_start = pool.extra_len()

@@ -1,0 +1,18 @@
+//! expect-stdout: 2 7
+
+// A module's own trait named `Values` does not disturb the compiler's impl
+// for the module's enums: that impl names std's trait.
+trait Values:
+    fn total(self: &Self) -> i32
+
+type Bag { a: i32, b: i32 }
+
+impl Values for Bag:
+    fn total() -> i32: self.a + self.b
+
+enum Side { Left, Right }
+
+fn main:
+    var n = 0
+    for s in Side: n += 1
+    print(f"{n} {Bag { a: 3, b: 4 }.total()}")

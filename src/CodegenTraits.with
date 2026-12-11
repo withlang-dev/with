@@ -2085,6 +2085,24 @@ impl Codegen:
                 return 0
             return wl_const_real_of_string(llvm_ty, float_text)
 
+        // A variant that carries no payload is its discriminant, as data: a
+        // table of an enum's variants (`[Dir.North, Dir.South]`) is
+        // initialized storage, which a bundle object needs (#2219).
+        // Written in full (`Dir.North`) or, where the checker rewrote it
+        // under the array's demand, as the shorthand (`.North`).
+        let cur_kind = pool.kind(cur as NodeId)
+        let variant = if cur_kind == NodeKind.NK_FIELD_ACCESS: pool.get_data1(cur as NodeId) else if cur_kind == NodeKind.NK_VARIANT_SHORTHAND: pool.get_data0(cur as NodeId) else: 0
+        if tk == TypeKind.TY_ENUM and variant != 0 and sema.enum_has_variant(resolved as i32, variant) != 0:
+            let llvm_ty = sema_type_to_llvm(resolved)
+            if llvm_ty == 0:
+                return 0
+            let disc = sema.enum_variant_discriminant_for_type(resolved as i32, variant)
+            if wl_get_type_kind(llvm_ty) == wl_integer_type_kind():
+                return wl_const_int(llvm_ty, disc, 1)
+            if wl_get_type_kind(llvm_ty) == wl_struct_type_kind() and wl_count_struct_elem_types(llvm_ty) == 1:
+                let tag = [wl_const_int(wl_i32_type(context), disc, 1)]
+                return wl_const_named_struct(llvm_ty, list_data_i64(tag), 1)
+
         0
 
     mut fn emit_const_array_global(name_sym: i32, array_tid: i32, value_node: i32, is_mut: i32) -> bool:

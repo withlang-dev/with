@@ -1,0 +1,15 @@
+//! expect-stdout: false true
+//! expect-stdout: 2
+//! expect-stdout: 4
+
+// §4.4b: `bool` implements `Values`: `false`, then `true`.
+fn main:
+    var seen = ""
+    for b in bool:
+        if seen.len() > 0: seen = seen ++ " "
+        seen = seen ++ f"{b}"
+    print(seen)
+    print(bool.values().len())
+    var rows = 0
+    for a in bool, b in bool: rows += 1
+    print(rows)

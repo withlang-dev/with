@@ -1,0 +1,8 @@
+//! expect-error: `in` tests membership in a value, and `Tier` is a type; every `Tier` is one of its values, so there is nothing to test
+
+// §4.4b: membership in a type is not defined.
+enum Tier { Free, Pro }
+
+fn main:
+    let t = Tier.Free
+    print(t in Tier)

@@ -1,4 +1,4 @@
-//! expect-check-fail: shadowing is not allowed for 'a'
+//! expect-check-fail: clause 2 binds `a`, which clause 1 already binds; the clauses of one `for` share a scope
 
 // §13.5e: a clause's variables are in scope in later clauses, so two
 // clauses cannot bind one name (§29.8).

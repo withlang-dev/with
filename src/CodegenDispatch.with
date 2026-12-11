@@ -7719,6 +7719,53 @@ impl Codegen:
             return 0
         sema.get_generic_inst_arg(resolved, 0)
 
+    // §4.4b: the constant table of a type's declared values, emitted once in
+    // this unit and only when a `values()` call needs it, and the slice of
+    // it the call yields.
+    mut fn mir_emit_type_values_call(body: &MirBody, dest_place: i32, next_bb: i32) -> bool:
+        if dest_place >= 0:
+            let slice_sema = sema.resolve_alias(mir_place_sema_type(body, dest_place) as TypeId)
+            let elem_sema = sema.resolve_alias(sema.get_type_d0(slice_sema) as TypeId) as i32
+            let slice_ty = mir_sema_type_to_llvm(slice_sema as i32)
+            let elem_ty = mir_sema_type_to_llvm(elem_sema)
+            if sema.get_type_kind(slice_sema) != TypeKind.TY_SLICE or slice_ty == 0 or elem_ty == 0:
+                had_error = 1
+                codegen_error_detail = f"BUG: `values()` was typed {slice_sema as i32}, not a slice of a type with a layout"
+                return true
+            let is_bool = sema.get_type_kind(elem_sema as TypeId) == TypeKind.TY_BOOL
+            let count = if is_bool: 2 else: sema.type_reflection_variant_count(elem_sema)
+            let elems = []
+            if is_bool:
+                elems.push(wl_const_int(elem_ty, 0, 0))
+                elems.push(wl_const_int(elem_ty, 1, 0))
+            else:
+                for vi in 0..count:
+                    let disc = sema.enum_variant_discriminant_for_type(elem_sema, sema.type_reflection_variant_name(elem_sema, vi))
+                    if wl_get_type_kind(elem_ty) == wl_integer_type_kind():
+                        elems.push(wl_const_int(elem_ty, disc, 1))
+                    else:
+                        let tag = [wl_const_int(wl_i32_type(context), disc, 1)]
+                        elems.push(wl_const_named_struct(elem_ty, list_data_i64(tag), 1))
+            let global_name = f"__with_values_{elem_sema}"
+            var table = wl_get_named_global(llmod, global_name)
+            if table == 0:
+                let table_ty = wl_array_type(elem_ty, count)
+                table = wl_add_global(llmod, table_ty, global_name)
+                wl_set_initializer(table, wl_const_array(elem_ty, list_data_i64(elems), count))
+                wl_set_global_constant(table, 1)
+                wl_set_linkage(table, wl_internal_linkage())
+            var slice = wl_get_undef(slice_ty)
+            slice = wl_build_insert_value(builder, slice, table, 0)
+            slice = wl_build_insert_value(builder, slice, wl_const_int(wl_i64_type(context), count as i64, 0), 1)
+            let local = body.place_locals[dest_place]
+            let slot = create_entry_alloca(slice_ty)
+            wl_build_store(builder, slice, slot)
+            mir_local_ptrs.insert(local, slot)
+            mir_local_types.insert(local, slice_ty)
+        if next_bb >= 0 and next_bb < mir_bb_values.len():
+            wl_build_br(builder, mir_bb_values[next_bb])
+        true
+
     mut fn mir_default_unreachable_bb_value() -> i64:
         if mir_default_unreachable_bbs.len() > 0:
             return mir_default_unreachable_bbs[0]
@@ -12960,6 +13007,11 @@ impl Codegen:
                                     let gc_direct_next_val = mir_bb_values[next_bb]
                                     wl_build_br(builder, gc_direct_next_val)
                                 return true
+
+                // §4.4b: `T.values()`. The type is the element of the slice
+                // the call was typed as, concrete in this instantiation.
+                if gc_call_builtin == CallBuiltin.TypeValues:
+                    return mir_emit_type_values_call(body, dest_place, next_bb)
 
                 // Disc enum static methods: Direction.from_int(n)
                 if pool.kind(gc_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:

@@ -1,0 +1,16 @@
+//! expect-stdout: 3
+//! expect-stdout: 2
+//! expect-stdout: 3 true
+
+// §4.4b: `T.values()` is ordinary surface: a count, a pipeline, and a slice
+// that may be kept, since it views a constant.
+enum Color { Red, Green, Blue }
+
+fn keep() -> []Color: Color.values()
+
+fn main:
+    print(Color.values().len())
+    let warm = Color.values() |> filter(*it != Color.Blue) |> collect[List]()
+    print(warm.len())
+    let kept = keep()
+    print(f"{kept.len()} {kept[2] == Color.Blue}")

@@ -1,4 +1,4 @@
-//! expect-error: `Dir.variants()` is a compile-time value and has no run-time form
+//! expect-error: `Dir.variants()` is a compile-time description and has no run-time form; for the values of `Dir` write `Dir.values()`
 
 // §17.2: the list of an enum's variants is a compile-time value. Used in
 // run-time code it reached code generation and failed there with internal

@@ -1,4 +1,4 @@
-//! expect-error: `Point.fields()` is a compile-time value and has no run-time form
+//! expect-error: `Point.fields()` is a compile-time description and has no run-time form
 
 // §17.2: the list of a type's fields is a compile-time value.
 type Point { x: i32, y: i32 }

@@ -1022,7 +1022,7 @@ impl Zcu:
             pool.resolve_receiver_field_names(self.pool, decl_is_c_import, pre_generated_files, file_package_ids())
             pool.clone_default_method_bodies(self.pool)
             // §4.4b: a compile-time function is checked on this tree.
-            pool.prepare_enum_iterables()
+            pool.prepare_enum_iterables(self.pool)
             var pre_sema = configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
             pre_sema.source_text = with_str_clone_ref(text)
             pre_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
@@ -1112,7 +1112,7 @@ impl Zcu:
         pool.clone_default_method_bodies(self.pool)
         // §4.4b: the variant lists a loop over an enum's name will need,
         // after the bodies above exist and before the freeze below.
-        pool.prepare_enum_iterables()
+        pool.prepare_enum_iterables(self.pool)
 
         // The comptime transform may replace the AstPool and remap every node. Cache
         // only the final pool: MIR preparation must never re-enter Sema with the
