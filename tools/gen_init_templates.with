@@ -6,43 +6,30 @@
 use std.fs
 use std.process
 
-fn esc(chunk: str) -> str:
-    var out = ""
-    for i in 0..chunk.len():
-        let b = chunk[i]
-        if b == 92:
-            out = out ++ "\\\\"
-        else if b == 34:
-            out = out ++ "\\\""
-        else if b == 10:
-            out = out ++ "\\n"
-        else if b == 9:
-            out = out ++ "\\t"
-        else if b == 13:
-            out = out ++ "\\r"
-        else:
-            out = out ++ chunk.slice(i as i64, (i + 1) as i64)
-    out
+// A string literal's text for `chunk`. Whole-string replacements, so a
+// character of several bytes is never cut: the byte-at-a-time version
+// panicked on the guide's first non-ASCII character once a `str` slice had
+// to fall on character boundaries (D274).
+fn esc(chunk: &str) -> str:
+    chunk.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
 
 let doc = read_file("docs/guide/with_for_ai.md").unwrap_or("")
 if doc.len() == 0:
     eprint("error: could not read docs/guide/with_for_ai.md")
     exit_code(1)
+// One literal per run of whole lines of about 4000 bytes: a chunk ends at a
+// line's end, never inside a character.
 var body = ""
-var pos: i64 = 0
-let chunk_size: i64 = 4000
-var first = 1
-while pos < doc.len():
-    var end = pos + chunk_size
-    if end > doc.len():
-        end = doc.len()
-    let segment = esc(doc.slice(pos, end))
-    if first != 0:
-        body = body ++ "    \"" ++ segment ++ "\""
-        first = 0
-    else:
-        body = body ++ " ++\n    \"" ++ segment ++ "\""
-    pos = end
+var chunk = ""
+let lines = doc.split("\n")
+for (i, line) in lines.enumerate():
+    chunk = chunk ++ line
+    if i + 1 < lines.len(): chunk = chunk ++ "\n"
+    if chunk.len() >= 4000 or i + 1 == lines.len():
+        if chunk.len() == 0: continue
+        if body.len() > 0: body = body ++ " ++\n"
+        body = body ++ "    \"" ++ esc(chunk) ++ "\""
+        chunk = ""
 let out =
     "// Embedded project templates for `with init`.\n" ++
     "// Generated from docs/guide/with_for_ai.md by tools/gen_init_templates.with;\n" ++
