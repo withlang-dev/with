@@ -1,0 +1,23 @@
+//! expect-stdout: 2
+//! expect-stdout: drop
+//! expect-stdout: 3
+
+// What a comprehension reads once may still be moved into it: its first
+// source. And a value built anew on each pass is moved freely.
+type Bag { items: List[str] }
+
+impl Drop for Bag:
+    fn drop(): print("drop")
+
+fn size(b: Bag) -> i64: b.items.len()
+
+fn bags() -> List[i64]: [1, 2]
+
+fn items_of(b: Bag) -> List[i64]: [b.items.len(), 7, 9]
+
+fn main:
+    let doubled = [n * 2 for n in bags()]
+    print(doubled.len())
+    let bag = Bag { items: ["a" ++ "b"] }
+    let from_bag = [n for n in items_of(bag)]
+    print(from_bag.len())

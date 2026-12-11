@@ -10170,7 +10170,7 @@ impl Sema:
         let boundary = label_loop_entry_binds[frame_idx]
         var i = base
         while i < boundary:
-            if i < bind_states.len() and bind_states[i] == VarState.MOVED and type_needs_drop(bind_types[i]) != 0:
+            if i < bind_states.len() and bind_states[i] == VarState.MOVED and (is_copy(bind_types[i] as TypeId) == 0 or type_needs_drop(bind_types[i]) != 0):
                 loop_break_flat[(off + (i - base))] = VarState.MOVED
             i = i + 1
         label_break_seen[frame_idx] = 1
@@ -10189,7 +10189,12 @@ impl Sema:
 
     mut fn check_loop_carried_move_at(bind_idx: isize, entry_state: i32, cur_state: i32, trace_move: bool, is_continue: bool, node: i32):
         if (entry_state == VarState.LIVE and cur_state == VarState.MOVED) or (trace_move and (entry_state == VarState.MOVED or cur_state == VarState.MOVED)):
-            let nd = type_needs_drop(bind_types[bind_idx])
+            // A binding is moved because its type is not Copy, or because
+            // the program wrote `move` on one that is (a List). Asking only
+            // whether the type needs a destructor missed a resource whose
+            // fields are all values (`resource type Permit { id: u64 }`,
+            // std's Task): it was moved on every pass of a loop.
+            let nd = (is_copy(bind_types[bind_idx] as TypeId) == 0 or type_needs_drop(bind_types[bind_idx]) != 0) as i32
             if trace_move:
                 let nm = pool_resolve(bind_names[bind_idx])
                 if is_continue:
@@ -10239,10 +10244,8 @@ impl Sema:
             let scan_start: isize = if any_global_state_moved: 0 else: e_base
             var i = scan_start
             while i < entry_count:
-                // Scoped to needs-drop values (like the conditional-move feature): a
-                // moved-out POD List is a non-destructive copy today (#607), and the
-                // codebase relies on that, so only Drop/transitive-Drop loop-carried
-                // moves are use-after-move errors here.
+                // A binding that is MOVED is of a type that is not Copy: a
+                // value (a List of values, D120) is copied, never moved.
                 let e_state = snap_state_at(entry, i as i32)
                 let cur_state = if i < bind_states.len(): bind_states[i] else: VarState.LIVE
                 check_loop_carried_move_at(i, e_state, cur_state, trace_move, false, loop_node)

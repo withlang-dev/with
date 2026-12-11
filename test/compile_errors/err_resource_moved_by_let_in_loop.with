@@ -1,0 +1,12 @@
+//! expect-check-fail: use of moved value: `permit` is moved inside a loop and not reinitialized before the loop repeats
+
+// A plain `let` moves a resource as a call does.
+resource type Permit { id: i64 }
+
+fn spend(p: Permit) -> i64: p.id
+
+fn main:
+    let permit = Permit { id: 3 }
+    for pass in 0..2:
+        let taken = permit
+        print(taken.id)

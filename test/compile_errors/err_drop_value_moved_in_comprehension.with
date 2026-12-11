@@ -1,0 +1,16 @@
+//! expect-check-fail: use of moved value: `bag` is moved inside a loop and not reinitialized before the loop repeats
+
+// A comprehension's element runs once for each element of its source. A
+// value moved there was moved again on every pass: this program printed
+// `drop` three times for one `Bag`.
+type Bag { items: List[str] }
+
+impl Drop for Bag:
+    fn drop(): print("drop")
+
+fn size(b: Bag) -> i64: b.items.len()
+
+fn main:
+    let bag = Bag { items: ["a" ++ "b"] }
+    let sizes = [size(bag) for pass in 0..3]
+    print(sizes.len())

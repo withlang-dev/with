@@ -13810,7 +13810,7 @@ impl Sema:
                 // #3061: the vacate is a write of the base binding: it keeps its `var`.
                 let vacated_root = binding_decl_node(place_root_sym(inner))
                 if vacated_root != 0: ceremony_rebound_lets.insert(vacated_root, 1)
-                if fty != 0 and type_needs_drop(fty as i32) != 0 and d32_field_move_path_is_mutable(inner) == 0:
+                if fty != 0 and (is_copy(fty as TypeId) == 0 or type_needs_drop(fty as i32) != 0) and d32_field_move_path_is_mutable(inner) == 0:
                     let d32_owner = drop_owner_for_field_access(inner)
                     let d32_in_own_drop = current_drop_type_sym != 0 and current_drop_type_sym == d32_owner
                     if not d32_in_own_drop and not field_move_diag_nodes.contains(node):
@@ -14015,6 +14015,12 @@ impl Sema:
                     if get_type_kind(slice_ty) == TypeKind.TY_SLICE:
                         result_expected = get_type_d0(slice_ty)
             var pushed_scopes = 0
+            // A comprehension is a loop: its later iterables, its filters and
+            // its element run once for each element, so a binding moved in
+            // them and live when the first iterable was read is used again
+            // on the next pass. Nothing checked that: a value with `Drop`
+            // moved in the element was dropped once per element.
+            var comp_entry_states = save_scope_states()
             let comp_view_count = for_view_binding_syms.len()
             let gen_outer_counts = []
             for ci in 0..clause_count:
@@ -14023,6 +14029,7 @@ impl Sema:
                 let iterable = ast.get_extra(base + 1)
                 let filter = ast.get_extra(base + 2)
                 let elem_ty = check_comprehension_clause_iterable(iterable, if ci == 0: first_ty else: 0)
+                if ci == 0: comp_entry_states = save_scope_states()
                 gen_outer_counts.push(if gen_for_elem_types.contains(iterable): bind_names.len() else: -1)
                 push_scope()
                 if gen_for_elem_types.contains(iterable):
@@ -14051,6 +14058,7 @@ impl Sema:
                 let elem_value = shared_copy_pointee(result_elem)
                 if elem_value != 0 and record_contextual_copy_adjustment(expr, elem_value, result_elem) != 0:
                     result_elem = elem_value
+            finalize_loop_move_state(comp_entry_states, -1, 0, 1, node)
             record_gen_comprehension_captures(node, comp_start, gen_outer_counts)
             for ci in 0..clause_count:
                 let base = comp_start + ci * 3
@@ -14092,6 +14100,7 @@ impl Sema:
                             key_expected = type_extra[te_s]
                             val_expected = type_extra[te_s + 1]
             var pushed_scopes2 = 0
+            var comp_entry_states2 = save_scope_states()
             let comp_view_count2 = for_view_binding_syms.len()
             let gen_outer_counts2 = []
             for ci2 in 0..clause_count2:
@@ -14100,6 +14109,7 @@ impl Sema:
                 let iterable2 = ast.get_extra(base3 + 1)
                 let filter2 = ast.get_extra(base3 + 2)
                 let elem_ty2 = check_comprehension_clause_iterable(iterable2)
+                if ci2 == 0: comp_entry_states2 = save_scope_states()
                 gen_outer_counts2.push(if gen_for_elem_types.contains(iterable2): bind_names.len() else: -1)
                 push_scope()
                 if gen_for_elem_types.contains(iterable2):
@@ -14142,6 +14152,7 @@ impl Sema:
                 else:
                     record_contextual_copy_adjustment(val_expr, val_pointee, val_ty as i32)
                     stored_val_ty = val_pointee
+            finalize_loop_move_state(comp_entry_states2, -1, 0, 1, node)
             record_gen_comprehension_captures(node, comp_start2 + 2, gen_outer_counts2)
             for ci2 in 0..clause_count2:
                 let binding2 = ast.get_extra(comp_start2 + 2 + ci2 * 3)
@@ -24721,7 +24732,7 @@ impl Sema:
             let field_ty = field_access_type_direct(payload_resolved, member)
             if field_ty == 0:
                 return
-            observes = is_copy(field_ty as TypeId) != 0 or type_needs_drop(field_ty) == 0
+            observes = is_copy(field_ty as TypeId) != 0
         else:
             let recv_resolved = auto_deref_ref_ptr_type(payload as TypeId) as i32
             let owner_sym = method_owner_symbol_for_type(recv_resolved)
@@ -48630,7 +48641,7 @@ impl Sema:
             return
         let fty_opt = typed_expr_types.get(leaf)
         let fty = if fty_opt.is_some(): fty_opt.unwrap() else: 0
-        if fty == 0 or is_copy(fty as TypeId) != 0 or type_needs_drop(fty) == 0:
+        if fty == 0 or is_copy(fty as TypeId) != 0:
             return
         let saved_unsafe = in_unsafe
         if crossed_unsafe != 0:
@@ -48805,7 +48816,7 @@ impl Sema:
             // can report needs_drop for pointer fields — *mut Arena came back
             // needs-drop with copy=1; the Copy gate is the durable one, #898).
             // A Type.Member path is a constructor, not a field read.
-            if field_ty != 0 and is_copy(field_ty as TypeId) == 0 and type_needs_drop(field_ty) != 0 and d32_base_is_type_name(node) == false:
+            if field_ty != 0 and is_copy(field_ty as TypeId) == 0 and d32_base_is_type_name(node) == false:
                 if owner_sym != 0 and has_drop_method(owner_sym) != 0 and current_drop_type_sym == owner_sym:
                     // §2.4: inside the owner's own drop the consumed `self` is
                     // owned and its fields may be consumed freely.
@@ -48985,7 +48996,7 @@ impl Sema:
             suppress_errors = suppress_errors + 1
             field_ty = field_access_type_no_diagnostic(expr)
             suppress_errors = suppress_errors - 1
-        if field_ty == 0 or is_copy(field_ty as TypeId) != 0 or type_needs_drop(field_ty) == 0:
+        if field_ty == 0 or is_copy(field_ty as TypeId) != 0:
             return false
         if with_getenv_str("WITH_D32_DEBUG").len() > 0:
             let d32r = resolve_alias(field_ty as TypeId)

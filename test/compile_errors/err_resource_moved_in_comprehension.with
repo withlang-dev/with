@@ -1,0 +1,12 @@
+//! expect-check-fail: use of moved value
+
+// The same rule for a comprehension: its element expression runs once for
+// each element.
+resource type Permit { id: i64 }
+
+fn spend(p: Permit) -> i64: p.id
+
+fn main:
+    let permit = Permit { id: 3 }
+    let spent = [spend(permit) for pass in 0..2]
+    print(spent.len())
