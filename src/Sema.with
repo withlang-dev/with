@@ -11259,7 +11259,8 @@ impl Sema:
     fn sig_receiver_mode(si: isize) -> ReceiverMode:
         if si < 0 or si >= sig_receiver_modes.len():
             return ReceiverMode.None
-        sig_receiver_modes[si] as ReceiverMode
+        let raw: i32 = sig_receiver_modes[si]
+        ReceiverMode.from_int(raw).unwrap()
 
     fn receiver_mode_from_param(param_start: i32, param_count: i32) -> ReceiverMode:
         if param_count <= 0:

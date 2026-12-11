@@ -10478,11 +10478,11 @@ impl Sema:
 
     fn call_builtin(node: i32) -> CallBuiltin:
         let raw = call_builtins.get(node) ?? 0
-        raw as CallBuiltin
+        CallBuiltin.from_int(raw).unwrap()
 
     fn call_callee_kind(node: i32) -> CallCalleeKind:
         let raw = call_callee_kinds.get(node) ?? 0
-        raw as CallCalleeKind
+        CallCalleeKind.from_int(raw).unwrap()
 
     mut fn check_std_builtins_diverging_call_surface(fn_sym: i32, node: i32, arg_count: i32) -> bool:
         let name = pool_resolve(fn_sym)
@@ -13423,6 +13423,24 @@ impl Sema:
                     let what = if src_kind == TypeKind.TY_STR: "text" else: "compound value"
                     emit_error(f"cannot cast `{type_name(src_tid as i32)}` to `{type_name(cast_tid as i32)}`: a {what} has no numeric value to convert", node)
                     return 0 as TypeId
+                // §4.4a: an enum value is one of its variants. Nothing but the
+                // enum itself (through a view, or relabeled out of a distinct
+                // type over it) casts to it: an integer is made into one with
+                // `from_int`, which is `None` for a number that is no variant.
+                // `n as Color` was accepted and made a `Color` that is none of
+                // them.
+                if cast_kind == TypeKind.TY_ENUM:
+                    let viewed = if src_kind == TypeKind.TY_REF: resolve_alias(get_type_d0(src_resolved) as TypeId) else: src_resolved
+                    let from_enum = resolve_alias(distinct_underlying(viewed as i32) as TypeId)
+                    if from_enum != cast_resolved and get_type_kind(viewed) != TypeKind.TY_TRAIT_OBJ:
+                        let enum_name = type_name(cast_tid as i32)
+                        if get_type_kind(viewed) != TypeKind.TY_INT:
+                            emit_error(f"cannot cast `{type_name(src_tid as i32)}` to the enum `{enum_name}`: a value of another type is none of its variants (§4.4a)", node)
+                        else if enum_repr_type(cast_resolved as i32) != 0:
+                            emit_error_with_help(f"cannot cast `{type_name(src_tid as i32)}` to the enum `{enum_name}`: write `{enum_name}.from_int(n)`", node, f"`{enum_name}.from_int(n)` is an `Option[{enum_name}]`: `None` for a number that is no variant (§4.4a)")
+                        else:
+                            emit_error_with_help(f"cannot cast `{type_name(src_tid as i32)}` to the enum `{enum_name}`: `{enum_name}` declares no representation type, so no integer is one of its values", node, f"declare one (`enum {enum_name}: i32`) to get `{enum_name}.from_int(n)`, or `match` on the integer (§4.4a)")
+                        return 0 as TypeId
                 if src_kind == TypeKind.TY_PTR and (cast_kind == TypeKind.TY_REF or cast_kind == TypeKind.TY_SLICE):
                     note_raw_pointer_validity_precondition(ast.get_data0(node as NodeId))
                     if require_unsafe_operation("raw pointer to safe memory abstraction conversion requires unsafe context", node) == false:
@@ -43957,14 +43975,14 @@ impl Sema:
 
     fn method_lowering_in_body(instance_sym: i32, node: i32) -> MethodLowering:
         let raw = method_lowerings.get(sema_pair_key(instance_sym, node)) ?? 0
-        raw as MethodLowering
+        MethodLowering.from_int(raw).unwrap()
 
     // Whether Sema checked `node` as a method call in this instance at all.
     fn method_call_recorded_in_body(instance_sym: i32, node: i32): method_lowerings.contains(sema_pair_key(instance_sym, node))
 
     fn method_intrinsic_in_body(instance_sym: i32, node: i32) -> MirIntrinsic:
         let raw = method_intrinsics.get(sema_pair_key(instance_sym, node)) ?? 0
-        raw as MirIntrinsic
+        MirIntrinsic.from_int(raw).unwrap()
 
     // `made` is the type the call produces (Sema just checked it).
     fn method_call_builtin(expr: i32, field: i32, made: i32) -> CallBuiltin:
@@ -44641,7 +44659,13 @@ impl Sema:
                     return 0
                 if arg_types.len() > 0:
                     let from_int_arg_ty = arg_types[0]
-                    if from_int_arg_ty != 0 and get_type_kind(resolve_alias(from_int_arg_ty as TypeId)) != TypeKind.TY_INT:
+                    // An integer read through a view (`kinds[i]`) is an integer:
+                    // the argument is an owned demand of a Copy value (§6.1).
+                    let from_int_arg = resolve_alias(from_int_arg_ty as TypeId)
+                    let from_int_viewed = if get_type_kind(from_int_arg) == TypeKind.TY_REF: get_type_d0(from_int_arg) else: 0
+                    if from_int_viewed != 0 and get_type_kind(resolve_alias(from_int_viewed as TypeId)) == TypeKind.TY_INT:
+                        record_contextual_copy_adjustment(ast.get_extra(extra_start), from_int_viewed, from_int_arg_ty)
+                    else if from_int_arg_ty != 0 and get_type_kind(from_int_arg) != TypeKind.TY_INT:
                         emit_error("from_int() argument must be an integer", ast.get_extra(extra_start))
                         return 0
                 // §4.4a: `Type.from_int(n)` is an `Option[Type]` —

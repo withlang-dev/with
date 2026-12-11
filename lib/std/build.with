@@ -3249,12 +3249,12 @@ impl WpCursor:
         DiagnosticSummary { severity, message, source }
 
     mut fn next_artifact() -> Artifact:
-        let kind = self.next_int() as ArtifactKind
+        let kind = ArtifactKind.from_int(self.next_int()).unwrap()
         let path = self.next_str()
         Artifact { kind, path }
 
     mut fn next_build_result() -> BuildResult:
-        let status = self.next_int() as BuildStatus
+        let status = BuildStatus.from_int(self.next_int()).unwrap()
         let rc = self.next_int()
         let workspace_name = self.next_str()
         let ac = self.next_int()
@@ -3269,7 +3269,7 @@ impl WpCursor:
 
     mut fn next_decl() -> DeclSummary:
         let version = self.next_int()
-        let kind = self.next_int() as DeclKind
+        let kind = DeclKind.from_int(self.next_int()).unwrap()
         let module_name = self.next_str()
         let name = self.next_str()
         let qualified_name = self.next_str()
@@ -3337,7 +3337,7 @@ fn wp_deserialize_message(text: &str) -> CompilerMessage:
     var c = WpCursor { text: with_str_clone_ref(text), pos: 0, ok: 1 }
     let tag = c.next_int()
     if tag == 0:
-        return CompilerMessage.Phase(c.next_int() as CompilerPhase)
+        return CompilerMessage.Phase(CompilerPhase.from_int(c.next_int()).unwrap())
     if tag == 1:
         return CompilerMessage.File(c.next_str())
     if tag == 2:
@@ -3624,15 +3624,15 @@ fn ws_state_load(id: i32) -> WsState:
     s.has_options = c.next_bool()
     s.options.source_path = c.next_str()
     s.options.output_path = c.next_str()
-    s.options.output_kind = c.next_int() as BuildOutputKind
+    s.options.output_kind = BuildOutputKind.from_int(c.next_int()).unwrap()
     s.options.opt_level = c.next_int()
     s.options.debug_info = c.next_bool()
     s.options.no_std = c.next_bool()
     s.options.alloc_mode = c.next_bool()
-    s.options.prelude_mode = c.next_int() as PreludeMode
-    s.options.overflow_mode = c.next_int() as OverflowMode
+    s.options.prelude_mode = PreludeMode.from_int(c.next_int()).unwrap()
+    s.options.overflow_mode = OverflowMode.from_int(c.next_int()).unwrap()
     s.options.deterministic = c.next_bool()
-    s.options.target = c.next_int() as BuildTarget
+    s.options.target = BuildTarget.from_int(c.next_int()).unwrap()
     s.options.include_paths = c.next_list()
     s.options.defines = c.next_list()
     s.options.link_libs = c.next_list()

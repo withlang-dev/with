@@ -1,0 +1,11 @@
+//! expect-stdout: true
+//! expect-stdout: false
+
+// `from_int` takes an integer read through a view: an element of a list is
+// one. It was refused with "from_int() argument must be an integer".
+enum Level: i32 { Low = 1, High = 2 }
+
+fn main:
+    let raw = [2, 7]
+    print(Level.from_int(raw[0]) == Some(Level.High))
+    print(Level.from_int(raw[1]).is_some())

@@ -1,0 +1,10 @@
+//! expect-error: cannot cast `i32` to the enum `Color`: `Color` declares no representation type, so no integer is one of its values
+
+// An enum with no representation type has no `from_int`; the error says so
+// and does not name a method that does not exist.
+enum Color { Red, Green, Blue }
+
+fn main:
+    let n: i32 = 1
+    let color = n as Color
+    print(color == Color.Green)

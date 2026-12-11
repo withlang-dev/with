@@ -1,0 +1,12 @@
+//! expect-error: cannot cast `i32` to the enum `Level`: write `Level.from_int(n)`
+
+// An integer is made into an enum with `from_int`, which is `None` for a
+// number that is no variant (§4.4a). `n as Level` was accepted and made a
+// `Level` that is none of its variants: a `match` on it panicked with
+// "reached unreachable code".
+enum Level: i32 { Low = 1, High = 2 }
+
+fn main:
+    let n: i32 = 99
+    let level = n as Level
+    print(level as i32)

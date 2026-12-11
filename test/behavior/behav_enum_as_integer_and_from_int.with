@@ -1,0 +1,17 @@
+//! expect-stdout: 2
+//! expect-stdout: true
+//! expect-stdout: false
+//! expect-stdout: 1
+
+// What stays: an enum's integer with `as`, an integer's enum with
+// `from_int`, and the identity cast of an enum to itself.
+enum Level: i32 { Low = 1, High = 2 }
+enum Color { Red, Green, Blue }
+
+fn same[T](v: T) -> T: v as T
+
+fn main:
+    print(Level.High as i32)
+    print(Level.from_int(2).is_some())
+    print(Level.from_int(99).is_some())
+    print(same(Color.Green) as i32)
