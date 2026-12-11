@@ -1,0 +1,6 @@
+//! expect-error: a comprehension takes no `else`: it yields the empty collection when no element is produced
+
+// §13.6: a comprehension has no `else`.
+fn main:
+    let xs = [x for x in 0..0 else 5]
+    print(xs.len())

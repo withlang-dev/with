@@ -1,0 +1,11 @@
+//! expect-error: `Values` cannot be implemented by hand for `Pair`
+
+// §4.4b: the compiler implements `Values` for every enum none of whose
+// variants carries a payload, and for nothing else.
+type Pair { a: i32, b: i32 }
+
+impl Values for Pair:
+    fn values() -> []Pair: []
+
+fn main:
+    print(Pair.values().len())

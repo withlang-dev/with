@@ -164,6 +164,13 @@ pub trait Error:
 pub trait Default:
     fn default() -> Self
 
+/// The declared variants of an enum whose variants carry no payload, in
+/// declaration order. The compiler implements it for every such enum; it is
+/// not implemented by hand (§4.4b). For an `@[flags]` enum these are the
+/// named flags, not every value of the type.
+pub trait Values:
+    fn values() -> []Self
+
 /// Cloning. Creates an independent copy of a value.
 pub trait Clone:
     fn clone(self: &Self) -> Self

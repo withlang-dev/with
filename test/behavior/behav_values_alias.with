@@ -1,0 +1,11 @@
+//! expect-stdout: 3 3
+
+// §4.4b: an alias of a type that implements `Values` is that type.
+enum Color { Red, Green, Blue }
+type Paint = Color
+type Coat = Paint
+
+fn main:
+    var n = 0
+    for c in Coat: n += 1
+    print(f"{n} {Paint.values().len()}")

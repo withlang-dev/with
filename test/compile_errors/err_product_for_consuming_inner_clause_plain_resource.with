@@ -1,0 +1,13 @@
+//! expect-check-fail: clause 2 (`n in ids(token)`) consumes `token`, and runs again for every element of clause 1; collect it before the loop, or iterate a view
+
+// §13.5e rule 4: the refusal covers every type that is not `Copy`. A
+// resource type whose fields are all plain bits has no destructor, and was
+// not caught before 266ed4d08.
+resource type Token { id: i32 }
+
+fn ids(t: Token) -> List[i32]: [t.id]
+
+fn main:
+    let token = Token { id: 7 }
+    for a in 0..2, n in ids(token):
+        print(a + n)

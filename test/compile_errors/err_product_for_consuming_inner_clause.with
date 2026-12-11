@@ -1,4 +1,4 @@
-//! expect-check-fail: use of moved value: `bag` is moved inside a loop and not reinitialized before the loop repeats
+//! expect-check-fail: clause 2 (`n in counts(bag)`) consumes `bag`, and runs again for every element of clause 1; collect it before the loop, or iterate a view
 
 // §13.5e: a clause other than the first is evaluated once for every element
 // of the clause before it. One whose iterable consumes a binding from

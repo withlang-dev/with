@@ -3951,6 +3951,26 @@ impl ComptimeEvaluator:
             extra_values.push(comptime_value_clone(payload_value))
         comptime_control_value(comptime_value_array(array_tid, arr_start, field_count))
 
+    // §4.4b: `false` then `true` for `bool`; an enum's variants in
+    // declaration order, each the value the run-time table holds (a
+    // representation enum's is its integer, as a cast to it gives).
+    mut fn eval_type_values_array(type_id: i32) -> ComptimeControl:
+        let resolved = sema.resolve_alias(type_id as TypeId) as i32
+        let is_bool = sema.get_type_kind(resolved as TypeId) == TypeKind.TY_BOOL
+        let count = if is_bool: 2 else: sema.type_reflection_variant_count(resolved)
+        let array_tid = sema.ensure_exact_type(TypeKind.TY_ARRAY, resolved, count, 0) as i32
+        let arr_start = extra_values.len()
+        if is_bool:
+            extra_values.push(comptime_value_bool(false))
+            extra_values.push(comptime_value_bool(true))
+        else:
+            for vi in 0..count:
+                if sema.enum_repr_type(resolved) != 0:
+                    extra_values.push(comptime_value_int(resolved, sema.type_reflection_variant_discriminant(resolved, vi)))
+                else:
+                    extra_values.push(comptime_value_enum(resolved, sema.type_reflection_variant_name(resolved, vi), 0, 0))
+        comptime_control_value(comptime_value_array(array_tid, arr_start, count))
+
     mut fn eval_type_variants_array(type_id: i32) -> ComptimeControl:
         let variant_count = sema.type_reflection_variant_count(type_id)
         let array_tid = sema.ensure_exact_type(TypeKind.TY_ARRAY, sema.ty_variant_info as i32, variant_count, 0) as i32
@@ -5110,6 +5130,11 @@ impl ComptimeEvaluator:
             if tk != TypeKind.TY_STRUCT and tk != TypeKind.TY_GENERIC_INST:
                 return fail(node, "type.fields() requires a struct type")
             return eval_type_fields_array(recv_type)
+        // §4.4b: the declared values of a type that implements `Values`.
+        if method == "values" and sema.type_implements_values(recv_type):
+            if arg_count != 0:
+                return fail(node, "type.values() takes no arguments")
+            return eval_type_values_array(recv_type)
         if method == "variants":
             if arg_count != 0:
                 return fail(node, "type.variants() takes no arguments")
@@ -7866,8 +7891,30 @@ impl ComptimeEvaluator:
         if base_signal.kind != ComptimeControlKind.CTL_VALUE:
             return base_signal
         let base = move base_signal.value
+        // The whole of an array or a list is that sequence (`table[..]`).
+        if (base.kind == ComptimeValueKind.CV_ARRAY or base.kind == ComptimeValueKind.CV_LIST) and ast.get_data1(node as NodeId) == 0 and ast.get_data2(node as NodeId) == 0:
+            return comptime_control_value(base)
+        // A part of an array is its elements from `start` to `end`.
+        if base.kind == ComptimeValueKind.CV_ARRAY:
+            var from: i64 = 0
+            if ast.get_data1(node as NodeId) != 0:
+                let s = eval_expr(ast.get_data1(node as NodeId))
+                if s.kind != ComptimeControlKind.CTL_VALUE: return s
+                if comptime_value_is_intlike(s.value) == false: return fail(node, "comptime slice start must be an integer")
+                from = comptime_value_intlike(s.value)
+            var to: i64 = base.extra_count
+            if ast.get_data2(node as NodeId) != 0:
+                let e = eval_expr(ast.get_data2(node as NodeId))
+                if e.kind != ComptimeControlKind.CTL_VALUE: return e
+                if comptime_value_is_intlike(e.value) == false: return fail(node, "comptime slice end must be an integer")
+                to = comptime_value_intlike(e.value)
+            if from < 0 or to > base.extra_count or from > to:
+                return fail(node, "comptime array slice out of bounds")
+            let elem = sema.get_type_d0(sema.resolve_alias(base.type_id as TypeId))
+            let part_ty = sema.ensure_exact_type(TypeKind.TY_ARRAY, elem, (to - from) as i32, 0) as i32
+            return comptime_control_value(comptime_value_array(part_ty, base.extra_start + from, to - from))
         if base.kind != ComptimeValueKind.CV_STR:
-            return fail(node, "comptime slicing is supported on str only")
+            return fail(node, "comptime slicing is supported on a str and on an array, and on the whole of a list (`xs[..]`)")
         var start: i64 = 0
         if ast.get_data1(node as NodeId) != 0:
             let s = eval_expr(ast.get_data1(node as NodeId))

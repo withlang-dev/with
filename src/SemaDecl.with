@@ -2254,7 +2254,22 @@ impl Sema:
             let twin_dot = parsed_text.rfind(".")
             pool_intern(parsed_text[twin_dot + 1..parsed_text.len()])
         let method_owner_sym = method_decl_owner_symbol(node, parsed_fn_name)
+        if method_owner_sym != 0 and parsed_text.ends_with(".values") and impl_owner_type_sym_for_decl(node) == 0:
+            declared_values_fns.insert(method_owner_sym, node)
         let method_base_sym = intern_method_decl_base_symbol(node, parsed_fn_name)
+        // A type's own function and a trait impl's method of one name were
+        // one symbol with two bodies, and failed inside the compiler
+        // ("body index map mismatch", "no finalized FnAbi signature").
+        if method_owner_sym != 0 and not is_local:
+            let impl_node = impl_node_for_method_decl(node)
+            let from_trait_impl = impl_node != 0 and ast.get_data2(impl_node as NodeId) != 0
+            let earlier = owner_method_origins.get(method_base_sym) ?? 0
+            if earlier != 0 and (earlier < 0) != from_trait_impl:
+                let impl_at = if from_trait_impl: impl_node else: impl_node_for_method_decl(0 - earlier)
+                let trait_text = pool_resolve(ast.get_data2(impl_at as NodeId))
+                emit_error(f"`{pool_resolve(method_base_sym)}` is declared by the type itself and by `impl {trait_text}` for it; a type has one function of a name: rename the type's own, or call the trait's through a bound (§11)", node)
+                return
+            if earlier == 0: owner_method_origins.insert(method_base_sym, if from_trait_impl: 0 - node else: node)
         var fn_name = method_base_sym
         var dispatch_fn_name: i32 = 0
         if method_owner_sym != 0 and method_decl_is_extension(node) != 0:
@@ -3840,6 +3855,11 @@ impl Sema:
         // carry its canonical trait_idx and identity symbol everywhere downstream.
         let visible_trait_idx = if is_lang_trait: -1 else: lookup_trait_visible(trait_sym)
         let resolved_trait_idx = if is_lang_trait: -1 else if visible_trait_idx >= 0: visible_trait_idx else: trait_by_precedence(trait_sym, current_module_path, false)
+        // §4.4b: `Values` is the compiler's to implement.
+        if trait_name == "Values" and resolved_trait_idx >= 0 and resolved_trait_idx == lookup_trait_for_tier(trait_sym, true):
+            rejected_impl_nodes.insert(node, 1)
+            emit_error(f"`Values` cannot be implemented by hand for `{pool_resolve(type_name)}`: the compiler implements it for every enum none of whose variants carries a payload and for `bool`, and for nothing else (§4.4b)", node)
+            return
         if resolved_trait_idx >= 0:
             impl_decl_trait_idxs.insert(node, resolved_trait_idx)
         let trait_key = if resolved_trait_idx >= 0: trait_identity_symbol(resolved_trait_idx) else: trait_sym

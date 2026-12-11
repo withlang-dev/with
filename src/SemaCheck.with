@@ -7256,6 +7256,19 @@ impl Sema:
 
     // A declaration's own body is no specialization's: facts recorded per
     // instance key it by 0 even when its check runs inside an instance's.
+    // §4.4b: `T.values()` is the compiler's for a type that implements
+    // `Values`; the type declares no function of that name of its own. (A
+    // method named `values` is called on a value and is not refused.)
+    // It is reported where the type's `values()` is used, at the declaration:
+    // a plain function is judged when reached (D104), and this one is
+    // never reached.
+    mut fn refuse_declared_values(tid: i32) -> bool:
+        let owner = get_type_name(resolve_alias(tid as TypeId))
+        let declared = declared_values_fns.get(owner) ?? 0
+        if declared == 0: return false
+        emit_error(f"`{type_name(tid)}` implements `Values`, so `{type_name(tid)}.values()` is provided by the compiler and cannot be declared; give this function another name (§4.4b)", declared)
+        true
+
     mut fn check_fn_body(node: i32):
         let fn_name = fn_decl_semantic_symbol(node, ast.get_data0(node as NodeId))
         let sig_idx = get_sig(fn_name)
@@ -7881,11 +7894,29 @@ impl Sema:
                             emit_error("goto would skip variable initialization", goto_node)
                         break
 
+    fn product_label_is_continued(label_node: i32) -> bool:
+        let labeled = if ast.kind(label_node as NodeId) == NodeKind.NK_LABEL: ast.get_data1(label_node as NodeId) else: label_node
+        if labeled == 0 or ast.product_clause_number(labeled) != 1: return false
+        var number = 2
+        var last = labeled
+        var next = ast.product_clause_node(labeled, number)
+        while next != 0:
+            last = next
+            number += 1
+            next = ast.product_clause_node(labeled, number)
+        let meta = ast.find_for_meta(last as NodeId)
+        meta >= 0 and last != labeled and ast.for_meta_label(meta) != 0
+
     mut fn emit_unused_label_warnings():
         for li in 0..fn_label_syms.len():
             if fn_label_used[li] != 0:
                 continue
             let node = fn_label_nodes[li]
+            // §13.5e: `continue 'l` on a product loop goes to its next
+            // combination, which is the last clause's loop. The parser gave
+            // that loop a label of its own for it, so the user's label is
+            // used though nothing names it any more.
+            if product_label_is_continued(node): continue
             let start = ast.get_start(node as NodeId)
             let end = ast.get_end(node as NodeId)
             let diag = Diagnostic.warn("unused label " ++ label_name(fn_label_syms[li]), Span { file: local_file_id, start, end })
@@ -16774,6 +16805,11 @@ impl Sema:
                 record_method_lowering(rhs_node, syms.contains, 1, node, ty_bool as i32, rhs_ty)
             typed_expr_types.insert(node, ty_bool as i32)
             return ty_bool as i32
+        // §4.4b: membership is tested in a value; a type name is none.
+        if expr_names_a_type(rhs_node):
+            let named = type_name(type_named_by_expr(rhs_node))
+            emit_error(f"`in` tests membership in a value, and `{named}` is a type; every `{named}` is one of its values, so there is nothing to test. For a subset write the values in a list (§4.4b)", node)
+            return 0
         let contains_sym = syms.contains
         let contains_trait_sym = pool_intern("Contains")
         if membership_has_contains(rhs_ty, contains_sym) == false:
@@ -18697,6 +18733,13 @@ impl Sema:
     // D144: plain bits — integers, floats, bool, pointers, structs of those:
     // a Copy type with no drop glue. A binding from a place of one takes the
     // value; any other binding from a place observes it.
+    // §13.5, §2.3: what binds as a view and moves when taken: everything
+    // that is not plain bits. Asking only "has it a destructor" copied a
+    // resource type whose fields are plain into a loop variable and into an
+    // array literal (the family of 266ed4d08).
+    mut fn not_plain_bits(ty: i32) -> bool:
+        ty != 0 and (is_copy(ty as TypeId) == 0 or type_needs_drop(ty) != 0)
+
     mut fn type_is_plain_bits(ty: i32) -> bool:
         ty != 0 and is_copy(ty as TypeId) != 0 and type_needs_drop(ty) == 0
 
@@ -19609,6 +19652,13 @@ impl Sema:
         // #3061: every local let, by the file it is in (`with fix-ceremony`
         // turns a `var` never rebound into a `let`).
         ceremony_let_paths.insert(node, ceremony_node_path(node))
+        // §4.4b: a type name is not a value. (A compile-time function's
+        // `type` parameter takes one, and is not a binding's initializer.)
+        if value != 0 and in_comptime_fn == 0 and expr_names_a_type(value):
+            let named = type_name(type_named_by_expr(value))
+            let values_note = if type_implements_values(type_named_by_expr(value)): f"; its values are `{named}.values()`" else: ""
+            emit_error(f"`{named}` is a type, not a value{values_note} (§4.4b)", value)
+            return 0
         if value != 0:
             var labeled_value = value
             if ast.kind(value as NodeId) == NodeKind.NK_LABEL:
@@ -23095,37 +23145,97 @@ impl Sema:
             let owner_name = ast.get_data0(owner as NodeId)
             if scope_binding_is_local(owner_name) or lookup_named_type_visible(owner_name) != 0: return true
             enum_tid = lookup_named_type_visible(ast.get_data1(iterable as NodeId))
+        else if kind == NodeKind.NK_INDEX or kind == NodeKind.NK_MULTI_INDEX:
+            // `Slot[i32]`: an instance of a generic type. An index into a
+            // value is a value.
+            if not receiver_names_type(iterable): return true
+            enum_tid = static_type_receiver_type(iterable)
         if enum_tid == 0: return true
         let resolved = resolve_alias(enum_tid as TypeId) as i32
-        if get_type_kind(resolved as TypeId) != TypeKind.TY_ENUM:
-            emit_error_with_help(f"`{type_name(resolved as TypeId)}` is a type, not a value to iterate", iterable, "only an enum none of whose variants carries a payload is iterable by name (§4.4b)")
+        // §4.4b: a type name is iterable when the type implements `Values`.
+        if not type_implements_values(resolved):
+            if type_reflection_variant_base(resolved) != 0:
+                for vi in 0..type_reflection_variant_count(resolved):
+                    if type_reflection_variant_payload_count(resolved, vi) != 0:
+                        emit_error(f"`{type_name(resolved as TypeId)}` does not implement `Values`: its variant `{pool_resolve(type_reflection_variant_name(resolved, vi))}` carries a payload, so the enum has no finite list of declared values (§4.4b)", iterable)
+                        return false
+            // A C header's enum is an integer type with constants (§16).
+            let written = if kind == NodeKind.NK_IDENT: ast.get_data0(iterable as NodeId) else if kind == NodeKind.NK_FIELD_ACCESS: ast.get_data1(iterable as NodeId) else: 0
+            if written != 0 and ci_syms.contains(written) and get_type_kind(resolved as TypeId) == TypeKind.TY_INT:
+                emit_error(f"`{pool_resolve(written)}` is a C type, an `{type_name(resolved as TypeId)}`; a C integer type does not implement `Values`, since any integer may be a value of it (§16)", iterable)
+                return false
+            emit_error(f"`{type_name(resolved as TypeId)}` is a type, not a value to iterate; a type name is iterable when the type implements `Values` (§4.4b)", iterable)
             return false
 
-        let variant_count = type_reflection_variant_count(resolved)
-        for vi in 0..variant_count:
-            if type_reflection_variant_payload_count(resolved, vi) != 0:
-                emit_error_with_help(f"`{type_name(resolved as TypeId)}` cannot be iterated: its variant `{pool_resolve(type_reflection_variant_name(resolved, vi))}` carries a payload, so the enum has no finite list of values", iterable, "only an enum none of whose variants carries a payload is iterable by name (§4.4b)")
-                return false
-
-        // The list of variants was built before the tree froze
-        // (AstPool.prepare_enum_iterables); the name's node becomes it.
-        let decl = type_decl_nodes_by_tid.get(resolved) ?? 0
-        let first = ast.enum_iter_alt_first(iterable, decl)
-        if first < 0:
-            // A type parameter that stands for an enum: the loop would need
-            // a bound that says "an enum without payloads", which does not
-            // exist yet.
-            if kind == NodeKind.NK_IDENT and ast.get_data0(iterable as NodeId) != get_type_name(resolved as TypeId):
-                emit_error_with_help(f"a type parameter cannot be iterated: `{pool_resolve(ast.get_data0(iterable as NodeId))}` is `{type_name(resolved as TypeId)}` only in this instantiation", iterable, "write the loop over the enum's own name, or pass the values in (§4.4b)")
-                return false
-            emit_error(f"BUG: no variant list was prepared for iterating `{type_name(resolved as TypeId)}` (§4.4b)", iterable)
+        // §4.4b: the loop is over `Name.values()`. The call was built before
+        // the tree froze (AstPool.prepare_enum_iterables); the name's node
+        // becomes it, the same call in every instantiation of a generic body.
+        if refuse_declared_values(resolved): return false
+        let call = ast.enum_iter_call(iterable)
+        if call == 0:
+            emit_error(f"BUG: no `values()` call was prepared for iterating `{type_name(resolved as TypeId)}` (§4.4b)", iterable)
             return false
-        ast.set_kind(iterable as NodeId, NodeKind.NK_ARRAY_LIT)
-        ast.set_data0(iterable as NodeId, first)
-        ast.set_data1(iterable as NodeId, ast.enum_iter_alt_count(iterable, decl))
-        ast.set_data2(iterable as NodeId, 0)
-        if ast.get_data1(iterable as NodeId) == 0: empty_enum_iterables.insert(iterable, resolved)
+        // A type parameter says what it requires of its type: the loop is
+        // part of the function's contract with its callers, so the bound is
+        // written (§11.2).
+        if kind == NodeKind.NK_IDENT and current_fn_type_param_lacks_bound(ast.get_data0(iterable as NodeId), pool_intern("Values")):
+            let param = pool_resolve(ast.get_data0(iterable as NodeId))
+            emit_error_with_help(f"the type parameter `{param}` is iterated, so it needs the bound `{param}: Values`", iterable, "`Values` is implemented by every enum none of whose variants carries a payload (§4.4b)")
+            return false
+        ast.set_kind(iterable as NodeId, NodeKind.NK_CALL)
+        ast.set_data0(iterable as NodeId, ast.get_data0(call as NodeId))
+        ast.set_data1(iterable as NodeId, ast.get_data1(call as NodeId))
+        ast.set_data2(iterable as NodeId, ast.get_data2(call as NodeId))
         true
+
+    // Whether `expr` is a bare name that denotes a type here: no binding of
+    // that name is in scope, and a type of that name is visible.
+    fn expr_names_a_type(expr: i32) -> bool:
+        if expr == 0 or ast.kind(expr as NodeId) != NodeKind.NK_IDENT: return false
+        let sym = ast.get_data0(expr as NodeId)
+        if scope_lookup(sym) != -1 or scope_name_map.contains(sym): return false
+        type_named_by_expr(expr) != 0
+
+    fn type_named_by_expr(expr: i32) -> i32:
+        let sym = ast.get_data0(expr as NodeId)
+        let prim = primitive_type_by_sym(sym)
+        if prim != 0: return prim
+        lookup_named_type_visible(sym)
+
+    // §4.4b: the types the compiler implements `Values` for: an enum none of
+    // whose variants carries a payload, generic or not, and `bool`.
+    fn type_implements_values(tid: i32) -> bool:
+        let resolved = resolve_alias(tid as TypeId)
+        if get_type_kind(resolved) == TypeKind.TY_BOOL: return true
+        if type_reflection_variant_base(resolved as i32) == 0: return false
+        for vi in 0..type_reflection_variant_count(resolved as i32):
+            if type_reflection_variant_payload_count(resolved as i32, vi) != 0: return false
+        true
+
+    // Whether `trait_sym` names std's `Values` from here, and not a trait of
+    // the program's own with that name.
+    fn trait_is_std_values(trait_sym: i32) -> bool:
+        if pool_resolve(trait_sym) != "Values": return false
+        let std_values = lookup_trait_for_tier(trait_sym, true)
+        if std_values < 0: return false
+        let visible = lookup_trait_visible(trait_sym)
+        visible < 0 or visible == std_values
+
+    // Whether `name` is a type parameter of the function being checked that
+    // does not declare the bound `trait_sym`.
+    fn current_fn_type_param_lacks_bound(name: i32, trait_sym: i32) -> bool:
+        if current_fn_decl_node <= 0: return false
+        let meta = ast.find_fn_meta(current_fn_decl_node as NodeId)
+        if meta < 0: return false
+        var pos = ast.fn_meta_tp_start(meta)
+        for _ in 0..ast.fn_meta_tp_count(meta):
+            let bound_count = ast.get_extra(pos + 1)
+            if ast.get_extra(pos) == name:
+                for bi in 0..bound_count:
+                    if ast.get_extra(pos + 2 + bi) == trait_sym: return false
+                return true
+            pos = pos + 2 + bound_count
+        false
 
     mut fn check_for(node: i32) -> i32:
         let binding = ast.get_data0(node as NodeId)
@@ -26407,8 +26517,6 @@ impl Sema:
         if target_ty == 0 and target_base == 0:
             target_base = syms.list
         if elem_count == 0:
-            if target_ty == 0 and expected_elem == 0 and empty_enum_iterables.contains(node):
-                expected_elem = empty_enum_iterables.get(node) ?? 0
             if target_ty == 0 and expected_elem != 0:
                 let empty_args: List[i32] = []
                 empty_args.push(expected_elem)
@@ -26457,12 +26565,12 @@ impl Sema:
             // consumed (use-after-move + drop-once), whatever collection the
             // literal builds: MIR moved it into a List too, and a later use
             // read the vacated local.
-            if ast.kind(elem as NodeId) == NodeKind.NK_IDENT and type_needs_drop(et as i32) != 0:
+            if ast.kind(elem as NodeId) == NodeKind.NK_IDENT and not_plain_bits(et as i32):
                 mark_moved_if_consumed(elem)
             // #1281: a field element (`[s.r]`, `[make().1]`) is an implicit
             // field move into ANY sequence target (§2.2, D32) — the base kept
             // its bytes and the element dropped once per copy.
-            else if d32_is_field_access(elem) and type_needs_drop(et as i32) != 0:
+            else if d32_is_field_access(elem) and not_plain_bits(et as i32):
                 mark_moved_if_consumed(elem)
 
         var elem_type = resolve_contextual_join(expected_elem, elem_nodes, elem_origins, elem_types, elem_roles, node, "sequence literal")
@@ -32264,7 +32372,7 @@ impl Sema:
             // consumed (use-after-move + drop-once), mirroring struct-literal fields.
             // Restricted to a plain identifier; projections are partial moves handled
             // elsewhere.
-            if (ast.kind(elem as NodeId) == NodeKind.NK_IDENT or d32_is_field_access(elem)) and type_needs_drop(et as i32) != 0:
+            if (ast.kind(elem as NodeId) == NodeKind.NK_IDENT or d32_is_field_access(elem)) and not_plain_bits(et as i32):
                 // #1281: `(s.r, 1)` / `(make().1, 1)` — a field element is an
                 // implicit field move (§2.2, D32), the same as a struct field.
                 mark_moved_if_consumed(elem)
@@ -38762,6 +38870,8 @@ impl Sema:
             return type_implements_trait(get_type_d0(resolved), trait_sym)
         if pool_resolve(trait_sym) == "IntoIter" and builtin_seq_implements_into_iter(resolved as i32):
             return true
+        if trait_is_std_values(trait_sym) and type_implements_values(resolved as i32):
+            return true
         if get_type_kind(resolved) == TypeKind.TY_REF:
             return select_trait_impl_for_ref(resolved as i32, trait_sym) != 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
@@ -38796,6 +38906,8 @@ impl Sema:
         if observing_trait_through_reference(resolved, trait_sym):
             return type_implements_trait_frozen(get_type_d0(resolved), trait_sym)
         if pool_resolve(trait_sym) == "IntoIter" and builtin_seq_implements_into_iter(resolved as i32):
+            return true
+        if trait_is_std_values(trait_sym) and type_implements_values(resolved as i32):
             return true
         if get_type_kind(resolved) == TypeKind.TY_REF:
             return select_trait_impl_for_ref_frozen(resolved as i32, trait_sym) != 0
@@ -44712,6 +44824,19 @@ impl Sema:
                 record_transparent_view_origins_from_nodes(node, static_payload_nodes)
             return mc_static_variant_ty
 
+        // §4.4b: `T.values()` on a type that implements `Values` is a slice
+        // of the type's declared values. The compiler is the implementer:
+        // there is no impl to find, so the call is answered here.
+        if static_receiver_type_is_known(expr) and pool_resolve(field) == "values" and type_implements_values(obj_type) and lookup_trait_for_tier(pool_intern("Values"), true) >= 0:
+            if refuse_declared_values(obj_type): return 0
+            if arg_count != 0:
+                emit_error(f"`{type_name(obj_type)}.values()` takes no arguments", node)
+                return 0
+            let values_ty = ensure_exact_type(TypeKind.TY_SLICE, resolve_alias(obj_type as TypeId) as i32, 0, 0) as i32
+            typed_expr_types.insert(node, values_ty)
+            call_builtins.insert(node, CallBuiltin.TypeValues as i32)
+            return values_ty
+
         if static_receiver_type_is_known(expr) and pool_resolve(field) == "from_int":
             let enum_resolved = resolve_alias(obj_type)
             // §4.4a (#1497): `from_int` exists only on an enum whose variants
@@ -46103,7 +46228,8 @@ impl Sema:
         // §17.2: the lists of fields and variants are compile-time values.
         if (field == syms.fields or field == syms.variants) and in_comptime_fn == 0:
             let method = pool_resolve(field)
-            emit_error_with_help(f"`{type_name(obj_type)}.{method}()` is a compile-time value and has no run-time form", node, f"iterate it with `comptime for`, or use it inside a `comptime` block or a `comptime fn` (§17.2)")
+            let values_note = if field == syms.variants and type_implements_values(obj_type): f"; for the values of `{type_name(obj_type)}` write `{type_name(obj_type)}.values()`" else: ""
+            emit_error_with_help(f"`{type_name(obj_type)}.{method}()` is a compile-time description and has no run-time form{values_note}", node, f"iterate it with `comptime for`, or use it inside a `comptime` block or a `comptime fn` (§17.2, §4.4b)")
             return -1
         if field == syms.fields:
             if arg_count != 0:
@@ -48467,7 +48593,7 @@ impl Sema:
     // D111, or a Drop-class value) binds as a view into the map's slot
     // (copying a Drop-class one would make a second owner, §2.3).
     mut fn traversal_binding_type(elem: i32) -> i32:
-        if type_needs_drop(elem) != 0:
+        if not_plain_bits(elem):
             return ensure_exact_type(TypeKind.TY_REF, elem, 0, 0) as i32
         elem
 
@@ -48497,7 +48623,7 @@ impl Sema:
             // array's strings under the caller (the second traversal read
             // freed memory).
             let seq_elem = get_type_d0(resolved)
-            if type_needs_drop(seq_elem) != 0:
+            if not_plain_bits(seq_elem):
                 return ensure_exact_type(TypeKind.TY_REF, seq_elem, 0, 0) as i32
             return seq_elem
         if tk == TypeKind.TY_REF:
@@ -48525,7 +48651,7 @@ impl Sema:
                 // §13: the implicit form borrows the collection. Copy-class
                 // elements bind by value; Drop-class elements bind as &T
                 // views (copying one would double-drop it).
-                if type_needs_drop(list_elem) != 0:
+                if not_plain_bits(list_elem):
                     return ensure_exact_type(TypeKind.TY_REF, list_elem, 0, 0) as i32
                 return list_elem
             if iter_sg == StdGeneric.HashMap and get_generic_inst_arg_count(resolved as i32) >= 2:
@@ -50195,7 +50321,7 @@ impl Sema:
                             // (D65: Sema decides, MIR lowers).
                             for_list_iter_recvs.insert(iterable, recv_node)
                             let list_elem = get_generic_inst_arg(recv_resolved as i32, 0)
-                            if type_needs_drop(list_elem) != 0 or callee_name == "iter_ref":
+                            if not_plain_bits(list_elem) or callee_name == "iter_ref":
                                 return ensure_exact_type(TypeKind.TY_REF, list_elem, 0, 0) as i32
                             return list_elem
         infer_for_element_type(iter_type)
@@ -50212,21 +50338,21 @@ impl Sema:
             if get_type_kind(seq_resolved) == TypeKind.TY_REF: seq_resolved = resolve_alias(get_type_d0(seq_resolved) as TypeId)
             if get_type_kind(seq_resolved) == TypeKind.TY_ARRAY or get_type_kind(seq_resolved) == TypeKind.TY_SLICE:
                 let seq_elem = get_type_d0(seq_resolved)
-                return type_needs_drop(seq_elem) != 0
+                return not_plain_bits(seq_elem)
             // A `&List[T]` / `&HashMap[K, V]` iterable (a borrowed parameter,
             // a match-bound payload) yields the same views as the owned
             // collection (#1297).
             if get_type_kind(seq_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_arg_count(seq_resolved as i32) > 0:
                 if pool_resolve(get_type_d0(seq_resolved)) == "List":
                     let bare_elem = get_generic_inst_arg(seq_resolved as i32, 0)
-                    if type_needs_drop(bare_elem) != 0:
+                    if not_plain_bits(bare_elem):
                         return true
                 // D44: a map's Drop-class keys and values bind as views too.
                 let seq_base = pool_resolve(get_type_d0(seq_resolved))
                 if (seq_base == "HashMap" or seq_base == "BTreeMap") and get_generic_inst_arg_count(seq_resolved as i32) >= 2:
                     for ai in 0..2:
                         let map_elem = get_generic_inst_arg(seq_resolved as i32, ai)
-                        if type_needs_drop(map_elem) != 0:
+                        if not_plain_bits(map_elem):
                             return true
         iter_of_self_call_receiver(iterable) != 0
 

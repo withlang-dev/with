@@ -1,0 +1,28 @@
+//! expect-stdout: ok
+
+// §4.4b: a program that never uses a type's `values()` pays nothing for
+// that type's table. A program with 100 unused payload-free enums is the
+// size of the same program without them, give or take the 16 bytes the
+// declarations themselves cost before this feature.
+use std.fs
+use pre_d_build_runner
+
+fn size_of_binary(ws: &str, name: &str) -> isize:
+    let built = p7_run_without_out_dir(ws, name, "build\0" ++ name ++ ".with\0-O1\0-o\0" ++ name ++ ".bin\0")
+    p7_assert_success(built, name)
+    read_bytes(p7_join(ws, name ++ ".bin")).unwrap().len()
+
+fn main:
+    let ws = p7_case_dir("values_unused_cost")
+    let _rm = remove_tree(ws)
+    var enums = ""
+    for i in 0..100:
+        enums = enums ++ f"enum Unused{i} {{ A{i}, B{i}, C{i}, D{i} }}\n"
+    let body = "fn main:\n    print(\"hello\")\n"
+    p7_write(ws, "without.with", body)
+    p7_write(ws, "with_enums.with", enums ++ body)
+    let without = size_of_binary(ws, "without")
+    let with_enums = size_of_binary(ws, "with_enums")
+    let extra = with_enums - without
+    if extra >= 0 and extra <= 16: print("ok")
+    else: print(f"100 unused enums cost {extra} bytes")

@@ -1,0 +1,16 @@
+//! expect-stdout: 9
+//! expect-stdout: 12
+
+// §13.5e rule 8: a plain-bits element is bound by value, the clause
+// observes its collection as it stood when the clause began, and the body
+// may change it. A later clause is evaluated again on each pass and sees
+// the change.
+fn main:
+    var xs = [1, 2, 3]
+    for x in xs, y in 0..2:
+        xs.push(x)
+    print(xs.len())
+    var ys = [1, 2, 3]
+    for x in 0..2, y in ys:
+        ys.push(y)
+    print(ys.len())

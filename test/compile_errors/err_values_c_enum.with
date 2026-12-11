@@ -1,0 +1,8 @@
+//! expect-check-fail: `Color` is a C type, an `i32`; a C integer type does not implement `Values`, since any integer may be a value of it
+
+// §4.4b, §16: a C header's enum is an integer type with constants, not a
+// With enum: any integer may be a value of it.
+use c_import("typedef enum Color { COLOR_RED = 0, COLOR_GREEN = 1 } Color;\n")
+
+fn main:
+    for c in Color: print(c as i32)

@@ -1,0 +1,10 @@
+//! expect-error: `do`-`while` takes no `else`; `else` after a loop belongs to `for`, where it runs when the body never ran
+
+// §13.5: `else` after a loop belongs to `for` alone.
+fn main:
+    var i = 0
+    do:
+        i += 1
+    while i < 0
+    else:
+        print("never")

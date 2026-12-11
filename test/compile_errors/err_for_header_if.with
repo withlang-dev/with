@@ -1,0 +1,8 @@
+//! expect-error: a `for` header takes no `if`; write the condition in the body
+
+// §13.5: a `for` header takes no filter, in a single loop or a product loop.
+fn main:
+    for x in 0..3, y in 0..3 if x < y:
+        print(x)
+    for x in 0..5 if x > 2:
+        print(x)

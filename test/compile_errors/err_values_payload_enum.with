@@ -1,4 +1,4 @@
-//! expect-check-fail: `Shape` cannot be iterated: its variant `Circle` carries a payload, so the enum has no finite list of values
+//! expect-check-fail: `Shape` does not implement `Values`: its variant `Circle` carries a payload, so the enum has no finite list of declared values
 
 // §4.4b: an enum with a payload variant has no finite list of values.
 enum Shape { Square | Circle(f64) | Dot }

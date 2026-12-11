@@ -449,6 +449,9 @@ enum CallBuiltin: i32:
     // D109 (#2131): `offsetof[T](field)`, the field's byte offset in T's
     // layout for the compilation target.
     OffsetOf = 23
+    // §4.4b: `T.values()` on a type that implements `Values`: a slice of
+    // the type's constant table of declared values.
+    TypeValues = 24
 
 impl Copy for CallBuiltin
 
@@ -1421,10 +1424,13 @@ type Sema {
     // what asks for it; 2 when nothing does, so the cast alone sets the
     // type of what it initializes), and the file each is written in.
     ceremony_len_casts: HashMap[i32, i32, Minted],
-    // §4.4b: the iterable of a loop over an enum with no variants -> that
-    // enum. Its list of values is the empty literal, whose element type
-    // nothing else would say.
-    empty_enum_iterables: HashMap[i32, i32, Minted],
+    // §4.4b: a type's name -> the declaration of a function `Type.values`
+    // written outside an impl. Refused where the type implements `Values`.
+    declared_values_fns: HashMap[i32, i32, Minted],
+    // `Owner.name` -> where the type itself declares it (the node) or a
+    // trait impl for the type does (minus the node). One name is one
+    // function on a type.
+    owner_method_origins: HashMap[i32, i32, Minted],
     ceremony_len_cast_paths: HashMap[i32, str, Minted],
     ceremony_rebound_lets: HashMap[i32, i32, Minted],
     ceremony_widening_casts: HashMap[i32, i32, Minted],   // a widening `as` under a demand of its target (node → its source expression)
@@ -3968,7 +3974,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
     let ceremony_let_paths: HashMap[i32, str, Minted] = [:]
     let ceremony_regex_u_paths: HashMap[i32, str, Minted] = [:]
     let ceremony_len_casts = sema_new_map_i32_i32()
-    let empty_enum_iterables = sema_new_map_i32_i32()
+    let declared_values_fns = sema_new_map_i32_i32()
+    let owner_method_origins = sema_new_map_i32_i32()
     let ceremony_len_cast_paths: HashMap[i32, str, Minted] = [:]
     let ceremony_rebound_lets = sema_new_map_i32_i32()
     let ceremony_widening_casts = sema_new_map_i32_i32()
@@ -4351,7 +4358,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         ceremony_let_paths,
         ceremony_regex_u_paths,
         ceremony_len_casts,
-        empty_enum_iterables,
+        declared_values_fns,
+        owner_method_origins,
         ceremony_len_cast_paths,
         ceremony_rebound_lets,
         ceremony_widening_casts,
@@ -10141,6 +10149,20 @@ impl Sema:
     mut fn emit_loop_carried_move_error(bind_idx: isize, loop_node: i32):
         let sym = bind_names[bind_idx]
         let name = with_str_clone_ref(pool_resolve(sym))
+        // §13.5e: a later clause of a product loop that consumes the binding
+        // runs again for every element of this clause.
+        let clause_no = ast.product_clause_number(loop_node)
+        if clause_no > 0:
+            var later_no = clause_no + 1
+            var later = ast.product_clause_node(loop_node, later_no)
+            while later != 0:
+                if expr_uses_symbol(ast.get_data1(later as NodeId), sym) != 0:
+                    let bound = if ast.for_binding_is_pattern(later as NodeId): "…" else: pool_resolve(ast.get_data0(later as NodeId))
+                    let source = render_expr(ast, pool, ast.get_data1(later as NodeId) as NodeId, 0)
+                    emit_error(f"clause {later_no} (`{bound} in {source}`) consumes `{name}`, and runs again for every element of clause {clause_no}; collect it before the loop, or iterate a view (§13.5e)", ast.get_data1(later as NodeId))
+                    return
+                later_no += 1
+                later = ast.product_clause_node(loop_node, later_no)
         emit_error_with_help("use of moved value: `" ++ name ++ "` is moved inside a loop and not reinitialized before the loop repeats", loop_node, "reinitialize `" ++ name ++ "` on every path before the loop repeats, or move it only on a path that exits the loop")
 
     // Allocate this loop's break-flag region in loop_break_flat (called by each loop

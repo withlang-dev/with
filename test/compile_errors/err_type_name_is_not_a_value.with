@@ -1,0 +1,9 @@
+//! expect-error: `Tier` is a type, not a value; its values are `Tier.values()`
+
+// §4.4b: a type name is not a value. It failed inside the compiler ("MIR
+// lowering failed") instead of giving a message.
+enum Tier { Free, Pro }
+
+fn main:
+    let x = Tier
+    print(1)

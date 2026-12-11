@@ -1,0 +1,10 @@
+//! expect-error: `Tier` implements `Values`, so `Tier.values()` is provided by the compiler and cannot be declared; give this function another name
+
+// §4.4b: a type that implements `Values` declares no function named
+// `values` of its own, so `for v in Tier` is always `Tier.values()`.
+enum Tier { Free, Pro }
+
+fn Tier.values() -> i32: 2
+
+fn main:
+    print(Tier.values())

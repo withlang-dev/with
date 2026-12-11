@@ -17133,7 +17133,7 @@ impl MirBuilder:
         if has_recorded_sig:
             return false
         let builtin = sema.call_builtin(node)
-        builtin == CallBuiltin.ScopeTrack or builtin == CallBuiltin.ScopeSpawn or builtin == CallBuiltin.ScopedJoin or builtin == CallBuiltin.EnumFromInt or builtin == CallBuiltin.AtomicNew
+        builtin == CallBuiltin.ScopeTrack or builtin == CallBuiltin.ScopeSpawn or builtin == CallBuiltin.ScopedJoin or builtin == CallBuiltin.EnumFromInt or builtin == CallBuiltin.TypeValues or builtin == CallBuiltin.AtomicNew
 
     // D6-spirit single decision point: every GENERIC_CALL contract
     // requirement flows through here (seven per-site decisions produced
@@ -18790,7 +18790,8 @@ impl MirBuilder:
                 if not sema.array_fill_counts.contains(node):
                     sema_phase_bug(f"BUG: array fill count was not resolved by Sema: node={node}")
                 elem_count = sema.array_fill_counts.get(node).unwrap()
-            let first_node = ast.get_extra(extra_start)
+            // An empty literal (`const NONE: [T; 0] = []`) has no first element.
+            let first_node = if elem_count > 0: ast.get_extra(extra_start) else: 0
             // The parser desugars a literal-count fill into N extras naming
             // one node; written elements are distinct nodes.
             var is_fill = fill_count_node != 0
