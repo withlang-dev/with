@@ -2173,6 +2173,12 @@ impl Codegen:
         let sema_ty = mir_operand_sema_type(body, operand_id)
         mir_sema_type_is_unsigned(sema_ty)
 
+    // The kind of a Sema type, through its aliases.
+    fn mir_sema_kind(sema_ty: i32) -> i32:
+        let resolved = mir_resolve_alias_at(sema_ty)
+        let kind = mir_type_kind_at(resolved)
+        if kind == 0 and resolved > 0: sema.get_type_kind(sema.resolve_alias(resolved as TypeId)) else: kind
+
     fn mir_sema_type_is_unsigned(sema_ty: i32) -> bool:
         if sema_ty <= 0: return false
         let resolved = mir_resolve_alias_at(sema_ty)
@@ -5288,6 +5294,16 @@ impl Codegen:
                 let cast_src_resolved = mir_resolve_alias_at(d2)
                 if mir_type_kind_at(cast_src_resolved) == TypeKind.TY_INT:
                     src_unsigned = mir_type_d1_at(cast_src_resolved) == 0
+            // §4.2.6: a number cast to a `bool` is whether it is not zero: a
+            // float zero and negative zero are false, and NaN is true. The
+            // cast kept the number's low bit, so 256 and 0.5 were false.
+            if d1 > 0 and d2 > 0 and cast_ty != 0 and mir_sema_kind(d1) == TypeKind.TY_BOOL and mir_sema_kind(d2) != TypeKind.TY_BOOL:
+                let num_ty = wl_type_of(val)
+                let num_kind = wl_get_type_kind(num_ty)
+                if num_kind == wl_float_type_kind() or num_kind == wl_double_type_kind():
+                    return coerce_int_ext(wl_build_fcmp(builder, wl_real_une(), val, wl_const_real(num_ty, 0.0)), cast_ty, true)
+                if num_kind == wl_integer_type_kind():
+                    return coerce_int_ext(wl_build_icmp(builder, wl_int_ne(), val, wl_const_int(num_ty, 0, 0)), cast_ty, true)
             if cast_ty != 0 and wl_type_of(val) != cast_ty:
                 let vk = wl_get_type_kind(wl_type_of(val))
                 let ck = wl_get_type_kind(cast_ty)
@@ -5325,10 +5341,13 @@ impl Codegen:
                     let wide = if src_unsigned or wl_get_int_type_width(wl_type_of(val)) >= 64: val else: wl_build_sext(builder, val, i64_ty)
                     let code = wl_build_insert_value(builder, wl_get_undef(cast_ty), wl_build_int_to_ptr(builder, wide, ptr_ty), 0)
                     return wl_build_insert_value(builder, code, wl_const_null(ptr_ty), 1)
-                // Int → Int: use zext for unsigned source OR unsigned target
+                // Int → Int (§4.2.6): the value's low bits in two's
+                // complement, so the source's sign decides how it widens.
+                // An unsigned target zero-extended a signed source: `-1 as
+                // i32 as u64` was 4294967295 at run time and all ones in a
+                // `const`.
                 if vk == wl_integer_type_kind() and ck == wl_integer_type_kind():
-                    let dst_unsigned = if d1 > 0: mir_sema_type_is_unsigned(d1) else: false
-                    return coerce_int_ext(val, cast_ty, src_unsigned or dst_unsigned)
+                    return coerce_int_ext(val, cast_ty, src_unsigned)
                 return coerce_value_to_type(val, cast_ty)
             return val
 

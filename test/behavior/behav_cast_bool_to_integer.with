@@ -1,0 +1,7 @@
+//! expect-stdout: 1 0 1 1
+
+// §4.2.6: a `bool` cast to an integer is 0 or 1, at every width.
+fn main:
+    let yes = true
+    let no = false
+    print(f"{yes as i32} {no as u8} {yes as u64} {yes as i8}")

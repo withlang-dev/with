@@ -7647,10 +7647,11 @@ impl ComptimeEvaluator:
                     return comptime_control_value(comptime_value_int_prov(target_type, trunc, -1, ComptimePoisonOp.POISON_NARROW_CAST))
                 return comptime_control_value(comptime_value_int_prov(target_type, trunc, pa, 0))
             return comptime_control_value(comptime_value_int(target_type, trunc))
-        // An integer constant names a `repr` enum's variant by value, and an
-        // enum value is its repr (`5 as BuildKind`, `kind as i32`).
-        if target_kind == TypeKind.TY_ENUM and is_int and sema.enum_repr_type(target as i32) != 0:
-            return comptime_control_value(comptime_value_int(target_type, comptime_value_intlike(value_signal.value)))
+        // A number is true when it is not zero; for a float that is every
+        // value but the two zeros, NaN included.
+        if target_kind == TypeKind.TY_BOOL and (is_int or is_float) and value_signal.value.kind != ComptimeValueKind.CV_BOOL:
+            let not_zero = if is_float: value_signal.value.real != 0.0 else: comptime_value_intlike(value_signal.value) != 0
+            return comptime_control_value(comptime_value_bool(not_zero))
         if target_kind == TypeKind.TY_INT and is_float:
             let bits = sema.get_type_d0(target)
             return comptime_control_value(comptime_value_int(target_type, comptime_float_to_int_saturating(value_signal.value.real, bits, sema.get_type_d1(target) == 0)))

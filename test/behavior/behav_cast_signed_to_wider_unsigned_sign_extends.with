@@ -1,0 +1,16 @@
+//! expect-stdout: 18446744073709551615 4294967295 65535 255
+//! expect-stdout: 18446744073709551615
+
+// §4.2.6: an integer cast takes the value and keeps its low bits in two's
+// complement, so a signed source sign-extends whatever the target's sign.
+// At run time a negative source cast to a wider unsigned type was
+// zero-extended: `-1 as i32 as u64` was 4294967295, while the same cast in a
+// `const` was right.
+const C: u64 = (-1 as i32) as u64
+
+fn main:
+    let a: i32 = -1
+    let b: i8 = -1
+    let c: u8 = 255
+    print(f"{a as u64} {b as u32} {b as u16} {c as u64}")
+    print(C)

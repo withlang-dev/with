@@ -1,0 +1,11 @@
+//! expect-stdout: 104 121
+
+// §4.2.6: a `str` casts to a raw pointer: the address of its first byte.
+// The bytes are not NUL-terminated, and the address is valid while the text
+// is.
+fn main:
+    let text = "hey"
+    let p = text as *const u8
+    let first = unsafe { *p }
+    let last = unsafe { *((p as usize + 2) as *const u8) }
+    print(f"{first} {last}")
