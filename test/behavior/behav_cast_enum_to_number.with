@@ -1,0 +1,20 @@
+//! expect-stdout: 2 2 2
+//! expect-stdout: 300 44 300
+//! expect-stdout: -1 255 18446744073709551615
+
+// §4.2.6: an enum none of whose variants carries a payload casts to an
+// integer: the variant's declared value, or its position from 0 where none
+// is declared. To a float it is that integer converted. A value that does
+// not fit the target converts as a number of the enum's representation type
+// does.
+enum Plain { A, B, C }
+enum Wide: u16 { Lo = 1, Hi = 300 }
+enum Neg: i32 { M = -1 }
+
+fn main:
+    let c = Plain.C
+    print(f"{c as i32} {c as u8} {c as f32}")
+    let hi = Wide.Hi
+    print(f"{hi as i64} {hi as u8} {hi as f64}")
+    let m = Neg.M
+    print(f"{m as i64} {m as u8} {m as u64}")

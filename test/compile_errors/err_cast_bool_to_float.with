@@ -1,0 +1,6 @@
+//! expect-error: cannot cast `bool` to `f64`: `as` has no conversion between them
+
+// §4.2.6: a `bool` casts to an integer and not to a float.
+fn main:
+    let yes = true
+    print(yes as f64)

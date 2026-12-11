@@ -1,0 +1,21 @@
+//! expect-stdout: false false true true true true false true
+//! expect-stdout: 1 0 1
+
+// §4.2.6: a number cast to a `bool` is whether it is not zero. A float zero
+// and negative zero are false, and NaN is true. The cast kept the number's
+// low bit: 256 and 0.5 were false.
+const BIG = 256 as bool
+const NONE = 0 as bool
+const HALF = 0.5 as bool
+
+fn main:
+    let zero = 0.0
+    let neg_zero = -0.0
+    let nan = zero / zero
+    let half = 0.5
+    let big = 256
+    let small: i8 = -1
+    let none = 0
+    let two: u64 = 2
+    print(f"{zero as bool} {neg_zero as bool} {nan as bool} {half as bool} {big as bool} {small as bool} {none as bool} {two as bool}")
+    print(f"{BIG as i32} {NONE as i32} {HALF as i32}")
