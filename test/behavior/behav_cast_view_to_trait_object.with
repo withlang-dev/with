@@ -1,0 +1,17 @@
+//! expect-stdout: 3
+
+// §4.2.6: a view of a value casts to a view of a trait object its type
+// implements.
+trait Shape:
+    fn area(self: &Self) -> i32
+
+type Circle { radius: i32 }
+
+impl Shape for Circle:
+    fn area() -> i32: self.radius
+
+fn show(s: &dyn Shape): print(s.area())
+
+fn main:
+    let c = Circle { radius: 3 }
+    show(&c as &dyn Shape)

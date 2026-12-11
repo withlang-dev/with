@@ -622,9 +622,10 @@ impl Sema:
         var from_kind = get_type_kind(from)
         if from == to or from_kind == TypeKind.TY_ERR or to_kind == TypeKind.TY_ERR or from_kind == TypeKind.TY_NEVER:
             return true
-        // A trait object's casts are the downcast's own rules (§11).
+        // A trait object is reached through a view (below), and is taken
+        // apart by `match` (§11), never by a cast.
         if from_kind == TypeKind.TY_TRAIT_OBJ or to_kind == TypeKind.TY_TRAIT_OBJ:
-            return true
+            return false
         // A place as its own address: `self as *mut T` where `self` is a `T`
         // (§16). The migrated C libraries take every receiver's address so.
         // A place as a view of itself (`x as &T`, §4.5) is the same borrow.
@@ -639,6 +640,13 @@ impl Sema:
             // `&x as *T` (§16), and a view relabeled as a view (§4.5).
             if to_kind == TypeKind.TY_PTR: return true
             if to_kind == TypeKind.TY_REF:
+                // A view of a value as a view of a trait object its type
+                // implements (§11). Any type was accepted here, and one
+                // that does not implement the trait had no vtable.
+                let viewed_to = resolve_alias(get_type_d0(to) as TypeId)
+                if get_type_kind(viewed_to) == TypeKind.TY_TRAIT_OBJ:
+                    let viewed_from = resolve_alias(get_type_d0(from) as TypeId)
+                    return viewed_from == viewed_to or type_implements_trait_frozen(viewed_from as i32, get_type_d0(viewed_to))
                 return cast_is_permitted(get_type_d0(from), get_type_d0(to))
             // Any other target is an owned demand of the viewed value.
             from = resolve_alias(distinct_underlying(get_type_d0(from)) as TypeId)
