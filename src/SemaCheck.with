@@ -648,6 +648,9 @@ impl Sema:
         let to_number = to_kind == TypeKind.TY_INT or to_kind == TypeKind.TY_FLOAT
         let to_fn = to_kind == TypeKind.TY_FN or to_kind == TypeKind.TY_EXTERN_FN
         if from_number and to_number: return true
+        // A number is true when it is not zero (D177); a header's translation
+        // writes C's `(bool)n` this way.
+        if to_kind == TypeKind.TY_BOOL and (from_kind == TypeKind.TY_INT or from_kind == TypeKind.TY_FLOAT or from_kind == TypeKind.TY_CONST_INT): return true
         if to_kind == TypeKind.TY_INT:
             // An enum's integer (§4.4a), a bit-packed value's backing
             // integer (§4.3), a pointer's or a function's address (§16),
