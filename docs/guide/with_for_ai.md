@@ -755,6 +755,37 @@ for Some(item) in optional_items:
     process(item)
 ```
 
+A header may list several clauses separated by commas. The loop runs every
+combination, the last clause fastest, and is one loop: `break` leaves all
+of it, `continue` goes to the next combination. A later clause may use an
+earlier clause's variable.
+
+```with
+for region in regions, tier in tiers:
+    run_case(region, tier)
+
+for i in 0..n, j in 0..i:
+    visit(i, j)
+```
+
+An enum whose variants carry no payload is iterable by its name, in
+declaration order. An enum with a payload variant is not.
+
+```with
+enum Tier { Free | Pro | Enterprise }
+
+for tier in Tier:
+    check(tier)
+```
+
+A comprehension takes the same clauses. Write the comma; a second `for`
+means the same and `with fmt` rewrites it.
+
+```with
+let cases = [(region, tier) for region in regions, tier in Tier]
+let pairs = [(i, j) for i in 0..n, j in 0..i if i + j > 2]
+```
+
 Pipelines:
 
 ```with

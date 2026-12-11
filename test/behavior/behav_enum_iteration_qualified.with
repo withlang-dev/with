@@ -1,0 +1,13 @@
+//! expect-stdout: 3
+//! expect-stdout: 3
+
+// §4.4b: a module-qualified enum name iterates as the bare name does.
+use enum_iter.billing
+
+fn main:
+    var n = 0
+    for t in billing.Tier:
+        n = n + 1
+    print(n)
+    let all = [t for t in billing.Tier]
+    print(all.len())

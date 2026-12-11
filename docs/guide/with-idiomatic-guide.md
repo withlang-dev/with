@@ -842,6 +842,44 @@ for item in items:
     process(item)
 ```
 
+**Use product clauses for every combination.** List the sources in one
+header. The last one varies fastest, and a later one may use an earlier
+one's variable.
+
+```
+// ✗ a level of indentation per source
+for region in regions:
+    for tier in tiers:
+        for retry in [false, true]:
+            run_case(region, tier, retry)
+
+// ✓ idiomatic: the shape of the matrix is the header
+for region in regions, tier in tiers, retry in [false, true]:
+    run_case(region, tier, retry)
+```
+
+A product loop is one loop: `break` leaves all of it and `continue` goes
+to the next combination. Nest the loops when an inner one needs its own
+`break`.
+
+**Iterate an enum by its name.** An enum whose variants carry no data is
+its own list of values, in declaration order.
+
+```
+enum Tier { Free | Pro | Enterprise }
+
+// ✗ a second copy of the declaration, to keep in step by hand
+for tier in [Tier.Free, Tier.Pro, Tier.Enterprise]:
+    check(tier)
+
+// ✓ idiomatic
+for tier in Tier:
+    check(tier)
+
+for region in regions, tier in Tier:
+    run_case(region, tier)
+```
+
 **Use comprehensions for transforms.**
 
 ```

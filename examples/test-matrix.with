@@ -1,0 +1,61 @@
+// A test matrix in one loop header.
+//
+// A `for` header lists several clauses and runs every combination, and an
+// enum whose variants carry no data is iterable by its name. Together a
+// configuration sweep is one loop whose shape is its header.
+//
+//     with run examples/test-matrix.with
+
+enum Tier { Free | Pro | Enterprise }
+
+enum Region { Eu | Us }
+
+fn seats(tier: Tier) -> i64:
+    match tier:
+        Tier.Free => 1
+        Tier.Pro => 10
+        Tier.Enterprise => 500
+
+fn region_name(region: Region) -> str:
+    match region:
+        Region.Eu => "eu"
+        Region.Us => "us"
+
+fn tier_name(tier: Tier) -> str:
+    match tier:
+        Tier.Free => "free"
+        Tier.Pro => "pro"
+        Tier.Enterprise => "enterprise"
+
+// A plan is offered when its seats fit the region's limit.
+fn offered(region: Region, tier: Tier, annual: bool) -> bool:
+    let limit = match region:
+        Region.Eu => 100
+        Region.Us => 1000
+    seats(tier) <= limit and (annual or seats(tier) < 500)
+
+fn main:
+    // Every combination, the last clause fastest.
+    var checked = 0
+    for region in Region, tier in Tier, annual in [false, true]:
+        checked = checked + 1
+        if offered(region, tier, annual):
+            let billing = if annual: "annual" else: "monthly"
+            print(f"{region_name(region)} {tier_name(tier)} {billing}")
+    print(f"{checked} combinations checked")
+
+    // The same clauses in a comprehension.
+    let offers = [(region, tier) for region in Region, tier in Tier if offered(region, tier, true)]
+    print(f"{offers.len()} annual offers")
+
+    // A later clause may use an earlier one's variable.
+    var pairs = 0
+    for i in 0..5, j in 0..i:
+        pairs = pairs + 1
+    print(f"{pairs} unordered pairs of 5")
+
+    // One loop: `break` leaves all of it.
+    for region in Region, tier in Tier:
+        if seats(tier) > 100:
+            print(f"first large plan: {region_name(region)} {tier_name(tier)}")
+            break

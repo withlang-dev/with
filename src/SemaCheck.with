@@ -23006,8 +23006,8 @@ impl Sema:
             let owner = ast.get_data0(iterable as NodeId)
             if ast.kind(owner as NodeId) != NodeKind.NK_IDENT: return true
             let owner_name = ast.get_data0(owner as NodeId)
-            if scope_name_map.contains(owner_name) or lookup_named_type_visible(owner_name) != 0: return true
-            enum_tid = resolve_type_level_arg_expr_frozen(iterable)
+            if scope_binding_is_local(owner_name) or lookup_named_type_visible(owner_name) != 0: return true
+            enum_tid = lookup_named_type_visible(ast.get_data1(iterable as NodeId))
         if enum_tid == 0: return true
         let resolved = resolve_alias(enum_tid as TypeId) as i32
         if get_type_kind(resolved as TypeId) != TypeKind.TY_ENUM:
