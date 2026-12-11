@@ -758,6 +758,15 @@ impl Sema:
                 let fn_name = ast.get_data0(decl)
                 if should_skip_trait_method(di, fn_name) == false:
                     collect_fn_decl(decl, is_local, di)
+                else:
+                    // The type has a method of this name of its own, so the
+                    // trait impl's was dropped here without a word and
+                    // failed later inside the compiler ("no finalized FnAbi
+                    // signature", "body index map mismatch").
+                    let owner_text = pool_resolve(method_decl_owner_key_symbol(decl, fn_name))
+                    let impl_at = impl_node_for_method_decl(decl)
+                    let trait_text = if impl_at != 0: pool_resolve(ast.get_data2(impl_at as NodeId)) else: "a trait"
+                    emit_error(f"`{owner_text}.{pool_resolve(method_decl_name_symbol(fn_name))}` is declared by the type itself and by `impl {trait_text}` for it; a type has one function of a name: rename the type's own, or call the trait's through a bound (§11)", decl)
             if kind == NodeKind.NK_EXTERN_FN:
                 collect_extern_fn(decl, is_local)
             if kind == NodeKind.NK_EXTERN_VAR:

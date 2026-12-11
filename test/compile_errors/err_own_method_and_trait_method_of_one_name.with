@@ -1,0 +1,21 @@
+//! expect-error: `Side.make` is declared by the type itself and by `impl Maker` for it; a type has one function of a name
+
+// The same rule for methods: a method in an `extend` block and a trait
+// impl's method of one name are refused at the declaration. They failed
+// inside the compiler ("declaration Side.make has no finalized FnAbi
+// signature"). The `extend` method has a symbol of its own, so the check
+// compares the owner and the bare name.
+trait Maker:
+    fn make(self: &Self) -> i32
+
+type Side { n: i32 }
+
+impl Maker for Side:
+    fn make() -> i32: 1
+
+extend Side:
+    fn make() -> i32: 2
+
+fn main:
+    let s = Side { n: 0 }
+    print(s.make())
