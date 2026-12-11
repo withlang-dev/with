@@ -235,32 +235,91 @@ you want for the Rust migrator.
 
 ---
 
-## The words, if every recommendation stands
+## Rulings (Eric, 2026-12-11)
 
-§4.2.6, replacing "Every other cast is unchanged":
+| # | Ruling |
+|---|---|
+| 1 | A. `ptr as Box[T]` requires `unsafe`. `box as *mut T` is refused as well: giving up a box is `into_raw()`, the one spelling. |
+| 2 | A. Both directions are casts. A `bool` to an integer is 0 or 1. A number to a `bool` is whether it is not zero; a float zero and negative zero are false and NaN is true. A `bool` does not cast to a float. |
+| 3 | A. An enum none of whose variants carries a payload casts to an integer, and to a float in one cast. |
+| 4 | A. A `str` casts to a raw pointer: the address of its first byte, not NUL-terminated, valid while the text is. |
+| 5 | C. `x as *mut T` and `x as &T` where `x` is a `T` are refused everywhere, generated files included. The header translator, the facade renderer and `with migrate` write `&raw mut x` and `&x`; the affected corpora are re-promoted once under this ruling (D112's third trigger), which is D281. |
+| 6 | A. #3898 is closed. |
+| 7 | `wg-la-test`, `repro-2774`, `fix-2134-linear-resource`, `i3100b` and `seed-bridge-20261023` are deleted. `d90-migrator-wip` is kept. |
+
+## The words, revised as ruled
+
+§4.2.6, replacing "Every other cast is unchanged". Every conversion in the
+list was run; where main disagreed with a sentence, the note under the text
+says so and the fix lands with the words.
 
 > **`as` performs these conversions and no others.** A cast between any
 > other two types is an error.
 >
-> 1. A number to a number, as above.
+> 1. A number to a number, as above. `c_char` is an integer type in this
+>    list (§16.1).
 > 2. A `bool` to an integer: 0 or 1. A number to a `bool`: whether it is
->    not zero.
+>    not zero. A float zero and negative zero are false; every other float
+>    is true, NaN included. A `bool` does not cast to a float.
 > 3. An enum none of whose variants carries a payload to an integer: the
 >    variant's declared value, or its position counted from 0 where none is
->    declared. To a float it is that integer converted.
+>    declared. A value that does not fit the target converts as item 1
+>    converts a number of the enum's representation type: its low bits are
+>    kept. To a float it is that integer converted, in one cast.
 > 4. A bit-packed value to its backing integer, and back (§4.3).
 > 5. A value into or out of its distinct type, and between two distinct
->    types over one representation (§4.5).
+>    types over one representation. A cast whose target is a view of the
+>    other type (`n as &str`, where `n` is a distinct type over `str`)
+>    borrows `n` and is that view (§4.5).
 > 6. Text to a type that implements `Parse` (§15.5); a `str` to `[]u8`
 >    (§15.2).
 > 7. A vector, lane by lane (§4.3d).
-> 8. Raw pointers (§16): a pointer to a pointer; a pointer or a function to
->    an integer and back; `&x` to a raw pointer; a `str` to a raw pointer,
->    the address of its bytes; a `Box[T]` to `*mut T`, which gives the cell
->    up. In `unsafe`: a pointer to `&T`, a pointer to a slice, a pointer or
->    an integer to a function type, and a pointer to `Box[T]`, which takes
->    the cell back as its one owner.
+> 8. A view of a value to a view of a trait object, where the value's type
+>    implements the trait (§11).
+> 9. Raw pointers (§16). In safe code: a raw pointer to a raw pointer; a
+>    raw pointer to an integer, and an integer to a raw pointer; a function
+>    to an integer, and a function to a raw pointer; a view (`&x`) to a raw
+>    pointer; a `str` to a raw pointer, which is the address of its first
+>    byte, is not NUL-terminated, and is valid while the text is. In
+>    `unsafe`: a raw pointer to a view (`p as &T`) or to a slice; a raw
+>    pointer, an integer, or a function of another signature to a function
+>    type; a raw pointer to `Box[T]`, which takes the cell back as its one
+>    owner. A cast to an `unsafe fn` type is safe: calling it is what
+>    requires `unsafe` (D198).
 >
-> A value does not cast to an enum (§4.4a: `from_int`), to a collection, a
-> tuple, an array or a struct. A cast written on a type parameter is held to
-> this list at each instantiation.
+> A value does not cast to its own address or to a view of itself: those
+> are written `&raw mut x`, `&raw const x` and `&x`. A `Box[T]` does not
+> cast to a raw pointer: `into_raw()` gives its cell up. A value does not
+> cast to an enum (§4.4a: `from_int`), to a collection, a tuple, an array or
+> a struct. A cast written on a type parameter is held to this list at each
+> instantiation.
+
+### Decided while writing, most doubtful first
+
+1. **Item 8 is new to the list.** `&c as &dyn Shape` is accepted and works
+   today, and nothing in the tree writes it: the conversion also happens
+   without `as` wherever a `&dyn Shape` is expected. I listed it because it
+   converts and is safe. The alternative is to refuse it and leave only the
+   implicit conversion. While checking it I found that `&n as &dyn Shape`
+   is accepted where `n`'s type does not implement `Shape`, and fails in
+   code generation ("missing vtable"); that is fixed either way.
+2. **Item 9, "a function to a raw pointer" and "an integer to a raw
+   pointer" are safe.** Both are what main does. Making a pointer asserts
+   nothing; reading through it is `unsafe`. Integer to function is the one
+   direction that is `unsafe`, because a function value is called without
+   `unsafe` (D198).
+3. **A slice does not cast to a pointer to its element.** The allow-list
+   already refuses `v as *const T`; `v.as_ptr()` is the spelling. Code
+   generation still has a case for the cast, which I will remove.
+4. **Item 3 says "its low bits are kept"** for an enum value that does not
+   fit. `enum Wide: u16 { Hi = 300 }`, `Wide.Hi as u8` is 44.
+
+### What main got wrong, found by running the list
+
+- `256 as bool`, `0.5 as bool` and NaN `as bool` are false: the cast keeps
+  the low bit. A number cast to `bool` is refused in a `const`.
+- A negative signed integer cast to a wider unsigned type is zero-extended
+  at run time: `let x: i32 = -1`, `x as u64` is 4294967295. The same cast
+  in a `const` is 18446744073709551615, which is what "takes `v`'s
+  mathematical value and keeps its low bits" says. The enum cast inherits
+  it: `enum Neg: i32 { M = -1 }`, `Neg.M as u64`.
