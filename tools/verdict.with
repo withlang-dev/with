@@ -70,6 +70,9 @@ for pi in 0..paths.len():
     for line in text.split("\n"):
         if line.starts_with("rc="): rc = line.slice(3, line.len()).trim().to_owned()
         if line.starts_with("BATTERY_DONE"): done = true
+        // The battery's own console output, captured by whoever ran it, ends
+        // `battery rc=0 wall=434s`. Without this a finished run read as OPEN.
+        if line.starts_with("battery rc="): rc = line.slice(11, line.len()).split(" ")[0].trim().to_owned()
         // A `with uat` log (out/battery/uat.log) has no rc line: its
         // summary (`uat: 13 scenarios: 10 pass, 2 skip, 1 FAIL`) closes it,
         // and each `uat: <name> ... FAIL step N` line names a red (#2521).
@@ -119,7 +122,7 @@ for pi in 0..paths.len():
                 continue
             li = li + 1
     if rc.len() == 0 and not done:
-        print(f"{path}: OPEN (still running; no rc line yet)" ++ (if reds.len() > 0: "; RED so far: " ++ reds.join(" ") else: ""))
+        print(f"{path}: OPEN (no rc line: still running, or not a log this tool closes; a battery's is out/battery/battery.log)" ++ (if reds.len() > 0: "; RED so far: " ++ reds.join(" ") else: ""))
         worst = 1
         continue
     let verdict = if reds.len() == 0 and (rc == "0" or rc.len() == 0): "green" else: "RED " ++ reds.join(" ")
