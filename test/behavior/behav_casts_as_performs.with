@@ -1,4 +1,4 @@
-//! expect-stdout: 44 3 2.0 -1
+//! expect-stdout: 44 3 2 -1
 //! expect-stdout: 1 0
 //! expect-stdout: 2 1
 //! expect-stdout: 5 hi
