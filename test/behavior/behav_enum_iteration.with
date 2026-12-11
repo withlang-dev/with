@@ -1,0 +1,72 @@
+//! expect-stdout: free pro ent
+//! expect-stdout: 2
+//! expect-stdout: 3
+//! expect-stdout: eu-free eu-pro eu-ent us-free us-pro us-ent
+//! expect-stdout: 6
+//! expect-stdout: 3
+//! expect-stdout: 3
+//! expect-stdout: 6
+
+// §4.4b: the name of an enum none of whose variants carries a payload is,
+// in the iterable position of a clause, the sequence of its values in
+// declaration order.
+enum Tier { Free | Pro | Enterprise }
+
+enum Code: u8 { Ok = 0 | NotFound = 4 }
+
+// An alias names the same enum.
+type Level = Tier
+
+// A compile-time function iterates an enum as any other does.
+comptime fn matrix_cells() -> i64:
+    var cells = 0
+    for a in 0..3, t in Tier:
+        if a == 2: break
+        cells = cells + 1
+    cells
+
+const CELLS = comptime matrix_cells()
+
+fn tier_name(t: Tier) -> str:
+    match t:
+        Tier.Free => "free"
+        Tier.Pro => "pro"
+        Tier.Enterprise => "ent"
+
+fn main:
+    var names = ""
+    for t in Tier:
+        names = names ++ tier_name(t) ++ " "
+    print(names.trim())
+
+    // A discriminant enum yields its variants, not the integers between.
+    var codes = 0
+    for c in Code:
+        codes = codes + 1
+    print(codes)
+
+    let all = [t for t in Tier]
+    print(all.len())
+
+    // With a product clause: a test matrix in one header.
+    var matrix = ""
+    for region in ["eu", "us"], t in Tier:
+        matrix = matrix ++ f"{region}-{tier_name(t)} "
+    print(matrix.trim())
+
+    let combos = [(r, t) for r in 0..2, t in Tier]
+    print(combos.len())
+
+    // A value named like nothing in particular still iterates as a value.
+    let tiers = [Tier.Pro, Tier.Free, Tier.Pro]
+    var listed = 0
+    for t in tiers:
+        listed = listed + 1
+    print(listed)
+
+    var levels = 0
+    for l in Level:
+        levels = levels + 1
+    print(levels)
+
+    print(CELLS)

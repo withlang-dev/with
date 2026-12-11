@@ -1,0 +1,7 @@
+//! expect-check-fail: shadowing is not allowed for 'a'
+
+// §13.5e: a clause's variables are in scope in later clauses, so two
+// clauses cannot bind one name (§29.8).
+fn main:
+    for a in 0..2, a in 0..2:
+        print(a)

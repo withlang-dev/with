@@ -753,6 +753,10 @@ type AstPoolState {
     // §13.6a: (for node, one-clause comprehension match) pairs; see
     // add_for_carrier_alt.
     for_carrier_alts: List[i32],
+    // §4.4b: (iterable node, enum declaration, first element, element count)
+    // for each clause iterable that names an enum; see
+    // prepare_enum_iterables.
+    enum_iter_alts: List[i32],
     block_meta: List[i32],
     must_use_type_nodes: List[i32],
     no_await_guard_type_nodes: List[i32],
@@ -969,6 +973,7 @@ fn AstPool.new -> AstPool:
             fn_param_pattern_meta: [],
             for_meta: [],
             for_carrier_alts: [],
+            enum_iter_alts: [],
             block_meta: [],
             must_use_type_nodes: [],
             no_await_guard_type_nodes: [],
@@ -1873,6 +1878,10 @@ impl AstPool:
     // The type a namespace-bound ident names (#1757), 0 when it names a
     // value or fn, or is no namespace access.
     fn namespace_bound_type(idx: NodeId) -> i32: state.namespace_bound_set.get(idx as i32) ?? 0
+
+    fn set_kind(idx: NodeId, val: i32):
+        let st = state
+        st.kinds[(idx as i32)] = val
 
     fn set_data0(idx: NodeId, val: i32):
         let st = state
@@ -2872,6 +2881,130 @@ impl AstPool:
         state.for_carrier_alt_map.insert(node as i32, alt as i32)
 
     fn for_carrier_alt(node: i32): state.for_carrier_alt_map.get(node) ?? 0
+
+    // §4.4b: the name of an enum without payloads, as the iterable of a `for`
+    // or comprehension clause, is the sequence of its values. Sema decides
+    // that, with the type and the scope in hand, after the tree is frozen; so
+    // the list of variants it would need is built here, before the freeze,
+    // for every clause iterable that is spelled like an enum's name. One the
+    // checker does not take is never read.
+    mut fn prepare_enum_iterables():
+        // Every enum declaration, by name: a name may be declared in more
+        // than one module, and Sema knows which one a use means.
+        let enums_by_name: HashMap[i32, List[i32], Minted] = [:]
+        for node in 0..node_count():
+            if kind(node as NodeId) != NodeKind.NK_TYPE_DECL: continue
+            let sub_kind = type_decl_sub_kind(get_data2(node as NodeId))
+            if sub_kind != TypeDeclKind.Enum and sub_kind != TypeDeclKind.DiscEnum: continue
+            let name = get_data0(node as NodeId)
+            var decls = enums_by_name.get(name) ?? []
+            decls.push(node)
+            enums_by_name.insert(name, decls)
+        if enums_by_name.len() == 0: return
+        // An alias of an enum names the same type, through any number of
+        // aliases: each pass adds the aliases of what the last one knew.
+        var grew = true
+        while grew:
+            grew = false
+            for node in 0..node_count():
+                if kind(node as NodeId) != NodeKind.NK_TYPE_DECL or type_decl_sub_kind(get_data2(node as NodeId)) != TypeDeclKind.Alias: continue
+                let alias = get_data0(node as NodeId)
+                let target = get_extra(get_data1(node as NodeId))
+                if enums_by_name.contains(alias) or target == 0 or kind(target as NodeId) != NodeKind.NK_TYPE_NAMED: continue
+                let target_name = get_data0(target as NodeId)
+                if not enums_by_name.contains(target_name): continue
+                enums_by_name.insert(alias, enums_by_name.get(target_name) ?? [])
+                grew = true
+
+        let iterables = []
+        for node in 0..node_count():
+            let k = kind(node as NodeId)
+            if k == NodeKind.NK_FOR:
+                iterables.push(get_data1(node as NodeId))
+            else if k == NodeKind.NK_ARRAY_COMPREHENSION:
+                for clause in 0..get_data2(node as NodeId):
+                    iterables.push(get_extra(get_data1(node as NodeId) + clause * 3 + 1))
+            else if k == NodeKind.NK_MAP_COMPREHENSION:
+                for clause in 0..get_data1(node as NodeId):
+                    iterables.push(get_extra(get_data0(node as NodeId) + 2 + clause * 3 + 1))
+
+        // This runs before the compile-time pass and again after it, and
+        // that pass may add clones to the same tree: what was prepared the
+        // first time is not prepared again.
+        let prepared: HashMap[i32, bool, Minted] = [:]
+        var done = 0
+        while done < state.enum_iter_alts.len():
+            prepared.insert(state.enum_iter_alts[done], true)
+            done = done + 4
+
+        for iterable in iterables:
+            if iterable == 0 or prepared.contains(iterable): continue
+            let k = kind(iterable as NodeId)
+            // `Tier`, or `billing.Tier`.
+            var name = 0
+            if k == NodeKind.NK_IDENT:
+                name = get_data0(iterable as NodeId)
+            else if k == NodeKind.NK_FIELD_ACCESS and kind(get_data0(iterable as NodeId) as NodeId) == NodeKind.NK_IDENT:
+                name = get_data1(iterable as NodeId)
+            if name == 0 or not enums_by_name.contains(name): continue
+            for decl in enums_by_name.get(name) ?? []:
+                let names = enum_decl_unit_variants(decl)
+                if names.len() == 0: continue
+                let start = get_start(iterable as NodeId)
+                let end = get_end(iterable as NodeId)
+                let elems = []
+                for variant in names:
+                    // Each element names the enum afresh: a node has one parent.
+                    let owner = if k == NodeKind.NK_IDENT: add_node(NodeKind.NK_IDENT, start, end, name, 0, 0)
+                    else: add_node(NodeKind.NK_FIELD_ACCESS, start, end, add_node(NodeKind.NK_IDENT, start, end, get_data0(get_data0(iterable as NodeId) as NodeId), 0, 0) as i32, name, 0)
+                    elems.push(add_node(NodeKind.NK_FIELD_ACCESS, start, end, owner as i32, variant, 0) as i32)
+                let first = extra_len()
+                var count = 0
+                for elem in elems:
+                    add_extra(elem)
+                    count = count + 1
+                state.enum_iter_alts.push(iterable)
+                state.enum_iter_alts.push(decl)
+                state.enum_iter_alts.push(first)
+                state.enum_iter_alts.push(count)
+
+    // The variant names of an enum declaration in declaration order, or none
+    // when a variant carries a payload.
+    fn enum_decl_unit_variants(decl: i32) -> List[i32]:
+        let disc = type_decl_sub_kind(get_data2(decl as NodeId)) == TypeDeclKind.DiscEnum
+        // A discriminant enum's list begins with its representation type,
+        // and each of its variants carries a discriminant after the name.
+        var pos = get_data1(decl as NodeId)
+        if disc: pos = pos + 1
+        let variant_count = get_extra(pos)
+        pos = pos + 1
+        let names = []
+        for _ in 0..variant_count:
+            names.push(get_extra(pos))
+            pos = pos + 1
+            if disc: pos = pos + 1
+            let payload_count = get_extra(pos)
+            if payload_count != 0: return []
+            pos = pos + 1
+        names
+
+    // The list prepared for `iterable` naming the enum declared at `decl`,
+    // as (first element, count); (-1, 0) when there is none.
+    fn enum_iter_alt_first(iterable: i32, decl: i32) -> i32:
+        var at = 0
+        while at < state.enum_iter_alts.len():
+            if state.enum_iter_alts[at] == iterable and state.enum_iter_alts[at + 1] == decl:
+                return state.enum_iter_alts[at + 2]
+            at = at + 4
+        -1
+
+    fn enum_iter_alt_count(iterable: i32, decl: i32) -> i32:
+        var at = 0
+        while at < state.enum_iter_alts.len():
+            if state.enum_iter_alts[at] == iterable and state.enum_iter_alts[at + 1] == decl:
+                return state.enum_iter_alts[at + 3]
+            at = at + 4
+        0
 
     // The one-clause reading of `for PAT in EXPR: BODY` (build_comprehension_match
     // over one clause, the yield form when BODY is exactly `yield E`), built

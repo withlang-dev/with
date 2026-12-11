@@ -1,5 +1,10 @@
 # Product Loops and Enum Iteration — Specification
 
+> **Implemented and archived, 2026-12-10** (D279). The specification is
+> §13.5e, §13.6 and §4.4b. Two things differ from the text below, both
+> recorded in D279: generic enum iteration over a type parameter is refused,
+> as open question 2 defers it, and a product loop takes no `else`.
+
 Feature proposal. Two coupled additions:
 
 - **Part A — product clauses.** A `for` header may list several

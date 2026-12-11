@@ -1483,6 +1483,35 @@ variant.
 
 **Casting:** `value as i32` extracts the underlying integer (identity cast).
 
+### 4.4b Iterating an Enum
+
+In the iterable position of a `for` clause or a comprehension clause, the
+name of an enum all of whose variants carry no payload, or of an alias of
+one, denotes the sequence of that enum's values:
+
+```
+enum Tier { Free | Pro | Enterprise }
+
+for t in Tier:
+    print(t)
+```
+
+1. The values come in declaration order. The element is the enum, by value.
+2. A discriminant enum (§4.4a) yields its variants, not the integers
+   between them.
+3. A binding of the same name is a value and is iterated as one. The rule
+   holds only in the iterable position. A type is not a value
+   anywhere else, and `x in Tier` is not a membership test.
+4. An enum with a payload variant there is an error naming the first such
+   variant. A type parameter there is an error. Any other type there is the
+   ordinary error for a type used as a value, with a note that an enum
+   without payloads may be iterated by name.
+
+**The order of an enum's variants is part of its interface.** Reordering
+the variants of a public enum changes what a loop over it yields, and
+adding a variant adds an iteration to every such loop, as it makes every
+`match` without a wildcard incomplete.
+
 ### 4.5 Distinct Types
 
 ```

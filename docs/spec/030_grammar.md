@@ -144,7 +144,8 @@ IF_STMT     := 'if' EXPR BODY { 'else' 'if' EXPR BODY } [ 'else' BODY ]
 MATCH_STMT  := 'match' EXPR BODY_ARMS
 MATCH_ARM   := PATTERN [ 'if' EXPR ] '=>' ARM_BODY
 ARM_BODY    := EXPR | NEWLINE INDENT STMT { NEWLINE STMT } DEDENT | BRACE_BODY
-FOR_STMT    := 'for' PATTERN 'in' EXPR BODY
+FOR_STMT    := 'for' FOR_CLAUSE { ',' FOR_CLAUSE } BODY
+FOR_CLAUSE  := PATTERN 'in' EXPR
 WHILE_STMT  := 'while' EXPR BODY
 DO_WHILE_STMT := 'do' BODY 'while' EXPR
 WITH_STMT   := 'with' EXPR 'as' [ 'mut' ] IDENT BODY

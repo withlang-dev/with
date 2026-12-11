@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.105
+# The With Programming Language — Specification v7.106
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,8 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.106:** D279 (Eric's ruling of 2026-12-10; the words are drafted from it and are his to amend). §13.5e (new): product clauses: a `for` header lists several clauses and runs every combination as the nested loops would, and is one loop to `break`, `continue` and a label. §13.6: a comprehension takes product clauses, a later one by a comma or a second `for` with one meaning; `with fmt` writes the comma. §4.4b (new): the name of an enum without payloads, or of an alias of one, is in the iterable position of a clause the sequence of its values in declaration order; the order of a public enum's variants is part of its interface. §30: `FOR_STMT` takes clauses. Implemented.
 
 **Changelog v7.105:** D278 (delegated under D237, 2026-12-10; Eric approved the direction the same day). §15.8: a regular expression matches characters, never bytes, because a `str` is UTF-8 (D274): `.` and a class match one whole character, `\w`, `\d`, `\s`, `\b` and case-insensitive matching follow Unicode with `(?a)` as the ASCII spelling, a match and the step past an empty match fall on character boundaries, and a start offset inside a character is a panic. The `u` flag is retired and refused, with a rewrite in `with fix-ceremony`. A match the engine abandons is a panic, never "no match". The paragraph no longer cites a document outside the specification.
 
