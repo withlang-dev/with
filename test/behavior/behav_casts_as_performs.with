@@ -1,0 +1,39 @@
+//! expect-stdout: 44 3 2.0 -1
+//! expect-stdout: 1 0
+//! expect-stdout: 2 1
+//! expect-stdout: 5 hi
+//! expect-stdout: 2 104
+//! expect-stdout: 42
+//! expect-stdout: true
+
+// §4.2.6: every conversion `as` performs, in one place.
+enum Level: i32 { Low = 1, High = 2 }
+enum Plain { A, B }
+type Meters = distinct i32
+type Name = distinct str
+
+fn main:
+    // Numbers.
+    let wide: i32 = 300
+    let f = 3.7
+    let small: i8 = -1
+    print(f"{wide as u8} {f as i32} {(2 as f64)} {small as i64}")
+    // A bool as 0 or 1.
+    print(f"{true as i32} {false as i32}")
+    // An enum's integer.
+    print(f"{Level.High as i32} {Plain.B as i32}")
+    // Into and out of a distinct type.
+    let m = 5 as Meters
+    let name = "hi" as Name
+    print(f"{m as i32} {name as str}")
+    // Text as its bytes.
+    let bytes = "hi" as []u8
+    print(f"{bytes.len()} {bytes[0]}")
+    // Text to a type that implements Parse.
+    print("42" as i32)
+    // A view's address, observed and rebuilt as a raw pointer.
+    let x = 9
+    let p = &x as *const i64
+    let addr = p as usize
+    let q = addr as *const i64
+    print(p == q)

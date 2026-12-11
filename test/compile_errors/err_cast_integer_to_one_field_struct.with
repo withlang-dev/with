@@ -1,0 +1,10 @@
+//! expect-error: cannot cast `i32` to `Wrapper`: `as` has no conversion between them
+
+// §4.2.6: `as` performs the conversions the specification names. This one
+// is none of them; it was accepted by the checker.
+type Wrapper { x: i32 }
+
+fn main:
+    let n: i32 = 7
+    let w = n as Wrapper
+    print(w.x)

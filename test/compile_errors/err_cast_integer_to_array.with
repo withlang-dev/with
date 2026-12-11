@@ -1,0 +1,8 @@
+//! expect-error: cannot cast `i32` to `[i32; 2]`: `as` has no conversion between them
+
+// §4.2.6: `as` performs the conversions the specification names. This one
+// is none of them; it was accepted by the checker.
+fn main:
+    let n: i32 = 7
+    let a = n as [i32; 2]
+    print(a[0])

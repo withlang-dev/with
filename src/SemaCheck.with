@@ -611,6 +611,50 @@ impl Sema:
             depth += 1
         t
 
+    // §4.2.6: the conversions `as` performs, between resolved types. The
+    // list is what is permitted; every other pair is refused. Text to a
+    // `Parse` type and the vector casts are decided before this is asked.
+    fn cast_is_permitted(src: i32, target: i32) -> bool:
+        // §4.5: a distinct type converts as its representation does.
+        let to = resolve_alias(distinct_underlying(target) as TypeId)
+        var from = resolve_alias(distinct_underlying(src) as TypeId)
+        let to_kind = get_type_kind(to)
+        var from_kind = get_type_kind(from)
+        if from == to or from_kind == TypeKind.TY_ERR or to_kind == TypeKind.TY_ERR or from_kind == TypeKind.TY_NEVER:
+            return true
+        // A trait object's casts are the downcast's own rules (§11).
+        if from_kind == TypeKind.TY_TRAIT_OBJ or to_kind == TypeKind.TY_TRAIT_OBJ:
+            return true
+        if from_kind == TypeKind.TY_REF:
+            // `&x as *T` (§16), and a view relabeled as a view (§4.5).
+            if to_kind == TypeKind.TY_PTR: return true
+            if to_kind == TypeKind.TY_REF:
+                return cast_is_permitted(get_type_d0(from), get_type_d0(to))
+            // Any other target is an owned demand of the viewed value.
+            from = resolve_alias(distinct_underlying(get_type_d0(from)) as TypeId)
+            from_kind = get_type_kind(from)
+            if from == to: return true
+        let from_number = from_kind == TypeKind.TY_INT or from_kind == TypeKind.TY_FLOAT or from_kind == TypeKind.TY_CONST_INT
+        let to_number = to_kind == TypeKind.TY_INT or to_kind == TypeKind.TY_FLOAT
+        let to_fn = to_kind == TypeKind.TY_FN or to_kind == TypeKind.TY_EXTERN_FN
+        if from_number and to_number: return true
+        if to_kind == TypeKind.TY_INT:
+            // An enum's integer (§4.4a), a bit-packed value's backing
+            // integer (§4.3), a pointer's or a function's address (§16),
+            // and `bool` as 0 or 1.
+            return from_kind == TypeKind.TY_ENUM or from_kind == TypeKind.TY_BOOL or from_kind == TypeKind.TY_PTR or from_kind == TypeKind.TY_FN or from_kind == TypeKind.TY_EXTERN_FN or bitpacked_types.contains(from as i32)
+        if from_kind == TypeKind.TY_INT:
+            return to_kind == TypeKind.TY_PTR or to_fn or bitpacked_types.contains(to as i32)
+        if from_kind == TypeKind.TY_STR:
+            // Text as its bytes (§15.2), and as the address of them (§16).
+            if to_kind == TypeKind.TY_SLICE: return resolve_alias(get_type_d0(to) as TypeId) == ty_u8
+            return to_kind == TypeKind.TY_PTR
+        if from_kind == TypeKind.TY_PTR:
+            return to_kind == TypeKind.TY_PTR or to_kind == TypeKind.TY_REF or to_kind == TypeKind.TY_SLICE or to_fn
+        if from_kind == TypeKind.TY_FN or from_kind == TypeKind.TY_EXTERN_FN:
+            return to_kind == TypeKind.TY_PTR or to_fn
+        false
+
     // §4.5 (D75): a cast from `src` to `target` relabels the value — into or
     // out of a distinct type, between two distinct types over one
     // representation, or to the same type — so the result is the source
@@ -13462,6 +13506,13 @@ impl Sema:
                 if (cast_kind == TypeKind.TY_FN or cast_kind == TypeKind.TY_EXTERN_FN) and src_resolved != cast_resolved and not fn_type_is_unsafe(cast_resolved as i32) and not current_file_is_generated("<c_import ") and (src_kind == TypeKind.TY_INT or src_kind == TypeKind.TY_PTR or src_kind == TypeKind.TY_FN or src_kind == TypeKind.TY_EXTERN_FN):
                     if require_unsafe_operation(f"conversion of `{type_name(src_tid as i32)}` to the function type `{type_name(cast_tid as i32)}` requires unsafe context: the result is called without `unsafe`", node) == false:
                         return 0 as TypeId
+                // §4.2.6: `as` performs the conversions the specification
+                // names, and nothing else. The check was a list of casts to
+                // refuse, so whatever nobody had thought of was accepted:
+                // `n as List[i32]` and `n as str` built and ran.
+                if not cast_is_permitted(src_resolved as i32, cast_resolved as i32):
+                    emit_error_with_help(f"cannot cast `{type_name(src_tid as i32)}` to `{type_name(cast_tid as i32)}`: `as` has no conversion between them", node, "`as` converts between numbers, text to a type that implements `Parse`, a value into or out of its distinct type, an enum or a `bool` to an integer, and raw pointers (§4.2.6)")
+                    return 0 as TypeId
                 let cast_result = classify_cast_ownership(node, src_node, src_tid as i32, cast_tid as i32)
                 if cast_result != cast_tid as i32:
                     typed_expr_types.insert(node, cast_result)
