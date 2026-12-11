@@ -2182,6 +2182,13 @@ fn build_runner_link_root(root: &str) -> str:
     for i in 0..dirs.len():
         let dir = resolve_join(root, dirs[i])
         if with_fs_file_exists(dir ++ "/cimport_stubs.o") == 0: continue
+        // out/bootstrap-lib is written by several targets, and
+        // `prepare-bootstrap-link-root` stamps it when the last has. Without
+        // the stamp the directory is still being filled: in a fresh
+        // worktree the runner was linked the moment cimport_stubs.o
+        // appeared, against a directory missing std's objects, and the
+        // first build failed ("undefined symbol … std_process").
+        if dirs[i] == "out/bootstrap-lib" and with_fs_file_exists(dir ++ "/.prepared-link-root") == 0: continue
         // The link's own test for a root it is named (#1899). build.with does
         // not link the LLVM/Clang bridges, so any runtime root of this
         // generation (including one matching this compiler's embedded runtime
