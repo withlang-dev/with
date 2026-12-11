@@ -1,5 +1,10 @@
 # Product Loops and Enum Iteration — Specification
 
+> **Implemented and archived, 2026-12-11** (D280; #3900, #3912). The
+> specification's words are §4.4b, §13.5, §13.5e, §13.6 and §30 of spec
+> v7.107. One line is not built: what `--expand` prints (B.13), because that
+> tool does not exist; it is recorded for `017-concise-oneliners.md`.
+
 Two coupled features: a `for` header that lists several clauses and runs
 every combination, and a trait, `Values`, through which a type's declared
 values are a sequence a loop can run over.

@@ -1,7 +1,7 @@
 # D280 — `Values`, and the product-loop specification completed
 
 - **Date:** 2026-12-11
-- **Status:** Ruled by Eric in review of `docs/proposals/017-product-loops-and-enum-iteration.md` ("approved with three changes"), and built under the D275 protocol. The specification's words (§4.4b, §13.5, §13.5e, §13.6, §30) are drafted from that document and are his to amend.
+- **Status:** Ruled by Eric in review of `docs/completed/product-loops-and-enum-iteration.md` ("approved with three changes"), and built under the D275 protocol. The specification's words (§4.4b, §13.5, §13.5e, §13.6, §30) are drafted from that document and are his to amend.
 - **Amends:** §4.4b, §13.5, §13.5e, §13.6, §30. Replaces D279's mechanism for iterating an enum.
 
 ## Decision
