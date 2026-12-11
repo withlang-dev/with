@@ -47,8 +47,11 @@ Match the surrounding code and the mission at the character level:
   parameter, or a returned value is). A file full of the legacy idiom is a
   backlog to burn down; a mechanical class of it is a `with -p` or Lexer-based
   rewrite, not N hand edits.
-- **Only a change to the pinned upstream version permits re-migration
-  and re-promotion (D282).** This includes test programs and scratch runs.
+- **Only a human-directed change to the named engine's pinned upstream
+  version permits re-migration and re-promotion (D282).** Confirm that
+  specific old and new revision against the human's change before acting.
+  A version mismatch alone proves no authorization. Never invent a pin
+  bump. This includes test programs, smoke checks and scratch runs.
   A language ruling, a migrator fix, a local input change or a stale stamp
   never moves a corpus. Test new output on focused fixtures. Reuse the
   compiled `.wo` even if today's compiler rejects its original source.

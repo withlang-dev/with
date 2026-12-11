@@ -30,8 +30,7 @@ make the build fall back to corpus source.
 D282 applies to every host and tier, including bootstrap, CI and release.
 Use the existing verified corpus bundles. A cold store, a compiler change
 or a failed source check never authorizes a fleet rebuild or a migration.
-Only a human-directed change to one upstream version authorizes a
-migration of that corpus.
+Only a human's explicit pin change permits re-migration of that corpus.
 
 ```
 with build              # full build (seed → stage1 → stage2 → final)
