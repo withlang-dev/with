@@ -1986,7 +1986,7 @@ fn facade_render_resource(pool: &AstPool, intern: &InternPool, ci: &List[i32], i
         let ac_close_p0 = facade_render_unalias(pool, intern, facade_render_param_type(pool, intern, ac_close_decl, 0))
         let ac_close_cb_ty = facade_render_callback_raw_type(facade_render_unalias(pool, intern, facade_render_param_type(pool, intern, ac_close_decl, 1)))
         let ac_check_p0 = facade_render_unalias(pool, intern, facade_render_param_type(pool, intern, ac_check_decl, 0))
-        out = out ++ "impl Drop for " ++ name ++ ":\n    move fn drop():\n        if self.live:\n            let facade_h = self.repr\n            if unsafe { " ++ ac_check_name ++ "(facade_h as " ++ ac_check_p0 ++ ") } == 0:\n                let facade_free_cb: " ++ ac_close_cb_ty ++ " = facade_p => { let facade_b = (facade_p as *mut " ++ repr_text ++ ") as Box[" ++ repr_text ++ "]; drop(facade_b) }\n                unsafe { " ++ ac_close_name ++ "(facade_h as " ++ ac_close_p0 ++ ", facade_free_cb) }\n            else:\n                let facade_b = facade_h as Box[" ++ repr_text ++ "]\n                drop(facade_b)\n"
+        out = out ++ "impl Drop for " ++ name ++ ":\n    move fn drop():\n        if self.live:\n            let facade_h = self.repr\n            if unsafe { " ++ ac_check_name ++ "(facade_h as " ++ ac_check_p0 ++ ") } == 0:\n                let facade_free_cb: " ++ ac_close_cb_ty ++ " = facade_p => { let facade_b = unsafe { (facade_p as *mut " ++ repr_text ++ ") as Box[" ++ repr_text ++ "] }; drop(facade_b) }\n                unsafe { " ++ ac_close_name ++ "(facade_h as " ++ ac_close_p0 ++ ", facade_free_cb) }\n            else:\n                let facade_b = unsafe { facade_h as Box[" ++ repr_text ++ "] }\n                drop(facade_b)\n"
     else if drop_fn != 0 or global_drop.len() > 0:
         let drop_call = if parent_drop_call.len() > 0: parent_drop_call else: facade_render_drop_call(pool, intern, name, drop_fn, drop_global, repr_text, "self.repr", pinned, "            ")
         // `abandon <fn>` (§16.2b.9): the `callbacks none` abandonment path
@@ -2671,7 +2671,7 @@ fn facade_render_init(pool: &AstPool, intern: &InternPool, name: &str, repr_text
         return out ++ " -> (" ++ status_type ++ ", " ++ name ++ "):\n    var " ++ repr ++ " = " ++ storage ++ "\n" ++ pro ++ "    let " ++ status ++ " = " ++ call ++ "\n    (" ++ status ++ ", " ++ made ++ ")\n"
     let err = if shared.len() > 0: shared else: facade_render_error_name(name)
     let failed_args = if shared_message: status ++ ", \"\"" else: status
-    let fail_free = if is_async_close: "        let facade_fb = " ++ repr ++ " as Box[" ++ repr_text ++ "]\n        drop(facade_fb)\n" else: ""
+    let fail_free = if is_async_close: "        let facade_fb = unsafe { " ++ repr ++ " as Box[" ++ repr_text ++ "] }\n        drop(facade_fb)\n" else: ""
     if is_async_close:
         return out ++ " -> Result[" ++ facade_render_ok_type(intern, ok_syms, status_type, name) ++ ", " ++ err ++ "]:\n    let " ++ repr ++ "_box = Box.new(" ++ repr_text ++ ".zeroed())\n    let " ++ repr ++ ": *mut " ++ repr_text ++ " = " ++ repr ++ "_box.into_raw()\n" ++ pro ++ "    let " ++ status ++ " = " ++ call ++ "\n    if " ++ facade_render_not_ok(intern, ok_syms, status) ++ ":\n" ++ fail_free ++ "        return Err(" ++ err ++ ".Failed(" ++ failed_args ++ "))\n    Ok(" ++ facade_render_ok_value(intern, ok_syms, status, made) ++ ")\n"
     out ++ " -> Result[" ++ facade_render_ok_type(intern, ok_syms, status_type, name) ++ ", " ++ err ++ "]:\n    var " ++ repr ++ " = " ++ storage ++ "\n" ++ pro ++ "    let " ++ status ++ " = " ++ call ++ "\n    if " ++ facade_render_not_ok(intern, ok_syms, status) ++ ": return Err(" ++ err ++ ".Failed(" ++ failed_args ++ "))\n    Ok(" ++ facade_render_ok_value(intern, ok_syms, status, made) ++ ")\n"
@@ -2712,7 +2712,7 @@ fn facade_render_init_on(pool: &AstPool, intern: &InternPool, ci: &List[i32], na
     let failed_args = if shared_message: "facade_st, \"\"" else: "facade_st"
     let call_args = if at == 0: "facade_repr, " ++ pname ++ ".repr" else: pname ++ ".repr, facade_repr"
     let made = name ++ " { " ++ facade_render_slot_field(deps, 0) ++ ": None, " ++ keep_init ++ "repr: facade_repr, live: true }"
-    "fn " ++ name ++ "." ++ iname ++ "_on[Origin](" ++ pname ++ ": &" ++ bparent ++ "[Origin]) -> Result[" ++ facade_render_ok_type(intern, ok_syms, status_type, name) ++ ", " ++ err ++ "]:\n    let facade_box = Box.new(" ++ repr_text ++ ".zeroed())\n    let facade_repr: *mut " ++ repr_text ++ " = facade_box.into_raw()\n    let facade_st = " ++ facade_render_call(pool, intern, init_fn, call_args) ++ "\n    if " ++ facade_render_not_ok(intern, ok_syms, "facade_st") ++ ":\n        let facade_fb = facade_repr as Box[" ++ repr_text ++ "]\n        drop(facade_fb)\n        return Err(" ++ err ++ ".Failed(" ++ failed_args ++ "))\n    Ok(" ++ facade_render_ok_value(intern, ok_syms, "facade_st", made) ++ ")\n"
+    "fn " ++ name ++ "." ++ iname ++ "_on[Origin](" ++ pname ++ ": &" ++ bparent ++ "[Origin]) -> Result[" ++ facade_render_ok_type(intern, ok_syms, status_type, name) ++ ", " ++ err ++ "]:\n    let facade_box = Box.new(" ++ repr_text ++ ".zeroed())\n    let facade_repr: *mut " ++ repr_text ++ " = facade_box.into_raw()\n    let facade_st = " ++ facade_render_call(pool, intern, init_fn, call_args) ++ "\n    if " ++ facade_render_not_ok(intern, ok_syms, "facade_st") ++ ":\n        let facade_fb = unsafe { facade_repr as Box[" ++ repr_text ++ "] }\n        drop(facade_fb)\n        return Err(" ++ err ++ ".Failed(" ++ failed_args ++ "))\n    Ok(" ++ facade_render_ok_value(intern, ok_syms, "facade_st", made) ++ ")\n"
 
 // D255: `read_pair alloc param A via <buf_init> read param R via <set_fn>, <get_fn>`
 // rendered on an async-close handle resource (`Tcp.read_start`). Consumes the
@@ -2780,8 +2780,8 @@ fn facade_render_read_pair_methods(pool: &AstPool, intern: &InternPool, ci: &Lis
         var body = "    move fn " ++ mname ++ "(alloc_cb: " ++ alloc_cb_ty ++ ", read_cb: " ++ read_cb_ty ++ ")" ++ ret ++ ":\n"
         body = body ++ "        let facade_raw = self.repr\n"
         body = body ++ "        self.live = false\n"
-        body = body ++ "        let facade_fh: extern \"C\" fn(*mut c_void) -> Unit = facade_q => { let facade_b = (facade_q as *mut " ++ repr_text ++ ") as Box[" ++ repr_text ++ "]; drop(facade_b) }\n"
-        body = body ++ "        let facade_fi: extern \"C\" fn(*mut c_void) -> Unit = facade_q => { let facade_b = (facade_q as *mut " ++ inner_ty ++ ") as Box[" ++ inner_ty ++ "]; drop(facade_b) }\n"
+        body = body ++ "        let facade_fh: extern \"C\" fn(*mut c_void) -> Unit = facade_q => { let facade_b = unsafe { (facade_q as *mut " ++ repr_text ++ ") as Box[" ++ repr_text ++ "] }; drop(facade_b) }\n"
+        body = body ++ "        let facade_fi: extern \"C\" fn(*mut c_void) -> Unit = facade_q => { let facade_b = unsafe { (facade_q as *mut " ++ inner_ty ++ ") as Box[" ++ inner_ty ++ "] }; drop(facade_b) }\n"
         body = body ++ "        let facade_empty: List[u8] = List.new()\n"
         body = body ++ "        let facade_inner_box = Box.new((facade_empty, alloc_cb, read_cb))\n"
         body = body ++ "        let facade_inner = facade_inner_box.into_raw()\n"
@@ -2815,9 +2815,9 @@ fn facade_render_read_pair_methods(pool: &AstPool, intern: &InternPool, ci: &Lis
         body = body ++ "        if facade_rc != 0:\n"
         body = body ++ "            unsafe { " ++ set_name ++ "(facade_raw as " ++ set_p0 ++ ", null) }\n"
         body = body ++ "            facade_fi(facade_inner as *mut c_void)\n"
-        body = body ++ "            let facade_cb_box = facade_ctx as Box[" ++ hdr_ty ++ "]\n"
+        body = body ++ "            let facade_cb_box = unsafe { facade_ctx as Box[" ++ hdr_ty ++ "] }\n"
         body = body ++ "            drop(facade_cb_box)\n"
-        body = body ++ "            let facade_hb = facade_raw as Box[" ++ repr_text ++ "]\n"
+        body = body ++ "            let facade_hb = unsafe { facade_raw as Box[" ++ repr_text ++ "] }\n"
         body = body ++ "            drop(facade_hb)\n"
         body = body ++ "        facade_rc\n"
         out = out ++ body
@@ -5331,7 +5331,7 @@ fn facade_render_callback_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32
                 "                let facade_ucb: " ++ cb_handled ++ " = unsafe { transmute[" ++ cb_handled ++ "](facade_ucb_raw) }\n" ++
                 "                facade_ucb(" ++ cb_hname ++ " { repr: facade_ch })\n" ++
                 "            facade_free_i(facade_inner)\n" ++
-                "            let facade_cbox = facade_d as Box[" ++ hdr_ty ++ "]\n" ++
+                "            let facade_cbox = unsafe { facade_d as Box[" ++ hdr_ty ++ "] }\n" ++
                 "            drop(facade_cbox)\n" ++
                 "            facade_free_h(facade_ch as *mut c_void)\n" ++
                 "        }\n" ++
@@ -5417,17 +5417,17 @@ fn facade_render_callback_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32
                 "            if facade_ucb_raw != null:\n" ++
                 "                let facade_ucb: " ++ cb_handled ++ " = unsafe { transmute[" ++ cb_handled ++ "](facade_ucb_raw) }\n" ++
                 "                facade_ucb(" ++ cb_hname ++ " { repr: facade_r }, facade_st)\n" ++
-                "            let facade_cbox = facade_d as Box[" ++ ctx_ty ++ "]\n" ++
+                "            let facade_cbox = unsafe { facade_d as Box[" ++ ctx_ty ++ "] }\n" ++
                 "            drop(facade_cbox)\n" ++
-                "            let facade_rbox = facade_r as Box[" ++ req_struct ++ "]\n" ++
+                "            let facade_rbox = unsafe { facade_r as Box[" ++ req_struct ++ "] }\n" ++
                 "            drop(facade_rbox)\n" ++
                 "        }\n" ++
                 "        let facade_rc = " ++ facade_render_call(pool, intern, decl, call_args) ++ "\n" ++
                 "        if facade_rc != 0:\n" ++
                 "            unsafe { " ++ set_name ++ "(facade_req as " ++ set_p0 ++ ", null) }\n" ++
-                "            let facade_cbox = facade_ctx as Box[" ++ ctx_ty ++ "]\n" ++
+                "            let facade_cbox = unsafe { facade_ctx as Box[" ++ ctx_ty ++ "] }\n" ++
                 "            drop(facade_cbox)\n" ++
-                "            let facade_rbox = facade_req as Box[" ++ req_struct ++ "]\n" ++
+                "            let facade_rbox = unsafe { facade_req as Box[" ++ req_struct ++ "] }\n" ++
                 "            drop(facade_rbox)\n" ++
                 "        facade_rc\n"
             out = out ++ ar_body
@@ -5567,7 +5567,7 @@ fn facade_render_callback_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32
             if wrapped.len() > 0: boxed = "(" ++ boxed ++ ")"
             body = body ++ indent ++ "let " ++ cell ++ " = Box.new(" ++ boxed ++ ")\n"
             body = body ++ indent ++ "let " ++ ptr ++ " = " ++ cell ++ ".into_raw() as " ++ ud_type ++ "\n"
-            body = body ++ indent ++ "let " ++ free ++ ": extern \"C\" fn(*mut c_void) -> Unit = " ++ q ++ " => { let " ++ b ++ " = (" ++ q ++ " as *mut " ++ cell_type ++ ") as Box[" ++ cell_type ++ "]; drop(" ++ b ++ ") }\n"
+            body = body ++ indent ++ "let " ++ free ++ ": extern \"C\" fn(*mut c_void) -> Unit = " ++ q ++ " => { let " ++ b ++ " = unsafe { (" ++ q ++ " as *mut " ++ cell_type ++ ") as Box[" ++ cell_type ++ "] }; drop(" ++ b ++ ") }\n"
             if cbi.retained:
                 body = body ++ "        self.retained_ptrs.push(" ++ ptr ++ " as *mut c_void)\n        self.retained_frees.push(" ++ free ++ ")\n"
             // Each wrapper, installed only for a callback the program gave:
