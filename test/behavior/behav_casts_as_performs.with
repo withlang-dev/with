@@ -1,5 +1,5 @@
 //! expect-stdout: 44 3 2 -1
-//! expect-stdout: 1 0
+//! expect-stdout: 1 0 true false
 //! expect-stdout: 2 1
 //! expect-stdout: 5 hi
 //! expect-stdout: 2 104
@@ -18,8 +18,10 @@ fn main:
     let f = 3.7
     let small: i8 = -1
     print(f"{wide as u8} {f as i32} {(2 as f64)} {small as i64}")
-    // A bool as 0 or 1.
-    print(f"{true as i32} {false as i32}")
+    // A bool as 0 or 1, and a number as whether it is not zero.
+    let seven: i32 = 7
+    let zero: i32 = 0
+    print(f"{true as i32} {false as i32} {seven as bool} {zero as bool}")
     // An enum's integer.
     print(f"{Level.High as i32} {Plain.B as i32}")
     // Into and out of a distinct type.
