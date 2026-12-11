@@ -1,0 +1,86 @@
+// Every value of a type, and every combination of several.
+//
+// An enum whose variants carry no data implements `Values`: `T.values()` is
+// its declared variants, in order, and a type's name in a loop means that
+// call. `bool` implements it too. A `for` header takes several clauses and
+// runs every combination.
+//
+//   with run examples/enum-values.with
+
+@[derive(Display)]
+enum Tier { Free | Pro | Enterprise }
+
+@[derive(Display)]
+enum Region { Eu | Us }
+
+@[flags]
+enum Access: u8 { Read, Write, Admin }
+
+// What one cell of the matrix allows.
+fn seats(tier: Tier, region: Region, trial: bool) -> i32:
+    let base = match tier:
+        .Free => 1
+        .Pro => 10
+        .Enterprise => 100
+    let regional = if region == Region.Eu: base else: base * 2
+    if trial: regional / 2 else: regional
+
+// A function that enumerates whatever type it is given says so in its
+// signature: the bound is the promise that the type has a list of values.
+fn names[T: Values + Display]() -> List[str]:
+    [f"{v}" for v in T]
+
+// The regions a market is sold in; none for a market that does not exist.
+fn regions_open_in(market: &str) -> List[Region]:
+    if market == "everywhere": [Region.Eu, Region.Us] else: []
+
+fn joined(words: List[str]) -> str:
+    var out = ""
+    for word in words:
+        if out.len() > 0: out = out ++ ", "
+        out = out ++ word
+    out
+
+fn main:
+    // A type's name is the sequence of its values.
+    for tier in Tier:
+        print(f"tier {tier}")
+
+    // The same values as data: a count, an index, a pipeline.
+    print(f"{Tier.values().len()} tiers, the last is {Tier.values()[2]}")
+    let paid = Tier.values() |> filter(*it != Tier.Free) |> collect[List]()
+    print(f"{paid.len()} paid tiers")
+
+    // Through a type parameter, under the bound.
+    print(joined(names[Tier]()))
+    print(joined(names[Region]()))
+
+    // Every combination, in one loop. The last clause varies fastest.
+    var cells = 0
+    var most = 0
+    for tier in Tier, region in Region, trial in bool:
+        cells += 1
+        let n = seats(tier, region, trial)
+        if n > most: most = n
+    print(f"{cells} cells, at most {most} seats")
+
+    // A product loop is one loop: `break` leaves all of it.
+    for tier in Tier, region in Region:
+        if seats(tier, region, false) >= 20:
+            print(f"first cell with 20 seats: {tier} in {region}")
+            break
+
+    // `else` runs when the body never ran.
+    for tier in Tier, region in regions_open_in("nowhere"):
+        print("never")
+    else:
+        print("no regions to test")
+
+    // A comprehension takes the same clauses, each with its own filter.
+    let big = [seats(t, r, false) for t in Tier if t != Tier.Free, r in Region if r == Region.Us]
+    print(f"{big.len()} large cells: {big[0]} and {big[1]}")
+
+    // A flags enum yields its named flags, not every combination.
+    var mask = 0
+    for flag in Access: mask = mask | (flag as i32)
+    print(f"{Access.values().len()} flags cover {mask}")

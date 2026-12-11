@@ -1,0 +1,18 @@
+//! expect-stdout: ok
+
+// The example `examples/enum-values.with` runs and prints what its comments
+// say: it is the feature's demonstration and is kept true here.
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let case_dir = p7_case_dir("example_enum_values")
+    let _rm = remove_tree(case_dir)
+    assert(mkdir_p(case_dir).is_ok())
+    let ran = p7_run_without_out_dir(case_dir, "run", "run\0" ++ p7_abs("examples/enum-values.with") ++ "\0")
+    p7_assert_success(ran, "the example runs")
+    let expected = "tier Free\ntier Pro\ntier Enterprise\n3 tiers, the last is Enterprise\n2 paid tiers\nFree, Pro, Enterprise\nEu, Us\n12 cells, at most 200 seats\nfirst cell with 20 seats: Pro in Us\nno regions to test\n2 large cells: 20 and 200\n3 flags cover 7\n"
+    if ran.stdout != expected:
+        eprint(f"--- actual ---\n{ran.stdout}--- expected ---\n{expected}")
+        assert(false)
+    print("ok")

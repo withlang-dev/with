@@ -768,15 +768,34 @@ for i in 0..n, j in 0..i:
     visit(i, j)
 ```
 
-An enum whose variants carry no payload is iterable by its name, in
-declaration order. An enum with a payload variant is not.
+`for … else` runs the `else` body when the loop's body never ran. Only
+`for` takes `else`. A `for` header takes no `if`; a comprehension's clause
+does.
+
+An enum whose variants carry no payload implements `Values`, and so does
+`bool`. `T.values()` is a slice of the declared values in declaration
+order, and a type's name in a loop means that call. A type parameter is
+iterated only under the written bound `T: Values`. An enum with a payload
+variant does not implement it. Do not write `impl Values`, and do not
+declare a function named `values` on such a type.
 
 ```with
 enum Tier { Free | Pro | Enterprise }
 
 for tier in Tier:
     check(tier)
+
+for tier in Tier, trial in bool:
+    check_trial(tier, trial)
+
+let count = Tier.values().len()
+
+fn names[T: Values + Display]() -> List[str]:
+    [f"{v}" for v in T]
 ```
+
+`T.variants()` is compile-time reflection (descriptions); `T.values()` is
+the values.
 
 A comprehension takes the same clauses. Write the comma; a second `for`
 means the same and `with fmt` rewrites it.
@@ -784,6 +803,7 @@ means the same and `with fmt` rewrites it.
 ```with
 let cases = [(region, tier) for region in regions, tier in Tier]
 let pairs = [(i, j) for i in 0..n, j in 0..i if i + j > 2]
+let upper = [(i, j) for i in 0..n if i > 0, j in 0..n if j > i]
 ```
 
 Pipelines:
