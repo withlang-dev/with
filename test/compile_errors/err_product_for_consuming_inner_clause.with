@@ -1,0 +1,17 @@
+//! expect-check-fail: use of moved value: `bag` is moved inside a loop and not reinitialized before the loop repeats
+
+// §13.5e: a clause other than the first is evaluated once for every element
+// of the clause before it. One whose iterable consumes a binding from
+// outside the loop would consume it again on each pass, and is the error a
+// move inside a loop is.
+type Bag { items: List[str] }
+
+impl Drop for Bag:
+    fn drop(): print("drop")
+
+fn counts(b: Bag) -> List[i64]: [b.items.len()]
+
+fn main:
+    let bag = Bag { items: ["a"] }
+    for a in 0..2, n in counts(bag):
+        print(a + n)

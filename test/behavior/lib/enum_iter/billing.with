@@ -1,0 +1,4 @@
+// Support module for behav_enum_iteration_qualified.with.
+pub enum Tier { Free | Pro | Enterprise }
+
+pub enum Shape { Dot | Circle(f64) }

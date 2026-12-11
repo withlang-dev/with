@@ -1,0 +1,30 @@
+scenario: a test matrix in one loop header
+platforms: darwin, windows, linux-x86_64
+
+new directory
+run: with init . --name test_matrix_uat
+write src/main.with:
+    enum Tier { Free | Pro | Enterprise }
+
+    fn seats(tier: Tier) -> i64:
+        match tier:
+            Tier.Free => 1
+            Tier.Pro => 10
+            Tier.Enterprise => 500
+
+    fn main:
+        var total = 0
+        for region in ["eu", "us"], tier in Tier:
+            total = total + seats(tier)
+        let cells = [(r, t) for r in 0..2 for t in Tier]
+        var before_break = 0
+        for a in 0..3, b in 0..3:
+            if a == 1 and b == 1: break
+            before_break = before_break + 1
+        print(f"test matrix UAT passed: {total} seats, {cells.len()} cells, {before_break} before break")
+run: with run
+expect stdout: test matrix UAT passed: 1022 seats, 6 cells, 4 before break
+run: with fmt -w src/main.with
+run: with run
+expect stdout: test matrix UAT passed: 1022 seats, 6 cells, 4 before break
+expect file src/main.with contains: for r in 0 .. 2, t in Tier

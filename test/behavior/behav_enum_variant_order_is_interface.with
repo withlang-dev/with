@@ -1,0 +1,64 @@
+//! expect-stdout: ok
+
+// §4.4b: the order of a public enum's variants is part of its interface,
+// because a loop over the enum's name yields them in that order. Reordering
+// them in a dependency changes the dependency's interface digest, so every
+// package that imports it is rebuilt and its loops see the new order.
+use std.fs
+use std.process
+use pre_d_build_runner
+
+fn trace_key_for(stderr: &str, action: &str, pkg: &str) -> str:
+    let needle = "[package-bundle] " ++ action ++ " " ++ pkg ++ " "
+    for line in stderr.split("\n"):
+        let at = line.find(needle)
+        if at >= 0:
+            return line.slice(at + needle.len(), line.len()).trim().to_owned()
+    ""
+
+fn interface_sha(cache_dir: &str, key: &str) -> str:
+    let manifest = read_file(p7_join(cache_dir, "leaf/" ++ key ++ "/bundle.manifest")).unwrap()
+    for line in manifest.split("\n"):
+        if line.starts_with("interface-sha "): return line.slice(14, line.len()).trim().to_owned()
+    ""
+
+fn main:
+    let base = p7_case_dir("enum_variant_order")
+    let _rm = remove_tree(base)
+    let ws = p7_join(base, "ws")
+    let cache_dir = p7_join(base, "pkg_cache")
+    assert(mkdir_p(cache_dir).is_ok())
+
+    let names = "pub fn tier_name(t: Tier) -> str:\n    match t:\n        Tier.Free => \"free\"\n        Tier.Pro => \"pro\"\n"
+    p7_write(ws, "lib/leaf/with.toml", "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "lib/leaf/leaf.with", "pub enum Tier { Free | Pro }\n\n" ++ names)
+    p7_write(ws, "app/with.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "app/main.with", "use leaf.leaf\n\nfn main:\n    var order = \"\"\n    for t in Tier:\n        order = order ++ tier_name(t) ++ \" \"\n    print(order.trim())\n")
+
+    let prev_cache = env("WITH_PACKAGE_BUNDLE_DIR")
+    let prev_trace = env("WITH_TRACE_PACKAGE_BUNDLES")
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", cache_dir) == 0)
+    assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", "1") == 0)
+
+    let first = p7_run_without_out_dir(ws, "declared-order", "run\0app/main.with\0")
+    p7_assert_success(first, "run, as declared")
+    assert(first.stdout.trim() == "free pro")
+    let key1 = trace_key_for(first.stderr, "build", "leaf")
+    assert(key1.len() == 64)
+    let sha1 = interface_sha(cache_dir, key1)
+    assert(sha1.len() == 64)
+
+    // The same two variants, the other way round.
+    p7_write(ws, "lib/leaf/leaf.with", "pub enum Tier { Pro | Free }\n\n" ++ names)
+    let second = p7_run_without_out_dir(ws, "reordered", "run\0app/main.with\0")
+    p7_assert_success(second, "run, reordered")
+    assert(second.stdout.trim() == "pro free")
+    let key2 = trace_key_for(second.stderr, "build", "leaf")
+    assert(key2.len() == 64)
+    let sha2 = interface_sha(cache_dir, key2)
+    assert(sha2.len() == 64)
+    assert(sha1 != sha2)
+
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", prev_cache) == 0)
+    assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", prev_trace) == 0)
+    print("ok")
