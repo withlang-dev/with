@@ -74,6 +74,36 @@ Listed most doubtful first. Each is written into the text below as a rule.
 11. **The document is in `docs/proposals/` again.** It was archived to
     `docs/completed/` by #3900 as done; it is not done.
 
+## Decided while building
+
+Under the D275 protocol, most doubtful first. Each is in the text below.
+
+1. **`--expand` does not exist.** B.13 said what it shows. No such option
+   is in the compiler; it is planned under `017-concise-oneliners.md`. The
+   loop's rewrite is an ordinary call in the tree, which is what that tool
+   will print, and the requirement is recorded here for it. There is no
+   test of it in this change.
+2. **A type's own function and a trait impl's static method of one name
+   are refused at the declaration**, not made to coexist. They are one
+   symbol with two bodies throughout the compiler; the refusal removes the
+   internal error and rejects only programs that could not be compiled.
+   The instance-method form (`extend T: fn f()` beside `impl Tr for T: fn
+   f()`) still fails inside the compiler and is fixed on its own branch.
+3. **A declared `Tier.values` is reported where the type's `values()` is
+   used**, at the declaration. A plain function is judged when reached
+   (D104), and nothing reaches this one.
+4. **The C refusal says "a C integer type".** The checker cannot tell a C
+   enum from another C integer typedef.
+5. **`let x = Tier` and `t in Tier` are refused; a type passed to a
+   compile-time function's `type` parameter is not.** That is the one place
+   the language takes a type as a value.
+6. **The consuming-clause message names no example variable.** The
+   compiler cannot choose a sensible name in general.
+7. **The cross-package case is covered by
+   `behav_enum_variant_order_is_interface`**, which runs the loop in one
+   package over an enum declared in another; there is no separate
+   `behav_values_across_a_package`.
+
 ## Status
 
 Decisions and whose word each is:
@@ -326,7 +356,7 @@ arrays compiles to the code the hand-written nested loops compile to.
 
 | Case | Message |
 |---|---|
-| A consuming later clause | "clause 2 (`y in it`) consumes `it`, and runs again for every element of clause 1; collect it before the loop (`let ys = it.collect()`), or iterate a view (§13.5e)" |
+| A consuming later clause | "clause 2 (`y in it`) consumes `it`, and runs again for every element of clause 1; collect it before the loop, or iterate a view (§13.5e)" |
 | A name bound by two clauses | "clause 2 binds `x`, which clause 1 already binds; the clauses of one `for` share a scope (§29.8)" |
 | The index form on a later clause (**new**) | "only the first clause of a `for` takes an index (`for i, x in xs`); write `y in ys.enumerate()` with a tuple pattern here (§13.5e)" |
 | An `if` in a `for` header (**new**) | as A.5 |
@@ -471,7 +501,7 @@ Each is refused with a message; none is deferred.
   combinations, not declarations, and a product loop over the parts writes
   that.
 - **A C enum** from `c_import` is an integer type with constants (F8), not
-  a With enum: "`Color` is the C enum `Color`, an `i32`; a C enum does not
+  a With enum: "`Color` is a C type, an `i32`; a C integer type does not
   implement `Values`, since any integer may be a value of it (§16)".
 - **Any other type** in the iterable position: "`i32` is a type, not a
   value to iterate; a type name is iterable when the type implements
@@ -531,8 +561,9 @@ themselves (F10).
 
 Nothing the compiler writes appears as the user's code.
 
-- `--expand` shows `for v in Tier` as `for v in Tier.values()`, and shows
-  no table and no impl.
+- The loop's iterable is the call `Tier.values()` in the tree, with no
+  table and no impl beside it. `--expand`, when it exists
+  (`017-concise-oneliners.md`), prints that.
 - No diagnostic points into generated text; a diagnostic about a loop
   points at the type name in the loop.
 - A package interface records the enum and nothing about `Values`: an
@@ -678,8 +709,8 @@ marked (exists) and are kept or extended.
 - `err_for_header_if`: a single `for` and a product loop.
 
 **`else`**
-- `behav_for_else` (exists) and `behav_product_for_else` (exists), extended
-  to one case per row of A.4a: a source empty; a dependent source empty
+- `behav_for_else` (exists), `behav_product_for_else` (exists) and
+  `behav_for_else_cases`, one case per row of A.4a: a source empty; a dependent source empty
   every time; a dependent source empty for some values; a refutable pattern
   that skips every element; `break` on the first pass; `continue` on the
   first pass.
@@ -688,9 +719,8 @@ marked (exists) and are kept or extended.
 
 **Comprehensions and the formatter**
 - `behav_comprehension_product_separators`: the comma and a second `for`
-  give the same list, in list, map and `FromIter`-demanded forms.
-- `behav_comprehension_filter_placements`: an `if` after each clause, with
-  each separator.
+  give the same result in list, map and `FromIter`-demanded forms, with an
+  `if` after each clause.
 - `behav_fmt_comprehension_clauses_by_comma` (exists): convergence on the
   comma.
 - `behav_for_header_continues_after_comma`: a header broken after a comma.
@@ -706,10 +736,11 @@ marked (exists) and are kept or extended.
 - `behav_values_type_parameter_with_bound`: a function and an `impl`
   header.
 - `err_values_type_parameter_without_bound`.
-- `err_values_impl_by_hand`: for a struct and for an enum.
+- `err_values_impl_by_hand` (a struct) and
+  `err_values_impl_by_hand_for_an_enum`.
 - `err_values_declared_on_a_type_that_implements_values`.
-- `behav_associated_function_beside_trait_static_of_one_name`: the
-  internal error, for a name other than `values`.
+- `err_own_function_and_trait_method_of_one_name`: the internal error,
+  for a name other than `values`.
 - `behav_values_beside_a_user_trait_named_values`.
 - `behav_values_direct_use`: `len()`, a pipeline, a kept slice.
 - `err_values_payload_enum`, `err_values_payload_enum_finite_payload`,
@@ -719,9 +750,6 @@ marked (exists) and are kept or extended.
 - `behav_values_at_compile_time`: `values()` and a loop in a `comptime`
   block, and across a package boundary.
 - `behav_comptime_slice_of_module_constant`: the F9 case.
-- `behav_values_across_a_package`: the enum in one package, the loop in
-  another.
 - `behav_enum_variant_order_is_interface` (exists): reordering changes the
   interface digest and what the importer's loop yields.
 - `behav_values_unused_enums_cost_nothing`: B.12.
-- `behav_values_expand_shows_the_call`: B.13.
