@@ -1577,8 +1577,22 @@ impl Sema:
                 else if vi > 0:
                     // An owned i64, not the element view: `view + 1` is
                     // computed at i32 (#1477).
-                    let prev_disc: i64 = disc_vals[vi - 1]
-                    let next = disc_auto_next(prev_disc, doubling, repr_bits, repr_signed)
+                    var prev_disc: i64 = disc_vals[vi - 1]
+                    // §4.4a: under @[flags] the next automatic value is the bit
+                    // above every bit an earlier variant uses. Doubling the
+                    // value before it made 6 follow a composite `RW = 3`,
+                    // which is `Write` and a new bit at once.
+                    if doubling:
+                        var used: i64 = 0
+                        for earlier in disc_vals: used = used | earlier
+                        var top: i64 = 0
+                        var bit: i64 = 1
+                        for _ in 0..62:
+                            if used & bit != 0: top = bit
+                            bit = bit * 2
+                        prev_disc = top
+                    // After `None = 0` alone no bit is used yet: the first flag is 1.
+                    let next = if doubling and prev_disc == 0: ExactIntI64 { ok: 1, value: 1 } else: disc_auto_next(prev_disc, doubling, repr_bits, repr_signed)
                     if next.ok == 0:
                         let how = if doubling: "doubled (@[flags])" else: "auto-incremented"
                         emit_error(f"the {how} discriminant of variant `{pool_resolve(v_name)}` is past the range of {type_name(repr_type_tid)}: the variant before it, `{pool_resolve(variant_names[vi - 1])}`, is {disc_text(prev_disc, repr_signed)}", node)
