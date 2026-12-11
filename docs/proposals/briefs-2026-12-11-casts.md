@@ -310,7 +310,8 @@ says so and the fix lands with the words.
    `unsafe` (D198).
 3. **A slice does not cast to a pointer to its element.** The allow-list
    already refuses `v as *const T`; `v.as_ptr()` is the spelling. Code
-   generation still has a case for the cast, which I will remove.
+   generation still has a case for the cast, which nothing reaches; it is
+   left in place and removed with the ruling 5 work.
 4. **Item 3 says "its low bits are kept"** for an enum value that does not
    fit. `enum Wide: u16 { Hi = 300 }`, `Wide.Hi as u8` is 44.
 
