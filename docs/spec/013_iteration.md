@@ -876,7 +876,18 @@ explicit `&`.
 indentation. The `else` body runs when the loop's body never ran: the
 source yielded no element, or no element matched a refutable pattern. It
 does not run after a loop whose body ran, whether the loop reached its end
-or was left by `break`.
+or was left by `break` or `continue` on its first pass. `else` belongs to
+`for` alone: `while`, `do`-`while`, `loop` and a comprehension take none.
+
+**No filter in the header.** A `for` header takes no `if`; the condition is
+written in the body. A comprehension's clause takes one (§13.6).
+
+**Changing the collection.** Whether the body may change a collection the
+loop is iterating follows the element binding rule above. A plain-bits
+element is bound by value: the loop observes the collection as it stood
+when it began (§2.3), and the body may change it. Any other element is
+bound as a view into the collection, and changing the collection while
+that view is live is an error.
 
 ```
 for row in rows:
@@ -1418,13 +1429,24 @@ and `continue` below. Everything else follows from that expansion:
 `continue` goes to the next combination. A label names the whole loop:
 `break 'l` leaves it and `continue 'l` goes to its next combination, from
 any depth inside it. To leave some dimensions and not others, the loops are
-written nested. Only the first clause takes the index form (`for i, x in
+written nested. A `for` yields no value (§13.5a), and neither does a
+product loop. Only the first clause takes the index form (`for i, x in
 xs`).
 
 **`else`.** It means what it means on any `for` (§13.5): the `else` body
 runs when the product yielded no combination. That is the case when any
 source is empty, and when a later source is empty for every value of the
 clause before it.
+
+**The index.** The index of the first clause counts the passes of the
+outermost loop. An index on a later clause would start again at zero on
+every pass of the clause before it, so a later clause has none;
+`ys.enumerate()` with a tuple pattern says that where it is meant.
+
+**Line breaks.** A newline after a comma continues a `for` header and a
+comprehension's clauses. `with fmt` writes a header that does not fit the
+line one clause to a line, with continuation clauses indented one level
+deeper than the body.
 
 **Lowering.** The nested loops, with those control-flow targets. No
 iterator, tuple or allocation is introduced.
@@ -1464,15 +1486,19 @@ let sorted_index: BTreeMap[str, i32] = [w.clone(): i for (i, w) in vocab.enumera
 
 **Several clauses.** A comprehension takes product clauses (§13.5e). A
 later clause is introduced by a comma or by a second `for`; the two mean
-the same, a later clause may use an earlier clause's variables, and an
-`if` applies to each combination. `with fmt` writes the comma.
+the same, and a later clause may use an earlier clause's variables. Each
+clause may be followed by one `if`: it is tested once per element of that
+clause, may use the variables of that clause and the ones before it, and a
+combination that fails it is skipped without evaluating the later clauses.
+`with fmt` writes the comma. A comprehension takes no `else`: it yields the
+empty collection when no element is produced.
 
 ```
 let coords = [(x, y) for x in 0..3, y in 0..3 if x != y]
 let tris   = [(x, y) for x in 0..4, y in 0..x]
 ```
 
-An enum without payloads may be the iterable of a clause (§4.4b).
+A type that implements `Values` may be the iterable of a clause (§4.4b).
 
 An element, key or value expression is an owned-value demand (§3.8,
 D22): a view of a Copy type materializes; a view of any other type is

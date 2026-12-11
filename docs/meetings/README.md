@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D280 — `Values`: a type's declared values as a slice, implemented by the compiler; `for v in T` under the bound; the product-loop specification completed (ruled in review; amends §4.4b, §13.5, §13.5e, §13.6, §30)](2026-12-11-D280-values-and-the-product-loop-specification.md)
 - [D279 — Product clauses in `for` and comprehensions; an enum without payloads is iterable by name (ruled; amends §13.5, §13.6, §4.4)](2026-12-10-D279-product-clauses-and-iterating-an-enum.md)
 - [D278 — A regular expression matches characters, never bytes; `u` is retired; an engine error is a panic (delegated under D237; amends §15.8)](2026-12-10-D278-a-regular-expression-matches-characters.md)
 - [D277 — vx (placement, machines and regions as language features) is rejected; the three proposals are deleted (ruled)](2026-12-10-D277-vx-placement-machines-and-regions-rejected.md)

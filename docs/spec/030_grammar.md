@@ -144,8 +144,9 @@ IF_STMT     := 'if' EXPR BODY { 'else' 'if' EXPR BODY } [ 'else' BODY ]
 MATCH_STMT  := 'match' EXPR BODY_ARMS
 MATCH_ARM   := PATTERN [ 'if' EXPR ] '=>' ARM_BODY
 ARM_BODY    := EXPR | NEWLINE INDENT STMT { NEWLINE STMT } DEDENT | BRACE_BODY
-FOR_STMT    := 'for' FOR_CLAUSE { ',' FOR_CLAUSE } BODY [ 'else' BODY ]
-FOR_CLAUSE  := PATTERN 'in' EXPR
+FOR_STMT     := 'for' FIRST_CLAUSE { ',' FOR_CLAUSE } BODY [ 'else' BODY ]
+FIRST_CLAUSE := [ IDENT ',' ] PATTERN 'in' EXPR
+FOR_CLAUSE   := PATTERN 'in' EXPR
 WHILE_STMT  := 'while' EXPR BODY
 DO_WHILE_STMT := 'do' BODY 'while' EXPR
 WITH_STMT   := 'with' EXPR 'as' [ 'mut' ] IDENT BODY
@@ -183,8 +184,10 @@ ERRDEFER_STMT := 'errdefer' BODY
 **Comprehensions** (§13.6):
 
 ```
-COMPREHENSION := '[' EXPR { 'for' PATTERN 'in' EXPR } [ 'if' EXPR ] ']'
-              | '[' EXPR ':' EXPR { 'for' PATTERN 'in' EXPR } [ 'if' EXPR ] ']'
+COMPREHENSION := '[' EXPR COMP_CLAUSES ']'
+              | '[' EXPR ':' EXPR COMP_CLAUSES ']'
+COMP_CLAUSES  := 'for' COMP_CLAUSE { ( ',' | 'for' ) COMP_CLAUSE }
+COMP_CLAUSE   := PATTERN 'in' EXPR [ 'if' EXPR ]
 MAP_LIT       := '[' EXPR ':' EXPR { ',' EXPR ':' EXPR } [ ',' ] ']'
               | '[' ':' ']'
 ```

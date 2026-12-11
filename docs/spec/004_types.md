@@ -1483,33 +1483,80 @@ variant.
 
 **Casting:** `value as i32` extracts the underlying integer (identity cast).
 
-### 4.4b Iterating an Enum
+### 4.4b The Values of a Type
 
-In the iterable position of a `for` clause or a comprehension clause, the
-name of an enum all of whose variants carry no payload, or of an alias of
-one, denotes the sequence of that enum's values:
+```
+pub trait Values:
+    fn values() -> []Self
+```
+
+`Values` is declared in `std.traits` and is in the prelude. `T.values()` is
+a slice of a constant table holding the declared values of `T` in
+declaration order. The slice views a constant: it may be kept for the life
+of the program, and the call allocates nothing.
 
 ```
 enum Tier { Free | Pro | Enterprise }
 
-for t in Tier:
-    print(t)
+for tier in Tier:
+    print(tier)
+
+let n = Tier.values().len()         // 3
+
+fn names[T: Values + Display]() -> List[str]:
+    [f"{v}" for v in T]
 ```
 
-1. The values come in declaration order. The element is the enum, by value.
-2. A discriminant enum (§4.4a) yields its variants, not the integers
-   between them.
-3. A binding of the same name is a value and is iterated as one. The rule
-   holds only in the iterable position. A type is not a value
-   anywhere else, and `x in Tier` is not a membership test.
-4. An enum with a payload variant there is an error naming the first such
-   variant. A type parameter there is an error. Any other type there is the
-   ordinary error for a type used as a value, with a note that an enum
-   without payloads may be iterated by name.
+**Who implements it.** The compiler, for every enum none of whose variants
+carries a payload, generic or not, and for `bool`, which yields `false`
+then `true`. No other type implements it. An `impl Values for T` written by
+hand is an error, and a type that implements `Values` declares no function
+named `values` of its own.
+
+**The loop.** A type name in the iterable position of a `for` clause or a
+comprehension clause means that type's `values()`: `for v in Tier` is `for
+v in Tier.values()`.
+
+1. The element is the type, by value.
+2. An alias of such a type, a module-qualified name (`billing.Tier`) and
+   an instance of a generic enum (`Slot[i32]`) are that type. A binding of
+   the same name is a value and is iterated as one.
+3. A type parameter is iterated only under the written bound: `fn
+   every[T: Values]()` may write `for v in T`. The bound is written where
+   the parameter is declared. It is declared, where most operations on a
+   type parameter are not (§11.2), because that a function runs once per
+   value of its type is a promise to its caller.
+4. A type name is not a value anywhere else. `let x = Tier` is an error,
+   and `t in Tier` is not a membership test.
+
+**Which values.**
+
+1. Declaration order, never value order: `enum Odd: i32 { Big = 9, Small =
+   1, Mid = 5 }` yields 9, 1, 5. A discriminant enum (§4.4a) yields its
+   variants, not the integers between them.
+2. An `@[flags]` enum yields every declared variant, a composite declared
+   by value included. These are the named flags, not every value of the
+   type: `Read | Write` is a value of the enum whether or not a variant
+   names it, and the loop does not produce combinations.
+3. An enum with no variants yields the empty slice.
+
+**What does not implement it.** An enum with a payload variant, including
+a payload that is itself finite; the error names the first such variant. A
+C header's enum, which is an integer type with constants (§16). Any other
+type.
+
+**Cost.** A program that never uses a type's `values()` has no table for
+it: the table is emitted in each compiled unit that uses it, and nowhere
+else. A package's interface records nothing about `Values`.
+
+**Compile time.** `values()` and a loop over a type name work in
+compile-time code. `T.variants()` (§17.2) is a different thing: a
+compile-time description of each variant of any enum, with no run-time
+form; `T.values()` is the values themselves.
 
 **The order of an enum's variants is part of its interface.** Reordering
-the variants of a public enum changes what a loop over it yields, and
-adding a variant adds an iteration to every such loop, as it makes every
+the variants of a public enum changes what `values()` yields, and adding a
+variant adds an iteration to every loop over the type, as it makes every
 `match` without a wildcard incomplete.
 
 ### 4.5 Distinct Types
