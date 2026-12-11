@@ -5335,9 +5335,9 @@ impl Codegen:
         if rk == RvalueKind.RK_LEN:
             let ptr = mir_place_ptr(body, d0, false, 0)
             if ptr == 0:
-                return wl_const_int(wl_i64_type(context), 0, 0)
+                return mir_bug_undef(f"len rvalue {rval_id}: place {d0} has no address", wl_i64_type(context))
             if d0 < 0 or d0 >= body.place_locals.len():
-                return wl_const_int(wl_i64_type(context), 0, 0)
+                return mir_bug_undef(f"len rvalue {rval_id}: place {d0} is not a place of this body", wl_i64_type(context))
             let local_id = body.place_locals[d0]
             // #1587: the place's PROJECTED type — `len(_2.*)` on a `&str`
             // local read the pointer local's type and answered 0, so a range
@@ -5361,10 +5361,27 @@ impl Codegen:
             if wl_get_type_kind(place_ty) == wl_struct_type_kind() and wl_count_struct_elem_types(place_ty) > 1:
                 let loaded = wl_build_load(builder, place_ty, ptr)
                 return wl_build_extract_value(builder, loaded, 1)
-            return wl_const_int(wl_i64_type(context), 0, 0)
+            // A sequence a closure captured is held by its address: the
+            // length is the captured sequence's. A comprehension's body is
+            // such a closure (§13.6 through `FromIter.from_gen`), and over a
+            // slice it read no length here and built an empty list.
+            if wl_get_type_kind(place_ty) == wl_pointer_type_kind():
+                let held_sema = mir_place_sema_type(body, d0)
+                let seq_sema = mir_unwrap_ref_like_sema_type(held_sema)
+                let seq_ty = if seq_sema > 0: mir_sema_type_to_llvm(seq_sema) else: 0
+                if seq_ty != 0 and wl_get_type_kind(seq_ty) == wl_array_type_kind():
+                    return wl_const_int(wl_i64_type(context), wl_get_array_length(seq_ty), 0)
+                if seq_ty != 0 and wl_get_type_kind(seq_ty) == wl_struct_type_kind() and wl_count_struct_elem_types(seq_ty) > 1:
+                    let seq_ptr = wl_build_load(builder, wl_ptr_type(context), ptr)
+                    let loaded = wl_build_load(builder, seq_ty, seq_ptr)
+                    return wl_build_extract_value(builder, loaded, 1)
+            // A length is an array's count or a slice's second word. Anything
+            // else here was answered 0, and a comprehension over a slice
+            // parameter built an empty list without a word.
+            return mir_bug_undef(f"len rvalue {rval_id}: place {d0} of sema type {mir_place_sema_type(body, d0)} has LLVM type kind {wl_get_type_kind(place_ty)}, neither an array nor a slice", wl_i64_type(context))
 
         if rk == RvalueKind.RK_SLICE:
-            let base_ptr = mir_place_ptr(body, d0, false, 0)
+            var base_ptr = mir_place_ptr(body, d0, false, 0)
             if base_ptr == 0:
                 return mir_bug_undef(f"slice rvalue {rval_id}: place {d0} has no address", fallback_ty)
             var base_ty = mir_place_projected_type(body, d0)
@@ -5378,6 +5395,14 @@ impl Codegen:
             // its type's (`DIRS[..]` was "slice base has no bounds metadata").
             if base_ty == 0 and base_sema_ty > 0:
                 base_ty = mir_sema_type_to_llvm(base_sema_ty)
+            // A base a closure captured is held by its address (`arr[1..]`
+            // in a comprehension's body): the slice is of what it holds.
+            if base_ty != 0 and wl_get_type_kind(base_ty) == wl_pointer_type_kind():
+                let held = mir_unwrap_ref_like_sema_type(base_sema_ty)
+                let held_ty = if held > 0: mir_sema_type_to_llvm(held) else: 0
+                if held_ty != 0 and wl_get_type_kind(held_ty) != wl_pointer_type_kind():
+                    base_ptr = wl_build_load(builder, wl_ptr_type(context), base_ptr)
+                    base_ty = held_ty
             let i64_ty = wl_i64_type(context)
             let start_val = coerce_int(mir_eval_operand(body, d1, i64_ty), i64_ty)
             let end_val = coerce_int(mir_eval_operand(body, d2, i64_ty), i64_ty)
