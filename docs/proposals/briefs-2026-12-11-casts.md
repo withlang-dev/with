@@ -314,8 +314,10 @@ says so and the fix lands with the words.
    direction that is `unsafe`, because a function value is called without
    `unsafe` (D198).
 3. **A slice does not cast to a pointer to its element.** The allow-list
-   already refuses `v as *const T`; `v.as_ptr()` is the spelling. Code
-   generation still has an unreachable case for that cast.
+   already refuses `v as *const T`. Keep the code generator's case.
+   `MirLower.lower_slice_ptr` lowers the supported `v.as_ptr()` method
+   to that internal cast, and `CodegenDispatch` extracts the data pointer.
+   The behavior test `behav_3130_slice_as_ptr` exercises this path.
 4. **Item 3 says "its low bits are kept"** for an enum value that does not
    fit. `enum Wide: u16 { Hi = 300 }`, `Wide.Hi as u8` is 44.
 
