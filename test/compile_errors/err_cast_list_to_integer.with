@@ -3,6 +3,6 @@
 // §4.2.6: `as` performs the conversions the specification names. This one
 // is none of them; it was accepted by the checker.
 fn main:
-    let xs = [1, 2, 3]
+    let xs: List[i32] = [1, 2, 3]
     let n = xs as i64
     print(n)
