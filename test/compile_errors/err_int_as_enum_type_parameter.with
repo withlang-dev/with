@@ -1,0 +1,12 @@
+//! expect-error: cannot cast `i32` to the enum `Level`: write `Level.from_int(n)`
+
+// The same cast written on a type parameter is refused where the parameter
+// stands for an enum (§11.2: an unbounded generic body is checked at each
+// instantiation).
+enum Level: i32 { Low = 1, High = 2 }
+
+fn pick[T](i: i32) -> T: i as T
+
+fn main:
+    let level: Level = pick(99)
+    print(level as i32)

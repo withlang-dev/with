@@ -1544,7 +1544,7 @@ fn ci_roundtrip_exprs:
     // A kind the printer cannot render is recorded for the caller to refuse
     // loudly; the placeholder alone once reached a generated corpus.
     let _fresh = ci_print_take_unknowns()
-    let bogus = exprs.add(9999 as CiExprKind, 0, 0, 0, i32_ty)
+    let bogus = exprs.add(9999, 0, 0, 0, i32_ty)
     fails = fails + ci_expect_eq("expr_unknown_placeholder", ci_print_expr(exprs, types, bogus, 0, 0), "<ci:expr:unknown>")
     let recorded = ci_print_take_unknowns()
     let recorded_text = if recorded.len() == 1: recorded[0] else: f"{recorded.len()} records"

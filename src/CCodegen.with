@@ -4463,7 +4463,7 @@ impl CCodegen:
     fn place_kind_cache_lookup(body_fn_sym: i32, place_id: i32) -> Option[CcPlaceKind]:
         let raw = place_kind_cache.get(cc_body_local_cache_key(body_fn_sym, place_id))
         if raw.is_some():
-            return raw.unwrap() as CcPlaceKind
+            return CcPlaceKind.from_int(raw.unwrap())
         None
 
     mut fn place_kind_cache_store(body_fn_sym: i32, place_id: i32, kind: CcPlaceKind):
@@ -4472,7 +4472,7 @@ impl CCodegen:
     fn callee_hint_cache_lookup(fn_sym: i32) -> Option[CcCalleeHint]:
         let raw = callee_hint_cache.get(fn_sym)
         if raw.is_some():
-            return raw.unwrap() as CcCalleeHint
+            return CcCalleeHint.from_int(raw.unwrap())
         None
 
     mut fn callee_hint_cache_store(fn_sym: i32, kind: CcCalleeHint):

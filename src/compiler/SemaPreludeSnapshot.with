@@ -315,7 +315,8 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     let type_count = sema.type_kinds.len32()
     var enc_d0 = List[i32].with_capacity(type_count)
     for tid in 0..type_count:
-        let tk = sema.type_kinds[tid] as TypeKind
+        let raw_kind: i32 = sema.type_kinds[tid]
+        let tk = TypeKind.from_int(raw_kind).unwrap()
         let d0 = sema.type_d0[tid]
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_TRAIT_OBJ or tk == TypeKind.TY_GENERIC_INST:
             enc_d0.push(sema_snap_encode_sym(d0, base_sym_count))
@@ -325,7 +326,8 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     for v in sema.type_extra:
         enc_extra.push(v)
     for tid in 0..type_count:
-        let tk = sema.type_kinds[tid] as TypeKind
+        let raw_kind: i32 = sema.type_kinds[tid]
+        let tk = TypeKind.from_int(raw_kind).unwrap()
         let d1 = sema.type_d1[tid]
         let d2 = sema.type_d2[tid]
         if tk == TypeKind.TY_STRUCT:
@@ -658,7 +660,8 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
         return false
     let type_count = type_kinds.len32()
     for tid in 0..type_count:
-        let tk = type_kinds[tid] as TypeKind
+        let raw_kind: i32 = type_kinds[tid]
+        let tk = TypeKind.from_int(raw_kind).unwrap()
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_TRAIT_OBJ or tk == TypeKind.TY_GENERIC_INST:
             type_d0[tid] = sema_snap_decode_sym(type_d0[tid], remap)
         if tk == TypeKind.TY_STRUCT:

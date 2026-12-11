@@ -1,0 +1,10 @@
+//! expect-error: cannot cast `Color` to the enum `Level`
+
+// One enum is not another. This was accepted by the checker and failed as
+// "invalid MIR before codegen", a compiler error for the user.
+enum Color { Red, Green, Blue }
+enum Level: i32 { Low = 1, High = 2 }
+
+fn main:
+    let level = Color.Green as Level
+    print(level as i32)
