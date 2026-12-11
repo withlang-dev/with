@@ -1,0 +1,20 @@
+//! expect-stdout: 3
+//! expect-stdout: 4
+//! expect-stdout: 9
+
+// A resource moved in a loop and given a new value before the loop repeats
+// is fine, and so is one moved on a path that leaves the loop.
+resource type Permit { id: i64 }
+
+fn spend(p: Permit) -> i64: p.id
+
+fn main:
+    var permit = Permit { id: 3 }
+    for pass in 0..2:
+        print(spend(permit))
+        permit = Permit { id: 4 + pass }
+    let last = Permit { id: 9 }
+    for pass in 0..2:
+        if pass == 0:
+            print(spend(last))
+            break

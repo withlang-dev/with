@@ -1,0 +1,14 @@
+//! expect-check-fail: use of moved value: `permit` is moved inside a loop and not reinitialized before the loop repeats
+
+// A resource is never copied (§4.3), whatever its fields are. Moving one on
+// every pass of a loop used it after it was moved: the loop check asked
+// whether the type needs a destructor, and a resource of plain fields does
+// not.
+resource type Permit { id: i64 }
+
+fn spend(p: Permit) -> i64: p.id
+
+fn main:
+    let permit = Permit { id: 3 }
+    for pass in 0..2:
+        print(spend(permit))

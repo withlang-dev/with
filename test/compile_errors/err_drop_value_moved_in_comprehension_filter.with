@@ -1,0 +1,14 @@
+//! expect-check-fail: use of moved value: `bag` is moved inside a loop and not reinitialized before the loop repeats
+
+// The same for a comprehension's filter and for the map form.
+type Bag { items: List[str] }
+
+impl Drop for Bag:
+    fn drop(): print("drop")
+
+fn size(b: Bag) -> i64: b.items.len()
+
+fn main:
+    let bag = Bag { items: ["a" ++ "b"] }
+    let kept = [pass for pass in 0..3 if size(bag) > 0]
+    print(kept.len())

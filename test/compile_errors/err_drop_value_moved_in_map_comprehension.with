@@ -1,0 +1,14 @@
+//! expect-check-fail: use of moved value: `bag` is moved inside a loop and not reinitialized before the loop repeats
+
+// The same for the map form.
+type Bag { items: List[str] }
+
+impl Drop for Bag:
+    fn drop(): print("drop")
+
+fn size(b: Bag) -> i64: b.items.len()
+
+fn main:
+    let bag = Bag { items: ["a" ++ "b"] }
+    let by_pass = [pass: size(bag) for pass in 0..3]
+    print(by_pass.len())
