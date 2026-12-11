@@ -1,0 +1,27 @@
+//! expect-stdout: 4
+//! expect-stdout: 100
+//! expect-stdout: 50
+//! expect-stdout: 2
+//! expect-stdout: b
+
+// A slice of a module-level array, constant or not, returned from a
+// function. It failed in code generation with "slice base has no bounds
+// metadata".
+const TABLE: [i32; 4] = [10, 20, 30, 40]
+let NAMES: [str; 2] = ["a", "b"]
+
+fn all() -> []i32: TABLE[..]
+fn middle() -> []i32: TABLE[1..3]
+fn names() -> []str: NAMES[..]
+
+fn total(values: []i32) -> i32:
+    var sum = 0
+    for v in values: sum += v
+    sum
+
+fn main:
+    print(all().len())
+    print(total(all()))
+    print(total(middle()))
+    print(names().len())
+    print(names()[1])
