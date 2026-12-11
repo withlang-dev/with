@@ -47,14 +47,19 @@ Match the surrounding code and the mission at the character level:
   parameter, or a returned value is). A file full of the legacy idiom is a
   backlog to burn down; a mechanical class of it is a `with -p` or Lexer-based
   rewrite, not N hand edits.
-- **A corpus is re-promoted for exactly three reasons (D112): its upstream
-  pin moves, its migrator pin is bumped for a fix it needs, or a ruling
-  breaks its output (batched in that ruling's campaign). A migrator change
-  never re-migrates or re-promotes a corpus.** The build refuses a promote on
-  an unchanged pin without `WITH_CORPUS_PROMOTE=migrator-pin:#NNNN` or
-  `ruling:DNNN` (`corpus-promote-guard-check`, in the gate). Design every
-  mechanism that touches corpora as if there were 20,000 of them (Eric,
-  2026-10-22): no per-corpus copies that must agree, no O(corpora) gate,
+- **Only a human-directed change to the named engine's pinned upstream
+  version permits re-migration and re-promotion (D282).** Confirm that
+  specific old and new revision against the human's change before acting.
+  A version mismatch alone proves no authorization. Never invent a pin
+  bump. This includes test programs, smoke checks and scratch runs.
+  A language ruling, a migrator fix, a local input change or a stale stamp
+  never moves a corpus. Test new output on focused fixtures. Reuse the
+  compiled `.wo` even if today's compiler rejects its original source.
+  Preserve all compatibility checks. If a bundle is unavailable or
+  incompatible, identify that artifact and recover it or report the failure.
+  Never rebuild the fleet. Design every mechanism that touches corpora as
+  if there were 100,000,000 of them (Eric, 2026-12-11).
+  No per-corpus copies that must agree, no O(corpora) gate,
   no cross-corpus coordination. A new corpus coexists with every promoted
   one; when it cannot, the defect is in the compiler or in the migrator's
   output shape, never in the promoted corpora (an `extern fn` is its
@@ -83,7 +88,7 @@ assistant, model, tool or vendor as author, co-author, trailer or credit; no
 Each tier runs only what it must prove (D131, Eric 2026-10-14): a fix, that
 it does what it says and breaks nothing nearby; a PR, that main stays correct
 and buildable; a seed cut or a release, that the toolchain reproduces itself
-and the migrated corpora agree with the migrator.
+and the promoted artifacts retain their integrity.
 
 **Iterate tier — the only per-change requirement.** `with check src/main.with`
 and/or `with build :dev`, plus the targeted tests for what you touched. Never

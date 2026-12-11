@@ -182,6 +182,7 @@ fn mlib_test_migrate_argv(ctx: &ActionCtx, compiler: &str, source: &str, output:
     argv
 
 pub fn run_mlib_migrate_tests_action(ctx: ActionCtx) -> i32:
+    if corpus_require_pin_change(ctx, mlib_corpus()) != 0: return 1
     let fs = ctx.fs()
     let reference = ctx.inputs()[0]
     let output = ctx.output()
@@ -214,6 +215,7 @@ pub fn run_mlib_migrate_tests_action(ctx: ActionCtx) -> i32:
 // The promoted program: test/corpora/mlib/programs/<name>/<name>.with and
 // UPSTREAM, published whole.
 pub fn run_mlib_promote_tests_action(ctx: ActionCtx) -> i32:
+    if corpus_require_pin_change(ctx, mlib_corpus()) != 0: return 1
     let fs = ctx.fs()
     let generated = ctx.inputs()[0] ++ "/tests"
     let final_destination = ctx.output()

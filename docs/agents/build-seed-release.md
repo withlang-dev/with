@@ -21,6 +21,11 @@ stash`), and leave no build jobs running.
 
 ## Build System
 
+D282 applies to every host and tier, including bootstrap, CI and release.
+Use the existing verified corpus bundles. A cold store, a compiler change
+or a failed source check never authorizes a fleet rebuild or a migration.
+Only a human's explicit pin change permits re-migration of that corpus.
+
 ```
 with build              # full build (seed → stage1 → stage2 → final)
 with build :dev         # dev tier: seed → stage1 only (D14 iterate loop)

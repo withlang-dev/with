@@ -1,5 +1,8 @@
 # D206 — Nothing routine migrates a corpus that is already migrated
 
+[D282](2026-12-11-D282-corpus-pin-only.md) supersedes the three triggers
+retained here. Only a changed upstream version permits re-migration.
+
 **Laws:** 2 (a fact is produced once: a migrated library is not produced
 again to be looked at and thrown away).
 

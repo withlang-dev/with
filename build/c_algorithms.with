@@ -96,6 +96,7 @@ fn calg_tests_options(source: &str, output: &str) -> MigrateOptions:
 // own whole migration of engine, framework and test, with its own shared
 // definitions module; it retains upstream's allocation-failure oracle.
 pub fn run_calg_migrate_tests_action(ctx: ActionCtx) -> i32:
+    if corpus_require_pin_change(ctx, c_algorithms_corpus()) != 0: return 1
     let fs = ctx.fs()
     let reference = ctx.inputs()[0]
     let output = ctx.output()
@@ -141,6 +142,7 @@ pub fn run_calg_migrate_tests_action(ctx: ActionCtx) -> i32:
 // engine/ is checked in and each programs/<name>/ keeps only what differs:
 // the program's defs.with (its globals) and its test module.
 pub fn run_calg_promote_tests_action(ctx: ActionCtx) -> i32:
+    if corpus_require_pin_change(ctx, c_algorithms_corpus()) != 0: return 1
     let fs = ctx.fs()
     let generated = ctx.inputs()[0] ++ "/tests"
     let destination = ctx.output()
