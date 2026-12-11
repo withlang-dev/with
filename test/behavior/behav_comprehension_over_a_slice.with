@@ -1,0 +1,37 @@
+//! expect-stdout: 3 12
+//! expect-stdout: 3 4
+//! expect-stdout: 2 2
+//! expect-stdout: 3
+//! expect-stdout: 2 50
+//! expect-stdout: 6
+
+// §13.6: a comprehension over a slice yields an element for each element of
+// the slice. Over a slice parameter or a slice held in a local it yielded
+// none, without a word (v0.16.1): the comprehension's body is a closure,
+// the slice is captured by its address, and the length read there was 0.
+fn doubled(xs: []i32) -> List[i32]: [x * 2 for x in xs]
+
+fn lengths(names: []str) -> List[isize]: [n.len() for n in names]
+
+fn bumped(xs: []mut i32) -> List[i32]: [x + 1 for x in xs]
+
+fn sum(xs: List[i32]) -> i32:
+    var n = 0
+    for x in xs: n += x
+    n
+
+fn main:
+    var arr: [i32; 3] = [1, 2, 3]
+    let d = doubled(arr[..])
+    print(f"{d.len()} {sum(d)}")
+    let b = bumped(arr[..])
+    print(f"{b.len()} {b[2]}")
+    let names: [str; 2] = ["ab", "cd"]
+    let l = lengths(names[..])
+    print(f"{l.len()} {l[1]}")
+    let s = arr[..]
+    print([x for x in s].len())
+    // Inline, and with a filter and a second clause.
+    let tail = [x * 10 for x in arr[1..]]
+    print(f"{tail.len()} {sum(tail)}")
+    print([x * y for x in s, y in s if x != y].len())
