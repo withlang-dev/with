@@ -1,0 +1,20 @@
+//! expect-stdout: 1 2 3 4 8
+//! expect-stdout: 1 2 4
+//! expect-stdout: 0 1 2
+
+// §4.4a: under @[flags] an automatic value is the bit above every bit an
+// earlier variant uses. After a composite declared by value (`RW = 3`) the
+// next flag was 6: `Write` and a new bit at once.
+@[flags]
+enum Perm: u8 { Read, Write, RW = 3, Exec, Admin }
+
+@[flags]
+enum Plain: u8 { A, B, C }
+
+@[flags]
+enum Opt: u8 { None = 0, First, Second }
+
+fn main:
+    print(f"{Perm.Read as i32} {Perm.Write as i32} {Perm.RW as i32} {Perm.Exec as i32} {Perm.Admin as i32}")
+    print(f"{Plain.A as i32} {Plain.B as i32} {Plain.C as i32}")
+    print(f"{Opt.None as i32} {Opt.First as i32} {Opt.Second as i32}")
