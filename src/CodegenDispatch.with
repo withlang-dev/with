@@ -5345,9 +5345,17 @@ impl Codegen:
             var place_ty = mir_place_projected_type(body, d0)
             if place_ty == 0:
                 let place_ty_opt = mir_local_types.get(local_id)
-                if not place_ty_opt.is_some():
-                    return wl_const_int(wl_i64_type(context), 0, 0)
-                place_ty = place_ty_opt.unwrap() as i64
+                if place_ty_opt.is_some():
+                    place_ty = place_ty_opt.unwrap() as i64
+                else:
+                    // A module-level array is no local of this body: its
+                    // length is its type's. Answering 0 made `TABLE[..]`
+                    // an empty slice.
+                    let place_sema_ty = mir_place_sema_type(body, d0)
+                    if place_sema_ty > 0:
+                        place_ty = mir_sema_type_to_llvm(place_sema_ty)
+                    if place_ty == 0:
+                        return mir_bug_undef(f"len rvalue {rval_id}: place {d0} has no type", wl_i64_type(context))
             if wl_get_type_kind(place_ty) == wl_array_type_kind():
                 return wl_const_int(wl_i64_type(context), wl_get_array_length(place_ty), 0)
             if wl_get_type_kind(place_ty) == wl_struct_type_kind() and wl_count_struct_elem_types(place_ty) > 1:
@@ -5366,6 +5374,10 @@ impl Codegen:
                 if base_ty_opt.is_some():
                     base_ty = base_ty_opt.unwrap() as i64
             let base_sema_ty = mir_place_sema_type(body, d0)
+            // A module-level array is no local of this body: its layout is
+            // its type's (`DIRS[..]` was "slice base has no bounds metadata").
+            if base_ty == 0 and base_sema_ty > 0:
+                base_ty = mir_sema_type_to_llvm(base_sema_ty)
             let i64_ty = wl_i64_type(context)
             let start_val = coerce_int(mir_eval_operand(body, d1, i64_ty), i64_ty)
             let end_val = coerce_int(mir_eval_operand(body, d2, i64_ty), i64_ty)
