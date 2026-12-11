@@ -37,13 +37,18 @@
 //   self-member            `self.field` / `self.method()` where the bare name
 //                          resolves to the same receiver member (§9.5, D260)
 //
-// The bar is main's own counts, recorded when main's compiler is installed
-// (`:install-user` publishes `--record-bar`'s file) into the green store beside green.tsv
-// ($WITH_GREEN_DIR, else ~/.local/with-green). A tree is measured against it:
-// a count that falls passes, and the bar falls with it at the next reseed; a
-// count that rises fails unless build/ceremony-allowances.tsv grants it, one
-// line `pattern<TAB>area<TAB>bar<TAB>ceiling<TAB>why` (the PR says why too).
-// A grant names the bar it was made against and lapses once the bar moves.
+// The bar is main's own counts, kept in the tree at docs/build/ceremony-bar.tsv:
+// a fact about the source, the same on every machine. (It was kept in each
+// machine's green store and written when a compiler was installed there; a
+// machine that had never installed one had no bar and passed everything.)
+// It sits under docs/ because it is not a build input: lowering it changes no
+// compiled byte and costs no battery. A tree is measured against it: a count
+// that falls passes, and `--record-bar` lowers the bar in the same change or
+// a later one; a count that rises fails unless build/ceremony-allowances.tsv
+// grants it, one line `pattern<TAB>area<TAB>bar<TAB>ceiling<TAB>why` (the PR
+// says why too). A grant names the bar it was made against and lapses once
+// the bar moves. `--diff REV` refuses a bar that rose above REV's without a
+// grant, so the bar itself cannot be raised to hide a rise.
 //
 // The bar file holds the counts (`pattern<TAB>area<TAB>n`) and, for the
 // typed patterns, each site (`site<TAB>pattern<TAB>area<TAB>path<TAB>line
@@ -72,10 +77,7 @@ use Lexer
 use Token
 
 let ALLOWANCES = "build/ceremony-allowances.tsv"
-
-fn green_dir():
-    let dir = env("WITH_GREEN_DIR")
-    if dir.len() > 0: dir.clone() else: env("HOME") ++ "/.local/with-green"
+let BAR = "docs/build/ceremony-bar.tsv"
 
 fn area_of(path: &str):
     if path.starts_with("<embedded-std>/"): "lib"
@@ -356,9 +358,11 @@ fn report_new_sites(key: &str, sites: &List[Site], bar_file: &str):
             None => ""
         eprint(f"ceremony-census:   {site.path}:{site.line}: {site.text}{why}")
 
-fn read_counts(path: &str) -> HashMap[str, i64]:
+fn read_counts(path: &str) -> HashMap[str, i64]: counts_of(read_file(path) ?? "")
+
+fn counts_of(text: &str) -> HashMap[str, i64]:
     var counts: HashMap[str, i64] = HashMap.new()
-    for line in (read_file(path) ?? "").split("\n"):
+    for line in text.split("\n"):
         let cols = line.split("\t")
         if cols.len() == 3: counts.insert(f"{cols[0]}\t{cols[1]}", string_to_int(cols[2]))
     counts
@@ -423,6 +427,15 @@ fn main:
                     rose = rose + 1
                     eprint(f"ceremony-census: {path}: {pattern} rose {was} -> {now} vs {diff_rev}; remove the new ceremony (typed patterns are covered by the full run)")
                 else if now < was: print(f"ceremony-census: {path}: {pattern} fell {was} -> {now} vs {diff_rev}")
+        // The bar may fall freely. It rises only to a ceiling a grant gives
+        // against the bar as it was at `diff_rev`.
+        let bar_was = counts_of(text_at_rev(diff_rev, BAR))
+        let granted = read_allowances(&bar_was)
+        for (key, now) in read_counts(BAR):
+            let was = bar_was.get(key) ?? 0
+            if bar_was.len() > 0 and now > was and now > (granted.get(key) ?? was):
+                rose = rose + 1
+                eprint(f"ceremony-census: {BAR}: the bar for {key.replace("\t", " in ")} rose {was} -> {now} vs {diff_rev} with no grant in {ALLOWANCES}")
         if rose > 0: exit_code(1)
         print(f"ceremony-census: diff ok ({files.len()} counted files changed vs {diff_rev}; lexical patterns only)")
         return
@@ -455,7 +468,7 @@ fn main:
         if not path.starts_with("out/") and not under_any(path, &generated):
             census.bump(f"{cols[0]}\t{area_of(cols[1])}")
             sites.push(Site { key: f"{cols[0]}\t{area_of(cols[1])}", path, line: string_to_int(cols[2]), text: source_line_cached(line_cache, path, string_to_int(cols[2])) })
-    let bar_file = green_dir() ++ "/ceremony-bar.tsv"
+    let bar_file = BAR
     if record_bar_to.len() > 0:
         var out = StringBuilder.new()
         for (key, n) in census.counts: out.push_str(f"{key}\t{n}\n")
@@ -467,8 +480,8 @@ fn main:
         print(f"ceremony-census: wrote the bar to {record_bar_to} ({census.counts.len()} counts)")
         return
     if not file_exists(bar_file):
-        print(f"ceremony-census: no bar at {bar_file} yet; the next reseed (:install-user) records main's counts")
-        return
+        eprint(f"ceremony-census: no bar at {bar_file}: the tree carries it, so a tree without one is measured against nothing. Restore the file, or record it from main with `--record-bar {bar_file}`")
+        exit_code(1)
     let bar = read_counts(bar_file)
     let allowed = read_allowances(&bar)
     var rose = 0
@@ -480,6 +493,6 @@ fn main:
             eprint(f"ceremony-census: {key.replace("\t", " in ")} rose {was} -> {now}; remove the new ceremony, or grant it in {ALLOWANCES} (`{key}\t{was}\t{now}\t<why>`) and say why in the PR")
             report_new_sites(key, &sites, bar_file)
         else if now < was:
-            print(f"ceremony-census: {key.replace("\t", " in ")} fell {was} -> {now}; the bar follows at the next reseed")
+            print(f"ceremony-census: {key.replace("\t", " in ")} fell {was} -> {now}; lower the bar with `--record-bar {bar_file}`")
     if rose > 0: exit_code(1)
     print(if lexical_only: "ceremony-census: ok (lexical patterns only)" else: "ceremony-census: ok")

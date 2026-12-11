@@ -2947,9 +2947,8 @@ fn run_ceremony_check_action(ctx: ActionCtx) -> i32:
 // CLAUDE.md "Ceremony is a design defect": tools/ceremony_census.with counts the
 // known ceremony patterns across the tree. The check measures the tree
 // against main's bar (a fall passes; a rise needs a grant in
-// build/ceremony-allowances.tsv). The bar itself is recorded and published
-// by `:install-user`'s fast path (src/main.with reseed_publish_ceremony_bar),
-// which never evaluates this graph.
+// build/ceremony-allowances.tsv). The bar is in the tree, at
+// docs/build/ceremony-bar.tsv: main's counts are a fact about the source.
 fn run_ceremony_census_action(ctx: ActionCtx) -> i32:
     let fs = ctx.fs()
     let out_dir = ctx.output()
@@ -5960,8 +5959,8 @@ pub fn build(ctx: BuildCtx) -> Build:
     out = out.add_target(check_committed)
 
     // Run by the driver's fast path (src/main.with cli_fast_install_blessed),
-    // which never evaluates this graph: it gates, publishes the ceremony bar
-    // and installs. A dep added here is never run.
+    // which never evaluates this graph: it gates and installs. A dep added
+    // here is never run.
     out = out.add_target(install_compiler_target("install-user", release_compiler_bin("with"), "$HOME/.local/bin/with", "require-last-green"))
 
     out = out.add_target(install_compiler_target("install-compiler", release_compiler_bin("with"), "$INSTALL_BINDIR/with" ++ host_exe_suffix(), "build"))

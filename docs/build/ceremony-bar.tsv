@@ -1,0 +1,128 @@
+bool-as-if-1-0	lib	21
+bool-as-if-1-0	rt	45
+bool-as-if-1-0	src	5
+bool-as-if-1-0	tools	6
+clone-call	build	154
+clone-call	examples	6
+clone-call	lib	32
+clone-call	src	38
+clone-call	tools	142
+copy-arg	src	2
+i32-predicate	lib	1
+i32-predicate	src	89
+index-loop	build	432
+index-loop	examples	7
+index-loop	lib	55
+index-loop	src	1414
+index-loop	tools	128
+len-cast	lib	16
+len-cast	src	136
+len-cast	tools	1
+list-annotation	build	716
+list-annotation	examples	2
+list-annotation	lib	83
+list-annotation	src	2432
+list-annotation	tools	180
+list-new	build	781
+list-new	examples	15
+list-new	lib	33
+list-new	src	71
+list-new	tools	198
+lit-ptr-len	rt	43
+lit-ptr-len	src	37
+move-arg	build	15
+move-arg	examples	3
+move-arg	lib	56
+move-arg	src	214
+numbered-kind-const	lib	12
+numbered-kind-const	src	201
+site	i32-predicate	src	src/Ast.with	fn decode_with_binding_is_mut(encoded: i32) -> i32:
+site	i32-predicate	src	src/Parser.with	mut fn expect(expected: i32) -> i32:
+site	i32-predicate	src	src/Parser.with	mut fn parse_one_param() -> i32:
+site	i32-predicate	src	src/ComptimeEval.with	unsafe fn comptime_plan_deserialize(plan_out: *mut ComptimeWorkspaceCompilePlan, text: &str) -> i32:
+site	i32-predicate	src	src/ComptimeEval.with	mut fn step(node: i32) -> i32:
+site	i32-predicate	src	src/ComptimeEval.with	mut fn reserve_string_bytes(node: i32, amount: i64) -> i32:
+site	i32-predicate	src	src/SemaCheck.with	mut fn discard_body_tail(tail: i32, discards: bool, is_statement: bool) -> i32:
+site	i32-predicate	src	src/SemaCheck.with	mut fn closure_expr_consumes_capture(node: i32) -> i32:
+site	i32-predicate	src	src/SemaCheck.with	mut fn select_blanket_impl_for_generic_inst(tid: i32, trait_sym: i32) -> i32:
+site	i32-predicate	src	src/SemaCheck.with	mut fn note_pending_soft_debug_use(node: i32) -> i32:
+site	i32-predicate	src	src/SemaCheck.with	mut fn setup_generic_inst_substitution(gi_tid: i32, type_sym: i32) -> i32:
+site	i32-predicate	src	src/Sema.with	mut fn scope_put_consuming_rebind_at(sym: i32, tid: i32, is_mut: i32, node: i32) -> i32:
+site	i32-predicate	src	src/Sema.with	mut fn struct_decl_needs_liveness_byte(name_sym: i32, tid: i32, decl: i32) -> i32:
+site	i32-predicate	src	src/Sema.with	fn drop_consumed_field(owner_sym: i32, field_sym: i32) -> i32:
+site	i32-predicate	src	src/compiler/ClangBridge.with	unsafe fn cimport_collect_macros_from_libclang(ms: *mut MacroSession, header_code: &str, cxx: bool) -> i32:
+site	i32-predicate	src	src/compiler/ClangBridge.with	unsafe fn with_ci_eval_as_int(session: i64, cursor_idx: i32, out: *mut i64) -> i32:
+site	i32-predicate	src	src/compiler/ClangBridge.with	unsafe fn with_ci_eval_as_float(session: i64, cursor_idx: i32, out: *mut f64) -> i32:
+site	i32-predicate	src	src/compiler/ClangBridge.with	unsafe fn source_range_expansion_offsets(range: CXSourceRange, file: *mut *mut u8, start_off: *mut u32, end_off: *mut u32) -> i32:
+site	i32-predicate	src	src/compiler/ClangBridge.with	unsafe fn source_range_spelling_offsets(range: CXSourceRange, file: *mut *mut u8, start_off: *mut u32, end_off: *mut u32) -> i32:
+site	i32-predicate	src	src/compiler/ClangBridge.with	unsafe fn source_range_preferred_text_offsets(range: CXSourceRange, file: *mut *mut u8, start_off: *mut u32, end_off: *mut u32) -> i32:
+site	i32-predicate	src	src/Archive.with	fn create_gnu_indexed_archive(output_path: &str, member_names: &List[str], member_data: &List[str], sorted: &List[ArSymbol]) -> i32:
+site	i32-predicate	src	src/compiler/Link.with	fn link_stage_undefined_symbols_need_fiber_runtime(undef: &str) -> i32:
+site	i32-predicate	src	src/CImport.with	fn ci_index_base_is_raw_pointer(session: i64, cursor: i32, base_id: CiExprId, exprs: CiExprPool, types: CiTypePool) -> i32:
+site	i32-predicate	src	src/CiPrint.with	fn ci_expect_eq(label: &str, actual: &str, expected: &str) -> i32:
+site	i32-predicate	src	src/CiPrint.with	fn ci_ir_roundtrip_test -> i32:
+site	i32-predicate	src	src/CiMigrate.with	fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: bool, mut project: CiProject) -> i32:
+site	i32-predicate	src	src/CiMigrate.with	fn migrate_c_facade(input_arg: &str, facade_name: &str, exclude_basenames: &str, output_arg: &str, gir_arg: &str, facts_arg: &str) -> i32:
+site	i32-predicate	src	src/CiMigrate.with	fn ci_migrate_write_contracts(project: &CiProject) -> i32:
+site	i32-predicate	src	src/CiMigrate.with	fn ci_migrate_apply_writes_clauses() -> i32:
+site	i32-predicate	src	src/compiler/LlvmBridge.with	fn wl_run_function_passes(fn_val: i64, tm: i64, passes: &str) -> i32:
+site	i32-predicate	src	src/compiler/LlvmBridge.with	fn wl_run_module_passes(m: i64, tm: i64, passes: &str) -> i32:
+site	i32-predicate	src	src/compiler/CodegenUnits.with	fn codegen_unit_emit_module(ctx: i64, unit_module: i64, obj_path: &str, opt_level: i32, k: i32, do_profile: bool) -> i32:
+site	i32-predicate	src	src/compiler/Backend.with	mut fn compile_units_generated(pool: &AstPool, opt_level: i32, output_path: &str, debug_info: bool, release: bool, unit_count: i32, module_object_mode: bool) -> i32:
+site	i32-predicate	src	src/Analysis.with	fn analysis_seam_context_is_actionable(context: &str, is_move: i32) -> i32:
+site	i32-predicate	lib	lib/std/tls.with	pub fn tls_prf_sha256_kat() -> i32:
+site	i32-predicate	src	src/compiler/LockFile.with	fn lock_restore_entry(project_root: &str, entry: &LockEntry) -> i32:
+site	i32-predicate	src	src/BuildGraphSupport.with	fn build_graph_validate_target_containment(root: &str, target: &BuildGraphTarget) -> i32:
+site	i32-predicate	src	src/BuildGraphSupport.with	fn build_graph_validate_process_args(target: &BuildGraphTarget) -> i32:
+site	i32-predicate	src	src/BuildGraphOps.with	fn build_graph_compare_files(root: &str, target: &BuildGraphTarget, operation_name: &str) -> i32:
+site	i32-predicate	src	src/BuildGraphOps.with	fn build_graph_run_clean(root: &str, target: &BuildGraphTarget) -> i32:
+site	i32-predicate	src	src/BuildGraphOps.with	fn build_graph_copy_manifest_files(root: &str, target: &BuildGraphTarget, operation_name: &str) -> i32:
+site	i32-predicate	src	src/BuildGraphOps.with	fn build_graph_promote_tree_if_verified(root: &str, target: &BuildGraphTarget) -> i32:
+site	i32-predicate	src	src/BuildGraphOps.with	fn build_graph_check_declared_outputs(root: &str, target: &BuildGraphTarget, kind_name: &str) -> i32:
+site	i32-predicate	src	src/BuildGraphOps.with	fn build_graph_copy_file_to_path(source_path: &str, dest_path: &str, mode: i32) -> i32:
+site	i32-predicate	src	src/BuildGraphOps.with	fn build_graph_install_place(what: &str, contents: &str, temp_path: &str, dest_path: &str, mode: i32) -> i32:
+site	i32-predicate	src	src/BuildGraphDispatch.with	mut fn claim(path: &str, owner: &str) -> i32:
+site	i32-predicate	src	src/BuildGraphDispatch.with	fn build_graph_write_generated_sources(root: &str, graph: &BuildGraph) -> i32:
+site	i32-predicate	src	src/BuildGraphDispatch.with	fn build_graph_verify_completed_deps(target: &BuildGraphTarget, completed: &List[str], operation_name: &str, require_deps: bool) -> i32:
+site	i32-predicate	src	src/compiler/PkgConfig.with	fn with_pkg_config_main(args: &List[str]) -> i32:
+site	i32-predicate	src	src/main.with	fn run_reduce_command(argc: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn run_fixpoint_diff_command(argc: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn build_runner_explain_no_root(root: &str, target_name: &str, skipped_root_prepare: bool) -> i32:
+site	i32-predicate	src	src/main.with	fn build_runner_validate_outputs(root: &str, target: &BuildGraphTarget) -> i32:
+site	i32-predicate	src	src/main.with	fn build_graph_enforce_rss(root: &str, graph: &BuildGraph, name: &str, peak: i64, in_process: bool):
+site	i32-predicate	src	src/main.with	fn build_graph_refuse_shared_gen_dir(root: &str) -> i32:
+site	i32-predicate	src	src/main.with	fn explain_build_target(root: &str, graph: &BuildGraph, name: &str) -> i32:
+site	i32-predicate	src	src/main.with	fn build_command_validate_target(options: &BuildCommandOptions, cfg: &ProjectConfig) -> i32:
+site	i32-predicate	src	src/main.with	fn reseed_gate_smoke(root: &str, compiler_path: &str) -> i32:
+site	i32-predicate	src	src/main.with	fn run_install_self() -> i32:
+site	i32-predicate	src	src/main.with	fn cli_install_compiler_dsym(root: &str, target_name: &str, dest: &str) -> i32:
+site	i32-predicate	src	src/main.with	fn cli_apply_platform_target(argc: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_ast(source_file: &str, no_std: bool, alloc_mode: bool, include_header: bool) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_tokens(source_file: &str, deterministic: bool) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_resolved_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_typed_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_project_info_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_mir_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_drop_state_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn trace_place_artifact(source_file: &str, spec: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn explain_mir_origin_artifact(source_file: &str, spec: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn trace_ownership_artifact(source_file: &str, spec: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_drop_plan_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_abi_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn validate_ownership_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_place_map_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn trace_cleanup_edge_artifact(source_file: &str, spec: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn validate_all_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn dump_async_mir_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet: bool, directives: &TestDirectives) -> i32:
+site	i32-predicate	src	src/main.with	fn run_test_validate_all(target: &str, directives: &TestDirectives) -> i32:
+site	i32-predicate	src	src/main.with	fn migrate_apply_std_use_fixits(output_path: &str) -> i32:
+site	i32-predicate	src	src/main.with	fn run_doc_command(argc: i32, source: &str, output: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn run_fmt_command(argc: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn run_help_command(argc: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn cli_configure_build_memory_limit() -> i32:
+site	i32-predicate	src	src/main.with	fn cli_init_write_new_file(path: &str, contents: &str) -> i32:
+site	i32-predicate	src	src/main.with	fn cli_init_file_must_not_exist(path: &str) -> i32:
+site	i32-predicate	src	src/main.with	fn run_init_command(argc: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn get_install_c_dep(root: &str, pkg_name: &str, pkg_version: &str, force_reinstall: bool, cli_options: &List[str]) -> i32:
+site	i32-predicate	src	src/main.with	fn run_remove_command(argc: i32) -> i32:

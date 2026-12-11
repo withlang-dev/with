@@ -160,37 +160,3 @@ fn green_by_source_identity(root: &str) -> str:
             return if fields.len() > 1: fields[1] else: "recorded"
     ""
 
-// The ceremony census bar (tools/ceremony_census.with): the installed tree's
-// counts, which every later tree is measured against. `:install-user` runs
-// as the driver's fast path and never evaluates build.with's graph, so the
-// bar's old graph route (a dep of install-user) never ran: from #702 on no
-// reseed recorded it, the bar stayed at a hand-published 2026-10-08 copy,
-// and the census gate measured trees against counts 12 days old. The
-// candidate records it before anything is installed; a census that cannot
-// record refuses the install, so a reseed never leaves a stale bar behind
-// a new compiler.
-fn green_publish_ceremony_bar(root: &str, compiler_path: &str, target_name: &str) -> bool:
-    let out_dir = green_join(root, "out/ceremony-bar")
-    if runtime_mkdir_p(out_dir) != 0:
-        runtime_eprint(f"[{target_name}] error: could not create {out_dir}; nothing was installed")
-        return true
-    let recorded = green_join(out_dir, "ceremony-bar.tsv")
-    runtime_remove_file(recorded)
-    var argv = build_graph_argv_append("", compiler_path)
-    argv = build_graph_argv_append(argv, "run")
-    argv = build_graph_argv_append(argv, green_join(root, "tools/ceremony_census.with"))
-    argv = build_graph_argv_append(argv, "--compiler")
-    argv = build_graph_argv_append(argv, compiler_path)
-    argv = build_graph_argv_append(argv, "--record-bar")
-    argv = build_graph_argv_append(argv, recorded)
-    let err = green_join(out_dir, "census.stderr")
-    let rc = runtime_exec_argv_capture_cwd(argv, green_join(out_dir, "census.stdout"), err, 1200000, root)
-    let bar = runtime_read_file(recorded)
-    if rc != 0 or bar.len() == 0:
-        runtime_eprint(runtime_read_file(err))
-        runtime_eprint(f"[{target_name}] error: the candidate could not record the ceremony census bar (exit {rc}, {bar.len()} bytes in {recorded}); nothing was installed")
-        return true
-    let dest = green_join(green_store_dir(), "ceremony-bar.tsv")
-    if build_graph_install_path(f"[{target_name}]", recorded, bar, dest, 0o644, "") != 0: return true
-    print(f"[{target_name}] {dest} <- this tree's ceremony census counts")
-    false
