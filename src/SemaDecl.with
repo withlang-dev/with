@@ -1586,11 +1586,12 @@ impl Sema:
                         var used: i64 = 0
                         for earlier in disc_vals: used = used | earlier
                         var top: i64 = 0
-                        var bit: i64 = 1
-                        for _ in 0..62:
+                        for shift in 0..63:
+                            let bit: i64 = 1 << shift
                             if used & bit != 0: top = bit
-                            bit = bit * 2
-                        prev_disc = top
+                        // Bit 63 used: nothing is above it, and the value
+                        // before stands so the range error names it.
+                        if used >= 0: prev_disc = top
                     // After `None = 0` alone no bit is used yet: the first flag is 1.
                     let next = if doubling and prev_disc == 0: ExactIntI64 { ok: 1, value: 1 } else: disc_auto_next(prev_disc, doubling, repr_bits, repr_signed)
                     if next.ok == 0:
