@@ -1,0 +1,18 @@
+//! expect-stdout: 0
+//! expect-stdout: none
+//! expect-stdout: 0
+
+// An enum with no variants is iterable: its sequence of values is empty
+// (§4.4b), so the body never runs and `else` does. It was "BUG: no variant
+// list was prepared".
+enum Nothing {}
+
+fn main:
+    var seen = 0
+    for n in Nothing: seen += 1
+    print(seen)
+    for n in Nothing:
+        seen += 1
+    else:
+        print("none")
+    print([1 for n in Nothing].len())
