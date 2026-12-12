@@ -1,0 +1,3 @@
+//! expect-check-fail: borrowed
+type Pair { x: i32, y: i32 }
+fn bad(pair: &Pair) -> { x: i32 }: pair

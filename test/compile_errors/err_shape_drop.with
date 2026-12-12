@@ -1,0 +1,5 @@
+//! expect-check-fail: destructor
+type Pair { x: i32, y: i32 }
+impl Drop for Pair:
+    move fn drop(): print(self.y)
+fn bad(pair: Pair) -> { x: i32 }: pair

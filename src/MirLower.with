@@ -14221,6 +14221,45 @@ impl MirBuilder:
         mark_carrier_consumed(src_local)
         call_result_operand(dst_local, dst_place, dst_ty)
 
+    // §4.3e. Evaluating the source gave us a place or a temporary.
+    // Observing must not materialize an owner by moving that place.
+    // Whole decomposition, in contrast, transfers the carrier once.
+    mut fn lower_width(op: i32, adjustment: ContextualCopyAdjustment, span: i32) -> i32:
+        let src = adjustment.exact_source_type
+        let dst = adjustment.target_type
+        let kind = body.operand_kinds[op]
+        let place = if not adjustment.decompose and (kind == OperandKind.OK_MOVE or kind == OperandKind.OK_COPY):
+            body.operand_d0[op]
+        else:
+            materialize_operand(op, src, span)
+        let fields = []
+        let names = []
+        for i in 0..sema.type_reflection_field_count(dst):
+            let sym = sema.type_reflection_field_name(dst, i)
+            let ty = sema.type_reflection_field_type_frozen(dst, i)
+            let index = sema.struct_field_decl_index(src, sym)
+            let field = body.new_named_field_place(place, sym, index, ty)
+            let read = if adjustment.decompose: carrier_read_kind(ty, src) else: OperandKind.OK_COPY
+            let value = body.new_operand(read, field)
+            consume_moved_operand(value)
+            fields.push(value)
+            names.push(sym)
+        let fid = body.new_agg_fields(fields, names)
+        let rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, fid, 0)
+        let local = new_temp(dst)
+        let output = place_for_local(local)
+        body.push_stmt(cur_bb, StmtKind.Assign, output, rv, span)
+        if adjustment.decompose:
+            for i in 0..sema.type_reflection_field_count(src):
+                let sym = sema.type_reflection_field_name(src, i)
+                if names.contains(sym): continue
+                let ty = sema.type_reflection_field_type_frozen(src, i)
+                if type_needs_value_drop(ty):
+                    let field = body.new_named_field_place(place, sym, i, ty)
+                    emit_drop_stmt(field, "width", span)
+            mark_carrier_consumed(retire_decomposed_carrier(place))
+        call_result_operand(local, output, dst)
+
     // The adjustment's copy: `reference_op`, lowered at the exact view or
     // carrier type, is dereferenced through each leading `&` layer until the
     // recorded Copy value (including `&U` from `&&U`, D139) is read; then
@@ -14228,6 +14267,7 @@ impl MirBuilder:
     // recorded ordinary value cast.
     mut fn copy_out_adjusted(reference_op: i32, adjustment: ContextualCopyAdjustment, node: i32) -> i32:
         let span = ast.get_start(node as NodeId)
+        if adjustment.width: return lower_width(reference_op, adjustment, span)
         var owned_op = reference_op
         if not sema.types_identical(adjustment.exact_source_type, adjustment.owned_value_type):
             let reference_place = materialize_operand(reference_op, adjustment.exact_source_type, span)
@@ -15304,6 +15344,11 @@ impl MirBuilder:
     mut fn cancel_scheduled_value_drop_for_receiver_expr(expr: i32):
         if expr == 0:
             return
+        // A width projection that copies selected fields leaves the
+        // original owner here, including at a return or a block tail.
+        if has_contextual_copy_adjustment(expr):
+            let adjustment = contextual_copy_adjustment(expr)
+            if adjustment.width and not adjustment.decompose: return
         let kind = ast.kind(expr as NodeId)
         if kind == NodeKind.NK_GROUPED:
             cancel_scheduled_value_drop_for_receiver_expr(ast.get_data0(expr as NodeId))
