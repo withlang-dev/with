@@ -1,10 +1,11 @@
 # Structural type contracts and reader measurement
 
-These are executable acceptance criteria for [D284](../../meetings/2026-12-11-D284-structural-types.md).
-Run both directories with the ordinary With test runner from the repository root.
+These are the original acceptance criteria for [D284](../../meetings/2026-12-11-D284-structural-types.md).
+The active versions live under `test/behavior` and `test/compile_errors`.
+Run them with the ordinary With test runner from the repository root.
 
 ```
-with test docs/proposals/017-structural-types/behavior docs/proposals/017-structural-types/compile_errors
+with test test/behavior/behav_{shape,json,d284}_*.with test/compile_errors/err_{shape,json,d284}_*.with
 ```
 
 **Layer 1 baseline, 2026-12-11.** All 32 programs are red on the
@@ -14,10 +15,10 @@ The 24 refusal programs require a specific diagnostic. A parse error or
 unknown function does not demonstrate the required refusal. Diagnostic
 text in these programs is proposed wording. There are no skip directives.
 
-Move each program to the corresponding ordinary test directory with
-the implementation that makes it green. The existing tuple-alias
-refusal in `err_methods_on_alias_of_tuple.with` changes to a positive
-case when layer 6 provides the method table. Do not discard its coverage.
+The table describes the contracts by topic. The original files preserve
+the baseline and proposed diagnostics. The active cases check the
+compiler's specific diagnostics. The old tuple-alias refusal became
+`behav_d284_methods_tuple_alias.with` in layer 6.
 
 | Contract | Programs or observable result |
 |---|---|

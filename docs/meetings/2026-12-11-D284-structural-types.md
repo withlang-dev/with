@@ -2,8 +2,9 @@
 
 **Ruled by Eric, 2026-12-10 and 2026-12-11.** Laws 1, 2, 4, 5, 6, 7, 10
 and 14. The [proposal](../proposals/017-structural-types.md) records
-the original eighteen rulings and six modifications. The language and
-library are pending implementation. The draft words require review.
+the original eighteen rulings and six modifications. The implementation
+is on the [structural types stack](https://github.com/withlang-dev/with/pull/3918).
+The draft words require review.
 
 An alias names existing data. A declaration or `distinct` introduces
 identity. Demand can give a literal its identity (D153), but a conversion
