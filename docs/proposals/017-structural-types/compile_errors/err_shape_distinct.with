@@ -1,0 +1,4 @@
+//! expect-check-fail: as Meters
+type Dimensions = { v: f64 }
+type Meters = distinct Dimensions
+fn bad(d: Dimensions) -> Meters: d

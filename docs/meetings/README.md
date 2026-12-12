@@ -12,6 +12,8 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D284 — Shapes, width and lossless JSON (ruled, specification wording in review)](2026-12-11-D284-structural-types.md)
+
 - [D283 — Law 14 limits implicit work to changes the program authorizes (ruled)](2026-12-11-D283-implicit-work.md)
 
 - [D280 — `Values`: a type's declared values as a slice, implemented by the compiler; `for v in T` under the bound; the product-loop specification completed (ruled in review; amends §4.4b, §13.5, §13.5e, §13.6, §30)](2026-12-11-D280-values-and-the-product-loop-specification.md)

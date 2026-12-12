@@ -1,0 +1,3 @@
+//! expect-check-fail: width cannot remove the distinct identity
+type Distance = distinct { v: f64, scale: i32 }
+fn bad(d: Distance) -> { v: f64 }: d

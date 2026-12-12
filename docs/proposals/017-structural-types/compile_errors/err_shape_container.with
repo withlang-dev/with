@@ -1,0 +1,4 @@
+//! expect-check-fail: width does not apply inside
+type Full { x: i32, y: i32 }
+type Small = { x: i32 }
+fn bad(xs: List[Full]) -> List[Small]: xs

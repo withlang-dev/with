@@ -1,7 +1,7 @@
 # Anonymous Records and Structural Types
 
-**Status:** Proposal, not started; part of v0.17 (`017-plan.md`, the language track).
-**Revision:** 2026-12-10. Replaces the text written against specification v6.6. The design was revised in discussion between Eric and his reviewers that day; this copy is the maintained one.
+**Status** — v0.17 language track. Layer 0 is on main. Layer 1 supplies draft specification words and contract programs. Shapes and the new JSON API await implementation.
+**Revision** — 2026-12-11. This revision incorporates Eric's six modifications below. The original observations describe the released compiler.
 
 **Checked on v0.16.1 (2026-12-10), by running:**
 
@@ -27,24 +27,30 @@
 6. Width applies at every site that demands a type and never inside a container.
 7. A shape or a tuple may implement a trait its author owns and may be extended; both are made true for tuples and shapes together.
 8. A recursive alias is refused. A declared type is how a recursive record is written.
-9. A mismatch between a shape and a declared type says which is which, and `impl` on an alias of a shape says to remove the `=`.
+9. A mismatch between a shape and a declared type says which is which. An implementation requiring its own identity on a shape alias suggests removing the `=`. A local trait can be implemented on the underlying shape (ruling 7).
 10. A shape's layout is by alignment and then by name. A shape has no C layout.
 11. Reading typed JSON returns a `Result`.
 
 12. The brace table below: a record needs a colon or a comma; a brace holding one bare name is a block; the one-name form stays valid in a pattern.
 13. A shape may be written as a generic bound, `[T: { name: str }]`. A shape behind a reference in a parameter is shorthand for it with an unnamed type parameter.
 14. Duplicate keys in a JSON object: the last one wins; `from_json_strict` reports a duplicate as an error with its path.
-15. An integer too large for `i64` is preserved on read, never rounded and never rejected. `Json` has a variant holding the exact digits. Reading it into a typed field reads the digits into the target type exactly, or is an error. Arithmetic on the preserved form is an error, not a conversion.
+15. An integer outside `i64` is preserved exactly. Reading into a typed field must be exact or fail. Modification 6 extends the same protection to decimals.
 16. A declared type serializes in declaration order. A shape serializes in field-name order, not in layout order.
 17. The existing accessors change with the new path: none panics on the content of a document. A wrong kind is an error and a missing key is null.
 18. `std.json`'s owned value is the public enum with `Int(i64)` and `Float(f64)` and the variant of ruling 15: a deliberate exception to the sourcing rule (D37).
 
 The first phase does not wait on rulings 14 to 18.
 
-**For Eric: two facts found while writing the specification's words.**
+### Modifications ruled by Eric, 2026-12-11
 
-- **`type UserId = distinct i64` exists** (§4.5) and makes a new type with `=`. The rule "`=` names a type that already exists; braces without `=` make a new one" is therefore true of every alias except this one, where the word `distinct` is what makes the new type. The words below say it that way. `type Meters = distinct { v: f64 }` would then be a declared-like type over a shape; whether that is allowed is not ruled.
-- **`{ base with field: value }` exists** (§4.3, record update). It is a third thing a brace opens in an expression today, beside a body and a block. It does not collide with the ruled table, because its second token is `with`, and it is added to the table as a row. It also works on a shape with no new rule.
+1. A distinct shape takes a demanded literal directly. Existing values cross its boundary explicitly (§4.5, D153).
+2. Width may copy values or transfer all resources. It never destroys a resource. The table under *Width* gives the refusal cases.
+3. Byte-wise name order governs logical operations. Layout and initializer evaluation each have their own order. Patterns name fields.
+4. The declaration controls automatic JSON permissions, independently in each direction. Resources and custom destructors exclude automatic conversion.
+5. Both writers observe and can fail. Both traits propagate errors. A validated opaque type protects the exact-number variant.
+6. Preserve number value and kind, including negative zero. Hold any number that would lose precision exactly. Measure the reader cost.
+
+Law 14 (D283) applies to every conversion, including construction of `Json.Exact(ExactNumber)` by a caller.
 
 ## Summary
 
@@ -62,7 +68,7 @@ The proposal adds:
 2. **Shapes as types**, usable anywhere a type is written, including function signatures.
 3. **Width**: a record with more fields can be given where a shape with fewer is expected.
 4. **Derived traits** for shapes, by the rule tuples already follow.
-5. **Typed JSON**: `to_json` and `from_json` for any type whose parts can be serialized.
+5. **Typed JSON** through independent permissions to write and read.
 
 It adds no keyword. `type` keeps both meanings it has today.
 
@@ -114,11 +120,22 @@ type Coord = { x: f64, y: f64 }    // names a type that already exists
 
 **`type Coord = { … }` is an alias.** This is today's alias form, the one in `type Id = i64`. The right side is a type that already exists, here a shape. `Coord` and `{ x: f64, y: f64 }` are the same type, and two aliases of the same shape are the same type.
 
-The `=` means what it means everywhere else: the name on the left stands for the thing on the right. Braces without `=` mean a new thing is being made.
+**`type Meters = distinct { v: f64 }` creates an identity.** The word `distinct` is the exception to transparent aliasing. The underlying type may also be a shape alias. Ownership, destruction and representation follow §4.5. Width cannot remove the wrapper, and two wrappers never convert implicitly.
+
+```with
+type Dimensions = { v: f64 }
+type Meters = distinct Dimensions
+let literal: Meters = { v: 1.0 }
+let shape: Dimensions = { v: 1.0 }
+let measured = shape as Meters
+let plain = measured as Dimensions
+```
+
+The literal has no prior identity. A binding already typed as `Dimensions` needs the cast, even where `Meters` is demanded.
 
 ### What identity is for
 
-The difference between the two forms is whether the type has an identity of its own. Four things require one, so they require the declared form:
+An ordinary alias introduces no identity. The declared form supplies one and can keep fields private. A distinct wrapper also supplies an identity, retaining its underlying representation and destructor.
 
 | Needs a declared type | Why |
 |---|---|
@@ -150,7 +167,7 @@ authenticate(login)      // error: Login is not Password
 
 One character separates the two forms, so the messages carry the weight.
 
-- `impl` or a custom `Drop` on an alias of a shape: "`Coord` is an alias for a shape and cannot have this; remove the `=` to declare a type."
+- An inherent `impl Coord`, custom `Drop` or foreign trait requiring a local type on a shape alias says “`Coord` is an alias for a shape. Remove the `=` to declare a type.” An `impl LocalTrait for Coord` applies to every alias of the shape. A second such implementation conflicts.
 - A declared type given where a different declared type is expected, when their fields match: the message says both are declared types, that declared types do not convert, and names the alias form for data that should be interchangeable.
 
 ## Anonymous record literals
@@ -164,7 +181,7 @@ let user = { name: "Alice", age: 30 }
 let p = { x, y }
 ```
 
-A brace holding one bare name and nothing else is a block, not a one-field record (see the brace table). That record is written `{ x: x }`.
+A brace holding one bare name is a block. A one-field record is written `{ x, }` or `{ x: x }`.
 
 ### The type of a literal
 
@@ -176,7 +193,7 @@ let b = { y: 4.0, x: 3.0 }     // the same type: field order does not matter
 let c = { x: 1.0, z: 2.0 }     // a different type: different field names
 ```
 
-Two shapes are the same type exactly when they have the same field names with the same field types.
+Two shapes are the same type exactly when they have the same field names with the same field types. A repeated name is an error. Evaluate each initializer once in written order, including initializers for extra fields at a width site.
 
 **A field nothing has constrained (ruling 5).** A number literal has no width of its own. The field's type comes from how the binding is used, as a collection literal's element type does under D93:
 
@@ -202,7 +219,7 @@ distance({ x: 3.0, y: 4.0 })          // builds a Point
 let origin: Point = { x: 0.0, y: 0.0 }
 ```
 
-This is a literal typed by what is expected, as `[]`, a number literal and a variant shorthand already are. It is not a conversion between types. A variable of type `Login` still cannot be passed as a `Password`, and a type with private fields still cannot be built outside its module. `Point { x: 3.0, y: 4.0 }` remains valid.
+This is literal typing under Law 2, including a distinct shape demand (modification 1). A variable of type `Login` still cannot be passed as a `Password`, and private fields cannot be supplied outside their package. `Point { x: 3.0, y: 4.0 }` remains valid.
 
 ### Shapes in signatures
 
@@ -228,7 +245,7 @@ print(user.nmae)     // error: no field 'nmae' on { name: str, age: … }
 
 ### Patterns
 
-Shapes destructure and match like other records. In a pattern a brace can only open a record, so the one-name form is allowed there: `let { x } = point` binds `x`. The rule that a record needs a `:` or a `,` is about expressions, where `{ x }` already means a block.
+Shape patterns name fields. Positional destructuring is refused. In a pattern `let { x } = point` binds `x`. The colon or comma rule applies only to expressions, where `{ x }` is a block.
 
 ```with
 let { x, y } = get_point()
@@ -253,7 +270,7 @@ With already has one structural type that holds several values: the tuple. A sha
 - **Views.** The componentwise rules for tuples apply to shapes: demand conversion (§3.8, D139), unannotated bindings (D179) and `Materialized[T]` (§3.8b). A `{ name: &str, file: &File }` behaves as `(&str, &File)` does.
 - **Coherence.** A shape is non-nominal for the orphan rule (§11.4), as a tuple is.
 
-Where a tuple rule and this document disagree, the tuple rule wins and the document is wrong.
+For the componentwise rules, use the sequence of fields in ascending byte-wise field-name order. This order governs identity, comparison, hashing, reflection, formatting, serialization and destruction. It is independent of locale, layout and initializer order. Only tuples support positional destructuring.
 
 ## Width
 
@@ -280,9 +297,23 @@ let l = Line { start: p, label: "a" }     // start is built from p's x and y
 
 **Where it does not: inside another type.** Width converts a value at a demand site. It never makes one type equal to another. A `List[{ name: str, age: i64 }]` is not a `List[{ name: str }]`, and an `Option` or a tuple component is not narrowed either. The same holds for a record whose field has a wider type: `{ start: { x: f64, y: f64, z: f64 } }` is not a `{ start: { x: f64, y: f64 } }`. This is what "no depth" means: the outer record's own fields are matched by name, and each field's type must then be the same type.
 
-**Only fields the caller can see count.** A declared type satisfies a shape through its fields that are visible where the conversion is written. A `User` whose `name` is private satisfies `{ name: str }` inside its own module and is refused outside it, with a message that says the field exists and is private.
+**Only fields the caller can see count.** A declared type satisfies a shape through fields visible where the conversion is written. A private `name` is accessible within its package (D100). Outside it the diagnostic says the field exists and is private. All fields count in ownership checks, including hidden ones.
 
-**By value.** The callee's shape is built from the named fields. When those fields are values, building it only reads the source, and the source stays usable. When a record is consumed, its other fields are dropped as for any consumed value. The cost is the copy of the named fields; it is fixed by the type and involves no allocation.
+**By value (modification 2).** Refuse a borrowed source, a conflicting live view or a source with its own custom destructor. For an eligible source use the following table.
+
+| Selected fields | Unselected fields | Effect |
+|---|---|---|
+| All values | Any | Observe the source and copy the selected values. The source stays usable. |
+| Include a resource | All values, possibly none | Consume the source whole. Transfer each selected field once and drop the unselected values. |
+| Include a resource | Include a resource or a field with a custom destructor | Refuse and show an explicit destructure. |
+
+Width never destroys a resource. Whole decomposition follows §2.2. There is no implicit field move. For a source `pair` owning two files, a call demanding only `input` should show the caller how to retain control of `output`:
+
+```with
+let { input, output } = pair
+consume({ input, })
+finish(output)
+```
 
 **Through a reference (ruling 4).** `fn f(u: &{ name: str })` cannot be satisfied by copying, and a wider record does not have the narrower one's layout. A shape behind a reference in a parameter is therefore an implicit generic bound: the function is compiled once for each record type it is called with, reads the field where that type keeps it, and costs nothing at run time. What follows from that, and has to be said in the specification:
 
@@ -307,7 +338,7 @@ fn print_names[T: { name: str }](users: &List[T]):
 
 A shape bound combines with trait bounds by `+`, in any order, and a parameter has at most one shape bound: `[T: { name: str } + Display]`. Two shapes are written as one, `{ name: str, age: i64 }`. Inside the function `T` has exactly the fields the bound names and the methods the trait bounds give; a field the record has and the bound does not name is not visible. A `where` clause accepts the same form.
 
-**A consequence.** Adding a field to a returned shape does not break callers that name only the fields they use. Removing or renaming a field does.
+**A consequence.** Adding a field preserves a call only where the width and ownership rules still hold. An exact reference, an invariant container and an ABI contract give no such guarantee.
 
 ## Methods and traits
 
@@ -325,11 +356,11 @@ extend Coord:
     fn length() -> f64: sqrt(self.x * self.x + self.y * self.y)
 ```
 
-None of this is true of tuples today: `extend (f64, f64):` and `impl Trait for (f64, f64)` do not parse, and `extend` on an alias loses its methods. Ruling 7 makes it true for tuples and shapes together; the alias defect is fixed on its own, before this.
+Layer 0 fixed aliases of targets that already carry methods. The current diagnostic on a tuple alias remains until layer 6 adds tuple and shape targets together.
 
 ## Representation
 
-A shape compiles to a plain record on the stack. Its fields are laid out by alignment, largest first, and by name within one alignment, so two shapes with the same fields share a layout whatever order the source wrote them in and small fields waste no padding. There is no boxing and no runtime type information.
+A shape has ordinary inline record representation. Lay out fields by decreasing alignment, breaking ties by ascending byte-wise name. Equal shapes share a layout on a given target. Layout never determines logical order. There is no boxing or runtime type information.
 
 A shape has no C layout and cannot cross a C boundary. A program that needs a particular field order declares a type.
 
@@ -341,7 +372,7 @@ A shape has no C layout and cannot cross a C boundary. A program that needs a pa
 
 Today a brace opens a body, a block, or a record update (`{ base with x: 1 }`). This proposal adds the record literal and the shape type. Maps are written in square brackets, so they are not in this table.
 
-**The rule.** After a header that takes a body, a brace opens the body. In a position where a type is written, it opens a shape. Anywhere else an expression may start, the tokens after `{` decide: an identifier followed by `:` or `,` opens a record; anything else opens a block.
+**The rule.** Honor body, pattern and type positions first. At an expression start recognize record update (§4.3) before the block fallback. An identifier followed by `:` or `,` opens a record. Otherwise the brace opens a block.
 
 | Position | Example | Opens |
 |---|---|---|
@@ -354,7 +385,7 @@ Today a brace opens a body, a block, or a record update (`{ base with x: 1 }`). 
 | After `:` of a colon-form body | `fn origin(): { x: 0.0, y: 0.0 }` | A record |
 | Inside an f-string interpolation | `f"{ { x: 1 }.x }"` | A record, inside the interpolation's own braces |
 | An expression followed by `with` | `{ p with x: 3.0 }` | A record update (§4.3), as today |
-| Any of the above, not starting `identifier` then `:` or `,` | `let n = { let a = f(); a + 1 }`, `x => { x }` | A block |
+| Remaining expression starts | `let n = { let a = f(); a + 1 }`, `x => { x }` | A block |
 
 No other existing code changes meaning. A loop or block label is written with a tick (`'outer:`), so it cannot be read as a field. In the tree on 2026-12-10, a brace holding one bare name appears after a header, after `unsafe`, and as field shorthand on a declared type (`Tok { n }`, 59 times), and in no other position.
 
@@ -372,8 +403,8 @@ Typed JSON is the first practical use of shapes, because a shape maps directly o
 ### Functions
 
 ```with
-fn to_json[T: Serialize](value: T) -> str
-fn to_json_pretty[T: Serialize](value: T, indent: i64) -> str
+fn to_json[T: Serialize](value: &T) -> Result[str, JsonError]
+fn to_json_pretty[T: Serialize](value: &T, indent: i64) -> Result[str, JsonError]
 fn from_json[T: Deserialize](input: &str) -> Result[T, JsonError]
 fn from_json_strict[T: Deserialize](input: &str) -> Result[T, JsonError]
 ```
@@ -387,7 +418,15 @@ let user = from_json[{ name: str, email: str }](body)?
 
 ### What changes in `std.json`
 
-`Serialize` and `Deserialize` exist. `Deserialize` is `fn deserialize(input: JsonView) -> Self`: it cannot fail, so today a wrong kind of value, a missing field and a malformed document each panic. For `from_json` to return a `Result` (ruling 11) the trait's method returns one, and the existing implementations change with it. The panicking accessors on `JsonView` (`as_i64`, `as_str`, `field`) are a separate question, listed at the end.
+Both traits become fallible. Migrate the existing implementations, generated derives and callers together. Existing derive annotations continue to work. Propagate errors from nested calls with their paths.
+
+```with
+pub trait Serialize:
+    fn serialize(self: &Self, out: JsonWriter) -> Result[JsonWriter, JsonError]
+
+pub trait Deserialize:
+    fn deserialize(input: JsonView) -> Result[Self, JsonError]
+```
 
 ### What can be serialized
 
@@ -395,10 +434,20 @@ let user = from_json[{ name: str, email: str }](body)?
 - `Option[T]`: `null` when absent.
 - `List[T]`: an array.
 - `HashMap[str, V]`: an object.
-- A shape, or a declared type, whose fields can all be serialized: an object.
+- An eligible record or shape becomes an object.
 - `Json` itself.
 
-A type with a field that cannot be serialized is a compile error at the call.
+**Permissions by declaration (modification 4).** Apply the following independently to `Serialize` and `Deserialize`. All parts must support the requested direction for automatic conversion. A missing permission is a compile error at the demand.
+
+| Declaration | Automatic conversion |
+|---|---|
+| Shape | Yes |
+| Record without `pub` | Yes |
+| `pub` record with every field `pub` | Yes |
+| `pub` record with any private field | Only the defining package can opt in by derive or implementation |
+| Resource type or type with its own destructor | Never automatic, regardless of the rows above |
+
+The declaration gives the same answer in every calling package. An explicit implementation controls its direction. Permission to write grants no permission to construct. Preserve the D114 diagnostic for target-width integers.
 
 ### Field names
 
@@ -417,6 +466,7 @@ type User:
 - Extra fields are ignored; `from_json_strict` reports them.
 - A key that appears twice takes its last value; `from_json_strict` reports the duplicate, with its path (ruling 14).
 - An integer is read as an integer. A value that does not fit the target type is an error, never a rounding. An integer too large for `i64` is read exactly into a wider target (`u64`, `i128`, a big integer) when the field is one (ruling 15).
+- A typed floating target must preserve the decimal value through its own shortest round trip. A lossy conversion is an error at the field's path.
 - No conversion between strings and numbers is ever performed.
 - `null` is `None` for an `Option` and an error otherwise.
 
@@ -434,7 +484,7 @@ enum JsonError:
 
 ### Writing
 
-A declared type writes its fields in declaration order. A shape writes them in field-name order, which is not its layout order (ruling 16). So the output of a shape does not depend on how the compiler laid it out, and the output of a declared type is what its author wrote.
+A declared type writes its fields in declaration order. A shape uses ascending byte-wise field-name order. Both writers observe the input. Both return an error with the offending path for non-finite floats, including those in `Json.Float`, and propagate custom serializer errors. Neither substitutes null nor returns partial text.
 
 ### Unknown shapes: `Json` (ruling 18)
 
@@ -444,7 +494,7 @@ enum Json:
     Bool(bool)
     Int(i64)
     Float(f64)
-    BigInt(str)
+    Exact(ExactNumber)
     String(str)
     Array(List[Json])
     Object(HashMap[str, Json])
@@ -452,12 +502,33 @@ enum Json:
 
 This is `std.json`'s one owned value, and a deliberate exception to the rule that the library's engines are migrated (D37): a value type this small must be matchable, typed JSON derives against it, and a program that only reads JSON should link no query engine.
 
-- `Int` keeps a 64-bit integer exactly as written, which today's reader already does.
-- `BigInt` holds the exact digits of an integer outside the `i64` range (ruling 15). The name is proposed: it says what the value is, and when `std.math` gains its big integer the payload can become that type. Arithmetic on it is an error; reading it into a typed field parses the digits into that field's type.
-- `1` is an `Int` and `1.0` is a `Float`, and each is written back as it was read.
+- The integer token `-0` becomes `Exact`. Both writers emit `-0` to keep its sign and integer spelling. Every other integer fitting `i64` becomes `Int`, including `0`. Integers outside that range go directly to `Exact`, including powers of two.
+- A fraction or exponent marks a decimal. Use `Float` only if the parsed value is finite and its shortest round-trip decimal denotes the input's mathematical value. Compare decimal values without first rounding both sides to binary. Thus `0.1`, `1.00` and `1e0` qualify. Preserve the sign of negative zero. Emit a fraction or exponent when necessary to keep the kind.
+- All other decimals become `Exact`, including `1.0000000000000001`, `1e400` and `1e-4000`. No number is silently rounded. The writer preserves value and kind, not insignificant zeros.
+- Across numeric kinds values compare unequal, including `Int(1)` and `Float(1.0)`. Within `Exact`, normalize by mathematical value. For example `10e399` and `1.00e400` compare and hash equally. Normalize coefficient and exponent without expanding enormous powers of ten or truncating the exponent. Arithmetic on `Exact` is an error.
 - A map iterates in insertion order (D96), so an object keeps the order its keys were read in. A duplicate key keeps its first position and its last value.
 
-`Json` may be a field of an otherwise typed record, which is the common case: the envelope is known and the payload is not.
+**Constructing an exact number.** `ExactNumber` has one private `str` field.
+`ExactNumber.new(text: &str) -> Result[ExactNumber, JsonError]` validates the entire RFC 8259 number token and applies the reader's classification. It accepts exactly the tokens that read as `Json.Exact`. There is no unchecked public constructor or mutable text access. Equality uses normalized values, while the stored spelling must preserve the kind on a round trip.
+
+| Token | Reader | `ExactNumber.new` |
+|---|---|---|
+| `0`, `42` | `Int` | Error |
+| `-0` | `Exact`, written as `-0` | Success |
+| `-0.0`, `-0e0` | `Float` with negative sign | Error |
+| `0.1`, `1.00`, `1e0` | `Float` | Error |
+| `9223372036854775808`, `1.0000000000000001`, `1e400` | `Exact` | Success |
+| `01`, `+1`, `1.`, `1e`, `NaN` | Error | Error |
+
+For example, `100000000000000000000` is an integer outside `i64`.
+Writing it as `1e20` would preserve the mathematical value but change
+the kind from `Exact` to `Float`. Both writers must keep the integer form.
+
+**Reader cost.** In the [layer 1 measurement](017-structural-types/README.md#reader-cost-before-the-owned-reader-exists), the short-decimal check was within run-to-run variation. With a quarter of the tokens at 16 or 17 significant digits the prototype added 112 ns per number across the document. Repeat on the owned reader in layer 7.
+
+**Queries.** The decNumber pass-through and refusal before inexact arithmetic or comparison are specified in [the query proposal](017-from-query-expressions.md). The same exact variant carries the widened domain. There is no second owned JSON type.
+
+`Json` may be a field of an otherwise typed record, for example a known envelope with an unknown payload.
 
 ```with
 type Response = { status: i64, headers: HashMap[str, str], body: Json }
@@ -490,7 +561,7 @@ let payload = {
     action: "create",
     metadata: { source: "web", retries: 3 },
 }
-send(to_json(payload))
+send(to_json(payload)?)
 ```
 
 ### A boundary that must hold
@@ -501,6 +572,8 @@ type SessionToken { token: str, expires_at: i64 }
 ```
 
 ## Mission fit
+
+**Law 14.** *Test: What can the caller observe, rely on, or still do before and after? For every difference, where did the program authorize it?* A literal acquires the demanded identity. An existing value keeps its own until explicitly cast. Selecting one file gives no authority to close another. A private field of a public record needs its author's permission to cross the JSON boundary. Storage choices preserve numeric value and kind.
 
 **Law 1.** *Test: does this make the programmer state something the compiler can establish, or something with no consequence?* Today a record used once needs a declared name, and the name has no consequence: nothing else refers to it. The literal already holds the field names and the values' types. The alias form states a name only when the programmer wants one.
 
@@ -523,20 +596,15 @@ type SessionToken { token: str, expires_at: i64 }
 
 ## Implementation outline
 
-**Before either phase.** Two defects in today's compiler: `extend` on an alias loses its methods, and a recursive alias crashes the compiler. Both are fixed on their own.
-
-**Phase 1, shapes.**
-
-- Parser: the record literal, the shape type, patterns, the brace table and its four diagnostics; `extend` and `impl` on a tuple or a shape.
-- Types: a shape kind, interned across modules by its canonical field order; recursive aliases refused.
-- Sema: literal typing, including by an expected declared type and by the binding's uses; width at demand sites; field access; the two diagnostics of the model.
-- Generics: a shape behind a reference as an implicit bound, with the function-value, package-boundary and C-export rules above.
-- Derivation by the tuple rule.
-- MIR and codegen: a shape lowers as a record with the layout above.
-
-**Phase 2, JSON.** The `Json` value, reader and writer. `Deserialize` returning a `Result`, with its existing implementations. Derived `Serialize` and `Deserialize` for shapes and declared types. The four entry points. Errors with paths. The rename attribute.
-
-## Open questions
-
-1. **`type Meters = distinct { v: f64 }`.** Whether a distinct type may wrap a shape. See the note for Eric above.
-2. **How an integer survives jq.** Ruled as a condition, with the mechanism to be stated: `017-from-query-expressions.md`.
+| Layer | Work |
+|---|---|
+| 0 | Alias methods and recursive alias rejection landed in `8a3324681`. The three regression programs pass on the main tree. |
+| 1 | Specification words and [contract programs](017-structural-types/README.md). |
+| 2 | Canonical shape types across modules, layout, reflection and tuple derivation. |
+| 3 | Literals, demand, brace diagnostics, patterns, mutation, updates and formatting. |
+| 4 | Width, borrowing, whole decomposition and destruction. |
+| 5 | Shape bounds, implicit generics, cross-package interfaces, function values, C and trait restrictions. |
+| 6 | Extensions and trait implementations for shapes and tuples together. |
+| 7 | Owned JSON, reader, accessors and the exact-number check. Repeat the layer 1 cost measurement on the integrated reader. |
+| 8 | Derives, permissions, fallible traits and implementations, writing, strict reading and error paths. |
+| 9 | Integration, guides, examples and the battery. |

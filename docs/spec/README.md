@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.107
+# The With Programming Language — Specification v7.108 (draft)
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,11 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Draft v7.108** — D284, structural types and JSON. §§2.2, 4.3e,
+4.5, 11.2, 11.4, 15.9 and 30. Wording for review. Alias method lookup
+and recursive alias rejection are implemented. Shapes, extensions on
+tuples and the new JSON surface await implementation.
 
 **Changelog v7.107:** D280 (the specification `docs/completed/product-loops-and-enum-iteration.md`, approved in review 2026-12-11; the words are drafted from it and are Eric's to amend). §4.4b (rewritten): the trait `Values`, one static method `values()` returning a slice of a constant table of a type's declared values; the compiler implements it for every enum without payloads, generic or not, and for `bool`, and a hand-written impl is refused; a type name in the iterable position of a clause means that call; a type parameter is iterated under the written bound; the per-loop list of D279 is replaced. §13.5: `else` belongs to `for` alone; a header takes no `if`; changing a collection during a loop follows the element binding. §13.5e: why only the first clause takes an index; a header continues after a comma. §13.6: one `if` after each clause; no `else`. §30: the clause grammar. Implemented.
 
@@ -474,6 +479,7 @@ arbitrary statements and `goto` (§13.5a, §13.5b).
   - [§4.3a Fixed-Size Arrays](004_types.md#43a-fixed-size-arrays)
   - [§4.3b Bitpacked Structs](004_types.md#43b-bitpacked-structs)
   - [§4.3c Collection Literals](004_types.md#43c-collection-literals)
+  - [§4.3e Shapes and anonymous records](004_types.md#43e-shapes-and-anonymous-records)
   - [§4.4a Discriminant Enums](004_types.md#44a-discriminant-enums)
   - [§4.5 Distinct Types](004_types.md#45-distinct-types)
   - [§4.6 Type Inference](004_types.md#46-type-inference)
@@ -594,6 +600,7 @@ arbitrary statements and `goto` (§13.5a, §13.5b).
   - [§15.5 Values from Text](015_strings.md#155-values-from-text)
   - [§15.7 Output Functions](015_strings.md#157-output-functions)
   - [§15.8 Regular Expressions](015_strings.md#158-regular-expressions)
+  - [§15.9 Typed JSON](015_strings.md#159-typed-json)
 - [§16. FFI and C Interoperability](016_ffi.md)
   - [§16.1 `c_import`: Automatic C Header Import](016_ffi.md#161-c_import-automatic-c-header-import)
   - [§16.2 Macro Handling](016_ffi.md#162-macro-handling)

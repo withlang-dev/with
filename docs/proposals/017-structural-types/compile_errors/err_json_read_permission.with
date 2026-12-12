@@ -1,0 +1,5 @@
+//! expect-check-fail: does not implement Deserialize
+use std.json
+@[derive(Serialize)]
+pub type Secret { key: str }
+fn bad(): from_json[Secret]("{}")

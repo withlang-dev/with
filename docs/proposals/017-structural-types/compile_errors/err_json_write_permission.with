@@ -1,0 +1,5 @@
+//! expect-check-fail: does not implement Serialize
+use std.json
+@[derive(Deserialize)]
+pub type Secret { key: str }
+fn bad(s: &Secret): to_json(s)

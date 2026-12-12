@@ -1,0 +1,5 @@
+//! expect-check-fail: not in the shape bound
+fn bad[T: { name: str }](p: &T): print(p.id)
+fn main:
+    let row = { id: 3, name: "Mia" }
+    bad(row)

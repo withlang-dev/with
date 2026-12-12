@@ -1375,6 +1375,75 @@ width (`f32x4.bits(): u32x4`) and `Vector[T, N].from_bits(u)` reverses
 it: a change of representation is a default, a change of meaning is
 spelled (§2).
 
+### 4.3e Shapes and anonymous records
+
+A shape is a nonempty set of uniquely named, typed fields. In a type
+position write `{ x: i32, y: i32 }`. Equal names and equal field types
+give the same type in every package, in any order. A shape has no
+private fields, defaults, inherent methods or custom destructor.
+`type P = { x: i32 }` names that shape. `type P { x: i32 }` creates a
+nominal type. A transparent alias cannot refer to itself, directly or
+indirectly, even under indirection. Use a declaration for recursion.
+
+**Braces.** A brace opening a body remains a body. In a pattern it
+opens a named record pattern. In an expression, preserve record update
+(`{ base with x: 1 }`, §4.3), including on shapes. An initial identifier
+followed by `:` or `,` begins a record literal. Other expression braces
+open blocks. Thus `{ x }` yields `x`, `{}` is an empty block, and
+`{ x, }` is shorthand for `{ x: x }`. This applies in lambda and match
+results, colon bodies and interpolations. Parenthesize a record that
+begins a condition. A field list written directly in a function's
+body braces requires an inner literal or a colon body. Diagnose both
+ambiguities with the corresponding correction.
+
+**Construction.** Each field is an initializer or the same-name
+shorthand of §4.3. Evaluate initializers once in written order. Reject
+duplicates. A demanded declared record or distinct shape is built
+directly, subject to its ordinary visibility and default rules. Without
+such a demand the literal forms a shape. All shape fields are required.
+Bind operands first, then fill unknowns from demand. A field left
+unconstrained takes its type from uses of the binding as in §4.3c.
+Report conflicting uses at the second, identifying both. Otherwise
+apply the ordinary literal default. A conversion never binds an unknown.
+An existing shape cannot implicitly become a declared record. Distinguish
+the two in the diagnostic, and identify both declarations when nominal
+types differ.
+
+**Operations.** Field access, mutation, update and named patterns
+follow the record rules. A pattern may bind one name as `{ x }` or omit
+fields with `..`. Positional shape patterns are invalid. Apply tuple
+rules componentwise for value and resource classification, derivation,
+views, materialization and unannotated bindings (§§2.3, 3.8, 3.8b,
+4.8, 11.8). Use ascending byte-wise field-name order for type identity,
+comparison, hashing, reflection, formatting, serialization and destruction.
+Lay out fields inline by decreasing alignment and then ascending byte-wise
+name. A shape has no C layout and cannot cross a C boundary.
+
+**Width.** At any value demand for a known shape, including a binding,
+argument, return or field initializer, a shape or declared record can
+supply the requested fields. Each must be visible at that site (§18.3)
+and have exactly the requested type. Width never changes a field type,
+recurses into a tuple, collection, option or other enclosing type, or
+removes a distinct identity. An exact type match needs no width conversion.
+
+For a by-value width conversion reject a borrowed source, a conflicting
+view or a source with its own custom destructor. Count all fields,
+including private ones, in deciding ownership.
+
+1. If every selected field is a value, observe the source and copy those
+   values. The source remains usable.
+2. If a selected field is a resource and all remaining fields are values
+   without custom destructors, consume the entire source. Transfer the
+   selected fields once and drop the remaining values (§2.2).
+3. Otherwise refuse the conversion. Identify the omitted resource or
+   destructor and show an explicit destructure binding the retained
+   fields. A width conversion never destroys a resource.
+
+A parameter of type `&{ x: i32 }` or `mut p: { x: i32 }` uses §11.2's
+implicit bound. No temporary narrowed record intervenes. In any other
+position a view of a shape requires the exact shape. On a mismatch
+suggest the by-value form where available.
+
 ### 4.4a Discriminant Enums
 
 Enums can specify an integer representation type and explicit discriminant
@@ -1560,6 +1629,11 @@ variant adds an iteration to every loop over the type, as it makes every
 `match` without a wildcard incomplete.
 
 ### 4.5 Distinct Types
+
+A distinct type can wrap a shape directly or through an alias. A brace
+literal demanded as that distinct type constructs it directly (§4.3e).
+An existing value crosses the wrapper boundary only by explicit `as`.
+Two distinct types over the same shape never convert implicitly.
 
 ```
 type UserId = distinct i64

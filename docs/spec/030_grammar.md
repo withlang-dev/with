@@ -106,6 +106,16 @@ REPR_TYPE   := 'i8' | 'i16' | 'i32' | 'i64' | 'u8' | 'u16' | 'u32' | 'u64'
 ```
 TRAIT_DECL  := [ PUB ] [ '@[sealed]' ] 'trait' IDENT [ TYPE_PARAMS ] BODY
 IMPL_DECL   := 'impl' [ TYPE_PARAMS ] [ TRAIT 'for' ] TYPE BODY
+EXTEND_DECL := 'extend' [ TYPE_PARAMS ] TYPE BODY
+```
+
+**Shapes** (§§4.3e, 4.5, 11.2). A shape is a type and may also appear
+as one term of a bound. A shape pattern uses `STRUCT_PAT` (§30.6).
+
+```
+SHAPE       := '{' NAMED_TYPE { ',' NAMED_TYPE } [ ',' ] '}'
+NAMED_TYPE  := IDENT ':' TYPE
+TYPE_NAME   := [ PUB ] 'type' IDENT [ TYPE_PARAMS ] '=' [ 'distinct' ] TYPE
 ```
 
 **Import** (§18.2):
@@ -160,6 +170,15 @@ ERRDEFER_STMT := 'errdefer' BODY
 ```
 
 ### 30.5 Expressions
+
+**Anonymous record literals** (§4.3e). At expression starts after
+recognizing record update, with body positions excluded:
+
+```
+RECORD_LIT  := '{' IDENT ':' EXPR { ',' INIT } [ ',' ] '}'
+             | '{' IDENT ',' [ INIT { ',' INIT } [ ',' ] ] '}'
+INIT        := IDENT [ ':' EXPR ]
+```
 
 **Operator precedence** (§9.9) — low to high:
 
