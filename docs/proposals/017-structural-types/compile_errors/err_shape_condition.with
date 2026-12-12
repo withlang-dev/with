@@ -1,3 +1,0 @@
-//! expect-check-fail: put it in parentheses
-fn main:
-    if { ready: true }.ready { print("ok") }

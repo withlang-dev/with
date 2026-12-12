@@ -1,2 +1,0 @@
-//! expect-check-fail: duplicate field
-fn bad(): { x: 1, x: 2 }

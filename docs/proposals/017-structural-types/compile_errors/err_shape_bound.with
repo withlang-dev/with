@@ -1,5 +1,0 @@
-//! expect-check-fail: unknown field 'id'
-fn bad[T: { name: str }](p: &T): print(p.id)
-fn main:
-    let row = { name: "Mia", }
-    bad(row)

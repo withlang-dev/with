@@ -465,7 +465,7 @@ type User:
 - Extra fields are ignored; `from_json_strict` reports them.
 - A key that appears twice takes its last value; `from_json_strict` reports the duplicate, with its path (ruling 14).
 - An integer is read as an integer. A value that does not fit the target type is an error, never a rounding. An integer too large for `i64` is read exactly into a wider target (`u64`, `i128`, a big integer) when the field is one (ruling 15).
-- A typed float target requires an exactly representable value for an integer token. A decimal rounds directly to the target width, ties to even. Underflow retains the sign of zero. Overflow and an inexact integer report the field's path. See the [typed reads ruling](017-structural-types/typed-reads.md).
+- A typed float target requires an exactly representable value for an integer token. A decimal rounds directly to the target width, ties to even. Underflow retains the sign of zero. Overflow and an inexact integer report the field's path.
 - No conversion between strings and numbers is ever performed.
 - `null` is `None` for an `Option` and an error otherwise.
 
@@ -523,7 +523,7 @@ For example, `100000000000000000000` is an integer outside `i64`.
 Writing it as `1e20` would preserve the mathematical value but change
 the kind from `Exact` to `Float`. Both writers must keep the integer form.
 
-**Reader cost.** The [integrated reader measurement](017-structural-types/README.md#layer-7-integrated-reader) found a median increase of 4 ns per number on short decimals and 115 ns on a document with a quarter of the tokens at 16 or 17 significant digits. The four review cases cost 174 ns extra per number. The report includes the extreme-exponent case and the original baseline.
+**Reader cost.** The integrated reader measurement found a median increase of 4 ns per number on short decimals and 115 ns on a document with a quarter of the tokens at 16 or 17 significant digits. The four review cases cost 174 ns extra per number.
 
 **Queries.** The decNumber pass-through and refusal before inexact arithmetic or comparison are specified in [the query proposal](017-from-query-expressions.md). The same exact variant carries the widened domain. There is no second owned JSON type.
 
@@ -598,7 +598,7 @@ type SessionToken { token: str, expires_at: i64 }
 | Layer | Work |
 |---|---|
 | 0 | Alias methods and recursive alias rejection landed in `8a3324681`. The three regression programs pass on the main tree. |
-| 1 | Specification words and [contract programs](017-structural-types/README.md). |
+| 1 | Specification words and contract programs. |
 | 2 | Canonical shape types across modules, layout, reflection and tuple derivation. |
 | 3 | Literals, demand, brace diagnostics, patterns, mutation, updates and formatting. |
 | 4 | Width, borrowing, whole decomposition and destruction. |

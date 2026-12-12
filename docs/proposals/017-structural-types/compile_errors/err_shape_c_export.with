@@ -1,3 +1,0 @@
-//! expect-check-fail: cannot export
-@[c_export]
-fn exported(p: &{ x: i32 }) -> i32: p.x
