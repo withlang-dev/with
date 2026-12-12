@@ -30,18 +30,25 @@ A bound does not narrow, consume or reorder its argument.
 A trait bound requires the concrete type to implement the trait. A
 shape bound requires the concrete type to supply the specified fields.
 Both requirements are checked at instantiation, even for members the
-body never uses. Neither bound limits the body to those members.
+body never uses. For a named type parameter, neither bound limits the
+body to those members.
 The body is checked with the concrete type and may use its other
 visible fields and methods. An operation unavailable on that type
 is an error in that instantiation.
 
-Each parameter `p: &{ name: str }` introduces a fresh implicit
-`T: { name: str }` and uses `p: &T`. A mutable shape parameter likewise
-uses `mut p: T`. The actual record type determines the instantiation.
-Ordinary generic interface and trait-object rules apply. A function value requires a
-concrete instantiation from its expected type. Its generic body travels
-in the interface across packages. No such generic function can be
-exported to C.
+Each parameter written `p: &{ name: str }` or `mut p: { name: str }`
+introduces a separate implicit type parameter. The function is compiled
+for each actual record type. As with `p: { name: str }` by value, only
+the fields named in the shape are available through the parameter.
+Access to any other field or method of the caller's record is an error
+at the declaration, even if the function is never called. The diagnostic
+suggests naming the type parameter, for example `[T: { name: str }]`
+with `p: &T` or `mut p: T`.
+
+Ordinary generic interface and trait-object rules apply. A function
+value requires a concrete instantiation from its expected type. Its
+generic body travels in the interface across packages. No such generic
+function can be exported to C.
 
 Generic type parameters may omit bounds entirely. Unbounded generics
 are checked when they are instantiated with concrete types:
@@ -60,8 +67,9 @@ and the instantiation:
 error: unsupported operator '+' for type 'str' in instantiation of 'double__str'
 ```
 
-If a generic function is never called, its body is never compiled and
-no errors are reported — even if the body contains invalid operations.
+An uninstantiated generic body is never compiled. Operations that
+depend on a concrete type are checked only at instantiation. Checks
+that depend on the declaration alone still apply.
 
 Explicit bounds remain available as optional contracts:
 
@@ -69,6 +77,10 @@ Explicit bounds remain available as optional contracts:
 fn debug[T: Show + Clone](x: &T):
     print(f"{x.show()} and {x.clone().show()}")
 ```
+
+Explicit bounds can clarify the public API contract and give callers
+more specific diagnostics. They are optional when the body already
+makes the requirement clear.
 
 ### 11.2a `where` Clauses
 
