@@ -4517,7 +4517,7 @@ impl Sema:
                 let bound_extra_idx = pos + 2 + bi
                 let trait_sym = ast.get_extra(bound_extra_idx)
                 let trait_name = with_str_clone_ref(pool_resolve(trait_sym))
-                if trait_name == "type":
+                if trait_name == "type" or trait_name == "$shape":
                     continue
                 if not lang_trait_syms.contains(trait_sym) and not trait_name_known(trait_sym):
                     emit_error("where clause references unknown trait '" ++ trait_name ++ "'", fn_node)

@@ -1,0 +1,9 @@
+//! expect-stdout: ok
+use demo.required
+type Position { y: i64, x: i32 }
+fn main:
+    var p = Position { x: 3, y: 99 }
+    set_x(p, 4)
+    let get: fn(&Position) -> i32 = read_x
+    assert(get(p) == 4 and p.y == 99)
+    print("ok")

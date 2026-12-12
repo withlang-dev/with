@@ -88,6 +88,7 @@ type Parser ephemeral {
     // D184: the first node this parse created; the pool is shared with the
     // modules parsed before, whose fns are not this script's helpers.
     first_node_id: i32,
+    shape_aliases: HashMap[i32, i32],
     suppress_as: i32,
     suppress_brace: i32,
     loop_frames: List[LoopFrame],
@@ -217,6 +218,7 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: FileId, inter
         source: with_str_clone_ref(source),
         file_id,
         first_node_id,
+        shape_aliases: [:],
         suppress_as: 0,
         suppress_brace: 0,
         loop_frames: [],
@@ -911,6 +913,7 @@ impl Parser:
                     if found and export_name.len() > 0:
                         pending_callconv = intern.intern("c_export:" ++ export_name) as i32
                     else:
+                        pending_callconv = intern.intern("c_export:") as i32
                         emit_error("`@[c_export]` needs the C name it exports: `@[c_export(\"name\")]` (§16.5)")
                 else if attr_text == "import_module":
                     let (im, found) = parse_attr_string_arg()
@@ -1090,6 +1093,21 @@ impl Parser:
             skip_separators()
 
         synthesize_implicit_main()
+        // An alias can follow a function that uses it. Resolve those
+        // parameter positions once all the declarations are present.
+        if shape_aliases.len() > 0:
+            for i in 0..pool.decl_count():
+                let decl = pool.get_decl(i)
+                if decl as i32 < first_node_id or pool.kind(decl) != NodeKind.NK_FN_DECL: continue
+                let meta = pool.find_fn_meta(decl)
+                if meta < 0: continue
+                let count = pool.fn_meta_tp_count(meta)
+                let (start, total) = shape_parameters(pool.fn_meta_param_start(meta), pool.fn_meta_param_count(meta), pool.fn_meta_tp_start(meta), count)
+                if total == count: continue
+                if count == 0 and pool.fn_meta_tp_start(meta) != 0:
+                    emit_error_span("cannot export a generic function to C", pool.get_start(decl), pool.get_end(decl))
+                pool.state.fn_meta[meta + 5] = start
+                pool.state.fn_meta[meta + 6] = total
         move self.pool
 
     // Parses `[pub] (impl|extend|trait)` if present at cursor.
@@ -1762,8 +1780,7 @@ impl Parser:
             advance()
 
         // Type parameters
-        let tp_start = pool.extra_len()
-        let tp_count = parse_type_params()
+        let (written_start, written_count) = parse_type_params()
 
         // Parameters
         var params_start: i32 = 0
@@ -1793,6 +1810,10 @@ impl Parser:
                 params_start = pool.extra_len() - param_count * FN_PARAM_STRIDE
             clear_pending_comptime_with_params()
 
+        let (tp_start, tp_count) = shape_parameters(params_start, param_count, written_start, written_count)
+        if pending_callconv != 0 and tp_count > 0 and intern.resolve(pending_callconv as Symbol).starts_with("c_export:"):
+            emit_error("cannot export a generic function to C, including one with a shape parameter by reference")
+            pending_callconv = 0
         // Return type
         var ret_type = 0 as NodeId
         if peek() == TokenKind.TK_ARROW:
@@ -1960,8 +1981,7 @@ impl Parser:
         if name == 0:
             return poisoned_expr()
 
-        let tp_start = pool.extra_len()
-        let tp_count = parse_type_params()
+        let (tp_start, tp_count) = parse_type_params()
         parse_optional_where_clause()
 
         var repr_type_node = 0 as NodeId
@@ -2071,6 +2091,8 @@ impl Parser:
             let aliased = parse_type_expr()
             let extra_start = pool.extra_len()
             pool.add_extra(aliased)
+            if tp_count == 0 and pool.kind(aliased) == NodeKind.NK_TYPE_TUPLE and pool.get_data2(aliased) != 0:
+                shape_aliases.insert(name, aliased as i32)
             return emit_type_decl(start, name, extra_start, pack_type_decl_kind(TypeDeclKind.Alias, is_ephemeral), is_pub, tp_start, tp_count)
 
         emit_error("expected type body")
@@ -2140,8 +2162,7 @@ impl Parser:
         if name == 0:
             return poisoned_expr()
 
-        let tp_start = pool.extra_len()
-        let tp_count = parse_type_params()
+        let (tp_start, tp_count) = parse_type_params()
         parse_optional_where_clause()
 
         var is_ephemeral: i32 = 0
@@ -3251,8 +3272,7 @@ impl Parser:
         if name == 0:
             return
         // Parse optional type parameters: trait Iter[T]: ...
-        let trait_tp_start = pool.extra_len()
-        let trait_tp_count = parse_type_params()
+        let (trait_tp_start, trait_tp_count) = parse_type_params()
         let introducer_end = current_end()
         let form = parse_decl_body_introducer("trait", start, false)
         if form == DeclBody.Missing:
@@ -3341,9 +3361,7 @@ impl Parser:
             if expect(TokenKind.TK_KW_FN) == 0:
                 break
             let mname = expect_ident_or_keyword()
-            let m_tp_start_raw = pool.extra_len()
-            let m_tp_count = parse_type_params()
-            let m_tp_start = if m_tp_count > 0: m_tp_start_raw else: 0
+            let (written_start, written_count) = parse_type_params()
 
             pending_receiver_mode = m_recv_mode
             var params_start: i32 = 0
@@ -3359,6 +3377,8 @@ impl Parser:
                 if param_count > 0:
                     params_start = pool.extra_len() - param_count * FN_PARAM_STRIDE
 
+            let (m_tp_start_raw, m_tp_count) = shape_parameters(params_start, param_count, written_start, written_count)
+            let m_tp_start = if m_tp_count > 0: m_tp_start_raw else: 0
             var ret_type = 0 as NodeId
             if peek() == TokenKind.TK_ARROW:
                 advance()
@@ -3525,8 +3545,9 @@ impl Parser:
         var impl_tp_start: i32 = 0
         var impl_tp_count: i32 = 0
         if peek() == TokenKind.TK_L_BRACKET:
-            impl_tp_start = pool.extra_len()
-            impl_tp_count = parse_type_params()
+            let (parsed_start, parsed_count) = parse_type_params()
+            impl_tp_start = parsed_start
+            impl_tp_count = parsed_count
 
         var trait_name: i32 = 0
         var type_name: i32 = 0
@@ -3717,8 +3738,7 @@ impl Parser:
             let seen_idx = impl_seen_nodes.len() - 1
             let mangled = intern.intern(type_str ++ "." ++ method_str ++ twin_suffix)
 
-            let m_tp_start = pool.extra_len()
-            let m_tp_count = parse_type_params()
+            let (written_start, written_count) = parse_type_params()
 
             var m_params_start: i32 = 0
             var param_count: i32 = 0
@@ -3744,6 +3764,7 @@ impl Parser:
                 required_param_count = last_param_required_count
                 m_params_start = pool.extra_len() - param_count * FN_PARAM_STRIDE
 
+            let (m_tp_start, m_tp_count) = shape_parameters(m_params_start, param_count, written_start, written_count)
             var ret_type = 0 as NodeId
             if peek() == TokenKind.TK_ARROW:
                 advance()
@@ -10441,44 +10462,90 @@ impl Parser:
 
     // ── Type parameters ──────────────────────────────────────────────
 
-    mut fn parse_type_params() -> i32:
-        if peek() != TokenKind.TK_L_BRACKET:
-            return 0
+    // A bound can itself allocate extra rows (a shape's field table).
+    // Finish its type nodes before publishing the contiguous parameter table.
+    mut fn parse_type_params() -> (i32, i32):
+        if peek() != TokenKind.TK_L_BRACKET: return (pool.extra_len(), 0)
         advance()
         skip_newlines()
-        var count: i32 = 0
-        if peek() != TokenKind.TK_R_BRACKET:
-            count = count + parse_one_type_param()
-            while peek() == TokenKind.TK_COMMA:
+        let rows = []
+        let indices = []
+        let arguments = []
+        var count = 0
+        while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
+            if peek() == TokenKind.TK_KW_CONST:
+                emit_error("const generics are reserved for future use")
                 advance()
-                skip_newlines()
-                if peek() == TokenKind.TK_R_BRACKET:
-                    break
-                count = count + parse_one_type_param()
-        skip_newlines()
-        expect(TokenKind.TK_R_BRACKET)
-        count
-
-    mut fn parse_one_type_param() -> i32:
-        if peek() == TokenKind.TK_KW_CONST:
-            emit_error("const generics are reserved for future use")
-            advance()
-        let name = expect_ident()
-        pool.add_extra(name)
-        let count_idx = pool.add_extra(0)
-        var bound_count: i32 = 0
-        if peek() == TokenKind.TK_COLON:
+            rows.push(expect_ident())
+            let slot = rows.len()
+            rows.push(0)
+            count += 1
+            if peek() == TokenKind.TK_COLON:
+                var shape = false
+                loop:
+                    advance()
+                    skip_newlines()
+                    let (sym, args) = parse_type_bound()
+                    if intern.resolve(sym as Symbol) == "$shape":
+                        if shape: emit_error("combine the required fields in one shape bound")
+                        shape = true
+                    if args.len() > 0:
+                        indices.push(rows.len())
+                        arguments.push(args)
+                    rows.push(sym)
+                    rows[slot] += 1
+                    if peek() != TokenKind.TK_PLUS: break
+            skip_newlines()
+            if peek() != TokenKind.TK_COMMA: break
             advance()
             skip_newlines()
-            parse_type_bound()
-            bound_count = bound_count + 1
-            while peek() == TokenKind.TK_PLUS:
-                advance()
-                skip_newlines()
-                parse_type_bound()
-                bound_count = bound_count + 1
-        pool.state.extra[count_idx] = bound_count
-        1
+        expect(TokenKind.TK_R_BRACKET)
+        let start = pool.extra_len()
+        for row in rows: pool.add_extra(row)
+        while indices.len() > 0:
+            let index = indices.pop().unwrap()
+            pool.add_type_bound_args(start + index as i32, arguments.pop().unwrap())
+        (start, count)
+
+    // §11.2. Each borrowed or in-place shape has a separate type
+    // parameter. Do this before interface mode decides to keep the body.
+    mut fn shape_parameters(params: i32, count: i32, written: i32, explicit_count: i32) -> (i32, i32):
+        var start = written
+        var total = explicit_count
+        for i in 0..count:
+            let ty = pool.fn_param_type(params, i) as NodeId
+            if ty == 0: continue
+            let view = pool.kind(ty) == NodeKind.NK_TYPE_REF
+            if not view and fn_param_is_mut_self(pool.fn_param_flags(params, i)) == 0: continue
+            var shape = if view: pool.get_data0(ty) as NodeId else: ty
+            if pool.kind(shape) == NodeKind.NK_TYPE_NAMED and shape_aliases.len() > 0:
+                let target = shape_aliases.get(pool.get_data0(shape)) ?? 0
+                if target == 0: continue
+                shape = target as NodeId
+            if pool.kind(shape) != NodeKind.NK_TYPE_TUPLE or pool.get_data2(shape) == 0: continue
+            if total == explicit_count:
+                start = pool.extra_len()
+                var p = written
+                for _ in 0..explicit_count:
+                    let n = pool.get_extra(p + 1)
+                    pool.add_extra(pool.get_extra(p))
+                    pool.add_extra(n)
+                    for j in 0..n:
+                        let old = p + 2 + j
+                        let idx = pool.add_extra(pool.get_extra(old))
+                        let meta = pool.find_type_bound_args(old)
+                        if meta >= 0: pool.add_type_bound_args(idx, pool.type_bound_arg_nodes(meta))
+                    p += 2 + n
+            let sym = intern.intern(f"$record{i}") as i32
+            let named = pool.add_node(NodeKind.NK_TYPE_NAMED, pool.get_start(shape), pool.get_end(shape), sym, 0, 0)
+            if view: pool.set_data0(ty, named as i32)
+            else: pool.set_extra(params + i * FN_PARAM_STRIDE + 1, named as i32)
+            pool.add_extra(sym)
+            pool.add_extra(1)
+            let idx = pool.add_extra(intern.intern("$shape") as i32)
+            pool.add_type_bound_args(idx, [shape as i32])
+            total += 1
+        (start, total)
 
     mut fn parse_bound_type_args() -> List[i32]:
         let args = []
@@ -10497,18 +10564,12 @@ impl Parser:
         expect(TokenKind.TK_R_BRACKET)
         args
 
-    // A type parameter's bound, pushed to extra: its trait symbol. The
-    // arguments of a parameterized bound (`Gen[T]`) are kept beside it
-    // (Ast.add_type_bound_args) so a call infers T from the bound type.
-    mut fn parse_type_bound():
-        if peek() == TokenKind.TK_IDENT:
-            let sym = expect_ident()
-            let idx = pool.add_extra(sym)
-            let args = parse_bound_type_args()
-            if args.len() > 0:
-                pool.add_type_bound_args(idx, args)
-            return
-        pool.add_extra(parse_type_bound_symbol())
+    mut fn parse_type_bound() -> (i32, List[i32]):
+        if peek() == TokenKind.TK_L_BRACE:
+            let ty = parse_type_expr()
+            return (intern.intern("$shape") as i32, [ty as i32])
+        let sym = if peek() == TokenKind.TK_IDENT: expect_ident() else: parse_type_bound_symbol()
+        (sym, parse_bound_type_args())
 
     mut fn parse_type_bound_symbol() -> i32:
         if peek() == TokenKind.TK_IDENT:
@@ -10553,8 +10614,7 @@ impl Parser:
             wp_bound_starts.push(wp_bounds_flat.len())
             var bound_count: i32 = 0
             while true:
-                let b = if peek() == TokenKind.TK_IDENT: expect_ident() else: parse_type_bound_symbol()
-                let b_args = if b != 0: parse_bound_type_args() else: []
+                let (b, b_args) = parse_type_bound()
                 if b != 0:
                     wp_bounds_flat.push(b)
                     wp_bound_arg_starts.push(wp_bound_args_flat.len())

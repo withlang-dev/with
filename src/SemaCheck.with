@@ -25711,9 +25711,68 @@ impl Sema:
         let sym = pool_intern(f"__{type_name(resolve_alias(tid as TypeId) as i32)}_{name}")
         if get_sig(sym) >= 0: sym else: 0
 
+    // §11.2. A concrete instantiation can have other fields and
+    // inherent methods. Only the declared bounds grant access to them.
+    // None means ordinary access. For a field promised by a shape,
+    // visibility was checked at the call in satisfies_shape_bound.
+    fn shape_member_access(expr: i32, member: i32, method: bool) -> Option[bool]:
+        if current_fn_sig_idx < 0 or expr <= 0 or ast.kind(expr as NodeId) != NodeKind.NK_IDENT: return None
+        var template = sig_specialization_template_node(current_fn_sig_idx)
+        if template == 0: template = current_fn_decl_node
+        if template <= 0: return None
+        let meta = ast.find_fn_meta(template as NodeId)
+        if meta < 0 or ast.fn_meta_tp_count(meta) == 0: return None
+        let params = ast.fn_meta_param_start(meta)
+        var name = ast.get_data0(expr as NodeId)
+        // A local alias of the parameter has the same bound. Walk only
+        // earlier bindings so shadowing cannot create a cycle.
+        var before = expr
+        while name != 0:
+            let decl = binding_decl_node(name)
+            if decl <= 0 or decl >= before or ast.kind(decl as NodeId) != NodeKind.NK_LET_BINDING: break
+            let source = contextual_copy_value_leaf(ast.get_data1(decl as NodeId))
+            if source <= 0 or ast.kind(source as NodeId) != NodeKind.NK_IDENT: return None
+            name = ast.get_data0(source as NodeId)
+            before = decl
+        var param = 0
+        for pi in 0..ast.fn_meta_param_count(meta):
+            if ast.fn_param_name(params, pi) != name: continue
+            var ty = ast.fn_param_type(params, pi) as NodeId
+            if ty != 0 and ast.kind(ty) == NodeKind.NK_TYPE_REF: ty = ast.get_data0(ty) as NodeId
+            if ty != 0 and ast.kind(ty) == NodeKind.NK_TYPE_NAMED: param = ast.get_data0(ty)
+        if param == 0: return None
+        var constrained = false
+        var pos = ast.fn_meta_tp_start(meta)
+        var count = ast.fn_meta_tp_count(meta)
+        for pass in 0..2:
+            if pass == 1:
+                let where_idx = ast.find_where_meta(template as NodeId)
+                if where_idx < 0: break
+                pos = ast.state.where_meta[where_idx + 1]
+                count = ast.state.where_meta[where_idx + 2]
+            for _ in 0..count:
+                let n = ast.get_extra(pos + 1)
+                if ast.get_extra(pos) == param:
+                    for j in 0..n:
+                        let idx = pos + 2 + j
+                        let sym = ast.get_extra(idx)
+                        if pool_resolve(sym) == "$shape":
+                            constrained = true
+                            let args = ast.type_bound_arg_nodes(ast.find_type_bound_args(idx))
+                            if not method and product_field_names(args[0]).contains(member): return Some(true)
+                        else if method:
+                            let trait_idx = lookup_trait_idx_for_bound(sym)
+                            if trait_idx >= 0 and trait_declares_method_name(trait_idx, member): return Some(true)
+                pos += 2 + n
+        if constrained: Some(false) else: None
+
     mut fn check_field_access(node: i32) -> i32:
         let expr = ast.get_data0(node as NodeId)
         let field = ast.get_data1(node as NodeId)
+        let bound_access = shape_member_access(expr, field, false)
+        if not (bound_access ?? true):
+            emit_error(f"field `{pool_resolve(field)}` is not in the shape bound", node)
+            return 0
 
         // comptime cfg.field → resolve to compile-time constant type
         // Only apply when 'cfg' is not a local variable
@@ -25843,7 +25902,7 @@ impl Sema:
                 else: emit_error(unknown, node)
             note_view_field_projection(node, obj_type as i32, field_ty)
             note_field_access_decl(node, field_base as i32, field)
-            check_field_visible(field_base as i32, field, node)
+            if bound_access.is_none(): check_field_visible(field_base as i32, field, node)
             return field_ty
 
         if ftk == TypeKind.TY_GENERIC_INST:
@@ -25856,7 +25915,7 @@ impl Sema:
                 emit_error("unknown field '" ++ pool_resolve(field) ++ "' for type '" ++ type_name(field_base as i32) ++ "'", node)
             note_view_field_projection(node, obj_type as i32, field_ty2)
             note_field_access_decl(node, field_base as i32, field)
-            check_field_visible(field_base as i32, field, node)
+            if bound_access.is_none(): check_field_visible(field_base as i32, field, node)
             return field_ty2
 
         if ftk == TypeKind.TY_TUPLE:
@@ -34624,6 +34683,7 @@ impl Sema:
             let ucm_meta = if ucm_eff_node != 0: ast.find_fn_meta(ucm_eff_node as NodeId) else: -1
             for ai in 0..resolved_arg_count:
                 if ucm_meta >= 0 and ai < ast.fn_meta_param_count(ucm_meta):
+                    if fn_param_is_mut_self(ast.fn_param_flags(ast.fn_meta_param_start(ucm_meta), ai)) != 0: continue
                     let ucm_ptype = ast.fn_param_type(ast.fn_meta_param_start(ucm_meta), ai)
                     if ucm_ptype != 0 and ast.kind(ucm_ptype as NodeId) == NodeKind.NK_TYPE_REF:
                         continue
@@ -36636,6 +36696,9 @@ impl Sema:
                 return false
             for bi in 0..bound_count:
                 let trait_sym = ast.get_extra(pos + 2 + bi)
+                if pool_resolve(trait_sym) == "$shape":
+                    if not satisfies_shape_bound(concrete, pos + 2 + bi, 0): return false
+                    continue
                 if pool_resolve(trait_sym) != "type" and type_implements_trait(concrete, trait_sym) == false:
                     return false
             pos = pos + 2 + bound_count
@@ -37339,6 +37402,48 @@ impl Sema:
                 put_generic_subst(result_only_syms[i], completed, arg_nd)
         true
 
+    // A shape bound fixes the types of still-open literal fields. Keep
+    // every other field of the argument when choosing the specialization.
+    mut fn shape_bound_argument(param: i32, node: i32, actual: i32, start: i32, count: i32) -> i32:
+        if param <= 0 or node <= 0 or not type_is_shape(actual): return actual
+        var ty = param as NodeId
+        if ast.kind(ty) == NodeKind.NK_TYPE_REF: ty = ast.get_data0(ty) as NodeId
+        if ast.kind(ty) != NodeKind.NK_TYPE_NAMED: return actual
+        let name = ast.get_data0(ty)
+        var pos = start
+        for _ in 0..count:
+            let n = ast.get_extra(pos + 1)
+            if ast.get_extra(pos) == name:
+                for j in 0..n:
+                    let idx = pos + 2 + j
+                    if pool_resolve(ast.get_extra(idx)) != "$shape": continue
+                    let args = ast.type_bound_arg_nodes(ast.find_type_bound_args(idx))
+                    let bound = resolve_type_node_with_current_subst(args[0], 0)
+                    let literal = ast.kind(node as NodeId) == NodeKind.NK_STRUCT_LIT and ast.get_data0(node as NodeId) == 0
+                    if not literal and not note_shape_field_demand(node, bound, actual): return actual
+                    let names = []
+                    let parts = []
+                    for i in 0..type_reflection_field_count(actual):
+                        let sym = type_reflection_field_name(actual, i)
+                        names.push(sym)
+                        let want = struct_field_type(bound, sym)
+                        var have = type_reflection_field_type(actual, i)
+                        if want != 0 and not literal: have = want
+                        if literal and is_plain_numeric_type(want):
+                            let fields = ast.get_data1(node as NodeId)
+                            for k in 0..ast.get_data2(node as NodeId):
+                                if ast.get_extra(fields + 2 * k) != sym: continue
+                                let value = ast.get_extra(fields + 2 * k + 1)
+                                if expr_is_untyped_literal_arith(value):
+                                    have = check_expr_with_expected(value, want as TypeId) as i32
+                                break
+                        parts.push(have)
+                    let inferred = ensure_shape_type(names, parts) as i32
+                    if literal: typed_expr_types.insert(node, inferred)
+                    return inferred
+            pos += 2 + n
+        actual
+
     mut fn check_generic_call(fn_sym: i32, fn_node: i32, arg_types: &List[i32], arg_nodes: &List[i32], arg_count: isize, call_node: i32) -> i32:
         let meta = ast.find_fn_meta(fn_node as NodeId)
         if meta < 0:
@@ -37400,6 +37505,11 @@ impl Sema:
                 literal_args.push(pi)
                 continue
             let p_type_node = ast.fn_param_type(param_start, pi)
+            if type_is_shape(eff_arg_types[pi]):
+                eff_arg_types[pi] = shape_bound_argument(p_type_node, lit_node, eff_arg_types[pi], tp_start, tp_count)
+                let clause = ast.find_where_meta(fn_node as NodeId)
+                if clause >= 0:
+                    eff_arg_types[pi] = shape_bound_argument(p_type_node, lit_node, eff_arg_types[pi], ast.state.where_meta[clause + 1], ast.state.where_meta[clause + 2])
             let arg_ty = eff_arg_types[pi]
             // D271 (§12.4, Law 2): defer callable parameters until non-callable
             // arguments and their trait bounds have established any shared type
@@ -38457,6 +38567,30 @@ impl Sema:
             pos = pos + 2 + bound_count
         key
 
+    mut fn satisfies_shape_bound(concrete: i32, idx: i32, site: i32) -> bool:
+        let meta = ast.find_type_bound_args(idx)
+        if meta < 0 or concrete == 0: return false
+        let args = ast.type_bound_arg_nodes(meta)
+        let required = resolve_type_node_with_current_subst(args[0], 0)
+        if not type_is_shape(required): return false
+        let actual = resolve_alias(concrete as TypeId) as i32
+        if type_is_distinct(actual) or type_reflection_struct_base(actual) == 0:
+            if site != 0: emit_error(f"`{type_name(concrete)}` is not a record satisfying the shape bound", site)
+            return false
+        for i in 0..type_reflection_field_count(required):
+            let sym = type_reflection_field_name(required, i)
+            let field = struct_field_decl_index(actual, sym)
+            if field < 0:
+                if site != 0: emit_error(f"missing field `{pool_resolve(sym)}` required by the shape bound", site)
+                return false
+            let want = type_reflection_field_type(required, i)
+            let have = type_reflection_field_type(actual, field)
+            if not types_identical(want, have):
+                if site != 0: emit_error(f"field `{pool_resolve(sym)}` must have type `{type_name(want)}` in this shape bound, found `{type_name(have)}`", site)
+                return false
+            if site != 0: check_field_visible(actual, sym, site)
+        true
+
     mut fn check_generic_trait_bounds(tp_start: i32, tp_count: i32, call_node: i32):
         var pos = tp_start
         for ti in 0..tp_count:
@@ -38470,6 +38604,9 @@ impl Sema:
                 if trait_name == "type":
                     continue
                 if concrete_tid == 0:
+                    continue
+                if trait_name == "$shape":
+                    satisfies_shape_bound(concrete_tid, pos + 2 + bi, call_node)
                     continue
                 let concrete_sym = type_symbol_for_bounds(concrete_tid)
                 let obligation_type = if concrete_sym != 0: concrete_sym else: concrete_tid
@@ -39651,6 +39788,7 @@ impl Sema:
         matched
 
     mut fn bound_extra_satisfied_with_current_subst(concrete_tid: i32, bound_extra_idx: i32, trait_sym: i32) -> bool:
+        if pool_resolve(trait_sym) == "$shape": return satisfies_shape_bound(concrete_tid, bound_extra_idx, 0)
         if concrete_tid == 0 or not type_implements_trait(concrete_tid, trait_sym):
             return false
         let b_meta = ast.find_type_bound_args(bound_extra_idx)
@@ -44110,6 +44248,9 @@ impl Sema:
     // one, decided here from the resolution this check made; codegen's
     // dispatch switches on the record.
     mut fn check_method_call_parts(expr: i32, field: i32, extra_start: i32, arg_count: i32, node: i32, known_recv_ty: i32) -> i32:
+        if not (shape_member_access(expr, field, true) ?? true):
+            emit_error(f"method `{pool_resolve(field)}` is not promised by the bounds", node)
+            return 0
         let result = check_method_call_parts_body(expr, field, extra_start, arg_count, node, known_recv_ty)
         // Ceremony census: `.clone()` on a str (D111: a str is a value).
         if arg_count == 0 and pool_resolve(field) == "clone":
