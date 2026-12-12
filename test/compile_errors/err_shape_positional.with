@@ -1,0 +1,4 @@
+//! expect-check-fail: positional pattern on a shape
+fn bad(p: { x: i32, y: i32 }):
+    let (x, y) = p
+    print(x + y)

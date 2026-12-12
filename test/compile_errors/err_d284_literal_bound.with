@@ -1,0 +1,5 @@
+//! expect-check-fail: wrong argument type
+fn accept(row: { n: i64 }): row.n
+fn main:
+    let row = { n: 3i32 }
+    print(accept(row))
