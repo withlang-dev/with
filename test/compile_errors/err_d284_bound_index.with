@@ -1,0 +1,4 @@
+//! expect-check-fail: field `id` is not in the shape bound
+type User { name: str, id: i32 }
+fn first[T: { name: str }](users: &List[T]): users[0].id
+fn main: print(first([User { name: "Mia", id: 3 }]))

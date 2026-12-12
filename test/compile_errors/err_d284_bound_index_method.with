@@ -1,0 +1,8 @@
+//! expect-check-fail: not promised by the bounds
+type User { name: str, id: i32 }
+impl User:
+    fn secret(): self.id
+fn show[T: { name: str }](users: &List[T]):
+    let first = users[0]
+    print(first.secret())
+fn main: show([User { name: "Mia", id: 3 }])
