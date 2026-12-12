@@ -23412,6 +23412,7 @@ impl Sema:
                 record_for_detached_pattern_bindings(binding, for_detached_raw_type, elem_type, node)
         else:
             scope_put_at(binding, elem_type, 0, node)
+            if not is_discard_binding_symbol(binding): binding_decl_nodes.insert(binding, node)
             if range_literal and binding != 0: int_local_for_decls.insert(binding, node)
             if binding != 0 and for_detached_raw_type != 0 and for_detached_raw_type != elem_type:
                 d179_detached_bindings.insert(binding, for_detached_raw_type)
