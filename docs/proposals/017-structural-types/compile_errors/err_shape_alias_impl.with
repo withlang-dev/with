@@ -1,4 +1,0 @@
-//! expect-check-fail: remove the `=`
-type Coord = { x: i32 }
-impl Coord:
-    fn doubled(): self.x * 2

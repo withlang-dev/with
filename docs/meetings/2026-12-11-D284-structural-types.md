@@ -43,9 +43,8 @@ and trait bounds both constrain arguments. Each instantiation checks
 the body with the concrete type's visible members.
 
 Dynamic decimals use at most 17 significant digits and reproduce the
-value at the token's precision. The [typed reads brief](../proposals/017-structural-types/typed-reads.md)
-was ruled A with an exception. Integer tokens must survive exactly,
-including at float targets. A fraction or exponent authorizes direct
+value at the token's precision. In typed reads, integer tokens must
+survive exactly, including at float targets. A fraction or exponent authorizes direct
 rounding to the requested float width. Overflow to infinity is an error.
 
 **Final review, 2026-12-12.** Only a named type parameter allows the
