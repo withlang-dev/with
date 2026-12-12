@@ -1,7 +1,7 @@
 # Anonymous Records and Structural Types
 
 **Status** — v0.17 language track. Layer 0 is on main. Layer 1 supplies draft specification words and contract programs. Shapes and the new JSON API await implementation.
-**Revision** — 2026-12-11. This revision incorporates Eric's six modifications below. The original observations describe the released compiler.
+**Revision** — 2026-12-12. Eric blessed the v7.108 wording after the reviews recorded in D284. The original observations describe the released compiler.
 
 **Checked on v0.16.1 (2026-12-10), by running:**
 
@@ -17,7 +17,7 @@
 
 ## What is ruled and what is proposed
 
-**Ruled (Eric, 2026-12-10).** These are directions. The specification's words are still to be written and blessed. Rulings 1 and 2 are Eric's own. The rest he ruled in one sentence, "I bless the points on which you both agree", meaning his reviewers and the agent who checked the design against the compiler. Rulings 3, 4 and 5 were put to him by name. Rulings 6, 8, 9, 10 and 11 were agreed in that discussion and fall under the sentence. Ruling 7 was confirmed, and rulings 12 to 18 made, in his rulings of the same day.
+**Ruled (Eric, 2026-12-10).** Rulings 1 and 2 are Eric's own. The rest he ruled in one sentence, "I bless the points on which you both agree", meaning his reviewers and the agent who checked the design against the compiler. Rulings 3, 4 and 5 were put to him by name. Rulings 6, 8, 9, 10 and 11 were agreed in that discussion and fall under the sentence. Ruling 7 was confirmed, and rulings 12 to 18 made, in his rulings of the same day.
 
 1. There is no `struct` keyword.
 2. `type Point = { x: f64, y: f64 }` is legal. It is the alias form that exists, pointed at a shape. `type Point { … }` keeps its nominal meaning.
@@ -32,7 +32,7 @@
 11. Reading typed JSON returns a `Result`.
 
 12. The brace table below: a record needs a colon or a comma; a brace holding one bare name is a block; the one-name form stays valid in a pattern.
-13. A shape may be written as a generic bound, `[T: { name: str }]`. A shape behind a reference in a parameter is shorthand for it with an unnamed type parameter.
+13. A shape may be written as a generic bound, `[T: { name: str }]`. A borrowed or mutable shape parameter specializes in the same way but exposes only the named fields.
 14. Duplicate keys in a JSON object: the last one wins; `from_json_strict` reports a duplicate as an error with its path.
 15. An integer outside `i64` is preserved exactly. Reading into a typed field must be exact or fail. Modification 6 extends the same protection to decimals.
 16. A declared type serializes in declaration order. A shape serializes in field-name order, not in layout order.
@@ -334,7 +334,7 @@ fn print_names[T: { name: str }](users: &List[T]):
     for u in users: print(u.name)
 ```
 
-`T: { name: str }` reads "any record with at least a `name: str`". A shape behind a reference in a parameter is then defined as shorthand for this, with a type parameter the programmer did not have to name. The earlier text deferred this as bounded structural generics; ruling 4 needs the mechanism, so the two are one feature.
+`T: { name: str }` reads "any record with at least a `name: str`". A borrowed or mutable shape parameter shares that specialization mechanism. Its body can access only the fields written in the shape. The declaration of `fn greet(p: &{ name: str }): print(p.age)` is refused even if unused. The diagnostic suggests `[T: { name: str }]` with `p: &T` to check additional members at instantiation.
 
 A shape bound combines with trait bounds by `+`, in any order, and a parameter has at most one shape bound: `[T: { name: str } + Display]`. Two shapes are written as one, `{ name: str, age: i64 }`. A `where` clause accepts the same form. As with a trait bound, the bound states a requirement on the argument. Each instantiation checks the body against the concrete type, including its other visible fields and methods.
 
@@ -503,7 +503,7 @@ This is `std.json`'s one owned value, and a deliberate exception to the rule tha
 
 - The integer token `-0` becomes `Exact`. Both writers emit `-0` to keep its sign and integer spelling. Every other integer fitting `i64` becomes `Int`, including `0`. Integers outside that range go directly to `Exact`, including powers of two.
 - A fraction or exponent marks a decimal. A decimal with at most 17 significant digits becomes `Float` when the nearest binary64 is finite and reproduces the decimal value at the token's own precision. This includes `0.1`, `0.10000000000000001`, `1.00` and `1e0`. Both writers preserve negative zero and use a fraction or exponent to keep the kind.
-- All other decimals become `Exact`, including `1.0000000000000001`, `1e400` and `1e-4000`. No number is silently rounded. The writer preserves value and kind, not insignificant zeros.
+- All other decimals become `Exact`, including `1.0000000000000001`, `1e400` and `1e-4000`. The 18 digits of `1.00000000000000000` make it `Exact` even though binary64 represents its value exactly. Both writers preserve value and kind.
 - Across numeric kinds values compare unequal, including `Int(1)` and `Float(1.0)`. Within `Exact`, normalize by mathematical value. For example `10e399` and `1.00e400` compare and hash equally. Normalize coefficient and exponent without expanding enormous powers of ten or truncating the exponent. Arithmetic on `Exact` is an error.
 - A map iterates in insertion order (D96), so an object keeps the order its keys were read in. A duplicate key keeps its first position and its last value.
 

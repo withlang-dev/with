@@ -1,0 +1,6 @@
+//! expect-check-fail: name the type parameter `[T: { name: str }]`
+type User { name: str, age: i32 }
+fn birthday(mut p: { name: str }): p.age += 1
+fn main:
+    var user = User { name: "Ada", age: 32 }
+    birthday(user)
