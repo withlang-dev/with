@@ -882,6 +882,9 @@ type Sema {
     // §4.3e. Named products share the record representation. Each
     // canonical shape owns one type id, independent of its aliases.
     shape_tids: List[i32],
+    // Only tuples with a declared extension or trait need a method owner.
+    tuple_method_tids: List[i32],
+    tuple_method_syms: List[i32],
     shape_fields: Memo[i32, i32],
     // Exact structural type lookup. Hash buckets point into a collision chain
     // indexed by TypeId; component checks keep hash collisions harmless.
@@ -4120,6 +4123,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         type_d2: [],
         type_extra: [],
         shape_tids: [],
+        tuple_method_tids: [],
+        tuple_method_syms: [],
         shape_fields: Memo.new(),
         exact_type_cache_heads,
         exact_type_cache_next: [],

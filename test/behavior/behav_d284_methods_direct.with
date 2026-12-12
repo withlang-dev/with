@@ -1,0 +1,21 @@
+//! expect-stdout: ok
+trait Total:
+    fn total(self: &Self) -> i32
+
+extend { y: i32, x: i32 }:
+    fn sum(): self.x + self.y
+
+impl Total for { x: i32, y: i32 }:
+    fn total(): self.sum()
+
+type Pair = (i32, i32)
+impl Total for Pair:
+    fn total(): self.0 + self.1
+
+fn value[T: Total](p: &T) -> i32: p.total()
+
+fn main:
+    let p = { x: 3i32, y: 4i32 }
+    let q: (i32, i32) = (4, 3)
+    assert(value(p) == 7 and value(q) == 7)
+    print("ok")

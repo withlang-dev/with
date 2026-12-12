@@ -1,0 +1,14 @@
+//! expect-stdout: 3
+
+// The extension belongs to the tuple, including values without the alias.
+type Pt = (i64, i64)
+
+extend Pt:
+    fn sum() -> i64: self.0 + self.1
+
+fn main:
+    let p: Pt = (3, 4)
+    assert(p.sum() == 7)
+    let q: (i64, i64) = (4, 5)
+    assert(q.sum() == 9)
+    print(p.0)

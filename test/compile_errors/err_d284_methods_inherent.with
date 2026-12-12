@@ -1,0 +1,4 @@
+//! expect-check-fail: a tuple has no inherent methods
+type Pt = (i64, i64)
+impl Pt:
+    fn sum() -> i64: self.0 + self.1
