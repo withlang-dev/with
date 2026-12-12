@@ -423,6 +423,13 @@ impl BundleEmitter:
             return "Vector[" ++ spell(sema, sema.get_type_d0(resolved)) ++ f", {sema.get_type_d1(resolved)}]"
         if tk == TypeKind.TY_MASK:
             return f"Mask[{sema.get_type_d1(resolved)}, {sema.get_type_d0(resolved)}]"
+        if sema.type_is_shape(resolved as i32):
+            var shape = "{ "
+            for i in 0..sema.get_type_d2(resolved):
+                if i > 0: shape = shape ++ ", "
+                let base = sema.logical_field_start(resolved as i32) + i * 3
+                shape = shape ++ sema.pool_resolve(sema.type_extra[base]) ++ ": " ++ spell(sema, sema.type_extra[base + 1])
+            return shape ++ " }"
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM:
             let name_sym = sema.get_type_d0(resolved)
             let name = with_str_clone_ref(sema.pool_resolve(name_sym))

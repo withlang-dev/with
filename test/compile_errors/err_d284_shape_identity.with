@@ -1,0 +1,4 @@
+//! expect-check-fail: type mismatch
+type Small = { a: i32 }
+type Wide = { a: i64 }
+fn bad(v: Small) -> Wide: v

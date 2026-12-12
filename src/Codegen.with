@@ -3277,6 +3277,8 @@ impl Codegen:
             return opt
 
         if kind == NodeKind.NK_TYPE_TUPLE:
+            if pool.get_data2(type_node as NodeId) != 0:
+                return sema_type_to_llvm(type_expr_to_sema_type(type_node))
             let extra_start = pool.get_data0(type_node as NodeId)
             let elem_count = pool.get_data1(type_node as NodeId)
             let elem_types: List[i64] = []
@@ -3831,7 +3833,7 @@ impl Codegen:
                 if elem == 0:
                     return 0
                 elems.push(elem)
-            return sema.find_tuple_type(elems, count) as i32
+            return sema.find_product_type(type_node, elems) as i32
         if kind == NodeKind.NK_TYPE_GENERIC:
             let raw_base = pool.get_data0(type_node as NodeId)
             let base_name = codegen_symbol_text(raw_base)
@@ -4206,6 +4208,10 @@ impl Codegen:
             return wl_vector_type(wl_int_type_n(context, sema.get_type_d0(resolved_tid)), sema.get_type_d1(resolved_tid))
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM:
             let sym = sema.get_type_d0(resolved_tid)
+            // Like a declared record (#1430), a shape needs its body before
+            // an enclosing product can measure it.
+            if sema.type_is_shape(resolved_tid as i32):
+                declare_synthetic_record(resolved_tid as i32)
             // Distinct types are transparent: same LLVM type as inner type
             if sema.type_is_distinct(resolved_tid as i32):
                 let inner_tid: i32 = sema.type_extra[(sema.get_type_d1(resolved_tid) + 1)]
@@ -4658,7 +4664,9 @@ impl Codegen:
             let cg_state_sym = codegen_sym_for_sema_sym(state_sym)
             predeclare_struct_type(cg_state_sym)
 
-    mut fn declare_generator_state_type(state_tid: i32):
+    // Both generator states and shapes have a Sema record without an
+    // AST struct declaration. Keep the projection table in logical order.
+    mut fn declare_synthetic_record(state_tid: i32):
         let resolved = codegen_resolve_sema_type(state_tid)
         if resolved <= 0 or codegen_get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return
@@ -4671,35 +4679,50 @@ impl Codegen:
         if existing_count > 0:
             return
         let st_type: i64 = struct_llvm_types[idx]
-        let extra_start = codegen_get_type_d1(resolved)
+        let extra_start = sema.logical_field_start(resolved)
         let field_count = codegen_get_type_d2(resolved)
         let field_start = struct_field_names.len()
         struct_field_starts[idx] = field_start
         struct_field_counts[idx] = field_count
 
+        let field_types: List[i64] = []
         for fi in 0..field_count:
             let field_sym = codegen_get_type_extra(extra_start + fi * 3)
             struct_field_names.push(field_sym)
             struct_field_types.push(0)
             struct_field_type_nodes.push(0)
             struct_field_defaults.push(0)
-            struct_llvm_field_indices.push(fi)
+            struct_llvm_field_indices.push(sema.field_storage_slot(resolved, fi))
+            field_types.push(0)
 
-        let field_types: List[i64] = []
         for fi in 0..field_count:
             let field_tid = codegen_get_type_extra(extra_start + fi * 3 + 1)
             let field_ty = mir_sema_type_to_llvm(field_tid)
             if field_ty == 0:
-                sema_phase_bug(f"BUG: generator value field {fi} lacks an LLVM type (state type {resolved})")
+                sema_phase_bug(f"BUG: synthetic record field {fi} lacks an LLVM type (type {resolved})")
             struct_field_types[field_start + fi] = field_ty
-            field_types.push(field_ty)
+            field_types[struct_llvm_field_indices[field_start + fi]] = field_ty
+        if sema.type_is_shape(resolved):
+            let offsets = []
+            for fi in 0..field_count: offsets.push(0 as i64)
+            for fi in 0..field_count:
+                offsets[struct_llvm_field_indices[field_start + fi]] = sema.type_layout_struct_field_offset_frozen(resolved, fi)
+            let size = sema.type_layout_size_of_frozen(resolved)
+            let align = sema.type_layout_align_of_frozen(resolved)
+            let positions = set_product_body(st_type, tuple_member_types(field_types), offsets, size, align)
+            if positions.len() != field_count or abi_size_of(st_type) != size or declared_align_of(st_type) != align:
+                sema_phase_bug(f"BUG: shape '{sema.type_name(resolved)}' disagrees with TypeLayout")
+            for fi in 0..field_count:
+                let slot = struct_llvm_field_indices[field_start + fi]
+                struct_llvm_field_indices[field_start + fi] = positions[slot]
+            return
         wl_struct_set_body(st_type, list_data_i64(field_types), field_count, 0)
 
     mut fn declare_generator_state_types():
         for si in 0..sema.sig_names.len():
             let fn_sym: i32 = sema.sig_names[si]
             if sema.generator_fn_state_types.contains(fn_sym):
-                declare_generator_state_type(sema.generator_fn_state_types.get(fn_sym).unwrap())
+                declare_synthetic_record(sema.generator_fn_state_types.get(fn_sym).unwrap())
 
     mut fn predeclare_enum_type(name_sym: i32):
         if enum_type_map.get(name_sym).is_some():
@@ -5151,6 +5174,20 @@ impl Codegen:
         let cached = tuple_padded_types.get(key) ?? 0
         if cached != 0:
             return cached
+        let named = wl_struct_create_named(context, "tuple")
+        let positions = set_product_body(named, elem_tys, offsets, size, align)
+        if positions.len() != n: return literal
+        tuple_elem_index_starts.insert(named, tuple_elem_indices.len())
+        tuple_elem_indices.push(n)
+        for i in 0..n:
+            tuple_elem_indices.push(positions[i])
+        tuple_padded_types.insert(key, named)
+        named
+
+    // Physical slots in offset order, shared by tuples and shapes. Return
+    // each slot's LLVM index after placing any required padding.
+    mut fn set_product_body(named: i64, elem_tys: &List[i64], offsets: &List[i64], size: i64, align: i64) -> List[isize]:
+        let n = elem_tys.len()
         let i8_ty = wl_i8_type(context)
         let body: List[i64] = []
         let positions: List[isize] = []
@@ -5162,8 +5199,8 @@ impl Codegen:
             if off < at:
                 // An element the model overlaps with its predecessor (a
                 // zero-size model type carried in a non-empty LLVM type):
-                // no body places it; check_tuple_layout reports the literal.
-                return literal
+                // no body places it. The caller diagnoses the mismatch.
+                return []
             if off > at:
                 body.push(wl_array_type(i8_ty, off - at))
             let elem_align = abi_align_of(elem)
@@ -5174,16 +5211,10 @@ impl Codegen:
             at = off + abi_size_of(elem)
         if size > at:
             body.push(wl_array_type(i8_ty, size - at))
-        let named = wl_struct_create_named(context, "tuple")
         wl_struct_set_body(named, list_data_i64(body), body.len(), packed)
-        tuple_elem_index_starts.insert(named, tuple_elem_indices.len())
-        tuple_elem_indices.push(n)
-        for i in 0..n:
-            tuple_elem_indices.push(positions[i])
         if align > abi_align_of(named):
             struct_declared_align.insert(named, align)
-        tuple_padded_types.insert(key, named)
-        named
+        positions
 
     // A tuple with no Sema type (a type node codegen resolves itself, an
     // intrinsic's internal pair): the same placement over its emitted
@@ -7880,6 +7911,8 @@ impl Codegen:
         declare_builtin_str_type()
         declare_builtin_cstr_type()
         predeclare_generator_state_types()
+        for shape in sema.shape_tids:
+            predeclare_struct_type(codegen_sym_for_sema_sym(sema.get_type_d0(shape as TypeId)))
         collect_nominal_aliases()
 
         // Pass 0a: predeclare all struct/enum names so forward references resolve.
@@ -7965,6 +7998,7 @@ impl Codegen:
                 let target_fact = sema_type_to_llvm(type_decl_sema_tid(decl))
                 let resolved = verify_ast_type(MODE_SITE_DECL_TYPE_NODE, target_fact, aliased_node, name_sym, 0)
                 type_aliases.insert(name_sym, resolved)
+        for shape in sema.shape_tids: declare_synthetic_record(shape)
         verify_type_bodies_defined()
 
         if had_error != 0:

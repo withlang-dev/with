@@ -1070,15 +1070,15 @@ impl MirBuilder:
             let field_count = partial_drop_field_count(sema_ty)
             if field_count <= 0:
                 return
-            var fi = field_count - 1
-            while fi >= 0:
+            let shape = sema.type_is_shape(sema_ty)
+            for step in 0..field_count:
+                let fi = if shape: step else: field_count - 1 - step
                 let field_ty = partial_drop_field_type(sema_ty, fi)
                 if field_ty > 0 and sema.type_needs_drop_frozen(field_ty) != 0:
                     let field_token = partial_drop_field_token(sema_ty, fi)
                     if field_token != 0 or sema.get_type_kind(sema.resolve_alias(sema_ty as TypeId)) == TypeKind.TY_TUPLE:
                         let field_place = new_projected_field_place(place, field_token, field_ty)
                         emit_drop_place_respecting_moved_fields(field_place, field_ty)
-                fi = fi - 1
             return
         if sema.type_needs_drop_frozen(sema_ty) != 0:
             emit_drop_stmt(place, "scope-exit", 0)
@@ -3879,7 +3879,7 @@ impl MirBuilder:
         if field_count == 0:
             lower_debug_write_literal(buf_op, type_name ++ " {}", 0)
             return
-        lower_debug_write_literal(buf_op, type_name ++ " { ", 0)
+        lower_debug_write_literal(buf_op, if sema.type_is_shape(resolved): "{ " else: type_name ++ " { ", 0)
         for fi in 0..field_count:
             let field_name = sema.pool_resolve(sema.type_reflection_field_name(resolved, fi))
             lower_debug_write_literal(buf_op, if fi > 0: ", " ++ field_name ++ ": " else: field_name ++ ": ", 0)
@@ -14072,6 +14072,8 @@ impl MirBuilder:
         let dr = sema.resolve_alias(dst_ty as TypeId) as i32
         let sk = sema.get_type_kind(sr as TypeId)
         let dk = sema.get_type_kind(dr as TypeId)
+        if sema.type_is_shape(sr) and sema.type_is_shape(dr) and sema.get_type_d2(sr as TypeId) == sema.get_type_d2(dr as TypeId):
+            return true
         if sk == TypeKind.TY_TUPLE and dk == TypeKind.TY_TUPLE and sema.get_type_d1(sr as TypeId) == sema.get_type_d1(dr as TypeId):
             return true
         if sk == TypeKind.TY_GENERIC_INST and dk == TypeKind.TY_GENERIC_INST:
@@ -14118,22 +14120,24 @@ impl MirBuilder:
         let dr = sema.resolve_alias(dst_ty as TypeId) as i32
         let sk = sema.get_type_kind(sr as TypeId)
         let src_place = materialize_operand(src_op, src_ty, span)
-        if sk == TypeKind.TY_TUPLE:
-            let elem_count = sema.get_type_d1(sr as TypeId)
+        let shape = sema.type_is_shape(sr)
+        if sk == TypeKind.TY_TUPLE or shape:
+            let elem_count = if shape: sema.get_type_d2(sr as TypeId) else: sema.get_type_d1(sr as TypeId)
             let src_start = sema.get_type_d0(sr as TypeId)
             let dst_start = sema.get_type_d0(dr as TypeId)
             let fields = []
             let names = []
             for ei in 0..elem_count:
-                let elem_src_ty: i32 = sema.type_extra[src_start + ei]
-                let elem_dst_ty: i32 = sema.type_extra[dst_start + ei]
-                let elem_place = body.new_field_place(src_place, ei, elem_src_ty)
+                let elem_src_ty = if shape: sema.type_reflection_field_type_frozen(sr, ei) else: sema.type_extra[src_start + ei]
+                let elem_dst_ty = if shape: sema.type_reflection_field_type_frozen(dr, ei) else: sema.type_extra[dst_start + ei]
+                let sym = if shape: sema.type_reflection_field_name(sr, ei) else: 0
+                let elem_place = if shape: body.new_named_field_place(src_place, sym, ei, elem_src_ty) else: body.new_field_place(src_place, ei, elem_src_ty)
                 let elem_read = body.new_operand(carrier_read_kind(elem_src_ty, src_ty), elem_place)
                 let elem_op = lower_d139_convert_operand(elem_read, elem_src_ty, elem_dst_ty, span)
                 if sema.type_needs_drop_frozen(elem_dst_ty) != 0 or sema.type_is_task(elem_dst_ty) != 0:
                     consume_moved_operand(elem_op)
                 fields.push(elem_op)
-                names.push(0)
+                names.push(sym)
             let src_local = retire_decomposed_carrier(src_place)
             mark_carrier_consumed(src_local)
             let fid = body.new_agg_fields(fields, names)
@@ -14665,19 +14669,20 @@ impl MirBuilder:
         let recv_ty = expr_type(self_expr)
         if recv_ty != 0 and sema.get_type_kind(sema.resolve_alias(recv_ty as TypeId)) == TypeKind.TY_REF:
             place = new_deref_place(place)
-        let elem_count = sema.get_type_d1(sema.resolve_alias(tuple_ty as TypeId))
+        let shape = sema.type_is_shape(tuple_ty)
+        let elem_count = if shape: sema.type_reflection_field_count(tuple_ty) else: sema.get_type_d1(sema.resolve_alias(tuple_ty as TypeId))
         let fields: List[i32] = []
         let names: List[i32] = []
         for ti in 0..elem_count:
-            let elem_ty = tuple_elem_type(tuple_ty, ti)
-
-            let field_place = body.new_tuple_index_place(place, ti, elem_ty)
+            let elem_ty = if shape: sema.type_reflection_field_type_frozen(tuple_ty, ti) else: tuple_elem_type(tuple_ty, ti)
+            let sym = if shape: sema.type_reflection_field_name(tuple_ty, ti) else: 0
+            let field_place = if shape: body.new_named_field_place(place, sym, ti, elem_ty) else: body.new_tuple_index_place(place, ti, elem_ty)
             // A Copy element with drop glue (a CoW List, a str) is a counted copy:
             // its hold retains, as a copied field's does (D111, D120).
             let elem_op = clone_or_copy_place(field_place, elem_ty, sema.tuple_clone_elem_anchor(node, ti))
             retain_consumed_copy(elem_op)
             fields.push(elem_op)
-            names.push(0)
+            names.push(sym)
         let fid = body.new_agg_fields(fields, names)
         let rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, fid, 0)
         let tmp = new_temp(tuple_ty)

@@ -1,0 +1,8 @@
+//! expect-stdout: ok
+type Wrapped = { z: Later, a: u8 }
+type Later = { value: str }
+fn text(p: { a: u8, z: { value: str } }) -> str: p.z.value
+fn main:
+    assert(offsetof[Wrapped](z) == 0)
+    let p = Wrapped { a: 1, z: Later { value: "ok" } }
+    print(text(p))

@@ -850,6 +850,10 @@ impl Sema:
         if target <= 0: return false
         if target == alias_tid: return true
         let kind = get_type_kind(target as TypeId)
+        if kind == TypeKind.TY_STRUCT and type_is_shape(target):
+            for i in 0..get_type_d2(target as TypeId):
+                if alias_target_mentions(type_extra[get_type_d1(target as TypeId) + i * 3 + 1], alias_tid): return true
+            return false
         if kind == TypeKind.TY_ALIAS or kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF or kind == TypeKind.TY_ARRAY or kind == TypeKind.TY_SLICE:
             return alias_target_mentions(get_type_d0(target as TypeId), alias_tid)
         if kind == TypeKind.TY_TUPLE or kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN:
@@ -872,6 +876,11 @@ impl Sema:
 
         if kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF or kind == TypeKind.TY_ARRAY or kind == TypeKind.TY_SLICE:
             return type_has_unresolved_parts(get_type_d0(resolved))
+
+        if type_is_shape(resolved as i32):
+            for i in 0..get_type_d2(resolved):
+                if type_has_unresolved_parts(struct_field_type_by_index(resolved, i)) != 0: return 1
+            return 0
 
         if kind == TypeKind.TY_TUPLE:
             let extra_start = get_type_d0(resolved)
@@ -1947,7 +1956,10 @@ impl Sema:
                 let e_end = ast.get_end(edge_node as NodeId)
                 diag.add_label(Span { file: local_file_id, start: e_start, end: e_end }, "type `" ++ from_name ++ "` depends on `" ++ to_name ++ "` here")
 
-        diag.add_help("break the cycle by using a pointer (`*" ++ pool_resolve_symbol(fwd_syms[0]) ++ "`) or reference (`&" ++ pool_resolve_symbol(fwd_syms[0]) ++ "`) for one field")
+        if first_node != 0 and type_decl_sub_kind(ast.get_data2(first_node as NodeId)) == TypeDeclKind.Alias:
+            diag.add_help("a recursive record needs a declared type and indirection through a pointer or reference")
+        else:
+            diag.add_help("break the cycle by using a pointer (`*" ++ pool_resolve_symbol(fwd_syms[0]) ++ "`) or reference (`&" ++ pool_resolve_symbol(fwd_syms[0]) ++ "`) for one field")
         diags.emit(diag)
 
     fn fn_param_uses_value_ref_abi(param_start: i32, param_idx: i32, method_owner_sym: i32, self_type_id: i32) -> bool:
@@ -3775,6 +3787,11 @@ impl Sema:
             if view_base_sym != 0 and not view_is_blanket_tp: lookup_named_type_visible(view_base_sym) else: 0
         else:
             lookup_named_type_visible(type_name)
+        if declared_target != 0 and type_is_shape(declared_target as i32) and not ast.is_extend_impl_node(node as NodeId) and (trait_sym == 0 or trait_sym == syms.drop):
+            emit_error_with_help("a shape has no inherent methods or custom destructor (§4.3e)", node, f"remove the `=` in the declaration of `{pool_resolve(type_name)}` to give it an identity")
+            rejected_impl_nodes.insert(node, 1)
+            in_impl_header = prev_in_impl_header
+            return
         // Inherent `impl &T:` was already rejected in Parser.
         if is_view_impl and trait_sym == 0 and not ast.is_extend_impl_node(node as NodeId):
             rejected_impl_nodes.insert(node, 1)

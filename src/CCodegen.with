@@ -10895,20 +10895,21 @@ impl CCodegen:
         let syms = glue_field_syms(resolved)
         let owner = sema.get_type_d0(resolved as TypeId)
         var out = ""
-        var fi = names.len() - 1
-        while fi >= 0:
+        let shape = sema.type_is_shape(resolved)
+        let count = names.len()
+        for i in 0..count:
+            let fi = if shape: i else: count - 1 - i
             if owner == 0 or sema.drop_consumed_field(owner, syms[fi]) == 0:
                 let call = drop_call_text(lv ++ "." ++ names[fi], tids[fi], true)
                 if call.len() > 0:
                     out = out ++ "    " ++ call ++ "\n"
-            fi = fi - 1
         out
 
     // A struct's C members, as emit_struct_type_defs declares them.
     fn glue_field_syms(resolved: i32) -> List[i32]:
         let out: List[i32] = []
         if sema.get_type_kind(resolved as TypeId) == TypeKind.TY_STRUCT:
-            let start = sema.get_type_d1(resolved as TypeId)
+            let start = sema.logical_field_start(resolved)
             for fi in 0..sema.get_type_d2(resolved as TypeId):
                 out.push(sema.type_extra[(start + fi * 3)])
             return out
@@ -10926,7 +10927,7 @@ impl CCodegen:
     mut fn glue_field_tids(resolved: i32) -> List[i32]:
         let out: List[i32] = []
         if sema.get_type_kind(resolved as TypeId) == TypeKind.TY_STRUCT:
-            let start = sema.get_type_d1(resolved as TypeId)
+            let start = sema.logical_field_start(resolved)
             for fi in 0..sema.get_type_d2(resolved as TypeId):
                 out.push(effective_field_tid(resolved, sema.type_extra[(start + fi * 3)], sema.type_extra[(start + fi * 3 + 1)]))
             return out

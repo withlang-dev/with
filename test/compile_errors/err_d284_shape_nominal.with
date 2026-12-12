@@ -1,0 +1,4 @@
+//! expect-check-fail: type mismatch
+type Point { x: i64 }
+type Coord = { x: i64 }
+fn bad(v: Coord) -> Point: v

@@ -1,0 +1,6 @@
+//! expect-stdout: ok
+type Pair = { zz: i64, a: str }
+fn get[T](p: { zz: T, a: str }) -> T: p.zz
+fn main:
+    assert(get(Pair { zz: 99, a: "ok" }) == 99)
+    print("ok")

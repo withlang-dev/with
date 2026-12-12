@@ -1219,12 +1219,15 @@ fn render_type_expr(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
         let extra_start = pool.get_data0(node)
         let count = pool.get_data1(node)
         let out = StringBuilder.new()
-        out.push_str("(")
+        let named = pool.get_data2(node) != 0
+        out.push_str(if named: "{ " else: "(")
         for ti in 0..count:
             if ti > 0:
                 out.push_str(", ")
+            if named:
+                out.push_str(intern.resolve(pool.get_extra(extra_start + count + ti) as Symbol) ++ ": ")
             out.push_str(render_type_expr(pool, intern, (pool.get_extra(extra_start + ti)) as NodeId))
-        return out.to_str() ++ ")"
+        return out.to_str() ++ (if named: " }" else: ")")
 
     if kind == NodeKind.NK_TYPE_OPTIONAL:
         let inner = pool.get_data0(node)

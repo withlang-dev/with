@@ -1,0 +1,13 @@
+//! expect-stdout: ok
+// Storage starts with the over-aligned field. Tail padding keeps every
+// element aligned when a sequence holds two of these records.
+type Al { a: i8, @[align(32)] b: i64 }
+type Row = { a: i8, z: Al }
+type Nested = (i8, Row)
+fn main:
+    let row = Row { a: 1, z: Al { a: 2, b: 3 } }
+    assert(row.a == 1 and row.z.a == 2 and row.z.b == 3)
+    assert(offsetof[Row](z) == 0 and offsetof[Row](a) == 64)
+    assert(size_of[Row]() == 96)
+    assert(size_of[Nested]() == 128)
+    print("ok")

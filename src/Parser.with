@@ -2014,7 +2014,7 @@ impl Parser:
             if pending_flags != 0: packed_kind = packed_kind + TDK_FLAG_FLAGS
             return emit_type_decl(start, name, extra_start, packed_kind, is_pub, tp_start, tp_count)
 
-        if peek() == TokenKind.TK_L_BRACE:
+        if peek() == TokenKind.TK_L_BRACE and is_ephemeral != 0:
             emit_legacy_struct_decl_error()
             let extra_start = parse_struct_body()
             return emit_type_decl(start, name, extra_start, struct_decl_kind(is_ephemeral), is_pub, tp_start, tp_count)
@@ -2055,7 +2055,8 @@ impl Parser:
             pool.add_extra(aliased)
             return emit_type_decl(start, name, extra_start, pack_type_decl_kind(TypeDeclKind.Distinct, is_ephemeral), is_pub, tp_start, tp_count)
 
-        if peek() == TokenKind.TK_KW_FN or
+        if peek() == TokenKind.TK_L_BRACE or
+           peek() == TokenKind.TK_KW_FN or
            peek() == TokenKind.TK_KW_EXTERN or
            peek() == TokenKind.TK_KW_UNSAFE or
            peek() == TokenKind.TK_IDENT or
@@ -9829,9 +9830,45 @@ impl Parser:
             pool.mark_unsafe_fn_type(enode)
         enode
 
+    // §4.3e. The type alone is canonicalized. An initializer list must
+    // retain its written order for evaluation.
+    mut fn parse_shape_type(start: i32) -> NodeId:
+        advance()
+        skip_newlines()
+        let names = []
+        let parts = []
+        while peek() != TokenKind.TK_R_BRACE:
+            let name = expect_field_name()
+            if name == 0: return poisoned_expr()
+            if names.contains(name):
+                emit_error(f"duplicate field `{intern.resolve(name as Symbol)}` in shape")
+            if expect(TokenKind.TK_COLON) == 0: return poisoned_expr()
+            let part = parse_type_expr()
+            var posn = names.len()
+            names.push(name)
+            parts.push(part as i32)
+            while posn > 0 and intern.resolve(name as Symbol) < intern.resolve(names[posn - 1] as Symbol):
+                names[posn] = names[posn - 1]
+                parts[posn] = parts[posn - 1]
+                posn -= 1
+            names[posn] = name
+            parts[posn] = part as i32
+            skip_newlines()
+            if peek() != TokenKind.TK_COMMA: break
+            advance()
+            skip_newlines()
+        if names.len() == 0: emit_error("a shape needs at least one field")
+        expect(TokenKind.TK_R_BRACE)
+        let extra_start = pool.extra_len()
+        for part in parts: pool.add_extra(part)
+        let count = pool.extra_len() - extra_start
+        for name in names: pool.add_extra(name)
+        pool.add_node(NodeKind.NK_TYPE_TUPLE, start, prev_end(), extra_start, count, 1)
+
     mut fn parse_type_expr() -> NodeId:
         let t = peek()
         let start = current_start()
+        if t == TokenKind.TK_L_BRACE: return parse_shape_type(start)
 
         // @TypeOf(expr) — compile-time type of expression
         if t == TokenKind.TK_AT:

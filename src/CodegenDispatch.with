@@ -242,6 +242,7 @@ impl Codegen:
         if tk == TypeKind.TY_VOID or tk == TypeKind.TY_NEVER:
             return wl_void_type(context)
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM:
+            if sema.type_is_shape(resolved): return sema_type_to_llvm(resolved)
             let name_sym = mir_type_d0_at(resolved)
             if name_sym != 0:
                 // Distinct types are transparent at LLVM level — resolve to inner type
@@ -3975,7 +3976,7 @@ impl Codegen:
         let resolved = mir_display_resolved_type(struct_sema_ty)
         let tk = mir_display_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
-            let field_start = mir_type_d1_at(resolved)
+            let field_start = sema.logical_field_start(resolved)
             let field_count = mir_type_d2_at(resolved)
             if field_idx < field_count:
                 return mir_type_extra_at(field_start + field_idx * 3 + 1)
@@ -5525,12 +5526,14 @@ impl Codegen:
         let field_count: i32 = struct_field_counts[struct_idx]
         // #697: field drops are member drops — always sentinel-guarded.
         member_drop_depth = member_drop_depth + 1
-        var fi = field_count - 1
-        while fi >= 0:
+        let shape = sema.type_is_shape(owner_sema_ty)
+        var remaining = field_count
+        while remaining > 0:
+            remaining -= 1
+            let fi = if shape: field_count - 1 - remaining else: remaining
             let field_slot = field_start + fi
             let field_sym: i32 = struct_field_names[field_slot]
             if owner_sym != 0 and sema.drop_consumed_field(owner_sym, field_sym) != 0:
-                fi = fi - 1
                 continue
             var field_sema_ty: i32 = 0
             if owner_sema_ty > 0:
@@ -5539,7 +5542,6 @@ impl Codegen:
                 if field_sema_ty <= 0:
                     field_sema_ty = mir_project_field_sema_type(owner_sema_ty, field_sym)
             if field_sema_ty > 0 and sema.type_needs_drop_frozen(field_sema_ty) == 0:
-                fi = fi - 1
                 continue
             let field_ty: i64 = struct_field_types[field_slot]
             let llvm_fi = get_llvm_field_index(ty, fi)
@@ -5549,12 +5551,10 @@ impl Codegen:
                     let dfn = ensure_structural_drop_fn(field_sema_ty, field_ty)
                     if dfn != 0:
                         mir_call_drop(field_ptr, field_ty, dfn, wl_global_get_value_type(dfn))
-                        fi = fi - 1
                         continue
                 mir_emit_drop_ptr_for_sema_type(field_ptr, field_ty, field_sema_ty)
             else:
                 mir_emit_drop_ptr(field_ptr, field_ty)
-            fi = fi - 1
         member_drop_depth = member_drop_depth - 1
 
     fn mir_drop_origin_active() -> bool:

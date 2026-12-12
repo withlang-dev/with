@@ -2281,7 +2281,7 @@ impl ComptimeEvaluator:
         if value.kind == ComptimeValueKind.CV_STRUCT and (tk == TypeKind.TY_STRUCT or (tk == TypeKind.TY_GENERIC_INST and sema.std_generic_of(type_id) != StdGeneric.List and sema.std_generic_of(type_id) != StdGeneric.HashMap and sema.std_generic_of(type_id) != StdGeneric.HashSet)):
             let fc = sema.type_reflection_field_count(type_id)
             for fi in 0..fc:
-                let foff = sema.type_layout_struct_field_offset(type_id, fi)
+                let foff = sema.logical_field_offset(type_id, fi)
                 let fty = sema.type_reflection_field_type(type_id, fi)
                 let fval = extra_value_at(value.extra_start + fi)
                 if not arena_store_value(alloc_id, offset + foff, fty, fval, node):
@@ -2361,7 +2361,7 @@ impl ComptimeEvaluator:
             let fc = sema.type_reflection_field_count(type_id)
             let fields = []
             for fi in 0..fc:
-                let foff = sema.type_layout_struct_field_offset(type_id, fi)
+                let foff = sema.logical_field_offset(type_id, fi)
                 let fty = sema.type_reflection_field_type(type_id, fi)
                 let fsig = arena_load_value(alloc_id, offset + foff, fty, node)
                 if fsig.kind != ComptimeControlKind.CTL_VALUE:
@@ -2629,7 +2629,7 @@ impl ComptimeEvaluator:
             let fi = struct_field_index(base_ty, field_sym)
             if fi < 0:
                 return fail(cur, "unknown field in comptime raw address")
-            let foff = sema.type_layout_struct_field_offset(base_ty, fi)
+            let foff = sema.logical_field_offset(base_ty, fi)
             return comptime_control_value(comptime_value_ptr(ptr_type, base_addr_sig.value.data0 + foff, base_addr_sig.value.prov_alloc, base_addr_sig.value.prov_op))
         if pk == NodeKind.NK_IDENT:
             let sym = ast.get_data0(cur as NodeId)
@@ -3944,7 +3944,7 @@ impl ComptimeEvaluator:
             let field_tid = sema.type_reflection_field_type(type_id, fi)
             payload_values.push(comptime_value_str(pool.resolve(field_sym as Symbol)))
             payload_values.push(comptime_value_str(sema.type_name(field_tid)))
-            payload_values.push(comptime_value_int(sema.ty_usize as i32, sema.type_layout_struct_field_offset(type_id, fi)))
+            payload_values.push(comptime_value_int(sema.ty_usize as i32, sema.logical_field_offset(type_id, fi)))
             payload_values.push(comptime_value_int(sema.ty_usize as i32, sema.type_layout_size_of(field_tid)))
             payload_values.push(comptime_value_bool(sema.type_is_ephemeral_value(field_tid)))
         for payload_value in payload_values:
@@ -9339,7 +9339,7 @@ impl ComptimeEvaluator:
                             field_index = struct_field_index(tid, ast.get_data0(field_node as NodeId))
                     if field_index < 0:
                         return fail(node, "offsetof's field is not a field of " ++ sema.type_name(tid))
-                    fact = sema.type_layout_struct_field_offset(tid, field_index)
+                    fact = sema.logical_field_offset(tid, field_index)
                 else:
                     fact = sema.type_layout_align_of(tid)
                 return comptime_control_value(comptime_value_int(sema.ty_i64 as i32, fact))

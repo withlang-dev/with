@@ -1,0 +1,8 @@
+//! expect-stdout: ok
+// The equals sign declares a transparent shape alias.
+type Point = { x: i32, y: i32 }
+
+fn main:
+    let p = Point { x: 1, y: 2 }
+    assert(p.x == 1 and p.y == 2)
+    print("ok")

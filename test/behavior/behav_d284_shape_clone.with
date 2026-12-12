@@ -1,0 +1,9 @@
+//! expect-stdout: ok
+type Item = { label: str, z: i64 }
+fn main:
+    let p = Item { z: 23, label: "text" }
+    let q = p.clone()
+    assert(p == q)
+    let debug = f"{q:?}"
+    assert(debug.starts_with("{ label: ") and debug.contains("text") and debug.ends_with(", z: 23 }"))
+    print("ok")

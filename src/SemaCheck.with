@@ -520,6 +520,15 @@ impl Sema:
             return false
         let ek = get_type_kind(er as TypeId)
         let ak = get_type_kind(ar as TypeId)
+        if type_is_shape(er) and type_is_shape(ar):
+            let count = get_type_d2(er as TypeId)
+            if count != get_type_d2(ar as TypeId): return false
+            for i in 0..count:
+                let e = logical_field_start(er) + i * 3
+                let a = logical_field_start(ar) + i * 3
+                if type_extra[e] != type_extra[a]: return false
+                if not can_d139_component_convert(type_extra[e + 1], type_extra[a + 1], depth + 1): return false
+            return true
         if ek == TypeKind.TY_TUPLE and ak == TypeKind.TY_TUPLE:
             let count = get_type_d1(er as TypeId)
             if count <= 0 or count != get_type_d1(ar as TypeId):
@@ -2815,7 +2824,7 @@ impl Sema:
             for ei in 0..elem_count:
                 let e_node = ast.get_extra(extra_start + ei)
                 tuple_elems.push(resolve_type_expr(e_node) as i32)
-            return ensure_tuple_type(tuple_elems, elem_count)
+            return ensure_product_type(node, tuple_elems)
 
         if kind == NodeKind.NK_TYPE_OPTIONAL:
             let inner = resolve_type_expr(ast.get_data0(node as NodeId))
@@ -3184,7 +3193,7 @@ impl Sema:
             let tuple_elems: List[i32] = []
             for ei in 0..elem_count:
                 tuple_elems.push(resolve_type_expr_frozen(ast.get_extra(extra_start2 + ei)) as i32)
-            return find_tuple_type(tuple_elems, elem_count)
+            return find_product_type(node, tuple_elems)
         if kind == NodeKind.NK_TYPE_OPTIONAL:
             let inner = resolve_type_expr_frozen(ast.get_data0(node as NodeId))
             if inner == 0:
@@ -15649,7 +15658,7 @@ impl Sema:
             let elems: List[i32] = []
             for ei in 0..elem_count:
                 elems.push(resolve_type_node_with_subst(ast.get_extra(extra_start + ei), self_ty, subst_names, subst_types))
-            return ensure_tuple_type(elems, elem_count) as i32
+            return ensure_product_type(type_node, elems) as i32
         if kind == NodeKind.NK_TYPE_ARRAY:
             // D119 Amendment 1 (#2311): the element resolves under the
             // substitution, and a generic length binds from it (the explicit
@@ -15739,7 +15748,7 @@ impl Sema:
             let elems: List[i32] = []
             for ei in 0..elem_count:
                 elems.push(resolve_type_node_with_subst_frozen(ast.get_extra(extra_start + ei), self_ty, subst_names, subst_types))
-            return find_tuple_type(elems, elem_count) as i32
+            return find_product_type(type_node, elems) as i32
         if kind == NodeKind.NK_TYPE_ARRAY:
             // The frozen twin of the mutable resolver's array case: a generic
             // length binds from the substitution; an unevaluated length has
@@ -26995,7 +27004,26 @@ impl Sema:
                     if ast.get_extra(extra_start) == 0:
                         emit_error("union literal requires a named field initializer, not a positional one", node)
                         return 0
-                var expected_struct_ty = 0 as TypeId
+                // Shape aliases have no declaring struct to supply defaults
+                // or validate fields. Read the canonical field table.
+                let shape = type_is_shape(resolved as i32)
+                if shape:
+                    let seen = []
+                    for i in 0..field_count:
+                        let sym = ast.get_extra(extra_start + i * 2)
+                        if sym == 0:
+                            emit_error("a shape initializer names its fields", node)
+                            return 0
+                        if seen.contains(sym):
+                            emit_error(f"duplicate field `{pool_resolve(sym)}` in shape literal", node)
+                        if struct_field_decl_index(resolved as i32, sym) < 0:
+                            emit_error(f"unknown field `{pool_resolve(sym)}` in shape literal", node)
+                        seen.push(sym)
+                    for i in 0..get_type_d2(resolved):
+                        let sym = type_reflection_field_name(resolved as i32, i)
+                        if not seen.contains(sym):
+                            emit_error(f"missing field `{pool_resolve(sym)}` in shape literal", node)
+                var expected_struct_ty = if shape: resolved else: 0 as TypeId
                 if has_expected_type != 0 and expected_expr_type != 0:
                     let expected_resolved = resolve_alias(expected_expr_type)
                     let expected_tk = get_type_kind(expected_resolved)
@@ -38057,6 +38085,14 @@ impl Sema:
             let inner_start = ast.get_data0(type_node as NodeId)
             let inner_count = ast.get_data1(type_node as NodeId)
             let resolved = resolve_alias(arg_tid as TypeId)
+            if ast.get_data2(type_node as NodeId) != 0:
+                if not type_is_shape(resolved as i32) or inner_count != get_type_d2(resolved): return
+                for ei in 0..inner_count:
+                    if ast.get_extra(inner_start + inner_count + ei) != type_reflection_field_name(resolved as i32, ei): return
+                for ei in 0..inner_count:
+                    let part = type_reflection_field_type(resolved as i32, ei)
+                    bind_type_params_from_type_expr(ast.get_extra(inner_start + ei), part, tp_start, tp_count, err_node, 0)
+                return
             if get_type_kind(resolved) != TypeKind.TY_TUPLE:
                 return
             let te_start = get_type_d0(resolved)
@@ -38370,7 +38406,7 @@ impl Sema:
             for ei in 0..elem_count:
                 let e_node = ast.get_extra(extra_start + ei)
                 tuple_elems.push(resolve_generic_return_type_node(e_node, tp_start, tp_count))
-            return ensure_tuple_type(tuple_elems, elem_count) as i32
+            return ensure_product_type(ret_node, tuple_elems) as i32
 
         if kind == NodeKind.NK_TYPE_GENERIC:
             let gi_base = ast.get_data0(ret_node as NodeId)
@@ -38865,7 +38901,11 @@ impl Sema:
         // applicable to Vecs of primitive/other Copy elements.
         if trait_sym == syms.clone_trait and is_copy(resolved) != 0:
             return true
-        // §11.8 (D95): a tuple implements Clone when every element does.
+        // §11.8, §4.3e: a product implements Clone when every element does.
+        if trait_sym == syms.clone_trait and type_is_shape(resolved as i32):
+            for ti in 0..get_type_d2(resolved):
+                if not type_implements_trait(type_reflection_field_type(resolved as i32, ti), trait_sym): return false
+            return true
         if trait_sym == syms.clone_trait and get_type_kind(resolved) == TypeKind.TY_TUPLE:
             let elem_start = get_type_d0(resolved)
             for ti in 0..get_type_d1(resolved):
@@ -40278,7 +40318,7 @@ impl Sema:
             let elems: List[i32] = []
             for ei in 0..elem_count:
                 elems.push(resolve_type_node_with_current_subst(ast.get_extra(extra_start + ei), self_ty))
-            return ensure_tuple_type(elems, elem_count) as i32
+            return ensure_product_type(type_node, elems) as i32
         if kind == NodeKind.NK_TYPE_GENERIC:
             let base_sym = ast.get_data0(type_node as NodeId)
             let extra_start = ast.get_data1(type_node as NodeId)
@@ -45214,19 +45254,23 @@ impl Sema:
         // cloned (a Copy element copied) into a new tuple; std cannot write
         // the impl for every arity. A view of a tuple clones the tuple.
         let tuple_recv = auto_deref_ref_ptr_type(resolve_alias(recv_type as TypeId))
-        if get_type_kind(tuple_recv) == TypeKind.TY_TUPLE and field == pool_intern("clone") and mc_resolved_arg_count == 0:
+        if field == pool_intern("clone") and mc_resolved_arg_count == 0 and (get_type_kind(tuple_recv) == TypeKind.TY_TUPLE or type_is_shape(tuple_recv as i32)):
+            let shape = type_is_shape(tuple_recv as i32)
             let elem_start = get_type_d0(tuple_recv)
-            let elem_count = get_type_d1(tuple_recv)
+            let elem_count = if shape: get_type_d2(tuple_recv) else: get_type_d1(tuple_recv)
             var all_clone = true
             for ti in 0..elem_count:
-                let elem_ty = type_extra[elem_start + ti]
+                let elem_ty = if shape: type_reflection_field_type(tuple_recv as i32, ti) else: type_extra[elem_start + ti]
                 if is_copy(elem_ty as TypeId) != 0: continue
                 if not type_implements_trait(elem_ty, syms.clone_trait) or not record_clone_contract(elem_ty, tuple_clone_elem_anchor(node, ti)):
                     all_clone = false
             if all_clone:
                 tuple_clone_nodes.insert(node, tuple_recv as i32)
                 return tuple_recv as i32
-            emit_error(f"a tuple clones when every element does: `{type_name(tuple_recv as i32)}` has an element with no Clone (§11.8)", node)
+            if shape:
+                emit_error(f"a shape clones when every field does: `{type_name(tuple_recv as i32)}` has a field with no Clone (§4.3e)", node)
+            else:
+                emit_error(f"a tuple clones when every element does: `{type_name(tuple_recv as i32)}` has an element with no Clone (§11.8)", node)
             return 0
 
 
@@ -45849,7 +45893,7 @@ impl Sema:
         let base_tid = type_reflection_struct_base(tid)
         if base_tid == 0:
             return 0
-        let te_start = get_type_d1(base_tid as TypeId)
+        let te_start = logical_field_start(base_tid)
         let field_count = get_type_d2(base_tid as TypeId)
         if field_index < 0 or field_index >= field_count:
             return 0
@@ -46000,7 +46044,7 @@ impl Sema:
             field_access_owners.insert(key, owner)
 
     fn struct_field_type_by_index(resolved: TypeId, field_index: i32) -> i32:
-        let te_start = get_type_d1(resolved)
+        let te_start = logical_field_start(resolved as i32)
         let field_count = get_type_d2(resolved)
         if field_index < 0 or field_index >= field_count:
             return 0

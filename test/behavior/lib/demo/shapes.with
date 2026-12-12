@@ -1,0 +1,2 @@
+pub type Incoming = { z: i64, tag: u8 }
+pub fn incoming() -> Incoming: Incoming { z: 99, tag: 4 }

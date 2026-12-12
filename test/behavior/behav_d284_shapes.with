@@ -1,0 +1,24 @@
+//! expect-stdout: ok
+// §4.3e. Logical order a,b,m,z. Storage order m,z,b,a.
+type Byte = u8
+type First = { z: i64, a: Byte, b: i32, m: i64 }
+type Second = { m: i64, b: i32, z: i64, a: u8 }
+fn accept(p: { b: i32, m: i64, a: u8, z: i64 }) -> Second: p
+
+fn main:
+    let p = First { a: 1, z: 9, m: 4, b: 5 }
+    let q: Second = accept(p)
+    assert(p == q and q.a == 1 and q.z == 9 and q.m == 4 and q.b == 5)
+    let r = Second { z: 1, a: 2, m: 1, b: 2 }
+    assert(p < r)
+    assert(sizeof[First]() == 24)
+    assert(offsetof[First](m) == 0 and offsetof[First](z) == 8)
+    assert(offsetof[Second](b) == 16 and offsetof[Second](a) == 20)
+    var names = ""
+    comptime for field in First.fields():
+        names = names ++ field.name
+    assert(names == "abmz")
+    var map: HashMap[First, i32] = [:]
+    map.insert(p, 7)
+    assert(map.get(q).unwrap() == 7)
+    print("ok")
