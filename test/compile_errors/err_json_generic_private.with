@@ -1,0 +1,5 @@
+//! expect-check-fail: type 'Message[Secret]' does not implement trait 'Serialize'
+use std.json
+pub type Secret { token: str }
+type Message[T] { value: T }
+fn bad(m: &Message[Secret]): to_json(m)

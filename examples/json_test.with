@@ -48,7 +48,7 @@ expect("false", not bool.deserialize(bools.field("b").unwrap()).unwrap())
 expect("null raw", bools.field("c").unwrap().raw() == "null")
 
 // Serialize round trip
-expect("serialize round trip", req.serialize(JsonWriter.new()).finish() == js)
+expect("serialize round trip", req.serialize(JsonWriter.new()).unwrap().finish() == js)
 
 // Curly braces in ordinary strings (once a lexer bug)
 expect("curly in str len", "{abc}".len() == 5)

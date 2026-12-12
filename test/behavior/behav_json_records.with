@@ -1,0 +1,30 @@
+//! expect-stdout: ok
+use std.json
+type Local { z: i64, a: i64 }
+pub type Public { pub id: i64 }
+@[derive(Serialize, Deserialize)]
+pub type Envelope { secret: i64 }
+type Data = { a: i64, z: i64 }
+
+fn main:
+    let text = "{\"z\":2,\"a\":1}"
+    let local = from_json[Local](text).unwrap()
+    let data = from_json[Data](text).unwrap()
+    assert(to_json(local).unwrap() == text)
+    assert(to_json(data).unwrap() == "{\"a\":1,\"z\":2}")
+    assert(local.z == data.z)
+    let visible = Public { id: 1 }
+    assert(from_json[Public](to_json(visible).unwrap()).unwrap().id == 1)
+    let private_data = Envelope { secret: 4 }
+    assert(from_json[Envelope](to_json(private_data).unwrap()).unwrap().secret == 4)
+    let dup = "{\"id\":1,\"id\":2}"
+    assert(from_json[Public](dup).unwrap().id == 2)
+    assert(from_json_strict[Public](dup).is_err())
+    assert(from_json_strict[Public]("{\"id\":2,\"other\":4}").is_err())
+    assert(from_json[Public]("{}").is_err())
+    assert(from_json[Public]("{").is_err())
+    assert(from_json[Public]("{\"id\":\"1\"}").is_err())
+    for x in [f64.inf, -f64.inf, f64.nan]:
+        assert(to_json(Json.Float(x)).is_err())
+        assert(to_json_pretty(Json.Float(x), 2).is_err())
+    print("ok")
