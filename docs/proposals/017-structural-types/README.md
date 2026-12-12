@@ -1,7 +1,7 @@
 # Structural type contracts and reader measurement
 
 These are the acceptance criteria for [D284](../../meetings/2026-12-11-D284-structural-types.md).
-The 2026-12-12 review added four programs to the original 32. The 36
+The 2026-12-12 reviews added five programs to the original 32. The 37
 contracts include the [typed reads ruling](typed-reads.md).
 The active versions live under `test/behavior` and `test/compile_errors`.
 Run them with the ordinary With test runner from the repository root.
@@ -27,7 +27,7 @@ compiler's specific diagnostics. The old tuple-alias refusal became
 | Identity and literals | `behav_shape_literals` covers direct demand, explicit casts, a default, shorthand, a block and update. The distinct, wrappers, remove-identity and nominal cases reject implicit crossings. |
 | Order | `behav_shape_order` initializes z then a, drops a then z, reflects a then z and compares by a despite z's alignment. The records JSON case checks both wire orders. |
 | Ownership | `behav_shape_observe` projects a borrowed record with a destructor. `behav_shape_width` keeps a resource alive while observing a value, mutates in place and transfers the resource once. `behav_shape_two_transfers` transfers both files. The consuming cases check borrowing, conflicting views, custom destruction and use after a move. |
-| Generics and traits | `behav_shape_bound_members` uses additional visible members at instantiation. A concrete type missing a required operation fails. C cannot instantiate a generic, view bindings are exact, and containers and nested records are invariant. |
+| Generics and traits | `behav_shape_bound_members` uses additional visible members through a named parameter. `err_shape_implicit_member` checks that an unnamed parameter exposes only the shape's fields, even in an uncalled function. C cannot instantiate a generic, view bindings are exact, and containers and nested records are invariant. |
 | JSON permissions | Local and all-public records work without a derive. A public record with a private field can opt into both or just one. A resource and a custom destructor never acquire automatic permission. |
 | Errors and numbers | Nested errors carry paths. Both writers reject non-finite values. The numeric cases exercise both integer limits, exact normalization, overflow, underflow and lost digits. |
 | Signed zero and construction | Both writers preserve integer `-0` verbatim and the sign of decimal zero. Parsed and hand-built exact numbers round-trip alike. `ExactNumber.new` refuses both invalid tokens and valid tokens of another kind. |

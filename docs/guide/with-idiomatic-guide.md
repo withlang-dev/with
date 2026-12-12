@@ -180,6 +180,12 @@ has other fields.
 fn greeting(user: &{ name: str }): f"Welcome, {user.name}"
 ```
 
+The body can use only the fields in the shape. The same restriction
+applies to a mutable shape parameter. For a body that also uses other
+members of each concrete record, name the type parameter. For example,
+`fn greeting[T: { name: str }](user: &T)` can call `user.title()` when
+the concrete type provides that method.
+
 Use a shape by value to select the data to pass on. For example, an
 account may have a private token. Publish just its public profile.
 

@@ -361,7 +361,7 @@ Added 2026-12-10 (Eric: "this needs to be part of 017"). The design is `017-stru
 
 It belongs in this release because of who the release is for. Someone arriving from Python in a notebook writes a record inline and reads JSON in their first hour; today both need a declared type first.
 
-Eric's rulings of 2026-12-10 and six modifications of 2026-12-11 are in [the proposal](017-structural-types.md). An alias can name a shape, a literal can build the demanded declared or distinct type, and width never destroys a resource. JSON preserves number value and kind, including decimals that would lose precision. Layer 0 landed in `8a3324681` (alias methods and recursive aliases). Layer 1 drafts the words and contract programs ahead of implementation.
+Implemented under D284 in v7.108, blessed 2026-12-12. An alias can name a shape, a literal can build the demanded declared or distinct type, and width never destroys a resource. An implicit shape parameter exposes the listed fields. A named type parameter allows other visible members at instantiation. Dynamic JSON preserves numeric value and kind. Typed float fields require exact integer tokens and round decimals at the declared precision. The [design](017-structural-types.md) includes the contract programs and reader measurements.
 
 ## Language: product loops and enum iteration
 
