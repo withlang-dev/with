@@ -14,7 +14,7 @@ Eric, 2026-12-10. These are directions; the specification's words are still to b
 5. **Follow jq over `Json`.** A missing key is null; a wrong kind of value is an error; a typed source has no null. The error surfaces as a `Result`.
 6. **A typed source is lazy; a `Json` source returns one `Json`.**
 7. **Rows are records where the shape is known** (`017-structural-types.md`).
-8. **One `Json`** from `std.json`. The third numeric kind covers integers outside `i64` and decimals that would lose precision (proposed spelling `Exact(ExactNumber)`, structural types modification 6). A pass-through preserves value and kind.
+8. **One `Json`** from `std.json`. `Json.Exact(ExactNumber)` covers integer `-0`, integers outside `i64` and decimals that would lose precision (§15.9, D284). A pass-through preserves value, kind and the sign of zero.
 
 Everything else below is proposal, and the parts that go beyond the rulings are marked.
 

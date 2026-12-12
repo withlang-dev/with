@@ -687,16 +687,16 @@ floats and propagate nested failures without returning partial text.
 **Numbers.** The public owned `Json` value has `Null`, `Bool(bool)`,
 `Int(i64)`, `Float(f64)`, `Exact(ExactNumber)`, `String(str)`,
 `Array(List[Json])` and `Object(HashMap[str, Json])` variants.
-The name of the exact variant and its payload are proposed.
 
-1. Read an integer token into `Int` if it fits, otherwise into `Exact`.
-   **Draft exception for review** — the token `-0` is retained as
-   `Exact` to preserve its sign and integer spelling.
+1. Read the integer token `-0` into `Exact` and write it as `-0`.
+   Read every other integer token into `Int` if it fits in `i64`,
+   otherwise into `Exact`. Thus `0` is `Int(0)`.
 2. A token with a fraction or exponent is a decimal. Read it into
    `Float` only when the nearest finite binary64 value's shortest
    round-trip decimal has the same mathematical value as the token.
    Compare in decimal, preserving negative zero. This accepts `0.1`,
-   `1.00` and `1e0`. Keep any other decimal in `Exact`, including
+   `1.00` and `1e0`. Both `-0.0` and `-0e0` are negative `Float`
+   zeros. Keep any other decimal in `Exact`, including
    overflow, nonzero underflow and lost significant digits.
 3. Writers preserve value, kind and negative zero. Emit a fraction or
    exponent when needed to keep a float. Different kinds compare unequal.
@@ -705,11 +705,18 @@ The name of the exact variant and its payload are proposed.
    A typed read uses the token directly and fails on loss or overflow.
    A decimal read as a float uses the round-trip test at the target width.
 
-`ExactNumber` has private text. Its only public construction from text,
+`ExactNumber` has one private `str` field. Its public constructor,
 `ExactNumber.new(text: &str) -> Result[ExactNumber, JsonError]`, validates
 the entire RFC 8259 number grammar. A minus is optional. The integer
 part is a single zero or a nonzero digit followed by digits. An optional
 decimal point requires at least one following digit. An optional `e` or
 `E` takes an optional sign and at least one digit. Digits are ASCII.
-No whitespace or other bytes are permitted. No public operation can
-invalidate the text.
+No whitespace or other bytes are permitted.
+
+The constructor applies the same classification as the reader. It
+succeeds exactly for valid tokens the reader classifies as `Exact`.
+For example, it accepts `-0` and `1e400` and returns an error for
+`42`, `1.0` and `-0e0`. The reader accepts all five. No public
+operation can invalidate the text or change its classification.
+Both writers must emit a token that reads back with the same value
+and kind, even when the caller constructed the number directly.

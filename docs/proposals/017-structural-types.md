@@ -50,7 +50,7 @@ The first phase does not wait on rulings 14 to 18.
 5. Both writers observe and can fail. Both traits propagate errors. A validated opaque type protects the exact-number variant.
 6. Preserve number value and kind, including negative zero. Hold any number that would lose precision exactly. Measure the reader cost.
 
-The new mission test (Law 14, D283) applies to each conversion. The exact-number names below are proposed.
+Law 14 (D283) applies to every conversion, including construction of `Json.Exact(ExactNumber)` by a caller.
 
 ## Summary
 
@@ -502,17 +502,27 @@ enum Json:
 
 This is `std.json`'s one owned value, and a deliberate exception to the rule that the library's engines are migrated (D37): a value type this small must be matchable, typed JSON derives against it, and a program that only reads JSON should link no query engine.
 
-- An integer token fitting `i64` becomes `Int`. Every other integer goes directly to `Exact`, including powers of two outside the range.
+- The integer token `-0` becomes `Exact`. Both writers emit `-0` to keep its sign and integer spelling. Every other integer fitting `i64` becomes `Int`, including `0`. Integers outside that range go directly to `Exact`, including powers of two.
 - A fraction or exponent marks a decimal. Use `Float` only if the parsed value is finite and its shortest round-trip decimal denotes the input's mathematical value. Compare decimal values without first rounding both sides to binary. Thus `0.1`, `1.00` and `1e0` qualify. Preserve the sign of negative zero. Emit a fraction or exponent when necessary to keep the kind.
 - All other decimals become `Exact`, including `1.0000000000000001`, `1e400` and `1e-4000`. No number is silently rounded. The writer preserves value and kind, not insignificant zeros.
 - Across numeric kinds values compare unequal, including `Int(1)` and `Float(1.0)`. Within `Exact`, normalize by mathematical value. For example `10e399` and `1.00e400` compare and hash equally. Normalize coefficient and exponent without expanding enormous powers of ten or truncating the exponent. Arithmetic on `Exact` is an error.
 - A map iterates in insertion order (D96), so an object keeps the order its keys were read in. A duplicate key keeps its first position and its last value.
 
-**Proposed names.** `Json.Exact(ExactNumber)` covers both integers and decimals. The wrapper has one private `str` field. Its public constructor `ExactNumber.new(text: &str) -> Result[ExactNumber, JsonError]` validates the entire RFC 8259 number token before storing it. No whitespace, leading plus, leading zeros, incomplete fraction or exponent, NaN or infinity. There is no unchecked public constructor or mutable text access. The writer receives a valid number. Keep a valid spelling that reads back in the same kind even when equality uses a normalized form.
+**Constructing an exact number.** `ExactNumber` has one private `str` field.
+`ExactNumber.new(text: &str) -> Result[ExactNumber, JsonError]` validates the entire RFC 8259 number token and applies the reader's classification. It accepts exactly the tokens that read as `Json.Exact`. There is no unchecked public constructor or mutable text access. Equality uses normalized values, while the stored spelling must preserve the kind on a round trip.
 
-**Boundary for review.** The integer spelling `-0` loses its sign in `Int(0)`. Proposed exception: preserve that token in `Exact` and write `-0`. Decimal `-0.0` and `-0e0` are signed `Float` zeros. This exception is proposed, not part of the ruling.
+| Token | Reader | `ExactNumber.new` |
+|---|---|---|
+| `0`, `42` | `Int` | Error |
+| `-0` | `Exact`, written as `-0` | Success |
+| `-0.0`, `-0e0` | `Float` with negative sign | Error |
+| `0.1`, `1.00`, `1e0` | `Float` | Error |
+| `9223372036854775808`, `1.0000000000000001`, `1e400` | `Exact` | Success |
+| `01`, `+1`, `1.`, `1e`, `NaN` | Error | Error |
 
-**Construction for review.** Grammar alone would let a caller construct `Json.Exact(ExactNumber.new("1").unwrap())`. Writing it and reading it back gives `Int(1)`. To preserve kind even for hand-built values, I propose applying the reader's classification after validation and returning an error from `ExactNumber.new` for a token classified as `Int` or `Float`. The ordinary reader still accepts every valid token.
+For example, `100000000000000000000` is an integer outside `i64`.
+Writing it as `1e20` would preserve the mathematical value but change
+the kind from `Exact` to `Float`. Both writers must keep the integer form.
 
 **Reader cost.** In the [layer 1 measurement](017-structural-types/README.md#reader-cost-before-the-owned-reader-exists), the short-decimal check was within run-to-run variation. With a quarter of the tokens at 16 or 17 significant digits the prototype added 112 ns per number across the document. Repeat on the owned reader in layer 7.
 

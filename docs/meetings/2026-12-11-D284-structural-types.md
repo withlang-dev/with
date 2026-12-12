@@ -23,7 +23,14 @@ reader must keep both numeric value and kind. Widening the large integer
 variant to validated exact numbers avoids rounding or refusing valid
 decimals. Retain original spelling only where the guarantees require it.
 
-The spelling of that variant, the treatment of integer `-0`, the
-constructor's domain and the precise specification words are proposals.
-Revisit the representation
-if measurements warrant it, preserving the guarantees.
+**Delegated under D237 and Law 14 (D283).** The integer token `-0`
+uses `Json.Exact(ExactNumber)`. Storing it in `Int` loses its sign,
+and writing a decimal would change its kind. Decimal `-0.0` and `-0e0`
+already have a signed zero in `Float`.
+
+The reader and the public constructor share one classification. Grammar
+alone would permit a caller to wrap `42` as `Exact`, then get `Int(42)`
+back after writing and reading it. Require the constructor to reject
+any token that would read as `Int` or `Float`. This keeps the same
+guarantee for hand-built and parsed values. Revisit storage if
+measurements warrant it, preserving these guarantees.

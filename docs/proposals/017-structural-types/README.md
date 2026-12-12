@@ -26,7 +26,8 @@ case when layer 6 provides the method table. Do not discard its coverage.
 | Ownership | `behav_shape_width` keeps a resource alive while observing a value, mutates in place and transfers the resource once. `behav_shape_two_transfers` transfers both files. `err_shape_two_files` is Law 14's counterexample. Borrow, conflicting view, custom destructor and use after move have independent refusals. |
 | Generics and traits | The bound controls visible fields, C cannot instantiate a generic, view bindings are exact, containers and nested records are invariant. Local traits and extensions work through aliases and on tuples. |
 | JSON permissions | Local and all-public records work without a derive. A public record with a private field can opt into both or just one. A resource and a custom destructor never acquire automatic permission. |
-| Errors and numbers | Nested errors carry paths. Both writers reject non-finite values. The numeric cases exercise both integer limits, exact normalization, overflow, underflow, lost digits, negative zero, kind and invalid token construction. |
+| Errors and numbers | Nested errors carry paths. Both writers reject non-finite values. The numeric cases exercise both integer limits, exact normalization, overflow, underflow and lost digits. |
+| Signed zero and construction | Both writers preserve integer `-0` verbatim and the sign of decimal zero. Parsed and hand-built exact numbers round-trip alike. `ExactNumber.new` refuses both invalid tokens and valid tokens of another kind. |
 
 ## Reader cost before the owned reader exists
 
