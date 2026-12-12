@@ -1,0 +1,4 @@
+//! expect-check-fail: unknown field 'id'
+type User { name: str }
+fn first[T: { name: str }](users: &List[T]): users[0].id
+fn main: print(first([User { name: "Mia" }]))

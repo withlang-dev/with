@@ -1,0 +1,3 @@
+//! expect-check-fail: missing field `x`
+fn read[T: { x: i32 }](p: &T): p.x
+fn main: print(read({ y: 1 }))

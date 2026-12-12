@@ -1,0 +1,7 @@
+//! expect-stdout: 3 Mia
+type User { name: str, id: i32 }
+fn show[T: { name: str }, U: { id: i32 }](users: &List[T], others: &List[U]):
+    for u in users: print(f"{others[0].id} {u.name}")
+fn main:
+    let users = [User { name: "Mia", id: 3 }]
+    show(users, users)

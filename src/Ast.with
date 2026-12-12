@@ -549,6 +549,9 @@ pub const FN_PARAM_FLAG_SYNTH_RECEIVER: i32 = 32
 // §12.4 (D75): `f: once fn(A) -> R` — the body invokes `f` at most once, so
 // a consuming closure may cross a bundle boundary to it.
 pub const FN_PARAM_FLAG_ONCE: i32 = 64
+// §11.2. The parameter has a written shape and a synthesized type
+// parameter. Its member surface is fixed at the declaration.
+pub const FN_PARAM_FLAG_SHAPE: i32 = 128
 
 // Multi-index spec kind constants (stored in NK_INDEX_SPEC.d2 high bits)
 pub const INDEX_SCALAR: i32 = 0

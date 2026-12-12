@@ -1,0 +1,5 @@
+//! expect-check-fail: member `age` is outside the parameter's shape
+fn greet(p: &{ name: str }, b: bool):
+    let person = if b: p else: p
+    print(person.age)
+fn main: greet({ name: "Ada", age: 30 }, true)

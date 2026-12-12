@@ -1,0 +1,5 @@
+//! expect-check-fail: needs an expected function type
+fn get(row: &{ x: i32 }) -> i32: row.x
+fn main:
+    let a = get
+    print("ok")

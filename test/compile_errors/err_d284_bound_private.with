@@ -1,0 +1,4 @@
+//! expect-check-fail: field 'Sealed.secret' is private to its package
+use visibility.private_surface
+fn get(row: &{ secret: i32 }) -> i32: row.secret
+fn main: print(get(make_sealed()))

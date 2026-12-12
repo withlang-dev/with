@@ -1,0 +1,6 @@
+//! expect-check-fail: unknown field 'y'
+type Point { x: i32 }
+fn get[T: { x: i32 }](p: &T) -> i32:
+    let a = p
+    a.y
+fn main: print(get(Point { x: 7 }))

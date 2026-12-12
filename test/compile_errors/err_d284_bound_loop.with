@@ -1,0 +1,5 @@
+//! expect-check-fail: unknown field 'id'
+type User { name: str }
+fn show[T: { name: str }](users: &List[T]):
+    for u in users: print(u.id)
+fn main: show([User { name: "Mia" }])

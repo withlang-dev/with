@@ -1,0 +1,2 @@
+//! expect-check-fail: combine the required fields
+fn read[T: { x: i32 } + { y: i32 }](p: &T): p.x

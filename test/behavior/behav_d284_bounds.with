@@ -1,0 +1,15 @@
+//! expect-stdout: ok
+type Point { x: i32, y: i32 }
+fn read(p: &{ x: i32 }): p.x
+fn pair(a: &{ x: i32 }, b: &{ x: i32 }): a.x + b.x
+fn inc(mut p: { x: i32 }): p.x += 1
+fn get[T](p: &T) -> i32 where T: { x: i32 }: p.x
+fn main:
+    var p = Point { x: 2, y: 4 }
+    inc(p)
+    assert(p.x == 3 and p.y == 4)
+    let q = { x: 7, z: false }
+    assert(pair(p, q) == 10)
+    assert(read(p) == get(p))
+    assert(read(q) == get(q))
+    print("ok")

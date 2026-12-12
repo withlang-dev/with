@@ -1,0 +1,5 @@
+//! expect-check-fail: field `x` must have type `i32`
+fn read[T: { x: i32 }](p: &T): p.x
+fn main:
+    let p = { x: "abc" }
+    print(read(p))

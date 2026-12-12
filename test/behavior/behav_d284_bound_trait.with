@@ -1,0 +1,12 @@
+//! expect-stdout: ok
+trait Named:
+    fn name(self: &Self) -> str
+type Point { x: i32, y: i32 }
+impl Named for Point:
+    fn name() -> str: "point"
+fn left[T: { x: i32 } + Named](p: &T) -> str: f"{p.name()}={p.x}"
+fn right[T: Named + { x: i32 }](p: &T) -> str: f"{p.name()}={p.x}"
+fn main:
+    let p = Point { x: 2, y: 4 }
+    assert(left(p) == "point=2" and right(p) == left(p))
+    print("ok")

@@ -1,0 +1,7 @@
+//! expect-stdout: Mia
+type User { name: str, id: i32 }
+fn print_names[T: { name: str }](users: &List[T]):
+    for u in users: print(u.name)
+fn main:
+    let users = [User { name: "Mia", id: 3 }]
+    print_names(users)
