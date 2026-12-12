@@ -1,0 +1,28 @@
+//! expect-stdout: ok
+use std.json
+type Measurement { small: f32, large: f64 }
+fn main:
+    let ok = from_json[Measurement](r#"{"small":16777216,"large":10}"#).unwrap()
+    assert(ok.small == 16777216.0 and ok.large == 10.0)
+    match from_json[Measurement](r#"{"small":16777217,"large":10}"#):
+        Err(JsonError.InvalidValue(_, path)) => assert(path == "/small")
+        _ => assert(false)
+    match from_json_strict[Measurement](r#"{"small":0,"large":9007199254740993}"#):
+        Err(JsonError.InvalidValue(_, path)) => assert(path == "/large")
+        _ => assert(false)
+    assert(from_json[f32]("16777218").unwrap() == 16777218.0)
+    assert(from_json[f64]("9007199254740994").unwrap() == 9007199254740994.0)
+    assert(from_json[f64]("-9007199254740993").is_err())
+    assert(from_json[f64]("18446744073709551616").is_ok())
+    assert(from_json[f64]("18446744073709551617").is_err())
+    assert(from_json[f32]("16777217.0").unwrap() == 16777216.0)
+    assert(from_json[f64]("9007199254740993e0").unwrap() == 9007199254740992.0)
+    assert(from_json[f32]("1.0000000596046447753906250000000001").unwrap() > 1.0)
+    assert(from_json[f64]("1.234567890123456789012345").unwrap() == 1.2345678901234567)
+    assert(1.0 / from_json[f64]("-1e-4000").unwrap() == -f64.inf)
+    assert(1.0 / from_json[f64]("-0").unwrap() == -f64.inf)
+    assert(from_json[f64]("1e400").is_err())
+    assert(from_json[f32]("1e40").is_err())
+    for s in ["1.0", "1e0", "1.5", "2147483648"]:
+        assert(from_json[i32](s).is_err())
+    print("ok")
