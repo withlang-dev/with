@@ -5171,6 +5171,8 @@ impl MirBuilder:
     // drop (a local's scope exit, a temporary's statement end) ran after a
     // path that "moved" it.
     mut fn lower_comparison_operand(is_cmp: bool, expr: i32) -> i32:
+        if is_cmp and sema.autoderef_step_counts.contains(expr):
+            return body.new_operand(OperandKind.OK_COPY, lower_recorded_autoderef_place(expr))
         // A comparison observes its operands. One that owns something is
         // lowered as a place, so a temporary (`Token.Name(a()) == t`,
         // `(a(), 1) == pair`) is dropped at the end of its statement like

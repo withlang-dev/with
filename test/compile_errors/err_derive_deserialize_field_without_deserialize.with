@@ -2,7 +2,8 @@
 
 use std.json
 
-type NotDeserializable {
+// An unpublished record now has automatic permission. Keep the field private.
+pub type NotDeserializable {
     value: i32,
 }
 

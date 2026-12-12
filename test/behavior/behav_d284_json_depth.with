@@ -1,0 +1,12 @@
+//! expect-stdout: ok
+use std.json
+fn nested(n: isize): "[".repeat(n) ++ "0" ++ "]".repeat(n)
+fn main:
+    let boundary = nested(128)
+    let tree = from_json[Json](boundary).unwrap()
+    assert(to_json(tree).unwrap() == boundary)
+    for n in [129, 20000]:
+        match from_json[Json](nested(n)):
+            Err(JsonError.Syntax(_, offset)) => assert(offset == 128)
+            _ => assert(false)
+    print("ok")

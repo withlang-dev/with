@@ -2277,6 +2277,33 @@ impl Parser:
         node
 
     // Parses an optional per-field `@[align(N)]` attribute, returning N or 0.
+    mut fn parse_json_field_attr() -> i32:
+        if peek() != TokenKind.TK_AT: return 0
+        let saved = pos
+        advance()
+        if peek() != TokenKind.TK_L_BRACKET:
+            pos = saved
+            return 0
+        advance()
+        if not is_ident_named("json"):
+            pos = saved
+            return 0
+        advance()
+        expect(TokenKind.TK_L_PAREN)
+        if not is_ident_named("name"):
+            emit_error("expected `name` in JSON field attribute")
+            return 0
+        advance()
+        expect(TokenKind.TK_EQ)
+        if peek() != TokenKind.TK_STRING_LIT:
+            emit_error("the JSON field name must be a string literal")
+            return 0
+        let key = parse_string_literal()
+        expect(TokenKind.TK_R_PAREN)
+        expect(TokenKind.TK_R_BRACKET)
+        skip_newlines()
+        key as i32
+
     mut fn parse_field_align_attr() -> i32:
         if peek() != TokenKind.TK_AT: return 0
         let saved = pos
@@ -2323,6 +2350,7 @@ impl Parser:
                 if field_col < 0: field_col = cur_col
                 else if cur_col != field_col: break
 
+            let json_key = parse_json_field_attr()
             let field_align = parse_field_align_attr()
             var field_pub: i32 = 0
             if peek() == TokenKind.TK_KW_PUB:
@@ -2336,6 +2364,9 @@ impl Parser:
             let (field_type, field_default) = parse_field_type_and_default()
             if field_type == 0:
                 break
+            if json_key != 0:
+                pool.state.json_field_names.push(field_type as i32)
+                pool.state.json_field_names.push(json_key)
 
             fields.push(field_name)
             fields.push(field_type as i32)

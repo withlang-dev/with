@@ -15,24 +15,27 @@ fn main:
 @[repr(C)]
 type Header { len: isize, tag: i32 }
 
-// No std.json impl serializes `usize`, so the field is written by hand.
+// An explicit serializer remains a declared wire boundary.
 type Record { count: usize, id: i64 }
 
 impl Serialize for Record:
-    fn serialize(out: JsonWriter) -> JsonWriter: out.value_i64(self.id)
+    fn serialize(out: JsonWriter) -> Result[JsonWriter, JsonError]: Ok(out.value_i64(self.id))
 
 type Plain { len: isize }
+type Published { count: isize }
 
 fn main:
     let h = Header { len: 3, tag: 1 }
     let p = Plain { len: 4 }
     print(h.len + p.len)
+    print(to_json(Published { count: 3 }).unwrap())
 ")
     let layout = p7_run(case_dir, "layout-native", "check\0layout.with\0")
     p7_assert_success(layout, "layout native")
     assert(layout.stderr.contains("field `len` of C-layout struct `Header` is `isize`"))
     assert(layout.stderr.contains("field `count` of serialized struct `Record` is `usize`"))
     assert(not layout.stderr.contains("struct `Plain`"))
+    assert(layout.stderr.contains("field `count` of serialized struct `Published` is `isize`"))
 
     p7_write(case_dir, "wide.with", "fn main:
     let big = 3000000000

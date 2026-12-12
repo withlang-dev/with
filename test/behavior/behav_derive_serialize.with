@@ -28,19 +28,19 @@ fn main:
     assert(escaped == "\"a\\\"b\\\\c\"")
 
     let user = User { name: "Ada", age: 37, admin: true }
-    let user_json = user.serialize(JsonWriter.new()).finish()
+    let user_json = user.serialize(JsonWriter.new()).unwrap().finish()
     assert(user_json == "{\"name\":\"Ada\",\"age\":37,\"admin\":true}")
 
     let boxed: Boxed[i32] = Boxed { value: 42, label: "answer" }
-    let boxed_json = boxed.serialize(JsonWriter.new()).finish()
+    let boxed_json = boxed.serialize(JsonWriter.new()).unwrap().finish()
     assert(boxed_json == "{\"value\":42,\"label\":\"answer\"}")
 
     let named: Boxed[str] = Boxed { value: "hi", label: "greeting" }
-    let named_json = named.serialize(JsonWriter.new()).finish()
+    let named_json = named.serialize(JsonWriter.new()).unwrap().finish()
     assert(named_json == "{\"value\":\"hi\",\"label\":\"greeting\"}")
 
     let pair: Pair[str, i32] = Pair { key: "a", value: 1 }
-    let pair_json = pair.serialize(JsonWriter.new()).finish()
+    let pair_json = pair.serialize(JsonWriter.new()).unwrap().finish()
     assert(pair_json == "{\"key\":\"a\",\"value\":1}")
 
     print("ok")

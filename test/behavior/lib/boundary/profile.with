@@ -1,0 +1,2 @@
+// A consumer can convert this type without requiring its author to import std.json.
+pub type Person { pub name: str, pub count: i64 }

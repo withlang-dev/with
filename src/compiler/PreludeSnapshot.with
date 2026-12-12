@@ -23,7 +23,7 @@ use std.string.StringBuilder
 use rt.rt_core
 
 const PRELUDE_SNAPSHOT_MAGIC: str = "WITHPSNP"
-const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 4
+const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 5
 
 var g_prelude_snapshot_tmp_seq: i32 = 0
 
@@ -429,6 +429,9 @@ impl SnapWriter:
         write_i32_list(st.ffi_stack_fn_nodes)
         write_i32_list(st.sealed_trait_nodes)
         write_i32_list(st.extend_impl_nodes)
+        write_i32_list(st.json_field_names)
+        write_i32_list(st.implicit_json_records)
+        write_i32_list(st.generated_json_nodes)
         write_i32_list(st.comptime_decl_nodes)
         write_i32_list(st.const_decl_nodes)
         write_i32_list(st.move_closure_nodes)
@@ -746,6 +749,9 @@ impl SnapReader:
         for n in read_i32_list(): out.mark_ffi_stack_fn(n as NodeId)
         for n in read_i32_list(): out.mark_sealed_trait(n as NodeId)
         for n in read_i32_list(): out.mark_extend_impl(n as NodeId)
+        out.state.json_field_names = read_i32_list()
+        out.state.implicit_json_records = read_i32_list()
+        out.state.generated_json_nodes = read_i32_list()
         for n in read_i32_list(): out.mark_comptime_decl(n as NodeId)
         for n in read_i32_list(): out.mark_const_decl(n as NodeId)
         for n in read_i32_list(): out.mark_move_closure(n as NodeId)

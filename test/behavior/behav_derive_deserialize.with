@@ -41,14 +41,14 @@ fn main:
     assert(boxed.value == 42)
     assert(boxed.label == "answer")
 
-    let roundtrip = boxed.serialize(JsonWriter.new()).finish()
+    let roundtrip = boxed.serialize(JsonWriter.new()).unwrap().finish()
     assert(roundtrip == "{\"value\":42,\"label\":\"answer\"}")
 
     let entry_doc = JsonDocument.parse("{\"key\":\"a\",\"value\":1}").unwrap()
     let entry = Entry[str, i32].deserialize(entry_doc.root()).unwrap()
     assert(entry.key == "a")
     assert(entry.value == 1)
-    let entry_json = entry.serialize(JsonWriter.new()).finish()
+    let entry_json = entry.serialize(JsonWriter.new()).unwrap().finish()
     assert(entry_json == "{\"key\":\"a\",\"value\":1}")
 
     print("ok")

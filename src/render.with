@@ -92,6 +92,9 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
                 let field_type = pool.get_extra(ep + 1)
                 let field_default = pool.get_extra(ep + 2)
                 ep = ep + 3
+                let key = pool.json_field_name(field_type)
+                if key != 0:
+                    out.push_str("@[json(name = " ++ render_expr(pool, intern, key as NodeId, 0) ++ ")] ")
                 // D100: a `pub` field's alignment slot carries FIELD_PUB_ALIGN_FLAG.
                 if field_slot_is_pub(pool.get_extra(extra_start + 1 + field_count * 3 + fi)):
                     out.push_str("pub ")

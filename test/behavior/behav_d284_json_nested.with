@@ -1,0 +1,17 @@
+//! expect-stdout: ok
+use std.json
+
+type Config = {
+    server: { host: str, port: i64, tls: { enabled: bool, cert_path: Option[str] } },
+    logging: { level: str, targets: List[str] },
+}
+
+fn main:
+    let text = r#"{"server":{"host":"localhost","port":443,"tls":{"enabled":true}},"logging":{"level":"info","targets":["stderr"]}}"#
+    let config = from_json[Config](text).unwrap()
+    assert(config.server.tls.enabled and config.server.tls.cert_path.is_none())
+    let decoded = from_json_strict[Config](to_json(config).unwrap()).unwrap()
+    assert(decoded.server.port == 443 and decoded.logging.targets[0] == "stderr")
+    let payload = { user: { name: "Alice", age: 30 }, action: "create", metadata: { source: "web", retries: 3 } }
+    assert(to_json(payload).unwrap() == r#"{"action":"create","metadata":{"retries":3,"source":"web"},"user":{"age":30,"name":"Alice"}}"#)
+    print("ok")
