@@ -1,0 +1,7 @@
+//! expect-check-fail: conflicting demands on field `age`
+fn young(p: { age: i32 }): p.age
+fn old(p: { age: i64 }): p.age
+fn main:
+    let p = { age: 42 }
+    print(young(p))
+    print(old(p))

@@ -1809,6 +1809,8 @@ impl Parser:
         let global_writes = parse_optional_writes_clause()
 
         // Body (D39: an interface declaration's slot holds NK_INTERFACE_BODY)
+        if interface_mode == 0 and brace_starts_record():
+            emit_error("this brace opens the function's body; use a colon before the record or put the record inside the body braces")
         let body = if interface_mode != 0: parse_interface_body(tp_count, is_async, is_gen, is_comptime) else: parse_body()
         if body == 0:
             return poisoned_expr()
@@ -6972,7 +6974,9 @@ impl Parser:
 
         if is_positional_struct_literal():
             return parse_positional_struct_literal(lhs, struct_name)
+        parse_named_initializers(start, struct_name)
 
+    mut fn parse_named_initializers(start: i32, struct_name: i32) -> NodeId:
         let fields = []
         var field_count: i32 = 0
         while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
@@ -7489,6 +7493,7 @@ impl Parser:
         if peek() == TokenKind.TK_KW_LET:
             return parse_if_let(start, chain_col, chain_is_stmt)
 
+        if brace_starts_record(): emit_error("a record starts this condition; put it in parentheses")
         let cond = parse_expr_no_brace()
         let then_body = parse_body()
         let else_body = parse_optional_else_branch(chain_col, chain_is_stmt)
@@ -7976,6 +7981,7 @@ impl Parser:
         if peek() == TokenKind.TK_KW_LET:
             return parse_while_let(start)
 
+        if brace_starts_record(): emit_error("a record starts this condition; put it in parentheses")
         let cond = parse_expr_no_brace()
         let body = parse_loop_body(label)
         refuse_loop_else("`while`", start)
@@ -9143,10 +9149,25 @@ impl Parser:
 
     // ── Brace expression (block expr or record update) ──────────────
 
+    // §4.3e. An initial field is unambiguous only with a colon or
+    // comma. A bare name stays a block, and `with` starts an update.
+    fn record_field_ahead(at: i32) -> bool:
+        if at + 1 >= tokens.len(): return false
+        let t = tokens.get_tag(at)
+        let next = tokens.get_tag(at + 1)
+        t == TokenKind.TK_IDENT and (next == TokenKind.TK_COLON or next == TokenKind.TK_COMMA)
+
+    fn brace_starts_record() -> bool:
+        if peek() != TokenKind.TK_L_BRACE: return false
+        var i = pos + 1
+        while i < tokens.len() and tokens.get_tag(i) == TokenKind.TK_NEWLINE: i += 1
+        record_field_ahead(i)
+
     mut fn parse_brace_expr() -> NodeId:
         let start = current_start()
         advance()  // consume {
         skip_separators()
+        if record_field_ahead(pos): return parse_named_initializers(start, 0)
 
         if peek() == TokenKind.TK_R_BRACE:
             let end = current_end()

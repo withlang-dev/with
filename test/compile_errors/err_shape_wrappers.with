@@ -1,0 +1,5 @@
+//! expect-check-fail: distinct types
+type Length = { v: f64 }
+type Meters = distinct Length
+type Feet = distinct Length
+fn bad(d: Feet) -> Meters: d

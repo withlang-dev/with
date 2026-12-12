@@ -1,0 +1,19 @@
+scenario: changing body style preserves shape types, literals and field shorthand
+
+new directory
+write shapes.with:
+    fn origin() -> { x: i32, y: i32 } { { x: 1, y: 2 } }
+    fn first(p: { x: i32, y: i32 }) -> i32 { p.x }
+    fn one() -> { x: i32 }: { x: 1 }
+    fn main:
+        let x = 3
+        let p = { x, }
+        assert(first(origin()) == one().x and p.x == 3)
+        print("ok")
+run: with fmt --prefer-colon -w shapes.with
+expect file shapes.with contains: fn origin() -> {x: i32, y: i32}: {x: 1, y: 2}
+run: with run shapes.with
+expect stdout: ok
+run: with fmt --prefer-brace -w shapes.with
+run: with run shapes.with
+expect stdout: ok

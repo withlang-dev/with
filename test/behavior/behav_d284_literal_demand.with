@@ -1,0 +1,11 @@
+//! expect-stdout: ok
+fn consume(u: { name: str, age: i32 }) -> i32: u.age
+fn bytes[T](value: T): size_of[T]()
+fn main:
+    let u = { age: 30, name: "Alice" }
+    assert(consume(u) == 30)
+    assert(bytes(u.age) == 4)
+    let v = { age: 12, name: "Ann" }
+    let n: u8 = v.age
+    assert(n == 12 and bytes(v.age) == 1)
+    print("ok")

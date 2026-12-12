@@ -1,0 +1,31 @@
+//! expect-stdout: z
+//! expect-stdout: a
+//! expect-stdout: a
+//! expect-stdout: z
+//! expect-stdout: ok
+type Record = { z: i64, a: u8 }
+type Other = { a: u8, z: i64 }
+
+type Token { name: str }
+impl Drop for Token:
+    move fn drop(): print(self.name)
+
+fn token(name: str):
+    print(name)
+    Token { name }
+
+fn scope:
+    let pair = { z: token("z"), a: token("a") }
+    assert(pair.z.name == "z")
+
+fn main:
+    let first: Record = { z: 8, a: 1 }
+    let second: Other = { a: 1, z: 8 }
+    let third: Record = { z: 2, a: 3 }
+    assert(first == second and first < third)
+    var names = ""
+    comptime for field in Record.fields():
+        names = names ++ field.name
+    assert(names == "az")
+    scope()
+    print("ok")

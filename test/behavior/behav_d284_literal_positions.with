@@ -1,0 +1,15 @@
+//! expect-stdout: ok
+fn make(n: i32) { { n, } }
+fn loop_body { loop: break }
+fn main:
+    loop_body()
+    let row = match true:
+        true => { ready: true }
+        false => { ready: false }
+    if ({ ready: true }).ready:
+        assert(row.ready)
+    assert(make(2).n == 2)
+    let f = (x: i32) => { x, }
+    assert(f(3).x == 3)
+    assert(f"{ { x: 1 }.x }" == "1")
+    print("ok")

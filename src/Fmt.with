@@ -274,6 +274,9 @@ fn format_source_styled_tokens(input: &str, style: i32):
     // Paren/bracket nesting: a colon inside (…) or […] is a parameter or
     // bound annotation, never a block introducer.
     var group_depth = 0
+    // A shape in a signature nests like a parameter list. Its field
+    // colons and braces never introduce the function's body.
+    var shape_depth = 0
 
     var i: i32 = 0
     while i < count:
@@ -332,8 +335,11 @@ fn format_source_styled_tokens(input: &str, style: i32):
         if (tag == TokenKind.TK_R_PAREN or tag == TokenKind.TK_R_BRACKET) and group_depth > 0:
             group_depth = group_depth - 1
 
-        if is_block_keyword(tag):
+        if tag == TokenKind.TK_L_BRACE and (shape_depth > 0 or group_depth > 0 or prev_tag == TokenKind.TK_ARROW):
+            shape_depth += 1
+        if is_block_keyword(tag) and shape_depth == 0:
             block_kw_active = true
+        let at_header = block_kw_active and group_depth == 0 and shape_depth == 0
 
         if at_line_start:
             if semi_indent >= 0:
@@ -400,7 +406,7 @@ fn format_source_styled_tokens(input: &str, style: i32):
         else:
             // Determine effective tag for spacing (colon conversion)
             var space_tag = tag
-            if style == 1 and tag == TokenKind.TK_L_BRACE and block_kw_active and group_depth == 0:
+            if style == 1 and tag == TokenKind.TK_L_BRACE and at_header:
                 if next_is_newline_or_eof(tokens, i, count) or inline_brace_body_single_expr(tokens, i, count):
                     space_tag = TokenKind.TK_COLON
             let space = needs_space_before(space_tag, prev_tag)
@@ -408,7 +414,7 @@ fn format_source_styled_tokens(input: &str, style: i32):
                 out = out ++ " "
 
         // prefer-brace: convert block-introducing : to {
-        if style == 2 and tag == TokenKind.TK_COLON and block_kw_active and group_depth == 0:
+        if style == 2 and tag == TokenKind.TK_COLON and at_header:
             if next_is_newline_or_eof(tokens, i, count):
                 out = out ++ " {"
                 close_stack.push(line_indent)
@@ -425,7 +431,7 @@ fn format_source_styled_tokens(input: &str, style: i32):
                 continue
 
         // prefer-colon: convert block-introducing { to :
-        if style == 1 and tag == TokenKind.TK_L_BRACE and block_kw_active and group_depth == 0:
+        if style == 1 and tag == TokenKind.TK_L_BRACE and at_header:
             if next_is_newline_or_eof(tokens, i, count):
                 out = out ++ ":"
                 suppress_stack.push(brace_depth)
@@ -448,8 +454,9 @@ fn format_source_styled_tokens(input: &str, style: i32):
         if tag == TokenKind.TK_R_BRACE:
             brace_depth = brace_depth - 1
 
-        if tag == TokenKind.TK_L_BRACE:
+        if at_header and (tag == TokenKind.TK_L_BRACE or tag == TokenKind.TK_COLON):
             block_kw_active = false
+        if tag == TokenKind.TK_R_BRACE and shape_depth > 0: shape_depth -= 1
 
         let text = source.slice(start, end)
         out = out ++ text
