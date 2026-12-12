@@ -34,3 +34,15 @@ back after writing and reading it. Require the constructor to reject
 any token that would read as `Int` or `Float`. This keeps the same
 guarantee for hand-built and parsed values. Revisit storage if
 measurements warrant it, preserving these guarantees.
+
+**Review by Eric, 2026-12-12.** A value-only width conversion observes
+even a borrowed record or one with its own destructor. Transfer alone
+requires an unborrowed owner without its own destructor. Shape bounds
+and trait bounds both constrain arguments. Each instantiation checks
+the body with the concrete type's visible members.
+
+Dynamic decimals use at most 17 significant digits and reproduce the
+value at the token's precision. The [typed reads brief](../proposals/017-structural-types/typed-reads.md)
+was ruled A with an exception. Integer tokens must survive exactly,
+including at float targets. A fraction or exponent authorizes direct
+rounding to the requested float width. Overflow to infinity is an error.
