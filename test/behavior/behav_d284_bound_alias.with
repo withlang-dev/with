@@ -1,0 +1,5 @@
+//! expect-stdout: 7
+type Key = { x: i32 }
+type Point { x: i32, y: i32 }
+fn get(p: &Key) -> i32: p.x
+fn main: print(get(Point { x: 7, y: 3 }))

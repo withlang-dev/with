@@ -1,0 +1,6 @@
+//! expect-check-fail: not promised by the bounds
+type Point { x: i32 }
+impl Point:
+    fn extra(): self.x
+fn read[T: { x: i32 }](p: &T): p.extra()
+fn main: print(read(Point { x: 1 }))

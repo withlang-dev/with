@@ -1,0 +1,3 @@
+//! expect-check-fail: combine the required fields
+fn get[T: { x: i32 }](row: &T) -> i32 where T: { y: i32 }: row.x
+fn main: print(get({ x: 1i32, y: 2i32 }))

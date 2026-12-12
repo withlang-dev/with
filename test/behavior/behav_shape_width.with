@@ -1,0 +1,22 @@
+//! expect-stdout: read
+//! expect-stdout: closed
+//! expect-stdout: ok
+type Handle { id: i32 }
+impl Drop for Handle:
+    move fn drop(): print("closed")
+type Envelope { handle: Handle, label: str }
+
+fn read_name(p: { label: str }): print(p.label)
+fn take(p: { handle: Handle }): assert(p.handle.id == 7)
+fn rename(mut p: { label: str }): p.label = "new"
+fn name(p: &{ label: str }) -> &str: p.label
+fn named[T: { label: str }](p: &T) -> &str: p.label
+
+fn main:
+    var env = Envelope { handle: Handle { id: 7 }, label: "read" }
+    read_name(env)
+    rename(env)
+    assert(env.label == "new")
+    assert(name(env) == named(env))
+    take(env)
+    print("ok")

@@ -1,0 +1,9 @@
+//! expect-stdout: ok
+use boundary.fields
+type Local { x: i32, name: str }
+fn main:
+    var item = Local { x: 1, name: "local" }
+    set_x(item, 9)
+    let read: fn(&Local) -> i32 = read_x
+    assert(read(item) == 9 and item.name == "local")
+    print("ok")

@@ -1,0 +1,2 @@
+pub fn read_x(row: &{ x: i32 }) -> i32: row.x
+pub fn set_x(mut row: { x: i32 }, value: i32): row.x = value

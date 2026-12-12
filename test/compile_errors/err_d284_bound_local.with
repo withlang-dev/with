@@ -1,0 +1,6 @@
+//! expect-check-fail: not in the shape bound
+type Point { x: i32, y: i32 }
+fn get[T: { x: i32 }](p: &T) -> i32:
+    let a = p
+    a.y
+fn main: print(get(Point { x: 7, y: 3 }))
