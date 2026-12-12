@@ -4121,13 +4121,20 @@ pub fn build(ctx: BuildCtx) -> Build:
     // Every consumed object's producer, declared (#680 edge audit).
     bootstrap_embedded_objects = bootstrap_embedded_objects.dep("bootstrap-cimport-stubs-object")
     bootstrap_embedded_objects = bootstrap_embedded_objects.dep("bootstrap-fiber-asm-object")
-    // Stage1 precedes the tree's bundle, so only its embedding keeps empty
-    // slots. The populated stage object has its own producer and output.
-    for pi in 0..corpus_plans.len():
-        out = add_empty_wo_blob_targets(out, "bootstrap-", "out/bootstrap-lib", corpus_plans[pi].name)
-        bootstrap_embedded_objects = target_with_empty_wo_blobs(bootstrap_embedded_objects, "bootstrap-", "out/bootstrap-lib", corpus_plans[pi].name)
-    // #2131, #2703: the carried slots the index names, empty in stage1 as
-    // the host's are.
+    // Stage1 needs the host's compiled interfaces from its first use.
+    for plan in corpus_plans:
+        if wo_has_input_store(ctx):
+            let name = "bootstrap-wo-" ++ plan.name
+            let prefix = "out/bootstrap-lib/wo/" ++ plan.name
+            out = out.add_target(wo_input_target(ctx, plan, name, prefix, ""))
+            bootstrap_embedded_objects = bootstrap_embedded_objects.dep(name)
+            for kind in wo_blob_kinds():
+                bootstrap_embedded_objects = bootstrap_embedded_objects.input(prefix ++ "." ++ kind)
+                bootstrap_embedded_objects = bootstrap_embedded_objects.arg("wo_" ++ plan.name ++ "_" ++ kind)
+        else:
+            out = add_empty_wo_blob_targets(out, "bootstrap-", "out/bootstrap-lib", plan.name)
+            bootstrap_embedded_objects = target_with_empty_wo_blobs(bootstrap_embedded_objects, "bootstrap-", "out/bootstrap-lib", plan.name)
+    // #2131, #2703: carried cross targets are consumed by later stages.
     for carried in carried_bundle_tags():
         for pi in 0..corpus_plans.len():
             let slot = corpus_plans[pi].name ++ "_" ++ carried
@@ -6127,7 +6134,10 @@ pub fn build(ctx: BuildCtx) -> Build:
         let corpus = corpus_at(ci)
         out = corpus_pipeline(out, ctx, corpus, release_compiler_bin("with"))
     out = out.add_target(corpora_drift_group(ctx))
-    out = out.add_target(corpora_integrity_group())
+    var wo_check = target_new(.Action, "wo-input-check", "").output("out/corpus-integrity/wo-input.ok")
+    wo_check.action = run_wo_input_check
+    out = out.add_target(wo_check.input("build/wo.with"))
+    out = out.add_target(corpora_integrity_group().dep("wo-input-check"))
     out = out.add_target(corpora_promote_guard_target())
     out = out.add_target(budget_check_target())
     out = out.add_target(release_publish_check_target())

@@ -45,6 +45,7 @@ fn ex_programs() -> List[str]:
     out.push("examples/hello.with")
     out.push("examples/fizzbuzz.with")
     out.push("examples/json_test.with")
+    out.push("examples/structural-types.with")
     out.push("examples/async-auction.with")
     out.push("examples/async-collection-await.with")
     out.push("examples/async-tuple-await.with")

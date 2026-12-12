@@ -9,7 +9,8 @@ use std.fs
 use std.process
 
 fn failed_target(line: &str) -> str:
-    if line.starts_with("error: build.with test target failed: "): return line.slice(35, line.len()).trim().to_owned()
+    let test_failure = "error: build.with test target failed: "
+    if line.starts_with(test_failure): return line.slice(test_failure.len(), line.len()).trim().to_owned()
     if line.starts_with("  failed: "): return line.slice(10, line.len()).trim().to_owned()
     if line.starts_with("RED: "): return line.slice(5, line.len()).trim().to_owned()
     // The battery's stage reds: `RED (census): …`, `RED (gate): …`,

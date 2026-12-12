@@ -1,5 +1,25 @@
 # `.wo` bundles: compile a migrated corpus once, link it forever
 
+## Consuming an explicit store
+
+When `WITH_WO_DIR` is set to a nonempty path, the build treats it as a
+read-only collection of published inputs. Stage 1 embeds the host
+interfaces and objects before it compiles any programs. The host and
+cross-target embedding steps verify the stored bytes, corpus and
+carried-module hashes, target, ABI and imported runtime contracts.
+Stage 1 produces the runtime manifest, so that last check happens when
+the build stages the corresponding runtime and engine together.
+
+An absent or invalid input stops the target and names the failed check.
+Restore the matching approved artifacts. Never re-migrate a corpus,
+compile its source or relabel a different ABI to fill a cache. A human
+changing a named upstream pin authorizes migration of that engine alone.
+The `:wo-input-check` target tests the checks with synthetic data.
+
+The default writable cache path still exists for older build workflows.
+Use the explicit store for compiler work until distribution is settled.
+The descriptions of cold builds below record the earlier implementation.
+
 Status (2026-09-12): batches A through C4 are implemented; #1101 merged
 the PCRE2 shim retirement and corrected cold stage embedding. The zlib
 bundle merged in #1103 after full build, fixpoint, tests, and both bundle
