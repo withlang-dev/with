@@ -11819,6 +11819,19 @@ impl Sema:
             return expected
         get_generic_inst_arg(er, 0)
 
+    mut fn report_record_mismatch(node: i32, expected: i32, actual: i32) -> bool:
+        if type_is_distinct(expected) and type_is_shape(distinct_underlying(expected)):
+            if type_is_distinct(actual):
+                emit_error(f"type mismatch: `{type_name(actual)}` and `{type_name(expected)}` are distinct types", node)
+                return true
+            if types_identical(distinct_underlying(expected), actual):
+                emit_error_with_help(f"type mismatch: `{type_name(expected)}` has its own identity", node, f"convert the existing value with `as {type_name(expected)}`")
+                return true
+        if type_is_shape(actual) and get_type_kind(resolve_alias(expected as TypeId)) == TypeKind.TY_STRUCT and not type_is_shape(expected):
+            emit_error(f"type mismatch: a value of shape `{type_name(actual)}` cannot implicitly become the declared type `{type_name(expected)}`", node)
+            return true
+        false
+
     mut fn check_body_explicit_value_results(node: i32, value_path: i32, expected: i32, msg: &str) -> i32:
         if node == 0:
             return 1
@@ -11836,6 +11849,7 @@ impl Sema:
             let actual = recorded_expr_type_or_zero(value)
             if actual != 0 and actual != ty_void and actual != ty_never:
                 if return_value_type_compatible(expected, actual) == false and record_contextual_copy_adjustment(value, expected, actual) == 0 and not record_callable_adaptation(value, expected, actual, true) and not note_int_local_arg_demand(value, expected, actual):
+                    if report_record_mismatch(value, expected, actual): return 0
                     if type_is_iterator(actual):
                         emit_error_with_help(msg ++ ": the function returns `" ++ type_name(expected) ++ "`, this value is lazy iterator `" ++ type_name(actual) ++ "` (§13.5)", node, "materialize the iterator with `.collect[List]()`")
                     else:
@@ -11890,6 +11904,7 @@ impl Sema:
                     // D93: a return demands its collection of a literal's binding.
                     note_literal_demand(node, expected, node)
                     if note_int_local_arg_demand(node, tail_ok_payload(expected, actual), actual): return 0
+                    if report_record_mismatch(node, expected, actual): return 0
                     if type_is_iterator(actual):
                         emit_error_with_help(msg ++ ": the function returns `" ++ type_name(expected) ++ "`, this value is lazy iterator `" ++ type_name(actual) ++ "` (§13.5)", node, "materialize the iterator with `.collect[List]()`")
                     else:
@@ -26930,12 +26945,58 @@ impl Sema:
             return type_decl_nodes.get(name).unwrap()
         0
 
+    // §4.3e. Check the values once in source order. Only the type's
+    // name/type pairs are sorted, never the initializers.
+    mut fn infer_shape_literal(node: i32) -> i32:
+        let start = ast.get_data1(node as NodeId)
+        let names = []
+        let parts = []
+        for i in 0..ast.get_data2(node as NodeId):
+            let sym = ast.get_extra(start + i * 2)
+            let value = ast.get_extra(start + i * 2 + 1)
+            if names.contains(sym):
+                emit_error(f"duplicate field `{pool_resolve(sym)}` in shape literal", value)
+                return 0
+            let demand = ((int_local_decisions.get(value) ?? 0) / 4294967296) as i32
+            let ty = if demand != 0: check_expr_with_owned_demand(value, demand as TypeId) else: check_expr_value_context(value)
+            if ty != 0 and type_needs_drop(ty as i32) != 0: mark_moved_if_consumed(value)
+            var j = names.len()
+            names.push(sym)
+            parts.push(ty as i32)
+            while j > 0 and pool_resolve(sym) < pool_resolve(names[j - 1]):
+                names[j] = names[j - 1]
+                parts[j] = parts[j - 1]
+                j -= 1
+            names[j] = sym
+            parts[j] = ty as i32
+        let tid = ensure_shape_type(names, parts)
+        if tid != 0: typed_expr_types.insert(node, tid as i32)
+        tid as i32
+
     mut fn check_struct_literal(node: i32) -> i32:
-        var name = ast.get_data0(node as NodeId)
+        let name = ast.get_data0(node as NodeId)
+        if name != 0: return check_record_literal(node, name, lookup_named_type_visible(name))
+        if has_expected_type != 0 and expected_expr_type != 0:
+            let demand = resolve_alias(expected_expr_type) as i32
+            var record = demand
+            if type_is_distinct(demand):
+                let inner = distinct_underlying(demand)
+                if not type_is_shape(inner): return infer_shape_literal(node)
+                record = resolve_alias(inner as TypeId) as i32
+            if get_type_kind(record as TypeId) == TypeKind.TY_STRUCT or (get_type_kind(record as TypeId) == TypeKind.TY_GENERIC_INST and generic_inst_template_tid(record) != 0 and get_type_kind(generic_inst_template_tid(record) as TypeId) == TypeKind.TY_STRUCT):
+                let checked = check_record_literal(node, get_type_d0(record as TypeId), record)
+                if checked != 0 and demand != record:
+                    typed_expr_types.insert(node, demand)
+                    return demand
+                return checked
+        infer_shape_literal(node)
+
+    mut fn check_record_literal(node: i32, written_name: i32, target: i32) -> i32:
+        var name = written_name
         let extra_start = ast.get_data1(node as NodeId)
         let field_count = ast.get_data2(node as NodeId)
 
-        var tid = lookup_named_type_visible(name)
+        var tid = target
         // #584: `Self { … }` in an impl body — the visible-type lookup misses
         // (Self lives in named_types under syms.self_type, a different symbol),
         // and the old code silently returned 0, leaving the literal UNTYPED
@@ -29662,6 +29723,9 @@ impl Sema:
             if t_count == 0 and type_is_unit(resolved as i32):
                 return
             if resolved_kind != TypeKind.TY_TUPLE:
+                if type_is_shape(resolved as i32):
+                    emit_error_with_help("positional pattern on a shape", node, "bind fields by name, for example `{ x, .. }`")
+                    return
                 emit_error("tuple pattern requires tuple subject", node)
                 return
             let elem_start = get_type_d0(resolved)
@@ -32863,6 +32927,9 @@ impl Sema:
         let resolved = resolve_alias(val_type)
         let is_tuple = get_type_kind(resolved) == TypeKind.TY_TUPLE
         if is_tuple == 0:
+            if type_is_shape(resolved as i32):
+                emit_error_with_help("positional pattern on a shape", node, "bind fields by name, for example `{ x, .. }`")
+                return ty_void as i32
             emit_error("tuple destructuring requires tuple type", node)
         let elem_start = if is_tuple != 0: get_type_d0(resolved) else: 0
         let elem_count = if is_tuple != 0: get_type_d1(resolved) else: 0
@@ -35258,6 +35325,7 @@ impl Sema:
         // default (a List, D113) already meets too, so two that disagree are
         // an error at the second.
         note_literal_demand(node, expected as i32, node)
+        if note_shape_field_demand(node, expected as i32, out as i32): out = expected
         note_demanded_empty_new(node, expected, out)
         stmt_pos_depth = saved_stmt_depth
         match_in_stmt_pos = saved_match_stmt
@@ -35803,6 +35871,50 @@ impl Sema:
         if in_scope != 0: return in_scope
         fn_demand_lets.get((current_fn_sig_idx as i64) * 4294967296 + sym as i64) ?? 0
 
+    // §4.3e. Use the D128 body recheck, keyed by the still-untyped
+    // initializer. A demand on one field never binds its siblings.
+    mut fn note_shape_field_demand(node: i32, expected: i32, actual: i32) -> bool:
+        if shape_tids.len() == 0 or node <= 0 or expected <= 0 or actual <= 0: return false
+        let projected = ast.kind(node as NodeId) == NodeKind.NK_FIELD_ACCESS
+        let base = if projected: ast.get_data0(node as NodeId) else: node
+        if base <= 0 or ast.kind(base as NodeId) != NodeKind.NK_IDENT: return false
+        if projected:
+            if not is_plain_numeric_type(expected): return false
+        else if not type_is_shape(expected) or not type_is_shape(actual): return false
+        let decl = demand_let_of(ast.get_data0(base as NodeId))
+        if decl <= 0 or ast.kind(decl as NodeId) != NodeKind.NK_LET_BINDING or local_let_type_ann_extra(ast.get_data2(decl as NodeId)) >= 0: return false
+        let lit = ast.get_data1(decl as NodeId)
+        if lit <= 0 or ast.kind(lit as NodeId) != NodeKind.NK_STRUCT_LIT or ast.get_data0(lit as NodeId) != 0: return false
+        let count = ast.get_data2(lit as NodeId)
+        if not projected and count != type_reflection_field_count(expected): return false
+        let start = ast.get_data1(lit as NodeId)
+        var changed = false
+        for i in 0..count:
+            let sym = ast.get_extra(start + i * 2)
+            if projected and sym != ast.get_data1(node as NodeId): continue
+            let value = ast.get_extra(start + i * 2 + 1)
+            let want = if projected: expected else: struct_field_type(expected, sym)
+            let have = if projected: actual else: struct_field_type(actual, sym)
+            if want == 0 or have == 0: return false
+            if not expr_is_untyped_literal_arith(value) or not is_plain_numeric_type(want):
+                if not types_identical(want, have): return false
+                continue
+            let decision = int_local_decisions.get(value) ?? 0
+            if decision != 0:
+                let first = (decision / 4294967296) as i32
+                if not types_identical(first, want):
+                    let prior = (decision % 4294967296) as i32
+                    let diag = Diagnostic.err(f"conflicting demands on field `{pool_resolve(sym)}`: this use requires `{type_name(want)}`", Span { file: local_file_id, start: ast.get_start(node as NodeId), end: ast.get_end(node as NodeId) })
+                    diag.add_label(Span { file: local_file_id, start: ast.get_start(prior as NodeId), end: ast.get_end(prior as NodeId) }, f"the first use requires `{type_name(first)}`")
+                    if suppress_errors == 0: diags.emit(diag)
+                    return true
+                continue
+            int_local_demands.push(value)
+            int_local_demands.push(want)
+            int_local_demands.push(node)
+            changed = true
+        changed
+
     // D128: the `let` that bound `node`, when it has no annotation and a
     // tuple literal with an untyped integer literal element for its value.
     fn unannotated_tuple_literal_binding(node: i32) -> i32:
@@ -35821,6 +35933,7 @@ impl Sema:
     // `(R, i32)`), recorded for the body's second check. True when recorded.
     mut fn note_int_local_arg_demand(arg_node: i32, expected: i32, actual: i32) -> bool:
         if arg_node <= 0 or expected == 0 or actual == 0: return false
+        if note_shape_field_demand(arg_node, expected, actual): return true
         var inner = arg_node
         // D155: `&raw mut c` against `*mut i32` (`var c = 0`) is the same
         // demand as `&c` against `&i32`; a pointer bound without an

@@ -18613,7 +18613,8 @@ impl MirBuilder:
             let sl_fields_start = ast.get_data1(node as NodeId)
             let sl_field_count = ast.get_data2(node as NodeId)
             let sl_name_sym = ast.get_data0(node as NodeId)
-            let sl_struct_ty = expr_type(node)
+            let sl_result_ty = expr_type(node)
+            let sl_struct_ty = if sl_name_sym == 0 and sema.type_is_distinct(sl_result_ty): sema.distinct_underlying(sl_result_ty) else: sl_result_ty
             let sl_fields: List[i32] = []
             let sl_names: List[i32] = []
             for i in 0..sl_field_count:

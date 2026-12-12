@@ -840,11 +840,12 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return out.to_str() ++ "]"
 
     if kind == NodeKind.NK_STRUCT_LIT:
-        let name = intern.resolve(pool.get_data0(node) as Symbol)
+        let sym = pool.get_data0(node)
+        let name = if sym == 0: "" else: intern.resolve(sym as Symbol) ++ " "
         let extra_start = pool.get_data1(node)
         let field_count = pool.get_data2(node)
         let out = StringBuilder.new()
-        out.push_str(prefix ++ name ++ " " ++ render_lbrace() ++ " ")
+        out.push_str(prefix ++ name ++ render_lbrace() ++ " ")
         for fi in 0..field_count:
             if fi > 0:
                 out.push_str(", ")
