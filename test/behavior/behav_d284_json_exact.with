@@ -1,0 +1,17 @@
+//! expect-stdout: ok
+use std.json
+fn main:
+    let a = ExactNumber.new("10.00e399").unwrap()
+    let b = ExactNumber.new("1e400").unwrap()
+    assert(a == b)
+    assert(Json.Exact(a) == Json.Exact(b))
+    var table: HashMap[ExactNumber, i32] = [:]
+    table.insert(a, 3)
+    assert(table.get(b).unwrap() == 3)
+    assert(ExactNumber.new("10e9999999999999999999999").unwrap() == ExactNumber.new("1e10000000000000000000000").unwrap())
+    assert(ExactNumber.new("10e-10000000000000000000").unwrap() == ExactNumber.new("1e-9999999999999999999").unwrap())
+    for s in ["1e20", "5e-324", "1.7976931348623157e308", "2.2250738585072014e-308", "01", "0.", "-", "0", "-0e0", " 1e500"]:
+        assert(ExactNumber.new(s).is_err())
+    for s in ["1e-324", "1e309", "1.0000000000000001", "-0", "100000000000000000000"]:
+        assert(ExactNumber.new(s).is_ok())
+    print("ok")

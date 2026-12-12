@@ -14654,6 +14654,12 @@ impl MirBuilder:
             else:
                 // #1627: constructor call payloads borrow via auto_ref_payload_args.
                 arg_op = lower_constructor_payload_arg(arg_node, payload_ty)
+            // Sema accepts numeric widening on both named and shorthand
+            // constructors. A typed operand retains its original width.
+            if payload_ty != 0 and arg_op >= 0:
+                let actual = operand_type(arg_op)
+                if actual > 0 and sema.numeric_types_differ(payload_ty, actual):
+                    arg_op = lower_value_cast(arg_op, actual, payload_ty, ast.get_start(arg_node as NodeId))
             fields.push(arg_op)
             expected_type = saved_expected
         emit_enum_variant_temp(result_ty, variant_idx, fields, ast.get_start(node as NodeId))

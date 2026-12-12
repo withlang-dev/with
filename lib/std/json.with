@@ -10,6 +10,182 @@ use std.option
 use std.string.StringBuilder
 use rt.rt_core
 
+use std.result
+
+pub enum JsonError:
+    Syntax(str, i64)
+    TypeMismatch(str, str, str)
+    MissingField(str, str)
+    InvalidValue(str, str)
+
+pub type ExactNumber { text: str }
+
+impl Key for ExactNumber:
+    fn key(): json_decimal_key(self.text)
+
+pub enum Json:
+    Null
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Exact(ExactNumber)
+    String(str)
+    Array(List[Json])
+    Object(HashMap[str, Json])
+
+// A token has already passed this grammar when it reaches classification.
+// Return the first byte outside the number, or -1 for a missing digit.
+fn json_digit(c: u8) -> bool: c >= 48 and c <= 57
+
+fn json_number_end(s: &str, start: isize) -> isize:
+    let n = s.len()
+    var i = start
+    if i < n and s[i] == '-': i += 1
+    if i == n or not json_digit(s[i]): return -1
+    if s[i] == '0': i += 1
+    else:
+        while i < n and json_digit(s[i]): i += 1
+    if i < n and s[i] == '.':
+        i += 1
+        if i == n or not json_digit(s[i]): return -1
+        while i < n and json_digit(s[i]): i += 1
+    if i < n and (s[i] == 'e' or s[i] == 'E'):
+        i += 1
+        if i < n and (s[i] == '+' or s[i] == '-'): i += 1
+        if i == n or not json_digit(s[i]): return -1
+        while i < n and json_digit(s[i]): i += 1
+    i
+
+// Add a bounded displacement to an unbounded signed exponent in decimal.
+// The carry can be negative. Never allocate space proportional to 10^e.
+fn json_shift_exponent(exp: &str, shift: i64) -> str:
+    let minus = exp.starts_with("-")
+    var i = (minus or exp.starts_with("+")) as isize
+    while i < exp.len() and exp[i] == '0': i += 1
+    if exp.len() - i <= 18:
+        var n: i64 = 0
+        for j in i..exp.len(): n = 10 * n + (exp[j] - 48) as i64
+        let value = if minus: shift - n else: shift + n
+        return f"{value}"
+    // JSON token offsets are i32. The displacement cannot reverse this sign.
+    var carry = if minus: -shift else: shift
+    var digits = []
+    var j = exp.len()
+    while j > i:
+        j -= 1
+        let value = carry + (exp[j] - 48) as i64
+        let digit = (value % 10 + 10) % 10
+        digits.push(digit as i32)
+        carry = (value - digit) / 10
+    var text = StringBuilder.with_capacity(exp.len() + 1)
+    if minus: text.push_char(45)
+    if carry != 0: text.push_char(49)
+    var k = digits.len()
+    while carry == 0 and k > 0 and digits[k - 1] == 0: k -= 1
+    while k > 0:
+        k -= 1
+        text.push_char((48 + digits[k]) as u32)
+    text.to_str()
+
+// Canonical decimal value. Keep the original spelling separately for output:
+// changing a large integer to exponent notation can change its JSON kind.
+fn json_decimal_key(s: &str) -> str:
+    let negative = s.starts_with("-")
+    let start = negative as isize
+    var end = start
+    var dot: isize = -1
+    while end < s.len() and s[end] != 'e' and s[end] != 'E':
+        if s[end] == '.': dot = end
+        end += 1
+    let digits = if dot < 0: s.slice(start, end) else: s.slice(start, dot) ++ s.slice(dot + 1, end)
+    var first: isize = 0
+    while first < digits.len() and digits[first] == '0': first += 1
+    if first == digits.len(): return "0"
+    var last = digits.len()
+    while digits[last - 1] == '0': last -= 1
+    let frac: isize = if dot < 0: 0 else: end - dot - 1
+    let shift = digits.len() - last - frac
+    let exp = if end < s.len(): s.slice(end + 1, s.len()) else: ""
+    let sign = if negative: "-" else: ""
+    sign ++ digits.slice(first, last) ++ "e" ++ json_shift_exponent(exp, shift as i64)
+
+fn json_same_float(s: &str, value: f64, narrow: bool) -> bool:
+    if narrow:
+        let parsed: Option[f32] = s.parse()
+        return parsed == Some(value as f32)
+    let parsed: Option[f64] = s.parse()
+    parsed == Some(value)
+
+// Powers of two can round from twice as far above as below. When the
+// nearest grid point misses below, also try its upper neighbor. Scientific
+// notation keeps the grid spacing explicit even at a decade boundary.
+fn json_grid_point(x: f64, precision: i32, narrow: bool) -> str:
+    let near = with_fmt_f64_spec(x, 0, 0, precision, 103)
+    if json_same_float(near, x, narrow): return near
+    let bits = unsafe { transmute[u64](x) }
+    if (bits & 0xfffffffffffff) != 0: return ""
+    let scientific = with_fmt_f64_spec(x, 0, 0, precision - 1, 101)
+    let split = scientific.find("e")
+    let significant = scientific.slice(0, split).replace(".", "")
+    let digits: i64 = significant.parse().unwrap()
+    let e: i32 = scientific.slice(split + 1, scientific.len()).parse().unwrap()
+    let next = if digits < 0: digits - 1 else: digits + 1
+    let other = f"{next}e{e + 1 - precision}"
+    if json_same_float(other, x, narrow): other else: ""
+
+// One grid per significant-digit count. Pick the shortest round trip,
+// nearest decimal, ties to even. Preserve the float kind on the wire.
+fn json_float_text(value: f64, narrow: bool) -> str:
+    if value == 0.0: return if 1.0 / value < 0.0: "-0.0" else: "0.0"
+    var lo: i32 = 1
+    var hi: i32 = if narrow: 9 else: 17
+    while lo < hi:
+        let mid = (lo + hi) / 2
+        if json_grid_point(value, mid, narrow).len() == 0: lo = mid + 1
+        else: hi = mid
+    let text = json_grid_point(value, lo, narrow)
+    if text.contains(".") or text.contains("e"): text else: text ++ ".0"
+
+fn json_lossless_float(s: &str, x: f64, narrow: bool) -> bool:
+    // In the normal range every decimal with at most 15 (binary32: 6)
+    // significant digits round trips. Outside that range only two grids
+    // matter. Every shorter decimal also lies on the next shorter grid.
+    let limit = if narrow: 6 else: 15
+    let normal = if narrow: 1.1754943508222875e-38 else: 2.2250738585072014e-308
+    var digits: i32 = 0
+    var trailing: i32 = 0
+    for c in s.bytes():
+        if c == 'e' or c == 'E': break
+        if not json_digit(c): continue
+        if c == '0':
+            if digits != 0: trailing += 1
+        else:
+            digits += trailing + 1
+            trailing = 0
+    if digits == 0: return x == 0.0
+    if x == 0.0 or digits > (if narrow: 9 else: 17): return false
+    if digits <= limit and x.abs() >= normal: return true
+    if digits > 1 and json_grid_point(x, digits - 1, narrow).len() != 0: return false
+    let nearest = json_grid_point(x, digits, narrow)
+    nearest == s or (nearest.len() != 0 and json_decimal_key(s) == json_decimal_key(nearest))
+
+fn json_read_number(text: &str) -> Json:
+    if not text.contains(".") and not text.contains("e") and not text.contains("E"):
+        if text != "-0":
+            let integer: Option[i64] = text.parse()
+            if let Some(i) = integer: return Json.Int(i)
+    else:
+        let decimal: Option[f64] = text.parse()
+        if let Some(x) = decimal:
+            if json_lossless_float(text, x, false): return Json.Float(x)
+    Json.Exact(ExactNumber { text })
+
+pub fn ExactNumber.new(text: &str) -> Result[ExactNumber, JsonError]:
+    if json_number_end(text, 0) != text.len(): return Err(JsonError.Syntax("invalid JSON number", 0))
+    match json_read_number(text):
+        Json.Exact(n) => Ok(n)
+        _ => Err(JsonError.InvalidValue("number has an Int or Float representation", ""))
+
 pub type JsonWriter {
     text: str,
     needs_comma: bool,
@@ -30,14 +206,10 @@ pub type JsonView ephemeral: Copy {
     index: i32,
 }
 
-pub type JsonDocument {
-    source: str,
-    tokens: *mut JsonToken,
-    count: i32,
-}
+pub type JsonDocument { source: str, tokens: List[JsonToken] }
 
 pub trait Deserialize:
-    fn deserialize(input: JsonView) -> Self
+    fn deserialize(input: JsonView) -> Result[Self, JsonError]
 
 pub fn JsonWriter.new() -> JsonWriter:
     JsonWriter { text: "", needs_comma: false, after_key: false }
@@ -374,103 +546,256 @@ pub unsafe fn json_parse(parser: *mut JsonParser, js: &str, tokens: *mut JsonTok
 fn json_panic(msg: str) -> Unit:
     with_panic(msg, "", 0)
 
-fn JsonToken.empty() -> JsonToken:
-    JsonToken { tok_type: JSON_UNDEFINED, start: -1, end: -1, size: 0, parent: -1 }
+// The document reader enforces RFC 8259. The low-level jsmn-compatible
+// tokenizer above has a deliberately more permissive contract.
+fn json_space(s: &str, start: isize) -> isize:
+    var i = start
+    while i < s.len() and (s[i] == 32 or s[i] == 9 or s[i] == 10 or s[i] == 13): i += 1
+    i
 
-/// Parse a JSON document into a fixed-size token buffer.
-pub fn JsonDocument.parse(js: str) -> JsonDocument:
-    let tokens = with_alloc_zeroed(256, sizeof[JsonToken]()) as *mut JsonToken
-    if tokens == null:
-        json_panic("could not allocate JSON token buffer")
-    var parser = JsonParser.new()
-    let count = unsafe { json_parse(&raw mut parser as *mut JsonParser, js, tokens, 256) }
-    if count < 0:
-        json_panic("invalid JSON")
-    JsonDocument { source: js, tokens, count }
+fn json_hex4(s: &str, at: isize) -> i32:
+    if s.len() - at < 4: return -1
+    var value: i32 = 0
+    for i in at..at + 4:
+        let d = json_hex_value(s[i])
+        if d < 0: return -1
+        value = 16 * value + d
+    value
 
-// #979: the document owns its token buffer (JsonDocument.parse allocates
-// it); every parse leaked it.
-impl Drop for JsonDocument:
-    move fn drop():
-        if self.tokens != null:
-            with_free(self.tokens as *mut u8)
+fn json_string_end(s: &str, start: isize) -> Result[isize, JsonError]:
+    var i = start + 1
+    while i < s.len():
+        let c = s[i]
+        if c == 34: return Ok(i + 1)
+        if c < 32: return Err(JsonError.Syntax("unescaped control character", i as i64))
+        i += 1
+        if c != 92: continue
+        if i == s.len(): break
+        let esc = s[i]
+        i += 1
+        if esc == 'u':
+            let code = json_hex4(s, i)
+            if code < 0 or (code >= 0xdc00 and code <= 0xdfff):
+                return Err(JsonError.Syntax("invalid Unicode escape", i as i64))
+            i += 4
+            if code >= 0xd800 and code <= 0xdbff:
+                if i + 6 > s.len() or s[i] != 92 or s[i + 1] != 'u':
+                    return Err(JsonError.Syntax("missing low surrogate", i as i64))
+                let low = json_hex4(s, i + 2)
+                if low < 0xdc00 or low > 0xdfff:
+                    return Err(JsonError.Syntax("invalid low surrogate", i as i64))
+                i += 6
+        else if esc != 34 and esc != 92 and esc != '/' and esc != 'b' and esc != 'f' and esc != 'n' and esc != 'r' and esc != 't':
+            return Err(JsonError.Syntax("invalid escape", i as i64 - 1))
+    Err(JsonError.Syntax("unterminated string", i as i64))
+
+// Parent links are the parse stack. An object member is its key followed
+// by its value, and both refer to the object. Only the value counts.
+pub fn JsonDocument.parse(js: str) -> Result[JsonDocument, JsonError]:
+    let len = js.len()
+    if len > i32.max: return Err(JsonError.Syntax("document exceeds token offset range", i32.max))
+    var tokens = []
+    var parent: i32 = -1
+    var i = json_space(js, 0)
+    var after_value = false
+    loop:
+        if parent == -1 and after_value:
+            if i != len: return Err(JsonError.Syntax("trailing data", i as i64))
+            return Ok(JsonDocument { source: js, tokens })
+        if i == len: return Err(JsonError.Syntax("incomplete document", i as i64))
+        if parent >= 0:
+            let object = tokens[parent].tok_type == JSON_OBJECT
+            let close = if object: 125 else: 93
+            if js[i] == close:
+                tokens[parent].end = (i + 1) as i32
+                parent = tokens[parent].parent
+                i = json_space(js, i + 1)
+                after_value = true
+                continue
+            if after_value:
+                if js[i] != ',': return Err(JsonError.Syntax("expected comma", i as i64))
+                i = json_space(js, i + 1)
+            if object:
+                if i == len or js[i] != 34: return Err(JsonError.Syntax("expected object key", i as i64))
+                let end = json_string_end(js, i)?
+                tokens.push(JsonToken { tok_type: JSON_STRING, start: (i + 1) as i32, end: (end - 1) as i32, size: 0, parent })
+                i = json_space(js, end)
+                if i == len or js[i] != ':': return Err(JsonError.Syntax("expected colon", i as i64))
+                i = json_space(js, i + 1)
+            tokens[parent].size += 1
+        if i == len: return Err(JsonError.Syntax("expected value", i as i64))
+        let c = js[i]
+        let start = i
+        after_value = true
+        if c == '{' or c == '[':
+            let kind = if c == '{': JSON_OBJECT else: JSON_ARRAY
+            tokens.push(JsonToken { tok_type: kind, start: start as i32, end: -1, size: 0, parent })
+            parent = (tokens.len() - 1) as i32
+            after_value = false
+            i += 1
+        else if c == 34:
+            i = json_string_end(js, start)?
+            tokens.push(JsonToken { tok_type: JSON_STRING, start: (start + 1) as i32, end: (i - 1) as i32, size: 0, parent })
+        else:
+            if c == 't' or c == 'f' or c == 'n':
+                let word = if c == 't': "true" else if c == 'f': "false" else: "null"
+                i += word.len()
+                if i > len or js.slice(start, i) != word: return Err(JsonError.Syntax("invalid literal", start as i64))
+            else:
+                i = json_number_end(js, start)
+                if i < 0: return Err(JsonError.Syntax("expected JSON value", start as i64))
+            tokens.push(JsonToken { tok_type: JSON_PRIMITIVE, start: start as i32, end: i as i32, size: 0, parent })
+        i = json_space(js, i)
 
 impl JsonDocument:
-    pub fn root():
-        if self.count <= 0:
-            json_panic("empty JSON document")
-        JsonView { source: self.source, tokens: self.tokens as *const JsonToken, index: 0 }
+    pub fn root() -> JsonView:
+        JsonView { source: self.source, tokens: self.tokens.as_ptr(), index: 0 }
+
+fn json_pointer_part(key: &str) -> str: key.replace("~", "~0").replace("/", "~1")
 
 impl JsonView:
-    fn token_type():
-        if self.index < 0:
-            json_panic("missing JSON value")
+    fn token_type() -> i32:
+        if self.index < 0: return JSON_PRIMITIVE
         unsafe (*(self.tokens + self.index as u64)).tok_type
-
-    pub fn raw(): json_str(self.source, self.tokens, self.index)
-
-    pub fn field(key: &str):
-        if self.token_type() != JSON_OBJECT:
-            json_panic("expected JSON object")
-        let value_idx = json_find(self.source, self.tokens, self.index, key)
-        if value_idx < 0:
-            json_panic("missing JSON field: " ++ key)
-        JsonView { source: self.source, tokens: self.tokens, index: value_idx }
-
-    // #961: the jq surface on the view. An array's elements and an object's
-    // members are reachable without the token-pointer helpers.
 
     fn token_size() -> i32: unsafe (*(self.tokens + self.index as u64)).size
 
-    /// The number of elements of an array or members of an object.
-    pub fn len() -> isize:
-        let ty = self.token_type()
-        if ty != JSON_ARRAY and ty != JSON_OBJECT:
-            json_panic("expected JSON array or object")
-        self.token_size()
+    pub fn raw() -> str:
+        if self.index < 0: return "null"
+        json_str(self.source, self.tokens, self.index)
 
-    /// The element at `i` of an array (jq's `.[i]`); panics out of range.
-    pub fn at(i: isize) -> JsonView:
-        if self.token_type() != JSON_ARRAY:
-            json_panic("expected JSON array")
-        if i < 0 or i >= self.token_size():
-            json_panic(f"JSON array index {i} out of range ({self.token_size()} elements)")
-        var idx = self.index + 1
-        for _ in 0..i: idx = unsafe { json_skip(self.tokens, idx) }
+    fn child(idx: i32) -> JsonView:
         JsonView { source: self.source, tokens: self.tokens, index: idx }
 
-    /// An array's elements in order (jq's `.[]`): `for v in xs.items()`.
-    @[iter_of_self]
-    pub fn items() -> JsonItems:
-        if self.token_type() != JSON_ARRAY:
-            json_panic("expected JSON array")
-        JsonItems { source: self.source, tokens: self.tokens, next_index: self.index + 1, remaining: self.token_size() }
+    // Compute a path only on the error path. The view remains a Copy token.
+    fn path() -> str:
+        var out = ""
+        var idx = self.index
+        while idx > 0:
+            let parent = unsafe (*(self.tokens + idx as u64)).parent
+            if unsafe (*(self.tokens + parent as u64)).tok_type == JSON_OBJECT:
+                let key = json_unescape_string(json_str(self.source, self.tokens, idx - 1))
+                out = "/" ++ json_pointer_part(key) ++ out
+            else:
+                var ordinal = 0
+                var at = parent + 1
+                while at < idx:
+                    ordinal += 1
+                    at = unsafe { json_skip(self.tokens, at) }
+                out = f"/{ordinal}" ++ out
+            idx = parent
+        out
 
-    /// An object's keys in document order (jq's `keys_unsorted`).
-    pub fn keys() -> List[str]:
-        if self.token_type() != JSON_OBJECT:
-            json_panic("expected JSON object")
-        let out: List[str] = []
+    fn kind_name() -> str:
+        let kind = self.token_type()
+        if kind == JSON_OBJECT: return "object"
+        if kind == JSON_ARRAY: return "array"
+        if kind == JSON_STRING: return "string"
+        let raw = self.raw()
+        if raw == "null": return "null"
+        if raw == "true" or raw == "false": return "boolean"
+        "number"
+
+    fn mismatch(expected: str) -> JsonError:
+        JsonError.TypeMismatch(expected, self.kind_name(), self.path())
+
+    pub fn field(key: &str) -> Result[JsonView, JsonError]:
+        if self.token_type() != JSON_OBJECT: return Err(self.mismatch("object"))
+        var found: i32 = -1
+        var idx = self.index + 1
+        for _ in 0..self.token_size():
+            if json_unescape_string(json_str(self.source, self.tokens, idx)) == key: found = idx + 1
+            idx = unsafe { json_skip(self.tokens, idx + 1) }
+        Ok(self.child(found))
+
+    /// A required key can explicitly contain null. Only absence is missing.
+    pub fn required_field(key: &str) -> Result[JsonView, JsonError]:
+        let item = self.field(key)?
+        if item.index < 0: return Err(JsonError.MissingField(key, self.path() ++ "/" ++ json_pointer_part(key)))
+        Ok(item)
+
+    pub fn len() -> Result[isize, JsonError]:
+        let ty = self.token_type()
+        if ty != JSON_ARRAY and ty != JSON_OBJECT: return Err(self.mismatch("array or object"))
+        Ok(self.token_size() as isize)
+
+    pub fn at(i: isize) -> Result[JsonView, JsonError]:
+        if self.token_type() != JSON_ARRAY: return Err(self.mismatch("array"))
+        if i < 0 or i >= self.token_size():
+            return Err(JsonError.InvalidValue("array index out of range", self.path() ++ f"/{i}"))
+        var idx = self.index + 1
+        for _ in 0..i: idx = unsafe { json_skip(self.tokens, idx) }
+        Ok(self.child(idx))
+
+    pub fn items() -> Result[JsonItems, JsonError]:
+        if self.token_type() != JSON_ARRAY: return Err(self.mismatch("array"))
+        Ok(JsonItems { source: self.source, tokens: self.tokens, next_index: self.index + 1, remaining: self.token_size() })
+
+    pub fn keys() -> Result[List[str], JsonError]:
+        if self.token_type() != JSON_OBJECT: return Err(self.mismatch("object"))
+        let out = []
         var idx = self.index + 1
         for _ in 0..self.token_size():
             out.push(json_unescape_string(json_str(self.source, self.tokens, idx)))
             idx = unsafe { json_skip(self.tokens, idx + 1) }
-        out
+        Ok(out)
 
     pub fn is_null() -> bool: self.token_type() == JSON_PRIMITIVE and self.raw() == "null"
-    pub fn as_str() -> str: str.deserialize(self)
-    pub fn as_i64() -> i64: i64.deserialize(self)
-    pub fn as_bool() -> bool: bool.deserialize(self)
-    pub fn as_f64() -> f64:
-        if self.token_type() != JSON_PRIMITIVE:
-            json_panic("expected JSON number")
-        with_parse_float_ref(self.raw())
 
-    /// The value as compact JSON text (jq's `-c`).
-    pub fn compact() -> str: json_render(self.source, self.tokens, self.index, -1, 0).text
+    pub fn as_str() -> Result[str, JsonError]:
+        if self.token_type() != JSON_STRING: return Err(self.mismatch("string"))
+        Ok(json_unescape_string(self.raw()))
 
-    /// The value as JSON text indented by two spaces (jq's default output).
-    pub fn pretty() -> str: json_render(self.source, self.tokens, self.index, 2, 0).text
+    pub fn as_i64() -> Result[i64, JsonError]:
+        if self.kind_name() != "number": return Err(self.mismatch("integer"))
+        let parsed: Option[i64] = self.raw().parse()
+        match parsed:
+            Some(n) => Ok(n)
+            None => Err(JsonError.InvalidValue("expected an integer in range", self.path()))
+
+    pub fn as_bool() -> Result[bool, JsonError]:
+        if self.token_type() == JSON_PRIMITIVE:
+            let raw = self.raw()
+            if raw == "true": return Ok(true)
+            if raw == "false": return Ok(false)
+        Err(self.mismatch("boolean"))
+
+    pub fn as_f64() -> Result[f64, JsonError]:
+        if self.kind_name() != "number": return Err(self.mismatch("number"))
+        let raw = self.raw()
+        let parsed: Option[f64] = raw.parse()
+        if let Some(x) = parsed:
+            if json_lossless_float(raw, x, false): return Ok(x)
+        Err(JsonError.InvalidValue("cannot represent number as f64 without loss", self.path()))
+
+    pub fn compact() -> str:
+        if self.index < 0: return "null"
+        json_render(self.source, self.tokens, self.index, -1, 0).text
+
+    pub fn pretty() -> str:
+        if self.index < 0: return "null"
+        json_render(self.source, self.tokens, self.index, 2, 0).text
+
+fn json_owned(v: JsonView) -> Result[Json, JsonError]:
+    let kind = v.token_type()
+    if kind == JSON_STRING: return Ok(Json.String(v.as_str()?))
+    if kind == JSON_ARRAY:
+        let values = []
+        for item in v.items()?: values.push(json_owned(item)?)
+        return Ok(Json.Array(values))
+    if kind == JSON_OBJECT:
+        var fields: HashMap[str, Json] = [:]
+        var i = v.index + 1
+        for _ in 0..v.token_size():
+            let key = json_unescape_string(json_str(v.source, v.tokens, i))
+            fields.insert(key, json_owned(v.child(i + 1))?)
+            i = unsafe { json_skip(v.tokens, i + 1) }
+        return Ok(Json.Object(fields))
+    let raw = v.raw()
+    if raw == "true": return Ok(Json.Bool(true))
+    if raw == "false": return Ok(Json.Bool(false))
+    if raw == "null": return Ok(Json.Null)
+    Ok(json_read_number(raw))
 
 /// `view.items()`: an array's elements in order. Borrows the document.
 pub type JsonItems ephemeral { source: &str, tokens: *const JsonToken, next_index: i32, remaining: i32 }
@@ -643,11 +968,14 @@ fn json_unescape_string(value: str) -> str:
                 if h0 < 0 or h1 < 0 or h2 < 0 or h3 < 0:
                     json_panic("invalid JSON unicode escape")
                 let code = ((h0 * 4096) + (h1 * 256) + (h2 * 16) + h3)
-                if code < 128:
-                    out.push_char(code as u32)
-                else:
-                    json_panic("JSON unicode escapes above ASCII are not supported yet")
                 i = i + 4
+                if code >= 0xd800 and code <= 0xdbff:
+                    // json_string_end verified both halves before publishing a view.
+                    let low = json_hex4(value, i + 3)
+                    out.push_char((0x10000 + (code - 0xd800) * 1024 + low - 0xdc00) as u32)
+                    i += 6
+                else:
+                    out.push_char(code as u32)
             else:
                 json_panic("invalid JSON string escape")
             start = i + 1
@@ -655,48 +983,86 @@ fn json_unescape_string(value: str) -> str:
     if start < value.len(): out.push_str(value.slice(start, value.len()))
     out.to_str()
 
+pub fn from_json[T: Deserialize](input: &str) -> Result[T, JsonError]:
+    let document = JsonDocument.parse(input)?
+    T.deserialize(document.root())
+
+impl Deserialize for Json:
+    fn deserialize(input: JsonView): json_owned(input)
+
 impl Deserialize for str:
-    fn deserialize(input: JsonView):
-        if input.token_type() != JSON_STRING:
-            json_panic("expected JSON string")
-        json_unescape_string(input.raw())
-
-impl Deserialize for i32:
-    fn deserialize(input: JsonView):
-        if input.token_type() != JSON_PRIMITIVE:
-            json_panic("expected JSON integer")
-        json_int(input.source, input.tokens, input.index)
-
-impl Deserialize for i64:
-    fn deserialize(input: JsonView):
-        if input.token_type() != JSON_PRIMITIVE:
-            json_panic("expected JSON integer")
-        json_i64(input.source, input.tokens, input.index)
-
-// D114: a value an isize cannot hold (a 32-bit target) is refused, never
-// truncated.
-impl Deserialize for isize:
-    fn deserialize(input: JsonView):
-        if input.token_type() != JSON_PRIMITIVE:
-            json_panic("expected JSON integer")
-        let wide = json_i64(input.source, input.tokens, input.index)
-        if wide as isize as i64 != wide:
-            json_panic("JSON integer does not fit isize")
-        wide
+    fn deserialize(input: JsonView): input.as_str()
 
 impl Deserialize for bool:
-    fn deserialize(input: JsonView):
-        if input.token_type() != JSON_PRIMITIVE:
-            json_panic("expected JSON bool")
-        let raw = input.raw()
-        if raw == "true":
-            return true
-        if raw == "false":
-            return false
-        json_panic("expected JSON bool")
-        false
+    fn deserialize(input: JsonView): input.as_bool()
 
-// Skip over a token and all its nested children. Returns the next token index.
+impl Deserialize for f64:
+    fn deserialize(input: JsonView): input.as_f64()
+
+impl Deserialize for f32:
+    fn deserialize(input: JsonView) -> Result[f32, JsonError]:
+        if input.kind_name() != "number": return Err(input.mismatch("number"))
+        let raw = input.raw()
+        let parsed: Option[f32] = raw.parse()
+        if let Some(x) = parsed:
+            if json_lossless_float(raw, x as f64, true): return Ok(x)
+        Err(JsonError.InvalidValue("cannot represent number as f32 without loss", input.path()))
+
+fn json_integer[T: Parse](input: JsonView) -> Result[T, JsonError]:
+    if input.kind_name() != "number": return Err(input.mismatch("integer"))
+    let raw = input.raw()
+    let parsed: Option[T] = raw.parse()
+    match parsed:
+        Some(n) => Ok(n)
+        None => Err(JsonError.InvalidValue("expected an integer in range", input.path()))
+
+impl Deserialize for i8:
+    fn deserialize(input: JsonView): json_integer[i8](input)
+impl Deserialize for i16:
+    fn deserialize(input: JsonView): json_integer[i16](input)
+impl Deserialize for i32:
+    fn deserialize(input: JsonView): json_integer[i32](input)
+impl Deserialize for i64:
+    fn deserialize(input: JsonView): input.as_i64()
+impl Deserialize for i128:
+    fn deserialize(input: JsonView): json_integer[i128](input)
+impl Deserialize for isize:
+    fn deserialize(input: JsonView): json_integer[isize](input)
+impl Deserialize for u8:
+    fn deserialize(input: JsonView): json_integer[u8](input)
+impl Deserialize for u16:
+    fn deserialize(input: JsonView): json_integer[u16](input)
+impl Deserialize for u32:
+    fn deserialize(input: JsonView): json_integer[u32](input)
+impl Deserialize for u64:
+    fn deserialize(input: JsonView): json_integer[u64](input)
+impl Deserialize for u128:
+    fn deserialize(input: JsonView): json_integer[u128](input)
+impl Deserialize for usize:
+    fn deserialize(input: JsonView): json_integer[usize](input)
+
+impl[T: Deserialize] Deserialize for Option[T]:
+    fn deserialize(input: JsonView) -> Result[Option[T], JsonError]:
+        if input.is_null(): return Ok(None)
+        Ok(Some(T.deserialize(input)?))
+
+impl[T: Deserialize] Deserialize for List[T]:
+    fn deserialize(input: JsonView) -> Result[List[T], JsonError]:
+        let values = []
+        for item in input.items()?: values.push(T.deserialize(item)?)
+        Ok(values)
+
+impl[V: Deserialize] Deserialize for HashMap[str, V]:
+    fn deserialize(input: JsonView) -> Result[HashMap[str, V], JsonError]:
+        if input.token_type() != JSON_OBJECT: return Err(input.mismatch("object"))
+        var fields: HashMap[str, V] = [:]
+        var i = input.index + 1
+        for _ in 0..input.token_size():
+            let key = json_unescape_string(json_str(input.source, input.tokens, i))
+            fields.insert(key, V.deserialize(input.child(i + 1))?)
+            i = unsafe { json_skip(input.tokens, i + 1) }
+        Ok(fields)
+
 unsafe fn json_skip(tokens: *const JsonToken, idx: i32) -> i32:
     var tok_type: i32 = 0
     var size: i32 = 0

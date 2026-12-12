@@ -1674,7 +1674,7 @@ impl BundleEmitter:
             if (flags / FnFlags.COMPTIME) % 2 != 0 and flags % 2 != 0:
                 for reached in sema.comptime_reached_in_package(ast.get_data0(decl as NodeId)):
                     if not comptime_reached.contains(reached): comptime_reached.push(reached)
-        if not is_package: return
+        if not is_package and not is_stdpkg: return
         let work_nodes = []
         for di in 0..dc:
             if decl_modules[di].len() == 0: continue
@@ -1686,8 +1686,15 @@ impl BundleEmitter:
                 let is_pub = flags % 2 != 0
                 let is_comptime_carried = ((flags / FnFlags.COMPTIME) % 2 != 0 and is_pub) or comptime_reached.contains(fn_sym)
                 let meta = ast.find_fn_meta(decl as NodeId)
-                let is_pub_generic = is_pub and meta >= 0 and ast.fn_meta_tp_count(meta) > 0
-                if (is_comptime_carried or is_pub_generic) and not work_nodes.contains(decl):
+                let carried_generic = (is_pub or is_stdpkg) and meta >= 0 and ast.fn_meta_tp_count(meta) > 0
+                if (is_comptime_carried or carried_generic) and not work_nodes.contains(decl):
+                    work_nodes.push(decl)
+            else if kind == NodeKind.NK_IMPL_DECL:
+                // emit_one_impl carries the whole generic impl as source,
+                // including impls on types declared in another module. Its
+                // private dependencies must cross the interface with it.
+                let meta = ast.find_impl_type_params(decl as NodeId)
+                if meta >= 0 and ast.state.impl_type_params[meta + 2] > 0 and not work_nodes.contains(decl):
                     work_nodes.push(decl)
             else if kind == NodeKind.NK_TYPE_DECL and decl_is_pub_type(sema, decl) and sema.type_decl_tp_count(decl) > 0:
                 if not work_nodes.contains(decl): work_nodes.push(decl)
