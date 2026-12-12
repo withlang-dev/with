@@ -1,0 +1,6 @@
+//! expect-check-fail: ambiguous extension method 'total'
+use product.first
+use product.second
+fn main:
+    let p = { x: 1i32, y: 3i32 }
+    print(p.total())

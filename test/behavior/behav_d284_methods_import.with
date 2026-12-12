@@ -1,0 +1,7 @@
+//! expect-stdout: ok
+use product.first
+fn main:
+    let p = { x: 1i32, y: 3i32 }
+    let q: (i32, i32) = (1, 3)
+    assert(p.total() == q.sum())
+    print("ok")

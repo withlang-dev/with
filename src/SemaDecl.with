@@ -4316,7 +4316,12 @@ impl Sema:
         let tp_start = ast.fn_meta_tp_start(meta)
         let tp_count = ast.fn_meta_tp_count(meta)
         let impl_node = if owner_sym != 0: impl_node_for_method_decl(node) else: 0
-        if owner_sym != 0 and owner_sym != syms.self_type and module_private_type(owner_sym):
+        let target = if impl_node != 0: ast.find_impl_target_type_node(impl_node as NodeId) else: 0 as NodeId
+        if target != 0 and ast.kind(target) == NodeKind.NK_TYPE_TUPLE:
+            // A direct product introduces no name in the public signature.
+            // Check its component types in place of the parser's private alias.
+            check_pub_signature_type(target as i32, intern_method_decl_name_symbol(fn_name), tp_start, tp_count, impl_node)
+        else if owner_sym != 0 and owner_sym != syms.self_type and module_private_type(owner_sym):
             emit_pub_signature_private_type(node, fn_name, owner_sym)
         let param_start = ast.fn_meta_param_start(meta)
         for pi in 0..ast.fn_meta_param_count(meta):
