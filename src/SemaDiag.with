@@ -163,6 +163,25 @@ impl Sema:
         let call = if method_value_fns.contains(arg_node) and differs == 0 and param_count == 1: f"(x) => x.{pool_resolve(ast.get_data1(arg_node as NodeId))}()" else: f"(…) => {expr_text}(…)"
         f"parameter {differs + 1} is taken as {fn_param_mode_words(have, differs)} by the function and as {fn_param_mode_words(want, differs)} by the type wanted; the two modes do not convert (§3.8a). Write the closure: `{call}`"
 
+    // §4.3e. Offer an alias only when identity alone separates the two
+    // declarations. Field order and physical layout have no bearing here.
+    fn record_identity_note(expected: i32, actual: i32) -> str:
+        if expected <= 0 or actual <= 0 or type_is_shape(expected) or type_is_distinct(expected) or type_is_distinct(actual): return ""
+        let want = type_reflection_struct_base(expected)
+        if want == 0: return ""
+        if type_is_shape(actual):
+            return f"a value of shape `{type_name(actual)}` cannot implicitly become the declared type `{type_name(expected)}`"
+        let have = type_reflection_struct_base(actual)
+        if have == 0 or have == want: return ""
+        let count = type_reflection_field_count(expected)
+        if count != type_reflection_field_count(actual): return ""
+        for i in 0..count:
+            let field = type_reflection_field_name(expected, i)
+            let a = struct_field_type_frozen(expected, field)
+            let b = struct_field_type_frozen(actual, field)
+            if a == 0 or b == 0 or not types_identical(a, b): return ""
+        f"`{type_name(actual)}` and `{type_name(expected)}` are both declared types. Different declared types do not convert implicitly. For interchangeable data, use shape aliases (`type Name = {{ ... }}`)"
+
     mut fn emit_argument_type_mismatch(call_name: &str, fn_sym: i32, arg_index: isize, param_i: isize, expected_ty: i32, actual_ty: i32, arg_node: i32):
         // D93: a parameter demands its collection of a literal's binding.
         note_literal_demand(arg_node, expected_ty, arg_node)
@@ -197,6 +216,8 @@ impl Sema:
         else:
             diag.add_note("expected type: " ++ expected_name)
         diag.add_note("actual type: " ++ actual_name)
+        let identity = record_identity_note(expected_ty, actual_ty)
+        if identity.len() > 0: diag.add_note(identity)
         let mode_note = fn_mode_mismatch_note(expected_ty, actual_ty, arg_node, expr_text)
         if mode_note.len() > 0: diag.add_note(mode_note)
 

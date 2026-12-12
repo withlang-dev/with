@@ -1,0 +1,5 @@
+//! expect-check-fail: declared types do not convert
+type Login { id: i32, label: str }
+type Password { label: str, id: i32 }
+fn consume(p: Password): print(p.id)
+fn bad(p: Login): consume(p)

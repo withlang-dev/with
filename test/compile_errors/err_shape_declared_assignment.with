@@ -1,0 +1,7 @@
+//! expect-check-fail: declared types do not convert
+type Login { id: i32 }
+type Password { id: i32 }
+fn bad(p: Login):
+    var q = Password { id: 1 }
+    q = p
+    print(q.id)

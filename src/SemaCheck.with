@@ -12068,8 +12068,9 @@ impl Sema:
             if types_identical(distinct_underlying(expected), actual):
                 emit_error_with_help(f"type mismatch: `{type_name(expected)}` has its own identity", node, f"convert the existing value with `as {type_name(expected)}`")
                 return true
-        if type_is_shape(actual) and get_type_kind(resolve_alias(expected as TypeId)) == TypeKind.TY_STRUCT and not type_is_shape(expected):
-            emit_error(f"type mismatch: a value of shape `{type_name(actual)}` cannot implicitly become the declared type `{type_name(expected)}`", node)
+        let identity = record_identity_note(expected, actual)
+        if identity.len() > 0:
+            emit_error("type mismatch: " ++ identity, node)
             return true
         false
 
@@ -19550,7 +19551,10 @@ impl Sema:
                 emit_error_with_help("a view requires the exact shape", value, "use the shape by value to select its fields")
                 return
             let vector_help = vector_scalar_binding_help(ann_type as i32, val_type as i32)
-            if vector_help.len() > 0:
+            let identity = record_identity_note(ann_type as i32, val_type as i32)
+            if identity.len() > 0:
+                emit_error("type mismatch in binding: " ++ identity, node)
+            else if vector_help.len() > 0:
                 emit_error("type mismatch in binding: " ++ vector_help, node)
             else if arithmetic_result_type(ann_type, val_type) == 0:
                 // D223: two function types that differ only in a mode.
@@ -23067,7 +23071,8 @@ impl Sema:
                         // into the binding demands the value's.
                         note_literal_demand(value, expected_value_type, node)
                         note_literal_demand(base_expr, value_type, node)
-                        emit_error("type mismatch in assignment", node)
+                        let identity = record_identity_note(expected_value_type, value_type)
+                        emit_error(if identity.len() > 0: "type mismatch in assignment: " ++ identity else: "type mismatch in assignment", node)
 
             mark_moved_if_consumed(value)
             return ty_void as i32
@@ -23219,7 +23224,8 @@ impl Sema:
                     // D93, as at a projected place above.
                     note_literal_demand(value, target_type as i32, node)
                     note_literal_demand(target, value_type as i32, node)
-                    emit_error("type mismatch in assignment", node)
+                    let identity = record_identity_note(target_type as i32, value_type as i32)
+                    emit_error(if identity.len() > 0: "type mismatch in assignment: " ++ identity else: "type mismatch in assignment", node)
 
         warn_loop_string_concat_accumulation(node, target, value, target_type)
         if ast.kind(target as NodeId) == NodeKind.NK_IDENT: note_loop_text_copy(ast.get_data0(target as NodeId), value, node)
@@ -27494,7 +27500,10 @@ impl Sema:
                            has_contextual_copy_adjustment(contextual_copy_value_leaf(f_value)) == 0)):
                             if not note_int_local_arg_demand(f_value, field_expected, val_ty as i32):
                                 let f_label = if f_name != 0: "'" ++ pool_resolve(f_name) ++ "'" else: f"#{fi}"
-                                if type_is_iterator(val_ty as i32):
+                                let identity = record_identity_note(field_expected, val_ty as i32)
+                                if identity.len() > 0:
+                                    emit_error("type mismatch in struct literal field " ++ f_label ++ ": " ++ identity, f_value)
+                                else if type_is_iterator(val_ty as i32):
                                     emit_error_with_help("type mismatch in struct literal field " ++ f_label ++ ": expected " ++ type_name(field_expected) ++ ", got lazy iterator " ++ type_name(val_ty as i32) ++ " (§13.5)", f_value, "materialize the iterator with `.collect[List]()`")
                                 else:
                                     emit_error("type mismatch in struct literal field " ++ f_label ++ ": expected " ++ type_name(field_expected) ++ ", got " ++ type_name(val_ty as i32), f_value)
