@@ -299,7 +299,7 @@ let l = Line { start: p, label: "a" }     // start is built from p's x and y
 
 **Only fields the caller can see count.** A declared type satisfies a shape through fields visible where the conversion is written. A private `name` is accessible within its package (D100). Outside it the diagnostic says the field exists and is private. All fields count in ownership checks, including hidden ones.
 
-**By value (modification 2).** Refuse a borrowed source, a conflicting live view or a source with its own custom destructor. For an eligible source use the following table.
+**By value (modification 2, revised 2026-12-12).** Observation is legal for borrowed records and records with a custom destructor. A borrowed source, a conflicting live view or a source with its own custom destructor rules out the consuming case alone.
 
 | Selected fields | Unselected fields | Effect |
 |---|---|---|
@@ -336,7 +336,7 @@ fn print_names[T: { name: str }](users: &List[T]):
 
 `T: { name: str }` reads "any record with at least a `name: str`". A shape behind a reference in a parameter is then defined as shorthand for this, with a type parameter the programmer did not have to name. The earlier text deferred this as bounded structural generics; ruling 4 needs the mechanism, so the two are one feature.
 
-A shape bound combines with trait bounds by `+`, in any order, and a parameter has at most one shape bound: `[T: { name: str } + Display]`. Two shapes are written as one, `{ name: str, age: i64 }`. Inside the function `T` has exactly the fields the bound names and the methods the trait bounds give; a field the record has and the bound does not name is not visible. A `where` clause accepts the same form.
+A shape bound combines with trait bounds by `+`, in any order, and a parameter has at most one shape bound: `[T: { name: str } + Display]`. Two shapes are written as one, `{ name: str, age: i64 }`. A `where` clause accepts the same form. As with a trait bound, the bound states a requirement on the argument. Each instantiation checks the body against the concrete type, including its other visible fields and methods.
 
 **A consequence.** Adding a field preserves a call only where the width and ownership rules still hold. An exact reference, an invariant container and an ABI contract give no such guarantee.
 
@@ -421,11 +421,10 @@ let user = from_json[{ name: str, email: str }](body)?
 Both traits become fallible. Migrate the existing implementations, generated derives and callers together. Existing derive annotations continue to work. Propagate errors from nested calls with their paths.
 
 ```with
-pub trait Serialize:
-    fn serialize(self: &Self, out: JsonWriter) -> Result[JsonWriter, JsonError]
-
-pub trait Deserialize:
-    fn deserialize(input: JsonView) -> Result[Self, JsonError]
+// Serialize implementation
+fn serialize(out: JsonWriter) -> Result[JsonWriter, JsonError]
+// Deserialize implementation
+fn deserialize(input: JsonView) -> Result[Self, JsonError]
 ```
 
 ### What can be serialized
@@ -466,7 +465,7 @@ type User:
 - Extra fields are ignored; `from_json_strict` reports them.
 - A key that appears twice takes its last value; `from_json_strict` reports the duplicate, with its path (ruling 14).
 - An integer is read as an integer. A value that does not fit the target type is an error, never a rounding. An integer too large for `i64` is read exactly into a wider target (`u64`, `i128`, a big integer) when the field is one (ruling 15).
-- A typed floating target must preserve the decimal value through its own shortest round trip. A lossy conversion is an error at the field's path.
+- A typed float target requires an exactly representable value for an integer token. A decimal rounds directly to the target width, ties to even. Underflow retains the sign of zero. Overflow and an inexact integer report the field's path. See the [typed reads ruling](017-structural-types/typed-reads.md).
 - No conversion between strings and numbers is ever performed.
 - `null` is `None` for an `Option` and an error otherwise.
 
@@ -503,7 +502,7 @@ enum Json:
 This is `std.json`'s one owned value, and a deliberate exception to the rule that the library's engines are migrated (D37): a value type this small must be matchable, typed JSON derives against it, and a program that only reads JSON should link no query engine.
 
 - The integer token `-0` becomes `Exact`. Both writers emit `-0` to keep its sign and integer spelling. Every other integer fitting `i64` becomes `Int`, including `0`. Integers outside that range go directly to `Exact`, including powers of two.
-- A fraction or exponent marks a decimal. Use `Float` only if the parsed value is finite and its shortest round-trip decimal denotes the input's mathematical value. Compare decimal values without first rounding both sides to binary. Thus `0.1`, `1.00` and `1e0` qualify. Preserve the sign of negative zero. Emit a fraction or exponent when necessary to keep the kind.
+- A fraction or exponent marks a decimal. A decimal with at most 17 significant digits becomes `Float` when the nearest binary64 is finite and reproduces the decimal value at the token's own precision. This includes `0.1`, `0.10000000000000001`, `1.00` and `1e0`. Both writers preserve negative zero and use a fraction or exponent to keep the kind.
 - All other decimals become `Exact`, including `1.0000000000000001`, `1e400` and `1e-4000`. No number is silently rounded. The writer preserves value and kind, not insignificant zeros.
 - Across numeric kinds values compare unequal, including `Int(1)` and `Float(1.0)`. Within `Exact`, normalize by mathematical value. For example `10e399` and `1.00e400` compare and hash equally. Normalize coefficient and exponent without expanding enormous powers of ten or truncating the exponent. Arithmetic on `Exact` is an error.
 - A map iterates in insertion order (D96), so an object keeps the order its keys were read in. A duplicate key keeps its first position and its last value.
@@ -581,7 +580,7 @@ type SessionToken { token: str, expires_at: i64 }
 
 **Law 9.** *Test: is this route still the unique way to say something, or a habit?* A `struct` keyword would be a second spelling of what `type Name { … }` says. A second rule for record literals beside D93 would be a second route for one question. `Point { x: 1.0 }` beside `{ x: 1.0 }` under a demand is the one place two spellings remain; the first is the only spelling where nothing is demanded, so it is not a habit.
 
-**Law 7.** *Test: did I make the success condition true by doing the work, or by redefining it?* A shape behind a reference is compiled per record type, not refused and not silently copied. Reading JSON reports a wrong kind of value and an integer that does not fit; it never rounds and never invents a value.
+**Law 7.** *Test: did I make the success condition true by doing the work, or by redefining it?* A shape behind a reference is compiled per record type. Reading JSON reports a wrong kind of value and an integer that does not fit. Only a decimal read into a declared float target authorizes rounding to that width.
 
 **Law 11.** *Test: is this needed to keep a guarantee, or does it only protect the programmer from themselves?* Declared types do not convert to each other. That is needed for a guarantee: a type with an invariant or a resource must not be forged from its fields. For plain data the protection would only be from oneself, and the alias form is how the programmer says so.
 

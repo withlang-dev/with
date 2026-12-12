@@ -1,4 +1,4 @@
-//! expect-check-fail: does not implement Deserialize
+//! expect-check-fail: type 'Token' does not implement trait 'Deserialize' required by bound 'T: Deserialize'
 use std.json
 type Token { id: i64 }
 impl Drop for Token:
