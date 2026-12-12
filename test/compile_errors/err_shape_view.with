@@ -1,0 +1,5 @@
+//! expect-check-fail: exact shape
+type Pair { x: i32, y: i32 }
+fn bad(p: &Pair):
+    let view: &{ x: i32 } = p
+    print(view.x)

@@ -6471,7 +6471,8 @@ impl Sema:
         // the same way — checked as a value, a tail `match` joined its arms
         // and an arm's else-less `if` was refused as an expression.
         let unit_body_stmt = body_expected_ret == ty_void and ast.kind(source_body as NodeId) != NodeKind.NK_BLOCK
-        let checked_body_ty = if unit_body_stmt: check_expr_statement_context(body) else: check_expr(body)
+        let raw_body_ty = if unit_body_stmt: check_expr_statement_context(body) else: check_expr(body)
+        let checked_body_ty = width_at_demand(body, body_expected_ret, raw_body_ty)
         // #1827 (§2.4): the parameters drop when the body ends, its value
         // outliving them; the value's temporaries drop there too, and the
         // value itself unless the body returns it (not `-> Unit`, not an
@@ -11820,6 +11821,14 @@ impl Sema:
         get_generic_inst_arg(er, 0)
 
     mut fn report_record_mismatch(node: i32, expected: i32, actual: i32) -> bool:
+        if shape_tids.len() != 0 and expected != 0 and actual != 0:
+            let e = resolve_alias(expected as TypeId)
+            let a = resolve_alias(actual as TypeId)
+            if get_type_kind(e) == TypeKind.TY_GENERIC_INST and get_type_kind(a) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(e as i32) == get_generic_inst_base(a as i32):
+                for i in 0..get_generic_inst_arg_count(e as i32):
+                    if type_is_shape(get_generic_inst_arg(e as i32, i)) and not types_identical(get_generic_inst_arg(e as i32, i), get_generic_inst_arg(a as i32, i)):
+                        emit_error(f"width does not apply inside `{type_name(expected)}`", node)
+                        return true
         if type_is_distinct(expected) and type_is_shape(distinct_underlying(expected)):
             if type_is_distinct(actual):
                 emit_error(f"type mismatch: `{type_name(actual)}` and `{type_name(expected)}` are distinct types", node)
@@ -11891,6 +11900,7 @@ impl Sema:
         if value_path != 0:
             // §4.9a (D103) / D34-A (#920) / D271 (§12.4): a leaf the return demand already converted
             // keeps its own type; the record is the conversion.
+            if has_contextual_copy_adjustment(node) and contextual_copy_adjustment(node).width: return 1
             if value_to_option_nodes.contains(node) or finalize_demand_nodes.contains(node) or str_to_byte_slice_nodes.contains(node) or has_callable_adaptation(peel_callable_adapt_leaf(node)):
                 return 1
             let actual = recorded_expr_type_or_zero(node)
@@ -19291,6 +19301,9 @@ impl Sema:
         if types_compatible(ann_type as TypeId, val_type as TypeId) == false and has_contextual_copy_adjustment(value_leaf) == 0:
             // D93: a typed place demands its collection of a literal's binding.
             note_literal_demand(value, ann_type as i32, node)
+            if get_type_kind(ann_r) == TypeKind.TY_REF and type_is_shape(get_type_d0(ann_r)):
+                emit_error_with_help("a view requires the exact shape", value, "use the shape by value to select its fields")
+                return
             let vector_help = vector_scalar_binding_help(ann_type as i32, val_type as i32)
             if vector_help.len() > 0:
                 emit_error("type mismatch in binding: " ++ vector_help, node)
@@ -26947,7 +26960,7 @@ impl Sema:
 
     // §4.3e. Check the values once in source order. Only the type's
     // name/type pairs are sorted, never the initializers.
-    mut fn infer_shape_literal(node: i32) -> i32:
+    mut fn infer_shape_literal(node: i32, target: i32) -> i32:
         let start = ast.get_data1(node as NodeId)
         let names = []
         let parts = []
@@ -26957,18 +26970,19 @@ impl Sema:
             if names.contains(sym):
                 emit_error(f"duplicate field `{pool_resolve(sym)}` in shape literal", value)
                 return 0
-            let demand = ((int_local_decisions.get(value) ?? 0) / 4294967296) as i32
+            let demand = if target != 0: struct_field_type(target, sym) else: ((int_local_decisions.get(value) ?? 0) / 4294967296) as i32
             let ty = if demand != 0: check_expr_with_owned_demand(value, demand as TypeId) else: check_expr_value_context(value)
+            let field_ty = if demand != 0 and has_contextual_copy_adjustment(contextual_copy_value_leaf(value)): demand else: ty as i32
             if ty != 0 and type_needs_drop(ty as i32) != 0: mark_moved_if_consumed(value)
             var j = names.len()
             names.push(sym)
-            parts.push(ty as i32)
+            parts.push(field_ty)
             while j > 0 and pool_resolve(sym) < pool_resolve(names[j - 1]):
                 names[j] = names[j - 1]
                 parts[j] = parts[j - 1]
                 j -= 1
             names[j] = sym
-            parts[j] = ty as i32
+            parts[j] = field_ty
         let tid = ensure_shape_type(names, parts)
         if tid != 0: typed_expr_types.insert(node, tid as i32)
         tid as i32
@@ -26979,9 +26993,13 @@ impl Sema:
         if has_expected_type != 0 and expected_expr_type != 0:
             let demand = resolve_alias(expected_expr_type) as i32
             var record = demand
+            // The wider literal is a real source. Type its requested
+            // fields under demand and evaluate every initializer once.
+            if type_is_shape(demand) and ast.get_data2(node as NodeId) > type_reflection_field_count(demand):
+                return infer_shape_literal(node, demand)
             if type_is_distinct(demand):
                 let inner = distinct_underlying(demand)
-                if not type_is_shape(inner): return infer_shape_literal(node)
+                if not type_is_shape(inner): return infer_shape_literal(node, 0)
                 record = resolve_alias(inner as TypeId) as i32
             if get_type_kind(record as TypeId) == TypeKind.TY_STRUCT or (get_type_kind(record as TypeId) == TypeKind.TY_GENERIC_INST and generic_inst_template_tid(record) != 0 and get_type_kind(generic_inst_template_tid(record) as TypeId) == TypeKind.TY_STRUCT):
                 let checked = check_record_literal(node, get_type_d0(record as TypeId), record)
@@ -26989,7 +27007,7 @@ impl Sema:
                     typed_expr_types.insert(node, demand)
                     return demand
                 return checked
-        infer_shape_literal(node)
+        infer_shape_literal(node, 0)
 
     mut fn check_record_literal(node: i32, written_name: i32, target: i32) -> i32:
         var name = written_name
@@ -35293,6 +35311,74 @@ impl Sema:
         ceremony_demanded_news.insert(node, 1)
         ceremony_let_paths.insert(node, ceremony_node_path(node))
 
+    // §4.3e. Width is a conversion at a known demand, never a
+    // compatibility or unification rule. Keep the source's exact type
+    // and the projection together, keyed by body specialization.
+    mut fn width_at_demand(node: i32, expected: TypeId, actual: TypeId) -> TypeId:
+        if shape_tids.len() == 0 or node <= 0 or actual == 0 or expected == 0 or expected == actual: return actual
+        let dst = resolve_alias(expected) as i32
+        if not type_is_shape(dst): return actual
+        let src = resolve_alias(actual) as i32
+        if src == dst or types_identical(src, dst) or type_has_unresolved_parts(dst) != 0: return actual
+        let leaf = contextual_copy_value_leaf(node)
+        if leaf <= 0: return actual
+        if type_is_distinct(src):
+            emit_error(f"width cannot remove the distinct identity of `{type_name(src)}`", leaf)
+            return actual
+        let kind = get_type_kind(src as TypeId)
+        if kind == TypeKind.TY_REF or cast_operand_is_borrowed_place(leaf):
+            emit_error("a borrowed record cannot supply a shape by width", leaf)
+            return actual
+        if kind != TypeKind.TY_STRUCT and kind != TypeKind.TY_GENERIC_INST: return actual
+        if type_has_unresolved_parts(src) != 0 or can_d139_carrier_convert(dst, src, 0): return actual
+        var take = false
+        for i in 0..type_reflection_field_count(dst):
+            let sym = type_reflection_field_name(dst, i)
+            let index = struct_field_decl_index(src, sym)
+            if index < 0: return actual
+            let have = type_reflection_field_type(src, index)
+            let want = type_reflection_field_type(dst, i)
+            if have == 0 or not types_identical(have, want):
+                if type_is_shape(want):
+                    emit_error(f"width does not apply inside field `{pool_resolve(sym)}`", leaf)
+                return actual
+            check_field_visible(src, sym, leaf)
+            if is_copy(have as TypeId) == 0 or type_has_drop_impl(have): take = true
+        if type_has_drop_impl(src):
+            emit_error(f"width cannot bypass the destructor of `{type_name(src)}`", leaf)
+            return actual
+        if take:
+            var omitted = 0
+            var fields = ""
+            for i in 0..type_reflection_field_count(src):
+                let sym = type_reflection_field_name(src, i)
+                let ty = type_reflection_field_type(src, i)
+                if struct_field_decl_index(dst, sym) < 0 and (is_copy(ty as TypeId) == 0 or type_has_drop_impl(ty)) and omitted == 0: omitted = sym
+                if i > 0: fields = fields ++ ", "
+                fields = fields ++ pool_resolve(sym)
+            if omitted != 0:
+                let expr = render_expr(ast, pool, leaf as NodeId, 0)
+                emit_error_with_help(f"width would destroy resource `{pool_resolve(omitted)}`", leaf, "destructure explicitly: let { " ++ fields ++ " } = " ++ expr)
+                return actual
+        let context_sig = current_contextual_sig_idx
+        let key = sema_pair_key(context_sig, leaf)
+        let adjustment = ContextualCopyAdjustment {
+            context_sig, source_node: leaf, exact_source_type: src, owned_value_type: src,
+            target_type: dst, post_copy_type: dst, width: true, decompose: take,
+        }
+        if contextual_copy_adjustment_indices.contains(key):
+            let index = contextual_copy_adjustment_indices.get(key).unwrap()
+            let prior = contextual_copy_adjustments[index]
+            if prior.width and prior.exact_source_type == src and prior.target_type == dst: return expected
+            if int_local_rechecking == 0:
+                emit_error("conflicting record demands for one expression", leaf)
+                return actual
+            contextual_copy_adjustments[index] = adjustment
+        else:
+            contextual_copy_adjustment_indices.insert(key, contextual_copy_adjustments.len())
+            contextual_copy_adjustments.push(adjustment)
+        expected
+
     mut fn check_expr_with_expected(node: i32, expected: TypeId) -> TypeId:
         let saved_expected = expected_expr_type
         let saved_has = has_expected_type
@@ -35326,6 +35412,7 @@ impl Sema:
         // an error at the second.
         note_literal_demand(node, expected as i32, node)
         if note_shape_field_demand(node, expected as i32, out as i32): out = expected
+        out = width_at_demand(node, expected, out)
         note_demanded_empty_new(node, expected, out)
         stmt_pos_depth = saved_stmt_depth
         match_in_stmt_pos = saved_match_stmt
@@ -35886,7 +35973,7 @@ impl Sema:
         let lit = ast.get_data1(decl as NodeId)
         if lit <= 0 or ast.kind(lit as NodeId) != NodeKind.NK_STRUCT_LIT or ast.get_data0(lit as NodeId) != 0: return false
         let count = ast.get_data2(lit as NodeId)
-        if not projected and count != type_reflection_field_count(expected): return false
+        if not projected and count < type_reflection_field_count(expected): return false
         let start = ast.get_data1(lit as NodeId)
         var changed = false
         for i in 0..count:
@@ -35894,6 +35981,7 @@ impl Sema:
             if projected and sym != ast.get_data1(node as NodeId): continue
             let value = ast.get_extra(start + i * 2 + 1)
             let want = if projected: expected else: struct_field_type(expected, sym)
+            if not projected and want == 0: continue
             let have = if projected: actual else: struct_field_type(actual, sym)
             if want == 0 or have == 0: return false
             if not expr_is_untyped_literal_arith(value) or not is_plain_numeric_type(want):
@@ -49258,6 +49346,9 @@ impl Sema:
     mut fn mark_moved_if_consumed(node: i32):
         if node == 0:
             return
+        if shape_tids.len() != 0 and has_contextual_copy_adjustment(node):
+            let adjustment = contextual_copy_adjustment(node)
+            if adjustment.width and not adjustment.decompose: return
         let kind = ast.kind(node as NodeId)
         // D172 (§3.8a): a `mut` parameter is a mode, not a value; consuming
         // it would move out of the caller's place.
