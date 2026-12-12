@@ -3735,9 +3735,117 @@ impl Sema:
                             // No update_module_context here: this decl may be
                             // reached callee-first from inside another body,
                             // and the context is not restored on this path.
-                            check_template_unsafe_calls(decl, fn_name_str)
+                            check_template_declaration(decl, fn_name_str)
                     else:
-                        check_template_unsafe_calls(decl, "")
+                        check_template_declaration(decl, "")
+
+    // §11.2. The caller supplies the layout, never a larger member set.
+    // Only the parser knows whether a shape bound was written implicitly.
+    fn template_shape_params(meta: isize) -> HashMap[i32, i32, Minted]:
+        let shapes = sema_new_map_i32_i32()
+        if meta < 0: return shapes
+        let params = ast.fn_meta_param_start(meta)
+        for pi in 0..ast.fn_meta_param_count(meta):
+            if (ast.fn_param_flags(params, pi) & FN_PARAM_FLAG_SHAPE) == 0: continue
+            var ty = ast.fn_param_type(params, pi) as NodeId
+            if ast.kind(ty) == NodeKind.NK_TYPE_REF: ty = ast.get_data0(ty) as NodeId
+            let param = ast.get_data0(ty)
+            var pos = ast.fn_meta_tp_start(meta)
+            for _ in 0..ast.fn_meta_tp_count(meta):
+                if ast.get_extra(pos) == param:
+                    let args = ast.type_bound_arg_nodes(ast.find_type_bound_args(pos + 2))
+                    shapes.insert(ast.fn_param_name(params, pi), args[0])
+                    break
+                pos += ast.get_extra(pos + 1) + 2
+        shapes
+
+    fn template_contains(outer: i32, inner: i32) -> bool:
+        ast.get_start(outer as NodeId) <= ast.get_start(inner as NodeId) and ast.get_end(inner as NodeId) <= ast.get_end(outer as NodeId)
+
+    // Track the receiver through local bindings and joins. An index or
+    // iteration selects one level of an aggregate. A field selection ends
+    // the search: p.address.city is a use of address on p and city on
+    // its field, never a request for city on p.
+    mut fn check_template_receiver(site: NodeId, expr: i32, shapes: &HashMap[i32, i32, Minted], scopes: &List[i32], bind_syms: &List[i32], bind_nodes: &List[i32], nested_syms: &List[i32], nested_scopes: &List[i32]):
+        let work = [(expr, 0i32)]
+        let visited = sema_new_map_i64_i32()
+        while work.len() > 0:
+            let (next, depth) = work.pop().unwrap()
+            let source = contextual_copy_value_leaf(next)
+            if source <= 0: continue
+            let key = sema_pair_key(source, depth)
+            if visited.contains(key): continue
+            visited.insert(key, 1)
+            let node = source as NodeId
+            let kind = ast.kind(node)
+            if kind == NodeKind.NK_UNARY and (ast.get_data0(node) == UnaryOp.UOP_REF or ast.get_data0(node) == UnaryOp.UOP_DEREF):
+                work.push((ast.get_data1(node), depth))
+                continue
+            if kind == NodeKind.NK_IF_EXPR:
+                work.push((ast.get_data1(node), depth))
+                work.push((ast.get_data2(node), depth))
+                continue
+            if kind == NodeKind.NK_MATCH:
+                for i in 0..ast.get_data2(node):
+                    let arm = ast.get_extra(ast.get_data1(node) + i) as NodeId
+                    work.push((ast.get_data1(arm), depth))
+                continue
+            if kind == NodeKind.NK_INDEX:
+                work.push((ast.get_data0(node), depth + 1))
+                continue
+            if kind == NodeKind.NK_ARRAY_LIT and depth > 0:
+                for i in 0..ast.get_data1(node):
+                    work.push((ast.get_extra(ast.get_data0(node) + i), depth - 1))
+                continue
+            if kind != NodeKind.NK_IDENT: continue
+            let sym = ast.get_data0(node)
+            var nested = false
+            for (i, name) in nested_syms.enumerate():
+                if name != sym: continue
+                let enclosing = nested_scopes[i] as NodeId
+                if ast.kind(enclosing) == NodeKind.NK_FOR:
+                    if not template_contains(ast.get_data2(enclosing), source): continue
+                    work.push((ast.get_data1(enclosing), depth + 1))
+                else if not template_contains(enclosing as i32, source): continue
+                nested = true
+                break
+            if nested: continue
+            var binding = 0
+            for (i, name) in bind_syms.enumerate():
+                let b = bind_nodes[i]
+                if name != sym or b >= source or b <= binding: continue
+                var visible = true
+                for block in scopes:
+                    if template_contains(block, b) and not template_contains(block, source):
+                        visible = false
+                        break
+                if visible: binding = b
+            if binding == 0:
+                if depth == 0:
+                    if let Some(shape) = shapes.get(sym): check_template_projection(shape, site)
+            else if ast.kind(binding as NodeId) == NodeKind.NK_LET_BINDING:
+                work.push((ast.get_data1(binding as NodeId), depth))
+
+    mut fn check_template_member(shape: i32, field: i32, node: i32):
+        if product_field_names(shape).contains(field): return
+        let written = render_type_expr(ast, pool, shape as NodeId)
+        emit_error(f"member `{pool_resolve(field)}` is outside the parameter's shape. To use other members, name the type parameter `[T: {written}]`", node)
+
+    mut fn check_template_projection(shape: i32, node: NodeId):
+        let kind = ast.kind(node)
+        if kind == NodeKind.NK_FIELD_ACCESS:
+            check_template_member(shape, ast.get_data1(node), node as i32)
+        else if kind == NodeKind.NK_MATCH:
+            for i in 0..ast.get_data2(node):
+                let arm = ast.get_extra(ast.get_data1(node) + i)
+                check_template_projection(shape, ast.get_data0(arm as NodeId) as NodeId)
+        else if kind == NodeKind.NK_LET_ELSE:
+            let head = ast.get_data0(node) as NodeId
+            check_template_projection(shape, ast.get_data0(head) as NodeId)
+        else if kind == NodeKind.NK_PAT_STRUCT or kind == NodeKind.NK_RECORD_UPDATE:
+            let start = ast.get_data1(node) + (kind == NodeKind.NK_PAT_STRUCT) as i32
+            for i in 0..ast.get_data2(node):
+                check_template_member(shape, ast.get_extra(start + 2 * i), node as i32)
 
     // #2235: whether a call needs an unsafe context is a property of the
     // spelling, not of `T`, so a generic template body is checked for it
@@ -3748,10 +3856,13 @@ impl Sema:
     // by an identifier, and the owner's own method through `self.m(...)`;
     // a call that depends on `T` waits for the instantiation. An `unsafe fn`
     // template is its own context.
-    mut fn check_template_unsafe_calls(decl: i32, owner_dotted: &str):
-        if fn_decl_is_unsafe(decl): return
+    mut fn check_template_declaration(decl: i32, owner_dotted: &str):
         let body = ast.get_data1(decl as NodeId)
         if body == 0: return
+        let meta = ast.find_fn_meta(decl as NodeId)
+        let shapes = template_shape_params(meta)
+        let check_calls = not fn_decl_is_unsafe(decl)
+        if not check_calls and shapes.len() == 0: return
         let body_start = ast.get_start(body as NodeId)
         let body_end = ast.get_end(body as NodeId)
         let body_file = ast.file(decl as NodeId)
@@ -3795,10 +3906,19 @@ impl Sema:
                 for pi in 0..ast.get_data2(n as NodeId):
                     closure_param_syms.push(ast.get_extra(cp_start + pi * 2))
                     closure_param_nodes.push(n)
-        let meta = ast.find_fn_meta(decl as NodeId)
+            else if shapes.len() > 0 and kind == NodeKind.NK_FOR and not ast.for_binding_is_pattern(n as NodeId):
+                closure_param_syms.push(ast.get_data0(n as NodeId))
+                closure_param_nodes.push(n)
         for n in 1..ast.node_count():
-            if ast.kind(n as NodeId) != NodeKind.NK_CALL or ast.file(n as NodeId) != body_file: continue
+            let kind = ast.kind(n as NodeId)
+            let projection = shapes.len() > 0 and (kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_LET_ELSE or kind == NodeKind.NK_RECORD_UPDATE or kind == NodeKind.NK_MATCH)
+            if not projection and (not check_calls or kind != NodeKind.NK_CALL): continue
+            if ast.file(n as NodeId) != body_file: continue
             if ast.get_start(n as NodeId) < body_start or ast.get_end(n as NodeId) > body_end: continue
+            if projection:
+                let expr = if kind == NodeKind.NK_LET_ELSE: ast.get_data1(n as NodeId) else: ast.get_data0(n as NodeId)
+                check_template_receiver(n as NodeId, expr, shapes, scopes, bind_syms, bind_nodes, closure_param_syms, closure_param_nodes)
+                continue
             let callee = ast.get_data0(n as NodeId)
             var target: i32 = 0
             if ast.kind(callee as NodeId) == NodeKind.NK_IDENT:
@@ -3812,6 +3932,7 @@ impl Sema:
                 for (ci, csym) in closure_param_syms.enumerate():
                     if shadowed or csym != sym: continue
                     let cn = closure_param_nodes[ci]
+                    if ast.kind(cn as NodeId) == NodeKind.NK_FOR: continue
                     if ast.get_start(cn as NodeId) <= ast.get_start(n as NodeId) and ast.get_end(n as NodeId) <= ast.get_end(cn as NodeId):
                         shadowed = true
                 // A local: rt_core.with's `let release = transmute(...)` or
@@ -6753,7 +6874,7 @@ impl Sema:
             // instantiation; its body is checked then (check_fn_body_concrete).
             // #2235: what needs an unsafe context is decided by the spelling,
             // so that much is checked here, once.
-            check_template_unsafe_calls(node, with_str_clone_ref(pool_resolve(fn_name)))
+            check_template_declaration(node, with_str_clone_ref(pool_resolve(fn_name)))
             return
         // §16.4 union last-written tracking is per-function-body.
         union_last_written = sema_new_map_i32_i32()
