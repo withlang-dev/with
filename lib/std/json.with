@@ -116,25 +116,15 @@ fn json_same_float(s: &str, value: f64, narrow: bool) -> bool:
     let parsed: Option[f64] = s.parse()
     parsed == Some(value)
 
-// Powers of two can round from twice as far above as below. When the
-// nearest grid point misses below, also try its upper neighbor. Scientific
-// notation keeps the grid spacing explicit even at a decade boundary.
+// A dynamic Float must reproduce the emitted decimal at its own
+// precision. Near a power of two a farther point can round to the same
+// float even though the nearest decimal misses. That point would read
+// back as Exact, so the writer tries a finer precision instead.
 fn json_grid_point(x: f64, precision: i32, narrow: bool) -> str:
     let near = with_fmt_f64_spec(x, 0, 0, precision, 103)
-    if json_same_float(near, x, narrow): return near
-    let bits = unsafe { transmute[u64](x) }
-    if (bits & 0xfffffffffffff) != 0: return ""
-    let scientific = with_fmt_f64_spec(x, 0, 0, precision - 1, 101)
-    let split = scientific.find("e")
-    let significant = scientific.slice(0, split).replace(".", "")
-    let digits: i64 = significant.parse().unwrap()
-    let e: i32 = scientific.slice(split + 1, scientific.len()).parse().unwrap()
-    let next = if digits < 0: digits - 1 else: digits + 1
-    let other = f"{next}e{e + 1 - precision}"
-    if json_same_float(other, x, narrow): other else: ""
+    if json_same_float(near, x, narrow): near else: ""
 
-// One grid per significant-digit count. Pick the shortest round trip,
-// nearest decimal, ties to even. Preserve the float kind on the wire.
+// Choose a nearest decimal that round trips. Preserve the float kind.
 fn json_float_text(value: f64, narrow: bool) -> str:
     if value == 0.0: return if 1.0 / value < 0.0: "-0.0" else: "0.0"
     var lo: i32 = 1
@@ -144,40 +134,44 @@ fn json_float_text(value: f64, narrow: bool) -> str:
         if json_grid_point(value, mid, narrow).len() == 0: lo = mid + 1
         else: hi = mid
     let text = json_grid_point(value, lo, narrow)
-    if text.contains(".") or text.contains("e"): text else: text ++ ".0"
+    if text.contains(".") or text.contains("e"): return text
+    // A fraction would add an eighteenth significant digit.
+    if text.len() - (text.starts_with("-") as isize) == 17: text ++ "e0" else: text ++ ".0"
 
-fn json_lossless_float(s: &str, x: f64, narrow: bool) -> bool:
-    // In the normal range every decimal with at most 15 (binary32: 6)
-    // significant digits round trips. Outside that range only two grids
-    // matter. Every shorter decimal also lies on the next shorter grid.
-    let limit = if narrow: 6 else: 15
-    let normal = if narrow: 1.1754943508222875e-38 else: 2.2250738585072014e-308
+// §15.9. Decimal to binary64 and back at the token's own precision.
+// At most 15 significant digits always survive in the normal range.
+fn json_reproduces_decimal(s: &str, x: f64) -> bool:
     var digits: i32 = 0
-    var trailing: i32 = 0
     for c in s.bytes():
         if c == 'e' or c == 'E': break
-        if not json_digit(c): continue
-        if c == '0':
-            if digits != 0: trailing += 1
-        else:
-            digits += trailing + 1
-            trailing = 0
+        if not json_digit(c) or (digits == 0 and c == '0'): continue
+        digits += 1
+        if digits > 17: return false
     if digits == 0: return x == 0.0
-    if x == 0.0 or digits > (if narrow: 9 else: 17): return false
-    if digits <= limit and x.abs() >= normal: return true
-    if digits > 1 and json_grid_point(x, digits - 1, narrow).len() != 0: return false
-    let nearest = json_grid_point(x, digits, narrow)
-    nearest == s or (nearest.len() != 0 and json_decimal_key(s) == json_decimal_key(nearest))
+    if x == 0.0: return false
+    if digits <= 15 and x.abs() >= 2.2250738585072014e-308: return true
+    let nearest = with_fmt_f64_spec(x, 0, 0, digits, 103)
+    nearest == s or json_decimal_key(s) == json_decimal_key(nearest)
+
+fn json_integer_token(s: &str) -> bool:
+    not s.contains(".") and not s.contains("e") and not s.contains("E")
+
+// A validated integer token has a unique spelling, including its sign.
+// At the first gap and above, compare the complete integer, even beyond
+// u128. The parsed f32 is widened exactly for formatting only.
+fn json_float_accepts(s: &str, x: f64, narrow: bool) -> bool:
+    let boundary = if narrow: 16777216.0 else: 9007199254740992.0
+    x.abs() < boundary or not json_integer_token(s) or with_fmt_f64_spec(x, 0, 0, 0, 102) == s
 
 fn json_read_number(text: &str) -> Json:
-    if not text.contains(".") and not text.contains("e") and not text.contains("E"):
+    if json_integer_token(text):
         if text != "-0":
             let integer: Option[i64] = text.parse()
             if let Some(i) = integer: return Json.Int(i)
     else:
         let decimal: Option[f64] = text.parse()
         if let Some(x) = decimal:
-            if json_lossless_float(text, x, false): return Json.Float(x)
+            if json_reproduces_decimal(text, x): return Json.Float(x)
     Json.Exact(ExactNumber { text })
 
 pub fn ExactNumber.new(text: &str) -> Result[ExactNumber, JsonError]:
@@ -765,8 +759,9 @@ impl JsonView:
         let raw = self.raw()
         let parsed: Option[f64] = raw.parse()
         if let Some(x) = parsed:
-            if json_lossless_float(raw, x, false): return Ok(x)
-        Err(JsonError.InvalidValue("cannot represent number as f64 without loss", self.path()))
+            if json_float_accepts(raw, x, false): return Ok(x)
+            return Err(JsonError.InvalidValue("integer is not exactly representable as f64", self.path()))
+        Err(JsonError.InvalidValue("number overflows f64", self.path()))
 
     pub fn compact() -> str:
         if self.index < 0: return "null"
@@ -1005,8 +1000,9 @@ impl Deserialize for f32:
         let raw = input.raw()
         let parsed: Option[f32] = raw.parse()
         if let Some(x) = parsed:
-            if json_lossless_float(raw, x as f64, true): return Ok(x)
-        Err(JsonError.InvalidValue("cannot represent number as f32 without loss", input.path()))
+            if json_float_accepts(raw, x as f64, true): return Ok(x)
+            return Err(JsonError.InvalidValue("integer is not exactly representable as f32", input.path()))
+        Err(JsonError.InvalidValue("number overflows f32", input.path()))
 
 fn json_integer[T: Parse](input: JsonView) -> Result[T, JsonError]:
     if input.kind_name() != "number": return Err(input.mismatch("integer"))
