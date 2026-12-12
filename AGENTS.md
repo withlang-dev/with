@@ -7,7 +7,7 @@ small mistakes corrupt the stage chain, so strict discipline is required.
 
 ## Mission
 
-(Summary only; the 13 Laws and their tests live in `docs/mission.md`. Never write a Mission fit section from this summary.)
+(Summary only. The 14 Laws and their tests live in `docs/mission.md`. Never write a Mission fit section from this summary.)
 
 With is an ergonomics-first systems language: close to the machine, native by
 default, exactly as safe as Rust, built to remove the suffering. Every
@@ -18,6 +18,9 @@ when two remain, the programmer spells the choice, and that spelling is a
 guardrail. Defaults pick representations, never meanings. C interop is
 first-class: raw C stays explicit, modeled C becomes humane, and the programmer
 never has to become the build system.
+
+Implicit work preserves every guarantee the operation leaves intact.
+For each observable change, identify where the program authorized it (Law 14).
 
 Named for the `with` scope: a resource lives in its scope and is released when
 the scope ends. Memory is the first resource, proven the same way safety is.
