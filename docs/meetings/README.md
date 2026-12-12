@@ -12,7 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
-- [D284 — Shapes, width and lossless JSON (ruled, specification wording in review)](2026-12-11-D284-structural-types.md)
+- [D284 — Shapes, width and lossless JSON (ruled, v7.108 blessed)](2026-12-11-D284-structural-types.md)
 
 - [D283 — Law 14 limits implicit work to changes the program authorizes (ruled)](2026-12-11-D283-implicit-work.md)
 

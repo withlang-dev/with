@@ -710,6 +710,8 @@ floats and propagate nested failures without returning partial text.
    `Float` zeros. Both `0.1` and `0.10000000000000001` become the same
    `Float`. All other decimals become `Exact`, including
    `1.0000000000000001` and `1.234567890123456789012345`.
+   A decimal with more than 17 significant digits is `Exact` even
+   when its value is exactly representable in binary64.
 3. Writers preserve value, kind and negative zero. A float's spelling
    includes a fraction or exponent. Different kinds compare unequal.
    Within `Exact`, equal mathematical values normalize, compare and hash
