@@ -1,0 +1,19 @@
+//! expect-stdout: ok
+use std.json
+fn main:
+    for s in ["0.1", "0.10000000000000001", "1.0000000000000001e-1", "0.010000000000000001e1"]:
+        let n = from_json[Json](s).unwrap()
+        assert(n == Json.Float(0.1))
+        assert(ExactNumber.new(s).is_err())
+        assert(from_json[Json](to_json(n).unwrap()).unwrap() == n)
+    for s in ["1.0000000000000001", "1.234567890123456789012345", "0.1000000000000000055511151"]:
+        let n = from_json[Json](s).unwrap()
+        assert(n == Json.Exact(ExactNumber.new(s).unwrap()))
+        assert(from_json[Json](to_json_pretty(n, 2).unwrap()).unwrap() == n)
+    // The shorter neighboring decimal for this power of two rounds
+    // back to it, but is not the nearest at that precision.
+    for value in [7.120236347223045e-307, 10000000000000002.0, -10000000000000002.0]:
+        let n = Json.Float(value)
+        assert(from_json[Json](to_json(n).unwrap()).unwrap() == n)
+        assert(from_json[Json](to_json_pretty(n, 2).unwrap()).unwrap() == n)
+    print("ok")
