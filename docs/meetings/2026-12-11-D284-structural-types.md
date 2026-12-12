@@ -2,8 +2,8 @@
 
 **Ruled by Eric, 2026-12-10 and 2026-12-11.** Laws 1, 2, 4, 5, 6, 7, 10
 and 14. The [proposal](../proposals/017-structural-types.md) records
-the original eighteen rulings and six modifications. The language and
-library are pending implementation. The draft words require review.
+the original eighteen rulings and six modifications. Eric blessed the
+v7.108 wording on 2026-12-12.
 
 An alias names existing data. A declaration or `distinct` introduces
 identity. Demand can give a literal its identity (D153), but a conversion
@@ -46,3 +46,11 @@ value at the token's precision. The [typed reads brief](../proposals/017-structu
 was ruled A with an exception. Integer tokens must survive exactly,
 including at float targets. A fraction or exponent authorizes direct
 rounding to the requested float width. Overflow to infinity is an error.
+
+**Final review, 2026-12-12.** Only a named type parameter allows the
+body to use other visible members. An implicit shape parameter is
+specialized for layout, but exposes only the named fields. Access to
+another member is refused at declaration, with the explicit bound as
+the remedy. The guidance on optional bounds remains in §11.2. A decimal
+of more than 17 significant digits is Exact even for a value such as
+`1.00000000000000000` that binary64 represents exactly.
