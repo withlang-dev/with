@@ -1,0 +1,3 @@
+//! expect-check-fail: a tuple has no inherent methods or custom destructor
+impl Drop for (str, str):
+    move fn drop(): print("bad")

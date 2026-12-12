@@ -1,0 +1,5 @@
+//! expect-check-fail: remove the `=`
+use coherence.foreign_mod
+type Coord = { v: i32 }
+impl ForeignTrait for Coord:
+    fn describe() -> i32: self.v

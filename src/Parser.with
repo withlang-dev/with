@@ -3515,6 +3515,17 @@ impl Parser:
         intern.intern(prefix ++ base_str) as i32
 
     mut fn parse_impl_target_after_for() -> (i32, NodeId):
+        if peek() == TokenKind.TK_L_PAREN or peek() == TokenKind.TK_L_BRACE:
+            // Give Self and the receiver the ordinary alias path. The
+            // unspellable name is private and never the method lookup key.
+            let start = current_start()
+            let target = parse_type_expr()
+            let sym = intern.intern(f"$product{target as i32}") as i32
+            let extra = pool.extra_len()
+            pool.add_extra(target)
+            let alias = add_type_decl_node(start, sym, extra, pack_type_decl_kind(TypeDeclKind.Alias, 0), Visibility.Private, 0, 0)
+            pool.add_decl(alias)
+            return (sym, target)
         if peek() == TokenKind.TK_AMPERSAND:
             let tn = parse_type_expr()
             let sym = synthesize_impl_view_owner_sym(tn)
@@ -3555,11 +3566,12 @@ impl Parser:
         var trait_arg_extra_start: i32 = 0
         var trait_arg_count: isize = 0
 
-        if peek() == TokenKind.TK_AMPERSAND:
+        if peek() == TokenKind.TK_AMPERSAND or peek() == TokenKind.TK_L_PAREN or peek() == TokenKind.TK_L_BRACE:
+            let view = peek() == TokenKind.TK_AMPERSAND
             let (vname, vnode) = parse_impl_target_after_for()
             type_name = vname
             target_type_node = vnode
-            if is_extend == 0:
+            if view and is_extend == 0:
                 emit_error("inherent impl blocks for view types '&T' are not permitted; declare a non-move 'fn' on 'T' or use 'impl Trait for &T'")
         else:
             let first_name = expect_ident()

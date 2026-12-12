@@ -1,0 +1,4 @@
+extend (i32, i32):
+    pub fn sum(): self.0 + self.1
+extend { x: i32, y: i32 }:
+    pub fn total(): self.x + self.y

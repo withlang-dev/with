@@ -1,0 +1,4 @@
+//! expect-check-fail: names private type 'Secret'
+type Secret { value: i32 }
+extend { secret: Secret }:
+    pub fn value(): self.secret.value

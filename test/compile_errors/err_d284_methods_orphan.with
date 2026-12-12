@@ -1,0 +1,5 @@
+//! expect-check-fail: orphan rule violation
+use coherence.foreign_mod
+type Pair = (i32, i32)
+impl ForeignTrait for Pair:
+    fn describe() -> i32: self.0

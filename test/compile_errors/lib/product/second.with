@@ -1,0 +1,3 @@
+pub type Coord = { y: i32, x: i32 }
+extend Coord:
+    pub fn total(): self.y + self.x
