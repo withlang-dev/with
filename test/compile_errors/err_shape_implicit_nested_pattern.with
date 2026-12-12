@@ -1,0 +1,4 @@
+//! expect-check-fail: member `age` is outside the parameter's shape
+fn greet(p: &{ name: str }):
+    let ({ age, .. }, n) = (p, 1)
+    print(age)

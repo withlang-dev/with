@@ -1,0 +1,4 @@
+//! expect-check-fail: name the type parameter `[T: { name: str }]`
+fn greet(p: &{ name: str }):
+    let (person, n) = (p, 1)
+    print(person.age)

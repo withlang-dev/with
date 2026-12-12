@@ -1,0 +1,5 @@
+//! expect-check-fail: member `age` is outside the parameter's shape
+fn greet(p: &{ name: str }):
+    let rows = [{ person: (1, p) }]
+    let { person: pair } = rows[0]
+    print(pair.1.age)

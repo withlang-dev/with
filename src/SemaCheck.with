@@ -3787,40 +3787,107 @@ impl Sema:
     fn template_contains(outer: i32, inner: i32) -> bool:
         ast.get_start(outer as NodeId) <= ast.get_start(inner as NodeId) and ast.get_end(inner as NodeId) <= ast.get_end(outer as NodeId)
 
-    // Track the receiver through local bindings and joins. An index or
-    // iteration selects one level of an aggregate. A field selection ends
-    // the search: p.address.city is a use of address on p and city on
-    // its field, never a request for city on p.
-    mut fn check_template_receiver(site: NodeId, expr: i32, shapes: &HashMap[i32, i32, Minted], scopes: &List[i32], bind_syms: &List[i32], bind_nodes: &List[i32], nested_syms: &List[i32], nested_scopes: &List[i32]):
-        let work = [(expr, 0i32)]
+    // A pattern binding selects a path from its subject. Each link is
+    // (parent, selector): a field symbol, -(tuple index + 1), or zero
+    // for an element. A root (-1, subject) ends the chain.
+    fn template_path_link(mut paths: List[(i32, i32)], parent: i32, selector: i32) -> i32:
+        let index = paths.len32()
+        paths.push((parent, selector))
+        index
+
+    fn template_pattern_paths(pat: i32, path: i32, mut paths: List[(i32, i32)], mut bindings: HashMap[i64, i32, Minted]):
+        let node = pat as NodeId
+        let kind = ast.kind(node)
+        let first = ast.get_data0(node)
+        if kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_TYPED_BIND or kind == NodeKind.NK_PAT_AT_BINDING:
+            bindings.insert(sema_pair_key(pat, first), path)
+            if kind == NodeKind.NK_PAT_AT_BINDING:
+                template_pattern_paths(ast.get_data1(node), path, paths, bindings)
+        else if kind == NodeKind.NK_PAT_TUPLE or kind == NodeKind.NK_PAT_SLICE:
+            for i in 0..ast.get_data1(node):
+                let child = template_path_link(paths, path, if kind == NodeKind.NK_PAT_TUPLE: -1 - i else: 0)
+                template_pattern_paths(ast.get_extra(first + i), child, paths, bindings)
+        else if kind == NodeKind.NK_PAT_STRUCT:
+            // The pattern itself reads fields, even if no name it binds
+            // is used. Follow it to the same subject as its bindings.
+            bindings.insert(sema_pair_key(pat, 0), path)
+            for i in 0..ast.get_data2(node):
+                let field = ast.get_data1(node) + 1 + 2 * i
+                let sym = ast.get_extra(field)
+                let sub = ast.get_extra(field + 1)
+                let child = template_path_link(paths, path, sym)
+                if sub == 0: bindings.insert(sema_pair_key(pat, sym), child)
+                else: template_pattern_paths(sub, child, paths, bindings)
+
+    fn template_pattern_source(origin: i32, tail: i32, paths: &List[(i32, i32)], mut steps: List[(i32, i32)]) -> (i32, i32):
+        var cursor = origin
+        var projection = tail
+        while paths[cursor].0 >= 0:
+            projection = template_path_link(steps, projection, paths[cursor].1)
+            cursor = paths[cursor].0
+        (paths[cursor].1, projection)
+
+    // Walk from a member's receiver back to its parameter. Push a
+    // selector at an access, pop it at the matching constructor. Thus
+    // { person: p }.person.age checks age on p, while p.person.age
+    // checks only person on p. Sibling fields never share restrictions.
+    mut fn check_template_receiver(site: NodeId, expr: i32, shapes: &HashMap[i32, i32, Minted], scopes: &List[i32], bind_syms: &List[i32], bind_nodes: &List[i32], nested_syms: &List[i32], nested_scopes: &List[i32], paths: &List[(i32, i32)], bindings: &HashMap[i64, i32, Minted]):
+        var steps = [(0i32, 0i32)]
+        var initial = (expr, 0i32)
+        if ast.kind(site) == NodeKind.NK_PAT_STRUCT:
+            let origin = bindings.get(sema_pair_key(site, 0)) ?? -1
+            if origin < 0: return
+            initial = template_pattern_source(origin, 0, paths, steps)
+        let work = [initial]
         let visited = sema_new_map_i64_i32()
         while work.len() > 0:
-            let (next, depth) = work.pop().unwrap()
+            let (next, path) = work.pop().unwrap()
             let source = contextual_copy_value_leaf(next)
             if source <= 0: continue
-            let key = sema_pair_key(source, depth)
+            let key = sema_pair_key(source, path)
             if visited.contains(key): continue
             visited.insert(key, 1)
             let node = source as NodeId
             let kind = ast.kind(node)
             if kind == NodeKind.NK_UNARY and (ast.get_data0(node) == UnaryOp.UOP_REF or ast.get_data0(node) == UnaryOp.UOP_DEREF):
-                work.push((ast.get_data1(node), depth))
+                work.push((ast.get_data1(node), path))
                 continue
             if kind == NodeKind.NK_IF_EXPR:
-                work.push((ast.get_data1(node), depth))
-                work.push((ast.get_data2(node), depth))
+                work.push((ast.get_data1(node), path))
+                work.push((ast.get_data2(node), path))
                 continue
             if kind == NodeKind.NK_MATCH:
                 for i in 0..ast.get_data2(node):
                     let arm = ast.get_extra(ast.get_data1(node) + i) as NodeId
-                    work.push((ast.get_data1(arm), depth))
+                    work.push((ast.get_data1(arm), path))
                 continue
-            if kind == NodeKind.NK_INDEX:
-                work.push((ast.get_data0(node), depth + 1))
+            if kind == NodeKind.NK_INDEX or kind == NodeKind.NK_FIELD_ACCESS:
+                var selector = 0i32
+                if kind == NodeKind.NK_FIELD_ACCESS:
+                    selector = ast.get_data1(node)
+                    let index: Option[i32] = pool_resolve(selector).parse()
+                    if let Some(i) = index: selector = -1 - i
+                work.push((ast.get_data0(node), template_path_link(steps, path, selector)))
                 continue
-            if kind == NodeKind.NK_ARRAY_LIT and depth > 0:
+            let (rest, field) = steps[path]
+            if kind == NodeKind.NK_ARRAY_LIT and path > 0 and field == 0:
                 for i in 0..ast.get_data1(node):
-                    work.push((ast.get_extra(ast.get_data0(node) + i), depth - 1))
+                    work.push((ast.get_extra(ast.get_data0(node) + i), rest))
+                continue
+            if kind == NodeKind.NK_TUPLE and field < 0:
+                let index = -1 - field
+                if index < ast.get_data1(node): work.push((ast.get_extra(ast.get_data0(node) + index), rest))
+                continue
+            if kind == NodeKind.NK_STRUCT_LIT or kind == NodeKind.NK_RECORD_UPDATE:
+                var found = false
+                if field > 0:
+                    for i in 0..ast.get_data2(node):
+                        let pos = ast.get_data1(node) + 2 * i
+                        if ast.get_extra(pos) != field: continue
+                        work.push((ast.get_extra(pos + 1), rest))
+                        found = true
+                        break
+                if not found and kind == NodeKind.NK_RECORD_UPDATE: work.push((ast.get_data0(node), path))
                 continue
             if kind != NodeKind.NK_IDENT: continue
             let sym = ast.get_data0(node)
@@ -3830,7 +3897,7 @@ impl Sema:
                 let enclosing = nested_scopes[i] as NodeId
                 if ast.kind(enclosing) == NodeKind.NK_FOR:
                     if not template_contains(ast.get_data2(enclosing), source): continue
-                    work.push((ast.get_data1(enclosing), depth + 1))
+                    work.push((ast.get_data1(enclosing), template_path_link(steps, path, 0)))
                 else if not template_contains(enclosing as i32, source): continue
                 nested = true
                 break
@@ -3846,10 +3913,14 @@ impl Sema:
                         break
                 if visible: binding = b
             if binding == 0:
-                if depth == 0:
+                if path == 0:
                     if let Some(shape) = shapes.get(sym): check_template_projection(shape, site)
             else if ast.kind(binding as NodeId) == NodeKind.NK_LET_BINDING:
-                work.push((ast.get_data1(binding as NodeId), depth))
+                work.push((ast.get_data1(binding as NodeId), path))
+            else if let Some(origin) = bindings.get(sema_pair_key(binding, sym)):
+                let subject = template_pattern_source(origin, path, paths, steps)
+                // A pattern name is not in scope in its own initializer.
+                if not template_contains(subject.0, source): work.push(subject)
 
     mut fn check_template_member(shape: i32, field: i32, node: i32):
         if product_field_names(shape).contains(field): return
@@ -3860,13 +3931,6 @@ impl Sema:
         let kind = ast.kind(node)
         if kind == NodeKind.NK_FIELD_ACCESS:
             check_template_member(shape, ast.get_data1(node), node as i32)
-        else if kind == NodeKind.NK_MATCH:
-            for i in 0..ast.get_data2(node):
-                let arm = ast.get_extra(ast.get_data1(node) + i)
-                check_template_projection(shape, ast.get_data0(arm as NodeId) as NodeId)
-        else if kind == NodeKind.NK_LET_ELSE:
-            let head = ast.get_data0(node) as NodeId
-            check_template_projection(shape, ast.get_data0(head) as NodeId)
         else if kind == NodeKind.NK_PAT_STRUCT or kind == NodeKind.NK_RECORD_UPDATE:
             let start = ast.get_data1(node) + (kind == NodeKind.NK_PAT_STRUCT) as i32
             for i in 0..ast.get_data2(node):
@@ -3901,10 +3965,28 @@ impl Sema:
         let bind_nodes = []
         let closure_param_syms = []
         let closure_param_nodes = []
+        var paths = []
+        var bindings = sema_new_map_i64_i32()
         for n in 1..ast.node_count():
             if ast.file(n as NodeId) != body_file: continue
             if ast.get_start(n as NodeId) < body_start or ast.get_end(n as NodeId) > body_end: continue
             let kind = ast.kind(n as NodeId)
+            if shapes.len() > 0:
+                let node = n as NodeId
+                if kind == NodeKind.NK_LET_ELSE:
+                    let root = template_path_link(paths, -1, ast.get_data1(node))
+                    template_pattern_paths(ast.let_pattern(n), root, paths, bindings)
+                else if kind == NodeKind.NK_MATCH:
+                    let root = template_path_link(paths, -1, ast.get_data0(node))
+                    for i in 0..ast.get_data2(node):
+                        let arm = ast.get_extra(ast.get_data1(node) + i) as NodeId
+                        template_pattern_paths(ast.get_data0(arm), root, paths, bindings)
+                else if kind == NodeKind.NK_FOR and ast.for_binding_is_pattern(node):
+                    let root = template_path_link(paths, -1, ast.get_data1(node))
+                    let element = template_path_link(paths, root, 0)
+                    template_pattern_paths(ast.get_data0(node), element, paths, bindings)
+                    scopes.push(n)
+                else if kind == NodeKind.NK_MATCH_ARM: scopes.push(n)
             if kind == NodeKind.NK_UNSAFE_BLOCK: blocks.push(n)
             else if kind == NodeKind.NK_BLOCK: scopes.push(n)
             else if kind == NodeKind.NK_LET_BINDING:
@@ -3912,7 +3994,11 @@ impl Sema:
                 bind_nodes.push(n)
             else if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
                 let td_start = ast.get_data0(n as NodeId)
+                let root = if shapes.len() > 0: template_path_link(paths, -1, ast.get_data2(n as NodeId)) else: -1
                 for ti in 0..ast.get_data1(n as NodeId):
+                    if shapes.len() > 0:
+                        let item = template_path_link(paths, root, -1 - ti)
+                        bindings.insert(sema_pair_key(n, ast.get_extra(td_start + ti)), item)
                     bind_syms.push(ast.get_extra(td_start + ti))
                     bind_nodes.push(n)
             else if kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_TYPED_BIND or kind == NodeKind.NK_PAT_AT_BINDING or kind == NodeKind.NK_PAT_REST:
@@ -3936,13 +4022,13 @@ impl Sema:
                 closure_param_nodes.push(n)
         for n in 1..ast.node_count():
             let kind = ast.kind(n as NodeId)
-            let projection = shapes.len() > 0 and (kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_LET_ELSE or kind == NodeKind.NK_RECORD_UPDATE or kind == NodeKind.NK_MATCH)
+            let projection = shapes.len() > 0 and (kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_PAT_STRUCT or kind == NodeKind.NK_RECORD_UPDATE)
             if not projection and (not check_calls or kind != NodeKind.NK_CALL): continue
             if ast.file(n as NodeId) != body_file: continue
             if ast.get_start(n as NodeId) < body_start or ast.get_end(n as NodeId) > body_end: continue
             if projection:
-                let expr = if kind == NodeKind.NK_LET_ELSE: ast.get_data1(n as NodeId) else: ast.get_data0(n as NodeId)
-                check_template_receiver(n as NodeId, expr, shapes, scopes, bind_syms, bind_nodes, closure_param_syms, closure_param_nodes)
+                let expr = ast.get_data0(n as NodeId)
+                check_template_receiver(n as NodeId, expr, shapes, scopes, bind_syms, bind_nodes, closure_param_syms, closure_param_nodes, paths, bindings)
                 continue
             let callee = ast.get_data0(n as NodeId)
             var target: i32 = 0
