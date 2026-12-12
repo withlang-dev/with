@@ -1,0 +1,35 @@
+// Run with 'with run examples/structural-types.with'.
+use std.json
+
+// A public type with a private field opts into reading alone.
+@[derive(Deserialize)]
+pub type Account {
+    @[json(name = "userId")]
+    pub id: i64,
+    pub name: str,
+    token: str,
+}
+
+type Profile = { name: str, id: i64 }
+
+// A view accepts any record with a visible name and borrows it in place.
+fn greeting(user: &{ name: str }): f"Welcome, {user.name}"
+
+// A value parameter selects just these fields. No token leaves this function.
+fn publish(profile: Profile) -> Result[str, JsonError]:
+    to_json(profile)
+
+fn profile_text(text: &str) -> Result[str, JsonError]:
+    let user = from_json_strict[Account](text)?
+    print(greeting(user))
+    let wire = publish(user)?
+    assert(user.token == "private")
+    Ok(wire)
+
+fn main:
+    let input = r#"{"userId":42,"name":"Ada","token":"private"}"#
+    let wire = profile_text(input).unwrap()
+    assert(wire == r#"{"id":42,"name":"Ada"}"#)
+    print(wire)
+    let value = from_json[Json]("9007199254740993.125").unwrap()
+    assert(to_json(value).unwrap() == "9007199254740993.125")

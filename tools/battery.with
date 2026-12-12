@@ -225,8 +225,9 @@ fn take_slot(record: &str) -> str:
 // skipping 'x' (dependency …)` — and the closing survey summary repeats each
 // as `  failed: x`; any of them names the target as soon as it is written.
 fn failed_target(line: &str) -> str:
-    if line.starts_with("error: build.with test target failed: "):
-        return line.slice(35, line.len()).trim().clone()
+    let test_failure = "error: build.with test target failed: "
+    if line.starts_with(test_failure):
+        return line.slice(test_failure.len(), line.len()).trim().clone()
     if line.starts_with("  failed: "):
         return line.slice(10, line.len()).trim().clone()
     let quoted_failure = (line.starts_with("error: ") and line.contains(" target '") and line.contains("' failed")) or line.starts_with("survey: skipping '")

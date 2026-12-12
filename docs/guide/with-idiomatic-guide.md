@@ -170,6 +170,63 @@ let config: ServerConfig = parse(args)
 
 ---
 
+## Choose the fields that cross a boundary
+
+A shape describes fields. Use a view when a function only needs to read
+one of them. It borrows the original record, including when that record
+has other fields.
+
+```with
+fn greeting(user: &{ name: str }): f"Welcome, {user.name}"
+```
+
+Use a shape by value to select the data to pass on. For example, an
+account may have a private token. Publish just its public profile.
+
+```with
+use std.json
+
+type Profile = { name: str, id: i64 }
+fn publish(profile: Profile) -> Result[str, JsonError]:
+    to_json(profile)
+```
+
+Calling `publish(user)` copies the two values. The original account and
+its token remain usable. Selecting a resource consumes the whole source
+and must transfer every resource it contains. Destructure explicitly if
+you want to keep a resource. A borrowed source, conflicting view or
+custom destructor prevents that transfer.
+
+When a declared identity matters, accept the declared type. A literal
+can build it directly. A shape alias introduces no identity. A
+`distinct` wrapper requires an explicit `as` to cross the boundary
+with an existing value.
+
+### Read and write JSON
+
+Use `from_json[Account](text)?` for a known schema. The strict reader
+`from_json_strict[Account](text)?` also rejects unknown and duplicate
+keys. An optional field may be absent or null. Missing required fields
+and wrong kinds carry paths such as `/items/0/price`. A syntax error
+gives the byte offset. The reader accepts up to 128 nested objects and
+arrays and reports the next opening delimiter as an error.
+
+An unpublished value record can be converted automatically when its
+fields support the direction. A public record with a private field
+needs its author's permission. For an account containing a token, use
+`@[derive(Deserialize)]` to allow reading only. See the
+[runnable example](../../examples/structural-types.with) for a renamed
+key and a projection that keeps the token private.
+
+Both `to_json(value)?` and `to_json_pretty(value, 2)?` borrow the value.
+They can fail, for example on a non-finite float. Use `Json` for unknown
+data. `Json.Int(1)` and `Json.Float(1.0)` are different. `Json.Exact`
+keeps numbers that would lose precision or range, and the integer
+spelling `-0`. It supports round trips and equality. Arithmetic needs
+an explicit choice of numeric representation.
+
+---
+
 ## Use `const` for Compile-Time Constants
 
 **Don't use `let` for values known at compile time.**

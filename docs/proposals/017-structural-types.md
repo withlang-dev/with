@@ -1,6 +1,6 @@
 # Anonymous Records and Structural Types
 
-**Status** — v0.17 language track. Layer 0 is on main. Layer 1 supplies draft specification words and contract programs. Shapes and the new JSON API await implementation.
+**Status** — v0.17 language track. Layer 0 is on main. The [implementation stack](https://github.com/withlang-dev/with/pull/3918) includes the draft specification words, contract programs, compiler and library changes and a [runnable example](../../examples/structural-types.with). Review of the words and final verification are pending.
 **Revision** — 2026-12-11. This revision incorporates Eric's six modifications below. The original observations describe the released compiler.
 
 **Checked on v0.16.1 (2026-12-10), by running:**
@@ -524,7 +524,7 @@ For example, `100000000000000000000` is an integer outside `i64`.
 Writing it as `1e20` would preserve the mathematical value but change
 the kind from `Exact` to `Float`. Both writers must keep the integer form.
 
-**Reader cost.** In the [layer 1 measurement](017-structural-types/README.md#reader-cost-before-the-owned-reader-exists), the short-decimal check was within run-to-run variation. With a quarter of the tokens at 16 or 17 significant digits the prototype added 112 ns per number across the document. Repeat on the owned reader in layer 7.
+**Reader cost.** The [integrated reader measurement](017-structural-types/README.md#layer-7-integrated-reader) found a median increase of 5 ns per number on short decimals and 122 ns per number on a document with a quarter of the tokens at 16 or 17 significant digits. The same report includes the extreme-exponent case and the layer 1 baseline.
 
 **Queries.** The decNumber pass-through and refusal before inexact arithmetic or comparison are specified in [the query proposal](017-from-query-expressions.md). The same exact variant carries the widened domain. There is no second owned JSON type.
 

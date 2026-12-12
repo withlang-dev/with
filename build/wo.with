@@ -45,8 +45,9 @@ module build.wo
 // its targets are `<name>-wo-<os>-<arch>…`, its tree copy is
 // out/wo/<target>/<name>.*, and the cross compiler for that target embeds it.
 //
-// A test points WITH_WO_DIR at a scratch directory; the real store is never
-// written by one.
+// An explicit WITH_WO_DIR supplies verified inputs. Consumers, including
+// stage1, only copy from that store. No target installs into it or produces
+// missing artifacts from source.
 
 use std.build
 use std.process
@@ -156,6 +157,9 @@ pub fn wo_store_dir(ctx: &BuildCtx) -> str:
         return explicit
     comp_home_dir(ctx) ++ "/.local/with-wo"
 
+pub fn wo_has_input_store(ctx: &BuildCtx) -> bool:
+    ctx.env_input("WITH_WO_DIR").len() > 0
+
 // The store as an .Install destination: the kind writes outside the project
 // only under `$HOME/`, so a store beneath the home directory is spelled
 // that way; WITH_WO_DIR is otherwise project-relative (a test's scratch
@@ -250,6 +254,15 @@ pub fn wo_group_target_name(plan: &WoBundle) -> str:
 // reused (D138), and the bundle build reads them through the compiler.
 pub fn wo_bundle_targets(out: Build, ctx: &BuildCtx, plan: &WoBundle, compiler: &str, compiler_dep: &str, rt_manifest: &str) -> Build:
     var graph = out
+    if wo_has_input_store(ctx):
+        let name = wo_build_target_name(plan)
+        var consume = wo_input_target(ctx, plan, name, wo_prefix(plan), rt_manifest)
+        consume = consume.dep(wo_owned_text(compiler_dep))
+        for dep in plan.bundle_deps:
+            let group = if plan.triple.len() == 0: dep ++ "-wo" else: dep ++ "-wo-" ++ wo_target_label(plan.target)
+            consume = consume.dep(group)
+        graph = graph.add_target(consume)
+        return graph.add_target(target_new(.Group, wo_group_target_name(plan), "").dep(name))
     let fs_prefix = wo_prefix(plan)
     let store_prefix = plan.install_slot ++ "/" ++ plan.name
     let build_name = wo_build_target_name(plan)
@@ -586,16 +599,67 @@ fn wo_import_drift(manifest: &str, rt_manifest: &str) -> str:
     ""
 
 // "" when the slot holds a coherent bundle of this corpus, else why not.
+// Stage1 must already carry the host interfaces when it produces the
+// runtime manifest. The ordinary bundle targets then check that manifest
+// for the host and every carried target before release embedding.
+pub fn wo_input_target(ctx: &BuildCtx, plan: &WoBundle, name: &str, prefix: &str, rt_manifest: &str) -> Target:
+    var t = target_new(.Action, wo_owned_text(name), "").output(prefix ++ ".manifest")
+    t.action = run_wo_input_action
+    t = t.extra_output(prefix ++ ".o").extra_output(prefix ++ ".wi")
+    t = t.arg("source=" ++ wo_store_prefix(plan)).arg("prefix=" ++ prefix)
+    t = t.arg("corpus-dir=" ++ plan.corpus_dir).arg("target=" ++ plan.target).arg("abi-sha=" ++ plan.abi_sha)
+    if rt_manifest.len() > 0:
+        t = t.input(wo_owned_text(rt_manifest)).arg("rt-manifest=" ++ rt_manifest)
+    t = t.input("docs/with-abi.sha256").write_scope(wo_dirname(prefix))
+    target_with_wo_corpus_inputs(t, ctx, plan)
+
+pub fn run_wo_input_action(ctx: ActionCtx) -> i32:
+    let args = ctx.args()
+    let fs = ctx.fs()
+    let source = wo_arg_value(args, "source=")
+    let prefix = wo_arg_value(args, "prefix=")
+    let target = wo_arg_value(args, "target=")
+    let abi = wo_arg_value(args, "abi-sha=")
+    let sha = compiler_tree_sha(fs, wo_arg_value(args, "corpus-dir="))
+    let rt_path = wo_arg_value(args, "rt-manifest=")
+    let missing = wo_missing_input(fs, source)
+    if missing.len() > 0: return wo_fail(ctx, "verified bundle required for " ++ target ++ ": " ++ missing)
+    // Keep the checked bytes until staging completes. Reopening the store
+    // after verification could mix two editions during publication.
+    let manifest = fs.host_read_text(source ++ ".manifest")
+    let interface_text = fs.host_read_text(source ++ ".wi")
+    let object = fs.host_read_text(source ++ ".o")
+    let invalid = wo_artifact_status(fs, source, sha, target, abi, manifest, interface_text, object)
+    if invalid.len() > 0: return wo_fail(ctx, "verified bundle required for " ++ target ++ ": " ++ invalid)
+    if rt_path.len() > 0:
+        let rt = fs.read_text(rt_path)
+        if rt.len() == 0: return wo_fail(ctx, "missing runtime manifest " ++ rt_path)
+        let drift = wo_import_drift(manifest, rt)
+        if drift.len() > 0: return wo_fail(ctx, source ++ ".manifest: " ++ drift)
+    if fs.mkdir_all(wo_dirname(prefix)) != 0: return wo_fail(ctx, "cannot prepare " ++ prefix)
+    if fs.write_text(prefix ++ ".o", object) != 0: return wo_fail(ctx, "cannot write " ++ prefix ++ ".o")
+    if fs.write_text(prefix ++ ".wi", interface_text) != 0: return wo_fail(ctx, "cannot write " ++ prefix ++ ".wi")
+    if fs.write_text(prefix ++ ".manifest", manifest) != 0: return wo_fail(ctx, "cannot write " ++ prefix ++ ".manifest")
+    0
+
 fn wo_slot_status(fs: &ToolFs, store_prefix: &str, corpus_sha: &str, target: &str, abi_sha: &str, rt_manifest: &str) -> str:
-    let exts: List[str] = List.new()
-    exts.push("o")
-    exts.push("wi")
-    exts.push("manifest")
-    for ei in 0..exts.len():
-        let path = store_prefix ++ "." ++ exts[ei]
+    let missing = wo_missing_input(fs, store_prefix)
+    if missing.len() > 0: return missing
+    let manifest = fs.host_read_text(store_prefix ++ ".manifest")
+    let invalid = wo_artifact_status(fs, store_prefix, corpus_sha, target, abi_sha, manifest, fs.host_read_text(store_prefix ++ ".wi"), fs.host_read_text(store_prefix ++ ".o"))
+    if invalid.len() > 0: return invalid
+    let drift = wo_import_drift(manifest, rt_manifest)
+    if drift.len() > 0: return store_prefix ++ ".manifest: " ++ drift
+    ""
+
+fn wo_missing_input(fs: &ToolFs, store_prefix: &str) -> str:
+    for suffix in [".o", ".wi", ".manifest"]:
+        let path = store_prefix ++ suffix
         if not fs.host_exists(path):
             return "store lacks " ++ path
-    let manifest = fs.host_read_text(store_prefix ++ ".manifest")
+    ""
+
+fn wo_artifact_status(fs: &ToolFs, store_prefix: &str, corpus_sha: &str, target: &str, abi_sha: &str, manifest: &str, interface_text: &str, object: &str) -> str:
     if wo_manifest_field(manifest, "corpus-sha") != corpus_sha:
         return store_prefix ++ ".manifest was built from corpus " ++ wo_manifest_field(manifest, "corpus-sha") ++ ", the tree's is " ++ corpus_sha
     if wo_manifest_field(manifest, "target") != target or wo_manifest_field(manifest, "abi-sha") != abi_sha:
@@ -605,16 +669,29 @@ fn wo_slot_status(fs: &ToolFs, store_prefix: &str, corpus_sha: &str, target: &st
     let carried = wo_carried_sha(fs, manifest)
     if wo_manifest_field(manifest, "carried-sha") != carried:
         return store_prefix ++ ".manifest carried modules hashing to " ++ wo_manifest_field(manifest, "carried-sha") ++ ", the tree's hash to " ++ carried
-    let drift = wo_import_drift(manifest, rt_manifest)
-    if drift.len() > 0:
-        return store_prefix ++ ".manifest: " ++ drift
-    let wi_sha = compiler_sha256_text(fs, fs.host_read_text(store_prefix ++ ".wi"))
+    let wi_sha = compiler_sha256_text(fs, interface_text)
     if wo_manifest_field(manifest, "interface-sha") != wi_sha:
         return store_prefix ++ ".wi (sha256 " ++ wi_sha ++ ") is not the interface the stored manifest was built with"
-    let object_sha = compiler_sha256_text(fs, fs.host_read_text(store_prefix ++ ".o"))
+    let object_sha = compiler_sha256_text(fs, object)
     if wo_manifest_field(manifest, "object-sha") != object_sha:
         return store_prefix ++ ".o (sha256 " ++ object_sha ++ ") is not the object the stored manifest was built with"
     ""
+
+// A synthetic slot exercises the consumer without invoking a producer.
+pub fn run_wo_input_check(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    let manifest = "corpus-sha content\ntarget host\nabi-sha abi\ninterface-sha " ++ compiler_sha256_text(fs, "interface") ++ "\nobject-sha " ++ compiler_sha256_text(fs, "object") ++ "\nimport\tread\trt\tcontract\n"
+    let good = wo_artifact_status(fs, "sample", "content", "host", "abi", manifest, "interface", "object")
+    if good.len() > 0: return wo_fail(ctx, good)
+    if wo_artifact_status(fs, "sample", "changed", "host", "abi", manifest, "interface", "object").len() == 0: return wo_fail(ctx, "accepted a different corpus")
+    if wo_artifact_status(fs, "sample", "content", "other", "abi", manifest, "interface", "object").len() == 0: return wo_fail(ctx, "accepted a foreign target")
+    if wo_artifact_status(fs, "sample", "content", "host", "other", manifest, "interface", "object").len() == 0: return wo_fail(ctx, "accepted a different ABI")
+    if wo_artifact_status(fs, "sample", "content", "host", "abi", manifest, "changed", "object").len() == 0: return wo_fail(ctx, "accepted a modified interface")
+    if wo_artifact_status(fs, "sample", "content", "host", "abi", manifest, "interface", "changed").len() == 0: return wo_fail(ctx, "accepted a modified object")
+    if wo_import_drift(manifest, "provides\tread\tcontract\n").len() > 0: return wo_fail(ctx, "rejected a matching runtime")
+    if wo_import_drift(manifest, "provides\tread\tchanged\n").len() == 0: return wo_fail(ctx, "accepted a changed runtime contract")
+    if fs.write_text(ctx.output(), "ok\n") != 0: return wo_fail(ctx, "cannot write " ++ ctx.output())
+    0
 
 fn wo_run(ctx: &ActionCtx, label: &str, argv: &List[str], timeout_ms: i32) -> ToolProcessResult:
     let root = ctx.project_info().project_root()

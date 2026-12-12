@@ -312,6 +312,30 @@ enum Perms: i32:
     Execute      // 4
 ```
 
+### Shapes and JSON
+
+```with
+type Profile = { name: str, id: i64 }
+fn greeting(user: &{ name: str }): f"Welcome, {user.name}"
+let profile: Profile = { id: 42, name: "Ada" }
+let { name, id } = profile
+```
+
+- A shape has field names and types. A declaration without `=` gives
+  a record its own identity. A demanded literal can build either.
+- `{ name }` is a block. Use `{ name, }` for a single shorthand field.
+  Initializers run in written order. Shape operations use byte-wise
+  field-name order. Destructure by name.
+- `&{ name: str }` borrows any record with that visible field. A shape
+  by value selects fields. Selecting values leaves the source usable.
+  Transferring a resource requires all its resources and consumes the source.
+- With `use std.json`, read with `from_json[Profile](text)?` and write
+  with `to_json(profile)?`. Both writers borrow and can fail. Use
+  `from_json_strict` for duplicate and surplus key errors.
+- A public record with a private field requires a derive or implementation
+  for each direction. Never assume a resource or a type with a custom
+  destructor has an automatic codec. See [the example](../../examples/structural-types.with).
+
 ### Tuples
 
 ```with

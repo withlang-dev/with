@@ -21,6 +21,13 @@ stash`), and leave no build jobs running.
 
 ## Build System
 
+Before building, set `WITH_WO_DIR` to the verified bundle store. Use
+the same absolute path for `:dev`, `:gate` and the battery. The explicit
+store is read-only. A failed check for an input requires the approved
+artifact for that engine, target and ABI. Never unset the variable to
+make the build fall back to corpus source. Only a human-directed change
+to one upstream version authorizes a migration of that corpus.
+
 ```
 with build              # full build (seed → stage1 → stage2 → final)
 with build :dev         # dev tier: seed → stage1 only (D14 iterate loop)
