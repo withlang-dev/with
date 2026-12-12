@@ -1,0 +1,9 @@
+//! expect-check-fail: duplicate implementation of trait
+type A = (i32, str)
+type B = (i32, str)
+trait Label:
+    fn label(self: &Self) -> str
+impl Label for A:
+    fn label(): self.1
+impl Label for B:
+    fn label(): self.1

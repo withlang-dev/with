@@ -38924,6 +38924,9 @@ impl Sema:
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM:
             bare_name = get_type_d0(resolved as TypeId)
             eff_owner = type_identity_symbol_for_tid(bare_name, resolved)
+        else if tk == TypeKind.TY_TUPLE:
+            bare_name = tuple_method_owner(resolved)
+            eff_owner = bare_name
         else:
             bare_name = pool_lookup_symbol(type_name(resolved))
             eff_owner = bare_name
@@ -39301,6 +39304,8 @@ impl Sema:
             return select_trait_impl_for_ref(resolved as i32, trait_sym) != 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             return select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0
+        if get_type_kind(resolved) == TypeKind.TY_TUPLE:
+            return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
         var type_sym = get_type_name(resolved)
         if type_sym == 0:
             type_sym = pool_lookup_symbol(type_name(resolved as i32))
@@ -40509,9 +40514,17 @@ impl Sema:
                 emit_error(f"cannot resolve associated type projection '{base_text}.{assoc_text}' (§11.6)", node)
         0
 
+    // Tuple elements may themselves be aliases. A fresh tuple of identical
+    // elements must find the same owner, including after types freeze.
+    fn tuple_method_owner(tid: i32) -> i32:
+        for (i, owner) in tuple_method_tids.enumerate():
+            if types_identical(owner, tid): return tuple_method_syms[i]
+        0
+
     fn type_symbol_for_bounds(tid: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
+        if tk == TypeKind.TY_TUPLE: return tuple_method_owner(tid)
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST:
             return get_type_d0(resolved)
         if tk == TypeKind.TY_INT:

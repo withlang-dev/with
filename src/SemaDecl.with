@@ -3017,14 +3017,13 @@ impl Sema:
         if sig_idx < 0:
             return
 
-        // A tuple or a function type has no method table yet. Written through
-        // an alias, such a method was accepted and then found by nothing.
+        // A function type has no method table, even through an alias.
         let written_owner = method_decl_owner_symbol(node, parsed_fn_sym)
         let written_tid = if written_owner != 0: lookup_named_type_visible(written_owner) else: 0
         if written_tid != 0 and get_type_kind(written_tid as TypeId) == TypeKind.TY_ALIAS:
             let target_kind = get_type_kind(resolve_alias(written_tid as TypeId))
-            if target_kind == TypeKind.TY_TUPLE or target_kind == TypeKind.TY_FN or target_kind == TypeKind.TY_EXTERN_FN:
-                emit_error_with_help(f"`{pool_resolve(written_owner)}` is an alias for `{type_name(resolve_alias(written_tid as TypeId))}`, and a tuple or function type cannot carry methods", node, "declare a type to give it methods, or write a function that takes it")
+            if target_kind == TypeKind.TY_FN or target_kind == TypeKind.TY_EXTERN_FN:
+                emit_error_with_help(f"`{pool_resolve(written_owner)}` is an alias for `{type_name(resolve_alias(written_tid as TypeId))}`, and a function type cannot carry methods", node, "declare a type to give it methods, or write a function that takes it")
                 return
 
         if register_extension_method_candidate(node, fn_sym, parsed_fn_sym, sig_idx, decl_index):
@@ -3787,11 +3786,21 @@ impl Sema:
             if view_base_sym != 0 and not view_is_blanket_tp: lookup_named_type_visible(view_base_sym) else: 0
         else:
             lookup_named_type_visible(type_name)
-        if declared_target != 0 and type_is_shape(declared_target as i32) and not ast.is_extend_impl_node(node as NodeId) and (trait_sym == 0 or trait_sym == syms.drop):
-            emit_error_with_help("a shape has no inherent methods or custom destructor (§4.3e)", node, f"remove the `=` in the declaration of `{pool_resolve(type_name)}` to give it an identity")
+        let tuple_target = declared_target != 0 and get_type_kind(resolve_alias(declared_target as TypeId)) == TypeKind.TY_TUPLE
+        let product = declared_target != 0 and (tuple_target or type_is_shape(declared_target as i32))
+        let shape_alias = product and not tuple_target and ast.find_impl_target_type_node(node as NodeId) == 0
+        if product and not is_view_impl and not ast.is_extend_impl_node(node as NodeId) and (trait_sym == 0 or trait_sym == syms.drop):
+            let kind = if tuple_target: "tuple" else: "shape"
+            let help = if shape_alias: f"remove the `=` in the declaration of `{pool_resolve(type_name)}` to give it an identity" else: "declare a type to give it an identity"
+            emit_error_with_help(f"a {kind} has no inherent methods or custom destructor (§4.3e)", node, help)
             rejected_impl_nodes.insert(node, 1)
             in_impl_header = prev_in_impl_header
             return
+        if tuple_target and tuple_method_owner(declared_target) == 0:
+            let tid = resolve_alias(declared_target as TypeId) as i32
+            let sym = pool_intern(f"$tuple{tid}")
+            tuple_method_tids.push(tid)
+            tuple_method_syms.push(sym)
         // Inherent `impl &T:` was already rejected in Parser.
         if is_view_impl and trait_sym == 0 and not ast.is_extend_impl_node(node as NodeId):
             rejected_impl_nodes.insert(node, 1)
@@ -3907,9 +3916,12 @@ impl Sema:
 
         // Orphan rule (§11.4, E1101): only enforced for local (user) impls, not prelude/imported
         if is_local_impl:
-            let trait_is_local = (resolved_trait_idx >= 0 and trait_decl_path_of_idx(resolved_trait_idx) == current_module_path) or (is_lang_trait and (not trait_name_known(trait_sym) or is_view_impl == false))
+            let trait_is_local = (resolved_trait_idx >= 0 and trait_decl_path_of_idx(resolved_trait_idx) == current_module_path) or (not product and is_lang_trait and (not trait_name_known(trait_sym) or is_view_impl == false))
             var type_is_local = false
-            if is_view_impl:
+            if product:
+                // A local alias never conveys ownership of a structural type.
+                type_is_local = false
+            else if is_view_impl:
                 if not view_is_blanket_tp and view_base_sym != 0 and primitive_type_by_sym(view_base_sym) == 0:
                     type_is_local = local_type_names.contains(view_base_sym) or impl_and_type_share_a_file(node, declared_target)
             else if impl_bare_target_type_param(node) != 0:
@@ -3922,7 +3934,8 @@ impl Sema:
                 type_is_local = local_type_names.contains(type_name) or impl_and_type_share_a_file(node, declared_target)
             if not trait_is_local and not type_is_local:
                 rejected_impl_nodes.insert(node, 1)
-                emit_error_code("orphan rule violation: impl requires a local trait or local type", node, "E1101")
+                let hint = if shape_alias: f". `{pool_resolve(type_name)}` is an alias for a shape. To declare a type, remove the `=`" else: ""
+                emit_error_code("orphan rule violation: impl requires a local trait or local type" ++ hint, node, "E1101")
                 return
 
         // §11.4 / §11.7 (E1201): `impl Drop for &T` is forbidden, and any explicit
@@ -4080,7 +4093,7 @@ impl Sema:
         // read `impl_identity_traits`, never flat bare-name buckets.
         let impl_key = if declared_target != 0:
             let resolved_target = resolve_alias(declared_target as TypeId) as i32
-            let resolved_name = get_type_name(resolved_target as TypeId)
+            let resolved_name = if tuple_target: tuple_method_owner(resolved_target) else: get_type_name(resolved_target as TypeId)
             let key_name = if resolved_name != 0: resolved_name else: type_name
             type_identity_symbol_for_tid(key_name, resolved_target)
         else: impl_owner_key_symbol(node)
