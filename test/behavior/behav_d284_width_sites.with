@@ -1,0 +1,30 @@
+//! expect-stdout: 42
+//! expect-stdout: 7
+//! expect-stdout: ok
+type Handle { id: i32 }
+impl Drop for Handle:
+    move fn drop(): print(self.id)
+type Envelope { handle: Handle, label: str }
+type Line { start: { x: i64, y: i32 } }
+type Label = { label: str }
+fn observe(row: Label) -> str: row.label
+fn stamp(x: i32) -> i32:
+    print(x)
+    x
+fn narrow(row: Envelope) -> { handle: Handle }: row
+fn main:
+    let text = "row" ++ "_name"
+    let env = Envelope { handle: Handle { id: 7 }, label: text }
+    let label: Label = env
+    assert(observe(env) == label.label)
+    assert(env.label == text)
+    let point = { x: 1, y: 2, z: false }
+    let line = Line { start: point }
+    assert(line.start.x == 1 and line.start.y == 2)
+    let number: { x: i32 } = { extra: stamp(42), x: 2 }
+    assert(number.x == 2)
+    {
+        let keep = narrow(env)
+        assert(keep.handle.id == 7)
+    }
+    print("ok")

@@ -1,0 +1,7 @@
+//! expect-check-fail: use of moved value
+resource type Ticket { id: i32 }
+type Pair { ticket: Ticket, label: str }
+fn take(p: { ticket: Ticket }): print(p.ticket.id)
+fn bad(pair: Pair):
+    take(pair)
+    print(pair.label)

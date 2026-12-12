@@ -1,0 +1,23 @@
+//! expect-stdout: ok
+type Row { x: str, y: i32 }
+type Label = { x: str }
+fn make(n: i32) -> Row: Row { y: n, x: f"n{n}" }
+fn label(r: Row) -> Label:
+    return r
+fn local(n: i32) -> Label:
+    let r = make(n)
+    r
+fn choose(b: bool, r: Row) -> Label:
+    if b: r else: make(1)
+fn main:
+    let src = make(2)
+    let a: Label = (src)
+    var b: Label = make(3)
+    assert(b.x == "n3")
+    b = src
+    assert(label(src).x == b.x)
+    assert(src.x == a.x)
+    assert(choose(false, src).x == "n1")
+    assert(choose(true, src).x == "n2")
+    assert(local(5).x == "n5")
+    print("ok")

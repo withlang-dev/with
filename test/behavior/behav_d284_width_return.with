@@ -1,0 +1,17 @@
+//! expect-stdout: 1
+//! expect-stdout: 2
+//! expect-stdout: ok
+type Token { id: i32 }
+impl Drop for Token:
+    move fn drop(): print(self.id)
+type Owned { token: Token, text: str }
+fn make(n: i32) -> Owned: Owned { token: Token { id: n }, text: f"hello{n}" }
+fn named(row: Owned) -> { text: str }:
+    return row
+fn local() -> { text: str }:
+    let row = make(2)
+    row
+fn main:
+    assert(named(make(1)).text == "hello1")
+    assert(local().text == "hello2")
+    print("ok")

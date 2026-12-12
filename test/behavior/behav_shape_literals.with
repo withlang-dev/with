@@ -1,0 +1,26 @@
+//! expect-stdout: ok
+type Dimensions = { v: f64 }
+type Meters = distinct Dimensions
+type Point { x: i32, y: i32 = 7 }
+
+fn unit() -> Meters: { v: 1.0 }
+fn age(u: { age: i64 }) -> i64: u.age
+
+fn main:
+    let d: Dimensions = { v: 1.0 }
+    let m: Meters = { v: 1.0 }
+    assert((unit() as Dimensions) == d)
+    assert(((d as Meters) as Dimensions) == (m as Dimensions))
+    let p: Point = { x: 1 }
+    assert(p.y == 7)
+    let x = 2
+    assert({ x } == 2)
+    let one = { x, }
+    let { x: found } = one
+    assert(found == x)
+    let updated = { one with x: 3 }
+    assert(updated.x == 3)
+    let user = { age: 33, name: "Lei" }
+    assert(age(user) == 33)
+    assert(user.name == "Lei")
+    print("ok")

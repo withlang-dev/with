@@ -1,0 +1,10 @@
+//! expect-check-fail: would destroy resource `output`
+//! expect-check-fail: let { input, output } = pair
+// Law 14. A call requesting one file cannot close the other.
+type OpenFile { id: i32 }
+impl Drop for OpenFile:
+    move fn drop(): print(self.id)
+type Pair { input: OpenFile, output: OpenFile }
+
+fn consume(p: { input: OpenFile }): print(p.input.id)
+fn bad(pair: Pair): consume(pair)

@@ -1,0 +1,4 @@
+//! expect-check-fail: width does not apply inside
+type Full = { point: { x: i32, y: i32 } }
+type Small = { point: { x: i32 } }
+fn bad(p: Full) -> Small: p

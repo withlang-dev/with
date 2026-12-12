@@ -1,0 +1,17 @@
+//! expect-stdout: y2
+//! expect-stdout: y2
+//! expect-stdout: 42
+//! expect-stdout: 42
+type H { id: i32 }
+impl Drop for H:
+    move fn drop(): print(self.id)
+type Row[T] { x: T, y: str }
+type Named = { y: str }
+fn see(row: Named): print(row.y)
+fn take(row: { x: H }): print(row.x.id)
+fn main:
+    let r = Row { x: H { id: 42 }, y: f"y{2}" }
+    see(r)
+    let a: Named = r
+    print(a.y)
+    take(r)
