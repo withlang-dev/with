@@ -1,0 +1,4 @@
+//! expect-check-fail: member `age` is outside the parameter's shape
+fn greet(p: &{ name: str }):
+    for (person, n) in [(p, 1)]:
+        print(person.age)

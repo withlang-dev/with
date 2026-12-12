@@ -1,0 +1,4 @@
+//! expect-check-fail: cannot implicitly become the declared type
+type User { id: i32 }
+fn show(p: User): print(p.id)
+fn bad(row: { id: i32 }): show(row)

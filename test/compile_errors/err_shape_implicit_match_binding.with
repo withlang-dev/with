@@ -1,0 +1,4 @@
+//! expect-check-fail: member `age` is outside the parameter's shape
+fn greet(p: &{ name: str }):
+    match (p, 1):
+        (person, _) => print(person.age)

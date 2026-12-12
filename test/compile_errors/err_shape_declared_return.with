@@ -1,0 +1,4 @@
+//! expect-check-fail: type Name = {
+type Login { id: i32 }
+type Password { id: i32 }
+fn bad(p: Login) -> Password: p

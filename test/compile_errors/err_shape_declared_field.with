@@ -1,0 +1,5 @@
+//! expect-check-fail: declared types do not convert
+type Login { id: i32 }
+type Password { id: i32 }
+type Account { password: Password }
+fn bad(p: Login): Account { password: p }

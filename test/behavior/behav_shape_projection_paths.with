@@ -1,0 +1,22 @@
+//! expect-stdout: ok
+type User { name: str, age: i32 }
+fn named[T: { name: str }](p: &T):
+    let (person, n) = (p, 1)
+    assert(person.age == 42)
+fn greet(p: &{ name: str }, q: &{ age: i32 }):
+    let pair = (p, q)
+    let (person, other) = pair
+    assert(person.name == "Ada" and other.age == 42)
+    assert(pair.0.name == "Ada" and pair.1.age == 42)
+    let holder = { person: p, second: q }
+    assert(holder.person.name == "Ada" and holder.second.age == 42)
+    let { second, .. } = holder
+    assert(second.age == 42)
+    let rows = [{ person: (1, p) }]
+    let { person: inner } = rows[0]
+    assert(inner.1.name == "Ada")
+fn main:
+    let u = User { name: "Ada", age: 42 }
+    greet(u, u)
+    named(u)
+    print("ok")

@@ -1,0 +1,4 @@
+//! expect-check-fail: member `age` is outside the parameter's shape
+fn greet(mut p: { name: str }):
+    let q = { p with name: "Bob" }
+    print(q.age)
