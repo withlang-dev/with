@@ -726,7 +726,7 @@ fn sc_btree_map(kind: &str):
     if kind == "cursor":
         source = source ++ "    var cursor = map.iter()\n    var seen = 0\n    while let Some((k, v)) = cursor.next():\n        assert(v.id == *k)\n        seen = seen + 1\n    assert(seen == 8)\n"
     if kind == "literal":
-        source = source ++ "    let lit: BTreeMap[i32, R] = {20: mk(20, slot), 10: mk(10, slot)}\n    assert(lit.first().unwrap().1.id == 10)\n"
+        source = source ++ "    let lit: BTreeMap[i32, R] = [20: mk(20, slot), 10: mk(10, slot)]\n    assert(lit.first().unwrap().1.id == 10)\n"
     source
 
 // The slot shape (D148): `str` keys; the i32-keyed cells above take the
@@ -812,7 +812,7 @@ fn sc_queue(kind: &str):
     source
 
 fn sc_linked_list(kind: &str):
-    var source = "use std.collections.linked_list.LinkedList\nfn go(slot: *mut i32):\n    var l = LinkedList[R].new()\n"
+    var source = "use std.collections.linked_list.LinkedList\nimpl Ord for R:\n    fn cmp(other: &Self) -> i32: self.id - other.id\nfn go(slot: *mut i32):\n    var l = LinkedList[R].new()\n"
     if kind == "empty": return source
     source = source ++ "    for i in 1..9:\n        if i % 2 == 0: l.push_back(mk(i, slot)) else: l.push_front(mk(i, slot))\n    l.sort()\n    assert(l.len() == 8 and l.front().unwrap().id == 1 and l.back().unwrap().id == 8)\n"
     if kind == "partial":
