@@ -670,7 +670,7 @@ HTML entities.
 | Gap | July group (its recipes) | Where it goes |
 |---|---|---|
 | On a sequence: `counts` (frequencies), `max_by_key`, `sum_by`, `duplicates`, `last` and `take_last(n)` on a stream, `rev`, `mean`, `join` on a stream | whole-stream queries (19) | `std.iter`. `counts`, `mean`, `tail` and `join` are already in the table above |
-| A stage for a range of records: `between(start, end)`, inclusive, for `sed '/a/,/b/'` | whole-stream queries | `std.iter`. It is a named stage, not a flip-flop operator; §13 leaves the address syntax out |
+| A stage for a range of records: `between(start, end)`, inclusive, for `sed '/a/,/b/'` | whole-stream queries | A named stage in `std.iter` |
 | `ngrams(n)`, `permutations()`, `combinations(k)`, all lazy | collection analysis (10); math and random (12) | `std.iter` |
 | `to_set()` on a sequence; `contains_all` on a set | collection analysis | `std.collections` |
 | A list prints: `print(xs)` and `f"{xs}"` | numeric formatting (2); ranges (3) | The formatting protocol. Today every element is mapped to a string by hand |
@@ -681,7 +681,7 @@ HTML entities.
 | Percent-encoding, named by what is being encoded (a path segment, a query component, a form) | codecs (8) | `std.encoding` |
 | JSON from a value: a list or a map encoded in one call | codecs | `std.json`, with the owned JSON value above |
 | `IpAddr` with checked parsing and conversion to and from a 32-bit number | domain value types (4) | `std.net` |
-| A character range: `'a'..='z'` iterates characters | ranges | The language, and §13 leaves a character type out. Until then a named library sequence |
+| A character range: `'a'..='z'` iterates characters | ranges | A named library sequence over integer character literals |
 | `serve(port, handler)` and `serve_dir(port, path)` | the web-server recipe | **Done** (`std.http.server`, #3887): loopback by default, bounded requests, no TLS. The recipe went from 290 characters to `serve_dir(8080,".")`. What is left is the prelude export (§6), so the `use` goes too |
 | Typed sockets: a `TcpListener` that owns and closes its descriptor and yields connections | the web-server recipe | `std.net`. `tcp_listen` returns a bare `i32` that is a descriptor or a negated error |
 
@@ -695,36 +695,20 @@ frequency primitives that make such a package small.
 design removes. When it lands, a With tool runs every recipe and computes
 the markers; they are not edited by hand before then.
 
-## 13. What is left out, and why
+## 13. Reading a one-liner
 
-Stated so the release does not promise them:
-
-- **Context lines** (`grep -A`, `-B`, `-C`) and **range addresses**
-  (`sed '/start/,/end/'`). Both need state that carries between records; a
-  script does them better than a shorthand would.
-- **Tools that take two inputs**: `join`, `comm`, `paste` of two files,
-  `diff`. A one-liner has one input stream.
-- **`-i` with `-e`.** Sorting a file in place means running the program once
-  per file, which would give `lines` a different meaning under `-i`.
-- **Parallel `xargs -P`.**
-- **CSV.** `-F,` is not a CSV parser. A `--csv` mode is the likely
-  follow-up.
-- **A regex for `-F`.**
-- **`-a`.** The body's use of `fields` already says it is wanted.
-- **Postfix `if`** (`nr if /error/`). `if /error/: nr` is shorter and is
-  already With.
-- **Implicit receivers** (`upper()` for `line.upper()`). If it comes back,
-  the rule is "a call that resolves to nothing else and names a `str` method
-  is called on `line`", never a list.
-- **`-0777` and `-l`.** `text` is the whole input, and records already
-  arrive without their terminator.
-- **`s///` inside expressions**, other delimiters, and mutation of `line`
-  by a substitution under `-n`.
-- **`!` for negation.** With uses `not` everywhere.
-- **A variadic `run`.** `run(command, args)` takes a sequence of `str`; pass
-  a list literal for fixed arguments (`run("echo", [line])`).
-- **A character type (`char`).** Character literals are integers.
-- **A switch to turn implicit output off.** See Compatibility.
+- **Input.** File operands form one stream. `text` gives the whole input.
+  A record arrives with its terminator removed. A script can keep state
+  across records or coordinate several independent streams.
+- **Fields.** Naming `fields` requests splitting. `-F` supplies a literal
+  separator, so `-F,` splits at every comma, including commas inside quotes.
+- **Expressions.** A condition reads `if /error/: nr`. A method call names
+  its receiver, as in `line.upper()`. Negation uses `not`. Character
+  literals are integers.
+- **Substitution and editing.** `s///` occupies the whole loop body (§4).
+  In-place editing applies to the record loops `-n` and `-p` (§9).
+- **Commands.** `run(command, args)` takes a sequence of strings. A fixed
+  argument list can be written as `run("echo", [line])`.
 
 ## 14. Compatibility
 
@@ -814,6 +798,20 @@ against the shorthand, raised before it ships.
 - Cost: start-up time; bounded memory for every row that does not need the
   whole input; no allocation per record beyond what the equivalent
   written-out With program makes.
+
+### Startup and repeated use
+
+Measure end-to-end latency for `with -e 'print(1)'` and a typical `-n`
+filter before changing execution. Run the expanded program through the
+session engine’s JIT and cache compiled code by its inputs (D50). Repeated
+invocations on different files reuse the compilation. Each invocation
+reads its own input and starts with fresh program state.
+
+Measure cold and warm runs separately. Set release targets from the
+baseline and gate regressions in a benchmark lane. Run a UAT scenario per
+flag on every supported platform. The user guide pairs common grep, sed,
+awk and jq commands with their With equivalents and covers quoting in
+PowerShell and cmd.
 
 ## 17. Order of work
 

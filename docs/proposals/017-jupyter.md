@@ -1,10 +1,11 @@
 # With Jupyter Engine
 ## Normative architecture, semantics, protocols, debugging, and verification
 
-**Status:** Approved architecture rulings incorporated; **not** an assertion that features are already implemented.  
+**Status:** Architecture proposal incorporating the approved rulings.
+
 **Baseline:** With repository commit `94195e2` (2026-11-27), as named in the supplied v0.17 plan.  
-**Scope:** The persistent execution engine and every dependency required to run, inspect, debug, and reliably operate With code as a Jupyter kernel in v0.17.  
-**Out of scope:** The v0.17 release schedule, REPL product UX, shell one-liners, game/desktop SDKs, general editor plugins, general-purpose math/jq/SQL Server initiatives, browser notebook UI, independent query-language design, and full time-travel debugging (branching timelines, `%back`/`%forward`, snapshotting/replay, and `rr` reverse-stepping — split into a separate future proposal; v0.17 retains only the identity/pinning invariants in §10).  
+**Scope:** The persistent execution engine, the v0.17 With Jupyter kernel and its dependencies, and how With’s own `with notebook` frontend opens, runs and saves `.with`, `.ipynb` and `.iwnb` files.
+
 **Precedence:** Once accepted, this document supersedes contradictory Jupyter-engine provisions in the v0.17 release plan and the earlier broad normative addendum. It does not silently override the core With language specification. Explicit session-mode semantic rules and divergences are recorded in §2.  
 **Notation:** **MUST** is mandatory; **MUST NOT** prohibited; **SHOULD** a strong default with documented reason for any exception; **MAY** optional. Rule IDs are stable references for agent tasks and conformance tests. Names of internal APIs below are conceptual unless explicitly presented as existing With CLI syntax.
 
@@ -14,9 +15,9 @@
 
 **ENG-001 — Mission.** A Jupyter frontend MUST be able to submit independent With cells to one persistent native-code session; retain owned values, types, functions, imports, and scheduler state between executions; interact with native C libraries; receive precise protocol-compatible outputs and diagnostics; interrupt supported running computations; and inspect the session's submission history and debugger state. Executing cell N MUST NOT reexecute earlier cells implicitly.
 
-**ENG-002 — One engine.** Jupyter is an adapter over a reusable `SessionEngine`, not an alternative language interpreter. The parser, resolver, type/ownership checker, compiler, LLVM ORC materializer, scheduler, session-frame store, diagnostic mapper, and semantic inspection APIs MUST be shared by any future REPL or notebook-file runner. The Jupyter adapter owns wire protocol, connection file, message routing, frontend-specific display, and kernelspec installation.
+**ENG-002 — One engine.** The Jupyter kernel and `with notebook` use the same `SessionEngine` for With execution. The frontend owns file formats and cell boundaries (§11.1). The Jupyter adapter owns wire protocol, connection file, message routing, frontend-specific display, and kernelspec installation. The parser, resolver, type/ownership checker, compiler, LLVM ORC materializer, scheduler, session-frame store, diagnostic mapper, and semantic inspection APIs MUST be shared by any future REPL or notebook-file runner.
 
-**ENG-003 — In-process execution.** The core engine executes LLVM ORC JIT code in the kernel process. The native execution model is deliberately in-process; arbitrary native-memory corruption, `abort()`, C-frame crashes, or native deadlock is **not** promised to be recoverable until a future out-of-process worker backend exists. Any later out-of-process execution backend MUST obey the same session-semantic interface while offering stronger isolation.
+**ENG-003 — In-process execution.** The core engine executes LLVM ORC JIT code in the kernel process. Native-memory corruption, `abort()`, C-frame crashes and native deadlocks can require restarting the kernel (RUN-007). Every execution backend MUST obey the same session semantics.
 
 **ENG-004 — Supported platforms.** The acceptance matrix includes macOS arm64, Linux, and Windows on the architectures distributed as supported. Every claimed platform MUST pass hermetic battery checks (native JIT, structured session unwind, networking, pure-With protocol, and `libzmq` fetched via `with get`) and `uat/` interoperability checks (real JupyterLab, SQLite, and raylib); unsupported OS/ABI combinations fail with a named, actionable diagnostic. A platform cannot be advertised solely because a build succeeds.
 
@@ -48,7 +49,7 @@ JupyterLab / notebook frontend
 
 **ENG-006 — Dependencies that are in scope.** Session-scoped compiler state; LLVM bridge and ORC; main-thread execution executor; runtime drop and structured session unwinding/cancellation; C import/migration (`contract` / `facts`) and native-symbol resolution; `std.net` byte I/O/poll; pure-With ZMTP; Jupyter message implementation; parser-backed completeness and read-only semantic inspection; `Present`/MIME display; local kernelspec installation and `with kernel status` diagnostics; source/debug metadata; immutable submission/version identity hooks (`TT-030`); corresponding hermetic battery and `uat/` conformance tooling.
 
-**ENG-007 — Features that consume the engine but do not define it.** A future `with repl`, notebook conversion utility, text-notebook editor integration, game SDK, `from` query optimizer, database backend, or future time-travel/reverse-debugging proposal may consume this API. Their distinct semantics and implementation are **not** prerequisites for this specification. `%get` is a strict 1:1 passthrough to `with get`, not a second package manager or a license to redesign package management here.
+**ENG-007 — Clients.** The kernel, `with repl`, `with notebook` and one-liners share the engine. Editor integrations use the same analysis and submit interactive cells through the kernel. `%get` is a strict 1:1 passthrough to `with get`.
 
 ## 2. Locked decisions and explicit session-mode semantic rules
 
@@ -73,7 +74,7 @@ Every normative decision below is locked against `docs/mission.md`, citing its g
 | DEC-06 | The persistent session compiler is versioned; compilation and introspection operate on coherent immutable snapshots. | **Law 3** (*"if deleting this downstream code could change which programs are accepted, the boundary is wrong."*): Single-owner immutable snapshots keep Sema, MIR, codegen, and read-only inspection consistent without re-deriving facts. |
 | DEC-07 | Only controlled With state is session-isolated. Native process globals, file descriptors, OS environment, and arbitrary C state are not. | **Law 4** (*"what happens if this inference is wrong?"*): Never claim isolation the compiler cannot prove across foreign C state. **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*): Document hard in-process boundaries explicitly. |
 | DEC-08 | Superseded JIT code uses **pin-counted retention**: retain while any active stack frame, closure, or C callback pins it, and reclaim once pins drop to zero. | **Law 5** (*"does this operation create an owner the type system does not know about?"*): Pin counts track every live reference so reachable code is never freed prematurely and unreferenced code is never leaked by default (mission: leaking is a defect). |
-| DEC-09 | v0.17 includes immutable submission IDs and pinned code versions (`TT-030`) as foundational architectural hooks; full time-travel (branching timelines, `%back`/`%forward`, snapshotting/replay, and `rr` reverse-stepping) is split into a separate future proposal. | **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*): Never advertise reverse execution or checkpoint restore without a proven recorder. **Law 9** (*"is this route still the unique way to say something, or a habit?"*): Keep v0.17 focused on the core kernel without bolting speculative subsystems onto it. |
+| DEC-09 | v0.17 preserves immutable submission IDs and pins live code versions (`TT-030`). | **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*) The debugger resolves the source actually executed. **Law 9** (*"is this route still the unique way to say something, or a habit?"*) Execution, diagnostics and debugging share one version identity. |
 | DEC-10 | `%get` remains explicit and is defined as a strict 1:1 passthrough to `with get` (handling version pins, offline safety, and header-vs-package name mismatches). | **Law 1** (*"does this make the programmer state something the compiler can establish, or something with no consequence?"*): Package source, version pin, and network fetch are real choices with consequences, so spelling `%get` is a guardrail, not ceremony. **Law 9** (*"is this route still the unique way to say something, or a habit?"*): Strict 1:1 passthrough guarantees one package model, never a second one. |
 | DEC-11 | `Present` provides an automatic `text/plain` fallback from `Display` (and `Debug` otherwise) so users never have to implement two traits. | **Law 1** (*"does this make the programmer state something the compiler can establish, or something with no consequence?"*): If a type already implements `Display` or `Debug`, the compiler already knows how to render `text/plain`. **Law 9** (*"is this route still the unique way to say something, or a habit?"*): Reuses `std.traits.Display` rather than duplicating plain-text formatting. |
 | DEC-12 | `with kernel install`, `with kernel install --check`, and `with kernel status` are Python-free. Conformance splits cleanly under D171: hermetic With-native wire/protocol tests (plus `libzmq` fetched via `with get`, never host-installed) run in the **battery**; real Python/JupyterLab interoperability tests run in **`uat/`**. | **Law 8** (*"does carrying this remove an environmental dependency from an ordinary build, or does it just add a tool?"*): Keeps the compiler battery 100% hermetic and free of host Python or host-installed `libzmq`, while `uat/` validates real external frontends (D171). **Law 10** (*"what program would fail if this rule were quietly lost? If there is none, write it before the rule lands."*): Both battery tests and `uat/` scenarios fail loudly if wire protocol or frontend interop regresses. |
@@ -177,7 +178,7 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **JIT-007 — Native-library lifetime.** A native library or callback remains pinned while live values, code, tasks, and registered callbacks depend on it. If a C API cannot unregister a callback safely, keep the corresponding code and trampoline pinned until kernel-process exit, report it, and prevent unsafe hot-replacement.
 
-**JIT-008 — Platform JIT validity.** Executable-memory permissions, code signing/entitlements, allocator protections, relocation, structured session unwinding, symbol/debug registration, and platform-required JIT write/execute transitions are **foundation checks**, not documentation-only release polish. `with kernel status` must show actionable capability failures.
+**JIT-008 — Platform JIT validity.** Foundation checks exercise executable-memory permissions, code signing and entitlements, allocator protections, relocation, structured session unwinding, symbol registration, debugging and JIT write/execute transitions. On Apple Silicon they exercise LLVM’s JIT memory manager on arm64 macOS with the release signing configuration. `with kernel status` must show actionable capability failures.
 
 **JIT-009 — Structured session unwinding.** For v0.17, session-compiled With code uses **structured session unwinding**—reusing the compiler-generated structured unwind path already used by task cancellation—so panics and cooperative interrupts unwind cleanly and run drops in reverse construction order across macOS, Linux, and Windows without building native Itanium/SEH exception tables (`__unwind_info`, `.eh_frame`, `.pdata` personality/landingpads). Prove With panic, async panic, and cancellation unwind through ORC-created frames on each claimed platform. Native C-frame crashes remain process-fatal until out-of-process worker recovery is added.
 
@@ -229,7 +230,7 @@ This layer is required for the Jupyter kernel but is intentionally reusable inde
 
 ## 7. Jupyter Protocol 5.5 kernel adapter
 
-**JUP-001 — Version contract.** Implement the Jupyter Messaging Protocol **5.5** message/channel contracts used by the supported feature set. Supported features are enumerated in `kernel_info_reply`; message-type conformance is independently tested. The network transport and Jupyter envelope serializer/verifier MUST have separable tests.
+**JUP-001 — Version contract.** The kernel implements Jupyter Messaging Protocol **5.5**. The `kernel_info_reply` reports implementation `with`, the compiler version and supported features. Its `language_info` gives the name `with`, language version, MIME type `text/x-with`, file extension `.with` and Pygments lexer `with`. Help links lead to the specification and guide. Message-type conformance, network transport and Jupyter envelope serialization and verification have independent tests.
 
 **JUP-002 — Connection security.** Read and validate the Jupyter connection file **before** listening. The baseline supports `transport=tcp`, `ip=127.0.0.1`, five distinct valid ports, `signature_scheme=hmac-sha256`, and an explicit key. Unsupported transport, non-loopback binding, malformed ports, or unknown signature scheme MUST fail with actionable errors. An empty signing key is allowed only on loopback and triggers a visible warning; it is never described as authenticated.
 
@@ -290,7 +291,7 @@ This layer is required for the Jupyter kernel but is intentionally reusable inde
 
 ## 9. Debugger integration and source-level stepping
 
-**DBG-001 — Scope of v0.17 debugging.** In v0.17, the kernel provides forward source debugging over live JIT code. It MUST NOT equate debugger source metadata (DWARF/PDB or equivalent) with an execution recorder. Reverse execution and time-travel inspection belong to a separate future proposal (§10).
+**DBG-001 — Live debugging.** The kernel provides forward source debugging over live JIT code. Debugger metadata (DWARF/PDB or equivalent) maps each frame to its compiled version and submitted source (§10).
 
 **DBG-002 — Jupyter debugger protocol.** When debugging is supported, accept Jupyter `debug_request`/`debug_reply` on Control and emit `debug_event` on IOPub. Contents follow the Jupyter debugger extensions to DAP, including notebook-specific source registration (`dumpCell`), debugger state restoration (`debugInfo`), and supported variable inspection. Advertise `'debugger'` in `kernel_info_reply.supported_features` **only after** the required request/event compatibility suite passes.
 
@@ -304,20 +305,18 @@ This layer is required for the Jupyter kernel but is intentionally reusable inde
 
 **DBG-007 — Debug capabilities.** DAP capabilities are negotiated strictly according to proven support. In v0.17, `supportsStepBack` and `supportsReverseContinue` MUST be advertised as `false`, and any reverse-stepping request MUST fail explicitly with `UnsupportedFeature`. Never synthesize a `stepBack` success by merely moving a source-code cursor to a previous line.
 
-## 10. Architectural invariants for future time-travel (v0.17 scope boundary)
+## 10. Submission identity and code lifetime
 
-Full time-travel debugging—including `SessionTimeline`, `ExecutionRecorder`, branching futures, `%timeline`/`%back`/`%forward`, managed-state checkpointing/restoration, and `rr`/GDB/LLDB native reverse-stepping—is **out of scope for v0.17** and will be specified in a separate future proposal.
-
-**TT-030 — Architectural invariants (in scope for v0.17).** From the first JIT implementation, the engine MUST assign and preserve:
+**TT-030 — Architectural invariants.** The engine preserves three facts from the first JIT publication.
 1. **Immutable `submission_id`s** and immutable submission source text (`SES-002`, `DBG-003`) that are never overwritten by later edits or re-executions.
-2. **Versioned code identities and explicit pin counts** (`JIT-002`, `JIT-003`) for every compiled unit, native callback trampoline, and debug mapping so a future recorder can pin and resolve retired versions cleanly.
+2. **Versioned code identities and explicit pin counts** (`JIT-002`, `JIT-003`) for every compiled unit, native callback trampoline and debug mapping.
 3. **Explicit ownership/move provenance** (`SES-004`, `SES-006`) tying binding generations and moves to the `submission_id` that performed them.
 
-Deferring full time-travel execution is required to keep v0.17 focused; omitting these lightweight identity and pin-counting hooks is forbidden because retrofitting them after JIT publication risks dangling source maps and unpinned code references.
+An active frame keeps its original source map and code alive across edits and redefinitions. Once the last pin drops, the engine can reclaim that version.
 
-## 11. Installation, local diagnostics, and headless acceptance harness
+## 11. Installation, local diagnostics, headless execution and notebooks
 
-**OPS-001 — Kernel CLI.** `with kernel install` installs a discoverable `kernel.json` with an absolute path to `with`, proper `argv` connection-file placeholder, `language=with`, display name, and `interrupt_mode=message` on all supported OSes. Installation MUST NOT require a Python dependency in With itself.
+**OPS-001 — Kernel CLI.** `with kernel install` writes a discoverable `kernel.json` and logos directly. Its `argv` contains the absolute path to `with` followed by `kernel`, `-f` and `{connection_file}`. The kernelspec sets `language=with`, a display name and `interrupt_mode=message` on every supported OS. Installation works on a machine with With alone.
 
 **OPS-002 — Installation paths.** Default to the current user's standard Jupyter data path, respecting documented environment overrides. `--prefix` and `--sys-prefix` are mutually exclusive; `--sys-prefix` must resolve to an explicitly known prefix and fail helpfully otherwise. `with kernel install --check` verifies actual kernelspec discoverability, path validity, and executable correctness without modifying files. Reinstalling With preserves unrelated kernelspecs.
 
@@ -325,10 +324,29 @@ Deferring full time-travel execution is required to keep v0.17 focused; omitting
 
 **OPS-004 — Headless protocol driver and UAT split.** Ship a pure-With Jupyter protocol client and a `with get`-fetched `libzmq` peer for the hermetic **battery**, plus real Python/JupyterLab interoperability scenarios in **`uat/`**. Both tiers use the same production kernel binary; no separate interpreter, mock compiler, or replay of earlier cells.
 
-**OPS-005 — Notebook runner adapter.** A minimal `with notebook run` adapter MAY execute nbformat 4.5 code cells through the **same SessionEngine** in file order to support integration tests and reproducible examples. If provided, preserve source/metadata/attachments; default output is a separate `.executed.ipynb`; in-place overwrite requires explicit request and atomic replacement. This adapter is not permitted to define different ownership, error, or scheduler semantics from Jupyter.
+**OPS-005 — Headless notebook runner.** The kernel can be tested independently of `with notebook run`. The runner executes notebook code cells in file order for integration tests and reproducible examples. It follows §11.1 for loading, kernel selection and execution. For either notebook extension it preserves source, metadata and attachments and writes a separate `.executed.ipynb` or `.executed.iwnb` file by default, matching the input extension. In-place replacement requires an explicit request and is atomic.
 
 **OPS-006 — Security posture.** The default kernel is local-only, authenticated by the connection-file key, and should be run with user-level OS privileges. This is not a hostile multi-tenant sandbox. Do not claim that `127.0.0.1`, HMAC, or in-process JIT contains malicious code supplied by an authenticated local user.
 
+
+### 11.1 The With notebook frontend
+
+**NB-001 — Opening and saving.** `with notebook` provides one interface for all three extensions. A new notebook created in With defaults to `.iwnb` with the With kernel. A With notebook created in JupyterLab uses JupyterLab’s usual `.ipynb` extension. Saving an existing file preserves its extension and format. Opening a file neither converts it nor runs its cells.
+
+| Command | Document |
+|---|---|
+| `with notebook` | New With notebook, saved as `.iwnb` by default |
+| `with notebook analysis.with` | Ordinary With source with interactive cells |
+| `with notebook analysis.ipynb` | Standard Jupyter notebook |
+| `with notebook analysis.iwnb` | Native With notebook in the same Jupyter format |
+
+**NB-002 — Source cells.** A standalone top-level `// %%` comment starts a code cell in a `.with` file. A `// %% [markdown]` marker starts a Markdown cell of comment lines and blank lines. An uncommented statement in that cell is diagnosed. Source before the first marker forms the first cell if present. A file without markers opens as one cell. Marker text in a string has no effect. The notebook frontend and editor integrations use the same cell boundaries. Saving writes With source with its markers intact. Outputs, execution counts and notebook metadata stay out of the file. Under `with run` the markers are ordinary comments and the script remains one submission (OWN-004).
+
+**NB-003 — Notebook files.** Both `.ipynb` and `.iwnb` use Jupyter nbformat 4.5 JSON and the same reader and writer. Both preserve cell IDs, code, Markdown, raw cells, attachments, outputs including MIME bundles, execution counts and unknown metadata across an open and save. New With notebooks identify the With kernel in `metadata.kernelspec`. Optional With-specific data belongs under `metadata.with`. Renaming a With notebook from `.iwnb` to `.ipynb` is sufficient to open it in JupyterLab and, with the With kernel installed, execute it.
+
+**NB-004 — Kernel selection.** Source files use With. For either notebook extension the declared kernel takes precedence over the extension. Without a kernel declaration, an explicit foreign language still requires a matching kernel. An otherwise unlabelled `.iwnb` defaults to With and an unlabelled `.ipynb` requires a kernel choice before execution. If a declared kernel is unavailable, the document remains readable and editable. The frontend names the missing kernel and MUST NOT silently run its cells as With.
+
+**NB-005 — Execution.** For all three extensions, running a With code cell submits it once to the document’s persistent `SessionEngine`. Run All submits code cells in file order, one submission per cell. The same ownership, view lifetime, error and scheduling rules apply as in the Jupyter kernel. Rerunning a cell never implicitly replays earlier cells.
 
 ## 12. Verification gates (engineering dependencies, not release milestones)
 
@@ -383,6 +401,12 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-F-2 (`uat/`):** Real notebooks covering ownership, prior-cell function replacement, `%get` passthrough, native SQLite, native raylib, rich display, async cells, interrupts, and source/debugger maps execute successfully through production paths.  
 **GATE-F-3 (battery):** A soak test executes thousands of submissions, redefinitions, asynchronous tasks, compile failures, and runtime errors. Memory use, pin-counted JIT code bytes, descriptor counts, and compilation latency remain bounded (proving unpinned superseded code is reclaimed) or fail visibly at configured limits.  
 **GATE-F-4 (battery):** The shutdown path does not leave owned live handles dangling or leak debug/JIT registrations. When a native library prevents unloading, the kernel records and reports that limitation honestly.
+
+**GATE-F-5 (battery):** The same two-cell With program runs in all three formats. The second cell observes the first cell’s binding and rerunning it never repeats the first cell’s side effect. The saved `.with` file runs as ordinary source, retains its `// %%` markers and contains no outputs. An unmarked file opens as one cell.
+
+**GATE-F-6 (battery):** A new notebook defaults to `.iwnb` and declares With. Both notebook extensions survive an open, save and reopen with the extension and all NB-003 content intact. A notebook declaring an unavailable foreign kernel remains editable and makes zero submissions to With.
+
+**GATE-F-7 (`uat/`):** JupyterLab opens and executes a `.iwnb` created by `with notebook` after only a rename to `.ipynb`. In the other direction, `with notebook` opens, executes and saves a With `.ipynb` created by JupyterLab. JupyterLab reopens the result with its outputs and attachments intact.
 
 ### 12.1 Adversarial scenario matrix
 
@@ -492,7 +516,7 @@ fn compute(x: i64) -> i64:
 
 1. *v0.17.0 Lifestyle Enablement Release: Plan*, dated 2026-11-27, measured against commit `94195e2` (persistent ORC session, Jupyter kernel, net primitives, core rich display, cross-platform UAT).
 2. *With v0.17.0 — Normative Specification Addendum* (previous broad companion document; this spec extracts and supersedes its Jupyter-engine contracts).
-3. *Mission & Architecture Audit Rulings* (2026-11-27): session-frame locals preserving D52, structured session unwinding, pin-counted JIT retention, hermetic battery vs `uat/` split (D171), `contract` / `facts` (D202), no function overloading, `Present` automatic `Display`/`Debug` fallback, `%get` strict 1:1 `with get` passthrough, `with kernel status` / `with kernel install --check`, `-O1`/release-only optimization testing, and splitting full time-travel debugging into a separate future proposal while keeping `TT-030` in v0.17.
+3. *Mission & Architecture Audit Rulings* (2026-11-27) cover session-frame locals preserving D52, structured session unwinding, pin-counted JIT retention, the hermetic battery and `uat/` split (D171), `contract` / `facts` (D202), one function per name, automatic `Display`/`Debug` fallback through `Present`, `%get` passthrough, kernel status and installation checks, `-O1` and release testing, and submission identity under `TT-030`.
 
 **External specifications to follow at implementation time:**
 

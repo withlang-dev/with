@@ -1,0 +1,89 @@
+# v0.17 editor support
+
+**Proposal for v0.17.0.** With ships one language server and first-party integrations for eight editor families. The compiler owns language analysis. Editors provide their native controls, and the With kernel runs interactive code.
+
+## Interactive cells in ordinary With source
+
+Opening a `.with` file containing `// %%` in VS Code should feel like opening a Python file containing `# %%`. The file stays in the source editor. The first run opens the Interactive Window beside it and starts a With session. No notebook conversion, Python environment or separate server setup is required.
+
+```with
+// %%
+let base = 40
+print("setup")
+
+// %% [markdown]
+// The next cell uses the binding above.
+
+// %%
+print(base + 2)
+```
+
+Running the first cell prints `setup`. Running the last prints `42`. Changing the last expression to `base + 3` and running that cell again prints `43` without printing `setup` again. The editor uses the unsaved buffer. Saving leaves ordinary With source. Running the original file with `with run` prints `setup` and `42` in one script invocation.
+
+### The editing experience
+
+The reference for VS Code is the [Python Interactive Window](https://code.visualstudio.com/docs/python/jupyter-support-py). Every other editor that supports interactive execution offers the same operations through its native controls. An editor without inline commands can expose the actions through its command palette, menus or key bindings.
+
+| Action | Behaviour |
+|---|---|
+| Run Cell | Runs just the current code cell in the active With session. VS Code shows the action above the cell and binds Ctrl+Enter to run in place. |
+| Run and Advance | Shift+Enter runs the current cell and moves to the next. At the end of the file it inserts a new `// %%` cell. |
+| Run Above | Runs the preceding cells in source order, excluding the current cell. Available after the first cell. |
+| Run Below | Runs the current and following cells in source order. On the first cell it runs the whole file cell by cell. |
+| Run All | Runs all cells in source order in the active session. |
+| Run Selection or Line | Sends the selected text, or the current line, to the same session. |
+| Debug Cell | Starts at the selected cell, honours source breakpoints and supports stepping and inspecting locals in the live kernel. |
+| Edit cells | Navigate, select, extend selection, insert above or below, move, delete and change between code and Markdown. Editing never executes a cell. |
+| Interrupt or restart | Interrupt targets the running submission. Restart clears the session and makes the loss of state visible. Neither replays earlier cells. |
+
+VS Code shows Run Cell and Debug Cell above each code cell, Run Below on the first and Run Above on later cells. Shortcuts are scoped to cell editing and remain rebindable. A plain `.with` file without markers keeps the normal source editor experience.
+
+The interactive view shows code, execution counts, streams, rich results and errors in execution order. Markdown renders in the view without reaching the compiler. A diagnostic links to its original source range. If that text has since changed, the editor shows the submitted version. Results never enter the source file.
+
+### One interpretation of a cell
+
+The same With code finds cell boundaries for `with notebook`, the language server and text notebook conversion. A standalone top-level `// %%` comment starts a code cell. Text before the first marker is included if present. A marker inside a string or a nested block cannot split a cell. A `// %% [markdown]` marker introduces comment lines and blank lines. The editor preserves the comment prefixes on disk. An uncommented statement in a Markdown cell gets a diagnostic so the interactive view cannot silently discard executable code.
+
+Cell ranges follow the current document version. When a change inserts, removes or moves a marker, the next command uses the updated ranges. A stale action is refreshed before execution. A document position, a notebook cell ID and an execution count never identify a binding.
+
+## Responsibilities
+
+| Component | Responsibility |
+|---|---|
+| `with lsp` | Tracks the current buffer, identifies cells and provides diagnostics, completion, hover, signature help and navigation across cells. It offers cell actions through `textDocument/codeLens` to clients that support them. Computing a lens or asking a question about code never starts a kernel or executes code. |
+| Editor integration | Registers the commands, resolves the selection against the current buffer, chooses or connects to the kernel, submits the requested source and presents results. It maps diagnostics and debugger locations back to the submitted text. |
+| With kernel | Runs With submissions through the persistent session engine. It owns execution order, bindings, ownership, display, interruption and debugging. Each code cell is one submission. Running a later cell first never runs an earlier cell to make a missing name available. |
+
+A marked `.with` file remains one LSP text document. Editors opening `.ipynb` or `.iwnb` as notebooks use LSP 3.17 `notebookDocument/*` synchronization for the notebook structure and its With cells. In both cases the client offers the same execution commands for With code. It respects an explicitly declared foreign kernel.
+
+Ordinary file analysis sees the script in source order. Interactive inspection and completion use the live session plus the text being edited, so they can see an executed binding and distinguish it from an edit that has yet to run. The editor translates positions between the negotiated LSP encoding, source ranges and Jupyter cursor offsets. A non-ASCII character before the cursor must not shift the result.
+
+## Language server and clients
+
+The server already handles diagnostics, completion, hover, signature help, definitions, references, rename, document symbols, formatting and inlay hints. The v0.17 work adds semantic tokens, diagnostic fixes and lint actions, workspace symbols, highlights, folding and selection ranges, call hierarchy, notebook synchronization and cell commands. It extends hints to cover inferred types, collection choices and drops, and refreshes project analysis when the manifest or lockfile changes.
+
+Clients share the TextMate and tree-sitter grammars where supported and overlay semantic tokens from the server. Formatting uses `with fmt` and preserves cell boundaries. Clients check the server version and describe any mismatch.
+
+| Editor family | Integration and distribution |
+|---|---|
+| VS Code | Extend the With extension, publish to VS Code Marketplace and Open VSX, and integrate with the Interactive Window. |
+| JetBrains | Plugin using the platform LSP client and TextMate support, published to JetBrains Marketplace. |
+| Visual Studio | VSIX with language server support, published to Visual Studio Marketplace. |
+| Vim and Neovim | Vim LSP setup and Neovim client configuration, package registry entry and tree-sitter parser. |
+| Zed | With extension and tree-sitter grammar in the extension registry. |
+| Emacs | With major mode using tree-sitter and Eglot, distributed through MELPA. |
+| Helix | Language configuration and tree-sitter queries upstream. |
+| Sublime Text | LSP helper and TextMate grammar through Package Control. |
+
+## Integration choices
+
+The proposed JetBrains plugin uses the platform LSP client. Debug Cell uses the kernel’s debugger. Debugging a compiled application through an LLDB adapter depends on whether the SDK can carry LLDB under D81. That adapter needs formatters for `List`, `str`, `Option` and enums.
+
+Notebook highlighting uses the With grammar in VS Code, a CodeMirror language extension in JupyterLab and Notebook 7, and a Pygments lexer for static exports. Submit the lexer upstream and test JetBrains notebook support by edition.
+
+## Verification
+
+1. **Protocol tests first.** Drive `with lsp` directly. Check each advertised capability, including lens ranges after unsaved edits, marker-like strings, nested comments, Markdown, non-ASCII offsets and notebook cells reordered or deleted. Opening, editing, formatting, completing and requesting lenses produce zero executions.
+2. **VS Code acceptance.** Run the example above in a real editor. Check the output sequence, edit without saving, debug at the last line and inspect `base`. Exercise Run Above, Run Below, Run All and both keyboard paths. Verify that advancing from the final cell adds one marker. Restart and run the last cell alone. It reports the missing binding without printing `setup`. Save, reopen and run the script outside the editor.
+3. **Notebook parity.** Run the same cells in `.ipynb` and `.iwnb`. Check identical With results, Markdown rendering, a rich display, interrupt and recovery, and a diagnostic that navigates to the correct source after an edit.
+4. **Real-editor matrix.** Each published client opens a file, reports a diagnostic, completes, navigates to a definition, renames and formats. Every client with interactive execution also runs the cell acceptance cases through its native controls. Record results per feature and editor, including any host limitation. A server test alone cannot establish that an editor command works.
