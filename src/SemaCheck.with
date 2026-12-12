@@ -17668,6 +17668,19 @@ impl Sema:
                 return 0
             let lhs_cmp_kind = get_type_kind(resolve_alias(cmp_normalize_str_ref(lhs) as TypeId))
             let rhs_cmp_kind = get_type_kind(resolve_alias(cmp_normalize_str_ref(rhs) as TypeId))
+            // §11.7: equality observes both values. A non-Copy product
+            // can be observed through a view without materializing an owner.
+            if (op == BinaryOp.OP_EQ or op == BinaryOp.OP_NEQ) and (lhs_cmp_kind == TypeKind.TY_REF) != (rhs_cmp_kind == TypeKind.TY_REF):
+                let value = if lhs_cmp_kind == TypeKind.TY_REF: rhs else: lhs
+                let view = if lhs_cmp_kind == TypeKind.TY_REF: lhs else: rhs
+                let kind = get_type_kind(resolve_alias(value))
+                if kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_ENUM or kind == TypeKind.TY_TUPLE or kind == TypeKind.TY_GENERIC_INST or kind == TypeKind.TY_ARRAY:
+                    let observed = get_type_d0(resolve_alias(view))
+                    if types_identical(observed, value as i32):
+                        let expr = if lhs_cmp_kind == TypeKind.TY_REF: lhs_node else: rhs_node
+                        autoderef_record_steps(expr, [0], [observed])
+                        note_structural_equality(value as i32, node)
+                        return ty_bool as i32
             if (lhs_cmp_kind == TypeKind.TY_PTR and rhs_cmp_kind == TypeKind.TY_ARRAY) or (lhs_cmp_kind == TypeKind.TY_ARRAY and rhs_cmp_kind == TypeKind.TY_PTR):
                 emit_error("cannot compare pointer and array; use explicit &array[0]", node)
                 return 0

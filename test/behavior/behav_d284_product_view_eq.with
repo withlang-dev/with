@@ -1,0 +1,18 @@
+//! expect-stdout: ok
+type Message { name: str }
+enum Entry:
+    Message(str)
+    Number(i64)
+    Nested(List[Entry])
+fn record(a: &Message, b: Message):
+    assert(a == b and b == a)
+    assert(a != Message { name: "other" })
+    assert(b.name == "text")
+fn entry(a: &Entry, b: Entry):
+    assert(a == b and b == a)
+    assert(a != Entry.Number(3))
+fn main:
+    record(Message { name: "text" }, Message { name: "text" })
+    entry(Entry.Message("text"), Entry.Message("text"))
+    entry(Entry.Nested([Entry.Number(4)]), Entry.Nested([Entry.Number(4)]))
+    print("ok")
