@@ -2,6 +2,8 @@ With is an ergonomics-first systems language: close to the machine, native by de
 
 Every character the program has already determined is a compiler failure if the programmer still has to write it. When exactly one meaning is forced — by types, by scope, by a header, by an ABI, by a proof — With infers it, imports it, fetches it, binds it, proves it, generates it, links it, migrates it, wraps it, or makes it safe. When two meanings remain, the programmer spells the choice. That spelling is a guardrail, not ceremony. A documented default may stand in for the choice only when the alternatives are representations of the same meaning (an unsuffixed `1` is `isize` unless context says otherwise, D114); a default never selects between meanings.
 
+**With takes work off the programmer’s hands without taking decisions out of them.** The compiler may choose how to carry out an operation. Only the program can say what that operation is allowed to change.
+
 C interop is first-class, not an escape hatch. With should understand C headers, ABIs, native libraries, linkers, package managers, and existing C code well enough to import, integrate, and migrate them without making the programmer become the build system.
 
 With pays compiler complexity to remove ceremony without removing guardrails. Raw C stays explicit; modeled C becomes humane. The goal is native control, Rust-level safety, and C-level reach — with the suffering automated away.
@@ -37,5 +39,13 @@ The decisions in `docs/meetings/README.md` are instances of a small number of la
 **12. The programmer has the last word on what the compiler cannot see.** The compiler proves what it can and restricts what it cannot. Where it disagrees with the programmer about what foreign code does, the programmer may take responsibility in writing, and the compiler honors it and records whose word it is. With guarantees what it proves; the programmer answers for what they claim.
 
 **13. Meaning belongs to the compiler; presentation belongs to the formatter.** The compiler judges only what changes a program's semantics — its types, ownership, safety, and execution. Line length, spacing, and the choice among equivalent syntactic forms are presentation, not meaning: the compiler accepts every valid spelling without opinion, and `with fmt` owns style — configurable, idempotent, and strictly semantics-preserving. Neither crosses into the other's domain: the compiler never enforces taste, and the formatter never alters what a program means. *Test: does this change what the program means, or only how it looks? If only how it looks, the compiler has no opinion and `with fmt` owns it.* (Line width and single-expression body folding in `with fmt`, colon vs brace equivalence §29.13, Sema-backed rewrites kept in `fix-ceremony` rather than `with fmt`.)
+
+**14. Implicit work preserves every guarantee the operation leaves intact.** A demand authorizes the result it asks for. It does not, by itself, authorize any other effect. The compiler may change representation freely where the difference is unobservable under the contract. It may not silently discard precision, erase an identity, expose private state, create an owner, or end a resource’s lifetime early. If the operation would do more than the program asks, preserve the guarantee another way or require the choice to be spelled.
+
+*Test: What can the caller observe, rely on, or still do before and after? For every difference, where did the program authorize it?*
+
+Consider a record with two open files. A consuming parameter asks for just the first. Closing the second would be memory-safe and leak-free, yet the caller never asked for it. Require the caller to destructure the record and decide what happens to the second file (D283).
+
+Law 14 limits the work Law 1 asks the compiler to do. Knowing how to do it does not grant permission to change anything else.
 
 Law 1 is the purpose. Law 2 is the one mechanism that delivers most of it safely. Laws 3 and 6 say where a fact lives: which stage, and interface against body. Laws 4 and 5 say what may be inferred about resources, the two places where being wrong is unsafe. Laws 7, 9 and 10 are the discipline that keeps the implementation honest about the first six, and law 8 is that discipline applied to the environment. Law 11 and Law 13 bound the compiler's reach: a rule earns its place in the compiler by keeping a guarantee, never by policing the programmer's logic or taste. A proposal that needs a new law is allowed; it says so, and the law is written here before the decision is.
