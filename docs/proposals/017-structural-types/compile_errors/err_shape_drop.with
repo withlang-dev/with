@@ -1,5 +1,6 @@
-//! expect-check-fail: destructor
-type Pair { x: i32, y: i32 }
+//! expect-check-fail: width cannot bypass the destructor of `Pair`
+resource type Ticket { id: i32 }
+type Pair { x: Ticket, y: i32 }
 impl Drop for Pair:
     move fn drop(): print(self.y)
-fn bad(pair: Pair) -> { x: i32 }: pair
+fn bad(pair: Pair) -> { x: Ticket }: pair

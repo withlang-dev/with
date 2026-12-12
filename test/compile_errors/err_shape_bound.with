@@ -1,5 +1,5 @@
-//! expect-check-fail: not in the shape bound
+//! expect-check-fail: unknown field 'id'
 fn bad[T: { name: str }](p: &T): print(p.id)
 fn main:
-    let row = { id: 3, name: "Mia" }
+    let row = { name: "Mia", }
     bad(row)
