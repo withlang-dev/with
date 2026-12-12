@@ -14225,7 +14225,7 @@ impl MirBuilder:
     // Observing must not materialize an owner by moving that place.
     // Whole decomposition, in contrast, transfers the carrier once.
     mut fn lower_width(op: i32, adjustment: ContextualCopyAdjustment, span: i32) -> i32:
-        let src = adjustment.exact_source_type
+        let src = adjustment.owned_value_type
         let dst = adjustment.target_type
         let kind = body.operand_kinds[op]
         let place = if not adjustment.decompose and (kind == OperandKind.OK_MOVE or kind == OperandKind.OK_COPY):
@@ -14267,7 +14267,6 @@ impl MirBuilder:
     // recorded ordinary value cast.
     mut fn copy_out_adjusted(reference_op: i32, adjustment: ContextualCopyAdjustment, node: i32) -> i32:
         let span = ast.get_start(node as NodeId)
-        if adjustment.width: return lower_width(reference_op, adjustment, span)
         var owned_op = reference_op
         if not sema.types_identical(adjustment.exact_source_type, adjustment.owned_value_type):
             let reference_place = materialize_operand(reference_op, adjustment.exact_source_type, span)
@@ -14293,6 +14292,7 @@ impl MirBuilder:
             // Copy argument never cancelled: it was dropped after the callee
             // freed it.
             owned_op = body.new_operand(OperandKind.OK_COPY, pointee_place)
+        if adjustment.width: return lower_width(owned_op, adjustment, span)
         if adjustment.post_copy_type == 0:
             return owned_op
         if is_carrier_d139_conversion(adjustment.owned_value_type, adjustment.target_type):

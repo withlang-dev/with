@@ -35318,7 +35318,8 @@ impl Sema:
         if shape_tids.len() == 0 or node <= 0 or actual == 0 or expected == 0 or expected == actual: return actual
         let dst = resolve_alias(expected) as i32
         if not type_is_shape(dst): return actual
-        let src = resolve_alias(actual) as i32
+        let source = resolve_alias(actual) as i32
+        let src = strip_ref_types(source) as i32
         if src == dst or types_identical(src, dst) or type_has_unresolved_parts(dst) != 0: return actual
         let leaf = contextual_copy_value_leaf(node)
         if leaf <= 0: return actual
@@ -35326,9 +35327,6 @@ impl Sema:
             emit_error(f"width cannot remove the distinct identity of `{type_name(src)}`", leaf)
             return actual
         let kind = get_type_kind(src as TypeId)
-        if kind == TypeKind.TY_REF or cast_operand_is_borrowed_place(leaf):
-            emit_error("a borrowed record cannot supply a shape by width", leaf)
-            return actual
         if kind != TypeKind.TY_STRUCT and kind != TypeKind.TY_GENERIC_INST: return actual
         if type_has_unresolved_parts(src) != 0 or can_d139_carrier_convert(dst, src, 0): return actual
         var take = false
@@ -35344,10 +35342,13 @@ impl Sema:
                 return actual
             check_field_visible(src, sym, leaf)
             if is_copy(have as TypeId) == 0 or type_has_drop_impl(have): take = true
-        if type_has_drop_impl(src):
-            emit_error(f"width cannot bypass the destructor of `{type_name(src)}`", leaf)
-            return actual
         if take:
+            if source != src or cast_operand_is_borrowed_place(leaf):
+                emit_error("width cannot transfer a resource from a borrowed record", leaf)
+                return actual
+            if type_has_drop_impl(src):
+                emit_error(f"width cannot bypass the destructor of `{type_name(src)}`", leaf)
+                return actual
             var omitted = 0
             var fields = ""
             for i in 0..type_reflection_field_count(src):
@@ -35363,13 +35364,13 @@ impl Sema:
         let context_sig = current_contextual_sig_idx
         let key = sema_pair_key(context_sig, leaf)
         let adjustment = ContextualCopyAdjustment {
-            context_sig, source_node: leaf, exact_source_type: src, owned_value_type: src,
+            context_sig, source_node: leaf, exact_source_type: source, owned_value_type: src,
             target_type: dst, post_copy_type: dst, width: true, decompose: take,
         }
         if contextual_copy_adjustment_indices.contains(key):
             let index = contextual_copy_adjustment_indices.get(key).unwrap()
             let prior = contextual_copy_adjustments[index]
-            if prior.width and prior.exact_source_type == src and prior.target_type == dst: return expected
+            if prior.width and prior.exact_source_type == source and prior.target_type == dst: return expected
             if int_local_rechecking == 0:
                 emit_error("conflicting record demands for one expression", leaf)
                 return actual
