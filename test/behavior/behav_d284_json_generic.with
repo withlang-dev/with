@@ -1,0 +1,13 @@
+//! expect-stdout: ok
+use std.json
+type Payload[T] { data: T }
+type Rows[T] { values: List[T] }
+
+fn main:
+    let value = from_json[Payload[i64]]("{\"data\":2}").unwrap()
+    assert(to_json(value).unwrap() == "{\"data\":2}")
+    let rows = from_json[Rows[str]]("{\"values\":[\"a\"]}").unwrap()
+    assert(rows.values[0] == "a")
+    let unknown = from_json[Payload[Json]]("{\"data\":-0}").unwrap()
+    assert(to_json(unknown).unwrap() == "{\"data\":-0}")
+    print("ok")

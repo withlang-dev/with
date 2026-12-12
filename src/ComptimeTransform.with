@@ -158,6 +158,9 @@ fn astpool_clone_deep(src: &AstPool):
         out.mark_sealed_trait((src.state.sealed_trait_nodes[si]) as NodeId)
     for ei in 0..src.state.extend_impl_nodes.len():
         out.mark_extend_impl((src.state.extend_impl_nodes[ei]) as NodeId)
+    out.state.json_field_names = sema_clone_i32_list(src.state.json_field_names)
+    out.state.implicit_json_records = sema_clone_i32_list(src.state.implicit_json_records)
+    out.state.generated_json_nodes = sema_clone_i32_list(src.state.generated_json_nodes)
     for gi in 0..src.state.generated_debug_type_syms.len():
         out.mark_generated_debug_type(src.state.generated_debug_type_syms[gi])
     for ci in 0..src.state.comptime_decl_nodes.len():
@@ -438,6 +441,19 @@ impl Sema:
         let start = pool.get_start(node as NodeId)
         let end = pool.get_end(node as NodeId)
         let tk = get_type_kind(resolved)
+
+        if type_is_shape(resolved as i32):
+            let fields = logical_field_start(resolved as i32)
+            let count = get_type_d2(resolved)
+            let parts = []
+            for i in 0..count:
+                let part = ct_build_type_expr(pool, intern, type_extra[fields + i * 3 + 1], node)
+                if part == 0: return 0
+                parts.push(part)
+            let extra = pool.extra_len()
+            for part in parts: pool.add_extra(part)
+            for i in 0..count: pool.add_extra(type_extra[fields + i * 3])
+            return pool.add_node(NodeKind.NK_TYPE_TUPLE, start, end, extra, count, 1) as i32
 
         if tk == TypeKind.TY_GENERIC_INST:
             let base_sym = intern.intern(pool_resolve(get_type_d0(resolved)))
@@ -2606,9 +2622,119 @@ impl Sema:
         generated.push(ct_build_impl_decl(out, decl, type_name_sym, 0, 1, tp_start, tp_count, 0))
         generated
 
-    mut fn ct_generate_serialize_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
+    // §15. A declaration grants each direction independently. Only
+    // derive when every component supports that direction. An explicit
+    // implementation or derive supplies its own contract.
+    fn ct_json_permitted(tid: i32, trait_sym: i32, visiting: &List[i32]) -> bool:
+        if tid <= 0: return false
+        let resolved = resolve_alias(tid as TypeId)
+        let t = resolved as i32
+        let kind = get_type_kind(resolved)
+        if kind == TypeKind.TY_BOOL or kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_STR: return true
+        if kind == TypeKind.TY_GENERIC_INST:
+            let base = get_generic_inst_base(t)
+            if base == syms.list or base == syms.option: return ct_json_permitted(get_generic_inst_arg(t, 0), trait_sym, visiting)
+            if base == syms.hashmap: return get_generic_inst_arg(t, 0) == ty_str and ct_json_permitted(get_generic_inst_arg(t, 1), trait_sym, visiting)
+        let decl = type_decl_node_of(t)
+        if decl != 0 and type_decl_has_derive(decl, trait_sym): return true
+        if select_trait_impl_for_type(t, trait_sym) != 0: return true
+        if kind != TypeKind.TY_STRUCT or type_is_resource_tid(t) or type_has_drop_impl(t) or type_is_ephemeral_decl_tid(t): return false
+        if decl == 0 and not type_is_shape(t): return false
+        if visiting.contains(t): return false
+        let children = sema_clone_i32_list(visiting)
+        children.push(t)
+        let visible = decl != 0 and ct_struct_type_decl_vis(ast, decl) == Visibility.Public
+        let fields = logical_field_start(t)
+        for i in 0..get_type_d2(resolved):
+            let at = fields + i * 3
+            if visible and not pub_field_keys.contains(sema_field_key(decl, type_extra[at])): return false
+            // A template's field may have no type until instantiation.
+            // Its generated impl carries the bound on the type parameter,
+            // so the concrete argument still has to earn this permission.
+            if decl != 0 and ct_type_decl_tp_count(ast, decl) > 0:
+                let hint = ast.get_extra(ast.get_data1(decl as NodeId) + 2 + i * 3)
+                if ct_type_node_mentions_type_param(ast, hint, ct_type_decl_tp_start(ast, decl), ct_type_decl_tp_count(ast, decl)):
+                    continue
+            if not ct_json_permitted(type_extra[at + 1], trait_sym, children): return false
+        true
+
+    fn request_json_shape(tid: i32, site: i32, mut seen: List[i32], mut requests: List[i32]):
+        let t = resolve_alias(tid as TypeId) as i32
+        if get_type_kind(t as TypeId) == TypeKind.TY_GENERIC_INST:
+            let base = get_generic_inst_base(t)
+            if base == syms.option or base == syms.list or base == syms.hashmap:
+                request_json_shape(get_generic_inst_arg(t, (base == syms.hashmap) as i32), site, seen, requests)
+            return
+        if not type_is_shape(t) or seen.contains(t): return
+        seen.push(t)
+        let fields = logical_field_start(t)
+        for i in 0..get_type_d2(t as TypeId):
+            request_json_shape(type_extra[fields + i * 3 + 1], site, seen, requests)
+        let write = pool_lookup_symbol("Serialize")
+        let read = pool_lookup_symbol("Deserialize")
+        let needs_write = select_trait_impl_for_type(t, write) == 0 and ct_json_permitted(t, write, [])
+        let needs_read = select_trait_impl_for_type(t, read) == 0 and ct_json_permitted(t, read, [])
+        if needs_write or needs_read:
+            requests.push(t)
+            requests.push(site)
+
+    // An inferred shape has no declaration to derive on. Its first
+    // concrete JSON bound supplies the same type and site as a named
+    // alias would. Collect all such requests before cloning the pool.
+    fn json_shape_requests() -> List[i32]:
+        var requests = []
+        if shape_tids.len() == 0 or pool_lookup_symbol("JsonWriter") == 0: return requests
+        let write = pool_lookup_symbol("Serialize")
+        let read = pool_lookup_symbol("Deserialize")
+        if lookup_trait_for_tier(write, true) < 0 or lookup_trait_for_tier(read, true) < 0: return requests
+        var seen = []
+        for (i, bound) in obligation_trait_syms.enumerate():
+            if bound != write and bound != read: continue
+            let owner = obligation_type_syms[i]
+            for tid in shape_tids:
+                if get_type_d0(tid as TypeId) != owner: continue
+                request_json_shape(tid, obligation_nodes[i], seen, requests)
+                break
+        requests
+
+    mut fn derive_json_shapes(mut out: AstPool, intern: &InternPool, requests: &List[i32]):
+        let before = out.decl_count()
+        var i = 0
+        while i < requests.len():
+            let tid = requests[i]
+            let site = requests[i + 1]
+            i += 2
+            let start = out.get_start(site as NodeId)
+            let end = out.get_end(site as NodeId)
+            out.set_current_file_id(out.file(site as NodeId))
+            let target = ct_build_type_expr(out, intern, tid, site)
+            if target == 0:
+                emit_error("could not generate the JSON shape type", site)
+                continue
+            let name = intern.intern(f"$json_shape{site}_{tid}")
+            let extra = out.extra_len()
+            out.add_extra(target)
+            out.add_extra(Visibility.Private)
+            out.add_extra(0)
+            out.add_extra(0)
+            let alias = out.add_node(NodeKind.NK_TYPE_DECL, start, end, name, extra, pack_type_decl_kind(TypeDeclKind.Alias, 0))
+            out.add_decl(alias)
+            let write = pool_lookup_symbol("Serialize")
+            let read = pool_lookup_symbol("Deserialize")
+            if select_trait_impl_for_type(tid, write) == 0 and ct_json_permitted(tid, write, []):
+                for item in ct_generate_serialize_derive(out, intern, alias as i32, tid): out.add_decl(item as NodeId)
+            if select_trait_impl_for_type(tid, read) == 0 and ct_json_permitted(tid, read, []):
+                for item in ct_generate_deserialize_derive(out, intern, alias as i32, tid): out.add_decl(item as NodeId)
+        if out.local_decl_count() >= 0:
+            out.set_local_decl_count(out.local_decl_count() + out.decl_count() - before)
+
+    fn ct_json_shape(decl: i32) -> i32:
+        let tid = type_decl_tids.get(decl) ?? 0
+        if type_is_shape(tid): resolve_alias(tid as TypeId) as i32 else: 0
+
+    mut fn ct_generate_serialize_derive(mut out: AstPool, intern: &InternPool, decl: i32, shape: i32) -> List[i32]:
         let generated: List[i32] = []
-        if type_decl_sub_kind(out.get_data2(decl as NodeId)) != TypeDeclKind.Struct:
+        if shape == 0 and type_decl_sub_kind(out.get_data2(decl as NodeId)) != TypeDeclKind.Struct:
             return generated
 
         let serialize_trait_sym = intern.intern("Serialize")
@@ -2627,52 +2753,54 @@ impl Sema:
         let json_writer_sym = intern.intern("JsonWriter")
         let begin_object_sym = intern.intern("begin_object")
         let end_object_sym = intern.intern("end_object")
-        let key_sym = intern.intern("key")
+        let field_method = intern.intern("field")
 
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
         let self_type = ct_build_generic_self_type(out, decl, type_name_sym, tp_start, tp_count)
         let self_ref_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, self_type as i32, 0, 0)
-        let writer_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, json_writer_sym, 0, 0)
+        let writer_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, json_writer_sym, TYPE_NAMED_STD, 0)
 
         let no_args: List[i32] = []
         var writer_expr = ct_build_method_call(out, decl, out.ct_build_ident(decl, out_sym), begin_object_sym, no_args)
 
         let type_extra_start = out.get_data1(decl as NodeId)
-        let field_count = out.get_extra(type_extra_start)
+        let field_count = if shape != 0: get_type_d2(shape as TypeId) else: out.get_extra(type_extra_start)
         for fi in 0..field_count:
-            let field_sym = out.get_extra(type_extra_start + 1 + fi * 3)
-            let key_args: List[i32] = []
-            key_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol)))
-            writer_expr = ct_build_method_call(out, decl, writer_expr, key_sym, key_args)
+            let field_sym = if shape != 0: type_extra[logical_field_start(shape) + fi * 3] else: out.get_extra(type_extra_start + 1 + fi * 3)
+            let args = []
+            let key = if shape != 0: 0 else: out.json_field_name(out.get_extra(type_extra_start + 1 + fi * 3 + 1))
+            args.push(if key != 0: key else: out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol)))
+            args.push(ct_build_self_field(out, decl, self_sym, field_sym))
+            let written = ct_build_method_call(out, decl, writer_expr, field_method, args)
+            writer_expr = out.add_node(NodeKind.NK_UNARY, start, end, UnaryOp.UOP_TRY, written, 0) as i32
 
-            let self_field = ct_build_self_field(out, decl, self_sym, field_sym)
-            let serialize_args: List[i32] = []
-            serialize_args.push(writer_expr)
-            writer_expr = ct_build_method_call(out, decl, self_field, serialize_method_sym, serialize_args)
-
-        let body = ct_build_method_call(out, decl, writer_expr, end_object_sym, no_args)
+        let finished = ct_build_method_call(out, decl, writer_expr, end_object_sym, no_args)
+        let body = ct_build_variant_call(out, intern, decl, "Ok", [finished])
+        let error_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("JsonError"), TYPE_NAMED_STD, 0)
+        let ret_type = ct_build_result_type(out, intern, decl, writer_type as i32, error_type as i32)
 
         let param_start = out.extra_len()
         out.ct_add_fn_param(self_sym, self_ref_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         out.ct_add_fn_param(out_sym, writer_type as i32, 0)
         let fn_sym = intern.intern(type_name ++ ".serialize")
         let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
-        out.add_fn_meta(fn_node, 2 * FN_META_REQUIRED_UNIT, writer_type as i32, param_start, 2, 0, 0)
+        out.add_fn_meta(fn_node, 2 * FN_META_REQUIRED_UNIT, ret_type, param_start, 2, 0, 0)
 
         generated.push(fn_node as i32)
         generated.push(ct_build_impl_decl(out, decl, type_name_sym, serialize_trait_sym, 1, tp_start, tp_count, serialize_trait_sym))
+        for item in generated: out.state.generated_json_nodes.push(item)
         generated
 
-    mut fn ct_generate_deserialize_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
+    mut fn ct_generate_deserialize_derive(mut out: AstPool, intern: &InternPool, decl: i32, shape: i32) -> List[i32]:
         let generated: List[i32] = []
-        if type_decl_sub_kind(out.get_data2(decl as NodeId)) != TypeDeclKind.Struct:
+        if shape == 0 and type_decl_sub_kind(out.get_data2(decl as NodeId)) != TypeDeclKind.Struct:
             return generated
 
         let deserialize_trait_sym = intern.intern("Deserialize")
         let deserialize_method_sym = intern.intern("deserialize")
         let type_name_sym = out.get_data0(decl as NodeId)
-        let resolved = ct_resolve_derive_target(type_name_sym, deserialize_trait_sym, deserialize_method_sym, TypeKind.TY_STRUCT)
+        let resolved = if shape != 0: shape as TypeId else: ct_resolve_derive_target(type_name_sym, deserialize_trait_sym, deserialize_method_sym, TypeKind.TY_STRUCT)
         if resolved as i32 == 0:
             return generated
 
@@ -2687,36 +2815,54 @@ impl Sema:
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
         let value_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, self_type_sym, 0, 0)
-        let error_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("JsonError"), 0, 0)
+        let error_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("JsonError"), TYPE_NAMED_STD, 0)
         let ret_type = ct_build_result_type(out, intern, decl, value_type as i32, error_type as i32)
-        let input_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, json_view_sym, 0, 0)
+        let input_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, json_view_sym, TYPE_NAMED_STD, 0)
         let struct_lit_type = if tp_count > 0: self_type_sym else: type_name_sym
 
-        let te_start = get_type_d1(resolved)
+        let te_start = logical_field_start(resolved as i32)
         let field_count = get_type_d2(resolved)
         let type_extra_start = out.get_data1(decl as NodeId)
         let field_syms: List[i32] = []
         let field_values: List[i32] = []
+        let keys = []
         for fi in 0..field_count:
             let field_sym = type_extra[(te_start + fi * 3)]
             let field_tid = type_extra[(te_start + fi * 3 + 1)]
-            let field_type_node_hint = out.get_extra(type_extra_start + 1 + fi * 3 + 1)
+            let field_type_node_hint = if shape != 0: 0 else: out.get_extra(type_extra_start + 1 + fi * 3 + 1)
             let field_type = ct_build_type_expr_with_hint(out, intern, field_tid, field_type_node_hint, decl)
             if field_type == 0:
                 ct_emit_error(out, decl, "could not generate Deserialize field type")
                 return generated
             let field_args: List[i32] = []
-            field_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol)))
+            let key = out.json_field_name(field_type_node_hint)
+            let wire_key = if key != 0: key else: out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol))
+            keys.push(wire_key)
+            field_args.push(wire_key)
             let read = if get_type_name(field_tid as TypeId) == syms.option: intern.intern("field") else: field_method_sym
             let field_view = ct_build_method_call(out, decl, out.ct_build_ident(decl, input_sym), read, field_args)
             let deserialize_args: List[i32] = []
             deserialize_args.push(out.add_node(NodeKind.NK_UNARY, start, end, UnaryOp.UOP_TRY, field_view, 0) as i32)
             field_syms.push(field_sym)
-            let parsed = ct_build_method_call(out, decl, field_type, deserialize_method_sym, deserialize_args)
+            var parsed: i32 = 0
+            if type_is_shape(field_tid):
+                // A shape has no name on which to call a static method.
+                // Use the result-only argument of the same view's decoder.
+                let method = out.ct_build_field_access(decl, deserialize_args[0], intern.intern("decode"))
+                let callee = out.add_node(NodeKind.NK_INDEX, start, end, method, field_type, 0)
+                parsed = out.ct_build_call(decl, callee as i32, [])
+            else:
+                parsed = ct_build_method_call(out, decl, field_type, deserialize_method_sym, deserialize_args)
             field_values.push(out.add_node(NodeKind.NK_UNARY, start, end, UnaryOp.UOP_TRY, parsed, 0) as i32)
 
         let record = out.ct_build_struct_lit(decl, struct_lit_type, field_syms, field_values)
-        let body = ct_build_variant_call(out, intern, decl, "Ok", [record])
+        let success = ct_build_variant_call(out, intern, decl, "Ok", [record])
+        let key_start = out.extra_len()
+        for key in keys: out.add_extra(key)
+        let names = out.add_node(NodeKind.NK_ARRAY_LIT, start, end, key_start, field_count, 0)
+        let check = ct_build_method_call(out, decl, out.ct_build_ident(decl, input_sym), intern.intern("check_fields"), [names as i32])
+        let checked = out.add_node(NodeKind.NK_UNARY, start, end, UnaryOp.UOP_TRY, check, 0)
+        let body = out.ct_build_block(decl, [checked as i32], success)
         let param_start = out.extra_len()
         out.ct_add_fn_param(input_sym, input_type as i32, 0)
         let fn_sym = intern.intern(type_name ++ ".deserialize")
@@ -2725,6 +2871,7 @@ impl Sema:
 
         generated.push(fn_node as i32)
         generated.push(ct_build_impl_decl(out, decl, type_name_sym, deserialize_trait_sym, 1, tp_start, tp_count, deserialize_trait_sym))
+        for item in generated: out.state.generated_json_nodes.push(item)
         generated
 
     mut fn ct_generate_component_id_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -2840,6 +2987,8 @@ impl Sema:
         let deserialize_trait_sym = intern.intern("Deserialize")
         let component_id_trait_sym = intern.intern("ComponentId")
 
+        let json = lookup_trait_for_tier(serialize_trait_sym, true) >= 0 and lookup_trait_for_tier(deserialize_trait_sym, true) >= 0
+        let json_shapes = []
         var buf = CtDeclOrderBuf { decls: [], paths: [], file_ids: [], is_c_import: [], generated_local_count: 0 }
         let base_decl_count = out.decl_count()
         // A derive diagnostic is rendered against the declaring file, not
@@ -2886,10 +3035,22 @@ impl Sema:
                 buf.push_generated(ct_generate_builder_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, soa_trait_sym):
                 buf.push_generated(ct_generate_soa_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if type_decl_has_derive(decl as i32, serialize_trait_sym):
-                buf.push_generated(ct_generate_serialize_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if type_decl_has_derive(decl as i32, deserialize_trait_sym):
-                buf.push_generated(ct_generate_deserialize_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
+            var automatic = json and decl_ci == 0 and not sema_tier_path_is_std_implementation(decl_path)
+            let tid = if automatic: type_decl_tids.get(decl as i32) ?? 0 else: 0
+            if automatic and type_is_shape(tid):
+                let shape = resolve_alias(tid as TypeId) as i32
+                if json_shapes.contains(shape): automatic = false
+                else: json_shapes.push(shape)
+            else if type_decl_sub_kind(out.get_data2(decl)) != TypeDeclKind.Struct:
+                automatic = false
+            let write_derive = type_decl_has_derive(decl as i32, serialize_trait_sym)
+            let read_derive = type_decl_has_derive(decl as i32, deserialize_trait_sym)
+            if automatic and not write_derive and not read_derive and select_trait_impl_for_type(tid, serialize_trait_sym) == 0 and select_trait_impl_for_type(tid, deserialize_trait_sym) == 0:
+                out.state.implicit_json_records.push(decl as i32)
+            if write_derive or (automatic and ct_json_permitted(tid, serialize_trait_sym, [])):
+                buf.push_generated(ct_generate_serialize_derive(out, intern, decl as i32, ct_json_shape(decl as i32)), decl_path, decl_file_id, decl_ci, is_local)
+            if read_derive or (automatic and ct_json_permitted(tid, deserialize_trait_sym, [])):
+                buf.push_generated(ct_generate_deserialize_derive(out, intern, decl as i32, ct_json_shape(decl as i32)), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, component_id_trait_sym):
                 buf.push_generated(ct_generate_component_id_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             buf.push_generated(ct_generate_user_defined_derives(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)

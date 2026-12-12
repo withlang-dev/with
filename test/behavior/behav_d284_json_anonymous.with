@@ -1,0 +1,10 @@
+//! expect-stdout: ok
+use std.json
+
+fn main:
+    let a = from_json[{ name: str, email: str }]("{\"email\":\"a@b\",\"name\":\"A\"}").unwrap()
+    assert(a.name == "A" and a.email == "a@b")
+    assert(to_json(a).unwrap() == "{\"email\":\"a@b\",\"name\":\"A\"}")
+    let point = { y: 2, x: 1 }
+    assert(to_json(point).unwrap() == "{\"x\":1,\"y\":2}")
+    print("ok")

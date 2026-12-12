@@ -1,0 +1,10 @@
+//! expect-stdout: ok
+use std.json
+use boundary.profile
+
+fn main:
+    let text = r#"{"name":"A","count":2}"#
+    let person = from_json[Person](text).unwrap()
+    assert(person.name == "A")
+    assert(to_json(person).unwrap() == text)
+    print("ok")

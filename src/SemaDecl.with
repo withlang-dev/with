@@ -1361,16 +1361,20 @@ impl Sema:
             let tid = type_decl_tids.get(decl as i32).unwrap()
             if get_type_kind(tid as TypeId) != TypeKind.TY_STRUCT:
                 continue
-            let name = get_type_d0(tid as TypeId)
+            if not repr_c_types.contains(tid) and ast.state.implicit_json_records.contains(decl as i32):
+                continue
             let layout = if repr_c_types.contains(tid): "C-layout" else if (serialize != 0 and select_trait_impl_for_type(tid, serialize) != 0) or (deserialize != 0 and select_trait_impl_for_type(tid, deserialize) != 0): "serialized" else: ""
             if layout.len() == 0:
                 continue
-            let te_start = get_type_d1(tid as TypeId)
-            for fi in 0..get_type_d2(tid as TypeId):
-                let f_tid = resolve_alias(type_extra[te_start + fi * 3 + 1] as TypeId)
-                if get_type_kind(f_tid) == TypeKind.TY_INT and get_type_d2(f_tid) == 1:
-                    let width = if get_type_d1(f_tid) != 0: "i" else: "u"
-                    emit_warning(f"field `{pool_resolve(type_extra[te_start + fi * 3])}` of {layout} struct `{pool_resolve(name)}` is `{type_name(f_tid as i32)}`, whose width is the target's; a value that leaves the process has a fixed width, such as `{width}64` (§4.1, D114)", decl)
+            warn_size_width_fields(tid, decl as i32, layout)
+
+    mut fn warn_size_width_fields(tid: i32, decl: i32, layout: &str):
+        let name = get_type_d0(tid as TypeId)
+        for fi in 0..type_reflection_field_count(tid):
+            let f_tid = resolve_alias(type_reflection_field_type(tid, fi) as TypeId)
+            if get_type_kind(f_tid) == TypeKind.TY_INT and get_type_d2(f_tid) == 1:
+                let width = if get_type_d1(f_tid) != 0: "i" else: "u"
+                emit_warning(f"field `{pool_resolve(type_reflection_field_name(tid, fi))}` of {layout} struct `{pool_resolve(name)}` is `{type_name(f_tid as i32)}`, whose width is the target's; a value that leaves the process has a fixed width, such as `{width}64` (§4.1, D114)", decl)
 
     mut fn warn_size_width_layout_fields():
         warn_size_width_layout_fields_range(0, ast.decl_count())
@@ -3866,7 +3870,10 @@ impl Sema:
 
         let trait_name = pool_resolve(trait_sym)
         let is_lang_trait = lang_trait_syms.contains(trait_sym)
-        if not is_lang_trait and trait_name_known(trait_sym) and lookup_trait_visible(trait_sym) < 0:
+        // The module declaring an all-public record need not import
+        // a consumer's codec. A written impl still needs its own import.
+        let derived_json = ast.state.generated_json_nodes.contains(node)
+        if not derived_json and not is_lang_trait and trait_name_known(trait_sym) and lookup_trait_visible(trait_sym) < 0:
             // Language/operator/compiler-hooked traits declared in std.traits,
             // std.builtins (ToString), and std.string.Parse (D204 `as` trait)
             // remain impl-able bare alongside the prelude; other non-prelude
@@ -3903,7 +3910,7 @@ impl Sema:
 
         // #751: resolve the impl's trait once in its own module's scope and
         // carry its canonical trait_idx and identity symbol everywhere downstream.
-        let visible_trait_idx = if is_lang_trait: -1 else: lookup_trait_visible(trait_sym)
+        let visible_trait_idx = if derived_json: lookup_trait_for_tier(trait_sym, true) else if is_lang_trait: -1 else: lookup_trait_visible(trait_sym)
         let resolved_trait_idx = if is_lang_trait: -1 else if visible_trait_idx >= 0: visible_trait_idx else: trait_by_precedence(trait_sym, current_module_path, false)
         // §4.4b: `Values` is the compiler's to implement.
         if trait_name == "Values" and resolved_trait_idx >= 0 and resolved_trait_idx == lookup_trait_for_tier(trait_sym, true):
@@ -3932,7 +3939,7 @@ impl Sema:
                 // which is spliced in after the root's declarations: an impl
                 // there was local while the type rendered just before it was not.
                 type_is_local = local_type_names.contains(type_name) or impl_and_type_share_a_file(node, declared_target)
-            if not trait_is_local and not type_is_local:
+            if not trait_is_local and not type_is_local and not derived_json:
                 rejected_impl_nodes.insert(node, 1)
                 let hint = if shape_alias: f". `{pool_resolve(type_name)}` is an alias for a shape. To declare a type, remove the `=`" else: ""
                 emit_error_code("orphan rule violation: impl requires a local trait or local type" ++ hint, node, "E1101")

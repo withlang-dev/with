@@ -644,7 +644,7 @@ impl Zcu:
         let is_no_std = prelude_mode != PRELUDE_FULL()
         let is_alloc = prelude_mode == PRELUDE_ALLOC()
         let has_rt = prelude_mode == PRELUDE_FULL()
-        if out.has_comptime_nodes() or out.has_type_derives() or out.has_error_type_decls():
+        if out.has_comptime_nodes() or out.has_type_derives() or out.has_error_type_decls() or self.pool.lookup_symbol("JsonWriter") as i32 != 0:
             var pre_sema = Sema.init(self.pool, move self.diagnostics, out)
             pre_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
             pre_sema.package_keys = package_key_map()
@@ -1008,7 +1008,7 @@ impl Zcu:
         // Comptime transform: fold forced comptime expressions and prune dead
         // comptime branches before final sema.
         let t_comptime = runtime_clock_nanos()
-        let needs_comptime = if prelude_comptime_done and prelude_sema_intact: pool.has_comptime_work_from(prelude_sema_nodes, prelude_sema_decls, self.pool) else: pool.has_comptime_nodes() or pool.has_type_derives() or pool.has_error_type_decls()
+        let needs_comptime = if self.pool.lookup_symbol("JsonWriter") as i32 != 0: true else if prelude_comptime_done and prelude_sema_intact: pool.has_comptime_work_from(prelude_sema_nodes, prelude_sema_decls, self.pool) else: pool.has_comptime_nodes() or pool.has_type_derives() or pool.has_error_type_decls()
         if needs_comptime:
             if zcu_debug_init_enabled():
                 runtime_eprint("[frontend] compile_source:comptime-transform")
@@ -1181,6 +1181,27 @@ impl Zcu:
             sema_check_module_with_prelude_snapshot(sema)
             rounds_ns = rounds_ns + (runtime_clock_nanos() - t_round)
             literal_rounds += 1
+        // Only a JSON conversion of a previously unnamed shape needs this
+        // expansion. Wait for literal demands to settle before deriving.
+        let requests = sema.json_shape_requests()
+        if requests.len() > 0:
+            let before = pool.decl_count()
+            pool = astpool_clone_deep(pool)
+            sema.diags.truncate(reported_before_check)
+            sema.derive_json_shapes(pool, self.pool, requests)
+            for di in before..pool.decl_count():
+                let file = pool.file(pool.get_decl(di))
+                decl_source_paths.push(sema.source_name_for_file_id(file))
+                decl_source_file_ids.push(file)
+                decl_is_c_import.push(0)
+            pool.inherit_trait_impl_receivers(self.pool)
+            set_typed_snapshot("", pool)
+            pool.freeze()
+            diagnostics = sema.take_diags()
+            sema = new_module_sema(text, pool)
+            sema.field_decisions = sema_clone_i32_list(field_decisions)
+            sema.literal_decisions = sema_clone_i32_list(literal_decisions)
+            sema_check_module_with_prelude_snapshot(sema)
         if literal_rounds > 0:
             for let_node in round_forcers:
                 sema.emit_error_with_help("this binding's uses demand different types of it, so the whole module is checked a second time (--refuse-module-rounds)", let_node, "give its first use the type its other uses take (WITH_PROFILE=1 lists each demand)")

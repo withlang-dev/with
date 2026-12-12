@@ -558,6 +558,7 @@ pub const INDEX_NEWAXIS: i32 = 3
 pub const INDEX_KIND_SHIFT: i32 = 268435456  // 1 << 28
 
 pub const TYPE_TRAIT_OBJECT_DYN: i32 = 1
+pub const TYPE_NAMED_STD: i32 = -1
 pub const TYPE_TRAIT_OBJECT_IMPL: i32 = 2
 
 // NK_UNSAFE_BLOCK.d1 distinguishes a true unsafe block from the narrow
@@ -768,6 +769,15 @@ type AstPoolState {
     ffi_stack_fn_nodes: List[i32],
     sealed_trait_nodes: List[i32],
     extend_impl_nodes: List[i32],
+    // A JSON wire key is a string literal attached to a field's type
+    // node. It never participates in record identity or layout.
+    json_field_names: List[i32],
+    // Records whose only JSON permissions were synthesized. D114 warns
+    // when a conversion is requested, never for eligibility alone.
+    implicit_json_records: List[i32],
+    // The consuming unit generated these methods and impls, even when
+    // the declaring module arrived as an already compiled interface.
+    generated_json_nodes: List[i32],
     comptime_decl_nodes: List[i32],
     // D39: NK_LET_DECL nodes the parser produced from `const` — the wrapper
     // it desugars to (NK_COMPTIME) is folded away by the comptime transform,
@@ -986,6 +996,9 @@ fn AstPool.new -> AstPool:
             ffi_stack_fn_nodes: [],
             sealed_trait_nodes: [],
             extend_impl_nodes: [],
+            json_field_names: [],
+            implicit_json_records: [],
+            generated_json_nodes: [],
             comptime_decl_nodes: [],
             const_decl_nodes: [],
             move_closure_nodes: [],
@@ -2668,6 +2681,13 @@ impl AstPool:
                 return true
         false
 
+    fn json_field_name(field_type: i32) -> i32:
+        var at = 0
+        while at < state.json_field_names.len():
+            if state.json_field_names[at] == field_type: return state.json_field_names[at + 1]
+            at += 2
+        0
+
     mut fn mark_extend_impl(node: NodeId):
         state.extend_impl_nodes.push(node as i32)
         state.extend_impl_set.insert(node as i32, 1)
@@ -3310,7 +3330,7 @@ impl AstPool:
 // NodeKind.NK_SELECT_AWAIT:  d0=extra_start, d1=arm_count, d2=biased(0/1)
 //
 // Type expression nodes:
-// NodeKind.NK_TYPE_NAMED:    d0=sym, d1=0, d2=0
+// NodeKind.NK_TYPE_NAMED:    d0=sym, d1=TYPE_NAMED_STD for a compiler-supplied std name, d2=inferred field
 // NodeKind.NK_TYPE_GENERIC:  d0=name(sym), d1=extra_start, d2=arg_count
 // NodeKind.NK_TYPE_REF:      d0=pointee(node), d1=is_mut(0/1), d2=0
 // NodeKind.NK_TYPE_PTR:      d0=pointee(node), d1=is_mut(0/1), d2=0

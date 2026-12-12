@@ -72,7 +72,7 @@ impl Codegen:
             return
         // D38: a function an embedded .wo bundle provides is declared only —
         // its body is the bundle's object, selected at link time.
-        if fn_is_bundle_provided(fn_sym):
+        if fn_is_bundle_provided(fn_sym) and not pool.state.generated_json_nodes.contains(fn_node):
             return
         // #3351: nothing the roots reach names it. It stays a declaration
         // (externalize_unreached_declarations gives it a declaration's linkage).

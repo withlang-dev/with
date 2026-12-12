@@ -1,8 +1,9 @@
-//! expect-error: unknown method 'serialize' for type 'NotSerializable'
+//! expect-error: type 'NotSerializable' does not implement trait 'Serialize' required by bound 'T: Serialize'
 
 use std.json
 
-type NotSerializable {
+// An unpublished record now has automatic permission. Keep the field private.
+pub type NotSerializable {
     value: i32,
 }
 

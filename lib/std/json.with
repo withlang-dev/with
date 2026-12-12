@@ -1,8 +1,8 @@
-// std.json — Minimal JSON writer and tokenizer
+// std.json — typed and dynamic JSON, views, and fallible writers
 //
 // Port of jsmn (https://github.com/zserge/jsmn) by Serge Zaitsev.
-// Single-pass tokenizer. Tokens store byte offsets into the source string.
-// Always includes parent links. Non-strict mode.
+// The low-level tokenizer uses byte offsets and parent links. The safe
+// document reader validates the complete grammar before exposing a view.
 
 use std.traits
 use std.collections
@@ -193,7 +193,7 @@ pub type JsonWriter {
 }
 
 pub trait Serialize:
-    fn serialize(self: &Self, out: JsonWriter) -> JsonWriter
+    fn serialize(self: &Self, out: JsonWriter) -> Result[JsonWriter, JsonError]
 
 // A JsonView is a view token (source view + token pointer + index): owned
 // passing is a cheap copy, so Deserialize keeps its by-value input (D27
@@ -204,6 +204,7 @@ pub type JsonView ephemeral: Copy {
     source: &str,
     tokens: *const JsonToken,
     index: i32,
+    strict: bool,
 }
 
 pub type JsonDocument { source: str, tokens: List[JsonToken] }
@@ -288,25 +289,112 @@ impl JsonWriter:
     pub move fn value_bool(value: bool) -> JsonWriter:
         self.value_raw(if value: "true" else: "false")
 
+impl JsonError:
+    /// Attach the path from the containing writer to the nested failure.
+    move fn under(part: &str) -> JsonError:
+        let prefix = "/" ++ json_pointer_part(part)
+        match self:
+            JsonError.Syntax(msg, offset) => JsonError.Syntax(msg, offset)
+            JsonError.TypeMismatch(expected, got, path) => JsonError.TypeMismatch(expected, got, prefix ++ path)
+            JsonError.MissingField(field, path) => JsonError.MissingField(field, prefix ++ path)
+            JsonError.InvalidValue(msg, path) => JsonError.InvalidValue(msg, prefix ++ path)
+
+impl JsonWriter:
+    pub move fn field[T: Serialize](key: &str, value: &T) -> Result[JsonWriter, JsonError]:
+        match value.serialize(self.key(key)):
+            Ok(writer) => Ok(writer)
+            Err(error) => Err(error.under(key))
+
+    move fn begin_array() -> JsonWriter:
+        let prefixed = self.prefix_value()
+        JsonWriter { text: prefixed.text ++ "[", needs_comma: false, after_key: false }
+
+    move fn end_array() -> JsonWriter:
+        JsonWriter { text: self.text ++ "]", needs_comma: true, after_key: false }
+
+pub fn to_json[T: Serialize](value: &T) -> Result[str, JsonError]:
+    let out = value.serialize(JsonWriter.new())?
+    Ok(out.finish())
+
+pub fn to_json_pretty[T: Serialize](value: &T, indent: i64) -> Result[str, JsonError]:
+    if indent < 0 or indent > i32.max: return Err(JsonError.InvalidValue("invalid indentation", ""))
+    let doc = JsonDocument.parse(to_json(value)?)?
+    let root = doc.root()
+    Ok(json_render(root.source, root.tokens, root.index, indent as i32, 0).text)
+
 impl Serialize for str:
-    fn serialize(out: JsonWriter):
-        out.value_str(self)
-
-impl Serialize for i32:
-    fn serialize(out: JsonWriter):
-        out.value_i32(*self)
-
-impl Serialize for i64:
-    fn serialize(out: JsonWriter):
-        out.value_i64(*self)
-
-impl Serialize for isize:
-    fn serialize(out: JsonWriter):
-        out.value_i64(*self)
+    fn serialize(out: JsonWriter): Ok(out.value_str(self))
 
 impl Serialize for bool:
-    fn serialize(out: JsonWriter):
-        out.value_bool(*self)
+    fn serialize(out: JsonWriter): Ok(out.value_bool(*self))
+
+impl Serialize for i8:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+impl Serialize for i16:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+impl Serialize for i32:
+    fn serialize(out: JsonWriter): Ok(out.value_i32(*self))
+impl Serialize for i64:
+    fn serialize(out: JsonWriter): Ok(out.value_i64(*self))
+impl Serialize for i128:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+impl Serialize for isize:
+    fn serialize(out: JsonWriter): Ok(out.value_i64(*self))
+impl Serialize for u8:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+impl Serialize for u16:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+impl Serialize for u32:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+impl Serialize for u64:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+impl Serialize for u128:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+impl Serialize for usize:
+    fn serialize(out: JsonWriter): Ok(out.value_raw(f"{*self}"))
+
+fn json_write_float(x: f64, narrow: bool, out: JsonWriter) -> Result[JsonWriter, JsonError]:
+    if x != x or x == f64.inf or x == -f64.inf: return Err(JsonError.InvalidValue("non-finite JSON number", ""))
+    Ok(out.value_raw(json_float_text(x, narrow)))
+
+impl Serialize for f64:
+    fn serialize(out: JsonWriter): json_write_float(*self, false, out)
+impl Serialize for f32:
+    fn serialize(out: JsonWriter): json_write_float(*self as f64, true, out)
+
+impl[T: Serialize] Serialize for Option[T]:
+    fn serialize(out: JsonWriter) -> Result[JsonWriter, JsonError]:
+        match self:
+            Some(x) => x.serialize(out)
+            None => Ok(out.value_raw("null"))
+
+impl[T: Serialize] Serialize for List[T]:
+    fn serialize(out: JsonWriter) -> Result[JsonWriter, JsonError]:
+        var writer = out.begin_array()
+        for (i, item) in self.enumerate():
+            match item.serialize(writer):
+                Ok(next) => writer = next
+                Err(error) => return Err(error.under(f"{i}"))
+        Ok(writer.end_array())
+
+impl[V: Serialize] Serialize for HashMap[str, V]:
+    fn serialize(out: JsonWriter) -> Result[JsonWriter, JsonError]:
+        var writer = out.begin_object()
+        for (key, value) in self:
+            writer = writer.field(key, value)?
+        Ok(writer.end_object())
+
+impl Serialize for Json:
+    fn serialize(out: JsonWriter) -> Result[JsonWriter, JsonError]:
+        match self:
+            Json.Null => Ok(out.value_raw("null"))
+            Json.Bool(value) => value.serialize(out)
+            Json.Int(value) => value.serialize(out)
+            Json.Float(value) => value.serialize(out)
+            Json.Exact(value) => Ok(out.value_raw(value.text))
+            Json.String(value) => value.serialize(out)
+            Json.Array(values) => values.serialize(out)
+            Json.Object(fields) => fields.serialize(out)
 
 /// Token type: undefined/uninitialized.
 let JSON_UNDEFINED: i32 = 0
@@ -591,11 +679,14 @@ fn json_string_end(s: &str, start: isize) -> Result[isize, JsonError]:
 
 // Parent links are the parse stack. An object member is its key followed
 // by its value, and both refer to the object. Only the value counts.
+/// Documents may nest up to 128 arrays and objects. Check at the opener,
+/// before recursive construction, formatting or destruction of owned data.
 pub fn JsonDocument.parse(js: str) -> Result[JsonDocument, JsonError]:
     let len = js.len()
     if len > i32.max: return Err(JsonError.Syntax("document exceeds token offset range", i32.max))
     var tokens = []
     var parent: i32 = -1
+    var depth = 0
     var i = json_space(js, 0)
     var after_value = false
     loop:
@@ -607,6 +698,7 @@ pub fn JsonDocument.parse(js: str) -> Result[JsonDocument, JsonError]:
             let object = tokens[parent].tok_type == JSON_OBJECT
             let close = if object: 125 else: 93
             if js[i] == close:
+                depth -= 1
                 tokens[parent].end = (i + 1) as i32
                 parent = tokens[parent].parent
                 i = json_space(js, i + 1)
@@ -628,6 +720,8 @@ pub fn JsonDocument.parse(js: str) -> Result[JsonDocument, JsonError]:
         let start = i
         after_value = true
         if c == '{' or c == '[':
+            if depth == 128: return Err(JsonError.Syntax("JSON nesting exceeds 128 levels", i as i64))
+            depth += 1
             let kind = if c == '{': JSON_OBJECT else: JSON_ARRAY
             tokens.push(JsonToken { tok_type: kind, start: start as i32, end: -1, size: 0, parent })
             parent = (tokens.len() - 1) as i32
@@ -649,11 +743,15 @@ pub fn JsonDocument.parse(js: str) -> Result[JsonDocument, JsonError]:
 
 impl JsonDocument:
     pub fn root() -> JsonView:
-        JsonView { source: self.source, tokens: self.tokens.as_ptr(), index: 0 }
+        JsonView { source: self.source, tokens: self.tokens.as_ptr(), index: 0, strict: false }
 
 fn json_pointer_part(key: &str) -> str: key.replace("~", "~0").replace("/", "~1")
 
 impl JsonView:
+    /// Decode a subtree with the same path and strictness as its document.
+    pub fn decode[T: Deserialize]() -> Result[T, JsonError]:
+        T.deserialize(*self)
+
     fn token_type() -> i32:
         if self.index < 0: return JSON_PRIMITIVE
         unsafe (*(self.tokens + self.index as u64)).tok_type
@@ -665,7 +763,7 @@ impl JsonView:
         json_str(self.source, self.tokens, self.index)
 
     fn child(idx: i32) -> JsonView:
-        JsonView { source: self.source, tokens: self.tokens, index: idx }
+        JsonView { source: self.source, tokens: self.tokens, index: idx, strict: self.strict }
 
     // Compute a path only on the error path. The view remains a Copy token.
     fn path() -> str:
@@ -699,6 +797,15 @@ impl JsonView:
     fn mismatch(expected: str) -> JsonError:
         JsonError.TypeMismatch(expected, self.kind_name(), self.path())
 
+    /// Check the declared wire keys before constructing a record.
+    pub fn check_fields(names: &List[str]) -> Result[Unit, JsonError]:
+        if self.token_type() != JSON_OBJECT: return Err(self.mismatch("object"))
+        if self.strict:
+            for key in self.keys()?:
+                if not names.contains(key):
+                    return Err(JsonError.InvalidValue("unknown field", self.path() ++ "/" ++ json_pointer_part(key)))
+        Ok(())
+
     pub fn field(key: &str) -> Result[JsonView, JsonError]:
         if self.token_type() != JSON_OBJECT: return Err(self.mismatch("object"))
         var found: i32 = -1
@@ -729,7 +836,7 @@ impl JsonView:
 
     pub fn items() -> Result[JsonItems, JsonError]:
         if self.token_type() != JSON_ARRAY: return Err(self.mismatch("array"))
-        Ok(JsonItems { source: self.source, tokens: self.tokens, next_index: self.index + 1, remaining: self.token_size() })
+        Ok(JsonItems { source: self.source, tokens: self.tokens, next_index: self.index + 1, remaining: self.token_size(), strict: self.strict })
 
     pub fn keys() -> Result[List[str], JsonError]:
         if self.token_type() != JSON_OBJECT: return Err(self.mismatch("object"))
@@ -798,13 +905,13 @@ fn json_owned(v: JsonView) -> Result[Json, JsonError]:
     Ok(json_read_number(raw))
 
 /// `view.items()`: an array's elements in order. Borrows the document.
-pub type JsonItems ephemeral { source: &str, tokens: *const JsonToken, next_index: i32, remaining: i32 }
+pub type JsonItems ephemeral { source: &str, tokens: *const JsonToken, next_index: i32, remaining: i32, strict: bool }
 
 impl Iter[JsonView] for JsonItems:
     mut fn next():
         if self.remaining <= 0:
             return None
-        let v = JsonView { source: self.source, tokens: self.tokens, index: self.next_index }
+        let v = JsonView { source: self.source, tokens: self.tokens, index: self.next_index, strict: self.strict }
         self.next_index = unsafe { json_skip(self.tokens, self.next_index) }
         self.remaining -= 1
         v
@@ -812,9 +919,7 @@ impl Iter[JsonView] for JsonItems:
 type JsonRendered { text: str, next: i32 }
 
 fn json_indent(indent: i32, depth: i32) -> str:
-    var out = "\n"
-    for _ in 0..indent * depth: out = out ++ " "
-    out
+    "\n" ++ " ".repeat((indent as isize) * depth)
 
 // The token at `idx` and everything under it as JSON text, and the index
 // after it. `indent` < 0 is compact; otherwise each member is on its own
@@ -987,6 +1092,21 @@ pub fn from_json[T: Deserialize](input: &str) -> Result[T, JsonError]:
     let document = JsonDocument.parse(input)?
     T.deserialize(document.root())
 
+pub fn from_json_strict[T: Deserialize](input: &str) -> Result[T, JsonError]:
+    let document = JsonDocument.parse(input)?
+    var root = document.root()
+    root.strict = true
+    // Check the entire document, including untyped or custom subtrees.
+    for (i, token) in document.tokens.enumerate():
+        if token.tok_type != JSON_OBJECT: continue
+        let object = root.child(i as i32)
+        var seen: HashSet[str] = HashSet.new()
+        for key in object.keys()?:
+            if seen.contains(key):
+                return Err(JsonError.InvalidValue("duplicate key", object.path() ++ "/" ++ json_pointer_part(key)))
+            seen.insert(key)
+    T.deserialize(root)
+
 impl Deserialize for Json:
     fn deserialize(input: JsonView): json_owned(input)
 
@@ -1056,35 +1176,25 @@ impl[V: Deserialize] Deserialize for HashMap[str, V]:
     fn deserialize(input: JsonView) -> Result[HashMap[str, V], JsonError]:
         if input.token_type() != JSON_OBJECT: return Err(input.mismatch("object"))
         var fields: HashMap[str, V] = [:]
+        var last: HashMap[str, i32] = [:]
         var i = input.index + 1
         for _ in 0..input.token_size():
             let key = json_unescape_string(json_str(input.source, input.tokens, i))
-            fields.insert(key, V.deserialize(input.child(i + 1))?)
+            last.insert(key, i + 1)
             i = unsafe { json_skip(input.tokens, i + 1) }
+        for (key, index) in last:
+            fields.insert(key, V.deserialize(input.child(index))?)
         Ok(fields)
 
 unsafe fn json_skip(tokens: *const JsonToken, idx: i32) -> i32:
-    var tok_type: i32 = 0
-    var size: i32 = 0
-    unsafe:
-        tok_type = (*(tokens + idx as u64)).tok_type
-        size = (*(tokens + idx as u64)).size
-    if tok_type == JSON_OBJECT:
-        // Object: skip size key-value pairs
-        var i = 0
-        var next = idx + 1
-        while i < size:
-            next = json_skip(tokens, next)  // skip key
-            next = json_skip(tokens, next)  // skip value
-            i = i + 1
-        return next
-    if tok_type == JSON_ARRAY:
-        // Array: skip size elements
-        var i = 0
-        var next = idx + 1
-        while i < size:
-            next = json_skip(tokens, next)
-            i = i + 1
-        return next
-    // Primitive or string: just skip this one token
-    idx + 1
+    // Tokens are in preorder. Each outstanding child consumes one token
+    // and adds its own children. A key and a value are two children.
+    var remaining = 1
+    var next = idx
+    while remaining > 0:
+        let token = *(tokens + next as u64)
+        remaining -= 1
+        if token.tok_type == JSON_OBJECT: remaining += token.size * 2
+        if token.tok_type == JSON_ARRAY: remaining += token.size
+        next += 1
+    next

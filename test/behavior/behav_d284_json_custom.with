@@ -1,0 +1,16 @@
+//! expect-stdout: ok
+use std.json
+
+type Private { key: str }
+impl Serialize for Private:
+    fn serialize(out: JsonWriter) -> Result[JsonWriter, JsonError]:
+        Err(JsonError.InvalidValue("redacted", "/key"))
+
+type Bundle { entries: List[Private] }
+fn main:
+    let b = Bundle { entries: [Private { key: "secret" }] }
+    match to_json_pretty(b, 2):
+        Err(JsonError.InvalidValue(message, path)) => assert(message == "redacted" and path == "/entries/0/key")
+        _ => assert(false)
+    assert(b.entries[0].key == "secret")
+    print("ok")

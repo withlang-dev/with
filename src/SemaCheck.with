@@ -2711,6 +2711,7 @@ impl Sema:
             if ast.get_data2(node as NodeId) != 0:
                 return resolve_inferred_field_type(node)
             let sym = ast.get_data0(node as NodeId)
+            if ast.get_data1(node as NodeId) == TYPE_NAMED_STD: return lookup_std_named_type(sym) as TypeId
             let subst = lookup_generic_subst(sym)
             if subst != 0:
                 return subst as TypeId
@@ -2879,6 +2880,8 @@ impl Sema:
         if node == 0:
             return 0
         let kind = ast.kind(node as NodeId)
+        if kind == NodeKind.NK_TYPE_TUPLE:
+            return resolve_type_expr(node) as i32
         if kind == NodeKind.NK_GROUPED:
             return resolve_type_level_arg_expr(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_TYPE_TYPEOF:
@@ -2957,6 +2960,23 @@ impl Sema:
             return ensure_exact_type(TypeKind.TY_ARRAY, elem, ast.get_data1(node as NodeId), 0) as i32
         if kind == NodeKind.NK_TYPE_GENERIC:
             return resolve_generic_type(node)
+        // In an index position a brace expression can be either a value
+        // or a result-only type argument. Only the latter reaches here.
+        if kind == NodeKind.NK_STRUCT_LIT and ast.get_data0(node as NodeId) == 0:
+            let start = ast.get_data1(node as NodeId)
+            var names = []
+            var parts = []
+            for i in 0..ast.get_data2(node as NodeId):
+                let name = ast.get_extra(start + i * 2)
+                if names.contains(name):
+                    emit_error(f"duplicate field `{pool_resolve(name)}` in shape", node)
+                    return 0
+                let part = resolve_type_level_arg_expr(ast.get_extra(start + i * 2 + 1))
+                if part == 0: return 0
+                insert_shape_field(names, parts, name, part)
+            let result = ensure_shape_type(names, parts) as i32
+            if result != 0: typed_expr_types.insert(node, result)
+            return result
         // `Box[(i32, i32)].new()`: a tuple type in type-level position parses
         // as a tuple expression of types; left unresolved, the instance had
         // no concrete argument and its methods no contract (#2565).
@@ -3108,6 +3128,7 @@ impl Sema:
             return resolve_type_level_arg_expr_frozen(node) as TypeId
         if kind == NodeKind.NK_TYPE_NAMED:
             let sym = ast.get_data0(node as NodeId)
+            if ast.get_data1(node as NodeId) == TYPE_NAMED_STD: return lookup_std_named_type(sym) as TypeId
             let subst = lookup_generic_subst(sym)
             if subst != 0:
                 return subst as TypeId
@@ -3212,6 +3233,10 @@ impl Sema:
         if node == 0:
             return 0
         let kind = ast.kind(node as NodeId)
+        if kind == NodeKind.NK_TYPE_TUPLE:
+            return resolve_type_expr_frozen(node) as i32
+        if kind == NodeKind.NK_STRUCT_LIT and ast.get_data0(node as NodeId) == 0:
+            return typed_expr_types.get(node) ?? 0
         if kind == NodeKind.NK_GROUPED:
             return resolve_type_level_arg_expr_frozen(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_TYPE_TYPEOF:
@@ -27055,10 +27080,21 @@ impl Sema:
 
     // §4.3e. Check the values once in source order. Only the type's
     // name/type pairs are sorted, never the initializers.
+    fn insert_shape_field(mut names: List[i32], mut parts: List[i32], sym: i32, field_ty: i32):
+        var j = names.len()
+        names.push(sym)
+        parts.push(field_ty)
+        while j > 0 and pool_resolve(sym) < pool_resolve(names[j - 1]):
+            names[j] = names[j - 1]
+            parts[j] = parts[j - 1]
+            j -= 1
+        names[j] = sym
+        parts[j] = field_ty
+
     mut fn infer_shape_literal(node: i32, target: i32) -> i32:
         let start = ast.get_data1(node as NodeId)
-        let names = []
-        let parts = []
+        var names = []
+        var parts = []
         for i in 0..ast.get_data2(node as NodeId):
             let sym = ast.get_extra(start + i * 2)
             let value = ast.get_extra(start + i * 2 + 1)
@@ -27069,15 +27105,7 @@ impl Sema:
             let ty = if demand != 0: check_expr_with_owned_demand(value, demand as TypeId) else: check_expr_value_context(value)
             let field_ty = if demand != 0 and has_contextual_copy_adjustment(contextual_copy_value_leaf(value)): demand else: ty as i32
             if ty != 0 and type_needs_drop(ty as i32) != 0: mark_moved_if_consumed(value)
-            var j = names.len()
-            names.push(sym)
-            parts.push(field_ty)
-            while j > 0 and pool_resolve(sym) < pool_resolve(names[j - 1]):
-                names[j] = names[j - 1]
-                parts[j] = parts[j - 1]
-                j -= 1
-            names[j] = sym
-            parts[j] = field_ty
+            insert_shape_field(names, parts, sym, field_ty)
         let tid = ensure_shape_type(names, parts)
         if tid != 0: typed_expr_types.insert(node, tid as i32)
         tid as i32
@@ -38656,6 +38684,11 @@ impl Sema:
                     let tp_str = if tp_name < 0: type_str else: with_str_clone_ref(pool_resolve(tp_name))
                     emit_error("type '" ++ type_str ++ "' does not implement trait '" ++ trait_name ++ "' required by bound '" ++ tp_str ++ ": " ++ trait_name ++ "'", call_node)
                 else:
+                    if trait_name == "Serialize" or trait_name == "Deserialize":
+                        let tid = resolve_alias(concrete_tid as TypeId) as i32
+                        let decl = type_decl_node_of(tid)
+                        if decl != 0 and not repr_c_types.contains(tid) and ast.state.implicit_json_records.contains(decl):
+                            warn_size_width_fields(tid, decl, "serialized")
                     let b_meta = ast.find_type_bound_args(pos + 2 + bi)
                     if b_meta >= 0:
                         let b_args = ast.type_bound_arg_nodes(b_meta)
@@ -40682,6 +40715,7 @@ impl Sema:
         let kind = ast.kind(type_node as NodeId)
         if kind == NodeKind.NK_TYPE_NAMED:
             let sym = ast.get_data0(type_node as NodeId)
+            if ast.get_data1(type_node as NodeId) == TYPE_NAMED_STD: return lookup_std_named_type(sym)
             if sym == syms.self_type and self_ty != 0:
                 return self_ty
             let subst = lookup_generic_subst(sym)

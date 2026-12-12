@@ -1,0 +1,29 @@
+//! expect-stdout: ok
+use std.json
+
+type Account {
+    @[json(name = "user/id~")]
+    id: i64,
+    note: Option[str],
+}
+
+fn main:
+    let input = "{\"user/id~\":3}"
+    let a = from_json_strict[Account](input).unwrap()
+    assert(a.id == 3 and a.note.is_none())
+    let wire = "{\"user/id~\":3,\"note\":null}"
+    assert(to_json(a).unwrap() == wire)
+    assert(from_json[Account](wire).unwrap().note.is_none())
+    match from_json[Account]("{}"):
+        Err(JsonError.MissingField(key, path)) => assert(key == "user/id~" and path == "/user~1id~0")
+        _ => assert(false)
+    match from_json_strict[List[Account]]("[{\"user/id~\":3,\"id\":1}]"):
+        Err(JsonError.InvalidValue(_, path)) => assert(path == "/0/id")
+        _ => assert(false)
+    let dup = "{\"a/b\":null,\"a\\u002fb\":3}"
+    let map = from_json[HashMap[str, i64]](dup).unwrap()
+    assert(map.get("a/b").unwrap() == 3)
+    match from_json_strict[Json](dup):
+        Err(JsonError.InvalidValue(_, path)) => assert(path == "/a~1b")
+        _ => assert(false)
+    print("ok")

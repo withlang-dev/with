@@ -5697,7 +5697,7 @@ impl Codegen:
     // declaration (D39) or a function of a bundle-provided module (D38).
     // Its definition is the bundle's object, so it keeps external linkage.
     fn fn_node_is_declared_only(fn_node: i32) -> bool:
-        pool.fn_decl_body_is_interface(fn_node as NodeId) or path_is_bundle_provided(current_decl_source_file)
+        pool.fn_decl_body_is_interface(fn_node as NodeId) or (path_is_bundle_provided(current_decl_source_file) and not pool.state.generated_json_nodes.contains(fn_node))
 
     fn fn_is_bundle_provided(sema_sym: i32) -> bool:
         let path_opt = sema.fn_decl_source_paths.get(sema_sym)
