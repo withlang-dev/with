@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.108 (draft)
+# The With Programming Language — Specification v7.108
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -9,10 +9,8 @@ specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
 
-**Draft v7.108** — D284, structural types and JSON. §§2.2, 4.3e,
-4.5, 11.2, 11.4, 15.9 and 30. Wording for review. Alias method lookup
-and recursive alias rejection are implemented. Shapes, extensions on
-tuples and the new JSON surface await implementation.
+**Changelog v7.108** — D284, structural types and JSON. Eric blessed
+§§2.2, 4.3e, 4.5, 11.2, 11.4, 15.9 and 30 on 2026-12-12.
 
 **Changelog v7.107:** D280 (the specification `docs/completed/product-loops-and-enum-iteration.md`, approved in review 2026-12-11; the words are drafted from it and are Eric's to amend). §4.4b (rewritten): the trait `Values`, one static method `values()` returning a slice of a constant table of a type's declared values; the compiler implements it for every enum without payloads, generic or not, and for `bool`, and a hand-written impl is refused; a type name in the iterable position of a clause means that call; a type parameter is iterated under the written bound; the per-loop list of D279 is replaced. §13.5: `else` belongs to `for` alone; a header takes no `if`; changing a collection during a loop follows the element binding. §13.5e: why only the first clause takes an index; a header continues after a comma. §13.6: one `if` after each clause; no `else`. §30: the clause grammar. Implemented.
 
