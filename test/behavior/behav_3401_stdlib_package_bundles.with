@@ -76,23 +76,23 @@ fn main:
         "use std.decimal\n" ++
         "use std.encoding.base64\n\n" ++
         "fn main:\n" ++
-        "    let doc = JsonDocument.parse(\"{\\\"n\\\": 42}\")\n" ++
+        "    let doc = JsonDocument.parse(\"{\\\"n\\\": 42}\").unwrap()\n" ++
         "    let d = Decimal.parse(\"12.34\").unwrap()\n" ++
         "    let enc = base64_encode(\"hi\".as_bytes())\n" ++
         "    var digest: [32]u8 = [0 as u8; 32]\n" ++
         "    sha256_hash_str(\"step6\", &raw mut digest[0] as *mut u8)\n" ++
         "    let hex = sha256_hex(&digest[0] as *const u8)\n" ++
-        "    print(f\"{doc.root().field(\\\"n\\\").as_i64()} {d.format()} {enc} {hex.len()}\")\n")
+        "    print(f\"{doc.root().field(\\\"n\\\").unwrap().as_i64().unwrap()} {d.format()} {enc} {hex.len()}\")\n")
 
     p7_write(proj_std, "src/wasm_only.with",
         "use std.json\n" ++
         "use std.crypto.sha256\n\n" ++
         "fn main:\n" ++
-        "    let doc = JsonDocument.parse(\"[1,2,3]\")\n" ++
+        "    let doc = JsonDocument.parse(\"[1,2,3]\").unwrap()\n" ++
         "    var digest: [32]u8 = [0 as u8; 32]\n" ++
         "    sha256_hash_str(\"wasm\", &raw mut digest[0] as *mut u8)\n" ++
         "    let hex = sha256_hex(&digest[0] as *const u8)\n" ++
-        "    print(f\"{doc.root().len()} {hex.len()}\")\n")
+        "    print(f\"{doc.root().len().unwrap()} {hex.len()}\")\n")
 
     let prev_cache = env("WITH_PACKAGE_BUNDLE_DIR")
     let prev_trace = env("WITH_TRACE_PACKAGE_BUNDLES")
@@ -198,7 +198,7 @@ fn main:
         "pub fn record_step(tag: &str) writes ORDER_LOG:\n" ++
         "    ORDER_LOG = ORDER_LOG ++ \",\" ++ tag\n\n" ++
         "pub fn helper_extract(js: str) -> i64:\n" ++
-        "    JsonDocument.parse(js).root().field(\"v\").as_i64()\n")
+        "    JsonDocument.parse(js).unwrap().root().field(\"v\").unwrap().as_i64().unwrap()\n")
     p7_write(proj_ws, "app/with.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
     p7_write(proj_ws, "app/main.with",

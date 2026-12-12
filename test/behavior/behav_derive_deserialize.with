@@ -24,28 +24,28 @@ type Entry[K, V] {
 }
 
 fn main:
-    let user_doc = JsonDocument.parse("{\"name\":\"Ada\",\"age\":37,\"admin\":true}")
-    let user = User.deserialize(user_doc.root())
+    let user_doc = JsonDocument.parse("{\"name\":\"Ada\",\"age\":37,\"admin\":true}").unwrap()
+    let user = User.deserialize(user_doc.root()).unwrap()
     assert(user.name == "Ada")
     assert(user.age == 37)
     assert(user.admin)
 
-    let escaped_doc = JsonDocument.parse("{\"name\":\"a\\\"b\\\\c\",\"age\":1,\"admin\":false}")
-    let escaped = User.deserialize(escaped_doc.root())
+    let escaped_doc = JsonDocument.parse("{\"name\":\"a\\\"b\\\\c\",\"age\":1,\"admin\":false}").unwrap()
+    let escaped = User.deserialize(escaped_doc.root()).unwrap()
     assert(escaped.name == "a\"b\\c")
     assert(escaped.age == 1)
     assert(not escaped.admin)
 
-    let boxed_doc = JsonDocument.parse("{\"value\":42,\"label\":\"answer\"}")
-    let boxed = Boxed[i32].deserialize(boxed_doc.root())
+    let boxed_doc = JsonDocument.parse("{\"value\":42,\"label\":\"answer\"}").unwrap()
+    let boxed = Boxed[i32].deserialize(boxed_doc.root()).unwrap()
     assert(boxed.value == 42)
     assert(boxed.label == "answer")
 
     let roundtrip = boxed.serialize(JsonWriter.new()).finish()
     assert(roundtrip == "{\"value\":42,\"label\":\"answer\"}")
 
-    let entry_doc = JsonDocument.parse("{\"key\":\"a\",\"value\":1}")
-    let entry = Entry[str, i32].deserialize(entry_doc.root())
+    let entry_doc = JsonDocument.parse("{\"key\":\"a\",\"value\":1}").unwrap()
+    let entry = Entry[str, i32].deserialize(entry_doc.root()).unwrap()
     assert(entry.key == "a")
     assert(entry.value == 1)
     let entry_json = entry.serialize(JsonWriter.new()).finish()

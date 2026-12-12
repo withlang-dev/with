@@ -56,3 +56,33 @@ reparsing cost. It excludes allocation and normalization of owned exact
 numbers. It does not predict the throughput of the layer 7 reader.
 Repeat with that reader, including exponents, subnormals, signed zero
 and longer documents.
+
+## Layer 7 integrated reader
+
+The control and checked runs use the same owned tree, tokenizer, decimal
+parser and allocation paths. Only the round-trip decision differs. The
+control accepts the nearest finite float unconditionally. The checked
+reader keeps the original text on loss. Each sample processes 120,000
+numbers. After a warm-up, the order alternates for eleven pairs. The
+harness verifies both the total and the count held exactly.
+
+On macOS arm64 at -O1, the medians in milliseconds were
+
+| Document | Bytes | Control | Checked | Added per number |
+|---|---:|---:|---:|---:|
+| 240 short decimals | 1,981 | 16.886 | 17.483 | 5 ns |
+| 240 decimals including 30 precision losses | 2,581 | 17.710 | 32.395 | 122 ns |
+| 2,400 numbers including signed zero, subnormals and underflow | 19,501 | 18.629 | 127.729 | 909 ns |
+
+The last row deliberately exercises the expensive cases. The short
+path counts significant digits in the normal range. A longer decimal
+or subnormal needs at most two candidate precisions, the token's own
+and one fewer. The writer still finds the shortest representation
+independently. These figures include the cost of keeping lost values.
+
+To reproduce, append `reader-integrated.with.inc` to a scratch copy of
+`lib/std/json.with` under a temporary `lib/std/` directory. Change the
+single condition `if json_lossless_float(text, x, false):` in that
+copy to `if not check_number or json_lossless_float(text, x, false):`.
+Run the copy with the newly built compiler. The switch exists only in
+the measurement copy. Production has no mode that permits rounding.

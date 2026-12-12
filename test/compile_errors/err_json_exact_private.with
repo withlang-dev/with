@@ -1,0 +1,3 @@
+//! expect-check-fail: field 'ExactNumber.text' is private to its package
+use std.json
+fn bad(): ExactNumber { text: "01" }
