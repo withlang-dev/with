@@ -1,0 +1,21 @@
+//! expect-stdout: released Ada
+//! expect-stdout: ok
+type User { name: str, id: i32 }
+impl Drop for User:
+    move fn drop(): print("released " ++ self.name)
+
+fn display(p: { name: str }) -> str: p.name
+fn borrowed(u: &User) -> str: display(u)
+fn sample() -> str:
+    let u = User { name: "A" ++ "da", id: 7 }
+    let view = &u
+    let result = borrowed(view)
+    assert(display(u) == result)
+    assert(view.id == 7)
+    let projected: { name: str } = view
+    assert(u.name == projected.name)
+    projected.name
+
+fn main:
+    assert(sample() == "Ada")
+    print("ok")

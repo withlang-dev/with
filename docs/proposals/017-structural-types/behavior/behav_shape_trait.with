@@ -1,0 +1,19 @@
+//! expect-stdout: ok
+type Coord = { x: i32 }
+type Same = { x: i32 }
+trait Magnitude:
+    fn magnitude(self: &Self) -> i32
+impl Magnitude for Coord:
+    fn magnitude(): self.x
+extend Coord:
+    fn doubled(): self.x * 2
+extend (i32, i32):
+    fn total(): self.0 + self.1
+impl Magnitude for (i32, i32):
+    fn magnitude(): self.total()
+
+fn main:
+    let x: Same = { x: 7 }
+    let p: (i32, i32) = (3, 4)
+    assert(x.doubled() == 14 and x.magnitude() == p.magnitude())
+    print("ok")

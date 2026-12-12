@@ -1,0 +1,17 @@
+//! expect-stdout: ok
+use std.json
+type Price { amount: f64 }
+type Order { items: List[Price] }
+
+fn main:
+    let order = Order { items: [Price { amount: f64.inf }] }
+    match to_json(order):
+        Err(JsonError.InvalidValue(_, path)) => assert(path == "/items/0/amount")
+        _ => assert(false)
+    match from_json_strict[Order]("{\"items\":[{\"amount\":2,\"amount\":3}]}"):
+        Err(JsonError.InvalidValue(_, path)) => assert(path == "/items/0/amount")
+        _ => assert(false)
+    match from_json[Order]("{\"items\":[{}]}"):
+        Err(JsonError.MissingField(_, path)) => assert(path == "/items/0/amount")
+        _ => assert(false)
+    print("ok")

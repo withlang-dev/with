@@ -1,0 +1,4 @@
+//! expect-check-fail: width cannot transfer a resource from a borrowed record
+resource type Ticket { id: i32 }
+type Pair { x: Ticket, y: i32 }
+fn bad(pair: &Pair) -> { x: Ticket }: pair

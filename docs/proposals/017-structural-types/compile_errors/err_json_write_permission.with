@@ -1,0 +1,5 @@
+//! expect-check-fail: type 'Secret' does not implement trait 'Serialize' required by bound 'T: Serialize'
+use std.json
+@[derive(Deserialize)]
+pub type Secret { key: str }
+fn bad(s: &Secret): to_json(s)

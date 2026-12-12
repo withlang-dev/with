@@ -1,0 +1,4 @@
+//! expect-check-fail: type 'Ticket' does not implement trait 'Serialize' required by bound 'T: Serialize'
+use std.json
+resource type Ticket { id: i64 }
+fn bad(t: &Ticket): to_json(t)

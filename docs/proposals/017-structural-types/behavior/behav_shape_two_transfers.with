@@ -1,0 +1,15 @@
+//! expect-stdout: 1
+//! expect-stdout: 2
+//! expect-stdout: ok
+type OpenFile { id: i32 }
+impl Drop for OpenFile:
+    move fn drop(): print(self.id)
+type Pair { input: OpenFile, output: OpenFile, tag: str }
+
+fn consume(p: { output: OpenFile, input: OpenFile }):
+    assert(p.input.id == 1 and p.output.id == 2)
+
+fn main:
+    let pair = Pair { input: OpenFile { id: 1 }, output: OpenFile { id: 2 }, tag: "both" }
+    consume(pair)
+    print("ok")

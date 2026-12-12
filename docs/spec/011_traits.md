@@ -21,6 +21,35 @@ always writes its type.
 
 ### 11.2 Generic Bounds
 
+A parameter can have one shape bound (§4.3e), by itself or joined with
+trait bounds using `+` in any order, inline or in a `where` clause.
+`T: { name: str }` accepts a record with at least that visible field
+of that exact type. All required fields belong to the same shape bound.
+A bound does not narrow, consume or reorder its argument.
+
+A trait bound requires the concrete type to implement the trait. A
+shape bound requires the concrete type to supply the specified fields.
+Both requirements are checked at instantiation, even for members the
+body never uses. For a named type parameter, neither bound limits the
+body to those members.
+The body is checked with the concrete type and may use its other
+visible fields and methods. An operation unavailable on that type
+is an error in that instantiation.
+
+Each parameter written `p: &{ name: str }` or `mut p: { name: str }`
+introduces a separate implicit type parameter. The function is compiled
+for each actual record type. As with `p: { name: str }` by value, only
+the fields named in the shape are available through the parameter.
+Access to any other field or method of the caller's record is an error
+at the declaration, even if the function is never called. The diagnostic
+suggests naming the type parameter, for example `[T: { name: str }]`
+with `p: &T` or `mut p: T`.
+
+Ordinary generic interface and trait-object rules apply. A function
+value requires a concrete instantiation from its expected type. Its
+generic body travels in the interface across packages. No such generic
+function can be exported to C.
+
 Generic type parameters may omit bounds entirely. Unbounded generics
 are checked when they are instantiated with concrete types:
 
@@ -38,8 +67,9 @@ and the instantiation:
 error: unsupported operator '+' for type 'str' in instantiation of 'double__str'
 ```
 
-If a generic function is never called, its body is never compiled and
-no errors are reported — even if the body contains invalid operations.
+An uninstantiated generic body is never compiled. Operations that
+depend on a concrete type are checked only at instantiation. Checks
+that depend on the declaration alone still apply.
 
 Explicit bounds remain available as optional contracts:
 
@@ -48,9 +78,9 @@ fn debug[T: Show + Clone](x: &T):
     print(f"{x.show()} and {x.clone().show()}")
 ```
 
-Use bounds when they improve the public API contract or produce
-clearer caller-facing errors. Omit them when the body already makes
-the requirement obvious.
+Explicit bounds can clarify the public API contract and give callers
+more specific diagnostics. They are optional when the body already
+makes the requirement clear.
 
 ### 11.2a `where` Clauses
 
@@ -261,6 +291,14 @@ not object-safe, because the vtable cannot contain entries for all
 possible monomorphizations.
 
 ### 11.4 Coherence (Orphan Rules)
+
+Shapes and tuples are non-nominal even through aliases. Either may
+be extended under the ordinary import and ambiguity rules or implement
+a trait in that trait's defining package. Implementations belong to the
+underlying type. Aliases grant no independent implementation, locality,
+inherent methods or custom `Drop`. When an operation requires a nominal
+type, the diagnostic for a shape alias suggests removing the `=` to
+declare a record.
 
 A trait implementation `impl ... Trait for Target` is permitted only if
 `Trait` is defined in the current package or `Target` is local to the current

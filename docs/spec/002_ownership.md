@@ -19,7 +19,8 @@ let b = a            // a is moved; b is the new owner
 **A field never moves out implicitly — anywhere, in any context.** The
 only way to vacate a field is the explicit `move place.field`, and only
 through a mutable path (a `var` base, or the receiver of a `mut fn`).
-Whole values decompose whole (destructuring, record update). An
+Whole values decompose whole (destructuring, record update and
+consuming width under §4.3e). An
 implicit field move is a compile error at the move site, with fix-its
 offering both intents: `move place.field` to vacate (reset-on-move
 leaves the field a valid empty value — the take, §2.5.1), or

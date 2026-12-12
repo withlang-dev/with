@@ -636,3 +636,111 @@ matches, replacement, splitting — use the `std.regex` API
 explicitly.
 
 ---
+
+### 15.9 Typed JSON
+
+The text conversions of §15.5 extend to structured data through
+`std.json`. Its readers convert JSON text to typed values and its
+writers convert values to JSON text. All four operations are fallible.
+The expected result type or an explicit type argument determines the
+read target (§11.2b).
+
+```with
+fn to_json[T: Serialize](value: &T) -> Result[str, JsonError]
+fn to_json_pretty[T: Serialize](value: &T, indent: i64) -> Result[str, JsonError]
+fn from_json[T: Deserialize](input: &str) -> Result[T, JsonError]
+fn from_json_strict[T: Deserialize](input: &str) -> Result[T, JsonError]
+```
+
+The following signatures are the observing method in a `Serialize`
+implementation and the associated function in a `Deserialize` implementation.
+
+```with
+fn serialize(out: JsonWriter) -> Result[JsonWriter, JsonError]
+fn deserialize(input: JsonView) -> Result[Self, JsonError]
+```
+
+**Permissions.** The declaration determines permission to read and
+permission to write independently. An explicit implementation controls
+its direction. Existing derives remain valid. Automatic conversion
+requires every part to support
+the direction. It applies to shapes, records without `pub` and public
+records whose fields are all public. A public record with any private
+field requires a derive or implementation in the defining package,
+even for a call within that package. Resource types and types with a
+custom destructor never receive automatic conversion. A missing permission
+is a compile error. The target-width integer diagnostic still applies.
+
+**Mapping.** Integers, finite floats, booleans and strings map to the
+corresponding JSON primitives. Lists map to arrays and string-keyed maps
+to objects in iteration order. Records map to objects using field names.
+A declared field may override its key with `@[json(name = "key")]`.
+Writers emit declared fields in declaration order and shape fields in
+the order of §4.3e.
+An absent option writes null. A missing optional field or explicit null
+reads as `None`. Required fields must be present. Null requires an option
+or the dynamic null value. Strings and numbers never implicitly convert.
+
+The ordinary reader ignores surplus fields and retains the last value
+of a repeated key at its first position. The strict reader reports
+either condition as an error at that key. A syntax error includes
+the byte offset of the malformed input.
+Missing fields, wrong kinds and invalid values report the offending
+JSON Pointer path, including through arrays and nested conversions.
+In path components, `~` and `/` appear as `~0` and `~1`. View
+accessors report a wrong kind as an error and a missing key as null.
+Document contents never cause a panic. Both writers report non-finite
+floats and propagate nested failures without returning partial text.
+
+**Numbers.** The public owned `Json` value has `Null`, `Bool(bool)`,
+`Int(i64)`, `Float(f64)`, `Exact(ExactNumber)`, `String(str)`,
+`Array(List[Json])` and `Object(HashMap[str, Json])` variants.
+
+1. An integer token has neither a fraction nor an exponent. The token
+   `-0` becomes `Exact` and both writers emit it as `-0`. Every other
+   integer token becomes `Int` if it fits in `i64` and `Exact` otherwise.
+   Thus `0` is `Int(0)`.
+2. A token with a fraction or exponent is a decimal. It becomes `Float`
+   if it has at most 17 significant digits and its nearest binary64
+   value is finite and reproduces the token's decimal value when
+   written to that many significant digits. The count runs from the
+   first nonzero digit through the last digit of the significand,
+   including trailing zeros. The exponent contributes no digits.
+   Decimal zero retains its sign. Thus `-0.0` and `-0e0` are negative
+   `Float` zeros. Both `0.1` and `0.10000000000000001` become the same
+   `Float`. All other decimals become `Exact`, including
+   `1.0000000000000001` and `1.234567890123456789012345`.
+   A decimal with more than 17 significant digits is `Exact` even
+   when its value is exactly representable in binary64.
+3. Writers preserve value, kind and negative zero. A float's spelling
+   includes a fraction or exponent. Different kinds compare unequal.
+   Within `Exact`, equal mathematical values normalize, compare and hash
+   equally regardless of spelling. Arithmetic on that variant is an error.
+
+**Typed numeric reads.** A typed read converts the original token
+directly to the target type. An integer target requires an integer
+token in range. A decimal is an error even when its value is integral.
+
+For an `f32` or `f64` target, an integer token must be exactly
+representable in that type. A decimal rounds to the nearest value of
+the target type, with ties to even (§15.5). Extra digits are accepted.
+Underflow preserves the sign of zero. Overflow to infinity is an error.
+For instance, `16777217` is an error for `f32`, while `16777217.0`
+rounds to `16777216`. A conversion error identifies the field or
+element by its JSON Pointer path.
+
+`ExactNumber` has one private `str` field. Its public constructor,
+`ExactNumber.new(text: &str) -> Result[ExactNumber, JsonError]`, validates
+the entire RFC 8259 number grammar. A minus is optional. The integer
+part is a single zero or a nonzero digit followed by digits. An optional
+decimal point requires at least one following digit. An optional `e` or
+`E` takes an optional sign and at least one digit. Digits are ASCII.
+No whitespace or other bytes are permitted.
+
+The constructor applies the same classification as the reader. It
+succeeds exactly for valid tokens the reader classifies as `Exact`.
+For example, it accepts `-0` and `1e400` and returns an error for
+`42`, `1.0` and `-0e0`. The reader accepts all five. No public
+operation can invalidate the text or change its classification.
+Both writers must emit a token that reads back with the same value
+and kind, even when the caller constructed the number directly.
