@@ -1,6 +1,13 @@
 # D284 review · §15.9 · Typed JSON numbers
 
-**For Eric, 2026-12-12.** Does declaring a float target authorize
+**Ruled by Eric, 2026-12-12.** A for decimals, with one change for
+integers. A token without a fraction or exponent must be exactly
+representable even for a float target. Thus `16777217` fails for
+`f32` and `9007199254740993` fails for `f64`. The diagnostic names
+the field. [Revised wording in §15.9](../../spec/015_strings.md#159-typed-json).
+The comparison below records the alternatives as presented before the ruling.
+
+**Original question.** Does declaring a float target authorize
 the same rounding as ordinary text conversion in §15.5?
 
 **Prediction — A, 95% confidence.** A declared float requests that

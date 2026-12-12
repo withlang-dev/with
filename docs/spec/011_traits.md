@@ -24,14 +24,21 @@ always writes its type.
 A parameter can have one shape bound (§4.3e), by itself or joined with
 trait bounds using `+` in any order, inline or in a `where` clause.
 `T: { name: str }` accepts a record with at least that visible field
-of that exact type. Only the fields named and methods promised by the
-bounds are available through the bound. Combine field requirements in
-one shape. A bound does not narrow, consume or reorder its argument.
+of that exact type. All required fields belong to the same shape bound.
+A bound does not narrow, consume or reorder its argument.
+
+A trait bound requires the concrete type to implement the trait. A
+shape bound requires the concrete type to supply the specified fields.
+Both requirements are checked at instantiation, even for members the
+body never uses. Neither bound limits the body to those members.
+The body is checked with the concrete type and may use its other
+visible fields and methods. An operation unavailable on that type
+is an error in that instantiation.
 
 Each parameter `p: &{ name: str }` introduces a fresh implicit
 `T: { name: str }` and uses `p: &T`. A mutable shape parameter likewise
-uses `mut p: T`. Instantiate at the actual record type, with ordinary
-generic interface and trait-object rules. A function value requires a
+uses `mut p: T`. The actual record type determines the instantiation.
+Ordinary generic interface and trait-object rules apply. A function value requires a
 concrete instantiation from its expected type. Its generic body travels
 in the interface across packages. No such generic function can be
 exported to C.
@@ -62,10 +69,6 @@ Explicit bounds remain available as optional contracts:
 fn debug[T: Show + Clone](x: &T):
     print(f"{x.show()} and {x.clone().show()}")
 ```
-
-Use bounds when they improve the public API contract or produce
-clearer caller-facing errors. Omit them when the body already makes
-the requirement obvious.
 
 ### 11.2a `where` Clauses
 
@@ -281,8 +284,9 @@ Shapes and tuples are non-nominal even through aliases. Either may
 be extended under the ordinary import and ambiguity rules or implement
 a trait in that trait's defining package. Implementations belong to the
 underlying type. Aliases grant no independent implementation, locality,
-inherent methods or custom `Drop`. When an identity is required for a
-shape alias, suggest removing the `=` to declare a record.
+inherent methods or custom `Drop`. When an operation requires a nominal
+type, the diagnostic for a shape alias suggests removing the `=` to
+declare a record.
 
 A trait implementation `impl ... Trait for Target` is permitted only if
 `Trait` is defined in the current package or `Target` is local to the current
