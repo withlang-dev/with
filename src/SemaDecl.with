@@ -4499,6 +4499,15 @@ impl Sema:
             if owner_decl != 0:
                 owner_tp_start = type_decl_tp_start(owner_decl)
                 owner_tp_count = type_decl_tp_count(owner_decl)
+        // §11.2. Inline and where bounds constrain the same parameter.
+        let shaped = []
+        var inline_pos = tp_start
+        for _ in 0..tp_count:
+            let n = ast.get_extra(inline_pos + 1)
+            for j in 0..n:
+                if pool_resolve(ast.get_extra(inline_pos + 2 + j)) == "$shape":
+                    shaped.push(ast.get_extra(inline_pos))
+            inline_pos += 2 + n
         var pos = where_start
         for wi in 0..where_count:
             let wp_name = ast.get_extra(pos)
@@ -4517,7 +4526,11 @@ impl Sema:
                 let bound_extra_idx = pos + 2 + bi
                 let trait_sym = ast.get_extra(bound_extra_idx)
                 let trait_name = with_str_clone_ref(pool_resolve(trait_sym))
-                if trait_name == "type" or trait_name == "$shape":
+                if trait_name == "$shape":
+                    if shaped.contains(wp_name): emit_error("combine the required fields in one shape bound", fn_node)
+                    shaped.push(wp_name)
+                    continue
+                if trait_name == "type":
                     continue
                 if not lang_trait_syms.contains(trait_sym) and not trait_name_known(trait_sym):
                     emit_error("where clause references unknown trait '" ++ trait_name ++ "'", fn_node)
