@@ -25712,17 +25712,15 @@ impl Sema:
         let sym = pool_intern(f"__{type_name(resolve_alias(tid as TypeId) as i32)}_{name}")
         if get_sig(sym) >= 0: sym else: 0
 
-    // §11.2. A concrete instantiation can have other fields and
-    // inherent methods. Only the declared bounds grant access to them.
-    // None means ordinary access. For a field promised by a shape,
-    // visibility was checked at the call in satisfies_shape_bound.
-    fn shape_member_access(expr: i32, member: i32, method: bool) -> Option[bool]:
-        if current_fn_sig_idx < 0 or expr <= 0: return None
+    // §11.2. Bound fields already passed visibility at the call. Other
+    // members use ordinary access checks on the concrete instantiation.
+    fn shape_promises_field(expr: i32, member: i32) -> bool:
+        if current_fn_sig_idx < 0 or expr <= 0: return false
         var template = sig_specialization_template_node(current_fn_sig_idx)
         if template == 0: template = current_fn_decl_node
-        if template <= 0: return None
+        if template <= 0: return false
         let meta = ast.find_fn_meta(template as NodeId)
-        if meta < 0 or ast.fn_meta_tp_count(meta) == 0: return None
+        if meta < 0 or ast.fn_meta_tp_count(meta) == 0: return false
         let params = ast.fn_meta_param_start(meta)
         // Follow the expression back to the parameter, then walk the same
         // projections through the written type. Comparing concrete types
@@ -25736,7 +25734,7 @@ impl Sema:
                 depth += 1
                 source = contextual_copy_value_leaf(ast.get_data0(source as NodeId))
                 continue
-            if k != NodeKind.NK_IDENT: return None
+            if k != NodeKind.NK_IDENT: return false
             name = ast.get_data0(source as NodeId)
             let decl = binding_decl_node(name)
             if decl <= 0: break
@@ -25754,17 +25752,16 @@ impl Sema:
             var ty = ast.fn_param_type(params, pi) as NodeId
             for _ in 0..depth:
                 if ty != 0 and ast.kind(ty) == NodeKind.NK_TYPE_REF: ty = ast.get_data0(ty) as NodeId
-                if ty == 0: return None
+                if ty == 0: return false
                 let kind = ast.kind(ty)
                 if kind == NodeKind.NK_TYPE_GENERIC and ast.get_data0(ty) == syms.list:
                     ty = ast.get_extra(ast.get_data1(ty)) as NodeId
                 else if kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE:
                     ty = ast.get_data0(ty) as NodeId
-                else: return None
+                else: return false
             if ty != 0 and ast.kind(ty) == NodeKind.NK_TYPE_REF: ty = ast.get_data0(ty) as NodeId
             if ty != 0 and ast.kind(ty) == NodeKind.NK_TYPE_NAMED: param = ast.get_data0(ty)
-        if param == 0: return None
-        var constrained = false
+        if param == 0: return false
         var pos = ast.fn_meta_tp_start(meta)
         var count = ast.fn_meta_tp_count(meta)
         for pass in 0..2:
@@ -25780,22 +25777,14 @@ impl Sema:
                         let idx = pos + 2 + j
                         let sym = ast.get_extra(idx)
                         if pool_resolve(sym) == "$shape":
-                            constrained = true
                             let args = ast.type_bound_arg_nodes(ast.find_type_bound_args(idx))
-                            if not method and product_field_names(args[0]).contains(member): return true
-                        else if method:
-                            let trait_idx = lookup_trait_idx_for_bound(sym)
-                            if trait_idx >= 0 and trait_declares_method_name(trait_idx, member): return true
+                            if product_field_names(args[0]).contains(member): return true
                 pos += 2 + n
-        if constrained: false else: None
+        false
 
     mut fn check_field_access(node: i32) -> i32:
         let expr = ast.get_data0(node as NodeId)
         let field = ast.get_data1(node as NodeId)
-        let bound_access = shape_member_access(expr, field, false)
-        if not (bound_access ?? true):
-            emit_error(f"field `{pool_resolve(field)}` is not in the shape bound", node)
-            return 0
 
         // comptime cfg.field → resolve to compile-time constant type
         // Only apply when 'cfg' is not a local variable
@@ -25925,7 +25914,7 @@ impl Sema:
                 else: emit_error(unknown, node)
             note_view_field_projection(node, obj_type as i32, field_ty)
             note_field_access_decl(node, field_base as i32, field)
-            if bound_access.is_none(): check_field_visible(field_base as i32, field, node)
+            if not shape_promises_field(expr, field): check_field_visible(field_base as i32, field, node)
             return field_ty
 
         if ftk == TypeKind.TY_GENERIC_INST:
@@ -25938,7 +25927,7 @@ impl Sema:
                 emit_error("unknown field '" ++ pool_resolve(field) ++ "' for type '" ++ type_name(field_base as i32) ++ "'", node)
             note_view_field_projection(node, obj_type as i32, field_ty2)
             note_field_access_decl(node, field_base as i32, field)
-            if bound_access.is_none(): check_field_visible(field_base as i32, field, node)
+            if not shape_promises_field(expr, field): check_field_visible(field_base as i32, field, node)
             return field_ty2
 
         if ftk == TypeKind.TY_TUPLE:
@@ -44272,9 +44261,6 @@ impl Sema:
     // one, decided here from the resolution this check made; codegen's
     // dispatch switches on the record.
     mut fn check_method_call_parts(expr: i32, field: i32, extra_start: i32, arg_count: i32, node: i32, known_recv_ty: i32) -> i32:
-        if not (shape_member_access(expr, field, true) ?? true):
-            emit_error(f"method `{pool_resolve(field)}` is not promised by the bounds", node)
-            return 0
         let result = check_method_call_parts_body(expr, field, extra_start, arg_count, node, known_recv_ty)
         // Ceremony census: `.clone()` on a str (D111: a str is a value).
         if arg_count == 0 and pool_resolve(field) == "clone":
