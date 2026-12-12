@@ -1,0 +1,4 @@
+//! expect-check-fail: name the type parameter `[T: { name: str }]`
+fn show(p: &{ name: str }):
+    let { age, .. } = p
+    print(age)

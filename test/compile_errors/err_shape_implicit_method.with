@@ -1,0 +1,8 @@
+//! expect-check-fail: name the type parameter `[T: { name: str }]`
+type User { name: str, age: i32 }
+impl User:
+    fn age_next_year(): self.age + 1
+fn later(p: &{ name: str }):
+    let same = p
+    print(same.age_next_year())
+fn main: later(User { name: "Ada", age: 32 })

@@ -1,0 +1,24 @@
+//! expect-stdout: ok
+type User { name: str, age: i32 }
+fn named[T: { name: str }](p: &T): p.age
+fn age(p: &{ age: i32 }): p.age
+fn check_user(p: &{ name: str }, other: &{ age: i32 }):
+    assert(p.name == "Ada")
+    assert(other.age == 32)
+    let people = [p]
+    for person in people: assert(person.name == "Ada")
+    assert(people[0].name == "Ada")
+    let alias = if p.name == "Ada": p else: p
+    assert(alias.name == "Ada")
+    let another = { age: 7 }
+    assert(another.age == 7)
+fn nested(p: &{ user: User }): p.user.age
+fn rename(mut p: { name: str }): p.name = "Grace"
+fn main:
+    var u = User { name: "Ada", age: 32 }
+    check_user(u, u)
+    assert(named(u) == age(u))
+    assert(nested({ user: u }) == 32)
+    rename(u)
+    assert(u.name == "Grace" and u.age == 32)
+    print("ok")

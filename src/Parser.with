@@ -10580,6 +10580,8 @@ impl Parser:
                         if meta >= 0: pool.add_type_bound_args(idx, pool.type_bound_arg_nodes(meta))
                     p += 2 + n
             let sym = intern.intern(f"$record{i}") as i32
+            let flags = pool.fn_param_flags(params, i)
+            pool.set_extra(params + i * FN_PARAM_STRIDE + 2, flags | FN_PARAM_FLAG_SHAPE)
             let named = pool.add_node(NodeKind.NK_TYPE_NAMED, pool.get_start(shape), pool.get_end(shape), sym, 0, 0)
             if view: pool.set_data0(ty, named as i32)
             else: pool.set_extra(params + i * FN_PARAM_STRIDE + 1, named as i32)
