@@ -636,3 +636,80 @@ matches, replacement, splitting — use the `std.regex` API
 explicitly.
 
 ---
+
+### 15.9 Typed JSON
+
+The four operations of `std.json` are fallible. The expected result
+type or an explicit type argument determines the read target (§11.2b).
+
+```with
+fn to_json[T: Serialize](value: &T) -> Result[str, JsonError]
+fn to_json_pretty[T: Serialize](value: &T, indent: i64) -> Result[str, JsonError]
+fn from_json[T: Deserialize](input: &str) -> Result[T, JsonError]
+fn from_json_strict[T: Deserialize](input: &str) -> Result[T, JsonError]
+
+pub trait Serialize:
+    fn serialize(self: &Self, out: JsonWriter) -> Result[JsonWriter, JsonError]
+
+pub trait Deserialize:
+    fn deserialize(input: JsonView) -> Result[Self, JsonError]
+```
+
+**Permissions.** Determine each direction independently from the
+declaration. An explicit implementation controls that direction. Existing
+derives remain valid. Automatic conversion requires every part to support
+the direction. It applies to shapes, records without `pub` and public
+records whose fields are all public. A public record with any private
+field requires a derive or implementation in the defining package,
+even for a call within that package. Resource types and types with a
+custom destructor never receive automatic conversion. A missing permission
+is a compile error. The target-width integer diagnostic still applies.
+
+**Mapping.** Integers, finite floats, booleans and strings map to the
+corresponding JSON primitives. Lists map to arrays and string-keyed maps
+to objects in iteration order. Records map to objects using field names.
+A declared field may override its key with `@[json(name = "key")]`.
+Write declared fields in declaration order and shapes in §4.3e order.
+An absent option writes null. A missing optional field or explicit null
+reads as `None`. Required fields must be present. Null requires an option
+or the dynamic null value. Strings and numbers never implicitly convert.
+
+Ignore surplus fields and retain the last value of a repeated key at its
+first position. The strict reader reports either condition as an error
+at that key. Malformed input reports a syntax error with byte offset.
+Missing fields, wrong kinds and invalid values report the offending
+JSON Pointer path, including through arrays and nested conversions.
+Escape `~` and `/` in path components as `~0` and `~1`. Existing view
+accessors report a wrong kind as an error and a missing key as null.
+Document contents never cause a panic. Both writers report non-finite
+floats and propagate nested failures without returning partial text.
+
+**Numbers.** The public owned `Json` value has `Null`, `Bool(bool)`,
+`Int(i64)`, `Float(f64)`, `Exact(ExactNumber)`, `String(str)`,
+`Array(List[Json])` and `Object(HashMap[str, Json])` variants.
+The name of the exact variant and its payload are proposed.
+
+1. Read an integer token into `Int` if it fits, otherwise into `Exact`.
+   **Draft exception for review** — the token `-0` is retained as
+   `Exact` to preserve its sign and integer spelling.
+2. A token with a fraction or exponent is a decimal. Read it into
+   `Float` only when the nearest finite binary64 value's shortest
+   round-trip decimal has the same mathematical value as the token.
+   Compare in decimal, preserving negative zero. This accepts `0.1`,
+   `1.00` and `1e0`. Keep any other decimal in `Exact`, including
+   overflow, nonzero underflow and lost significant digits.
+3. Writers preserve value, kind and negative zero. Emit a fraction or
+   exponent when needed to keep a float. Different kinds compare unequal.
+   Within `Exact`, equal mathematical values normalize, compare and hash
+   equally regardless of spelling. Arithmetic on that variant is an error.
+   A typed read uses the token directly and fails on loss or overflow.
+   A decimal read as a float uses the round-trip test at the target width.
+
+`ExactNumber` has private text. Its only public construction from text,
+`ExactNumber.new(text: &str) -> Result[ExactNumber, JsonError]`, validates
+the entire RFC 8259 number grammar. A minus is optional. The integer
+part is a single zero or a nonzero digit followed by digits. An optional
+decimal point requires at least one following digit. An optional `e` or
+`E` takes an optional sign and at least one digit. Digits are ASCII.
+No whitespace or other bytes are permitted. No public operation can
+invalidate the text.

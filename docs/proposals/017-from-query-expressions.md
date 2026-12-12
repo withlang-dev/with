@@ -14,7 +14,7 @@ Eric, 2026-12-10. These are directions; the specification's words are still to b
 5. **Follow jq over `Json`.** A missing key is null; a wrong kind of value is an error; a typed source has no null. The error surfaces as a `Result`.
 6. **A typed source is lazy; a `Json` source returns one `Json`.**
 7. **Rows are records where the shape is known** (`017-structural-types.md`).
-8. **One `Json`:** the public enum of `std.json`, with `Int`, `Float` and `BigInt`. An integer a double cannot represent survives a query that only passes it along, and a query that would change it fails loudly.
+8. **One `Json`** from `std.json`. The third numeric kind covers integers outside `i64` and decimals that would lose precision (proposed spelling `Exact(ExactNumber)`, structural types modification 6). A pass-through preserves value and kind.
 
 Everything else below is proposal, and the parts that go beyond the rulings are marked.
 
@@ -133,7 +133,7 @@ The whole query's value is a `Result[Json, QueryError]`; the error names the pat
 
 **Integers (ruling 8).** jq's numbers are doubles. Two things make the condition true:
 
-- **Passing along.** The `Json` provider is built on the jq corpus with its number-literal preservation (jq keeps a number's original text beside the double when it is built with decNumber, and writes that text back when the number was not changed). `Json.Int` and `Json.BigInt` enter jq as literals and come back as the same digits. This makes decNumber part of the v0.17 jq migration, not a later option as the plan says.
+- **Passing along.** The provider requires jq's decNumber support in v0.17. Preserve the literal beside the double and return the literal unchanged for a pass-through, including the widened exact-number kind. Arithmetic on that kind is an error.
 - **Changing.** An arithmetic or comparison operator applied to a number whose digits a double cannot represent exactly is an error naming the value, raised in the facade's overlay of jq's arithmetic, before jq rounds it.
 
 Tested with an id above 2^53 and with one above the `i64` range: each is passed through `from data | .items | where .kind == "a" | .id` unchanged, and each is refused by `.id + 1`.

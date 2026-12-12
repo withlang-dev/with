@@ -21,6 +21,21 @@ always writes its type.
 
 ### 11.2 Generic Bounds
 
+A parameter can have one shape bound (§4.3e), by itself or joined with
+trait bounds using `+` in any order, inline or in a `where` clause.
+`T: { name: str }` accepts a record with at least that visible field
+of that exact type. Only the fields named and methods promised by the
+bounds are available through the bound. Combine field requirements in
+one shape. A bound does not narrow, consume or reorder its argument.
+
+Each parameter `p: &{ name: str }` introduces a fresh implicit
+`T: { name: str }` and uses `p: &T`. A mutable shape parameter likewise
+uses `mut p: T`. Instantiate at the actual record type, with ordinary
+generic interface and trait-object rules. A function value requires a
+concrete instantiation from its expected type. Its generic body travels
+in the interface across packages. No such generic function can be
+exported to C.
+
 Generic type parameters may omit bounds entirely. Unbounded generics
 are checked when they are instantiated with concrete types:
 
@@ -261,6 +276,13 @@ not object-safe, because the vtable cannot contain entries for all
 possible monomorphizations.
 
 ### 11.4 Coherence (Orphan Rules)
+
+Shapes and tuples are non-nominal even through aliases. Either may
+be extended under the ordinary import and ambiguity rules or implement
+a trait in that trait's defining package. Implementations belong to the
+underlying type. Aliases grant no independent implementation, locality,
+inherent methods or custom `Drop`. When an identity is required for a
+shape alias, suggest removing the `=` to declare a record.
 
 A trait implementation `impl ... Trait for Target` is permitted only if
 `Trait` is defined in the current package or `Target` is local to the current
