@@ -1,0 +1,2 @@
+//! expect-error: a shape needs at least one field
+type Empty = {}

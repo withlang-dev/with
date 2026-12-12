@@ -1,0 +1,2 @@
+//! expect-error: duplicate field `a` in shape
+type Twice = { a: u8, b: i64, a: i32 }

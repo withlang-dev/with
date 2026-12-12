@@ -1,0 +1,9 @@
+//! expect-stdout: ok
+use demo.shapes
+type Local = { tag: u8, z: i64 }
+type Nested = { p: Local, name: str }
+fn value(p: Local): p.z
+fn main:
+    let row = Nested { name: "ok", p: incoming() }
+    assert(value(row.p) == 99 and row.p.tag == 4)
+    print(row.name)

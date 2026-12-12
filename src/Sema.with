@@ -875,6 +875,10 @@ type Sema {
     type_d1: List[i32],
     type_d2: List[i32],
     type_extra: List[i32],
+    // §4.3e. Named products share the record representation. Each
+    // canonical shape owns one type id, independent of its aliases.
+    shape_tids: List[i32],
+    shape_fields: Memo[i32, i32],
     // Exact structural type lookup. Hash buckets point into a collision chain
     // indexed by TypeId; component checks keep hash collisions harmless.
     exact_type_cache_heads: HashMap[i64, i32, Minted],
@@ -4111,6 +4115,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         type_d1: [],
         type_d2: [],
         type_extra: [],
+        shape_tids: [],
+        shape_fields: Memo.new(),
         exact_type_cache_heads,
         exact_type_cache_next: [],
         named_types,
@@ -7506,6 +7512,89 @@ impl Sema:
             return 0 as TypeId
         add_type(kind, d0, d1, d2)
 
+    fn type_is_shape(tid: i32) -> bool:
+        tid > 0 and shape_tids.len() != 0 and shape_fields.contains(resolve_alias(tid as TypeId) as i32)
+
+    // A shape's logical triples are (name, type, storage slot) in name
+    // order. Layout sees only the ordinary record in storage order.
+    fn logical_field_start(resolved: i32) -> i32:
+        if shape_tids.len() != 0 and shape_fields.contains(resolved): return shape_fields.get(resolved).unwrap()
+        get_type_d1(resolved as TypeId)
+
+    fn field_storage_slot(resolved: i32, field: i32) -> i32:
+        if shape_tids.len() == 0 or not shape_fields.contains(resolved): return field
+        type_extra[logical_field_start(resolved) + field * 3 + 2]
+
+    mut fn logical_field_offset(tid: i32, field: i32) -> i64:
+        type_layout_struct_field_offset(tid, field_storage_slot(resolve_alias(tid as TypeId) as i32, field))
+
+    fn product_field_names(node: i32) -> List[i32]:
+        let count = ast.get_data1(node as NodeId)
+        let start = ast.get_data0(node as NodeId) + count
+        let names = []
+        for i in 0..count: names.push(ast.get_extra(start + i))
+        names
+
+    fn find_product_type(node: i32, parts: &List[i32]) -> TypeId:
+        let count = ast.get_data1(node as NodeId)
+        if ast.get_data2(node as NodeId) == 0: return find_tuple_type(parts, count)
+        find_shape_type(product_field_names(node), parts)
+
+    fn find_shape_type(names: &List[i32], parts: &List[i32]) -> TypeId:
+        let count = names.len()
+        for tid in shape_tids:
+            if type_d2[tid] != count: continue
+            let start = logical_field_start(tid)
+            var same = true
+            for i in 0..count:
+                if type_extra[start + i * 3] != names[i] or not types_identical(type_extra[start + i * 3 + 1], parts[i]):
+                    same = false
+                    break
+            if same: return tid as TypeId
+        0 as TypeId
+
+    mut fn ensure_product_type(node: i32, parts: &List[i32]) -> TypeId:
+        let count = ast.get_data1(node as NodeId)
+        if ast.get_data2(node as NodeId) == 0: return ensure_tuple_type(parts, count)
+        ensure_shape_type(product_field_names(node), parts)
+
+    mut fn ensure_shape_type(names: &List[i32], parts: &List[i32]) -> TypeId:
+        let count = names.len()
+        // Preserve a known alias edge even when its target is pending.
+        // The deferred pass needs that edge to diagnose indirect cycles.
+        if count == 0 or parts.contains(0): return 0 as TypeId
+        let found = find_shape_type(names, parts)
+        if found != 0 or types_frozen != 0: return found
+        // Stable insertion by alignment preserves name order for ties.
+        let order = []
+        let aligns = []
+        for i in 0..count:
+            let a = type_layout_align_of(parts[i])
+            aligns.push(a)
+            order.push(i)
+            var j = i
+            while j > 0 and aligns[order[j - 1]] < a:
+                order[j] = order[j - 1]
+                j -= 1
+            order[j] = i
+        let logical = type_extra.len()
+        for i in 0..count:
+            type_extra.push(names[i])
+            type_extra.push(parts[i])
+            type_extra.push(0)
+        let start = type_extra.len()
+        for (slot, field) in order.enumerate():
+            type_extra[logical + field * 3 + 2] = slot as i32
+            type_extra.push(names[field])
+            type_extra.push(parts[field])
+            type_extra.push(0)
+        for _ in 0..count: type_extra.push(0)
+        let sym = pool_intern(f"$shape{shape_tids.len()}")
+        let tid = add_type(TypeKind.TY_STRUCT, sym, start, count)
+        shape_tids.push(tid as i32)
+        shape_fields.insert(tid as i32, logical as i32)
+        tid
+
     fn find_tuple_type(elems: &List[i32], elem_count: isize) -> TypeId:
         let type_count = type_kinds.len()
         for ti in 0..type_count:
@@ -8014,6 +8103,14 @@ impl Sema:
             if is_copy(cur as TypeId) != 0:
                 return eval_materialized_type(cur)
             return single_ref
+        if type_is_shape(resolved):
+            let names = []
+            let parts = []
+            for i in 0..get_type_d2(resolved as TypeId):
+                let base = logical_field_start(resolved) + i * 3
+                names.push(type_extra[base])
+                parts.push(eval_materialized_type(type_extra[base + 1]))
+            return ensure_shape_type(names, parts) as i32
         if kind == TypeKind.TY_TUPLE:
             let te_start = get_type_d0(resolved as TypeId)
             let elem_count = get_type_d1(resolved as TypeId)
@@ -8072,6 +8169,14 @@ impl Sema:
             if is_copy_frozen(cur as TypeId) != 0:
                 return eval_materialized_type_frozen(cur)
             return single_ref
+        if type_is_shape(resolved):
+            let names = []
+            let parts = []
+            for i in 0..get_type_d2(resolved as TypeId):
+                let base = logical_field_start(resolved) + i * 3
+                names.push(type_extra[base])
+                parts.push(eval_materialized_type_frozen(type_extra[base + 1]))
+            return find_shape_type(names, parts) as i32
         if kind == TypeKind.TY_TUPLE:
             let te_start = get_type_d0(resolved as TypeId)
             let elem_count = get_type_d1(resolved as TypeId)
@@ -8247,7 +8352,7 @@ impl Sema:
                     unwrapped_type_cache.insert(lti as i32, lt_uw)
                     let field_count = type_reflection_field_count(lti as i32)
                     for fi in 0..field_count:
-                        layout_field_offset_cache.insert(sema_pair_key(lti as i32, fi), type_layout_struct_field_offset(lti as i32, fi))
+                        layout_field_offset_cache.insert(sema_pair_key(lti as i32, fi), logical_field_offset(lti as i32, fi))
                     // #1964: codegen builds a tuple's body at these offsets.
                     if type_kinds[lti] == TypeKind.TY_TUPLE:
                         for ei in 0..type_d1[lti]:

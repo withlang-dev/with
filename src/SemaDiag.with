@@ -1647,6 +1647,13 @@ impl Sema:
         if tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK: return vector_type_name(resolved as i32)
         if tk == TypeKind.TY_CONST_INT: return f"{get_type_d0(resolved)}"
         if tk == TypeKind.TY_STRUCT:
+            if type_is_shape(resolved as i32):
+                var out = "{ "
+                for i in 0..get_type_d2(resolved):
+                    let base = logical_field_start(resolved as i32) + i * 3
+                    if i > 0: out = out ++ ", "
+                    out = out ++ safe_symbol_text(type_extra[base]) ++ ": " ++ type_name(type_extra[base + 1])
+                return out ++ " }"
             return safe_symbol_text(get_type_d0(resolved))
         if tk == TypeKind.TY_ENUM:
             return safe_symbol_text(get_type_d0(resolved))
