@@ -12,5 +12,5 @@ type Wrapper {
 }
 
 fn main:
-    let doc = JsonDocument.parse("{\"value\":{\"value\":1}}")
-    let _wrapper = Wrapper.deserialize(doc.root())
+    let doc = JsonDocument.parse("{\"value\":{\"value\":1}}").unwrap()
+    let _wrapper = Wrapper.deserialize(doc.root()).unwrap()

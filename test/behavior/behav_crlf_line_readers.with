@@ -22,8 +22,8 @@ fn main:
         assert(rows[1] == "two")
 
     for sample in with_both_line_endings("{\n  \"k\": \"v\"\n}\n"):
-        let doc = JsonDocument.parse(sample)
-        assert(doc.root().field("k").raw() == "v")
+        let doc = JsonDocument.parse(sample).unwrap()
+        assert(doc.root().field("k").unwrap().raw() == "v")
 
     let root_raw = read_file("test/behavior/tls1061/root.pem") ?? ""
     let inter_raw = read_file("test/behavior/tls1061/inter.pem") ?? ""

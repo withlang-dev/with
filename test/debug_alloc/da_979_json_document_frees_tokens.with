@@ -7,6 +7,6 @@ use std.json
 fn main:
     var total = 0
     for _ in 0..10:
-        let d = JsonDocument.parse("{\"a\": 1}")
-        if d.root().field("a").raw() == "1": total += 1
+        let d = JsonDocument.parse("{\"a\": 1}").unwrap()
+        if d.root().field("a").unwrap().raw() == "1": total += 1
     print(total)

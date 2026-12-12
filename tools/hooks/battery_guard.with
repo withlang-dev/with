@@ -63,22 +63,23 @@ fn runs_in(ts: &List[str], root: &str) -> bool:
 
 let payload = read_all() ?? ""
 if payload.trim().len() == 0: exit_code(0)
-let doc = JsonDocument.parse(payload)
+let doc = JsonDocument.parse(payload) ?? refuse("invalid hook payload")
 let root = doc.root()
-let tool: str = root.field("tool_name").raw()
-let input = root.field("tool_input")
+let tool = (root.required_field("tool_name") ?? refuse("missing tool name")).as_str() ?? refuse("invalid tool name")
+let input = root.required_field("tool_input") ?? refuse("missing tool input")
 let batteries = live_batteries()
 if batteries.len() == 0: exit_code(0)
 
 if tool == "Edit" or tool == "Write" or tool == "MultiEdit" or tool == "NotebookEdit":
-    let path: str = if tool == "NotebookEdit": input.field("notebook_path").raw() else: input.field("file_path").raw()
+    let key = if tool == "NotebookEdit": "notebook_path" else: "file_path"
+    let path = (input.required_field(key) ?? refuse("missing file path")).as_str() ?? refuse("invalid file path")
     for (pid, r) in batteries:
         if under(path, r):
             refuse(f"{r} has a live battery (pid {pid}); the tree it measures is read-only until it exits (with run tools/verdict.with {r}/out/battery/status.txt)")
     exit_code(0)
 
 if tool != "Bash": exit_code(0)
-let command: str = input.field("command").raw()
+let command = (input.required_field("command") ?? refuse("missing command")).as_str() ?? refuse("invalid command")
 let ts = tokens(command)
 for (pid, r) in batteries:
     let inside = runs_in(&ts, r)

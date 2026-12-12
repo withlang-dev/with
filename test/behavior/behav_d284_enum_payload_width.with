@@ -1,0 +1,16 @@
+//! expect-stdout: ok
+enum Problem:
+    Offset(str, i64)
+    Fraction(f64)
+
+fn check(p: Problem):
+    match p:
+        Problem.Offset(_, x) => assert(x == 2147483647)
+        Problem.Fraction(x) => assert(x == 0.25)
+
+fn main:
+    check(Problem.Offset("end", i32.max))
+    check(.Offset("end", i32.max))
+    let n: f32 = 0.25
+    check(Problem.Fraction(n))
+    print("ok")

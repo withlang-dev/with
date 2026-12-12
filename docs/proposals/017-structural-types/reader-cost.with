@@ -27,8 +27,8 @@ fn read_batch(doc: &str, checked: bool, rejected: i64) -> i64:
     var losses: i64 = 0
     let start = Instant.now()
     for _ in 0..500:
-        let parsed = JsonDocument.parse(doc.clone())
-        for item in parsed.root().items():
+        let parsed = JsonDocument.parse(doc.clone()).unwrap()
+        for item in parsed.root().items().unwrap():
             let raw = item.raw()
             let x = number(raw)
             sum += x
@@ -40,9 +40,9 @@ fn read_batch(doc: &str, checked: bool, rejected: i64) -> i64:
 
 fn measure(row: &str, rejected: i64):
     let text = "[" ++ (row ++ ",").repeat(29) ++ row ++ "]"
-    let sample = JsonDocument.parse(text)
-    assert(sample.root().len() == 240)
-    for item in sample.root().items():
+    let sample = JsonDocument.parse(text).unwrap()
+    assert(sample.root().len().unwrap() == 240)
+    for item in sample.root().items().unwrap():
         let s = item.raw()
         let x = number(s)
         assert(x > 1.0 and x < 2.0 and s[0] == 49 and s[1] == 46)

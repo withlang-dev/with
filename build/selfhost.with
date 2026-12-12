@@ -1643,9 +1643,9 @@ pub fn run_cli_selfhost_one_liner_action(ctx: ActionCtx) -> i32:
     rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-e-uniq-count", bs_one_liner_args("-e", "let lines = stdin.lines()\nvar counts: HashMap[str, i32] = HashMap.new()\nfor l in lines: counts.insert(l.clone(), counts.get(l).unwrap_or(0) + 1)\nfor l in lines: if l == \"alpha 10 x\": print(f\"{l} {counts.get(l).unwrap_or(0)}\")"), parity_in, "alpha 10 x 2\nalpha 10 x 2")
     if rc != 0: return rc
     let parity_json = "{\"a\": 1, \"b\": {\"c\": \"hi\"}, \"xs\": [1, 2, 3]}\n"
-    rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-jq-scalar", bs_one_liner_args("-e", "use std.json\nprint(JsonDocument.parse(read_all().unwrap()).root().field(\"a\").raw())"), parity_json, "1")
+    rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-jq-scalar", bs_one_liner_args("-e", "use std.json\nprint(JsonDocument.parse(read_all().unwrap()).unwrap().root().field(\"a\").unwrap().raw())"), parity_json, "1")
     if rc != 0: return rc
-    rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-jq-nested", bs_one_liner_args("-e", "use std.json\nprint(JsonDocument.parse(read_all().unwrap()).root().field(\"b\").field(\"c\").raw())"), parity_json, "hi")
+    rc = bs_expect_cli_input_success_exact(ctx, compiler_path, "one-liner-parity-jq-nested", bs_one_liner_args("-e", "use std.json\nprint(JsonDocument.parse(read_all().unwrap()).unwrap().root().field(\"b\").unwrap().field(\"c\").unwrap().raw())"), parity_json, "hi")
     if rc != 0: return rc
 
     // #2015: a one-liner imports a std module beyond the ambient header, in
