@@ -1,0 +1,10 @@
+//! expect-stdout: ok
+// §4.3e. The colon opens the body. The braces build the demanded record.
+type P { x: i32, y: i32 }
+
+fn make() -> P: { x: 1, y: 2 }
+
+fn main:
+    let p = make()
+    assert(p.x == 1 and p.y == 2)
+    print("ok")
