@@ -15,21 +15,21 @@ All three use one interface. Opening a document restores its contents without ex
 
 ## From the terminal to the first cell
 
-1. The command resolves the requested file relative to the directory where it was invoked. A new notebook starts in that directory. An existing file starts in its parent directory. This starting directory is the root of the browser’s file picker. For an unreadable file, unsupported extension or invalid notebook, the command names the path and cause in the terminal and exits unsuccessfully.
+1. The command resolves the requested file relative to the directory where it was invoked. A new notebook starts in that directory. An existing file starts in its parent directory. This starting directory is the root of the file navigator and file dialogs. For an unreadable file, unsupported extension or invalid notebook, the command names the path and cause in the terminal and exits unsuccessfully.
 2. The server binds to `127.0.0.1` on an available port. Once it can serve the application, the terminal prints the authenticated URL and `Ctrl+C to stop`. The command stays in the foreground.
 3. With asks the operating system to open that URL once in the default browser. The first page is the requested document. The editor becomes usable while the kernel starts. If the browser launch fails, the terminal explains how to open the printed URL and the server keeps running. If the server fails to start, the command reports the cause and exits before requesting a browser.
 4. A new document is called `Untitled.iwnb`. It contains one empty code cell in edit mode. The first save chooses its path. An existing document opens at the top with its first cell selected and Markdown rendered. An empty document offers the same first cell as a new one.
 
-Closing the tab leaves the server and live session available at the printed URL. Returning to that URL reconnects to the session. Ctrl+C in the terminal or **Shut Down** in the application ends the session and stops the server. The tab then reads **Server stopped** and shows the command to open the document again.
+Closing the browser tab leaves the server and its live sessions running. The server keeps the open document list, unsaved buffers and active selection in memory for the lifetime of the launch. Returning to the printed URL restores the workspace and reconnects to the sessions. Ctrl+C in the terminal or **Shut Down** in the application ends all sessions and stops the server. A connected page then reads **Server stopped** and shows the launch command.
 
 ## The page
 
-The page has two parts, a single fixed header and a scrolling column of cells. The notebook occupies the whole working area. The header holds actions for the document. Actions for a cell appear beside that cell.
+The page opens with a single fixed header and a scrolling column of cells. **Files** opens a collapsible navigator on the left. Opening a second document reveals a row of tabs above the cells. The header acts on the active document. Actions for a cell appear beside that cell.
 
 ### First launch
 
 ```text
- Untitled.iwnb   Unsaved                       Save    Run All    With · Ready ▾    ⋯
+ Files   Untitled.iwnb   Unsaved               Save    Run All    With · Ready ▾    ⋯
 ──────────────────────────────────────────────────────────────────────────────────────
 
         ▶  │ ▏                                        Shift+Enter to run   Code ▾  ⋯
@@ -43,7 +43,7 @@ The caret and the Run button draw the eye first. The shortcut hint sits in the e
 ### A working notebook
 
 ```text
- analysis.iwnb   Saved                         Save    Run All    With · Ready ▾    ⋯
+ Files   analysis.iwnb   Saved                 Save    Run All    With · Ready ▾    ⋯
 ──────────────────────────────────────────────────────────────────────────────────────
 
              Monthly sales
@@ -60,10 +60,31 @@ The caret and the Run button draw the eye first. The shortcut hint sits in the e
 
 Here the heading and sentence are one rendered Markdown cell. The second code cell is selected. The number in brackets is its execution count. The result belongs to the expression directly above it. Moving selection leaves both the count and the result in place.
 
+### Switching files
+
+```text
+ Files   analysis.iwnb   Saved                 Save    Run All    With · Ready ▾    ⋯
+──────────────────────────────────────────────────────────────────────────────────────
+ sales              +  │ analysis.iwnb ×   clean.with • ×   report.ipynb ×
+                       │ ━━━━━━━━━━━━━━━
+ ▾ notebooks           │
+     analysis.iwnb     │         Monthly sales
+     report.ipynb      │         Revenue for the first quarter, in thousands.
+ ▸ archive             │
+   clean.with          │   [1]   let sales = [12, 18, 24]
+                       │
+                       │    ▶  │ sales[0] + sales[1] + sales[2]            Code ▾  ⋯
+                       │   [2] │
+                       │         54
+```
+
+The underline marks the active tab. The dot on `clean.with` marks unsaved edits. **Files** hides the tree completely, leaving the tabs available for switching. Closing all but one document returns the remaining notebook to the single-document layout.
+
 ### Dimensions and visual hierarchy
 
-- The header spans the window, is 52 CSS pixels high and has 20 pixels of horizontal padding. A fine rule separates it from the page. The document title and save state align left. The action group aligns right in the order shown.
-- The cell column is centred, at most 960 pixels wide including the gutter, with at least 24 pixels on either side. It starts 32 pixels below the header. Cells have 20 pixels of vertical separation. A 48-pixel left gutter holds run controls and execution counts. Code, rendered text and output share a left edge.
+- The header spans the window, is 52 CSS pixels high and has 20 pixels of horizontal padding. A fine rule separates it from the page. Files, the title and save state align left. The action group aligns right in the order shown.
+- The navigator occupies 240 pixels below the header and scrolls independently. The tab row is 40 pixels high and spans the remaining width. It scrolls horizontally to keep the active tab visible.
+- The cell column is centred in the remaining area, at most 960 pixels wide including the gutter, with at least 24 pixels on either side. It starts 32 pixels below the tabs or header. Cells have 20 pixels of vertical separation. A 48-pixel left gutter holds run controls and execution counts. Code, rendered text and output share a left edge.
 - Code uses the system monospace face at 14 pixels with a 22-pixel line height and 12 pixels of inner padding. Inputs grow with their lines. Rendered Markdown uses the system text face at 16 pixels with a 24-pixel line height. Headings, lists and tables retain their document structure. Labels use 13-pixel text.
 - The page follows the system light or dark appearance. Markdown and results sit on the page. Code has a faint contrasting background. A 2-pixel accent line identifies the selected cell, and keyboard focus adds a visible outline. A single accent colour marks actions and selection. Errors use a distinct icon, text and colour.
 - Each input reserves 112 pixels at the right for cell controls, visible on the selected cell. Long code lines scroll within the input. Selecting a different cell keeps the text and output aligned. The page scrolls vertically as a single document.
@@ -72,14 +93,38 @@ Here the heading and sentence are one rendered Markdown cell. The second code ce
 
 | Control | Behaviour |
 |---|---|
+| Files | Opens or closes the navigator. The first opening reveals the active file. Subsequent openings restore expanded folders and scroll position. |
 | Document title | Shows the filename. A long name shortens in the middle, keeping its extension visible. Focus or hover reveals the full path. Selecting the title opens Save As. |
 | Save state | Reads **Unsaved**, **Saving…**, **Saved** or **Save failed**. An edit made during a save returns the state to Unsaved when that write completes. |
 | Save | Writes the current document. The first save opens the name and location dialog. |
 | Run All | Runs cells in order. While any execution is active, this same position holds **Interrupt**. |
 | Kernel and state | Shows the kernel name and state, such as **With · Ready**. Its menu offers **Select Kernel** for notebook files and **Restart Kernel** for the current session. |
-| More (`⋯`) | Groups **New**, **Open…**, **Save As…** together, then **Clear All Outputs** and **Keyboard Shortcuts**, with **Shut Down** last. |
+| More (`⋯`) | Groups **New Notebook**, **Open…**, **Save As…** and **Close** together, then **Clear All Outputs** and **Keyboard Shortcuts**, with **Shut Down** last. |
 
 Menus open below their control. One is open at a time. Escape dismisses the current menu or dialog and returns focus to its trigger. Confirmation dialogs name the affected document or session and label the action explicitly.
+
+## File navigator
+
+The root folder name and a **+** menu sit above the tree. Folders expand in place. Each level lists folders first, then `.with`, `.ipynb` and `.iwnb` files, alphabetically within each group. Selecting a file opens it in a new document tab. Selecting a file already open activates its existing tab, including when opened through another path to the same file.
+
+The active file is highlighted in the tree. Each row exposes a **⋯** menu on hover, focus or touch. The menu names the target. The root menu and folder menus offer **New Notebook** and **New Folder**. Files and folders beneath the root also offer **Rename** and **Delete**.
+
+| Action | Result |
+|---|---|
+| New Notebook | Opens a fresh, unsaved `.iwnb` tab in the chosen folder. The suggested name advances from `Untitled.iwnb` to `Untitled 2.iwnb` and so on to avoid a collision. First save confirms the name. |
+| New Folder | Opens an inline name field. Enter creates the folder and expands it. Escape cancels. |
+| Rename | Edits the name in place. Enter commits and Escape cancels. Renaming a file keeps its extension. A successful rename updates the tree, open tabs and save destinations together, including descendants of a renamed folder. The buffers and live sessions stay attached. |
+| Delete | Shows the relative path and asks for confirmation. A folder must be empty. An open file must first be closed through its tab, giving the user a chance to save edits. |
+
+A name conflict or filesystem error appears beside the affected row and leaves the original item intact. All file operations stay within the launch root after resolving symbolic links.
+
+## Document tabs
+
+Each tab shows the filename, an unsaved dot when applicable and a close button. Matching filenames include enough of their parent paths to distinguish them. Focus or hover reveals the full path. A busy indicator marks an executing tab. A background tab waiting for input or reporting an error shows its state beside the name and leaves focus where it is.
+
+Switching tabs restores the selected cell, caret, scroll position, undo history, edits and output. Each open document keeps its own kernel session, bindings and execution count. A running cell continues when the user switches away. Its output, input prompts and diagnostics stay with the originating document. Save, Run All, Interrupt and Restart Kernel target the active tab. Switching tabs neither saves nor runs code.
+
+Closing a document tab ends just its session. A busy tab asks for confirmation before stopping execution. Closing a background tab preserves the current selection. Closing the active tab selects the next tab to the right, or the preceding tab at the end. With a single document, **Close** is available in the header’s More menu. Closing the last document reveals the navigator and **New Notebook** and **Open** in the empty work area. The server stays available.
 
 ## Working with cells
 
@@ -109,9 +154,11 @@ After deletion the next cell becomes selected, or the preceding one at the end. 
 | A / B in selection mode | Insert a code cell above / below and start editing. |
 | Ctrl+Z or Cmd+Z | Undo text edits in edit mode or structural changes in selection mode. |
 
-Tab and Shift+Tab traverse the header, cell controls and insertion points in reading order. Escape from the code editor returns to cell navigation. Each icon has a visible tooltip and an accessible name including its target. A screen reader announces cell position, kind, execution state, errors and save failures. Stream output stays available for reading without announcing each fragment.
+Tab and Shift+Tab traverse the header, navigator, document tabs, cell controls and insertion points in reading order. In the tree, Up and Down move between visible rows, Right expands and Left collapses or moves to the parent. Enter opens the selected file. In the tab row, Left and Right switch documents. Escape from the code editor returns to cell navigation. Each icon has a visible tooltip and an accessible name including its target. A screen reader announces the active document, unsaved state, cell position, kind, execution state, errors and save failures. Stream output stays available for reading without announcing each fragment.
 
-Below 720 CSS pixels the header has two 48-pixel rows. The title, save state and More occupy the first. Save, Run All or Interrupt, and the kernel control occupy the second. The kernel name shortens before its state does. The page uses 12-pixel side margins and a 44-pixel gutter. Cell type and More move above the selected input, freeing the full input width. The shortcut hint moves below the empty editor.
+Below 960 CSS pixels the navigator slides over the document. Opening a file, tapping outside the panel or pressing Escape dismisses it. The tab row stays horizontally scrollable. On touch screens it grows to 48 pixels high.
+
+Below 720 CSS pixels the header has two 48-pixel rows. Files, the title, save state and More occupy the first. Save, Run All or Interrupt, and the kernel control occupy the second. The kernel name shortens before its state does. The page uses 12-pixel side margins and a 44-pixel gutter. Cell type and More move above the selected input, freeing the full input width. The shortcut hint moves below the empty editor.
 
 On touch screens a tap selects a cell and exposes its actions. Insertion controls appear below the selection, and **Insert Above** in the cell menu reaches the first position. Touch targets are at least 44 pixels in each dimension. At 320 CSS pixels and at 200% zoom the page still fits horizontally. Wide code, tables and output scroll inside their own regions.
 
@@ -150,7 +197,9 @@ Reopening a file shows saved outputs as earlier results. Restarting or reconnect
 
 Save writes a complete replacement atomically. A failed save keeps the buffer and shows the reason with **Retry** and **Save As**. If the file changed on disk, a dialog offers **Save a Copy**, **Reload from Disk** or **Cancel**, with confirmation before discarding edits. Save As confirms replacement of an existing file. Changing the format uses explicit conversion.
 
-New and Open replace the current document and start a fresh session. For unsaved changes, New, Open and Shut Down first offer **Save**, **Discard** and **Cancel**. A failed or cancelled save keeps the document open. The application requests the browser’s standard warning on closing or reloading a tab with unsaved changes.
+**New Notebook** and **Open** keep the other tabs intact. A failed open leaves the current document selected. Save As associates the active tab with its new path and keeps the current session. If another tab owns the destination, the dialog offers to switch to that tab or choose another name.
+
+**Close** on an unsaved document offers **Save**, **Discard** and **Cancel**. A failed or cancelled save keeps the document open. **Shut Down** lists unsaved documents and running sessions across all tabs. It offers **Save All and Shut Down**, **Discard and Shut Down** and **Cancel**. All requested saves must succeed before shutdown begins. Closing or reloading the browser tab with unsaved changes in any document requests the browser’s standard warning.
 
 ## Reproducible execution
 
@@ -182,12 +231,20 @@ Both notebook extensions use the same nbformat 4.5 reader and writer. New With n
 
 ### Browser launch and layout
 
-- On macOS, Linux and Windows, launch `with notebook` from a terminal. Observe one default-browser request after the server is ready. Type immediately, run with Shift+Enter, see the result and continue typing in the next cell. Save, close the tab and reopen the terminal URL. Confirm the live binding survives. Stop the server and verify that it releases its port.
+- On macOS, Linux and Windows, launch `with notebook` from a terminal. Observe one default-browser request after the server is ready. Type immediately, run with Shift+Enter, see the result and continue typing in the next cell. Save, close the browser tab and reopen the terminal URL. Confirm the live binding survives. Stop the server and verify that it releases its port.
 - Repeat with each supported extension, including a filename with spaces and non-ASCII characters. Verify that the browser opens the requested document, preserves its format on save and runs zero cells on open. Run and convert commands make zero browser requests.
 - Deny browser launch and open the printed URL manually. Test a server startup failure separately. Launch two notebooks concurrently and verify independent addresses, credentials and sessions.
 - Capture first launch, the working example, running, error and disconnected states at desktop and phone widths. Check that the result aligns with its input, the header remains usable while scrolling and wide output stays inside the cell. Exercise light and dark appearance, 200% zoom and a 320-pixel viewport.
 - Complete a keyboard-only pass and a touch pass through insertion, Markdown editing, execution, interruption, undo and save. Check visible focus, screen reader announcements and access to every action.
 - Edit during a run, interrupt Run All, reconnect after a dropped connection and restart the kernel. Verify correct output placement, stale-result labels and one execution per request. Simulate a failed save and an external edit, then save a copy and compare both files.
+
+### Navigation and independent sessions
+
+- Expand nested folders and open all three extensions. Reopen a file through the dialog and verify that its existing tab receives focus. Open two files with the same name in different folders and distinguish them by their labels.
+- Bind the same name to different values in two documents. Leave edits unsaved, start a run and switch tabs. Check the values, execution counts, unsaved indicators, caret, scroll position and output routing. Restart one kernel and verify the other session still has its binding.
+- Collapse the tree, switch tabs and restore the tree. Verify that folders stay expanded. Repeat with the keyboard and with the narrow-screen drawer. Close tabs down to one and check that the row disappears.
+- Create a folder and a notebook, save, rename the folder and save again. Confirm the new path. Exercise a name collision, an attempted escape from the launch root, cancelled deletion, an open file and a nonempty folder. Confirm deletion of a closed file and an empty folder.
+- Close a busy document, cancel a close with unsaved changes, and force a save failure during Save All and Shut Down. Check that the remaining sessions and unsaved buffers survive. Reconnect through the terminal URL and verify the active document and open tabs.
 
 ### Execution and interchange
 
