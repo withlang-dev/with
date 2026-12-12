@@ -192,7 +192,8 @@ fn publish(profile: Profile) -> Result[str, JsonError]:
 ```
 
 Calling `publish(user)` copies the two values. The original account and
-its token remain usable. Selecting a resource consumes the whole source
+its token remain usable. A borrowed account or one with its own
+destructor can supply those values too. Selecting a resource consumes the whole source
 and must transfer every resource it contains. Destructure explicitly if
 you want to keep a resource. A borrowed source, conflicting view or
 custom destructor prevents that transfer.
@@ -224,6 +225,11 @@ data. `Json.Int(1)` and `Json.Float(1.0)` are different. `Json.Exact`
 keeps numbers that would lose precision or range, and the integer
 spelling `-0`. It supports round trips and equality. Arithmetic needs
 an explicit choice of numeric representation.
+
+An integer token must fit exactly, even in a float field. For an `f32`
+field, `16777217` fails at that field's path. With a fraction or exponent,
+the token rounds directly to the declared float precision, so `16777217.0`
+reads as `16777216`. An integer field accepts only integer tokens.
 
 ---
 

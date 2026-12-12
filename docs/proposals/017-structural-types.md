@@ -523,7 +523,7 @@ For example, `100000000000000000000` is an integer outside `i64`.
 Writing it as `1e20` would preserve the mathematical value but change
 the kind from `Exact` to `Float`. Both writers must keep the integer form.
 
-**Reader cost.** The [integrated reader measurement](017-structural-types/README.md#layer-7-integrated-reader) found a median increase of 5 ns per number on short decimals and 122 ns per number on a document with a quarter of the tokens at 16 or 17 significant digits. The same report includes the extreme-exponent case and the layer 1 baseline.
+**Reader cost.** The [integrated reader measurement](017-structural-types/README.md#layer-7-integrated-reader) found a median increase of 4 ns per number on short decimals and 115 ns on a document with a quarter of the tokens at 16 or 17 significant digits. The four review cases cost 174 ns extra per number. The report includes the extreme-exponent case and the original baseline.
 
 **Queries.** The decNumber pass-through and refusal before inexact arithmetic or comparison are specified in [the query proposal](017-from-query-expressions.md). The same exact variant carries the widened domain. There is no second owned JSON type.
 
