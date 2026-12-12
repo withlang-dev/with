@@ -1,0 +1,4 @@
+//! expect-check-fail: does not implement Serialize
+use std.json
+resource type Ticket { id: i64 }
+fn bad(t: &Ticket): to_json(t)

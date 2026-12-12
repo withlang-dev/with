@@ -23,6 +23,7 @@ reader must keep both numeric value and kind. Widening the large integer
 variant to validated exact numbers avoids rounding or refusing valid
 decimals. Retain original spelling only where the guarantees require it.
 
-The spelling of that variant, the treatment of integer `-0` and the
-precise specification words are proposals. Revisit the representation
+The spelling of that variant, the treatment of integer `-0`, the
+constructor's domain and the precise specification words are proposals.
+Revisit the representation
 if measurements warrant it, preserving the guarantees.

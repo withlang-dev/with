@@ -1,0 +1,67 @@
+// Measure only the incremental number check on the current tokenizer.
+// Workload restricted to 1.x, strictly inside one binary exponent interval.
+// Shortest means fewest significant digits, nearest decimal, ties to even.
+// This is a benchmark for known valid inputs, not a general JSON reader.
+use std.json
+use std.time.Instant
+
+fn number(s: &str) -> f64:
+    let parsed: Option[f64] = s.parse()
+    parsed.unwrap()
+
+fn is_exact_float(s: &str, x: f64) -> bool:
+    var n = s.len()
+    while s[n - 1] == 48: n -= 1
+    // Adjacent 15-digit decimals in this interval are 1e-14 apart.
+    // Binary64 spacing is 2^-52. The original decimal is the nearest
+    // at its precision and no shorter decimal can yield the same x.
+    if n <= 16: return true
+    if n > 18: return false
+    // At 16 or 17 digits check the next shorter grid, then the nearest
+    // on this grid. These inputs have no trailing zeros in this branch.
+    if n == 17: return number(f"{x:.15g}") != x and f"{x:.16g}" == s
+    number(f"{x:.16g}") != x and f"{x:.17g}" == s
+
+fn read_batch(doc: &str, checked: bool, rejected: i64) -> i64:
+    var sum = 0.0
+    var losses: i64 = 0
+    let start = Instant.now()
+    for _ in 0..500:
+        let parsed = JsonDocument.parse(doc.clone())
+        for item in parsed.root().items():
+            let raw = item.raw()
+            let x = number(raw)
+            sum += x
+            if checked and not is_exact_float(raw, x): losses += 1
+    let elapsed = start.elapsed().as_nanos()
+    assert(sum > 120000.0 and sum < 240000.0)
+    assert(losses == (if checked: 500 * rejected else: 0))
+    elapsed
+
+fn measure(row: &str, rejected: i64):
+    let text = "[" ++ (row ++ ",").repeat(29) ++ row ++ "]"
+    let sample = JsonDocument.parse(text)
+    assert(sample.root().len() == 240)
+    for item in sample.root().items():
+        let s = item.raw()
+        let x = number(s)
+        assert(x > 1.0 and x < 2.0 and s[0] == 49 and s[1] == 46)
+        assert(s.len() <= 16 or s[s.len() - 1] != 48)
+    var base: List[i64] = []
+    var check: List[i64] = []
+    read_batch(text, false, rejected)
+    read_batch(text, true, rejected)
+    for i in 0..11:
+        if i % 2 == 0:
+            base.push(read_batch(text, false, rejected))
+            check.push(read_batch(text, true, rejected))
+        else:
+            check.push(read_batch(text, true, rejected))
+            base.push(read_batch(text, false, rejected))
+    base.sort()
+    check.sort()
+    print(f"{text.len()} bytes, 120000 numbers, median ns baseline {base[5]} checked {check[5]}")
+
+fn main:
+    measure("1.25,1.70,1.3125,1.41421356,1.23456789012345,1.1,1.988,1.00000001", 0)
+    measure("1.25,1.70,1.3125,1.41421356,1.23456789012345,1.1,1.234567890123456,1.5000000000000001", 30)

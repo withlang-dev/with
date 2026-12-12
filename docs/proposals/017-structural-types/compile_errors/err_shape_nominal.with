@@ -1,0 +1,5 @@
+//! expect-check-fail: declared type
+type User { id: i32 }
+fn bad() -> User:
+    let row: { id: i32 } = { id: 1 }
+    row

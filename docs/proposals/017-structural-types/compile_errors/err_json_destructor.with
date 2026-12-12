@@ -1,0 +1,6 @@
+//! expect-check-fail: does not implement Deserialize
+use std.json
+type Token { id: i64 }
+impl Drop for Token:
+    move fn drop(): print(self.id)
+fn bad(): from_json[Token]("{}")

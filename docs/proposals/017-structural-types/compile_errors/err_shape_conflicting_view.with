@@ -1,0 +1,8 @@
+//! expect-check-fail: borrowed
+resource type Ticket { id: i32 }
+type Pair { ticket: Ticket, label: str }
+fn take(p: { ticket: Ticket }): print(p.ticket.id)
+fn bad(pair: Pair):
+    let view = &pair
+    take(pair)
+    print(view.label)

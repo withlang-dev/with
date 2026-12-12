@@ -1,0 +1,36 @@
+//! expect-stdout: ok
+use std.json
+
+fn read(s: &str) -> Json: from_json[Json](s).unwrap()
+fn again(n: &Json):
+    assert(read(to_json(n).unwrap()) == n)
+    assert(read(to_json_pretty(n, 2).unwrap()) == n)
+
+fn main:
+    assert(read("1") == Json.Int(1))
+    assert(read("1") != read("1.0"))
+    assert(read("0.1") == Json.Float(0.1))
+    assert(read("1e0") == read("1.00"))
+    assert(read("1.00") == Json.Float(1.0))
+    assert(read("9223372036854775807") == Json.Int(i64.max))
+    assert(read("-9223372036854775808") == Json.Int(i64.min))
+    assert(read("1e400") == read("10.00e399"))
+    assert(read("1e400") != read("11e399"))
+    assert(read("1.0000000000000001") != read("1.0"))
+    for s in ["9223372036854775808", "-9223372036854775809", "1e400", "1e-4000", "1.0000000000000001"]:
+        let n = read(s)
+        again(n)
+        match n:
+            Json.Exact(_) => {}
+            _ => assert(false)
+    for s in ["0", "0.1", "1.00", "1e0", "-0.0"]:
+        again(read(s))
+    let zero = to_json(read("-0e0")).unwrap()
+    assert(zero.starts_with("-") and read(zero) == Json.Float(-0.0))
+    assert(from_json[u64]("18446744073709551615").unwrap() == u64.max)
+    assert(from_json[i64]("9223372036854775808").is_err())
+    assert(from_json[f64]("1.0000000000000001").is_err())
+    for bad in ["", " ", "01", "+1", "-", "1.", ".1", "1e", "1e+", " 1", "1 ", "NaN", "Infinity", "1x"]:
+        assert(ExactNumber.new(bad).is_err())
+    assert(ExactNumber.new("-1.234E+567").is_ok())
+    print("ok")

@@ -1,0 +1,57 @@
+# Structural type contracts and reader measurement
+
+These are executable acceptance criteria for [D284](../../meetings/2026-12-11-D284-structural-types.md).
+Run both directories with the ordinary With test runner from the repository root.
+
+```
+with test docs/proposals/017-structural-types/behavior docs/proposals/017-structural-types/compile_errors
+```
+
+**Layer 1 baseline, 2026-12-11.** All 32 programs are red on the
+release build from tree `19a08635c` (the source tree of `1a263d2fd`).
+The eight behavior programs need the new syntax, types or API.
+The 24 refusal programs require a specific diagnostic. A parse error or
+unknown function does not demonstrate the required refusal. Diagnostic
+text in these programs is proposed wording. There are no skip directives.
+
+Move each program to the corresponding ordinary test directory with
+the implementation that makes it green. The existing tuple-alias
+refusal in `err_methods_on_alias_of_tuple.with` changes to a positive
+case when layer 6 provides the method table. Do not discard its coverage.
+
+| Contract | Programs or observable result |
+|---|---|
+| Identity and literals | `behav_shape_literals` covers direct demand, explicit casts, a default, shorthand, a block and update. The distinct, wrappers, remove-identity and nominal cases reject implicit crossings. |
+| Order | `behav_shape_order` initializes z then a, drops a then z, reflects a then z and compares by a despite z's alignment. The records JSON case checks both wire orders. |
+| Ownership | `behav_shape_width` keeps a resource alive while observing a value, mutates in place and transfers the resource once. `behav_shape_two_transfers` transfers both files. `err_shape_two_files` is Law 14's counterexample. Borrow, conflicting view, custom destructor and use after move have independent refusals. |
+| Generics and traits | The bound controls visible fields, C cannot instantiate a generic, view bindings are exact, containers and nested records are invariant. Local traits and extensions work through aliases and on tuples. |
+| JSON permissions | Local and all-public records work without a derive. A public record with a private field can opt into both or just one. A resource and a custom destructor never acquire automatic permission. |
+| Errors and numbers | Nested errors carry paths. Both writers reject non-finite values. The numeric cases exercise both integer limits, exact normalization, overflow, underflow, lost digits, negative zero, kind and invalid token construction. |
+
+## Reader cost before the owned reader exists
+
+Run `with run docs/proposals/017-structural-types/reader-cost.with`.
+On an Apple M5 Max, Darwin arm64, the release build above produced these
+medians. Each sample parses a 240-number JSON array 500 times (120,000
+numbers). One warm-up per mode precedes 11 samples per mode with the
+order alternating. Both paths parse the document, traverse the tokens,
+obtain the text, parse to `f64` and sum the numbers. The checked path
+also decides whether the decimal needs exact storage. The program checks
+the count against the input.
+
+| Input | Baseline | Checked | Increment per number |
+|---|---:|---:|---:|
+| 1,981 bytes, at most 15 significant digits | 14.256 ms | 14.234 ms | Within run-to-run variation |
+| 2,581 bytes, 25% with 16 or 17 digits, 12.5% needing exact storage | 14.789 ms | 28.243 ms | 112 ns (91% more total) |
+
+The prototype is deliberately bounded to positive `1.x` tokens strictly
+between 1 and 2. In this interval the binary spacing is constant and
+the short-input test needs only the significant digit count. Longer
+inputs test whether the nearest decimal with one fewer digit round
+trips, then check the nearest at the input precision. One of the eight
+tokens in the second row is `1.5000000000000001`, which would round to
+`1.5`. The reported difference includes the prototype's formatting and
+reparsing cost. It excludes allocation and normalization of owned exact
+numbers. It does not predict the throughput of the layer 7 reader.
+Repeat with that reader, including exponents, subnormals, signed zero
+and longer documents.

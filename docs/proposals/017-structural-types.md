@@ -512,6 +512,10 @@ This is `std.json`'s one owned value, and a deliberate exception to the rule tha
 
 **Boundary for review.** The integer spelling `-0` loses its sign in `Int(0)`. Proposed exception: preserve that token in `Exact` and write `-0`. Decimal `-0.0` and `-0e0` are signed `Float` zeros. This exception is proposed, not part of the ruling.
 
+**Construction for review.** Grammar alone would let a caller construct `Json.Exact(ExactNumber.new("1").unwrap())`. Writing it and reading it back gives `Int(1)`. To preserve kind even for hand-built values, I propose applying the reader's classification after validation and returning an error from `ExactNumber.new` for a token classified as `Int` or `Float`. The ordinary reader still accepts every valid token.
+
+**Reader cost.** In the [layer 1 measurement](017-structural-types/README.md#reader-cost-before-the-owned-reader-exists), the short-decimal check was within run-to-run variation. With a quarter of the tokens at 16 or 17 significant digits the prototype added 112 ns per number across the document. Repeat on the owned reader in layer 7.
+
 **Queries.** The decNumber pass-through and refusal before inexact arithmetic or comparison are specified in [the query proposal](017-from-query-expressions.md). The same exact variant carries the widened domain. There is no second owned JSON type.
 
 `Json` may be a field of an otherwise typed record, for example a known envelope with an unknown payload.
