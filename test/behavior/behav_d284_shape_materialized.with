@@ -1,0 +1,10 @@
+//! expect-stdout: ok
+// Materializing a product of views can change the storage order.
+type Views = { a: &u8, z: i64 }
+type Owned = { z: i64, a: u8 }
+fn read(v: Views) -> Materialized[Views]: v
+fn main:
+    let x: u8 = 7
+    let p: Owned = read(Views { a: &x, z: 99 })
+    assert(p.a == 7 and p.z == 99)
+    print("ok")

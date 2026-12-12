@@ -1,0 +1,15 @@
+//! expect-stdout: a
+//! expect-stdout: z
+//! expect-stdout: ok
+type Small { n: u8 }
+impl Drop for Small:
+    move fn drop(): print("a")
+type Big { n: i64 }
+impl Drop for Big:
+    move fn drop(): print("z")
+type Pair = { z: Big, a: Small }
+fn consume(p: Pair):
+    assert(p.a.n == 1 and p.z.n == 2)
+fn main:
+    consume(Pair { z: Big { n: 2 }, a: Small { n: 1 } })
+    print("ok")

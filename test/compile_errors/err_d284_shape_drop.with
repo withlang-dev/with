@@ -1,0 +1,4 @@
+//! expect-check-fail: remove the `=`
+type Coord = { x: i32 }
+impl Drop for Coord:
+    move fn drop(): print("bad")

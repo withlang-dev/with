@@ -1,0 +1,2 @@
+//! expect-check-fail: the alias `Node` refers to itself
+type Node = { next: Option[Box[Node]] }

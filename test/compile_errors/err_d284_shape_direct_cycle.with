@@ -1,0 +1,3 @@
+//! expect-check-fail: dependency loop with length 1
+//! expect-check-fail: a recursive record needs a declared type
+type Node = { next: Node }

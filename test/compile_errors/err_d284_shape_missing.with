@@ -1,0 +1,3 @@
+//! expect-check-fail: missing field `z` in shape literal
+type Shape = { a: i32, z: i32 }
+fn bad() -> Shape: Shape { a: 1 }
