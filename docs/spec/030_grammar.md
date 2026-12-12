@@ -115,7 +115,8 @@ as one term of a bound. A shape pattern uses `STRUCT_PAT` (§30.6).
 ```
 SHAPE       := '{' NAMED_TYPE { ',' NAMED_TYPE } [ ',' ] '}'
 NAMED_TYPE  := IDENT ':' TYPE
-TYPE_NAME   := [ PUB ] 'type' IDENT [ TYPE_PARAMS ] '=' [ 'distinct' ] TYPE
+ALIAS_DECL  := [ PUB ] 'type' IDENT [ TYPE_PARAMS ] '=' TYPE
+DISTINCT_DECL := [ PUB ] 'type' IDENT [ TYPE_PARAMS ] '=' 'distinct' TYPE
 ```
 
 **Import** (§18.2):
