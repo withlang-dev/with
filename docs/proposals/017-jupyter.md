@@ -410,7 +410,8 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-A-1:** Compile, materialize, and execute a cell through ORC; publish one top-level session-frame local; execute another cell using it without replay. Assert source-specific diagnostics.  
 **GATE-A-2:** Import a C header through a session-scoped compiler (`contract` / `facts`), call one real native function from JIT code, and resolve a static/archive symbol.  
 **GATE-A-3:** Start a minimal actual Jupyter Protocol 5.5 handshake, execute one With cell, and observe proper Shell/IOPub/Control behavior through the pure-With client.  
-**GATE-A-4:** Verify JIT code signing/executable-memory permissions and structured session unwinding on macOS, Linux, and Windows supported targets **before** widening session semantics.
+**GATE-A-4:** Verify JIT code signing/executable-memory permissions and structured session unwinding on macOS, Linux, and Windows supported targets **before** widening session semantics.  
+**GATE-A-5:** Plug the ORC JIT execution path into the `TestAgreement` harness (`017-test-foundations.md`), starting each case in a fresh session and comparing native and JIT outcomes across `test/behavior/*.with` — including the native-capability cases (`.wo` bundle bodies, C FFI, fibers, subprocesses, ambient host I/O) excluded on the pure-evaluator path in `test/foundations/agreement.tsv` — with independent per-path verdict evidence and zero loss of existing evaluator coverage.
 
 ### Gate B — Ownership, versions, and recovery (battery)
 
