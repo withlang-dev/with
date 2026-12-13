@@ -5888,7 +5888,8 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     let prior_rows = []
     var failed = false
     if not listing:
-        for row in reviewed.split("\n"):
+        for raw_row in reviewed.split("\n"):
+            let row = if raw_row.ends_with("\r"): raw_row.slice(0, raw_row.len() - 1) else: raw_row
             if row.len() == 0: continue
             let tab = test_inventory_last_tab(row)
             if tab <= 0:

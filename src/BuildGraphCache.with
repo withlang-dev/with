@@ -92,10 +92,12 @@ fn build_cache_test_success_path(root: &str, target_name: &str):
     build_cache_state_dir(root) ++ "/" ++ target_name ++ ".test-pass"
 
 fn build_cache_project_relative(root: &str, path: &str) -> str:
-    let prefix = root ++ "/"
-    if path.starts_with(prefix):
-        return path.slice(prefix.len(), path.len())
-    with_str_clone_ref(path)
+    let norm_root = root.replace("\\", "/")
+    let norm_path = path.replace("\\", "/")
+    let prefix = norm_root ++ "/"
+    if norm_path.starts_with(prefix):
+        return norm_path.slice(prefix.len(), norm_path.len())
+    norm_path
 
 fn build_cache_is_cacheable(kind: i32) -> bool:
     if kind == 0: return true

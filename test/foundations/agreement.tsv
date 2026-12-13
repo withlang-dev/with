@@ -1800,7 +1800,7 @@ test/behavior/behav_link_name_extern.with	*	excluded: c-interop: requires C ABI 
 test/behavior/behav_link_name_intrinsic_abi.with	*	evaluator
 test/behavior/behav_link_name_symbol_collision.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_linked_list.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_linux_platform_linker.with	*	evaluator
+test/behavior/behav_linux_platform_linker.with	*	excluded: subprocess: spawns compiler subprocess on Linux
 test/behavior/behav_list_sort.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_list_stable_sort.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_liveness_byte_sizeof.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
