@@ -1613,6 +1613,18 @@ impl MirBuilder:
         while stmt_temp_starts.len() > frame_depth:
             flush_stmt_temp_frame()
 
+    // A switch reads its operand after the condition's temporaries drop.
+    // Copy a projected flag first when the frame owns its backing record.
+    mut fn finish_condition_frame(frame: isize, op: i32, expr: i32) -> i32:
+        var value = op
+        if frame < stmt_temp_starts.len() and op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_COPY:
+            let root = place_base_local(body.operand_d0[op])
+            if root >= 0 and stmt_temp_slot_for_local(root) >= stmt_temp_starts[frame]:
+                let rv = body.new_rvalue(RvalueKind.RK_USE, op, 0, 0)
+                value = lower_rvalue_to_temp(rv, sema.ty_bool as i32, ast.get_start(expr as NodeId))
+        finish_stmt_temp_frame(frame)
+        value
+
     // A global's initializer as the body of `fn() -> tid`, for every
     // backend: the value lands in the return place, and the initializer's
     // temporaries drop after the store, as a `let` statement's do. With no
@@ -8246,7 +8258,7 @@ impl MirBuilder:
                 register_stmt_temp(mir_place_plain_local(body, regex_captures_opt_place), regex_captures_option_type())
         else:
             cond_op = lower_truth_test(cond_expr, lower_expr(cond_expr))
-        finish_stmt_temp_frame(cond_frame)
+        cond_op = finish_condition_frame(cond_frame, cond_op, cond_expr)
 
         let if_entry_bb = cur_bb as i32
         let branch_drop_depth = drop_local_ids.len()
@@ -8518,7 +8530,7 @@ impl MirBuilder:
                 register_stmt_temp(mir_place_plain_local(body, regex_captures_opt_place), regex_captures_option_type())
         else:
             cond_op = lower_truth_test(cond_expr, lower_expr(cond_expr))
-        finish_stmt_temp_frame(cond_frame)
+        cond_op = finish_condition_frame(cond_frame, cond_op, cond_expr)
         let vals: List[i64] = []
         vals.push(1)
         let targets: List[i32] = []
@@ -9699,8 +9711,7 @@ impl MirBuilder:
     mut fn lower_comprehension_filter(filter: i32) -> i32:
         let frame = push_stmt_temp_frame()
         let cond_op = lower_expr(filter)
-        finish_stmt_temp_frame(frame)
-        cond_op
+        finish_condition_frame(frame, cond_op, filter)
 
     // The rest of one iteration — the next clause, or the element pushed
     // into the output — as one statement: its temporaries drop in the
