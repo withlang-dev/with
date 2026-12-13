@@ -32,13 +32,16 @@ The reference for VS Code is the [Python Interactive Window](https://code.visual
 | Run Below | Runs the current and following cells in source order. On the first cell it runs the whole file cell by cell. |
 | Run All | Runs all cells in source order in the active session. |
 | Run Selection or Line | Sends the selected text, or the current line, to the same session. |
-| Debug Cell | Starts at the selected cell, honours source breakpoints and supports stepping and inspecting locals in the live kernel. |
+| Debug Cell | Starts recording at the selected cell. Breakpoints, Step In, Next, Step Out, Step Back and Reverse Continue navigate real statement visits. Locals and stack frames follow the selected event. |
+| Return to Live / Resume Here | Return to Live restores the original stop. Resume Here continues on a new branch. A write reached again executes again. |
 | Edit cells | Navigate, select, extend selection, insert above or below, move, delete and change between code and Markdown. Editing never executes a cell. |
 | Interrupt or restart | Interrupt targets the running submission. Restart clears the session and makes the loss of state visible. Neither replays earlier cells. |
 
 VS Code shows Run Cell and Debug Cell above each code cell, Run Below on the first and Run Above on later cells. Shortcuts are scoped to cell editing and remain rebindable. A plain `.with` file without markers keeps the normal source editor experience.
 
 The interactive view shows code, execution counts, streams, rich results and errors in execution order. Markdown renders in the view without reaching the compiler. A diagnostic links to its original source range. If that text has since changed, the editor shows the submitted version. Results never enter the source file.
+
+While debugging, a **History** or **Live** indicator identifies the branch and stop. Selecting history shows the exact source version that ran. The editor labels Continue at a historical stop **Resume Here**. The real-editor acceptance run steps back across two visits to the same line, verifies different locals, then resumes before an append and verifies the second write.
 
 ### One interpretation of a cell
 

@@ -8,6 +8,7 @@
 - Completion and highlighting see the current input, earlier bindings and the project’s modules. History persists in the user’s With data directory. Project discovery and dependency resolution follow the kernel.
 - Results use the plain-text representation from `Present`, with the automatic `Display` and `Debug` fallback. Diagnostics refer to entry numbers, including the earlier move when an entry uses a moved value.
 - The REPL shares `%get`, `%remove`, `%deps`, `%reset`, `%time`, `%who`, `%type` and `%help` with the kernel. `%type` inspects an expression without evaluating it.
+- During debugging, `%timeline` shows recorded stops. `%back` and `%forward` browse history. The prompt shows **History** with the selected event. `%live` returns to the original stop. `%resume` runs from the selected stop on a new branch, including any file or network operations the program reaches again.
 
 ## Between a script and a session
 
