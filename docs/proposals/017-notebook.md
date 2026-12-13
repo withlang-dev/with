@@ -6,10 +6,10 @@
 
 | Command | What opens | What Save writes |
 |---|---|---|
-| `with notebook` | A new notebook with the With kernel | An `.iwnb` file by default |
+| `with notebook` | A new notebook with the With kernel | A `.wnb` file by default |
 | `with notebook analysis.with` | With source split into interactive cells | Plain With source, including the cell markers |
 | `with notebook analysis.ipynb` | A standard Jupyter notebook | The same `.ipynb` file |
-| `with notebook analysis.iwnb` | A native With notebook | The same `.iwnb` file |
+| `with notebook analysis.wnb` | A portable With project with its own source, dependencies, attachments and results | An atomically replaced ZIP archive |
 
 All three use one interface. Opening a document restores its contents without executing its cells. Save preserves the original format. Conversion is an explicit action.
 
@@ -18,7 +18,7 @@ All three use one interface. Opening a document restores its contents without ex
 1. The command resolves the requested file relative to the directory where it was invoked. A new notebook starts in that directory. An existing file starts in its parent directory. This starting directory is the root of the file navigator and file dialogs. For an unreadable file, unsupported extension or invalid notebook, the command names the path and cause in the terminal and exits unsuccessfully.
 2. The server binds to `127.0.0.1` on an available port. Once it can serve the application, the terminal prints the authenticated URL and `Ctrl+C to stop`. The command stays in the foreground.
 3. With asks the operating system to open that URL once in the default browser. The first page is the requested document. The editor becomes usable while the kernel starts. If the browser launch fails, the terminal explains how to open the printed URL and the server keeps running. If the server fails to start, the command reports the cause and exits before requesting a browser.
-4. A new document is called `Untitled.iwnb`. It contains one empty code cell in edit mode. The first save chooses its path. An existing document opens at the top with its first cell selected and Markdown rendered. An empty document offers the same first cell as a new one.
+4. A new document is called `Untitled.wnb`. It contains one empty code cell in edit mode. The first save chooses its path. An existing document opens at the top with its first cell selected and Markdown rendered. An empty document offers the same first cell as a new one.
 
 Closing the browser tab leaves the server and its live sessions running. The server keeps the open document list, unsaved buffers and active selection in memory for the lifetime of the launch. Returning to the printed URL restores the workspace and reconnects to the sessions. Ctrl+C in the terminal or **Shut Down** in the application ends all sessions and stops the server. A connected page then reads **Server stopped** and shows the launch command.
 
@@ -29,7 +29,7 @@ The page opens with a single fixed header and a scrolling column of cells. **Fil
 ### First launch
 
 ```text
- Files   Untitled.iwnb   Unsaved               Save    Run All    With · Ready ▾    ⋯
+ Files   Untitled.wnb   Unsaved                Save    Run All    With · Ready ▾    ⋯
 ──────────────────────────────────────────────────────────────────────────────────────
 
         ▶  │ ▏                                        Shift+Enter to run   Code ▾  ⋯
@@ -43,7 +43,7 @@ The caret and the Run button draw the eye first. The shortcut hint sits in the e
 ### A working notebook
 
 ```text
- Files   analysis.iwnb   Saved                 Save    Run All    With · Ready ▾    ⋯
+ Files   analysis.wnb   Saved                  Save    Run All    With · Ready ▾    ⋯
 ──────────────────────────────────────────────────────────────────────────────────────
 
              Monthly sales
@@ -63,12 +63,12 @@ Here the heading and sentence are one rendered Markdown cell. The second code ce
 ### Switching files
 
 ```text
- Files   analysis.iwnb   Saved                 Save    Run All    With · Ready ▾    ⋯
+ Files   analysis.wnb   Saved                  Save    Run All    With · Ready ▾    ⋯
 ──────────────────────────────────────────────────────────────────────────────────────
- sales              +  │ analysis.iwnb ×   clean.with • ×   report.ipynb ×
+ sales              +  │ analysis.wnb ×   clean.with • ×   report.ipynb ×
                        │ ━━━━━━━━━━━━━━━
  ▾ notebooks           │
-     analysis.iwnb     │         Monthly sales
+     analysis.wnb      │         Monthly sales
      report.ipynb      │         Revenue for the first quarter, in thousands.
  ▸ archive             │
    clean.with          │   [1]   let sales = [12, 18, 24]
@@ -99,19 +99,19 @@ The underline marks the active tab. The dot on `clean.with` marks unsaved edits.
 | Save | Writes the current document. The first save opens the name and location dialog. |
 | Run All | Runs cells in order. While any execution is active, this same position holds **Interrupt**. |
 | Kernel and state | Shows the kernel name and state, such as **With · Ready**. Its menu offers **Select Kernel** for notebook files and **Restart Kernel** for the current session. |
-| More (`⋯`) | Groups **New Notebook**, **Open…**, **Save As…** and **Close** together, then **Clear All Outputs** and **Keyboard Shortcuts**, with **Shut Down** last. |
+| More (`⋯`) | Groups **New Notebook**, **Open…**, **Save As…** and **Close** together, then **Attachments**, **Clear All Outputs** and **Keyboard Shortcuts**, with **Shut Down** last. |
 
 Menus open below their control. One is open at a time. Escape dismisses the current menu or dialog and returns focus to its trigger. Confirmation dialogs name the affected document or session and label the action explicitly.
 
 ## File navigator
 
-The root folder name and a **+** menu sit above the tree. Folders expand in place. Each level lists folders first, then `.with`, `.ipynb` and `.iwnb` files, alphabetically within each group. Selecting a file opens it in a new document tab. Selecting a file already open activates its existing tab, including when opened through another path to the same file.
+The root folder name and a **+** menu sit above the tree. Folders expand in place. Each level lists folders first, then `.with`, `.ipynb` and `.wnb` files, alphabetically within each group. Selecting a file opens it in a new document tab. Selecting a file already open activates its existing tab, including when opened through another path to the same file.
 
 The active file is highlighted in the tree. Each row exposes a **⋯** menu on hover, focus or touch. The menu names the target. The root menu and folder menus offer **New Notebook** and **New Folder**. Files and folders beneath the root also offer **Rename** and **Delete**.
 
 | Action | Result |
 |---|---|
-| New Notebook | Opens a fresh, unsaved `.iwnb` tab in the chosen folder. The suggested name advances from `Untitled.iwnb` to `Untitled 2.iwnb` and so on to avoid a collision. First save confirms the name. |
+| New Notebook | Opens a fresh, unsaved `.wnb` tab in the chosen folder. The suggested name advances from `Untitled.wnb` to `Untitled 2.wnb` and so on to avoid a collision. First save confirms the name. |
 | New Folder | Opens an inline name field. Enter creates the folder and expands it. Escape cancels. |
 | Rename | Edits the name in place. Enter commits and Escape cancels. Renaming a file keeps its extension. A successful rename updates the tree, open tabs and save destinations together, including descendants of a renamed folder. The buffers and live sessions stay attached. |
 | Delete | Shows the relative path and asks for confirmation. A folder must be empty. An open file must first be closed through its tab, giving the user a chance to save edits. |
@@ -211,9 +211,108 @@ Save writes a complete replacement atomically. A failed save keeps the buffer an
 
 **Close** on an unsaved document offers **Save**, **Discard** and **Cancel**. A failed or cancelled save keeps the document open. **Shut Down** lists unsaved documents and running sessions across all tabs. It offers **Save All and Shut Down**, **Discard and Shut Down** and **Cancel**. All requested saves must succeed before shutdown begins. Closing or reloading the browser tab with unsaved changes in any document requests the browser’s standard warning.
 
+## Native notebook format (`.wnb`)
+
+A With Notebook is a portable With project archive. Its descriptor is `notebook.toml`. Version 1 stores one source file, the project manifest and lock, attachments, and the latest ordered outputs with their provenance. The debugger keeps recordings, branch state and execution history in the live kernel.
+
+```text
+analysis.wnb
+├── notebook.toml
+├── notebook.with
+├── with.toml
+├── .with/lock.json
+├── attachments/
+│   └── quarter.csv
+└── outputs/
+    ├── b2/
+    │   ├── index.toml
+    │   └── 0.txt
+    └── d4/
+        ├── index.toml
+        └── 0.txt
+```
+
+### One source file
+
+`notebook.with` is the authoritative UTF-8 source. The notebook application, editor and converter share the top-level `// %%` and `// %% [markdown]` boundaries. Markdown is written as With comments. Exporting source copies this file byte for byte. A user can check the entire script with `with check analysis.wnb` or check the extracted file with `with check notebook.with`. A script diagnostic maps back to the cell and line. Interactive commands and session-only declarations remain subject to ordinary script checks on export.
+
+```with
+// %%
+var x = 10
+// %%
+print(x)
+// %%
+x = 20
+// %%
+print(x)
+```
+
+The two identical print cells have different results. This is the complete descriptor for that example.
+
+```toml
+format = 1
+cells = ["a1", "b2", "c3", "d4"]
+```
+
+The descriptor pairs one ID with each parsed cell in order, including Markdown and empty cells. IDs are generated, unique within the document and composed of 1 to 64 lowercase ASCII letters and digits. A move carries the ID and output. An edit keeps the ID. Insertion or duplication allocates a fresh ID. Deletion removes the ID and its outputs on the next save. A count mismatch, duplicate ID or output for an unknown ID identifies a malformed notebook.
+
+### Project and attachments
+
+Opening a native notebook gives the kernel a private working directory rooted at the validated project. A new notebook starts with a generated `with.toml` and an empty package-manager lock. Existing `with.toml` and `.with/lock.json` files keep their ordinary project formats. Package discovery ends at this root. `%get` and `%remove` operate here, update the document’s dependency files and mark it unsaved. On reopen the package manager uses the recorded pins. A missing artifact leaves the document readable and identifies the package needed for execution.
+
+**Attachments** in the document menu lists names and sizes and offers Add, Save a Copy and Remove. Files retain their exact bytes and project-relative paths under `attachments/`. Code can read `attachments/quarter.csv` and Markdown can link to the same file. Replacing an existing attachment requires confirmation. Saving packages the managed document files and attachments. Other files created by a running cell stay in the working directory. The server preserves that directory and reports its path on close if it contains user-created files outside the document.
+
+### Output index
+
+Each code cell with saved output has one `outputs/<id>/index.toml`. The ID associates a result with its cell even after reordering. The index records what produced the result. For example, the following index describes one run with a printed line and a rich display. The digest fields are illustrated separately below.
+
+```toml
+[[output]]
+kind = "stdout"
+file = "0.txt"
+
+[[output]]
+kind = "display"
+"text/plain" = "1.txt"
+"image/png" = "1.png"
+```
+
+The array preserves arrival order, including interleaved `stdout`, `stderr`, `display`, `result` and `error` items. Each stream item references one UTF-8 file. A display or final result maps each MIME type to a file and includes a plain-text representation. PNGs and other binary representations store their native bytes. An error records `name`, `message` and a UTF-8 traceback `file`. File references are unique basenames in the cell’s output directory. Missing members, malformed item fields and invalid MIME payloads produce a diagnostic naming the cell and item.
+
+Each completed run replaces that cell’s previous index and payloads, including when the run ends in an error after producing output. A run with empty output or Clear Output removes the saved result. Execution counts may be stored as an optional integer `count` on the index. They label results independently of document order and the new kernel’s counter.
+
+### Provenance and stale results
+
+Each native execution records two lowercase SHA-256 digests at the start of the index. An imported result whose original inputs are unknown uses `provenance = "unknown"` in place of both digests. It stays labelled **Unverified** until the cell runs. The following complete index is for `b2` in a dependency-free copy of the four-cell example, before adding the CSV attachment.
+
+```toml
+source = "b65b5c01e2e754f09757f2c828db9419890c41ad1cb27be76cb9b8e231645bef"
+inputs = "ed34cf8c6a3670ba6a3cf69146365e459de209b53d417d7f745620027de61bd2"
+
+[[output]]
+kind = "stdout"
+file = "0.txt"
+```
+
+- `source` hashes the exact UTF-8 bytes submitted for the cell, excluding the marker line and retaining line endings. Both print cells hash the same `print(x)` line with its trailing LF. Their respective `0.txt` files contain `10` and `20` followed by LF.
+- `inputs` hashes a sequence of UTF-8 records. Each record is the name, one ASCII space, the lowercase SHA-256 digest of the corresponding bytes and one LF. Include `with.toml`, then `.with/lock.json`, then attachment paths sorted by UTF-8 bytes, then the IDs of preceding code cells in document order paired with their source digests. The example uses project name `sample`, an empty version 1 lock and zero attachments.
+- Capture both digests at submission, including during Run All. Saving retains the values from execution. Editing while a cell runs can therefore make its result stale as soon as it arrives.
+
+Show **Source changed** for a source mismatch and **Inputs changed** for an input mismatch. Editing an earlier code cell, moving a dependency, changing a pin or replacing an attachment can invalidate a downstream result. In the example, changing `10` to `15` marks both print results as potentially stale. Markdown edits leave code fingerprints intact.
+
+These digests describe the document inputs. A matching fingerprint says those inputs match. Live state can also depend on out-of-order runs, external data and time. Such results retain their **Previous session** label on reopen. A fresh Run All establishes results for the current document order.
+
+### Trust and saving
+
+The notebook reader applies the shared archive checks before exposing content. It rejects escaping paths, links, duplicate members, inconsistent sizes and decompression beyond the configured limits. Loading previews, inspecting attachments and rendering a document leave the kernel idle. Dependency retrieval requires an explicit package operation.
+
+Saved outputs are untrusted on open in both notebook formats. The renderer sanitizes Markdown, HTML and SVG, blocks scripts and external resource loads and offers plain text when it cannot render a safe representation. A notebook cannot declare its own outputs trusted. A matching source hash establishes provenance only. The browser never serves arbitrary archive members as application assets.
+
+Save snapshots the document and writes a complete temporary ZIP in the destination directory. The writer finishes, flushes and closes the archive, checks for an external edit and atomically renames it into place. An interruption or failed write leaves the last saved version and current buffer intact. Saving rewrites the archive, so large attachments cost time and temporary disk space on each save. The application shows byte progress and supports cancellation before replacement.
+
 ## Reproducible execution
 
-`with notebook run analysis.ipynb` starts a fresh session, runs the code cells in order and writes `analysis.executed.ipynb`. The corresponding result for `analysis.iwnb` is `analysis.executed.iwnb`. The runner preserves source, metadata and attachments. `-o` names another destination. Replacing the input requires an explicit request and an atomic write.
+`with notebook run analysis.ipynb` starts a fresh session, runs the code cells in order and writes `analysis.executed.ipynb`. The corresponding result for `analysis.wnb` is `analysis.executed.wnb`. The runner preserves source, metadata and attachments. `-o` names another destination. Replacing the input requires an explicit request and an atomic write.
 
 The runner stops on the first error by default. `--continue` lets the remaining cells run. Any failed cell makes the command exit unsuccessfully. A run of a `.with` file sends results to the caller and leaves the script unchanged.
 
@@ -223,7 +322,7 @@ The runner launches one kernel process for the document and closes it when the r
 
 The notebook, editor and converter share a single interpretation of `// %%` code cells and `// %% [markdown]` comment cells. Source before the first marker is included. A script without markers opens as a single code cell. Markdown renders from comments. Execution counts and output stay in the interactive view.
 
-`with notebook convert` imports marked With source into either notebook extension and exports With notebooks as marked source. Export keeps code and Markdown in order. A plain script cannot carry saved output or arbitrary notebook metadata. Before a conversion would lose content, the tool identifies what cannot be represented and preserves the original.
+`with notebook convert` imports marked With source into either notebook extension and exports With notebooks as marked source. Export keeps code and Markdown in order. A plain script carries the source. The converter lists any outputs, attachments, project dependencies or metadata left behind and preserves the original.
 
 ## Local server
 
@@ -235,9 +334,11 @@ The interactive command owns browser launch. `with notebook run` and `with noteb
 
 ## Jupyter interchange
 
-The current interchange design uses one nbformat 4.5 reader and writer for both notebook extensions. Both preserve cell IDs, code, Markdown, raw cells, attachments, output MIME bundles, execution counts and unknown metadata. New With notebooks set `metadata.kernelspec.name` to `with` and use the kernel’s `language_info`. Optional With data belongs in `metadata.with`.
+`.ipynb` uses Jupyter nbformat 4.5. Opening and saving it preserves cell IDs, code, Markdown, raw cells, attachments, MIME bundles, execution counts and unknown metadata. A declared kernel takes precedence. A declared foreign language requires a matching kernel. An unlabelled file asks for a kernel before execution. An unavailable kernel leaves the notebook editable and a headless run reports the error.
 
-An existing kernel declaration takes precedence over either extension. A declared foreign language requires a matching kernel. With no kernel or language information, `.iwnb` defaults to With and `.ipynb` asks for a kernel before execution. An unavailable kernel leaves the notebook editable and prevents execution until a suitable kernel is selected. A headless run reports the problem and exits unsuccessfully.
+`with notebook convert analysis.wnb -o analysis.ipynb` writes a Jupyter document with `metadata.kernelspec.name` set to `with` and the kernel’s `language_info`. It translates cells, output order and MIME alternatives, base64-encodes binary Jupyter payloads and puts optional provenance under `metadata.with`. The inverse operation requires With source. It preserves compatible IDs, generates native IDs where needed and labels imported results with unknown provenance when the original execution inputs are unavailable.
+
+Conversion checks representability before writing. Examples requiring a decision include a raw Jupyter cell, a foreign kernel, a source line that would become an extra cell boundary, project dependencies and standalone datasets. The converter names the affected cells or files and asks for an explicit choice before any loss. A headless conversion with unresolved loss exits unsuccessfully. The source file remains available.
 
 ## Acceptance
 
@@ -262,9 +363,9 @@ An existing kernel declaration takes precedence over either extension. A declare
 
 - Record a loop, step back to the previous iteration and inspect the earlier total. Browse past an append and check that the file is unchanged. Resume before the append and verify a second line. Switch tabs while paused and verify that both sessions still have the correct state.
 - Run a two-cell program in all three formats. Rerunning the second cell preserves the first cell’s binding and its single side effect. Check that a saved `.with` script retains its markers and runs with `with run`. Check that unmarked source opens as one cell.
-- Save and reopen both notebook extensions with raw and Markdown cells, attachments, unknown metadata and a rich output. Verify each field. A notebook declaring an unavailable foreign kernel remains editable and makes zero submissions to With.
-
-- Rename a new `.iwnb` to `.ipynb` and execute it in JupyterLab with the With kernel installed. Open a JupyterLab notebook in With, edit it and reopen it in JupyterLab. Check IDs, cell kinds, attachments, MIME outputs, execution counts and unknown metadata.
-- Run the same example in all three formats. Rerun the last cell and verify that the first cell’s side effect occurs only once. Save the script and run it with `with run`.
+- Open a native archive with an independent ZIP reader. Check and run the extracted example source. Verify distinct outputs for the identical print cells, edit the first binding, move a cell, duplicate it and check ID and stale-result behaviour after a save and reopen.
+- Open a notebook inside another project. Use `%get`, save and reopen. Confirm that only the notebook’s project changed. Test pinned resolution offline with a warm cache and an explicit missing-package diagnostic with a cold cache.
+- Round-trip interleaved streams, a display with text and PNG forms, a final result, an error and a binary attachment. Compare item order and bytes. Exercise an invalid index, an untrusted HTML payload, a link, oversized output, a cancelled save and insufficient disk space.
+- Convert a `.wnb` to `.ipynb` and execute it in JupyterLab. Open a JupyterLab notebook in With, edit it, save and reopen it in JupyterLab. Check IDs, raw and Markdown cells, attachments, MIME outputs, execution counts and unknown metadata. Exercise a lossy conversion and confirm that the source survives. A notebook declaring an unavailable foreign kernel remains editable and makes zero submissions to With.
 - Run the example notebooks headlessly in CI and compare their outputs. Cover a With tour beginning with a C library, ownership across cells, a SQLite query displayed as a table, a raylib frame and text processing with regex and zlib.
 - Exercise failure and continuation, an unavailable foreign kernel, interrupted writes and rejected browser requests with a missing token or unexpected origin or host.
