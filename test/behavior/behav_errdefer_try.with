@@ -1,0 +1,40 @@
+//! expect-stdout: innerouter
+//! expect-stdout: after
+//! expect-stdout: none
+//! expect-stdout: continue
+use std.traits.ControlFlow
+use std.builtins.write
+
+enum Verdict:
+    Pass(i32)
+    Stop(str)
+
+impl Try[i32, str] for Verdict:
+    move fn branch() -> ControlFlow[str, i32]:
+        match self:
+            Pass(n) => ControlFlow.Continue(n)
+            Stop(s) => ControlFlow.Break(s)
+    fn from_break(s: str) -> Self: Stop(s)
+
+fn custom(v: Verdict) -> Verdict:
+    errdefer: write("outer")
+    defer: write("inner")
+    let n = v?
+    Pass(n)
+
+fn optional(v: ?i32) -> ?i32:
+    errdefer: print("none")
+    let n = v?
+    Some(n)
+
+fn main:
+    errdefer: print("wrong")
+    let v = custom(Stop("halt"))
+    match v:
+        Stop(s) => assert(s == "halt")
+        Pass(_) => assert(false)
+    print("")
+    print("after")
+    let _ = optional(None)
+    let _ = optional(Some(3))
+    print("continue")
