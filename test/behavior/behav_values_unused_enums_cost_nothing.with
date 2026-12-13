@@ -8,7 +8,7 @@ use std.fs
 use pre_d_build_runner
 
 fn size_of_binary(ws: &str, name: &str) -> isize:
-    let built = p7_run_without_out_dir(ws, name, "build\0" ++ name ++ ".with\0-O1\0-o\0" ++ name ++ ".bin\0")
+    let built = p7_run_without_out_dir(ws, name, "build\0" ++ name ++ ".with\0-O1\0-g0\0-o\0" ++ name ++ ".bin\0")
     p7_assert_success(built, name)
     read_bytes(p7_join(ws, name ++ ".bin")).unwrap().len()
 

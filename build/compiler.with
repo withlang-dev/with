@@ -2251,7 +2251,7 @@ pub fn run_check_spec_inventory_action(ctx: ActionCtx) -> i32:
     var chapters = fs.glob(spec_dir ++ "/*.md")
     for path in fs.glob("docs/toolchain/*.md"): chapters.push(compiler_owned_text(path))
     var spec = ""
-    for path in chapters: spec = spec ++ fs.read_text(path) ++ "\n"
+    for path in chapters: spec = spec ++ fs.read_text(path).replace("\r\n", "\n") ++ "\n"
     var errors: List[str] = List.new()
 
     errors = comp_inventory_add_errors(errors, "keywords", comp_spec_keywords(spec), comp_impl_keywords(fs), "", "")
