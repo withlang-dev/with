@@ -11945,12 +11945,16 @@ impl ComptimeEvaluator:
             let inner = ast.get_data0(node as NodeId)
             let moved = eval_expr(inner)
             if moved.kind != ComptimeControlKind.CTL_VALUE: return moved
-            if ast.kind(inner as NodeId) == NodeKind.NK_FIELD_ACCESS and is_assignable_place(inner):
+            if runtime_mode == EvaluatorMode.Test and ast.kind(inner as NodeId) == NodeKind.NK_FIELD_ACCESS and is_assignable_place(inner):
                 let ty = node_type_or(inner, moved.value.type_id)
                 // D32 resets owning storage even for values such as str
                 // and List which can also be copied.
                 if ty > 0 and sema.type_needs_drop(ty) != 0:
-                    let empty = default_value_for_type(ty, node)
+                    let resolved = sema.resolve_alias(ty as TypeId)
+                    let empty = if sema.get_type_kind(resolved) == TypeKind.TY_ENUM and sema.enum_repr_type(resolved as i32) == 0:
+                        comptime_value_void(resolved as i32)
+                    else:
+                        default_value_for_type(ty, node)
                     if had_error != 0: return comptime_control_error()
                     let reset = assign_place(inner, empty, node, false)
                     if reset.kind != ComptimeControlKind.CTL_VALUE: return reset
