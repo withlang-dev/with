@@ -32,6 +32,7 @@ use BuildGraphTools
 use BuildGraphTests
 use InitTemplates
 use BuildGraphRuntime
+use TestObjectPairs
 use BuildGraphCache
 use compiler.ClangDriver
 use compiler.LldDriver
@@ -295,7 +296,7 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
 // Every flag the driver reads, for any command (#2198). A flag is known by
 // its name, the part before any `=`.
 fn cli_known_flags() -> List[str]:
-    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
+    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
 // The first argument that looks like a flag and names none the driver
 // knows, or "". A flag's value (`-o out`, `--target x`) is skipped.
@@ -5521,6 +5522,10 @@ fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet:
 // Both directions are enforced — a red is tolerated (loudly), and a green
 // fails the file until the directive is removed with the issue's fix.
 fn run_test_file_with_build_settings(target: &str, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool, verbose: bool, quiet: bool, keep_binary: bool, filter: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], link_search_paths: &List[str], link_rpaths: &List[str]) -> i32:
+    if cli_has_flag(with_arg_count(), "--object-pairs"):
+        let dir = test_binary_absolute_path(test_capture_dir(target, "objects"))
+        let ok = test_object_pairs(test_binary_absolute_path(target), test_running_compiler_path(), dir, target_spec_os() ++ "-" ++ target_spec_arch(), TEST_HANG_GUARD_MS)
+        return (not ok) as i32
     var directives = parse_test_directives_for_target(target)
     // These are directive verdicts, not outcomes of executing a known bug.
     // A skip is neither an unexpected pass nor an expected failure; malformed
@@ -5719,6 +5724,9 @@ fn test_command_collect_targets(argc: i32) -> List[str]:
         i = i + 1
     targets
 
+fn test_is_compiler_contract(d: &TestDirectives) -> bool:
+    d.check_only or d.expect_check_fail.len() > 0 or d.expect_check_stdout.len() > 0 or d.expect_check_stdout_not.len() > 0 or d.expect_build_fail.len() > 0 or d.expect_build_stderr.len() > 0 or d.expect_build_stderr_not.len() > 0
+
 fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool) -> i32:
     let verbose = cli_test_verbose(argc)
     var quiet = cli_test_quiet(argc)
@@ -5727,6 +5735,10 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
     let keep_binary = cli_test_keep_binary(argc)
     let filter = cli_test_filter(argc)
     let targets = test_command_collect_targets(argc)
+    let objects = cli_has_flag(argc, "--object-pairs")
+    if objects and (targets.len() == 0 or cli_has_flag(argc, "--validate-only")):
+        with_eprint("expected test files and one execution mode")
+        return 1
     if targets.len() == 0:
         let build_options = build_command_options_default()
         build_options.opt_level = opt_level
@@ -5747,6 +5759,15 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
     let files: List[str] = []
     for ti in 0..targets.len():
         let target = targets[ti]
+        if objects and test_target_is_directory(target):
+            for path in build_graph_test_target_files(test_command_root(), target ++ "/*.with"):
+                let d = parse_test_directives_for_target(path)
+                if d.directive_error.len() > 0:
+                    with_eprint(path ++ ": " ++ d.directive_error)
+                    return 1
+                if not d.skip and not test_is_compiler_contract(d):
+                    files.push(path ++ "")
+            continue
         if test_target_is_directory(target):
             let dir_files = collect_test_files(target)
             if dir_files.len() == 0:
@@ -5755,9 +5776,12 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
             for dir_file in dir_files: files.push(with_str_clone_ref(dir_file))
         else:
             files.push(with_str_clone_ref(target))
+    if files.len() == 0:
+        with_eprint("no eligible tests")
+        return 1
     if files.len() > 1:
         let lane = empty_build_graph_target()
-        lane.name = "with-test"
+        lane.name = if objects: "object-pairs" else: "with-test"
         lane.args = test_command_pass_through_args(argc)
         let root = test_command_root()
         let compiler = test_running_compiler_path()
@@ -6864,6 +6888,7 @@ fn print_usage:
     with_write("                   Print ownership state across one MIR CFG edge\n")
     with_write("  --validate-all   Run all MIR validators from 'check'\n")
     with_write("  --validate-only  With 'test': run all MIR validators over each test and run none\n")
+    with_write("  --object-pairs   With 'test': compare independent repeat and mapped objects\n")
     with_write("  --no-std         Disable standard library support\n")
     with_write("  --no-runtime     Disable the fiber runtime; async constructs are errors\n")
     with_write("  --no-prelude     Disable implicit prelude import\n")

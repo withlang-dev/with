@@ -1,0 +1,76 @@
+// Compare the actual -O1 object stream. Every invocation owns its output
+// directory. Neither an old file nor a compiler that exits without writing
+// anything is evidence for a pair.
+use BuildGraphCache
+use BuildGraphRuntime
+use BuildGraphSupport
+use rt.rt_core
+use rt.compat_runtime
+
+fn test_object_emit(compiler: &str, root: &str, source: &str, dest: &str, timeout: i32) -> bool:
+    if with_fs_is_dir(dest) != 0 or with_fs_mkdir_p(dest) != 0:
+        with_eprint("expected a fresh object directory: " ++ dest)
+        return false
+    let path = dest ++ "/case.o"
+    if with_fs_file_exists(path) != 0:
+        with_eprint("stale object: " ++ path)
+        return false
+    let mapping = root ++ "=/with-src"
+    if with_setenv_str("WITH_FILE_PREFIX_MAP", mapping) != 0: return false
+    var argv = ""
+    for arg in [compiler ++ "", "build", "-O1", "--emit-obj", source ++ "", "-o", path ++ ""]:
+        argv = build_graph_argv_append(argv, arg)
+    let command = f"cwd={root} WITH_FILE_PREFIX_MAP={mapping} WITH_BUILD_CACHE_DIR=none {compiler} build -O1 --emit-obj {source} -o {path}"
+    if with_fs_write_file(dest ++ "/command", command) != 0: return false
+    let rc = build_graph_rt_exec_argv_capture_cwd(argv, dest ++ "/stdout", dest ++ "/stderr", timeout, root)
+    if rc != 0 or with_fs_file_exists(path) == 0 or with_fs_read_file(path).len() == 0:
+        with_eprint(f"object emission failed (status {rc}, expected nonempty {path})\n" ++ command)
+        with_eprint(with_fs_read_file(dest ++ "/stderr"))
+        return false
+    true
+
+fn test_object_first_difference(a: &str, b: &str) -> i64:
+    var i: i64 = 0
+    while i < a.len() and i < b.len() and a[i] == b[i]: i = i + 1
+    if i == a.len() and i == b.len(): -1 else: i
+
+fn test_object_pair(compiler: &str, source: &str, first: &str, second: &str, dest: &str, timeout: i32) -> bool:
+    let left = dest ++ "/a"
+    let right = dest ++ "/b"
+    let a_ok = test_object_emit(compiler, first, source, left, timeout)
+    let b_ok = test_object_emit(compiler, second, source, right, timeout)
+    let a = with_fs_read_file(left ++ "/case.o")
+    let b = with_fs_read_file(right ++ "/case.o")
+    let offset = test_object_first_difference(a, b)
+    if a_ok and b_ok and offset < 0: return true
+    with_eprint(f"object comparison failed: {dest}, first differing byte {offset}")
+    for dir in [left, right]:
+        let bytes = with_fs_read_file(dir ++ "/case.o")
+        with_eprint(with_fs_read_file(dir ++ "/command"))
+        with_eprint(f"{bytes.len()} bytes sha256={build_cache_sha256_text(bytes)}")
+    false
+
+fn test_object_workspace(path: &str, root: &str) -> bool:
+    let lib = build_graph_dirname(path) ++ "/lib"
+    if with_fs_mkdir_p(root) != 0 or with_fs_copy_tree(path, root ++ "/" ++ build_graph_path_basename(path)) != 0:
+        return false
+    with_fs_is_dir(lib) == 0 or with_fs_copy_tree(lib, root ++ "/lib") == 0
+
+fn test_object_pairs(path: &str, compiler: &str, dir: &str, platform: &str, timeout: i32) -> bool:
+    let source = build_graph_path_basename(path)
+    let first = dir ++ "/first"
+    let second = dir ++ "/second"
+    if with_fs_is_dir(dir) != 0 or not test_object_workspace(path, first) or not test_object_workspace(path, second):
+        with_eprint(f"failed to prepare fresh workspaces for {path} under {dir}")
+        return false
+    let old_map = with_getenv_str("WITH_FILE_PREFIX_MAP") ++ ""
+    let old_cache = with_getenv_str("WITH_BUILD_CACHE_DIR") ++ ""
+    if with_setenv_str("WITH_BUILD_CACHE_DIR", "none") != 0: return false
+    let repeat = test_object_pair(compiler, source, first, first, dir ++ "/repeat", timeout)
+    let mapped = test_object_pair(compiler, source, first, second, dir ++ "/mapped", timeout)
+    let restore_map = with_setenv_str("WITH_FILE_PREFIX_MAP", old_map)
+    let restore_cache = with_setenv_str("WITH_BUILD_CACHE_DIR", old_cache)
+    if not repeat or not mapped or restore_map != 0 or restore_cache != 0:
+        with_eprint(f"{platform} {path} compiler={compiler} id={build_cache_test_compiler_fingerprint(compiler)} retained {dir}")
+        return false
+    with_fs_remove_tree(dir) == 0

@@ -289,6 +289,8 @@ fn build_graph_run_test_files_pool(root: &str, target: &BuildGraphTarget, compil
     // the file is rewritten with exactly the keys proven this run plus
     // the still-valid cached ones).
     build_cache_write_test_verdicts(root, compiler_fp, target.name, pass_keys, pass_paths)
+    if target.name == "object-pairs":
+        build_graph_rt_eprint(f"object pairs: {run_files.len() * 2} fresh, {cached_count * 2} reused, {run_files.len() * 4} compilations requested")
 
     if failed_paths.len() > 0:
         build_graph_rt_eprint(f"error: test target '{target.name}': {failed_paths.len()} of {test_files.len()} files failed ({cached_count} cached, {run_files.len()} ran):")

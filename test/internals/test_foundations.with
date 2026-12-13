@@ -1,0 +1,54 @@
+//! expect-stdout: ok
+
+use TestObjectPairs
+use BuildGraphCache
+use BuildGraphModel
+use std.fs
+use std.os.current_dir
+use std.process
+
+fn objects:
+    assert(test_object_first_difference("mapped", "mapped") == -1)
+    assert(test_object_first_difference("mapped", "mappEd") == 4)
+    assert(test_object_first_difference("mapped", "mapped!") == 6)
+    assert(test_object_first_difference("/a/project", "/b/project") == 1)
+
+fn suite(dir: &str, mode: &str, expected: i32, needle: &str):
+    let command = [env("WITH_TEST_COMPILER"), "test", mode ++ "", "test/behavior"]
+    let run = run_to_files_in(dir, command, dir ++ "/suite.out", dir ++ "/suite.err")
+    let report = read_file(dir ++ "/suite.err").unwrap()
+    assert(run.code == expected, report)
+    if needle.len() > 0: assert(report.contains(needle), report)
+
+fn object_reuse(dir: &str):
+    let fixtures = dir ++ "/test/behavior"
+    mkdir_p(fixtures ++ "/lib/demo").unwrap()
+    let imported = fixtures ++ "/lib/demo/answer.with"
+    let file = fixtures ++ "/first.with"
+    write_file(imported, "pub fn answer: 42\n").unwrap()
+    write_file(file, "use demo.answer\nfn main:\n    print(answer())\n").unwrap()
+    write_file(fixtures ++ "/second.with", "fn test_a: print(1)\nfn test_b: print(2)\n").unwrap()
+    write_file(fixtures ++ "/diagnostic.with", "//! check-only\nfn main: print(3)\n").unwrap()
+    assert(set_env("WITH_TEST_VERDICT_DIR", dir ++ "/verdicts") == 0)
+    // Two pairs per file, two distinct launches per pair. A codegen
+    // setting invalidates the verdict independently of the import.
+    suite(dir, "--object-pairs", 0, "8 compilations requested")
+    suite(dir, "--object-pairs", 0, "0 compilations requested")
+    write_file(imported, "pub fn answer: 44\n").unwrap()
+    suite(dir, "--object-pairs", 0, "8 compilations requested")
+    assert(set_env("WITH_CODEGEN_UNITS", "1") == 0)
+    suite(dir, "--object-pairs", 0, "8 compilations requested")
+    let stale = dir ++ "/stale"
+    mkdir_p(stale).unwrap()
+    write_file(stale ++ "/case.o", "old").unwrap()
+    assert(not test_object_emit(env("WITH_TEST_COMPILER"), fixtures, "first.with", stale, 120000))
+    assert(read_file(stale ++ "/case.o").unwrap() == "old")
+    assert(not test_object_emit(env("WITH_TEST_COMPILER"), fixtures, "missing.with", dir ++ "/missing", 120000))
+
+fn main:
+    objects()
+    let dir = current_dir() ++ f"/out/test-native/foundations-{pid()}"
+    mkdir_p(dir).unwrap()
+    object_reuse(dir)
+    remove_tree(dir).unwrap()
+    print("ok")
