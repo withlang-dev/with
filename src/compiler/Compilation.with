@@ -667,8 +667,11 @@ impl Compilation:
         if link_bundles_loaded:
             return true
         link_bundles_loaded = true
-        if config.tool_mode_entry_path.len() == 0:
-            bundle_reset_compilation_state()
+        // Each Compilation owns its own link_objects; reset ephemeral bundle
+        // state even in tool mode so an earlier in-process compilation cannot
+        // leave a stdpkg interface registered without its .o on this link (#3840).
+        bundle_reset_compilation_state()
+        link_stage_reset_explicit_bundle_prefixes()
         if bundle_corpus_is_pkg(bundle_corpus):
             bundle_register_package_dir(bundle_corpus_base(bundle_corpus), bundle_corpus_pkg_prefix(bundle_corpus))
         else if bundle_corpus_is_named_tree(bundle_corpus):

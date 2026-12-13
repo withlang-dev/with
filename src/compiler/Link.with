@@ -2138,6 +2138,9 @@ fn LINK_BUNDLE_FAILED: "<bundle-failed>"
 // must not join too.
 var link_stage_explicit_bundle_prefixes: List[str] = []
 
+fn link_stage_reset_explicit_bundle_prefixes():
+    link_stage_explicit_bundle_prefixes = []
+
 fn link_stage_add_explicit_bundle_prefixes(prefixes: &List[str]):
     for prefixe in prefixes:
         let prefix = prefixe
