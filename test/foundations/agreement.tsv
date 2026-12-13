@@ -2347,6 +2347,8 @@ test/behavior/behav_wcl_from_nonnull_presents_resource.with	*	excluded: ffi-runt
 test/behavior/behav_wcl_from_nonnull_violated.with	*	evaluator
 test/behavior/behav_wcl_proof_assigner_contradicts_destroyer_global.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_wcl_proof_contradicts_stated_grant.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_wcl_proven_invalidator.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_wcl_runs_no_threads_proof.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_while.with	*	evaluator
 test/behavior/behav_while_let.with	*	evaluator
 test/behavior/behav_while_loop.with	*	evaluator

@@ -988,7 +988,20 @@ impl Sema:
                     if ast.kind(other) == NodeKind.NK_C_IMPORT and dj < decl_source_paths.len() and di < decl_source_paths.len() and decl_source_paths[dj] == decl_source_paths[di]:
                         facade_thread_headers.insert(sema_owned_text(pool_resolve(ast.get_data0(other))), 2)
         if threads_fail_reason.len() > 0 and runs_no_threads_clause != 0:
-            report_facade_contradiction(runs_no_threads_clause, "`runs no threads` contradicts a proof: the library's C sources failed the closed-world check", threads_fail_reason)
+            // §31.7: stopping at an unknown outside callee (e.g. a With `@[c_export]`
+            // callback like `c_interop_score`) fails the automatic proof without
+            // contradicting a stated `runs no threads` claim; positive evidence
+            // (known thread/async/excluded functions, inline asm, OpenMP, automatic
+            // entry points) contradicts the grant and requires `override`.
+            var contradicts = true
+            if threads_fail_reason.contains("rule 2"):
+                let q1 = threads_fail_reason.find("`")
+                let q2 = if q1 >= 0: threads_fail_reason.slice(q1 + 1, threads_fail_reason.len()).find("`") else: -1
+                if q1 >= 0 and q2 > 0:
+                    let fnm = threads_fail_reason.slice(q1 + 1, q1 + 1 + q2)
+                    contradicts = fnm == "pthread_create" or fnm == "thrd_create" or fnm == "CreateThread" or fnm == "_beginthread" or fnm == "_beginthreadex" or fnm == "atexit" or fnm == "at_quick_exit" or fnm == "set_constraint_handler_s" or fnm == "setbuf" or fnm == "setvbuf" or fnm == "strtok" or fnm == "signal" or fnm == "sigaction" or fnm == "dispatch_async" or fnm == "dispatch_async_f" or fnm == "dlopen" or fnm == "LoadLibraryA" or fnm == "LoadLibraryW"
+            if contradicts:
+                report_facade_contradiction(runs_no_threads_clause, "`runs no threads` contradicts a proof: the library's C sources failed the closed-world check", threads_fail_reason)
         // §31.4, §31.8.4 (#3890): index every proven invalidator from `proofs`
         // so undescribed safe calls are refused with the proof printed.
         for line in proofs.split("\n"):

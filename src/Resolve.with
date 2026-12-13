@@ -1769,7 +1769,7 @@ fn resolve_fetched_facade_candidate(root: &str, rel_path: &str) -> str:
 // and for a package with nothing recorded.
 fn resolve_stated_contract_proofs(path: &str) -> str:
     let p = path.replace("\\", "/")
-    if p.len() == 0 or p.starts_with("<"): return ""
+    if p.len() == 0 or p.starts_with("<") or p.contains(".with/deps/"): return ""
     let at = p.find("/contracts/")
     if at >= 0 and p.ends_with(".with") and not p.contains(".with/deps/"):
         let drawn = resolve_fetched_facade_candidate(resolve_find_project_root(p.slice(0, at)), p.slice(at + 1, p.len()))

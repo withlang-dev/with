@@ -84,7 +84,7 @@ fn ci_is_known_builtin_sync(name: &str) -> bool:
         return ci_is_known_iso_c_sync(inner) or ci_is_known_posix_sync(inner)
     false
 
-pub fn ci_is_known_synchronous_fn(name: &str) -> bool:
+fn ci_is_known_synchronous_fn(name: &str) -> bool:
     if name.len() == 0 or ci_is_excluded_iso_c_sync(name): return false
     ci_is_known_iso_c_sync(name) or ci_is_known_posix_sync(name) or ci_is_known_windows_sync(name) or ci_is_known_builtin_sync(name)
 

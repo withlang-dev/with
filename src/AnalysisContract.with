@@ -818,7 +818,8 @@ fn contract_collect_threads(mut report: AnalysisReport, sema: &Sema, source_path
             if sema.ast.kind(item as NodeId) == NodeKind.NK_CONTRACT_CLAUSE and sema.ast.get_data0(item as NodeId) == CONTRACT_CLAUSE_RUNS_NO_THREADS:
                 clause = item
         let proven_detail = if sema.facade_proven_no_threads.contains(facade): sema.facade_proven_no_threads.get(facade).unwrap() else: ""
-        if clause == 0 and proven_detail.len() == 0: continue
+        let overridden_against = clause != 0 and sema.facade_override_against.contains(clause)
+        if proven_detail.len() == 0 and not overridden_against: continue
         let prov = if clause != 0 and sema.ast.facade_overridden(clause):
             contract_provenance(sema, site, clause, true)
         else if proven_detail.len() > 0:

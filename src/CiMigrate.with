@@ -1175,13 +1175,14 @@ impl CiProject:
             if threads_parse_failed_unit.len() == 0: threads_parse_failed_unit = input_path.to_owned()
             return scan_fail(session, "parse error: " ++ err_msg)
 
-        threads_unit_count += 1
-        if threads_direct_failure.len() == 0:
-            let raw_unit_src = with_fs_read_file(ci_migrate_fs_path(input_path))
-            let tfail = ci_threads_scan_unit(session, input_path, raw_unit_src, threads_defined_fns, threads_fn_refs)
-            if tfail.len() > 0: threads_direct_failure = tfail
-        else:
-            ci_threads_scan_unit(session, input_path, "", threads_defined_fns, threads_fn_refs)
+        if g_migrate_facade_without_bodies == 0:
+            threads_unit_count += 1
+            if threads_direct_failure.len() == 0:
+                let raw_unit_src = with_fs_read_file(ci_migrate_fs_path(input_path))
+                let tfail = ci_threads_scan_unit(session, input_path, raw_unit_src, threads_defined_fns, threads_fn_refs)
+                if tfail.len() > 0: threads_direct_failure = tfail
+            else:
+                ci_threads_scan_unit(session, input_path, "", threads_defined_fns, threads_fn_refs)
 
         let module_id = ensure_module(input_path)
         let count = with_cimport_decl_count(session)
@@ -2348,6 +2349,15 @@ impl CiProject:
                 sb.push_str("SA\t" ++ sname ++ "\t" ++ ci_shard_esc(target) ++ "\n")
             for target in static_callees[si]:
                 sb.push_str("SC\t" ++ sname ++ "\t" ++ ci_shard_esc(target) ++ "\n")
+            for target in static_inv_globals[si]:
+                sb.push_str("SI\t" ++ sname ++ "\t" ++ ci_shard_esc(target) ++ "\n")
+        if threads_unit_count > 0: sb.push_str(f"TU\t{threads_unit_count}\n")
+        if threads_parse_failed_unit.len() > 0: sb.push_str("TF\t" ++ ci_shard_esc(threads_parse_failed_unit) ++ "\n")
+        if threads_direct_failure.len() > 0: sb.push_str("TX\t" ++ ci_shard_esc(threads_direct_failure) ++ "\n")
+        for (k, _) in threads_defined_fns:
+            sb.push_str("TD\t" ++ ci_shard_esc(k) ++ "\n")
+        for r in threads_fn_refs:
+            sb.push_str("TR\t" ++ ci_shard_esc(r) ++ "\n")
         for line in unread:
             sb.push_str("UR\t" ++ ci_shard_esc(line) ++ "\n")
         for sym in symbols:
@@ -2358,6 +2368,10 @@ impl CiProject:
                 sb.push_str("SCALL\t" ++ ci_shard_esc(callee) ++ "\n")
             for g in sym.assigned_globals:
                 sb.push_str("SASSIGN\t" ++ ci_shard_esc(g) ++ "\n")
+            for g in sym.invalidates_globals:
+                sb.push_str("SINVG\t" ++ ci_shard_esc(g) ++ "\n")
+            for p in sym.invalidates_params:
+                sb.push_str("SINVP\t" ++ ci_shard_esc(p) ++ "\n")
         with_fs_write_file(out_path, sb.to_str())
 
     mut fn merge_facade_shard(shard_path: &str, tolerate_unread: bool, mut failed_modules: HashMap[i32, bool]) -> Result[Unit, str]:
@@ -2406,6 +2420,18 @@ impl CiProject:
                 note_static_evidence(ci_shard_unesc(f[1]), true, ci_shard_unesc(f[2]))
             else if tag == "SC" and f.len() >= 3:
                 note_static_evidence(ci_shard_unesc(f[1]), false, ci_shard_unesc(f[2]))
+            else if tag == "SI" and f.len() >= 3:
+                note_static_inv_global(ci_shard_unesc(f[1]), ci_shard_unesc(f[2]))
+            else if tag == "TU" and f.len() >= 2:
+                threads_unit_count += ci_shard_parse_i32(f[1])
+            else if tag == "TF" and f.len() >= 2:
+                if threads_parse_failed_unit.len() == 0: threads_parse_failed_unit = ci_shard_unesc(f[1])
+            else if tag == "TX" and f.len() >= 2:
+                if threads_direct_failure.len() == 0: threads_direct_failure = ci_shard_unesc(f[1])
+            else if tag == "TD" and f.len() >= 2:
+                threads_defined_fns.insert(ci_shard_unesc(f[1]), true)
+            else if tag == "TR" and f.len() >= 2:
+                threads_fn_refs.push(ci_shard_unesc(f[1]))
             else if tag == "UR" and f.len() >= 2:
                 unread.push(ci_shard_unesc(f[1]))
             else if tag == "SYM" and f.len() >= 20:
@@ -2527,6 +2553,14 @@ impl CiProject:
                 let g = ci_shard_unesc(f[1])
                 if not symbols[cur_sym].assigned_globals.contains(g):
                     symbols[cur_sym].assigned_globals.push(g)
+            else if tag == "SINVG" and f.len() >= 2 and cur_sym >= 0 and cur_take_def:
+                let g = ci_shard_unesc(f[1])
+                if not symbols[cur_sym].invalidates_globals.contains(g):
+                    symbols[cur_sym].invalidates_globals.push(g)
+            else if tag == "SINVP" and f.len() >= 2 and cur_sym >= 0 and cur_take_def:
+                let p = ci_shard_unesc(f[1])
+                if not symbols[cur_sym].invalidates_params.contains(p):
+                    symbols[cur_sym].invalidates_params.push(p)
         Ok(())
 
 type CiShardArgs {

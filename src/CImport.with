@@ -19280,14 +19280,14 @@ fn ci_body_call_evidence_walk(session: i64, cursor: i32, params: &List[str], loc
         // thousands of other globals (SDL's `with get` timed out).
         if to_global and ci_type_text_is_fn_ptr(ci_cursor_type_text(session, l)): out = out ++ "assign:" ++ with_ci_cursor_spelling(session, l) ++ "\n"
         // §31.4, §31.8.4 (#3890): resetting a global/static pointer to NULL
-        // or writing through a parameter's fields/deref.
+        // or resetting a pointer field/deref reachable from a pointer parameter.
         let lroot = ci_inv_expr_root_name(session, l)
-        if lroot.len() > 0:
+        if lroot.len() > 0 and ci_cursor_is_null_like(session, rhs) and ci_starts_with(ci_cursor_type_text(session, l), "*"):
             let lpi = ci_inv_param_index(params, lroot)
             if lpi >= 0 and (with_ci_cursor_kind(session, l) == CXK_MEMBER_REF or with_ci_cursor_kind(session, l) == CXK_ARRAY_SUBSCRIPT or (with_ci_cursor_kind(session, l) == CXK_UNARY_OP and with_ci_unary_op(session, l) == UO_DEREF)):
                 let loc = with_ci_cursor_location(session, cursor)
-                out = out ++ f"invparam:{lpi}\t{loc}: writes memory reachable from param {lpi}\n"
-            else if lpi < 0 and not locals.contains(lroot) and ci_cursor_is_null_like(session, rhs) and ci_starts_with(ci_cursor_type_text(session, l), "*"):
+                out = out ++ f"invparam:{lpi}\t{loc}: resets pointer reachable from param {lpi} to NULL\n"
+            else if lpi < 0 and not locals.contains(lroot):
                 let loc = with_ci_cursor_location(session, cursor)
                 out = out ++ f"invglobal:{lroot}\t{loc}: resets global/static pointer `{lroot}` to NULL\n"
         for param in params:
