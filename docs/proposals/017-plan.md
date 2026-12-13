@@ -11,11 +11,11 @@ The goal of v0.17.0 is to make With useful throughout a working day. A developer
 | Track | What ships |
 |---|---|
 | Test foundations | Native and compile-time evaluation checked against each other, plus reproducible builds of a sample of user programs |
-| Interactive | Persistent sessions, time-travel debugging, a Jupyter kernel, `with repl`, `with notebook` for `.with`, `.ipynb` and `.iwnb`, and fast shell one-liners |
+| Interactive | Persistent sessions, time-travel debugging, a Jupyter kernel, `with repl`, `with notebook` for `.with`, `.ipynb` and `.wnb`, and fast shell one-liners |
 | Editors | `with lsp`, `with fmt` and eight first-party editor integrations, with interactive `// %%` cells in VS Code and other capable editors |
 | Language | Product loops, enum iteration, structural types and typed JSON |
 | Standard library | Math, `from` queries over collections, JSON and SQL, jq and SQLite |
-| Packages | A first-party SQL Server driver using the same query interface as SQLite |
+| Packages | Portable With project archives (`.with.zip`) and a first-party SQL Server driver using the same query interface as SQLite |
 
 ## Progress
 
