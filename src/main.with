@@ -5953,7 +5953,7 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
             with_eprint("partial-file evaluator exclusion is unsupported: " ++ path)
             failed = true
             continue
-        eligible.push(path ++ "")
+        eligible.push(build_cache_project_relative(root, path))
         var names = ""
         for key in keys:
             if names.len() > 0: names = names ++ "\n"
