@@ -176,6 +176,23 @@ fn build_graph_run_external_test_files(root: &str, target: &BuildGraphTarget, co
 // without a forced --quiet and its output is printed as it finishes. A lane
 // keeps the captures to itself and prints only failures.
 fn build_graph_run_test_files_pool(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_files: &List[str], echo: bool) -> i32:
+    build_graph_run_test_pool_cases(root, target, compiler_path, test_files, echo, [])
+
+// The quiet agreement worker captures guest streams separately. Its own
+// stdout carries one verdict per selector in discovery order. A successful
+// file exit alone cannot prove that all the expected cases ran.
+fn build_graph_agreement_failures(expected: &str, output: &str) -> isize:
+    let names = expected.split("\n")
+    var i = 0
+    var failed = 0
+    for line in output.split("\n"):
+        if line.len() == 0: continue
+        if i >= names.len(): return names.len()
+        if line.trim() != "pass " ++ names[i]: failed = failed + 1
+        i = i + 1
+    failed + (names.len() - i)
+
+fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_files: &List[str], echo: bool, selectors: &List[str]) -> i32:
     build_graph_ensure_prelude_snapshot_dir(root)
     let capture_dir = resolve_join(resolve_join(root, "out/test-graph"), target.name)
     if build_graph_rt_mkdir_p(capture_dir) != 0:
@@ -196,15 +213,24 @@ fn build_graph_run_test_files_pool(root: &str, target: &BuildGraphTarget, compil
     let run_files: List[str] = []
     let run_keys: List[str] = []
     var cached_count = 0
+    var reused_cases = 0
+    var fresh_cases = 0
+    var failed_cases = 0
+    let pending_cases = []
     for test_file in test_files:
+        let index = cached_count + run_files.len()
+        let weight = if selectors.len() == 0: 1 else: selectors[index].split("\n").len()
         let test_path = test_file
         let key = build_cache_test_verdict_key(root, target, compiler_fp, argv_shape, test_path)
         if prior.contains(key):
+            reused_cases = reused_cases + weight
             cached_count = cached_count + 1
             pass_keys.push(key)
             pass_paths.push(build_cache_project_relative_path(root, test_path))
         else:
             run_files.push(with_str_clone_ref(test_path))
+            if selectors.len() > 0: pending_cases.push(index)
+            fresh_cases = fresh_cases + weight
             run_keys.push(key)
 
     // Run every non-cached file; report every failure; never abort the
@@ -270,6 +296,13 @@ fn build_graph_run_test_files_pool(root: &str, target: &BuildGraphTarget, compil
                 rc = build_graph_rt_exec_wait(active[idx].pid, 1)
             build_graph_jobserver_release(js_dir, slot_of[idx])
             if echo: build_graph_rt_write(build_graph_rt_read_file(active[idx].stdout_path))
+            if selectors.len() > 0:
+                let expected = selectors[pending_cases[idx]]
+                let missing = build_graph_agreement_failures(expected, build_graph_rt_read_file(active[idx].stdout_path))
+                if rc == 0 and missing > 0:
+                    build_graph_rt_eprint("error: incomplete agreement results for " ++ active[idx].test_path ++ ", expected:\n" ++ expected)
+                    rc = 1
+                failed_cases = failed_cases + (if rc != 0 and missing == 0: expected.split("\n").len() else: missing)
             let verdict = build_graph_finish_external_test_job(target, active[idx], rc)
             if verdict == 0:
                 pass_keys.push(with_str_clone_ref(active_keys[idx]))
@@ -289,6 +322,10 @@ fn build_graph_run_test_files_pool(root: &str, target: &BuildGraphTarget, compil
     // the file is rewritten with exactly the keys proven this run plus
     // the still-valid cached ones).
     build_cache_write_test_verdicts(root, compiler_fp, target.name, pass_keys, pass_paths)
+    if selectors.len() > 0:
+        build_graph_rt_eprint(f"native/evaluator: {fresh_cases + reused_cases} eligible, {fresh_cases} fresh, {reused_cases} reused, {failed_cases} failed cases")
+    if target.name == "object-pairs":
+        build_graph_rt_eprint(f"object pairs: {run_files.len() * 2} fresh, {cached_count * 2} reused, {run_files.len() * 4} compilations requested")
 
     if failed_paths.len() > 0:
         build_graph_rt_eprint(f"error: test target '{target.name}': {failed_paths.len()} of {test_files.len()} files failed ({cached_count} cached, {run_files.len()} ran):")

@@ -1,0 +1,15 @@
+//! args: --validate-ownership
+//! expect-check-stdout: validate-ownership: ok
+
+type Flag { value: bool, text: str }
+
+fn probe(value: bool) -> Flag:
+    Flag { value, text: "owner" }
+
+fn main:
+    if probe(true).value:
+        print("yes")
+    while probe(false).value:
+        print("bad")
+    let selected = [i for i in 0..3 if probe(i > 0).value]
+    print(selected.len())

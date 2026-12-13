@@ -242,11 +242,10 @@ type MirBuilder ephemeral {
     alias_types: List[i32],
     alias_scope_starts: List[isize],
 
-    // Defer/errdefer stacks (body AST nodes).
+    // §2.4. Both kinds share one stack of declaration nodes, so a scope
+    // depth describes the same pending cleanups on every exit edge.
     defer_nodes: List[i32],
     defer_scope_starts: List[isize],
-    errdefer_nodes: List[i32],
-    errdefer_scope_starts: List[isize],
 
     // Structured control target stack.
     loop_continue_bbs: List[i32],
@@ -425,8 +424,6 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         alias_scope_starts: [],
         defer_nodes: [],
         defer_scope_starts: [],
-        errdefer_nodes: [],
-        errdefer_scope_starts: [],
         loop_continue_bbs: [],
         loop_break_bbs: [],
         loop_result_places: [],
@@ -591,7 +588,6 @@ impl MirBuilder:
         bind_scope_starts.push(bind_syms.len())
         alias_scope_starts.push(alias_syms.len())
         defer_scope_starts.push(defer_nodes.len())
-        errdefer_scope_starts.push(errdefer_nodes.len())
 
     mut fn schedule_drop(local_id: i32, drop_kind: i32):
         if drop_kind_owns_value(drop_kind):
@@ -1613,6 +1609,18 @@ impl MirBuilder:
         while stmt_temp_starts.len() > frame_depth:
             flush_stmt_temp_frame()
 
+    // A switch reads its operand after the condition's temporaries drop.
+    // Copy a projected flag first when the frame owns its backing record.
+    mut fn finish_condition_frame(frame: isize, op: i32, expr: i32) -> i32:
+        var value = op
+        if frame < stmt_temp_starts.len() and op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_COPY:
+            let root = place_base_local(body.operand_d0[op])
+            if root >= 0 and stmt_temp_slot_for_local(root) >= stmt_temp_starts[frame]:
+                let rv = body.new_rvalue(RvalueKind.RK_USE, op, 0, 0)
+                value = lower_rvalue_to_temp(rv, sema.ty_bool as i32, ast.get_start(expr as NodeId))
+        finish_stmt_temp_frame(frame)
+        value
+
     // A global's initializer as the body of `fn() -> tid`, for every
     // backend: the value lands in the return place, and the initializer's
     // temporaries drop after the store, as a `let` statement's do. With no
@@ -1741,7 +1749,6 @@ impl MirBuilder:
             drop_kinds.pop()
         drop_scope_starts.pop()
         defer_scope_starts.pop()
-        errdefer_scope_starts.pop()
 
         let bind_start = bind_scope_starts[scope_idx]
         pop_bind_to(bind_start)
@@ -1770,13 +1777,17 @@ impl MirBuilder:
     // Each defer body runs with only the defers registered before it still
     // pending: a cancellation unwind inside it (§14.7, #916) runs those, never
     // the body itself or the ones this exit already ran.
-    mut fn emit_defers_for_range(start: isize, end: isize):
+    mut fn emit_defers_for_range(start: isize, end: isize, on_error: bool = false):
         var i = end - 1
         while i >= start:
+            let stmt = defer_nodes[i] as NodeId
+            if not on_error and ast.kind(stmt) == NodeKind.NK_ERRDEFER:
+                i -= 1
+                continue
             let ran: List[i32] = []
             while defer_nodes.len() > i:
                 ran.push(defer_nodes.remove(defer_nodes.len() - 1))
-            emit_deferred_body(ran[(ran.len() - 1)])
+            emit_deferred_body(ast.get_data0(stmt))
             while ran.len() > 0:
                 defer_nodes.push(ran.remove(ran.len() - 1))
             i = i - 1
@@ -1846,13 +1857,8 @@ impl MirBuilder:
             if body.stmt_kinds[si] == StmtKind.Drop:
                 unwind_drop_stmt_ids.insert(si)
 
-    mut fn emit_defers_for_return(): emit_defers_for_range(0, defer_nodes.len())
-
-    mut fn emit_errdefers_for_return():
-        var i = errdefer_nodes.len() - 1
-        while i >= 0:
-            emit_deferred_body(errdefer_nodes[i])
-            i = i - 1
+    mut fn emit_defers_for_return(on_error: bool = false):
+        emit_defers_for_range(0, defer_nodes.len(), on_error)
 
     mut fn push_control_target(label: i32, target_kind: i32, continue_bb: i32, break_bb: i32, result_place: i32):
         loop_continue_bbs.push(continue_bb)
@@ -5690,8 +5696,7 @@ impl MirBuilder:
         let ret_op = lower_resolved_call_with_operand_args_contract(from_break_fn, from_break_args, ret_ty, node, from_break_sig, from_break_mono_sym)
         assign_operand_to_place(ret_place, ret_op, ast.get_start(expr as NodeId))
         emit_pending_resets_since(0, 0, 0)
-        emit_errdefers_for_return()
-        emit_defers_for_return()
+        emit_defers_for_return(on_error: true)
         emit_drops_for_return()
         terminate_fn_return(GEN_LOOP_ERR_RETURN)
 
@@ -8141,16 +8146,8 @@ impl MirBuilder:
                 finish_stmt_temp_frame(stmt_frame)
                 continue
 
-            if sk == NodeKind.NK_DEFER:
-                let defer_body = ast.get_data0(stmt as NodeId)
-                if defer_body != 0:
-                    defer_nodes.push(defer_body)
-                finish_stmt_temp_frame(stmt_frame)
-                continue
-            if sk == NodeKind.NK_ERRDEFER:
-                let errdefer_body = ast.get_data0(stmt as NodeId)
-                if errdefer_body != 0:
-                    errdefer_nodes.push(errdefer_body)
+            if sk == NodeKind.NK_DEFER or sk == NodeKind.NK_ERRDEFER:
+                if ast.get_data0(stmt as NodeId) != 0: defer_nodes.push(stmt)
                 finish_stmt_temp_frame(stmt_frame)
                 continue
             if sk == NodeKind.NK_TUPLE_DESTRUCTURE:
@@ -8246,7 +8243,7 @@ impl MirBuilder:
                 register_stmt_temp(mir_place_plain_local(body, regex_captures_opt_place), regex_captures_option_type())
         else:
             cond_op = lower_truth_test(cond_expr, lower_expr(cond_expr))
-        finish_stmt_temp_frame(cond_frame)
+        cond_op = finish_condition_frame(cond_frame, cond_op, cond_expr)
 
         let if_entry_bb = cur_bb as i32
         let branch_drop_depth = drop_local_ids.len()
@@ -8518,7 +8515,7 @@ impl MirBuilder:
                 register_stmt_temp(mir_place_plain_local(body, regex_captures_opt_place), regex_captures_option_type())
         else:
             cond_op = lower_truth_test(cond_expr, lower_expr(cond_expr))
-        finish_stmt_temp_frame(cond_frame)
+        cond_op = finish_condition_frame(cond_frame, cond_op, cond_expr)
         let vals: List[i64] = []
         vals.push(1)
         let targets: List[i32] = []
@@ -9353,9 +9350,7 @@ impl MirBuilder:
                     terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
             else if code == GEN_LOOP_RETURN or code == GEN_LOOP_ERR_RETURN:
                 emit_pending_resets_since(0, 0, 0)
-                if code == GEN_LOOP_ERR_RETURN:
-                    emit_errdefers_for_return()
-                emit_defers_for_return()
+                emit_defers_for_return(code == GEN_LOOP_ERR_RETURN)
                 emit_drops_for_return()
                 terminate_fn_return(code)
             else:
@@ -9699,8 +9694,7 @@ impl MirBuilder:
     mut fn lower_comprehension_filter(filter: i32) -> i32:
         let frame = push_stmt_temp_frame()
         let cond_op = lower_expr(filter)
-        finish_stmt_temp_frame(frame)
-        cond_op
+        finish_condition_frame(frame, cond_op, filter)
 
     // The rest of one iteration — the next clause, or the element pushed
     // into the output — as one statement: its temporaries drop in the
@@ -10257,9 +10251,7 @@ impl MirBuilder:
                         emit_cancelled_return()
                     else if code == GEN_LOOP_RETURN or code == GEN_LOOP_ERR_RETURN:
                         emit_pending_resets_since(0, 0, 0)
-                        if code == GEN_LOOP_ERR_RETURN:
-                            emit_errdefers_for_return()
-                        emit_defers_for_return()
+                        emit_defers_for_return(code == GEN_LOOP_ERR_RETURN)
                         emit_drops_for_return()
                         terminate_fn_return(code)
                     else:
@@ -13276,21 +13268,9 @@ impl MirBuilder:
             return lower_precondition_form(fn_op, sig_idx, sema.precondition_form_calls.get(node).unwrap(), actual_ret_type_id, 0, arg_exprs_start, arg_exprs_count, node)
 
         let args: List[i32] = []
-        // Use sema-resolved arg order for named-arg and implicit-arg calls
         if sema.has_resolved_call_args(node):
-            let resolved_count = sema.get_resolved_call_arg_count(node)
-            for i in 0..resolved_count:
-                let arg_node = sema.get_resolved_call_arg(node, i)
-                if arg_node < 0:
-                    // Negative value = implicit parameter marker: 0 - bind_sym
-                    args.push(lower_implicit_fill(0 - arg_node, sig_idx, i))
-                else if arg_node != 0:
-                    if sema.resolved_call_arg_is_default(node, i):
-                        args.push(lower_default_call_arg(arg_node, node, sig_idx, callable_fn_tid, i))
-                    else:
-                        args.push(lower_call_arg(arg_node, sig_idx, callable_fn_tid, i, bc_callee_sym))
-                else:
-                    args.push(unit_operand())
+            for operand in lower_resolved_args(node, 0, sig_idx, callable_fn_tid, bc_callee_sym):
+                args.push(operand)
         else:
             for i in 0..arg_exprs_count:
                 let arg_node = ast.get_extra(arg_exprs_start + i)
@@ -13466,6 +13446,32 @@ impl MirBuilder:
             return body.new_operand(OperandKind.OK_COPY, result_place)
         body.new_operand(OperandKind.OK_MOVE, result_place)
 
+    // §3.2a: evaluate the written arguments from left to right. Sema's
+    // resolved array is in parameter order, the order needed at the call.
+    // The receiver or piped argument has already been handled by the caller.
+    mut fn lower_resolved_args(node: i32, offset: i32, sig: i32, callable: i32, callee: i32) -> List[i32]:
+        let count = sema.get_resolved_call_arg_count(node)
+        let operands = []
+        for _ in 0..count: operands.push(-1i32)
+        if ast.kind(node as NodeId) == NodeKind.NK_CALL:
+            let start = ast.get_data1(node as NodeId)
+            for i in 0..ast.get_data2(node as NodeId):
+                let expr = ast.get_extra(start + i)
+                if expr <= 0: continue
+                for pi in 0..count:
+                    if sema.get_resolved_call_arg(node, pi) != expr or sema.resolved_call_arg_is_default(node, pi): continue
+                    operands[pi] = lower_call_arg(expr, sig, callable, offset + pi, callee)
+                    break
+        for pi in 0..count:
+            if operands[pi] >= 0: continue
+            let expr = sema.get_resolved_call_arg(node, pi)
+            let index = offset + pi
+            operands[pi] = if expr < 0: lower_implicit_fill(0 - expr, sig, index)
+                else if expr == 0: unit_operand()
+                else if sema.resolved_call_arg_is_default(node, pi): lower_default_call_arg(expr, node, sig, callable, index)
+                else: lower_call_arg(expr, sig, callable, index, callee)
+        operands
+
     // Like lower_call but takes arg node indices in a List instead of reading from
     // pool.extra. This avoids mutating the shared AstPool (which would trigger
     // List realloc and invalidate other copies' pointers — use-after-free).
@@ -13499,15 +13505,18 @@ impl MirBuilder:
         else if deferred_recv > 0:
             args.push(-1)
             arg_pos = 1
-        let default_offset = if sema.has_resolved_call_args(resolved_node): arg_node_list.len() - sema.get_resolved_call_arg_count(resolved_node) else: 0
-        for i in 0..arg_node_list.len():
+        let resolved = sema.has_resolved_call_args(resolved_node)
+        let prefix = if resolved: arg_node_list.len() - sema.get_resolved_call_arg_count(resolved_node) else: arg_node_list.len()
+        let target = if callable_tid != 0: 0 else: callee_sym
+        for i in 0..prefix:
             let arg_node = arg_node_list[i]
             if arg_node < 0:
                 args.push(lower_implicit_fill(0 - arg_node, sig_idx, (i + arg_pos) as i32))
-            else if i >= default_offset and sema.resolved_call_arg_is_default(resolved_node, (i - default_offset) as i32):
-                args.push(lower_default_call_arg(arg_node, resolved_node, sig_idx, callable_tid, (i + arg_pos) as i32))
             else:
-                args.push(lower_call_arg(arg_node, sig_idx, callable_tid, (i + arg_pos) as i32, if callable_tid != 0: 0 else: callee_sym))
+                args.push(lower_call_arg(arg_node, sig_idx, callable_tid, (i + arg_pos) as i32, target))
+        if resolved:
+            for operand in lower_resolved_args(resolved_node, (prefix + arg_pos) as i32, sig_idx, callable_tid, target):
+                args.push(operand)
         // D172 (§3.2a): a `mut` receiver without an index projection is
         // resolved after the arguments: an argument that replaces a field's
         // contents or frees an owning pointer's pointee has run by then.
@@ -15576,7 +15585,7 @@ impl MirBuilder:
     // §10.2 (D190): `?` in main meets an Err: the error's Debug form on
     // stderr, exit status 1. The process ends here, so no cleanup or return
     // follows on this path.
-    mut fn emit_main_error_exit(value_place: i32, value_ty: i32, err_ty: i32, span_node: i32):
+    mut fn emit_main_error_exit(value_place: i32, value_ty: i32, err_ty: i32, span_node: i32, propagating: bool = false):
         let err_idx = enum_variant_index_for_type(value_ty, sema.syms.err)
         if err_idx < 0:
             mark_unsupported()
@@ -15593,6 +15602,11 @@ impl MirBuilder:
             if msg_local >= 0:
                 cancel_stmt_temp_for_local(msg_local)
                 cancel_scheduled_value_drop_for_local(msg_local)
+        // The implicit main has no return carrier, but a failed question
+        // mark still exits its active scopes through the error edge.
+        if propagating:
+            emit_pending_resets_since(0, 0, 0)
+            emit_defers_for_return(on_error: true)
         let exit_op = const_operand(ConstKind.CK_FN, pool.intern("with_main_error_exit"), sema.ty_void)
         let args: List[i32] = []
         args.push(msg)
@@ -15637,7 +15651,7 @@ impl MirBuilder:
             if target_err_ty == 0:
                 if sema.main_question_nodes.contains(node):
                     main_exit = true
-                    emit_main_error_exit(value_place, value_ty, source_err_ty, span_node)
+                    emit_main_error_exit(value_place, value_ty, source_err_ty, span_node, propagating: true)
                 else:
                     mark_unsupported()
             else:
@@ -15683,8 +15697,7 @@ impl MirBuilder:
             // temps) must land before the early error return — the enclosing
             // statement's flush is never reached on this path.
             emit_pending_resets_since(0, 0, 0)
-            emit_errdefers_for_return()
-            emit_defers_for_return()
+            emit_defers_for_return(on_error: true)
             emit_drops_for_return()
             terminate_fn_return(GEN_LOOP_ERR_RETURN)
 
@@ -18288,16 +18301,8 @@ impl MirBuilder:
             lower_tuple_destructure(node)
             return unit_operand()
 
-        if kind == NodeKind.NK_DEFER:
-            let defer_body = ast.get_data0(node as NodeId)
-            if defer_body != 0:
-                defer_nodes.push(defer_body)
-            return unit_operand()
-
-        if kind == NodeKind.NK_ERRDEFER:
-            let errdefer_body = ast.get_data0(node as NodeId)
-            if errdefer_body != 0:
-                errdefer_nodes.push(errdefer_body)
+        if kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER:
+            if ast.get_data0(node as NodeId) != 0: defer_nodes.push(node)
             return unit_operand()
 
         if kind == NodeKind.NK_ASSIGN:

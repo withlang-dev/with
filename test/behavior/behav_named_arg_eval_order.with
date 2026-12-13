@@ -1,0 +1,22 @@
+//! expect-stdout: 21 2
+//! expect-stdout: 23 4
+
+var calls: i32 = 0
+
+fn next -> i32:
+    calls += 1
+    calls
+
+fn pair(a: i32, b: i32) -> i32: 10 * a + b
+
+type Acc { base: i32 }
+
+impl Acc:
+    fn pair(a: i32, b: i32) -> i32: self.base + 10 * a + b
+
+fn main:
+    let first = pair(b: next(), a: next())
+    print(f"{first} {calls}")
+    let acc = Acc { base: -20 }
+    let second = acc.pair(b: next(), a: next())
+    print(f"{second} {calls}")

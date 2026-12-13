@@ -1,0 +1,30 @@
+// A worker completion and a guest termination are independent events.
+// Only a successful worker with a complete frame has observed the guest.
+type TestRunResult {
+    rc: i32,
+    stdout: str,
+    stderr: str,
+}
+
+fn test_worker_failure(worker: &TestRunResult) -> str:
+    if worker.rc == 124: return "evaluator timeout"
+    if worker.rc != 0: return f"evaluator worker failed ({worker.rc})"
+    if not worker.stdout.starts_with("WITH-CASE-1 ") or not worker.stdout.contains("\n"):
+        return "missing evaluator result"
+    ""
+
+fn test_has_panic(result: &TestRunResult) -> bool:
+    result.rc == 134 and (result.stderr.contains("panic at ") or result.stderr.contains("panic: "))
+
+fn test_first_difference(native: &TestRunResult, observed: &TestRunResult, kind: &str, native_ok: bool, eval_ok: bool, variable_stdout: bool, variable_stderr: bool) -> str:
+    if native.rc == 124: return "native timeout"
+    if not native_ok or not eval_ok: return f"contract failed (native ok={native_ok}, evaluator ok={eval_ok})"
+    if native.rc != observed.rc: return "exit status"
+    let panicked = test_has_panic(native)
+    if panicked != (kind == "panic") or (panicked and not test_has_panic(observed)): return "termination kind"
+    if native.stdout != observed.stdout and not variable_stdout: return "stdout"
+    if native.stderr != observed.stderr and not variable_stderr:
+        // The native runtime alone appends a platform backtrace.
+        if panicked and native.stderr.starts_with(observed.stderr ++ "backtrace ("): return ""
+        return "stderr"
+    ""

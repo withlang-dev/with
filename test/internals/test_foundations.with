@@ -1,0 +1,161 @@
+//! expect-stdout: ok
+
+use TestAgreement
+use TestObjectPairs
+use BuildGraphCache
+use BuildGraphModel
+use BuildGraphTests
+use std.fs
+use std.os.current_dir
+use std.process
+
+fn result(rc: i32, stdout: str, stderr: str) -> TestRunResult:
+    TestRunResult { rc, stdout, stderr }
+
+fn observations:
+    let ok = result(0, "42\n", "")
+    let wrong = result(0, "43\n", "")
+    let code = result(1, "42\n", "")
+    let err = result(0, "42\n", "extra")
+    assert(test_first_difference(ok, ok, "exit", true, true, false, false) == "")
+    assert(test_first_difference(ok, wrong, "exit", true, true, false, false) == "stdout")
+    assert(test_first_difference(ok, code, "exit", true, true, false, false) == "exit status")
+    assert(test_first_difference(ok, err, "exit", true, true, false, false) == "stderr")
+    assert(test_first_difference(wrong, wrong, "exit", false, false, false, false).contains("contract failed"))
+    let guest = result(134, "", "panic: intentional\n")
+    assert(test_first_difference(guest, guest, "panic", true, true, false, false) == "")
+    assert(test_first_difference(guest, guest, "exit", true, true, false, false) == "termination kind")
+    assert(test_worker_failure(guest).contains("134"))
+    assert(test_worker_failure(result(124, "", "")).contains("timeout"))
+    assert(test_worker_failure(result(1, "", "forbidden")).contains("failed"))
+    assert(test_worker_failure(result(0, "", "")).contains("missing"))
+    assert(build_graph_agreement_failures("a\nb", "pass a\npass b\n") == 0)
+    assert(build_graph_agreement_failures("a\nb", "pass a\n") == 1)
+    assert(build_graph_agreement_failures("a\nb", "pass a\npass c\n") == 1)
+    assert(build_graph_agreement_failures("a\nb", "pass a\npass a\n") == 1)
+    assert(build_graph_agreement_failures("a\nb", "pass a\npass b\npass c\n") > 0)
+
+fn objects:
+    assert(test_object_first_difference("mapped", "mapped") == -1)
+    assert(test_object_first_difference("mapped", "mappEd") == 4)
+    assert(test_object_first_difference("mapped", "mapped!") == 6)
+    assert(test_object_first_difference("/a/project", "/b/project") == 1)
+
+fn run_fixture(dir: &str, source: &str, selected: &str, expected: i32, diagnostic: &str):
+    let path = dir ++ "/fixture.with"
+    write_file(path, source).unwrap()
+    let command = [env("WITH_TEST_COMPILER"), "test", "--agreement", "--quiet", "--filter=" ++ selected, path]
+    let run = run_to_files(command, dir ++ "/fixture.out", dir ++ "/err", 120000)
+    let message = read_file(dir ++ "/err").unwrap()
+    assert(run.code == expected, message)
+    if diagnostic.len() > 0: assert(message.contains(diagnostic), message)
+
+fn suite(dir: &str, mode: &str, expected: i32, needle: &str):
+    let command = [env("WITH_TEST_COMPILER"), "test", mode ++ "", "test/behavior"]
+    let run = run_to_files_in(dir, command, dir ++ "/suite.out", dir ++ "/suite.err")
+    let report = read_file(dir ++ "/suite.err").unwrap()
+    assert(run.code == expected, report)
+    if needle.len() > 0: assert(report.contains(needle), report)
+
+fn inventory_and_reuse(dir: &str):
+    let fixtures = dir ++ "/test/behavior"
+    let baseline = dir ++ "/test/foundations/agreement.tsv"
+    mkdir_p(fixtures ++ "/lib/demo").unwrap()
+    mkdir_p(dir ++ "/test/foundations").unwrap()
+    let imported = fixtures ++ "/lib/demo/answer.with"
+    let file = fixtures ++ "/first.with"
+    write_file(imported, "pub fn answer: 42\n").unwrap()
+    write_file(file, "use demo.answer\nfn main:\n    print(answer())\n").unwrap()
+    write_file(fixtures ++ "/second.with", "fn test_a: print(1)\nfn test_b: print(2)\n").unwrap()
+    write_file(fixtures ++ "/diagnostic.with", "//! check-only\nfn main: print(3)\n").unwrap()
+    write_file(fixtures ++ "/restricted.with", "//! skip-on: darwin probe\n//! skip-on: linux probe\n//! skip-on: windows probe\nfn main: print(4)\n").unwrap()
+    assert(set_env("WITH_TEST_VERDICT_DIR", dir ++ "/verdicts") == 0)
+    suite(dir, "--agreement-inventory", 0, "")
+    let rows = read_file(dir ++ "/suite.out").unwrap()
+    assert(rows.contains("test_a") and rows.contains("test_b"))
+    assert(not rows.contains("diagnostic.with"))
+    write_file(baseline, rows).unwrap()
+    let lane = empty_build_graph_target()
+    lane.args = ["--agreement"]
+    let key = build_cache_test_verdict_key(dir, lane, "compiler-a", "quiet", file)
+    assert(key != build_cache_test_verdict_key(dir, lane, "compiler-b", "quiet", file))
+    assert(key != build_cache_test_verdict_key(dir, lane, "compiler-a", "verbose", file))
+    lane.args = ["--object-pairs"]
+    assert(key != build_cache_test_verdict_key(dir, lane, "compiler-a", "quiet", file))
+    suite(dir, "--agreement", 0, "1 restricted")
+    suite(dir, "--agreement", 0, "3 reused")
+    write_file(imported, "pub fn answer: 43\n").unwrap()
+    suite(dir, "--agreement", 0, "3 fresh")
+    write_file(fixtures ++ "/second.with", "fn test_a: print(1)\nfn test_b: panic(\"second failed\")\n").unwrap()
+    suite(dir, "--agreement", 1, "1 failed case")
+    suite(dir, "--agreement", 1, "2 fresh, 1 reused, 1 failed case")
+    write_file(fixtures ++ "/second.with", "fn test_a: print(1)\nfn test_c: print(2)\n").unwrap()
+    suite(dir, "--agreement", 1, "lost agreement case: test/behavior/second.with\ttest_b")
+    assert(read_file(baseline).unwrap() == rows)
+    // Restore second.with, add a brand-new pure test (runs automatically),
+    // and mark an unsupported fixture excluded in the inventory without editing it.
+    write_file(fixtures ++ "/second.with", "fn test_a: print(1)\nfn test_b: print(2)\n").unwrap()
+    write_file(fixtures ++ "/third.with", "fn main: print(9)\n").unwrap()
+    write_file(fixtures ++ "/native_only.with", "use std.process\nfn main: print(env(\"HOME\"))\n").unwrap()
+    write_file(baseline, rows ++ "test/behavior/native_only.with\t*\texcluded: env: reads ambient HOME\n").unwrap()
+    suite(dir, "--agreement", 0, "1 reviewed exclusions")
+    write_file(baseline, rows ++ "test/behavior/native_only.with\t*\texcluded: missing_reason\n").unwrap()
+    suite(dir, "--agreement", 1, "invalid agreement inventory status")
+    remove_file(fixtures ++ "/third.with").unwrap()
+    remove_file(fixtures ++ "/native_only.with").unwrap()
+    write_file(baseline, rows).unwrap()
+    // Two pairs per file, two distinct launches per pair. A codegen
+    // setting invalidates the verdict independently of the import.
+    suite(dir, "--object-pairs", 0, "8 compilations requested")
+    suite(dir, "--object-pairs", 0, "0 compilations requested")
+    write_file(imported, "pub fn answer: 44\n").unwrap()
+    suite(dir, "--object-pairs", 0, "8 compilations requested")
+    assert(set_env("WITH_CODEGEN_UNITS", "1") == 0)
+    suite(dir, "--object-pairs", 0, "8 compilations requested")
+    let stale = dir ++ "/stale"
+    mkdir_p(stale).unwrap()
+    write_file(stale ++ "/case.o", "old").unwrap()
+    assert(not test_object_emit(env("WITH_TEST_COMPILER"), fixtures, "first.with", stale, 120000))
+    assert(read_file(stale ++ "/case.o").unwrap() == "old")
+    assert(not test_object_emit(env("WITH_TEST_COMPILER"), fixtures, "missing.with", dir ++ "/missing", 120000))
+    // Without WITH_FILE_PREFIX_MAP, distinct physical roots leak into debug info
+    // and the byte-for-byte comparison must detect the difference.
+    let leak_a = dir ++ "/leak_alpha"
+    let leak_b = dir ++ "/leak_beta"
+    assert(test_object_workspace(file, leak_a) and test_object_workspace(file, leak_b))
+    assert(set_env("WITH_FILE_PREFIX_MAP", "") == 0)
+    assert(set_env("WITH_BUILD_CACHE_DIR", "none") == 0)
+    let r_a = run_to_files_in(leak_a, [env("WITH_TEST_COMPILER"), "build", "-O1", "--emit-obj", "first.with", "-o", leak_a ++ "/case.o"], leak_a ++ "/out", leak_a ++ "/err")
+    let r_b = run_to_files_in(leak_b, [env("WITH_TEST_COMPILER"), "build", "-O1", "--emit-obj", "first.with", "-o", leak_b ++ "/case.o"], leak_b ++ "/out", leak_b ++ "/err")
+    assert(r_a.code == 0 and r_b.code == 0)
+    assert(read_bytes(leak_a ++ "/case.o").unwrap() != read_bytes(leak_b ++ "/case.o").unwrap())
+
+fn main:
+    observations()
+    objects()
+    let dir = current_dir() ++ f"/out/test-native/foundations-{pid()}"
+    mkdir_p(dir).unwrap()
+    run_fixture(dir, "//! expect-stdout: 42\nfn main:\n    print(\"42\")\n", "", 0, "")
+    // Effects follow the written arguments even when parameters are reordered.
+    run_fixture(dir, "//! expect-stdout: 21 2\nvar calls: i32 = 0\nfn next -> i32:\n    calls += 1\n    calls\nfn pair(a: i32, b: i32) -> i32: 10 * a + b\nfn main:\n    let answer = pair(b: next(), a: next())\n    print(f\"{answer} {calls}\")\n", "", 0, "")
+    // The shifted word keeps the left operand's width and signedness.
+    run_fixture(dir, "//! expect-stdout: 0 65534 -128 -2 1 -1\nfn main:\n    let u = 32768u16\n    let s = 64i8\n    print(f\"{u << 1} {65535u16 << 1} {s << 1} {127i8 << 1} {u >> 15} {-1i8 >> 8}\")\n", "", 0, "")
+    // Both high words and sign extension survive expression evaluation.
+    run_fixture(dir, "//! expect-stdout: -3 -3 true 1267650600228229401496703205376\nfn main:\n    let n = -7i128 / 2\n    let high = 1i128 << 100\n    print(f\"{n} {-3i128} {n == -3} {high}\")\n", "", 0, "")
+    // A tree set iterates in key order and expect evaluates its argument on success.
+    run_fixture(dir, "//! expect-stdout: -1 1 2 3\n//! expect-stdout: ok 7 1\nuse std.collections.BTreeSet\nvar calls: i32 = 0\nfn note() -> str:\n    calls += 1\n    \"unused\"\nfn main:\n    var values: BTreeSet[i32] = [3, -1, 3, 1]\n    values.insert(2)\n    values.insert(3)\n    var line = \"\"\n    for n in values: line = if line.len() == 0: f\"{n}\" else: f\"{line} {n}\"\n    print(line)\n    let r: Result[i32, str] = Ok(7)\n    let n = r.expect(note())\n    print(f\"ok {n} {calls}\")\n", "", 0, "")
+    run_fixture(dir, "//! expect-stdout: 0 0\n@[repr(C)]\ntype P { left: i32, right: i32 }\n@[repr(C)]\ntype Data { items: [P; 2] }\nfn main:\n    let data = Data.zeroed()\n    print(f\"{data.items[0].left} {data.items[1].right}\")\n", "", 0, "")
+    run_fixture(dir, "//! expect-stdout: 42\nfn main:\n    print(\"43\")\n", "", 1, "native ok=false, evaluator ok=false")
+    run_fixture(dir, "//! expect-exit: 134\n//! expect-stderr: intentional\nfn main:\n    panic(\"intentional\")\n", "", 0, "")
+    let named = "fn test_good:\n    print(\"one\")\nfn test_bad:\n    panic(\"bad\")\n"
+    run_fixture(dir, named, "test_good", 0, "")
+    run_fixture(dir, named, "test_bad", 1, "test_bad")
+    run_fixture(dir, "//! evaluator-exclusion: \nfn main: print(1)\n", "", 1, "capability: reason")
+    run_fixture(dir, "//! evaluator-exclusion: fibers: needs scheduler\nfn main: print(1)\n", "", 1, "inventory review")
+    run_fixture(dir, "use std.process\nfn main:\n    print(env(\"HOME\"))\n", "", 1, "undeclared environment")
+    run_fixture(dir, "use std.process\nfn main:\n    print(env(\"WITH_TEST_COMPILER\"))\n", "", 0, "")
+    // Ordinary comptime restrictions (§17.1, D104) remain enforced during --agreement.
+    run_fixture(dir, "comptime fn bad() -> i32:\n    print(\"nope\")\n    1\nfn main:\n    print(comptime { bad() })\n", "", 1, "comptime")
+    inventory_and_reuse(dir)
+    remove_tree(dir).unwrap()
+    print("ok")

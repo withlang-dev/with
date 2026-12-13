@@ -1,0 +1,46 @@
+//! expect-stdout: edcba
+//! expect-stdout: dba
+//! expect-stdout: da
+//! expect-stdout: ddba
+
+// §2.4. A failed ? unwinds active blocks from the inside out. A handler
+// from an already completed block cannot run on a later failure.
+use std.builtins.write
+
+fn step(fail: bool) -> Result[i32, str]:
+    if fail: return Err("stop")
+    1
+
+fn run(which: i32) -> Result[i32, str]:
+    defer: write("a")
+    errdefer: write("b")
+    if true:
+        errdefer: write("c")
+        defer: write("d")
+        errdefer: write("e")
+        let _ = step(which == 1)?
+    let _ = step(which == 2)?
+    2
+
+// Re-entering the label retires the first pair. Only d runs on the
+// backward jump. The second pair sees the propagated error.
+fn backward() -> Result[i32, str]:
+    defer: write("a")
+    var n = 0
+    'again:
+        n += 1
+    errdefer: write("b")
+    defer: write("d")
+    if n < 2: goto 'again
+    let _ = step(true)?
+    1
+
+fn main:
+    let _ = run(1)
+    print("")
+    let _ = run(2)
+    print("")
+    let _ = run(0)
+    print("")
+    let _ = backward()
+    print("")

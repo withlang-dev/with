@@ -1,0 +1,10 @@
+//! expect-stdout: error
+//! expect-stdout: cleanup
+//! expect-stderr: error: "failed"
+//! expect-exit: 1
+fn failed() -> Result[i32, str]: Err("failed")
+fn main:
+    defer: print("cleanup")
+    errdefer: print("error")
+    let _ = failed()?
+    print("unreachable")

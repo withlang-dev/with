@@ -2197,6 +2197,27 @@ fn validate_all_select_files(fs: &ToolFs, dir: &str, limit: isize) -> List[str]:
         picked.push(build_owned_text(sorted[idx]))
     picked
 
+// The release driver owns discovery, case identity and per-file verdicts.
+// The bootstrap driver only needs to launch it and preserve its report.
+fn run_foundation_action(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    let dir = ctx.output()
+    let root = ctx.project_info().project_root()
+    let inputs = ctx.inputs()
+    let args = ctx.args()
+    let compiler = build_project_abs(root, inputs[0])
+    let command = [compiler, "test", "--quiet"]
+    for arg in args: command.push(build_owned_text(arg))
+    if fs.mkdir_all(dir) != 0: return 1
+    let stdout = build_project_join(dir, "stdout")
+    let stderr = build_project_join(dir, "stderr")
+    let result = ctx.process_runner().run_capture_cwd(command, build_project_abs(root, stdout), build_project_abs(root, stderr), 7200000, root)
+    let report = fs.read_text_opt(stderr).unwrap_or("")
+    if result.rc != 0 or report.len() == 0:
+        ctx.diagnostics().error(f"test foundations: {dir} status {result.rc}\n" ++ report)
+    print(report)
+    fs.write_text(build_project_join(dir, ".stamp"), "ok\n")
+
 fn run_validate_all_tests_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()
     if inputs.len() == 0:
@@ -4934,6 +4955,22 @@ pub fn build(ctx: BuildCtx) -> Build:
     behavior_tests = behavior_tests.arg("compiler=" ++ release_compiler_bin("with"))
     behavior_tests = behavior_tests.dep("build")
     out = out.add_target(behavior_tests)
+    for name in ["evaluator-agreement", "object-pairs", "object-pairs-full"]:
+        let dir = "out/" ++ name
+        var foundation = test_lane(.Action, name, "").output(dir).timeout(7200000)
+        foundation.action = run_foundation_action
+        foundation = foundation.input(release_compiler_bin("with")).input("test/behavior").dep("build")
+        foundation = foundation.write_scope(dir)
+        if name == "evaluator-agreement":
+            foundation = foundation.input("test/foundations/agreement.tsv").arg("--agreement").arg("test/behavior")
+        else:
+            foundation = foundation.arg("--object-pairs")
+            if name == "object-pairs-full":
+                foundation = foundation.arg("test/behavior")
+            else:
+                for sample in "arithmetic float_unsigned_cast generic_method_mono dyn_ref_param_autoref_drops drop_enum_match d284_shape_materialized enum_generic_payload_layout comptime_enum_ops hashmap_remove_option closure_capture d189_tuple_await_any_arity 2119_c_record_by_value_export d284_shape_modules".split(" "):
+                    foundation = foundation.arg("test/behavior/behav_" ++ sample ++ ".with")
+        out = out.add_target(foundation)
     // #3095: the runtime's own fixtures, programs that import rt.* (Resolve.with
     // admits test/runtime/ as the toolchain's), for allocator and str
     // invariants the debug allocator cannot observe.
@@ -5691,6 +5728,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     // Longest non-UAT lanes first so cold-cache tie-breaking starts them
     // immediately after `build` (internals-tests also pulls compiler-bundle).
     tests = tests.dep("behavior-tests")
+    tests = tests.dep("object-pairs")
+    tests = tests.dep("evaluator-agreement")
+    if test_full: tests = tests.dep("object-pairs-full")
     tests = tests.dep("native-compile-error-tests")
     tests = tests.dep("internals-tests")
     tests = tests.dep("runtime-tests")
