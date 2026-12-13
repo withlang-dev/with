@@ -1,5 +1,8 @@
 # D112 — The migrator is a pinned input of each corpus
 
+**Superseded triggers.** [D282](2026-12-11-D282-corpus-pin-only.md) replaces
+all promotion triggers below with a change of pinned upstream version.
+
 **Date:** 2026-10-08. **Status:** ruled (Eric Hartford). Amends how
 `corpus-drift-check` enforces the SDLC ruling in
 `docs/proposals/future-harden_plan.md`; the ruling itself stands.
