@@ -30,7 +30,9 @@ The reference for VS Code is the [Python Interactive Window](https://code.visual
 | Run and Advance | Shift+Enter runs the current cell and moves to the next. At the end of the file it inserts a new `// %%` cell. |
 | Run Above | Runs the preceding cells in source order, excluding the current cell. Available after the first cell. |
 | Run Below | Runs the current and following cells in source order. On the first cell it runs the whole file cell by cell. |
-| Run All | Runs all cells in source order in the active session. |
+| Run All | Captures the current cell order and source and runs that snapshot in the active session. |
+| Restart and Run All | Checks the complete With source snapshot, then runs its cells in order in a fresh kernel. A script error preserves the active session. Jupyter documents use the selected kernel’s fresh-session rules. |
+| Command Input | Opens the active kernel’s command prompt. Package operations show their destination project. |
 | Run Selection or Line | Sends the selected text, or the current line, to the same session. |
 | Debug Cell | Starts recording at the selected cell. Breakpoints, Step In, Next, Step Out, Step Back and Reverse Continue navigate real statement visits. Locals and stack frames follow the selected event. |
 | Return to Live / Resume Here | Return to Live restores the original stop. Resume Here continues on a new branch. A write reached again executes again. |
@@ -59,7 +61,9 @@ Cell ranges follow the current document version. When a change inserts, removes 
 
 A marked `.with` file remains one LSP text document. Editors opening `.ipynb` or `.wnb` as notebooks use LSP 3.17 `notebookDocument/*` synchronization for the notebook structure and its With cells. In both cases the client offers the same execution commands for With code. It respects an explicitly declared foreign kernel.
 
-Ordinary file analysis sees the script in source order. Interactive inspection and completion use the live session plus the text being edited, so they can see an executed binding and distinguish it from an edit that has yet to run. The editor translates positions between the negotiated LSP encoding, source ranges and Jupyter cursor offsets. A non-ASCII character before the cursor must not shift the result.
+The language server continuously checks the complete unsaved `.with` or `.wnb` program in source order and publishes diagnostics for the current revision at cell-relative locations in notebook views. Independent declarations of `let price` in two cells underline the second as it is typed and link to the first. The user can still submit either cell to the live session. Resubmitting a single edited definition replaces its session version.
+
+A kernel command at the start of a With source cell points to **Command Input** and leaves the buffer untouched. Jupyter `.ipynb` cells retain their command text and send it directly to the kernel. Interactive inspection and completion use the live session plus the text being edited, so they can distinguish executed bindings from pending edits. The editor translates positions between the negotiated LSP encoding, source ranges and Jupyter cursor offsets. A non-ASCII character before the cursor must not shift the result.
 
 ## Language server and clients
 
@@ -89,4 +93,5 @@ Notebook highlighting uses the With grammar in VS Code, a CodeMirror language ex
 1. **Protocol tests first.** Drive `with lsp` directly. Check each advertised capability, including lens ranges after unsaved edits, marker-like strings, nested comments, Markdown, non-ASCII offsets and notebook cells reordered or deleted. Opening, editing, formatting, completing and requesting lenses produce zero executions.
 2. **VS Code acceptance.** Run the example above in a real editor. Check the output sequence, edit without saving, debug at the last line and inspect `base`. Exercise Run Above, Run Below, Run All and both keyboard paths. Verify that advancing from the final cell adds one marker. Restart and run the last cell alone. It reports the missing binding without printing `setup`. Save, reopen and run the script outside the editor.
 3. **Notebook parity.** Run the same cells in `.ipynb` and `.wnb`. Check identical With results, Markdown rendering, a rich display, interrupt and recovery, and a diagnostic that navigates to the correct source after an edit.
+   Verify a duplicate declaration diagnostic before save, successful individual submissions and a refused clean run. Remove the duplicate and check that the diagnostic clears. Verify a command in source links to Command Input while the same Jupyter cell reaches the kernel unchanged.
 4. **Real-editor matrix.** Each published client opens a file, reports a diagnostic, completes, navigates to a definition, renames and formats. Every client with interactive execution also runs the cell acceptance cases through its native controls. Record results per feature and editor, including any host limitation. A server test alone cannot establish that an editor command works.

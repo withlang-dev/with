@@ -98,7 +98,7 @@ The underline marks the active tab. The dot on `clean.with` marks unsaved edits.
 | Save state | Reads **Unsaved**, **Saving…**, **Saved** or **Save failed**. An edit made during a save returns the state to Unsaved when that write completes. |
 | Save | Writes the current document. The first save opens the name and location dialog. |
 | Run All | Runs cells in order. While any execution is active, this same position holds **Interrupt**. |
-| Kernel and state | Shows the kernel name and state, such as **With · Ready**. Its menu offers **Select Kernel** for notebook files and **Restart Kernel** for the current session. |
+| Kernel and state | Shows the kernel name and state, such as **With · Ready**. Its menu offers **Command Input**, **Restart Kernel** and **Restart and Run All**, plus **Select Kernel** for notebook files. |
 | More (`⋯`) | Groups **New Notebook**, **Open…**, **Save As…** and **Close** together, then **Attachments**, **Clear All Outputs** and **Keyboard Shortcuts**, with **Shut Down** last. |
 
 Menus open below their control. One is open at a time. Escape dismisses the current menu or dialog and returns focus to its trigger. Confirmation dialogs name the affected document or session and label the action explicitly.
@@ -164,11 +164,30 @@ Below 720 CSS pixels the header has two 48-pixel rows. Files, the title, save st
 
 On touch screens a tap selects a cell and exposes its actions. Insertion controls appear below the selection, and **Insert Above** in the cell menu reaches the first position. Touch targets are at least 44 pixels in each dimension. At 320 CSS pixels and at 200% zoom the page still fits horizontally. Wide code, tables and output scroll inside their own regions.
 
+## Document checks and kernel commands
+
+For `.wnb` and `.with` the editor continuously checks the complete unsaved With program in document order. Background analysis executes zero user code. It maps each diagnostic back to the current cell and line and discards answers for older revisions. With `let price = 10` in one cell, typing `let price = 20` in another immediately underlines the second declaration and links to the first. The session still accepts either cell separately. Editing the original declaration and running it again replaces its live definition while the document contains just one declaration. Functions follow the same distinction.
+
+**Command Input** opens a single prompt below the header for the active tab. The command palette also opens it. Enter submits once, Escape dismisses it and the response appears with the prompt. Package actions show the destination project before submission. The input stays separate from the document and its saved outputs.
+
+| Operation | Behaviour |
+|---|---|
+| `%get`, `%remove`, `%deps` | Edit or inspect the active project using the package manager. Only the resulting project files persist. |
+| `%time SOURCE`, `%type EXPRESSION` | Execute the source once with separate compile and execution times, or inspect the type without evaluation. **Run with Timing** on a cell times its exact source and leaves the text intact. |
+| `%who`, `%help`, `%reset` | Inspect bindings, show command help or clear live session state. |
+| `%timeline`, `%back`, `%forward`, `%live`, `%resume` | Operate the debugger on the active session. |
+
+Code cells in `.wnb` and `.with` contain With source. A command such as `%time calculate(data)` at the start of a cell gets the diagnostic **Kernel command. Open Command Input to run it.** The text stays exactly as typed and submitting that cell stops at the diagnostic. The check respects With strings, comments and the remainder operator. Jupyter `.ipynb` cells preserve their command text and submit it verbatim to the selected kernel on execution.
+
 ## Running and reading results
 
 **Run Cell** submits the current buffer once. Shift+Enter moves focus on submission. Output always returns to the cell that produced it. Each submission retains its own source snapshot, so editing during a run marks the result **Source changed**. An error link then opens the submitted text at the reported line. Running the edited cell replaces that result.
 
 **Run All** starts at the top in the current session. It captures the cell order and text at the time of the click. The header reports progress through the code cells, for example **Running 2 of 5**. The application submits one code cell at a time, renders Markdown in place and stops at the first error or interruption. The failing cell comes into view. While a run is active, text editing and saving remain available. Structural changes and further run commands wait for the user to invoke them after the run ends.
+
+**Restart and Run All** takes the same snapshot. For `.wnb` and `.with` it checks the entire snapshot as one script before replacing the kernel. A failed check focuses the diagnostic and preserves the current session. After a successful check and restart confirmation it launches a fresh kernel and runs that exact snapshot once, in order, stopping on failure. The run has exclusive use of the session. An interruption, kernel loss or debugger branch ends the clean run. For `.ipynb` the selected kernel executes the original cells in a fresh session under Jupyter semantics.
+
+A `.wnb` or `.with` program that passes **Restart and Run All** produces the same explicit output and effects under `with run` with the same project, inputs and environment. An implicit final-expression display belongs to the interactive view. The guarantee runs one way. A script can carry a view across a marker, while the same view ends at the boundary between interactive submissions.
 
 | Output | Presentation directly below its input |
 |---|---|
@@ -207,7 +226,7 @@ Reopening a file shows saved outputs as earlier results. Restarting or reconnect
 
 Save writes a complete replacement atomically. A failed save keeps the buffer and shows the reason with **Retry** and **Save As**. If the file changed on disk, a dialog offers **Save a Copy**, **Reload from Disk** or **Cancel**, with confirmation before discarding edits. Save As confirms replacement of an existing file. Changing the format uses explicit conversion.
 
-**New Notebook** and **Open** keep the other tabs intact. A failed open leaves the current document selected. Save As associates the active tab with its new path and keeps the current session. If another tab owns the destination, the dialog offers to switch to that tab or choose another name.
+**New Notebook** and **Open** keep the other tabs intact. A failed open leaves the current document selected. Save As associates the active tab with its new path and keeps the current session. If the destination changes the enclosing With project, the tab identifies the change and offers Restart Kernel. Package edits wait for the new project context. If another tab owns the destination, the dialog offers to switch to that tab or choose another name.
 
 **Close** on an unsaved document offers **Save**, **Discard** and **Cancel**. A failed or cancelled save keeps the document open. **Shut Down** lists unsaved documents and running sessions across all tabs. It offers **Save All and Shut Down**, **Discard and Shut Down** and **Cancel**. All requested saves must succeed before shutdown begins. Closing or reloading the browser tab with unsaved changes in any document requests the browser’s standard warning.
 
@@ -234,7 +253,7 @@ analysis.wnb
 
 ### One source file
 
-`notebook.with` is the authoritative UTF-8 source. The notebook application, editor and converter share the top-level `// %%` and `// %% [markdown]` boundaries. Markdown is written as With comments. Exporting source copies this file byte for byte. A user can check the entire script with `with check analysis.wnb` or check the extracted file with `with check notebook.with`. A script diagnostic maps back to the cell and line. Interactive commands and session-only declarations remain subject to ordinary script checks on export.
+`notebook.with` is the authoritative UTF-8 source. The notebook application, editor and converter share the top-level `// %%` and `// %% [markdown]` boundaries. Markdown is written as With comments. Exporting source copies this file byte for byte. A user can check the entire script with `with check analysis.wnb` or check the extracted file with `with check notebook.with`. A script diagnostic maps back to the cell and line. Editing, saving and extracting a work in progress preserve its text, including any outstanding diagnostics.
 
 ```with
 // %%
@@ -260,6 +279,8 @@ The descriptor pairs one ID with each parsed cell in order, including Markdown a
 
 Opening a native notebook gives the kernel a private working directory rooted at the validated project. A new notebook starts with a generated `with.toml` and an empty package-manager lock. Existing `with.toml` and `.with/lock.json` files keep their ordinary project formats. Package discovery ends at this root. `%get` and `%remove` operate here, update the document’s dependency files and mark it unsaved. On reopen the package manager uses the recorded pins. A missing artifact leaves the document readable and identifies the package needed for execution.
 
+For a `.with` or With-kernel `.ipynb` opened in place, discovery starts in the file’s directory and uses the nearest enclosing `with.toml`. Package edits write directly to that project’s manifest and `.with/lock.json`, independently of saving the document. Without a manifest the file runs standalone. A package edit reports **No with.toml found. Run `with init` first.** It creates no files and fetches nothing. The user can initialize the intended project and restart the kernel, or explicitly convert to a native notebook with its own project.
+
 **Attachments** in the document menu lists names and sizes and offers Add, Save a Copy and Remove. Files retain their exact bytes and project-relative paths under `attachments/`. Code can read `attachments/quarter.csv` and Markdown can link to the same file. Replacing an existing attachment requires confirmation. Saving packages the managed document files and attachments. Other files created by a running cell stay in the working directory. The server preserves that directory and reports its path on close if it contains user-created files outside the document.
 
 ### Output index
@@ -283,11 +304,12 @@ Each completed run replaces that cell’s previous index and payloads, including
 
 ### Provenance and stale results
 
-Each native execution records two lowercase SHA-256 digests at the start of the index. An imported result whose original inputs are unknown uses `provenance = "unknown"` in place of both digests. It stays labelled **Unverified** until the cell runs. The following complete index is for `b2` in a dependency-free copy of the four-cell example, before adding the CSV attachment.
+Each native execution with known inputs records two lowercase SHA-256 digests at the start of the index. A result whose inputs are unknown uses `provenance = "unknown"` in place of both digests and stays labelled **Unverified** until rerun. The following complete index is for `b2` after a successful clean run of the dependency-free four-cell example, before adding the CSV attachment.
 
 ```toml
 source = "b65b5c01e2e754f09757f2c828db9419890c41ad1cb27be76cb9b8e231645bef"
 inputs = "ed34cf8c6a3670ba6a3cf69146365e459de209b53d417d7f745620027de61bd2"
+clean_run = "2e8021a29936763f84b66ee0e54749f386acd3cbb5844232b3112be3c9db3e8f"
 
 [[output]]
 kind = "stdout"
@@ -296,11 +318,23 @@ file = "0.txt"
 
 - `source` hashes the exact UTF-8 bytes submitted for the cell, excluding the marker line and retaining line endings. Both print cells hash the same `print(x)` line with its trailing LF. Their respective `0.txt` files contain `10` and `20` followed by LF.
 - `inputs` hashes a sequence of UTF-8 records. Each record is the name, one ASCII space, the lowercase SHA-256 digest of the corresponding bytes and one LF. Include `with.toml`, then `.with/lock.json`, then attachment paths sorted by UTF-8 bytes, then the IDs of preceding code cells in document order paired with their source digests. The example uses project name `sample`, an empty version 1 lock and zero attachments.
-- Capture both digests at submission, including during Run All. Saving retains the values from execution. Editing while a cell runs can therefore make its result stale as soon as it arrives.
+- Run Cell captures the current document on submission. Both run-all actions freeze cell order, IDs and source bytes at the click. Each queued submission and its two digests use that same snapshot, including the preceding cells. The kernel, diagnostic links, debugger and saved result share the exact submitted source. Editing the buffer while a cell waits or runs can make a result stale on arrival. Saving copies the recorded digests unchanged.
+- Project and attachment digests identify the versions supplied to execution. A run uses a stable snapshot of these inputs or detects changes during execution. If their versions cannot be established the affected result is **Unverified** and the run cannot establish clean provenance.
 
 Show **Source changed** for a source mismatch and **Inputs changed** for an input mismatch. Editing an earlier code cell, moving a dependency, changing a pin or replacing an attachment can invalidate a downstream result. In the example, changing `10` to `15` marks both print results as potentially stale. Markdown edits leave code fingerprints intact.
 
-These digests describe the document inputs. A matching fingerprint says those inputs match. Live state can also depend on out-of-order runs, external data and time. Such results retain their **Previous session** label on reopen. A fresh Run All establishes results for the current document order.
+The interface distinguishes two independent facts.
+
+| Indicator | Evidence |
+|---|---|
+| **Source matches** | The saved `source` equals the current cell’s digest. The input comparison is shown separately. Even when both match, the live session may have run cell 3 before cell 2. |
+| **Clean run** | **Restart and Run All** checked this whole With program and every code cell succeeded once, in order, in the same fresh session with the recorded inputs. The headless equivalent follows the same rule. |
+
+After the final cell succeeds, the native writer sets the optional `clean_run` field in all output indexes as one operation. Its value is the `inputs` digest calculated just past the last cell, covering the project, attachments and **all** code cell IDs and source digests, including cells with empty output. The reader shows **Clean run** only when every saved index carries this same matching digest and both per-cell comparisons pass. An archive with no saved results has no saved run indicator.
+
+Starting another cell execution or resuming on a new debugger branch clears the set’s clean designation before results can mix. Clearing an output also clears it. A failed, interrupted or partial run leaves its actual results with their individual fingerprints. A save during execution carries no pending clean claim. Reordering or editing code, changing pins or replacing attachments invalidates the indicator whenever the whole-program digest differs. Live Run All and individual submissions can refresh fingerprints but only a complete clean run grants the designation.
+
+Reopened results also carry **Previous session**. Clean provenance records how the results were obtained. External data and time may differ on a later run. A saved claim from a shared archive grants no trust to its contents.
 
 ### Trust and saving
 
@@ -314,7 +348,7 @@ Save snapshots the document and writes a complete temporary ZIP in the destinati
 
 `with notebook run analysis.ipynb` starts a fresh session, runs the code cells in order and writes `analysis.executed.ipynb`. The corresponding result for `analysis.wnb` is `analysis.executed.wnb`. The runner preserves source, metadata and attachments. `-o` names another destination. Replacing the input requires an explicit request and an atomic write.
 
-The runner stops on the first error by default. `--continue` lets the remaining cells run. Any failed cell makes the command exit unsuccessfully. A run of a `.with` file sends results to the caller and leaves the script unchanged.
+For `.wnb` and `.with`, `with notebook run` uses **Restart and Run All** on the captured document. A whole-script error exits before the first submission. For `.ipynb` it uses the selected Jupyter kernel and preserves command cells. The runner stops on the first execution error by default. `--continue` lets the remaining cells run after an execution error. Any failure makes the command exit unsuccessfully and prevents a clean designation. A run of a `.with` file sends results to the caller and leaves the script unchanged.
 
 The runner launches one kernel process for the document and closes it when the run ends. Each code cell is a submission. Earlier bindings remain available under the kernel’s ownership rules.
 
@@ -338,7 +372,7 @@ The interactive command owns browser launch. `with notebook run` and `with noteb
 
 `with notebook convert analysis.wnb -o analysis.ipynb` writes a Jupyter document with `metadata.kernelspec.name` set to `with` and the kernel’s `language_info`. It translates cells, output order and MIME alternatives, base64-encodes binary Jupyter payloads and puts optional provenance under `metadata.with`. The inverse operation requires With source. It preserves compatible IDs, generates native IDs where needed and labels imported results with unknown provenance when the original execution inputs are unavailable.
 
-Conversion checks representability before writing. Examples requiring a decision include a raw Jupyter cell, a foreign kernel, a source line that would become an extra cell boundary, project dependencies and standalone datasets. The converter names the affected cells or files and asks for an explicit choice before any loss. A headless conversion with unresolved loss exits unsuccessfully. The source file remains available.
+Conversion checks representability before writing. Examples requiring a decision include a raw Jupyter cell, a foreign kernel, a source line that would become an extra cell boundary, project dependencies and standalone datasets. A Jupyter command cell such as `%get`, `%time` or `%reset` requires explicit resolution before conversion to With source. The converter identifies the cell and preserves its original text for review. Conversion executes zero commands, changes no packages and never silently drops or rewrites a command. A headless conversion with unresolved loss exits unsuccessfully. The source file remains available.
 
 ## Acceptance
 
@@ -360,6 +394,12 @@ Conversion checks representability before writing. Examples requiring a decision
 - Close a busy document, cancel a close with unsaved changes, and force a save failure during Save All and Shut Down. Check that the remaining sessions and unsaved buffers survive. Reconnect through the terminal URL and verify the active document and open tabs.
 
 ### Execution and interchange
+
+- Type two independent `let price` declarations in separate cells. Check the live underline, run each separately, then verify that Restart and Run All and the headless runner reject the document before any cell effects. Edit and resubmit a single declaration and a function. Check replacement in the session and a single definition of each in the extracted script.
+- Compare a clean run with `with run` in identical fresh project copies. Compare explicit output, a file append and a top-level `.await`. A bare final expression adds only the interactive result. A view used across a marker succeeds in the script and fails at the later submission.
+- Edit a queued cell and its predecessor during Run All. Verify original execution, source links, both stale indicators and saved hashes. Run cells 3 then 2 with unchanged source and verify matching hashes without **Clean run**. Grant it on a successful restart and ordered run, reopen, then test invalidation after a single rerun, an interrupted run and a changed pin.
+- Type `%time` into native and marked source. Verify the command-input diagnostic and unchanged text. Time a counter increment once, inspect its type with zero increments and repeat through Jupyter submissions. Round-trip an `.ipynb` with commands verbatim. Unresolved conversion leaves files and session untouched.
+- Open nested and standalone With source and With-kernel Jupyter documents. Verify that package edits reach only the nearest enclosing project and that a missing manifest produces the initialization diagnostic with zero writes or fetches.
 
 - Record a loop, step back to the previous iteration and inspect the earlier total. Browse past an append and check that the file is unchanged. Resume before the append and verify a second line. Switch tabs while paused and verify that both sessions still have the correct state.
 - Run a two-cell program in all three formats. Rerunning the second cell preserves the first cell’s binding and its single side effect. Check that a saved `.with` script retains its markers and runs with `with run`. Check that unmarked source opens as one cell.

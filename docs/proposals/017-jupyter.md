@@ -1,7 +1,7 @@
 # With Jupyter Engine
 ## Architecture, semantics, protocols, debugging and verification
 
-**Status** — Committee revision for review. The language clauses in §2.1 are proposed words. The question of script rebinding remains open.
+**Status** — The distinction between document source and session replacement is settled. The interactive language clauses in §2.1 are proposed words.
 
 **Baseline** — With `5c34a825e` (December 12, 2026), language specification v7.108.
 
@@ -64,10 +64,12 @@ JupyterLab / notebook frontend
 
 1. **Persistent locals — §29.15 and §9.1c.** An interactive submission executes in a persistent frame. Its top-level bindings are locals with ordinary move, initialization and destruction rules. Imported module globals retain D52. A helper captures a frame local under D184 and OWN-005.
 2. **Structured unwind — new §10.10, with §14.7.** A supported panic or cooperative interrupt unwinds the active With frames through the cancellation cleanup path. It preserves completed effects and destroys remaining live temporaries in reverse order. Losing a trustworthy ownership state terminates the kernel.
-3. **Rebinding — §29.8 and §29.15.** A later interactive submission may replace a top-level binding by a fresh declaration. The initializer sees the previous binding. The new generation becomes visible after successful initialization. Each individual `let` is immutable. Within a submission, ordinary §29.8 applies.
+3. **Interactive rebinding.** A later submission may replace a top-level binding by a fresh declaration. The initializer sees the previous binding. The new generation becomes visible after successful initialization. Each individual `let` is immutable. Within a submission, ordinary §29.8 applies. Script bindings keep §29.8 and §29.15 (D184, D220) unchanged.
 4. **Versioned calls — §9.1 and §9.3a.** Calls and stored safe function values crossing a replaceable session boundary follow same-ABI replacements. An active frame finishes its original version. A changed signature creates a new binding for subsequent compilation and preserves pinned callers of the earlier signature (DEF-003).
 
-**Script parity needs a language ruling.** §29.15 makes script bindings locals of the implicit main. §29.8 permits consuming rebinds, including D220’s final read of a destructor-free value. Today two independent declarations such as `let a = 10` followed by `let a = 30` require separate submissions. The proposed extension would allow explicit replacement at script top level with the same lifetime and dependency checks. Script views already last for the script. Function replacement, top-level await, interactive commands and expression output each require their own treatment when exporting a session to a script. A successful interactive run alone cannot establish script equivalence.
+**Document and session.** Editing a declaration and submitting it again replaces a session definition. Two declarations present together in the source are checked together. For example, `let a = 10` followed by `let a = 30` is a duplicate in a script, even across a cell marker. The consuming rebind `let a = a + 20` remains legal under §29.8. Ordinary scripts retain ordinary function resolution. Versioned dispatch belongs to the session.
+
+**One-way script guarantee.** For a With script that passes **Restart and Run All**, ordinary `with run` on the same program with the same project, inputs and environment produces the same explicit output and effects. Automatic presentation of a final expression belongs to the interactive client. It must preserve the script’s observable effects, including evaluation count, writes and resource lifetimes. The converse is false. A script may hold a view across a marker while OWN-004 ends the view at a submission boundary. Both contexts support top-level `.await`.
 
 ### 2.2 Architecture decisions
 
@@ -208,7 +210,7 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **RUN-003 — Process boundary.** Each kernel owns its address space, C globals, descriptors, output pipes, working directory, loaded libraries, scheduler and cancellation state. The manager gives each process its own control and capture channels. Files, databases and other external resources can still be shared.
 
-**RUN-004 — Working directory.** Each session captures its absolute project root at creation. Paths for package imports and kernel-local resources resolve relative to that root without process-wide `chdir`. If native code changes CWD, that is an explicitly unisolated native side effect.
+**RUN-004 — Working directory.** At launch the manager supplies an absolute working directory. An embedded project has its own private directory and a hard discovery boundary there. Otherwise the kernel discovers the nearest enclosing `with.toml` starting at the supplied directory, defaulting to its startup directory for a standalone launch. A session without a manifest can execute standalone source. The kernel retains the resolved project context for imports and package operations independently of subsequent native changes to the working directory.
 
 **RUN-005 — Cancellation token.** Cancellation is keyed by session ID and active submission. Instrument With function entry, loop back-edges, and fiber suspend/resume points in **session-compiled** code. Control-channel `interrupt_request` sets the token promptly, even while a cell is executing. Do not silently add equivalent checks to unrelated noninteractive binaries.
 
@@ -344,7 +346,11 @@ event   = one or more decimal digits
 
 Package arguments use whitespace-separated words, with single or double quotes for literal spans and a backslash to quote the next character outside single quotes. The dispatcher passes the resulting argument vector directly to the package command. `package` is one word. Trailing whitespace is ignored. Bad quoting, missing operands, surplus operands and unknown names produce a usage diagnostic before effects. `%type` parses exactly one expression. `%time` runs one ordinary submission once. A command occupies a submission of its own.
 
-**SEM-003 — Core command set.** The kernel command dispatcher supports `%get`, `%remove`, `%deps`, `%reset`, `%time`, `%who`, `%type`, and `%help`. `%get` is explicit and MUST be a strict 1:1 passthrough to `with get` (preserving version pins, offline safety, and header-vs-package name handling with no second package model); it updates future import resolution without retroactively rewriting old compiled code. The project root is discovered at session startup or defaults to the kernel's startup directory, not an imagined notebook-file path. `%remove` checks dependencies; removing a package does not unload pinned native code. `%who` shows name, static type, live/moved/uninitialized state, generation, and provenance. `%type` is read-only. `%time SOURCE` executes exactly once, showing compilation and execution time separately. `%reset` follows `OWN-006`. The command table itself generates `%help`.
+**SEM-003 — Command execution.** The kernel accepts SEM-002 commands directly in Jupyter submissions, including those sent by JupyterLab. The REPL and frontends with a command input use the same dispatcher. Ordinary With parsing and script checking retain their existing grammar.
+
+`%get` passes the argument vector unchanged to `with get` in the RUN-004 project. It preserves pins, offline behaviour and header-versus-package handling. Changes apply to future import resolution. `%remove` checks dependencies and leaves pinned native code loaded. `%deps` lists project dependencies. With no project, a package edit reports the missing `with.toml` and suggests `with init` before any write or fetch.
+
+`%who` shows name, static type, live/moved/uninitialized state, generation and provenance. `%type` checks its expression without evaluating it. `%time SOURCE` executes exactly once, showing compilation and execution time separately. `%reset` follows OWN-006. The command table generates `%help`.
 
 `%timeline` lists retained events and their branches. `%back` and `%forward` select the preceding or following retained submission boundary for inspection, or the specified event in that direction. An ambiguous branch requires an event number. `%live` selects the original live stop. `%resume` is **Resume Here**. It executes forward from the selected stop on a new branch. These commands are also available to the REPL.
 
@@ -421,6 +427,8 @@ These gates define **architectural readiness**, not dates or separate releases. 
 
 **GATE-B-11:** Publish a helper capturing a resource. A later move or incompatible rebind fails before any earlier side effect in the candidate. Check the named dependency through a retained old caller. Release the last dependency and repeat the move successfully. A compatible rebind is visible through the helper.
 
+**GATE-B-12:** Submit `let a = 10` and `let a = 30` separately and observe `30`. Check the same declarations together as a script and expect the §29.8 diagnostic. Repeat with a consuming rebind and verify success in both contexts. Check a view across two submissions against the same statements in one script.
+
 ### Gate C — Transport and multi-client protocol (battery + `uat/`)
 
 **GATE-C-1:** In the **battery**, the pure-With client and a `with get`-fetched `libzmq` peer connect through authenticated ZMTP 3.0 on all five channels (testing XPUB subscribe/unsubscribe, ROUTER identities, and repeated connect/disconnect). In **`uat/`**, real JupyterLab connects and executes cells through the same kernel binary.  
@@ -441,6 +449,8 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-D-5:** At both optimization levels, stop twice at one line in a loop, step back to the earlier iteration and inspect its earlier locals. Reverse Continue reaches a prior breakpoint. Resume on a new branch and verify the resulting program state, including an explicit second file write. Check capability negotiation, expiration and boundary diagnostics.
 
 **GATE-D-6:** Test command grammar, every default and limit override, zero and duplicate limits, last-expression classification and a user formatter with a visible side effect. Inspection invokes it zero times. Explicit presentation invokes it once.
+
+**GATE-D-7:** Send commands directly through Jupyter. Time an increment once and inspect the expression type without incrementing. Launch in nested projects and verify that a package operation targets the nearest manifest. Repeat without a project and check the initialization diagnostic, zero writes and zero fetches.
 
 ### Gate E — Pin-counted reclamation and submission identity (battery)
 
