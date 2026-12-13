@@ -1851,13 +1851,13 @@ fn bs_project_expect_success(ctx: &ActionCtx, compiler_path: &str, case_dir: &st
     result
 
 fn bs_check_init_ai_docs(ctx: &ActionCtx, project_dir: &str, label: &str) -> i32:
-    let expected = if ctx.fs().exists("docs/guide/with_for_ai.md"): ctx.fs().read_text("docs/guide/with_for_ai.md") else: ""
+    let expected = if ctx.fs().exists("docs/guide/with_for_ai.md"): ctx.fs().read_text("docs/guide/with_for_ai.md").replace("\r\n", "\n") else: ""
     if expected.len() == 0:
         return bs_fail(ctx, "could not read docs/guide/with_for_ai.md")
-    let agents = ctx.fs().read_text(bs_join(project_dir, "AGENTS.md"))
+    let agents = ctx.fs().read_text(bs_join(project_dir, "AGENTS.md")).replace("\r\n", "\n")
     if agents != expected:
         return bs_fail(ctx, "AGENTS.md did not match docs/guide/with_for_ai.md for " ++ label)
-    let claude = ctx.fs().read_text(bs_join(project_dir, "CLAUDE.md"))
+    let claude = ctx.fs().read_text(bs_join(project_dir, "CLAUDE.md")).replace("\r\n", "\n")
     if claude != expected:
         return bs_fail(ctx, "CLAUDE.md did not match docs/guide/with_for_ai.md for " ++ label)
     0
