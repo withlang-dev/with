@@ -33,12 +33,8 @@ pub fn run_write_empty_file_action(ctx: ActionCtx) -> i32:
 pub fn run_prepare_bootstrap_link_root_action(ctx: ActionCtx) -> i32:
     let fs = ctx.fs()
     let output = ctx.output()
-    let dir = br_dirname(output)
-    if fs.mkdir_all(dir) != 0:
-        ctx.diagnostics().error(ctx.target_name() ++ ": could not create output directory: " ++ dir)
-    let staged = br_join(dir, "cimport_stubs.stage.o")
-    if fs.exists(staged) and fs.copy_file(staged, br_join(dir, "cimport_stubs.o")) != 0:
-        ctx.diagnostics().error(ctx.target_name() ++ ": could not publish cimport_stubs.o")
+    if fs.mkdir_all(br_dirname(output)) != 0:
+        ctx.diagnostics().error(ctx.target_name() ++ ": could not create output directory: " ++ br_dirname(output))
     if fs.write_text(output, "ok\n") != 0:
         ctx.diagnostics().error(ctx.target_name() ++ ": could not write: " ++ output)
     0

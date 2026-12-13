@@ -4126,15 +4126,12 @@ pub fn build(ctx: BuildCtx) -> Build:
     // D30 step 4: the seed links stage1 against its own embedded runtime
     // bundle; out/bootstrap-lib holds only what stage1 embeds beside it
     // (cimport_stubs.o, fiber_asm.o) and the bridge objects the seed links.
-    // Stage under .stage.o until prepare-bootstrap-link-root finishes so an
-    // older pinned seed checking cimport_stubs.o never links build-runner
-    // against a half-built out/bootstrap-lib (#3840).
-    out = out.add_target(with_object_target("bootstrap-cimport-stubs-object", "seed", "rt/cimport_stubs.with", "out/bootstrap-lib/cimport_stubs.stage.o", "-O1", ""))
+    out = out.add_target(with_object_target("bootstrap-cimport-stubs-object", "seed", "rt/cimport_stubs.with", "out/bootstrap-lib/cimport_stubs.o", "-O1", ""))
     var bootstrap_fiber_asm = target_new(.CompileAsmObject, "bootstrap-fiber-asm-object", build_owned_text(host_runtime.fiber_asm_source)).output("out/bootstrap-lib/fiber_asm.o")
     out = out.add_target(bootstrap_fiber_asm)
 
     var bootstrap_embedded_objects = target_new(.EmbedObjectFiles, "bootstrap-embedded-objects-asm", "").output("out/bootstrap-lib/embedded_objects.s")
-    bootstrap_embedded_objects = bootstrap_embedded_objects.input("out/bootstrap-lib/cimport_stubs.stage.o")
+    bootstrap_embedded_objects = bootstrap_embedded_objects.input("out/bootstrap-lib/cimport_stubs.o")
     bootstrap_embedded_objects = bootstrap_embedded_objects.arg("cimport_stubs_o")
     bootstrap_embedded_objects = bootstrap_embedded_objects.input("out/bootstrap-lib/fiber_asm.o")
     bootstrap_embedded_objects = bootstrap_embedded_objects.arg("fiber_asm_o")
@@ -4203,8 +4200,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     prepare_bootstrap_link_root = prepare_bootstrap_link_root.input("build.with")
     prepare_bootstrap_link_root = prepare_bootstrap_link_root.input("build")
     prepare_bootstrap_link_root = prepare_bootstrap_link_root.input("lib/std/build.with")
-    prepare_bootstrap_link_root = prepare_bootstrap_link_root.input("out/bootstrap-lib/cimport_stubs.stage.o")
-    prepare_bootstrap_link_root = prepare_bootstrap_link_root.extra_output("out/bootstrap-lib/cimport_stubs.o")
     prepare_bootstrap_link_root = prepare_bootstrap_link_root.write_scope("out/lib")
     prepare_bootstrap_link_root = prepare_bootstrap_link_root.write_scope("out/bootstrap-lib")
     prepare_bootstrap_link_root = prepare_bootstrap_link_root.dep("bootstrap-runtime")
