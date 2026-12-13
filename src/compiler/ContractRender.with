@@ -1731,7 +1731,7 @@ fn facade_render_lend_item(pool: &AstPool, intern: &InternPool, ci: &List[i32], 
         // `callback_thread any` beside a variadic contract speaks of a case's
         // callback (§16.2b.10): Sema checks the userdata at the pair's setter.
         else if kind == CONTRACT_CLAUSE_CALLBACK_THREAD and facade_item_is_variadic(pool, item): {}
-        else if kind != CONTRACT_CLAUSE_LEND and kind != CONTRACT_CLAUSE_PRESERVES and kind != CONTRACT_CLAUSE_CALLBACKS_NONE: li.lends = false
+        else if kind != CONTRACT_CLAUSE_LEND and kind != CONTRACT_CLAUSE_PRESERVES and kind != CONTRACT_CLAUSE_CALLBACKS_NONE and kind != ContractDomainClause.Establishes as i32 and kind != ContractDomainClause.Ends as i32 and kind != ContractDomainClause.Requires as i32: li.lends = false
     if not li.lends:
         return li
     let cname = intern.resolve((pool.get_data0(item as NodeId)) as Symbol)
@@ -4936,7 +4936,7 @@ fn facade_render_callback_item(pool: &AstPool, intern: &InternPool, ci: &List[i3
             is_callback = true
         // A fixed argument (D64) leaves the presented signature; the
         // parameter loop below passes its literal (facade_render_fixed_literal).
-        else if kind == CONTRACT_CLAUSE_LEND or kind == CONTRACT_CLAUSE_PRESERVES or kind == CONTRACT_CLAUSE_FIXED or kind == CONTRACT_CLAUSE_BUFFER or kind == CONTRACT_CLAUSE_VALUE_RECORD or kind == CONTRACT_CLAUSE_TEXT_PARAM or kind == CONTRACT_CLAUSE_DISCARDED or kind == CONTRACT_CLAUSE_OK or kind == CONTRACT_CLAUSE_CALLBACKS_NONE: continue
+        else if kind == CONTRACT_CLAUSE_LEND or kind == CONTRACT_CLAUSE_PRESERVES or kind == ContractDomainClause.Establishes as i32 or kind == ContractDomainClause.Ends as i32 or kind == ContractDomainClause.Requires as i32 or kind == CONTRACT_CLAUSE_FIXED or kind == CONTRACT_CLAUSE_BUFFER or kind == CONTRACT_CLAUSE_VALUE_RECORD or kind == CONTRACT_CLAUSE_TEXT_PARAM or kind == CONTRACT_CLAUSE_DISCARDED or kind == CONTRACT_CLAUSE_OK or kind == CONTRACT_CLAUSE_CALLBACKS_NONE: continue
         else if kind == CONTRACT_CLAUSE_NULLABLE:
             // The paired callback's nullability is the pair's (an absent
             // callback takes its userdata with it); any other function-pointer

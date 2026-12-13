@@ -877,7 +877,7 @@ impl Sema:
         if clause <= 0 or clause >= ast.node_count() or ast.kind(clause as NodeId) != NodeKind.NK_CONTRACT_CLAUSE: return false
         let kind = ast.get_data0(clause as NodeId)
         let ops = ast.get_data1(clause as NodeId)
-        if kind == CONTRACT_CLAUSE_BORROWS or kind == CONTRACT_CLAUSE_OF or kind == CONTRACT_CLAUSE_RENAME or kind == CONTRACT_CLAUSE_FIXED or kind == CONTRACT_CLAUSE_TEXT_BYTES or kind == CONTRACT_CLAUSE_RUNS_THREADS or kind == CONTRACT_CLAUSE_HANDLE: return false
+        if kind == CONTRACT_CLAUSE_BORROWS or kind == CONTRACT_CLAUSE_OF or kind == CONTRACT_CLAUSE_RENAME or kind == CONTRACT_CLAUSE_FIXED or kind == CONTRACT_CLAUSE_TEXT_BYTES or kind == CONTRACT_CLAUSE_RUNS_THREADS or kind == CONTRACT_CLAUSE_HANDLE or kind == ContractDomainClause.Ends as i32 or kind == ContractDomainClause.Requires as i32: return false
         if kind == CONTRACT_CLAUSE_CALLBACK_THREAD: return pool_resolve(ast.get_extra(ops)) == "registering"
         if kind == CONTRACT_CLAUSE_THREAD:
             for i in 0..ast.get_data2(clause as NodeId):
@@ -989,6 +989,15 @@ impl Sema:
                         facade_thread_headers.insert(sema_owned_text(pool_resolve(ast.get_data0(other))), 2)
         if threads_fail_reason.len() > 0 and runs_no_threads_clause != 0:
             report_facade_contradiction(runs_no_threads_clause, "`runs no threads` contradicts a proof: the library's C sources failed the closed-world check", threads_fail_reason)
+        // §31.4, §31.8.4 (#3890): index every proven invalidator from `proofs`
+        // so undescribed safe calls are refused with the proof printed.
+        for line in proofs.split("\n"):
+            let fact = line.split("\t")
+            if fact.len() != 4 or fact[0] == "*": continue
+            if fact[1] == "frees" or fact[1] == "stores" or fact[1] == "invalidates-param" or fact[1] == "invalidates-global":
+                let isym = pool_intern(fact[0])
+                if not facade_proven_invalidators.contains(isym):
+                    facade_proven_invalidators.insert(isym, f"{fact[1]}\t{fact[2]}\t{fact[3]}")
         check_facade_assigner_proofs(node, proofs)
         for i in 0..ast.get_data2(node as NodeId):
             let item = ast.get_extra(ast.get_data1(node as NodeId) + i)
@@ -1014,10 +1023,93 @@ impl Sema:
             for line in proofs.split("\n"):
                 let fact = line.split("\t")
                 if fact.len() != 4 or fact[0] != name or fact[1] == "returns-part" or fact[1] == "assigns": continue
+                // §31.8.4 row 5: `preserves param p` contradicted by `invalidates-param`.
+                if fact[1] == "invalidates-param":
+                    for k in 0..ast.get_data2(item as NodeId):
+                        let clause = ast.get_extra(ast.get_data1(item as NodeId) + k)
+                        if ast.get_data0(clause as NodeId) != CONTRACT_CLAUSE_PRESERVES: continue
+                        let ref_node = ast.get_extra(ast.get_data1(clause as NodeId))
+                        if ref_node == 0: continue
+                        let pi = facade_resolve_param(ref_node, fn_sym, get_sig(fn_sym))
+                        if pi >= 0 and fact[2] == f"{pi}":
+                            report_facade_contradiction(clause, f"`preserves param {pi}` on `{name}` contradicts a proof: the function invalidates memory reachable from param {pi}", fact[3])
+                    continue
+                // §31.8.4 row 6: `preserves domain D` contradicted by `invalidates-global`.
+                if fact[1] == "invalidates-global":
+                    for k in 0..ast.get_data2(item as NodeId):
+                        let clause = ast.get_extra(ast.get_data1(item as NodeId) + k)
+                        if ast.get_data0(clause as NodeId) != CONTRACT_CLAUSE_PRESERVES: continue
+                        let dsym = ast.get_extra(ast.get_data1(clause as NodeId) + 1)
+                        if dsym == 0: continue
+                        report_facade_contradiction(clause, f"`preserves domain {pool_resolve(dsym)}` on `{name}` contradicts a proof: the function frees or resets global/static memory `{fact[2]}`", fact[3])
+                    continue
                 for pi in 0..sig_get_param_count(get_sig(fn_sym)):
                     if fact[2] != f"{pi}" or foreign_contracts[ci].consumes.contains(pi) or foreign_contracts[ci].retains.contains(pi) or foreign_contracts[ci].async_req_param >= 0 or facade_param_receives(fn_sym, pi).len() == 0: continue
                     let said = if lend == item: f"`fn {name}` lends param {pi}, which" else: f"`lend` on `{name}`"
                     report_facade_contradiction(lend, f"{said} contradicts a proof: the function {fact[1]} param {pi}", fact[3])
+
+    // §31.4 (#3890): whether any contract describes `fn_sym`.
+    fn facade_fn_is_described(fn_sym: i32) -> bool:
+        if foreign_contract_index.contains(fn_sym): return true
+        for r in facade_resources:
+            if r.drop == fn_sym or r.init == fn_sym or r.preinit == fn_sym or r.abandon == fn_sym or r.retain == fn_sym: return true
+            if r.producers.contains(fn_sym) or r.inits.contains(fn_sym) or r.destroyers.contains(fn_sym): return true
+        for c in foreign_contracts:
+            if c.text_return_free == fn_sym: return true
+        false
+
+    // §31.8.4, §31.11 (#3890): static domain lifecycle enforcement at call sites.
+    // Default-established domains (no `establishes` clause) are established from
+    // program start until an `ends domain D` call; when nothing `ends D`, they
+    // are always established with zero runtime check.
+    mut fn check_domain_lifecycle_call(fn_sym: i32, node: i32):
+        let fname = pool_resolve(fn_sym)
+        // Check fn-level `establishes` / `ends` / `requires` domain clauses.
+        if foreign_contract_index.contains(fn_sym):
+            let ci = foreign_contract_index.get(fn_sym).unwrap()
+            for d in foreign_contracts[ci].requires_domains:
+                if fn_ended_domains.contains(d):
+                    let ender = pool_resolve(fn_ended_domains.get(d).unwrap())
+                    emit_error_with_help(f"call of `{fname}` requires domain `{pool_resolve(d)}`, which was ended by `{ender}` (§31.8.4, §31.11)", node, f"call `{fname}` before `{ender}` ends domain `{pool_resolve(d)}`")
+            for d in foreign_contracts[ci].ends_domains:
+                for (rsym, rd) in fn_live_domain_resources:
+                    if rd == d:
+                        emit_error_with_help(f"call of `{fname}` ends domain `{pool_resolve(d)}` while resource `{pool_resolve(rsym)}` (which requires domain `{pool_resolve(d)}`) is still live (§31.8.4, §31.11)", node, f"drop or destroy `{pool_resolve(rsym)}` before calling `{fname}`")
+                fn_ended_domains.insert(d, fn_sym)
+            for d in foreign_contracts[ci].establishes_domains:
+                if fn_ended_domains.contains(d): fn_ended_domains.remove(d)
+        // Check resource-level `requires domain D` on producers and destroyers.
+        var ri: isize = -1
+        for r in facade_resources:
+            ri += 1
+            if r.requires_domains.len() == 0: continue
+            let rname = pool_resolve(r.name)
+            var is_prod = r.producers.contains(fn_sym) or r.inits.contains(fn_sym) or r.init == fn_sym
+            if not is_prod and fname.starts_with(rname ++ "."):
+                let mname = fname.slice(rname.len() + 1, fname.len())
+                for p in r.producers:
+                    if facade_presented(ri, pool_resolve(p)) == mname: is_prod = true
+                for p in r.inits:
+                    if facade_presented(ri, pool_resolve(p)) == mname: is_prod = true
+            if is_prod:
+                for d in r.requires_domains:
+                    var has_ender = false
+                    var has_estab = false
+                    for dom in facade_domain_list:
+                        if dom.name == d:
+                            has_ender = dom.has_ender
+                            has_estab = dom.has_establisher
+                    if not has_estab and not has_ender: continue
+                    if fn_ended_domains.contains(d):
+                        let ender = pool_resolve(fn_ended_domains.get(d).unwrap())
+                        emit_error_with_help(f"call of `{fname}` produces `{rname}` which requires domain `{pool_resolve(d)}`, ended by `{ender}` (§31.8.4, §31.11)", node, f"call `{fname}` before `{ender}` ends domain `{pool_resolve(d)}`")
+                    fn_live_domain_resources.push((r.name, d))
+            let is_drop = r.drop == fn_sym or r.destroyers.contains(fn_sym)
+            if is_drop:
+                let next_live = []
+                for (rsym, rd) in fn_live_domain_resources:
+                    if rsym != r.name: next_live.push((rsym, rd))
+                fn_live_domain_resources = next_live
 
     mut fn collect_c_facade(di: i32, node: i32):
         let facade = ast.get_data0(node as NodeId)
@@ -1279,7 +1371,7 @@ impl Sema:
         facades.push(current_facade_sym)
         let blocks: List[i32] = []
         blocks.push(current_facade_node)
-        facade_domain_list.push(FacadeDomain { name, kind: ast.get_data1(item as NodeId), facade: current_facade_sym, facades, blocks, node: item, origin_sym, files: [], writers, any_writer })
+        facade_domain_list.push(FacadeDomain { name, kind: ast.get_data1(item as NodeId), facade: current_facade_sym, facades, blocks, node: item, origin_sym, files: [], writers, any_writer, has_establisher: false, has_ender: false })
 
     // ── resources ────────────────────────────────────────────────────────
 
@@ -1295,7 +1387,7 @@ impl Sema:
         let repr_tid = resolve_type_expr(repr_node) as i32
         if repr_tid == 0:
             return
-        var r = FacadeResource { name, facade, node: item, decl, repr_tid, producers: [], out_params: [], init: 0, inits: [], init_params: [], init_ok: [], preinit: 0, drop: 0, destroyers: [], ok_consts: [], ok_node: 0, borrows: [], borrows_owner: [], borrows_nodes: [], last_producer: -2, independent: 0, independent_node: 0, movable: 0, thread_caps: 0, abandon: 0, abandon_node: 0, message: 0, message_node: 0, handle: 0, extends_sym: 0, async_close: 0, async_close_check: 0, retain: 0 }
+        var r = FacadeResource { name, facade, node: item, decl, repr_tid, producers: [], out_params: [], init: 0, inits: [], init_params: [], init_ok: [], preinit: 0, drop: 0, destroyers: [], ok_consts: [], ok_node: 0, borrows: [], borrows_owner: [], borrows_nodes: [], last_producer: -2, independent: 0, independent_node: 0, movable: 0, thread_caps: 0, abandon: 0, abandon_node: 0, message: 0, message_node: 0, handle: 0, extends_sym: 0, async_close: 0, async_close_check: 0, retain: 0, requires_domains: [] }
         for ci in 0..clause_count:
             let clause = ast.get_extra(extra_start + 1 + ci)
             r = collect_resource_clause(rname, r, clause)
@@ -1542,6 +1634,11 @@ impl Sema:
         if kind == CONTRACT_CLAUSE_MOVABLE:
             r.movable = 1
             return r
+        if kind == ContractDomainClause.Requires as i32:
+            let d = ast.get_extra(ops)
+            if facade_require_domain_visible(rname, d, clause, false):
+                if not r.requires_domains.contains(d): r.requires_domains.push(d)
+            return r
         if kind == CONTRACT_CLAUSE_ABANDON:
             // `abandon <fn>` (§16.2b.9): that the operation is the resource's
             // own and `callbacks none` is verified once every fn item's
@@ -1647,7 +1744,7 @@ impl Sema:
                     return
                 emit_error_with_help(f"fn '{fname}' is described by two facade blocks with different clauses; one function has one contract — restate it word for word or describe it once (§16.2b)", item, f"delete one of the two 'fn {fname}' items, or make their clauses identical")
                 return
-        var c = ForeignContract { fn_sym, decl, facade, node: item, lend: 0, destroys: 0, consumes: [], consumes_destroyed_by: [], retains: [], retains_by: [], returns_borrow_resource: 0, returns_borrow_from: [], returns_borrow_domain: 0, returns_borrow_parent: 0, returns_static_tid: 0, returns_static_resource: 0, nv_slice_ptr: [], nv_slice_len: [], nv_outs: [], preserves_params: [], preserves_domains: [], of_resource: 0, of_param: 0, rename: 0, callback_thread_said: 0, callbacks_none: 0, callback_consumes: [], bare_callbacks: [], discarded_params: [], field_buffer_ptrs: [], field_buffer_counts: [], field_buffer_reads: [], callback_userdata_cb: [], callback_userdata_of: [], valid_on_failed: 0, nullable_params: [], value_records: [], value_record_words: [], value_record_lens: [], async_req_param: -1, async_req_set: 0, async_req_get: 0, read_pair_alloc: -1, read_pair_buf_init: 0, read_pair_read: -1, read_pair_set: 0, read_pair_get: 0, close_release_get: 0, close_release_set: 0, text_params: [], text_return_free: 0, bridged: 0, buffer_ptr: [], buffer_len: [], buffer_inout: [], buffer_elements: [], fixed_params: [], fixed_literals: [], ok_const: 0, ok_count: 0, null_status_const: 0, null_status_node: 0, variadic_node: 0, variadic_selector: -1, variadic_case_syms: [], variadic_case_values: [], variadic_case_tids: [], variadic_case_kinds: [], variadic_slots: [], present_cases_node: 0, present_cases_prefix: 0, returns_borrow_record: 0, argv_cb: [], argv_index: [], argc_index: [], argv_handle: [], argv_nodes: [], user_data_fn: 0, user_data_handle: -1, user_data_node: 0, text_bytes: 0, detaches: -1 }
+        var c = ForeignContract { fn_sym, decl, facade, node: item, lend: 0, destroys: 0, consumes: [], consumes_destroyed_by: [], retains: [], retains_by: [], returns_borrow_resource: 0, returns_borrow_from: [], returns_borrow_domain: 0, returns_borrow_parent: 0, returns_static_tid: 0, returns_static_resource: 0, nv_slice_ptr: [], nv_slice_len: [], nv_outs: [], preserves_params: [], preserves_domains: [], establishes_domains: [], ends_domains: [], requires_domains: [], of_resource: 0, of_param: 0, rename: 0, callback_thread_said: 0, callbacks_none: 0, callback_consumes: [], bare_callbacks: [], discarded_params: [], field_buffer_ptrs: [], field_buffer_counts: [], field_buffer_reads: [], callback_userdata_cb: [], callback_userdata_of: [], valid_on_failed: 0, nullable_params: [], value_records: [], value_record_words: [], value_record_lens: [], async_req_param: -1, async_req_set: 0, async_req_get: 0, read_pair_alloc: -1, read_pair_buf_init: 0, read_pair_read: -1, read_pair_set: 0, read_pair_get: 0, close_release_get: 0, close_release_set: 0, text_params: [], text_return_free: 0, bridged: 0, buffer_ptr: [], buffer_len: [], buffer_inout: [], buffer_elements: [], fixed_params: [], fixed_literals: [], ok_const: 0, ok_count: 0, null_status_const: 0, null_status_node: 0, variadic_node: 0, variadic_selector: -1, variadic_case_syms: [], variadic_case_values: [], variadic_case_tids: [], variadic_case_kinds: [], variadic_slots: [], present_cases_node: 0, present_cases_prefix: 0, returns_borrow_record: 0, argv_cb: [], argv_index: [], argc_index: [], argv_handle: [], argv_nodes: [], user_data_fn: 0, user_data_handle: -1, user_data_node: 0, text_bytes: 0, detaches: -1 }
         let extra_start = ast.get_data1(item as NodeId)
         let clause_count = ast.get_data2(item as NodeId)
         for ci in 0..clause_count:
@@ -2224,6 +2321,33 @@ impl Sema:
             if not facade_require_domain_visible(fname, d, clause, false):
                 return c
             c.preserves_domains.push(d)
+            return c
+        if kind == ContractDomainClause.Establishes as i32:
+            let d = ast.get_extra(ops)
+            if facade_require_domain_visible(fname, d, clause, false):
+                if not c.establishes_domains.contains(d): c.establishes_domains.push(d)
+                var found_di: isize = -1
+                var di: isize = -1
+                for dom in facade_domain_list:
+                    di += 1
+                    if dom.name == d: found_di = di
+                if found_di >= 0: facade_domain_list[found_di].has_establisher = true
+            return c
+        if kind == ContractDomainClause.Ends as i32:
+            let d = ast.get_extra(ops)
+            if facade_require_domain_visible(fname, d, clause, false):
+                if not c.ends_domains.contains(d): c.ends_domains.push(d)
+                var found_di: isize = -1
+                var di: isize = -1
+                for dom in facade_domain_list:
+                    di += 1
+                    if dom.name == d: found_di = di
+                if found_di >= 0: facade_domain_list[found_di].has_ender = true
+            return c
+        if kind == ContractDomainClause.Requires as i32:
+            let d = ast.get_extra(ops)
+            if facade_require_domain_visible(fname, d, clause, false):
+                if not c.requires_domains.contains(d): c.requires_domains.push(d)
             return c
         if kind == CONTRACT_CLAUSE_OF:
             let res = ast.get_extra(ops)
@@ -3678,6 +3802,9 @@ fn facade_clause_name(kind: i32) -> str:
     if kind == CONTRACT_CLAUSE_RETURNS_BORROW: return "returns borrow"
     if kind == CONTRACT_CLAUSE_RETURNS_STATIC: return "returns static"
     if kind == CONTRACT_CLAUSE_PRESERVES: return "preserves"
+    if kind == ContractDomainClause.Establishes as i32: return "establishes domain"
+    if kind == ContractDomainClause.Ends as i32: return "ends domain"
+    if kind == ContractDomainClause.Requires as i32: return "requires domain"
     if kind == CONTRACT_CLAUSE_OF: return "of"
     if kind == CONTRACT_CLAUSE_RENAME: return "rename"
     if kind == CONTRACT_CLAUSE_THREAD: return "thread"

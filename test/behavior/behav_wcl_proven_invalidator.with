@@ -1,0 +1,71 @@
+//! expect-stdout: ok
+// §31.4, §31.8.4 (#3890): proven invalidators, all 6 rows of §31.8.4,
+// default-established domains, and override-against-proof reporting.
+use std.fs
+use pre_d_build_runner
+
+fn main:
+    let root = p7_prepare_case("wcl_proven_invalidator", "inv")
+    p7_write(root, "with.toml", "[package]\nname = \"inv\"\nversion = \"0.1.0\"\n\n[deps]\nc.eng = \"1.0\"\n")
+    p7_write(root, ".with/deps/c/eng/1.0/metadata.json", "{\n  \"name\": \"eng\",\n  \"version\": \"1.0\",\n  \"include_paths\": [\"include\"],\n  \"lib_paths\": [],\n  \"libs\": []\n}\n")
+    p7_write(root, ".with/deps/c/eng/1.0/include/eng.h", "typedef struct RawEngine RawEngine;\nRawEngine *engine_new(void);\nvoid engine_free(RawEngine *e);\nvoid engine_kill(RawEngine *e);\nvoid engine_reset(RawEngine *e);\nvoid engine_shutdown(void);\nvoid engine_trim(void);\n")
+    p7_write(root, ".with/deps/c/eng/1.0/contract.with", "use c_import(\"eng.h\")\n\ncontract eng:\n    resource Engine wraps *mut RawEngine\n        from engine_new    // proof: malloc\n        drop engine_free    // proof: frees param 0\n")
+    p7_write(root, ".with/deps/c/eng/1.0/contract-proofs.txt",
+        "engine_kill\tfrees\t0\tengine.c:12:5: frees param 0 via free\n" ++
+        "engine_reset\tinvalidates-param\t0\tengine.c:18:5: frees memory reachable from param 0 via free\n" ++
+        "engine_shutdown\tinvalidates-global\tg_pool\tengine.c:25:5: frees global/static g_pool via free\n" ++
+        "engine_trim\tinvalidates-global\tg_pool\tcache.c:310:5: frees global/static g_pool via free\n")
+
+    // 1. §31.4: calling undescribed proven invalidator `engine_shutdown()` in
+    //    safe code is refused with the (file:line) proof printed.
+    p7_write(root, "src/contracts/eng.with",
+        "use c_import(\"eng.h\")\n\ncontract eng:\n    resource Engine wraps *mut RawEngine\n        from engine_new\n        drop engine_free\n")
+    p7_write(root, "src/main.with", "use c_import(\"eng.h\")\nuse contracts.eng\n\nfn main:\n    engine_shutdown()\n")
+    let raw_refused = p7_run(root, "undescribed-invalidator", p7_argv_append(p7_argv_append("", "check"), "src/main.with"))
+    let raw_said = raw_refused.stdout ++ raw_refused.stderr
+    assert(raw_said.contains("call of undescribed proven invalidator `engine_shutdown` requires unsafe context"))
+    assert(raw_said.contains("engine.c:25:5"))
+
+    // 2. §31.8.4 disputing row 5: `preserves param 0` without `override` is refused.
+    p7_write(root, "src/contracts/eng.with",
+        "use c_import(\"eng.h\")\n\ncontract eng:\n    resource Engine wraps *mut RawEngine\n        from engine_new\n        drop engine_free\n    fn engine_reset\n        preserves param 0\n")
+    p7_write(root, "src/main.with", "use contracts.eng\n\nfn main: print(\"x\")\n")
+    let r5_bad = p7_run(root, "row5-refused", p7_argv_append(p7_argv_append("", "check"), "src/main.with"))
+    let r5_said = r5_bad.stdout ++ r5_bad.stderr
+    assert(r5_said.contains("`preserves param 0` on `engine_reset` contradicts a proof"))
+    assert(r5_said.contains("engine.c:18:5"))
+
+    // 3. §31.8.4 disputing row 6: `preserves domain engine` without `override` is refused.
+    p7_write(root, "src/contracts/eng.with",
+        "use c_import(\"eng.h\")\n\ncontract eng:\n    domain engine process written by any\n    resource Engine wraps *mut RawEngine\n        requires domain engine\n        from engine_new\n        drop engine_free\n    fn engine_trim\n        preserves domain engine\n")
+    let r6_bad = p7_run(root, "row6-refused", p7_argv_append(p7_argv_append("", "check"), "src/main.with"))
+    let r6_said = r6_bad.stdout ++ r6_bad.stderr
+    assert(r6_said.contains("`preserves domain engine` on `engine_trim` contradicts a proof"))
+    assert(r6_said.contains("cache.c:310:5"))
+
+    // 4. Default-established domain with NO `ends` + disputing rows 4, 5, 6 with `override`:
+    //    succeeds and `with analyze ... contract` prints all 3 overrides against proof.
+    p7_write(root, "src/contracts/eng.with",
+        "use c_import(\"eng.h\")\n\ncontract eng:\n    domain engine process written by any\n    resource Engine wraps *mut RawEngine\n        requires domain engine\n        from engine_new\n        drop engine_free\n    fn engine_kill\n        override lend\n    fn engine_reset\n        override preserves param 0\n    fn engine_trim\n        override preserves domain engine\n")
+    let view = p7_run(root, "all-overrides-view", p7_argv_append(p7_argv_append(p7_argv_append("", "analyze"), "src/main.with"), "contract"))
+    p7_assert_success(view, "contract view with rows 4, 5, 6 overrides")
+    let shown = view.stdout ++ view.stderr
+    assert(shown.contains("against proof: engine.c:12:5"))
+    assert(shown.contains("against proof: engine.c:18:5"))
+    assert(shown.contains("against proof: cache.c:310:5"))
+    assert(shown.contains("overrides=3 stale-overrides=0"))
+
+    // 5. Agreeing rows 1, 2, 3 (`destroys`, `fn engine_reset`, `ends domain engine`)
+    //    and static domain check: calling `engine_new` after `engine_shutdown` is refused.
+    p7_write(root, "src/contracts/eng.with",
+        "use c_import(\"eng.h\")\n\ncontract eng:\n    domain engine process written by any\n    resource Engine wraps *mut RawEngine\n        requires domain engine\n        from engine_new\n        drop engine_free\n        destroys engine_kill\n    fn engine_reset\n    fn engine_shutdown\n        ends domain engine\n")
+    p7_write(root, "src/main.with", "use c_import(\"eng.h\")\nuse contracts.eng\n\nfn main:\n    engine_shutdown()\n    let _e = Engine.engine_new()\n")
+    let after_end = p7_run(root, "after-ends-domain", p7_argv_append(p7_argv_append("", "check"), "src/main.with"))
+    let end_said = after_end.stdout ++ after_end.stderr
+    assert(end_said.contains("requires domain `engine`") and end_said.contains("ended by `engine_shutdown`"))
+
+    // Calling `engine_shutdown()` alone (no live Engine, no subsequent engine_new) passes!
+    p7_write(root, "src/main.with", "use c_import(\"eng.h\")\nuse contracts.eng\n\nfn main:\n    engine_shutdown()\n")
+    let ok_end = p7_run(root, "clean-ends-domain", p7_argv_append(p7_argv_append("", "check"), "src/main.with"))
+    p7_assert_success(ok_end, "agreeing rows 1, 2, 3 pass check")
+    print("ok")

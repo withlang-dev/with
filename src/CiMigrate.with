@@ -1982,6 +1982,14 @@ impl CiProject:
         let fname = with_str_clone_ref(symbols[symbol_id].name)
         for line in ci_body_call_evidence(session, cursor, names).split("\n"):
             if line.len() == 0: continue
+            if line.starts_with("invglobal:"):
+                let entry = line.slice(10, line.len())
+                if not symbols[symbol_id].invalidates_globals.contains(entry): symbols[symbol_id].invalidates_globals.push(entry)
+                continue
+            if line.starts_with("invparam:"):
+                let entry = line.slice(9, line.len())
+                if not symbols[symbol_id].invalidates_params.contains(entry): symbols[symbol_id].invalidates_params.push(entry)
+                continue
             let parts = line.split(":")
             if parts[0] == "null" and parts.len() == 3:
                 record_null_caller(parts[1], parse(parts[2]), fname)
@@ -2004,6 +2012,9 @@ impl CiProject:
         let names = []
         for pi in 0..with_cimport_fn_param_count(session, decl_idx): names.push(ci_escape_reserved(with_cimport_fn_param_name(session, decl_idx, pi)))
         for line in ci_body_call_evidence(session, cursor, names).split("\n"):
+            if line.starts_with("invglobal:"):
+                note_static_inv_global(fname.to_owned(), line.slice(10, line.len()))
+                continue
             let parts = line.split(":")
             if parts.len() == 2 and (parts[0] == "assign" or parts[0] == "calls"):
                 note_static_evidence(fname.to_owned(), parts[0] == "assign", parts[1])

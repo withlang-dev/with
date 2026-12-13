@@ -1,0 +1,46 @@
+//! expect-stdout: ok
+// §31.4, §31.8.4 (#3890): the drafter proves when an undescribed C function
+// frees or resets memory reachable from a declared resource (including a
+// function taking no resource parameter that frees/resets global/static state,
+// directly or through a helper), with (file:line) evidence in contract-proofs.txt.
+use compiler.ConanClient
+use std.fs
+use std.process
+
+fn main:
+    let root = "out/tmp/conan_invalidators_test"
+    let dep = root ++ "/dep"
+    let src = root ++ "/src"
+    let build = root ++ "/build"
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    let header = "typedef struct Engine { char *buf; int len; } Engine;\nEngine *engine_new(void);\nvoid engine_free(Engine *e);\nvoid engine_reset(Engine *e);\nvoid engine_shutdown(void);\nvoid engine_shutdown_indirect(void);\nint engine_len(const Engine *e);\n"
+    assert(write_file(dep ++ "/include/engine.h", header).is_ok())
+    assert(write_file(src ++ "/engine.h", header).is_ok())
+    var unit = "#include <stdlib.h>\n#include \"engine.h\"\nstatic void *g_pool = 0;\n"
+    unit = unit ++ "Engine *engine_new(void) { return calloc(1, sizeof(Engine)); }\n"
+    unit = unit ++ "void engine_free(Engine *e) { free(e); }\n"
+    unit = unit ++ "void engine_reset(Engine *e) { free(e->buf); e->buf = 0; e->len = 0; }\n"
+    unit = unit ++ "void engine_shutdown(void) { free(g_pool); g_pool = 0; }\n"
+    unit = unit ++ "static void teardown_pool(void) { free(g_pool); g_pool = 0; }\n"
+    unit = unit ++ "void engine_shutdown_indirect(void) { teardown_pool(); }\n"
+    unit = unit ++ "int engine_len(const Engine *e) { return e->len; }\n"
+    assert(write_file(src ++ "/engine.c", unit).is_ok())
+    let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c engine.c\",\n  \"file\": \"engine.c\"\n}\n]\n"
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"engine\"]}\n").is_ok())
+    assert(set_env("WITH_REGISTRY", "file:///nonexistent-registry") == 0)
+    conan_write_facade("engine", "1.0", dep, src, build)
+    let proofs = read_file(dep ++ "/contract-proofs.txt") ?? "<no contract-proofs.txt>"
+    let ok = proofs.contains("engine_free\tfrees\t0\t") and
+             proofs.contains("engine_reset\tinvalidates-param\t0\t") and
+             proofs.contains("engine.c:") and
+             proofs.contains("engine_shutdown\tinvalidates-global\tg_pool\t") and
+             proofs.contains("engine_shutdown_indirect\tinvalidates-global\tg_pool\t") and
+             not proofs.contains("engine_len\tinvalidates-param\t") and
+             not proofs.contains("engine_len\tinvalidates-global\t")
+    if not ok:
+        print(proofs)
+    assert(ok)
+    print("ok")

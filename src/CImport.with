@@ -19185,6 +19185,25 @@ fn ci_place_in_frame_record(session: i64, place: i32, frame: &List[str]) -> bool
     if depth == 0 or with_ci_cursor_kind(session, c) != CXK_DECL_REF: return false
     frame.contains(with_ci_cursor_spelling(session, c))
 
+fn ci_inv_expr_root_name(session: i64, start: i32) -> str:
+    var cur = start
+    while cur >= 0:
+        cur = ci_peel_transparent_and_cstyle(session, cur)
+        let k = with_ci_cursor_kind(session, cur)
+        if k == CXK_DECL_REF: return with_ci_cursor_spelling(session, cur)
+        if (k == CXK_MEMBER_REF or k == CXK_ARRAY_SUBSCRIPT or k == CXK_UNARY_OP) and with_ci_num_children(session, cur) > 0:
+            cur = with_ci_child(session, cur, 0)
+            continue
+        break
+    ""
+
+fn ci_inv_param_index(params: &List[str], name: &str) -> i32:
+    var i = 0
+    for p in params:
+        if p == name: return i
+        i += 1
+    -1
+
 fn ci_body_call_evidence_walk(session: i64, cursor: i32, params: &List[str], locals: &List[str], frame: &List[str]) -> str:
     if ci_unevaluated(session, cursor): return ""
     var out = ""
@@ -19198,6 +19217,22 @@ fn ci_body_call_evidence_walk(session: i64, cursor: i32, params: &List[str], loc
         let callee = if field.len() > 0: "*" ++ field else: with_ci_cursor_spelling(session, cursor)
         if callee.len() > 0:
             if field.len() == 0: out = out ++ f"calls:{callee}\n"
+            // §31.4, §31.8.4 (#3890): record (file:line) evidence when a body
+            // frees or resets global/static memory or memory reachable from a param.
+            if field.len() == 0 and nc >= 2 and (callee == "free" or callee == "memset" or callee == "bzero" or callee == "__builtin_memset"):
+                let arg0 = with_ci_child(session, cursor, 1)
+                let root_name = ci_inv_expr_root_name(session, arg0)
+                if root_name.len() > 0:
+                    let loc = with_ci_cursor_location(session, cursor)
+                    let pi = ci_inv_param_index(params, root_name)
+                    let verb = if callee == "free": "frees" else: "resets"
+                    if pi >= 0:
+                        // Member/sub-object of param (direct `free(p)` is already tracked as `frees` param).
+                        let p0 = ci_peel_transparent_and_cstyle(session, arg0)
+                        if with_ci_cursor_kind(session, p0) != CXK_DECL_REF or callee != "free":
+                            out = out ++ f"invparam:{pi}\t{loc}: {verb} memory reachable from param {pi} via `{callee}`\n"
+                    else if not locals.contains(root_name):
+                        out = out ++ f"invglobal:{root_name}\t{loc}: {verb} global/static `{root_name}` via `{callee}`\n"
             // C 7.16.1.4: `va_start(ap, parmN)` names the rightmost
             // parameter so the list can start after it; its value is neither
             // read nor kept. Recorded as an argument, the format string of
@@ -19244,6 +19279,17 @@ fn ci_body_call_evidence_walk(session: i64, cursor: i32, params: &List[str], loc
         // destroyer clause can name (§31.8.6), and a large library assigns
         // thousands of other globals (SDL's `with get` timed out).
         if to_global and ci_type_text_is_fn_ptr(ci_cursor_type_text(session, l)): out = out ++ "assign:" ++ with_ci_cursor_spelling(session, l) ++ "\n"
+        // §31.4, §31.8.4 (#3890): resetting a global/static pointer to NULL
+        // or writing through a parameter's fields/deref.
+        let lroot = ci_inv_expr_root_name(session, l)
+        if lroot.len() > 0:
+            let lpi = ci_inv_param_index(params, lroot)
+            if lpi >= 0 and (with_ci_cursor_kind(session, l) == CXK_MEMBER_REF or with_ci_cursor_kind(session, l) == CXK_ARRAY_SUBSCRIPT or (with_ci_cursor_kind(session, l) == CXK_UNARY_OP and with_ci_unary_op(session, l) == UO_DEREF)):
+                let loc = with_ci_cursor_location(session, cursor)
+                out = out ++ f"invparam:{lpi}\t{loc}: writes memory reachable from param {lpi}\n"
+            else if lpi < 0 and not locals.contains(lroot) and ci_cursor_is_null_like(session, rhs) and ci_starts_with(ci_cursor_type_text(session, l), "*"):
+                let loc = with_ci_cursor_location(session, cursor)
+                out = out ++ f"invglobal:{lroot}\t{loc}: resets global/static pointer `{lroot}` to NULL\n"
         for param in params:
             if ci_cursor_names(session, rhs, param):
                 if with_ci_cursor_kind(session, l) == CXK_MEMBER_REF:

@@ -590,6 +590,7 @@ type FacadeResource {
     async_close: i32,     // D255: `async_close <close_fn> check <check_fn>` close function symbol, or 0
     async_close_check: i32, // D255: `async_close ... check <check_fn>` status-check function symbol, or 0
     retain: i32,          // D258: `retain <fn>` refcount-retaining function symbol, or 0
+    requires_domains: List[i32], // §31.8.4 (#3890): `requires domain D` clauses on the resource
 }
 
 type ForeignContract {
@@ -614,6 +615,9 @@ type ForeignContract {
     nv_outs: List[i32],             // D256: `nv_out param P` output pair parameter indices
     preserves_params: List[i32],
     preserves_domains: List[i32],
+    establishes_domains: List[i32], // §31.8.4 (#3890): `establishes domain D`
+    ends_domains: List[i32],        // §31.8.4 (#3890): `ends domain D`
+    requires_domains: List[i32],    // §31.8.4 (#3890): `requires domain D`
     of_resource: i32,
     of_param: i32,                  // D243: `of R(param N)` parameter index receiving the resource (0 when omitted)
     rename: i32,
@@ -798,6 +802,8 @@ type FacadeDomain {
     files: List[FileId],
     writers: List[str],  // D208: the functions `written by` names
     any_writer: bool,    // D208: `written by any`, or a domain that is not a process domain and names none: every function of the library that does not state `preserves`
+    has_establisher: bool, // §31.8.4 (#3890): true if any fn states `establishes domain D`; false => default-established from program start
+    has_ender: bool,       // §31.8.4 (#3890): true if any fn states `ends domain D`; false with !has_establisher => always established (zero runtime check)
 }
 
 
@@ -2434,6 +2440,9 @@ type Sema {
     // proof each stands against (parallel).
     facade_override_against: List[i32],
     facade_proven_no_threads: HashMap[i32, str],
+    facade_proven_invalidators: HashMap[i32, str],
+    fn_ended_domains: HashMap[i32, i32],
+    fn_live_domain_resources: List[(i32, i32)],
     facade_override_proofs: List[str],
     // Stage 9 (ruling §44-§51, spec §16.2b.9-10): the callback methods the
     // facades rendered, by method symbol text (SemaContract.with
@@ -4831,6 +4840,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         facade_message_case_consts: [],
         facade_override_against: [],
         facade_proven_no_threads: [:],
+        facade_proven_invalidators: [:],
+        fn_ended_domains: [:],
+        fn_live_domain_resources: [],
         facade_override_proofs: [],
         facade_callback_methods: [],
         facade_callback_method_index: [:],
