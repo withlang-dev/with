@@ -32,6 +32,7 @@ use CiIR
 use CImport
 use CiGir
 use CiFacts
+use CiSyncFunctions
 use std.string.parse
 use std.string.StringBuilder
 use rt.rt_core
@@ -618,6 +619,12 @@ impl CiProject:
             sti += 1
             for assigned in static_assigns[sti]: assigners.push(f"{name}\t{assigned}")
             for callee in static_callees[sti]: edges.push(f"{name}\t{callee}")
+        // §31.8.5 (#3891): record the closed-world `runs no threads` proof
+        // outcome (proven or first failing rule).
+        if threads_proven:
+            out.push_str(f"*\truns-no-threads\t0\tclosed-world check over {threads_unit_count} C unit(s) (§31.8.5)\n")
+        else if threads_proof_failure.len() > 0:
+            out.push_str(f"*\truns-threads-fail\t0\t{threads_proof_failure}\n")
         if assigners.len() == 0: return out.to_str()
         let callers_index: HashMap[str, isize] = [:]
         let callers: List[List[str]] = []
@@ -1292,6 +1299,36 @@ impl CiProject:
 
     // D121: the corpus-wide ownership proofs, drawn once after every unit
     // is scanned. Each phase is a monotone fixed point; the order of units
+    // §31.8.5 (#3891): closed-world 6-rule proof for `runs no threads`.
+    mut fn resolve_threads_proof():
+        threads_proven = false
+        threads_proof_failure = ""
+        // Rule 1: every unit of the build was read.
+        if threads_parse_failed_unit.len() > 0:
+            threads_proof_failure = f"unit could not be parsed: {threads_parse_failed_unit} (§31.8.5 rule 1)"
+            return
+        if unread.len() > 0:
+            threads_proof_failure = f"unit could not be parsed: {unread[0]} (§31.8.5 rule 1)"
+            return
+        if threads_unit_count <= 0:
+            threads_proof_failure = "no C units were read (§31.8.5 rule 1)"
+            return
+        // Rules 3, 4, 5, 6: direct AST/pragma failures.
+        if threads_direct_failure.len() > 0:
+            threads_proof_failure = threads_direct_failure.to_owned()
+            return
+        // Rule 2: every outside function called or address-taken is known synchronous.
+        for ref_entry in threads_fn_refs:
+            let tab = ref_entry.find("\t")
+            if tab <= 0: continue
+            let fname = ref_entry.slice(0, tab)
+            let floc = ref_entry.slice(tab + 1, ref_entry.len())
+            if threads_defined_fns.contains(fname): continue
+            if ci_is_known_synchronous_fn(fname): continue
+            threads_proof_failure = f"references outside function `{fname}` at {floc}, which is not on the known synchronous list (§31.8.5 rule 2)"
+            return
+        threads_proven = true
+
     // never enters. Retention and destruction are facts about pointer
     // parameters, reached directly or through a local that stands for one.
     mut fn resolve_ownership():
@@ -1318,6 +1355,8 @@ impl CiProject:
                 symbols[si].own_reason = ""
             fd_resolve_retention_and_destruction(true)
             resolve_ownership_after_retention(true)
+        // §31.8.5 (#3891): closed-world `runs no threads` proof.
+        resolve_threads_proof()
         // WITH_DEBUG_MIGRATE_CONTRACT=1: every definition's evidence and
         // verdicts, for reading a verdict back to the line that gave it.
         if with_getenv_str("WITH_DEBUG_MIGRATE_CONTRACT").len() > 0:
@@ -2315,6 +2354,7 @@ impl CiProject:
         text.push_str(header)
         if registry_utf8.len() > 0: text.push_str("    text utf8    // registry: " ++ registry_utf8 ++ "\n")
         if registry_threads.len() > 0: text.push_str("    runs threads    // registry: " ++ registry_threads ++ "\n")
+        else if threads_proven: text.push_str(f"    runs no threads    // proof: closed-world check over {threads_unit_count} C unit(s) (§31.8.5)\n")
         draft_name = name
         let inplace = fd_inplace_records()
         for record in modeled:

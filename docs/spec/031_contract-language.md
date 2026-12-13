@@ -624,11 +624,7 @@ the library's state. A library can start no thread and still fail it: by
 handing its own function, or the address of its own state, to code that
 uses it later from another thread.
 
-**The proof is specified here and not built.** The analysis produces no
-provenance `proof` for this clause. A library has `runs no threads` only
-from a stated claim or a registry claim, counted as one.
-
-**The proof** (adopted 2026-11-11, not implemented) is closed-world: it
+**The proof** (adopted 2026-11-11) is closed-world: it
 holds only when the drafter has seen everything the library can reach. It
 holds when all of these hold, and fails otherwise, naming the first thing
 that failed. With no proof the clause is not written.

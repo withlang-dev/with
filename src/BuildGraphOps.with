@@ -7,6 +7,10 @@ use BuildGraphKinds
 use BuildGraphModel
 use BuildGraphSupport
 use BuildGraphRuntime
+use CiSyncFunctions
+use compiler.ClangBridge
+use compiler.EmbeddedClangResource
+use compiler.EmbeddedSysroot
 use std.string.StringBuilder
 use rt.rt_core
 
@@ -187,7 +191,94 @@ fn build_graph_compile_object(root: &str, target: &BuildGraphTarget, operation_n
     argv = build_graph_argv_append(argv, source_path)
     argv = build_graph_argv_append(argv, "-o")
     argv = build_graph_argv_append(argv, output_path)
-    build_graph_exec_argv(target, operation_name, argv)
+    let rc = build_graph_exec_argv(target, operation_name, argv)
+    if rc == 0 and source_path.ends_with(".c"):
+        build_graph_record_c_unit_threads(root, target, source_path)
+    rc
+
+// §31.8.5 (#3891): a project's own C sources compiled by `build.with` are
+// analyzed with the build's actual compile flags/defines so the project earns
+// `runs no threads` by proof automatically without writing the clause.
+fn build_graph_record_c_unit_threads(root: &str, target: &BuildGraphTarget, source_path: &str):
+    // Skip the With compiler's own runtime C files (which are not a user library).
+    if build_graph_rt_file_exists(build_graph_resolve_project_path(root, "rt/runtime.c")) != 0 and
+       build_graph_rt_file_exists(build_graph_resolve_project_path(root, "src/SemaContract.with")) != 0:
+        return
+    let units_dir = build_graph_resolve_project_path(root, "out/.with-c-units")
+    if build_graph_rt_mkdir_p(units_dir) != 0: return
+    with_cimport_clear_include_paths()
+    let src_dir = build_graph_dirname(source_path)
+    if src_dir.len() > 0: with_cimport_add_include_path(src_dir)
+    for inc in target.include_paths:
+        with_cimport_add_include_path(build_graph_resolve_project_path(root, inc))
+    for arg in target.args:
+        if arg.starts_with("-D") or arg.starts_with("-U") or arg.starts_with("-I") or arg.starts_with("-std="):
+            with_cimport_add_clang_arg(arg)
+    let explicit_res = with_getenv_str("WITH_CLANG_RESOURCE_DIR")
+    let res_dir = if explicit_res.len() > 0: explicit_res else: ensure_clang_resource_dir()
+    if res_dir.len() > 0: with_cimport_set_resource_dir(res_dir)
+    with_cimport_set_sdk_path(host_c_sysroot())
+    let raw_src = with_fs_read_file(source_path)
+    let wrapped = "#include \"" ++ source_path.replace("\\", "/") ++ "\"\n"
+    let session = with_cimport_parse(wrapped)
+    let summary = StringBuilder.new()
+    if session == 0:
+        summary.push_str(f"fail:unit could not be parsed: {source_path} (§31.8.5 rule 1)\n")
+    else:
+        let err_msg = with_cimport_error(session)
+        if err_msg.len() > 0:
+            summary.push_str(f"fail:unit could not be parsed: {source_path} ({err_msg}) (§31.8.5 rule 1)\n")
+        else:
+            var defined_fns: HashMap[str, bool] = [:]
+            var fn_refs = []
+            let fail = ci_threads_scan_unit(session, source_path, raw_src, defined_fns, fn_refs)
+            if fail.len() > 0:
+                summary.push_str(f"fail:{fail}\n")
+            for (fname, _v) in defined_fns:
+                summary.push_str(f"def:{fname}\n")
+            for r in fn_refs:
+                summary.push_str(f"ref:{r}\n")
+        with_cimport_dispose(session)
+    with_cimport_clear_include_paths()
+    let safe_name = target.name.replace("/", "_").replace("\\", "_").replace(":", "_")
+    let unit_file = units_dir ++ "/" ++ safe_name ++ ".threads"
+    build_graph_rt_write_file(unit_file, summary.to_str())
+    build_graph_recompute_project_threads_proof(root, units_dir)
+
+fn build_graph_recompute_project_threads_proof(root: &str, units_dir: &str):
+    let entries = build_graph_rt_list_dir(units_dir)
+    if entries.len() == 0: return
+    let all_defined: HashMap[str, bool] = [:]
+    let all_refs = []
+    var first_fail = ""
+    var unit_count = 0
+    for entry in entries.split("\n"):
+        if not entry.ends_with(".threads"): continue
+        unit_count += 1
+        let text = with_fs_read_file(units_dir ++ "/" ++ entry)
+        for line in text.split("\n"):
+            if line.starts_with("fail:"):
+                if first_fail.len() == 0: first_fail = line.slice(5, line.len())
+            else if line.starts_with("def:"):
+                all_defined.insert(line.slice(4, line.len()), true)
+            else if line.starts_with("ref:"):
+                all_refs.push(line.slice(4, line.len()))
+    if unit_count == 0: return
+    if first_fail.len() == 0:
+        for ref_entry in all_refs:
+            let tab = ref_entry.find("\t")
+            if tab <= 0: continue
+            let fname = ref_entry.slice(0, tab)
+            let floc = ref_entry.slice(tab + 1, ref_entry.len())
+            if all_defined.contains(fname) or ci_is_known_synchronous_fn(fname): continue
+            first_fail = f"references outside function `{fname}` at {floc}, which is not on the known synchronous list (§31.8.5 rule 2)"
+            break
+    let proofs_path = build_graph_resolve_project_path(root, "out/contract-proofs.txt")
+    let out_line = if first_fail.len() == 0:
+        f"*\truns-no-threads\t0\tclosed-world check over {unit_count} C unit(s) (§31.8.5)\n"
+    else:
+        f"*\truns-threads-fail\t0\t{first_fail}\n"
+    build_graph_rt_write_file(proofs_path, out_line)
 
 fn build_graph_assemble_to_object(root: &str, target: &BuildGraphTarget) -> i32:
     if target.entry.len() == 0 or target.output.len() == 0:

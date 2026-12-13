@@ -152,7 +152,7 @@ fn contract_stale_override_notes(mut report: AnalysisReport, sema: &Sema, source
         for i in 0..sema.ast.get_data2(block as NodeId):
             let item = sema.ast.get_extra(sema.ast.get_data1(block as NodeId) + i)
             let kind = sema.ast.kind(item as NodeId)
-            if kind == NodeKind.NK_CONTRACT_CLAUSE and sema.ast.facade_overridden(item):
+            if kind == NodeKind.NK_CONTRACT_CLAUSE and sema.ast.facade_overridden(item) and not sema.facade_override_against.contains(item):
                 stale += 1
                 report.note(f"contract-audit: stale override at {site.path}:{contract_node_line(sema, site, item)}: `{facade_clause_name(sema.ast.get_data0(item as NodeId))}`; no proof contradicts it, so `override` can be deleted")
             if kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_RESOURCE: continue
@@ -804,7 +804,34 @@ fn contract_collect_conventions(mut report: AnalysisReport, sema: &Sema, source_
             else:
                 contract_row(report, sema, site, subject, CONTRACT_CONVENTION, rec, rule, 0, -1, "rule", f"{rname} ({template}) matched nothing" ++ (if subject_node != 0 and not sema.facade_rule_is_fn(rule): " for " ++ what else: ""), prov)
 
+fn contract_collect_threads(mut report: AnalysisReport, sema: &Sema, source_path: &str, source_text: &str):
+    for di in 0..sema.ast.decl_count():
+        let block = sema.ast.get_decl(di) as i32
+        if sema.ast.kind(block as NodeId) != NodeKind.NK_CONTRACT: continue
+        let site = contract_site(sema, di as i32, source_path, source_text)
+        if site.path.starts_with("<toolchain facade "): continue
+        let facade = sema.ast.get_data0(block as NodeId)
+        let fname = sema.safe_symbol_text(facade)
+        var clause = 0
+        for i in 0..sema.ast.get_data2(block as NodeId):
+            let item = sema.ast.get_extra(sema.ast.get_data1(block as NodeId) + i)
+            if sema.ast.kind(item as NodeId) == NodeKind.NK_CONTRACT_CLAUSE and sema.ast.get_data0(item as NodeId) == CONTRACT_CLAUSE_RUNS_NO_THREADS:
+                clause = item
+        let proven_detail = if sema.facade_proven_no_threads.contains(facade): sema.facade_proven_no_threads.get(facade).unwrap() else: ""
+        if clause == 0 and proven_detail.len() == 0: continue
+        let prov = if clause != 0 and sema.ast.facade_overridden(clause):
+            contract_provenance(sema, site, clause, true)
+        else if proven_detail.len() > 0:
+            let at_node = if clause != 0: clause else: block
+            f"proof@{site.path}:{contract_node_line(sema, site, at_node)}: {proven_detail}"
+        else:
+            contract_provenance(sema, site, clause, true)
+        let subject = contract_fact(report, sema, site, -1, CONTRACT_DOMAIN, block, facade, facade, -1, fname,
+            f"contract {fname}; {contract_item_at(sema, site, \"contract\", block)}")
+        contract_row(report, sema, site, subject, CONTRACT_DOMAIN, if clause != 0: clause else: block, facade, facade, -1, "threads", "runs no threads", prov)
+
 fn analysis_collect_foreign_contracts(mut report: AnalysisReport, sema: &Sema, source_path: &str, source_text: &str):
+    contract_collect_threads(report, sema, source_path, source_text)
     for di in 0..sema.facade_domain_list.len():
         contract_collect_domain(report, sema, di as i32, source_path, source_text)
     for ri in 0..sema.facade_resources.len():
@@ -1037,7 +1064,11 @@ fn analysis_audit_contract(mut report: AnalysisReport, sema: &Sema, source_path:
             let item = sema.ast.get_extra(sema.ast.get_data1(block as NodeId) + i)
             let kind = sema.ast.kind(item as NodeId)
             if kind == NodeKind.NK_CONTRACT_CLAUSE and sema.facade_clause_grants(item):
-                let prov = contract_clause_at(sema, site, item)
+                let facade_sym = sema.ast.get_data0(block as NodeId)
+                let prov = if sema.ast.get_data0(item as NodeId) == CONTRACT_CLAUSE_RUNS_NO_THREADS and not sema.ast.facade_overridden(item) and sema.facade_proven_no_threads.contains(facade_sym):
+                    f"proof@{site.path}:{contract_node_line(sema, site, item)}: {sema.facade_proven_no_threads.get(facade_sym).unwrap()}"
+                else:
+                    contract_clause_at(sema, site, item)
                 if not seen.contains(prov): seen.push(prov)
             if kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_RESOURCE: continue
             let first = sema.ast.get_data1(item as NodeId) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)

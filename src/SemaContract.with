@@ -962,6 +962,33 @@ impl Sema:
     mut fn check_facade_proofs(di: i32, node: i32):
         let proofs = resolve_stated_contract_proofs(decl_source_path_for_index(di))
         if proofs.len() == 0: return
+        // §31.8.5 (#3891): check closed-world `runs no threads` proof.
+        let facade = ast.get_data0(node as NodeId)
+        var threads_proven_detail = ""
+        var threads_fail_reason = ""
+        for line in proofs.split("\n"):
+            let fact = line.split("\t")
+            if fact.len() == 4 and fact[0] == "*":
+                if fact[1] == "runs-no-threads": threads_proven_detail = fact[3]
+                else if fact[1] == "runs-threads-fail": threads_fail_reason = fact[3]
+        var runs_no_threads_clause = 0
+        var stated_runs_threads = false
+        for i in 0..ast.get_data2(node as NodeId):
+            let item = ast.get_extra(ast.get_data1(node as NodeId) + i)
+            if ast.kind(item as NodeId) != NodeKind.NK_CONTRACT_CLAUSE: continue
+            let ckind = ast.get_data0(item as NodeId)
+            if ckind == CONTRACT_CLAUSE_RUNS_NO_THREADS: runs_no_threads_clause = item
+            else if ckind == CONTRACT_CLAUSE_RUNS_THREADS: stated_runs_threads = true
+        if threads_proven_detail.len() > 0 and not stated_runs_threads:
+            contract_said.insert(facade, 2)
+            facade_proven_no_threads.insert(facade, threads_proven_detail)
+            if not source_name_for_file_id(decl_source_file_id_for_index(di)).starts_with("<toolchain facade "):
+                for dj in 0..ast.decl_count():
+                    let other = ast.get_decl(dj)
+                    if ast.kind(other) == NodeKind.NK_C_IMPORT and dj < decl_source_paths.len() and di < decl_source_paths.len() and decl_source_paths[dj] == decl_source_paths[di]:
+                        facade_thread_headers.insert(sema_owned_text(pool_resolve(ast.get_data0(other))), 2)
+        if threads_fail_reason.len() > 0 and runs_no_threads_clause != 0:
+            report_facade_contradiction(runs_no_threads_clause, "`runs no threads` contradicts a proof: the library's C sources failed the closed-world check", threads_fail_reason)
         check_facade_assigner_proofs(node, proofs)
         for i in 0..ast.get_data2(node as NodeId):
             let item = ast.get_extra(ast.get_data1(node as NodeId) + i)

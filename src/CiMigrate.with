@@ -15,6 +15,7 @@ use CiIR
 use CiPrint
 use CImport
 use CiContractDraft
+use CiSyncFunctions
 use CiContracts
 use CiGir
 use CiFacts
@@ -1159,14 +1160,28 @@ impl CiProject:
         ci_migrate_prepare_include_path(input_path)
         ci_prepare_clang_resource_dir()
         let source = ci_migrate_wrapped_source(input_path)
-        if source.len() == 0: return scan_fail(0, "cannot read " ++ input_path)
+        if source.len() == 0:
+            if threads_parse_failed_unit.len() == 0: threads_parse_failed_unit = input_path.to_owned()
+            return scan_fail(0, "cannot read " ++ input_path)
 
         let session = with_cimport_parse(source)
-        if session == 0: return scan_fail(0, "failed to parse " ++ input_path)
+        if session == 0:
+            if threads_parse_failed_unit.len() == 0: threads_parse_failed_unit = input_path.to_owned()
+            return scan_fail(0, "failed to parse " ++ input_path)
         with_cimport_session_set_migration(session)
 
         let err_msg = with_cimport_error(session)
-        if err_msg.len() > 0: return scan_fail(session, "parse error: " ++ err_msg)
+        if err_msg.len() > 0:
+            if threads_parse_failed_unit.len() == 0: threads_parse_failed_unit = input_path.to_owned()
+            return scan_fail(session, "parse error: " ++ err_msg)
+
+        threads_unit_count += 1
+        if threads_direct_failure.len() == 0:
+            let raw_unit_src = with_fs_read_file(ci_migrate_fs_path(input_path))
+            let tfail = ci_threads_scan_unit(session, input_path, raw_unit_src, threads_defined_fns, threads_fn_refs)
+            if tfail.len() > 0: threads_direct_failure = tfail
+        else:
+            ci_threads_scan_unit(session, input_path, "", threads_defined_fns, threads_fn_refs)
 
         let module_id = ensure_module(input_path)
         let count = with_cimport_decl_count(session)

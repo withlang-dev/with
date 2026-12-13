@@ -2433,6 +2433,7 @@ type Sema {
     // §31.7: the overriding clauses a recorded proof contradicts, and the
     // proof each stands against (parallel).
     facade_override_against: List[i32],
+    facade_proven_no_threads: HashMap[i32, str],
     facade_override_proofs: List[str],
     // Stage 9 (ruling §44-§51, spec §16.2b.9-10): the callback methods the
     // facades rendered, by method symbol text (SemaContract.with
@@ -4829,6 +4830,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         facade_message_sums: [],
         facade_message_case_consts: [],
         facade_override_against: [],
+        facade_proven_no_threads: [:],
         facade_override_proofs: [],
         facade_callback_methods: [],
         facade_callback_method_index: [:],

@@ -1284,6 +1284,15 @@ type CiProject {
     // method is printed only on one of them: an `impl` of a record another
     // package declares has no home (§11.4).
     records: HashMap[str, bool],
+    // §31.8.5 (#3891): closed-world `runs no threads` proof state across all
+    // scanned C units of the library.
+    threads_unit_count: i32,
+    threads_parse_failed_unit: str,
+    threads_defined_fns: HashMap[str, bool],
+    threads_fn_refs: List[str],
+    threads_direct_failure: str,
+    threads_proven: bool,
+    threads_proof_failure: str,
 }
 
 fn CiProject.new -> CiProject:
@@ -1337,6 +1346,13 @@ fn CiProject.new -> CiProject:
         unread: [],
         scan_problem: "",
         records: [:],
+        threads_unit_count: 0,
+        threads_parse_failed_unit: "",
+        threads_defined_fns: [:],
+        threads_fn_refs: [],
+        threads_direct_failure: "",
+        threads_proven: false,
+        threads_proof_failure: "",
     }
 
 impl CiProject:
