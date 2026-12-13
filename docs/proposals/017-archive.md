@@ -11,10 +11,11 @@ with pack sales --include assets/quarter.csv
 with archive inspect sales.with.zip
 with check sales.with.zip
 with run sales.with.zip
+with sales.with.zip
 with unpack sales.with.zip -o review
 ```
 
-The first command creates `sales.with.zip` beside the `sales` directory. The last creates `review/with.toml`, `review/src/main.with` and the rest of the project. Inside `review`, the usual `with build`, `with test` and `with get` commands work on ordinary files.
+The first command creates `sales.with.zip` beside the `sales` directory. The two runs produce two reports and share one compilation. The last command creates `review/with.toml`, `review/src/main.with` and the rest of the project. Inside `review`, the usual `with build`, `with test` and `with get` commands work on ordinary files.
 
 | Member | Purpose |
 |---|---|
@@ -48,13 +49,17 @@ format = 1
 entry = "examples/quarterly.with"
 ```
 
-`entry` is an existing, root-relative With source file. In its absence, direct execution uses `src/main.with` when present. A library can travel without an executable. If a command needs an entry, it names the missing choice and offers `--entry PATH`. The build graph continues to belong to `build.with`. A notebook’s source is always `notebook.with`, and its application owns cell boundaries, outputs and attachments.
+`entry` is an existing, root-relative With source file. An explicit `--entry PATH` overrides the descriptor for that invocation. A project with `build.with` uses the ordinary build graph. Its default executable runs unless the user names a target or selects an entry. An entry selects the executable target built from that source, including its generators, native objects and link settings. An ambiguous or missing match lists the available executable targets. An invocation selects either a target or an entry.
+
+For a project without a recipe, the selected source defaults to `src/main.with`. A library can travel without an executable. If a run needs an entry, it names the missing choice and offers `--entry PATH`. A notebook’s source is always `notebook.with`, and its application owns cell boundaries, outputs and attachments.
 
 ## Packing
 
 ```text
 with pack [DIRECTORY] [-o FILE] [--entry PATH] [--include PATH]... [--list]
 with archive inspect FILE
+with archive diff BEFORE AFTER
+with archive diff --text FILE
 with unpack FILE [-o DIRECTORY]
 ```
 
@@ -75,13 +80,52 @@ The writer sorts paths by UTF-8 bytes, fixes timestamps and ordinary file permis
 **Check and run** use a fresh private project directory for each invocation. Source imports, manifest discovery, project-relative data and package operations resolve from that root. Discovery stops at the root even when a surrounding directory contains its own project. Diagnostics use stable paths such as `sales.with.zip!/src/sales.with:12`. The compiler receives ordinary source paths and uses its existing checker and runtime. An explicit check or run can execute compile-time code. Running a project has the user's normal process privileges.
 
 ```text
-with check FILE [--entry PATH]
-with run FILE [--entry PATH] [-- ARGS...]
+with check [--entry PATH] FILE
+with run [--entry PATH | :target] FILE [--] [ARGS...]
+with FILE [--] [ARGS...]
+with build [:target] FILE
+with test FILE
 ```
 
-For ordinary projects, these commands select the source as above. For a notebook, `with check` checks the entire marked source as a script, and `with notebook run` executes its cells in order. The notebook server keeps a private project directory for the open document. Each application uses the same validated archive reader.
+`with hello.with.zip` and `with run hello.with.zip` use the same file dispatcher, executable selection, dependency checks and cache. Driver options precede the filename. After the filename one optional `--` separates program arguments. The remaining arguments reach the program unchanged, including flags such as `-n` and `--release`. An explicitly named source file keeps the usual file rules (D228). The dispatcher recognizes the ZIP container and validates the descriptor before selecting a consumer. A malformed archive produces an archive diagnostic.
+
+On a miss the launcher builds the selected program and records its executable and required companions in the per-user build store. On a verified hit it runs the cached program with the current project files. Moving or recompressing the archive preserves reuse. An edit to a build input triggers the affected work. Runtime data remains current even when the binary is reused. Each invocation gets a separate working directory. Cached code, build outputs and private working files stay outside the archive.
+
+For an ordinary project `with build` builds the selected target into the caller’s output area. The launcher derives the output directory from the local archive filename and confines all outputs to that directory. `with test` runs the project’s test target when declared and otherwise discovers its package tests. The test process sees the project root and returns the ordinary test status. For a notebook, `with check` checks the entire marked source as a script, and `with notebook run` executes its cells in order. The notebook server keeps a private project directory for the open document. Each application uses the same validated archive reader.
 
 The original archive stays unchanged during a direct run. A relative write such as `reports/summary.txt` lands in the private project directory. At exit the launcher compares project files with the original member list and digests. It cleans up an unchanged project. If the application created, changed or removed project files, the launcher preserves the working directory and prints its path, including after a failed run. Toolchain scratch files use a separate location. The program’s exit status is preserved. For continuing work, unpacking first gives the user a named, durable directory.
+
+## Editing and review
+
+Opening a project for editing presents its members as a working tree. The shared archive service owns the validated base revision, member reads, pending changes and atomic save. A revision identifies the archive opened at that location. The service accepts a single transaction containing creates, writes, renames and deletes, validates the resulting tree and commits it against the expected revision. A successful save returns the new revision. An external replacement, failed write or cancellation preserves the pending edits and offers reload or Save As. Two editors opening the same project can therefore detect competing writes.
+
+The service preserves untouched member bytes, including binary assets, unknown project files and the lockfile. A save keeps the project’s membership plus explicit edits. Packing defaults only apply when creating a new archive. An explicit project operation such as adding a dependency updates the managed manifest and lock together. Build output, package installations and editor state use private storage.
+
+`with archive diff BEFORE AFTER` validates both projects offline and compares members by root-relative path in UTF-8 byte order. Text changes use unified diffs. Added and deleted files are labelled. A binary change shows the path, byte counts and SHA-256 digests. ZIP timestamps, compression and entry order contribute no differences. Exit status is 0 for equal project contents, 1 for differences and 2 for a comparison error.
+
+`with archive diff --text FILE` emits a deterministic review view for a Git textconv driver. It prints escaped member headings and text with line endings and missing final newlines distinguished, or a binary digest and size. The repository can associate `*.with.zip` with the driver and a developer can register the command locally. Both modes execute zero project code. A pull request changing an archived example includes its member diff so reviewers can read the change even in a browser that shows ZIPs as binary files.
+
+## A flat examples directory
+
+Each example has one entry in `examples/`. A self-contained program remains readable With source, such as `hello.with` or `fizzbuzz.with`. The standalone `idiomatic/idiomatic.with` moves to `idiomatic.with`. A project travels as one `.with.zip` containing its sources, documentation, tests, manifest, lock and required inputs.
+
+```text
+with examples/hello.with
+with examples/ecs.with.zip
+with test examples/ecs.with.zip
+with run examples/channels.with.zip
+```
+
+| Archive | How the example runs |
+|---|---|
+| `channels.with.zip` | `entry = "pipeline.with"` |
+| `ephemerality-and-lowering.with.zip` | `entry = "ephemerality_and_lowering.with"` |
+| `json-parser.with.zip` | `entry = "json.with"` |
+| `ecs.with.zip`, `nebula.with.zip`, `service.with.zip` | Conventional `src/main.with` and package tests. Preserve the service tutorial with the project. |
+| `c-interop.with.zip` | Default executable and test target from `build.with`, including `vendor/tally.c`, its header, contracts and the SQLite dependency |
+| `spiral.with.zip` | Default executable and test target from `build.with`, with the raylib dependency |
+
+Switch the workspace, example inventory and UAT inputs together after the archive commands and review tools pass. Workspace discovery treats each validated project archive as one member. Compare every original project file against its packaged bytes before retiring the directory. Preserve every existing check, executable run, package test and platform scenario, including the independent SQLite and raylib exercises. Run from the archives in place. The examples lane writes its own outputs outside `examples/` and checks that the input archives remain byte-identical.
 
 ## Dependency contract
 
@@ -112,3 +156,5 @@ Writers create a temporary file beside the destination, finish the ZIP directory
 4. Run a program that writes a report, then one that writes and exits unsuccessfully. Check the reported working directories, report bytes, exit statuses and unchanged input archives.
 5. Feed the project and notebook readers the same malformed archives. Cover traversal, links, duplicate paths, case collisions, misleading sizes, CRC failures and truncated writes. Verify cleanup and preservation of existing files.
 6. Open a native notebook, add a dependency and attachment, save, inspect the ZIP with an independent reader and reopen it on a second host. Verify the project files, attachment bytes, source and outputs.
+7. Alternate `with run hello.with.zip` and `with hello.with.zip` with different arguments. Verify two executions, one compilation, identical argument forwarding, fresh runtime assets and correct exit status. Repeat after a rename and after editing a transitive import.
+8. Run the flat examples inventory and compare its program, test and UAT coverage with the directory inventory. Exercise each nonstandard entry and both build recipes. Diff a single source edit, a binary edit, a repack and a malformed archive. Check both review modes and their diagnostics.

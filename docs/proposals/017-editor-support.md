@@ -2,6 +2,47 @@
 
 **Proposal for v0.17.0.** With ships one language server and first-party integrations for eight editor families. The compiler owns language analysis. Editors provide their native controls, and the With kernel runs interactive code.
 
+## Editing a portable project in place
+
+Opening `ecs.with.zip` in VS Code opens a project tree rooted at the archive. Selecting a member opens a normal source or asset editor. The user can browse, create, rename, move and delete members, follow definitions across modules, change a dependency, run a test and save the project in place. The same operations are available from **Open With Project Archive** in an editor's command palette or native equivalent.
+
+```text
+ecs.with.zip
+    README.md
+    with.toml
+    .with/lock.json
+    src/
+        main.with
+        components.with
+        systems.with
+        world.with
+    test/
+        ecs_test.with
+```
+
+### Editor, language server and compiler
+
+| Owner | Contract |
+|---|---|
+| Shared archive service | Validates the archive, reads members on demand, tracks the base revision and pending changes, supplies immutable snapshots and commits member changes atomically. |
+| Editor integration | Provides the tree, ordinary buffers, dirty indicators, file operations, save commands and conflict dialogs. VS Code exposes the tree through a filesystem provider. |
+| `with lsp` | Analyzes each project with its own manifest, lock, imports and unsaved buffers. Resolves definitions, references, workspace symbols, diagnostics, formatting, code actions and rename edits across members. |
+| Toolchain and debugger | Build, test, run and debug the selected snapshot. Map diagnostics, breakpoints and stack frames to the corresponding member and source revision. |
+
+The editor registers a workspace root with an opaque open-project ID. A member URI has the form `with-archive://PROJECT/src/main.with`. Path components use UTF-8 percent encoding. The service resolves the ID to a validated project, checks decoded paths and rejects escaping names. Two archives named `ecs.with.zip` in different folders have independent roots. The same open archive reached through an alias activates its existing workspace.
+
+Clients supporting virtual files send ordinary LSP document changes and workspace edits against the member URIs. Clients requiring local paths use a private working tree managed by the same service. The integration maps file events and source locations both ways and commits through the same save operation. The user sees archive member paths throughout. Saving and reopening through either client yields the same project.
+
+### Editing and execution
+
+Opening and indexing read project data and execute zero project code. The client keeps unsaved changes above the last saved revision. Completion, diagnostics and navigation see those changes across files. A rename affecting several modules is one workspace edit with a preview and one undo operation. File moves refresh import resolution. Manifest and lock changes refresh dependency analysis.
+
+**Save** commits the selected member and all changes belonging to the same workspace edit. Other unsaved buffers remain dirty. **Save All** commits the pending project changes in one archive replacement. **Save As** writes a separate complete project. Removing or moving a selected entry requires resolving its descriptor as part of the same edit. Saving ordinary source is possible while it has compile errors.
+
+An external change refreshes a clean workspace. A dirty workspace preserves the edits and offers **Compare**, **Reload** or **Save As**. Compare shows member differences against the base revision. Reload confirms discarding pending work. A failed save keeps dirty buffers available for retry. Closing the last view of a dirty project offers Save, Discard and Cancel.
+
+**Build**, **Run**, **Test** and **Debug** take a snapshot of the current project including unsaved buffers. A pending edit can therefore be tested before saving. Changes made while a command runs apply to the next invocation. A diagnostic for an older revision opens the submitted text. Interactive cells in a member use that project’s session. A package operation updates the project manifest and lock as one editable change. Program-created files remain in the execution workspace with a visible path and an explicit action to add chosen files to the archive.
+
 ## Interactive cells in ordinary With source
 
 Opening a `.with` file containing `// %%` in VS Code should feel like opening a Python file containing `# %%`. The file stays in the source editor. The first run opens the Interactive Window beside it and starts a With session. No notebook conversion, Python environment or separate server setup is required.
@@ -95,3 +136,5 @@ Notebook highlighting uses the With grammar in VS Code, a CodeMirror language ex
 3. **Notebook parity.** Run the same cells in `.ipynb` and `.wnb`. Check identical With results, Markdown rendering, a rich display, interrupt and recovery, and a diagnostic that navigates to the correct source after an edit.
    Verify a duplicate declaration diagnostic before save, successful individual submissions and a refused clean run. Remove the duplicate and check that the diagnostic clears. Verify a command in source links to Command Input while the same Jupyter cell reaches the kernel unchanged.
 4. **Real-editor matrix.** Each published client opens a file, reports a diagnostic, completes, navigates to a definition, renames and formats. Every client with interactive execution also runs the cell acceptance cases through its native controls. Record results per feature and editor, including any host limitation. A server test alone cannot establish that an editor command works.
+5. **Portable projects.** Open two same-named archives in separate folders. Change an imported type in an unsaved buffer and verify diagnostics only in its project. Rename it across modules, create and move a test, run the dirty snapshot and verify that disk bytes stay unchanged. Save All, reopen and run the archive from the CLI. Verify the lock, untouched binary assets, source mappings and cached executable after a rename. Repeat with the private working tree adapter.
+6. **Save conflicts.** Open the same archive in two processes, save from one and attempt a stale save from the other. Exercise Compare and Save As. Fail a write partway through and confirm that the original archive and pending edits survive. Check that opening a project with a build recipe never runs the recipe.
