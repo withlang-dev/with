@@ -1,5 +1,5 @@
 //! expect-stdout: 21 2
-//! expect-stdout: 21 4
+//! expect-stdout: 23 4
 
 var calls: i32 = 0
 

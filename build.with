@@ -4955,18 +4955,21 @@ pub fn build(ctx: BuildCtx) -> Build:
     behavior_tests = behavior_tests.arg("compiler=" ++ release_compiler_bin("with"))
     behavior_tests = behavior_tests.dep("build")
     out = out.add_target(behavior_tests)
-    for name in ["object-pairs", "object-pairs-full"]:
+    for name in ["evaluator-agreement", "object-pairs", "object-pairs-full"]:
         let dir = "out/" ++ name
         var foundation = test_lane(.Action, name, "").output(dir).timeout(7200000)
         foundation.action = run_foundation_action
         foundation = foundation.input(release_compiler_bin("with")).input("test/behavior").dep("build")
         foundation = foundation.write_scope(dir)
-        foundation = foundation.arg("--object-pairs")
-        if name == "object-pairs-full":
-            foundation = foundation.arg("test/behavior")
+        if name == "evaluator-agreement":
+            foundation = foundation.input("test/foundations/agreement.tsv").arg("--agreement").arg("test/behavior")
         else:
-            for sample in "arithmetic float_unsigned_cast generic_method_mono dyn_ref_param_autoref_drops drop_enum_match d284_shape_materialized enum_generic_payload_layout comptime_enum_ops hashmap_remove_option closure_capture d189_tuple_await_any_arity 2119_c_record_by_value_export d284_shape_modules".split(" "):
-                foundation = foundation.arg("test/behavior/behav_" ++ sample ++ ".with")
+            foundation = foundation.arg("--object-pairs")
+            if name == "object-pairs-full":
+                foundation = foundation.arg("test/behavior")
+            else:
+                for sample in "arithmetic float_unsigned_cast generic_method_mono dyn_ref_param_autoref_drops drop_enum_match d284_shape_materialized enum_generic_payload_layout comptime_enum_ops hashmap_remove_option closure_capture d189_tuple_await_any_arity 2119_c_record_by_value_export d284_shape_modules".split(" "):
+                    foundation = foundation.arg("test/behavior/behav_" ++ sample ++ ".with")
         out = out.add_target(foundation)
     // #3095: the runtime's own fixtures, programs that import rt.* (Resolve.with
     // admits test/runtime/ as the toolchain's), for allocator and str
@@ -5726,6 +5729,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // immediately after `build` (internals-tests also pulls compiler-bundle).
     tests = tests.dep("behavior-tests")
     tests = tests.dep("object-pairs")
+    tests = tests.dep("evaluator-agreement")
     if test_full: tests = tests.dep("object-pairs-full")
     tests = tests.dep("native-compile-error-tests")
     tests = tests.dep("internals-tests")

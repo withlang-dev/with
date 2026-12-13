@@ -565,9 +565,7 @@ fn comptime_values_equal(lhs: &ComptimeValue, rhs: &ComptimeValue, extras: &List
     if lhs.kind == ComptimeValueKind.CV_VOID:
         return true
     if lhs.kind == ComptimeValueKind.CV_INT or lhs.kind == ComptimeValueKind.CV_BOOL:
-        if lhs.data0 == rhs.data0:
-            return true
-        return false
+        return lhs.data0 == rhs.data0 and lhs.data1 == rhs.data1
     if lhs.kind == ComptimeValueKind.CV_FLOAT:
         if lhs.real == rhs.real:
             return true

@@ -5455,6 +5455,18 @@ impl Sema:
             out = push_drop_glue_bodies(out, a)
         out
 
+    // The signature of this type's own destructor, shared by the drop
+    // graph and the evaluator. Generic impls need their concrete body.
+    mut fn own_drop_signature(tid: i32) -> i32:
+        if tid <= 0: return -1
+        let t = resolve_alias(tid as TypeId)
+        // A bounded impl may only match once its arguments are concrete.
+        // Use the same matcher as register_generic_drop_specializations.
+        if get_type_kind(t) == TypeKind.TY_GENERIC_INST:
+            return ensure_generic_drop_specialization(t as i32)
+        if not type_has_drop_impl(tid): return -1
+        lookup_method_sig(method_owner_symbol_for_type(t as i32), pool_lookup_symbol("drop"))
+
     // The Drop impl bodies the drop of `tid` runs: the type's own `drop`
     // (each specialization of a generic impl's), then its elements', fields'
     // and payloads' — the walk type_carries_user_drop makes.
@@ -5471,12 +5483,8 @@ impl Sema:
                 continue
             seen.insert(t, 1)
             let tk = get_type_kind(t as TypeId)
-            if type_has_drop_impl(t):
-                // A generic type's drop is its impl specialized for the
-                // type, checked here if MIR lowering has not demanded it yet.
-                let sig = if tk == TypeKind.TY_GENERIC_INST: ensure_generic_drop_specialization(t) else: lookup_method_sig(method_owner_symbol_for_type(t), pool_lookup_symbol("drop"))
-                if sig >= 0:
-                    out.push(sig)
+            let sig = own_drop_signature(t)
+            if sig >= 0: out.push(sig)
             if tk == TypeKind.TY_GENERIC_INST:
                 for ai in 0..get_generic_inst_arg_count(t):
                     work.push(resolve_alias(get_generic_inst_arg(t, ai) as TypeId) as i32)

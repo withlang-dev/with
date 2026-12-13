@@ -33,6 +33,8 @@ use BuildGraphTests
 use InitTemplates
 use BuildGraphRuntime
 use TestObjectPairs
+use TestAgreement
+use std.collections.HashMap
 use BuildGraphCache
 use compiler.ClangDriver
 use compiler.LldDriver
@@ -175,16 +177,11 @@ type TestDirectives {
     directive_error: str,
     extra_args: str,
     known_issue: str,
+    evaluator_exclusion: str,
     // `//! env: NAME=VALUE` pairs, set for the test's compile+run and
     // restored after (the harness compiles in-process, so env-gated
     // compiler modes like WITH_CODEGEN_UNITS are testable per file).
     env_pairs: List[str],
-}
-
-type TestRunResult {
-    rc: i32,
-    stdout: str,
-    stderr: str,
 }
 
 type BenchDiscovery {
@@ -216,6 +213,7 @@ fn empty_test_directives -> TestDirectives:
         directive_error: "",
         extra_args: "",
         known_issue: "",
+        evaluator_exclusion: "",
         env_pairs: [],
     }
 
@@ -296,7 +294,7 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
 // Every flag the driver reads, for any command (#2198). A flag is known by
 // its name, the part before any `=`.
 fn cli_known_flags() -> List[str]:
-    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
+    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
 // The first argument that looks like a flag and names none the driver
 // knows, or "". A flag's value (`-o out`, `--target x`) is skipped.
@@ -4896,7 +4894,7 @@ fn test_arch_matches(required: &str, host: &str) -> bool:
     if test_arch_is_x86_64(required): return test_arch_is_x86_64(host)
     required == host
 
-fn parse_test_directives_for_target(target: &str) -> TestDirectives:
+fn parse_test_directives_for_target(target: &str, inventory: bool = false) -> TestDirectives:
     let result = empty_test_directives()
     let text = with_fs_read_file(target)
     if text.len() == 0:
@@ -4922,6 +4920,7 @@ fn parse_test_directives_for_target(target: &str) -> TestDirectives:
     let skip_on_prefix = "//! skip-on: "
     let only_on_prefix = "//! only-on: "
     let known_issue_prefix = "//! known-issue: "
+    let exclusion_prefix = "//! evaluator-exclusion: "
     var unknown_line = ""
     var unknown_line_no: i32 = 0
     var start = 0
@@ -4995,7 +4994,7 @@ fn parse_test_directives_for_target(target: &str) -> TestDirectives:
                 if gate_reason.len() == 0:
                     result.directive_error = "skip-on " ++ gate_value ++ ": missing reason"
                     return result
-                if gate_m == 1:
+                if gate_m == 1 and not inventory:
                     result.skip = true
                     result.skip_reason = gate_reason
                     return result
@@ -5008,7 +5007,7 @@ fn parse_test_directives_for_target(target: &str) -> TestDirectives:
                 if only_m < 0:
                     result.directive_error = "only-on: unknown platform value '" ++ only_value ++ "' (expected windows|linux|darwin, aarch64|x86_64, or an os-arch pair)"
                     return result
-                if only_m == 0:
+                if only_m == 0 and not inventory:
                     result.skip = true
                     result.skip_reason = "only-on " ++ only_value
                     return result
@@ -5020,6 +5019,13 @@ fn parse_test_directives_for_target(target: &str) -> TestDirectives:
                 result.check_only = true
             else if line.starts_with(known_issue_prefix):
                 result.known_issue = line.slice(known_issue_prefix.len(), line.len())
+            else if line.starts_with("//! evaluator-exclusion:"):
+                let reason = line.slice(exclusion_prefix.len() - 1, line.len()).trim()
+                let sep = reason.find(": ")
+                if sep <= 0 or sep + 2 >= reason.len() or result.evaluator_exclusion.len() > 0:
+                    result.directive_error = "expected one //! evaluator-exclusion: capability: reason"
+                    return result
+                result.evaluator_exclusion = reason
             else if line.starts_with("//! expect-debug-alloc: ") or line.starts_with("//! debug-alloc-filter: "):
                 // tools/debug_drop.with's directives (the debug-alloc lane).
                 {}
@@ -5058,6 +5064,7 @@ fn test_header_error(unknown_line: &str, line_no: i32, directives: &TestDirectiv
     ""
 
 fn test_directives_present(d: &TestDirectives) -> bool:
+    if d.evaluator_exclusion.len() > 0: return true
     d.expect_stdout.len() > 0 or d.expect_stdout_contains.len() > 0 or d.expect_stderr.len() > 0 or d.has_expect_exit or d.expect_check_stdout.len() > 0 or d.expect_check_stdout_not.len() > 0 or d.expect_check_fail.len() > 0 or d.expect_check_fail_not.len() > 0 or d.expect_build_fail.len() > 0 or d.expect_build_stderr.len() > 0 or d.expect_build_stderr_not.len() > 0 or d.check_only or d.extra_args.len() > 0 or d.env_pairs.len() > 0 or d.known_issue.len() > 0
 
 fn nr_of_offset(text: &str, offset: i32):
@@ -5067,6 +5074,7 @@ fn nr_of_offset(text: &str, offset: i32):
     n
 
 fn test_directive_line_is_known(line: &str) -> bool:
+    if line.starts_with("//! evaluator-exclusion:"): return true
     let prefixes = ["//! expect-stdout: ", "//! expect-stdout-contains: ", "//! expect-stderr: ", "//! expect-exit: ", "//! expect-check-stdout: ", "//! expect-check-stdout-not: ", "//! expect-check-fail: ", "//! expect-check-fail-not: ", "//! expect-error: ", "//! expect-build-fail: ", "//! expect-build-stderr: ", "//! expect-build-stderr-not: ", "//! args: ", "//! env: ", "//! skip: ", "//! skip-on: ", "//! only-on: ", "//! known-issue: "]
     for p in prefixes:
         if line.starts_with(p): return true
@@ -5360,10 +5368,11 @@ fn run_test_process(bin_path: &str, test_name: &str, quiet: bool) -> TestRunResu
     let _remove_old_stderr = build_graph_rt_remove_file(err_path)
     let old_filter = build_graph_rt_getenv("WITH_TEST_FILTER") ++ ""
     let old_short = build_graph_rt_getenv("WITH_TEST_SHORT") ++ ""
-    if test_name.len() > 0:
+    let controlled = cli_has_flag(with_arg_count(), "--agreement")
+    if test_name.len() > 0 or controlled:
         let _set_filter = build_graph_rt_setenv("WITH_TEST_FILTER", test_name)
-    if quiet:
-        let _set_short = build_graph_rt_setenv("WITH_TEST_SHORT", "1")
+    if quiet or controlled:
+        let _set_short = build_graph_rt_setenv("WITH_TEST_SHORT", if quiet: "1" else: "")
     // A test that drives a compiler (test/behavior/lib/pre_d_build_runner.with)
     // drives the one under test: this one. Before, it guessed a binary under
     // out/ and, in a tree that had built only stage1, ran a path that did not
@@ -5380,10 +5389,17 @@ fn run_test_process(bin_path: &str, test_name: &str, quiet: bool) -> TestRunResu
         argv = wasm_program_exec_argv(bin_path)
     else:
         argv = build_graph_argv_append(argv, bin_path)
-    let rc = with_exec_argv_capture(argv, out_path, err_path, TEST_HANG_GUARD_MS)
-    if test_name.len() > 0:
+    var rc: i32 = -1
+    if controlled:
+        let input = out_path ++ ".stdin"
+        if with_fs_write_file(input, "") == 0:
+            rc = with_exec_argv_capture_input(argv, out_path, err_path, TEST_HANG_GUARD_MS, input)
+            with_fs_remove_file(input)
+    else:
+        rc = with_exec_argv_capture(argv, out_path, err_path, TEST_HANG_GUARD_MS)
+    if test_name.len() > 0 or controlled:
         let _restore_filter = build_graph_rt_setenv("WITH_TEST_FILTER", old_filter)
-    if quiet:
+    if quiet or controlled:
         let _restore_short = build_graph_rt_setenv("WITH_TEST_SHORT", old_short)
     let _restore_compiler = build_graph_rt_setenv("WITH_TEST_COMPILER", old_compiler)
     let out_text = with_fs_read_file(out_path)
@@ -5506,8 +5522,90 @@ fn validate_test_run(result: &TestRunResult, directives: &TestDirectives, target
         return false
     true
 
+fn test_eval_worker(target: &str, selected: &str, quiet: bool, bin_path: &str) -> TestRunResult:
+    let dir = test_capture_dir(target, "evaluator")
+    let _mkdir = with_fs_mkdir_p(dir)
+    var argv = build_graph_argv_append("", test_running_compiler_path())
+    argv = build_graph_argv_append(argv, "test")
+    argv = build_graph_argv_append(argv, "--eval-case")
+    argv = build_graph_argv_append(argv, "--test-argv0=" ++ bin_path)
+    argv = build_graph_argv_append(argv, "--filter=" ++ selected)
+    if quiet: argv = build_graph_argv_append(argv, "--quiet")
+    for arg in test_command_pass_through_args(with_arg_count()):
+        if arg != "--agreement" and arg != "--quiet": argv = build_graph_argv_append(argv, arg)
+    argv = build_graph_argv_append(argv, target)
+    let rc = with_exec_argv_capture(argv, dir ++ "/out", dir ++ "/err", TEST_HANG_GUARD_MS)
+    let output = with_fs_read_file(dir ++ "/out")
+    let errors = with_fs_read_file(dir ++ "/err")
+    let _out = with_fs_remove_file(dir ++ "/out")
+    let _err = with_fs_remove_file(dir ++ "/err")
+    let _dir = with_fs_remove_dir(dir)
+    TestRunResult { rc, stdout: output, stderr: errors }
+
+fn test_agreement_failure(reason: &str, native: &TestRunResult, target: &str, selected: &str, d: &TestDirectives, other: &str) -> bool:
+    let host = target_spec_os() ++ "-" ++ target_spec_arch()
+    emit_test_stage_error(f"{reason} on {host}", target, "agreement", selected)
+    let expected = if d.has_expect_exit: d.expect_exit else: 0
+    with_eprint(f"expected exit {expected}")
+    for line in d.expect_stdout: with_eprint("expected stdout line: " ++ line)
+    for part in d.expect_stdout_contains: with_eprint("expected stdout fragment: " ++ part)
+    for part in d.expect_stderr: with_eprint("expected stderr fragment: " ++ part)
+    let panicked = test_has_panic(native)
+    with_eprint(f"native status={native.rc} panic={panicked} stdout=[{native.stdout}] stderr=[{native.stderr}]")
+    with_eprint(other)
+    var replay = test_running_compiler_path() ++ " test --agreement " ++ target
+    if selected.len() > 0: replay = replay ++ " --filter=" ++ selected
+    var skip_value = false
+    for arg in test_command_pass_through_args(with_arg_count()):
+        if skip_value:
+            skip_value = false
+            continue
+        if arg == "--filter":
+            skip_value = true
+            continue
+        if arg != "--agreement" and not arg.starts_with("--filter="): replay = replay ++ " " ++ arg
+    with_eprint("reproduce: " ++ replay)
+    false
+
+fn test_agreement(native: &TestRunResult, worker: &TestRunResult, target: &str, selected: &str, directives: &TestDirectives) -> bool:
+    let native_ok = validate_test_run(native, directives, target, selected)
+    let line = worker.stdout.find("\n")
+    let failure = test_worker_failure(worker)
+    if failure.len() > 0:
+        return test_agreement_failure(failure, native, target, selected, directives, worker.stderr)
+    let header = worker.stdout.slice(0, line).split(" ")
+    if header.len() != 5 or header[0] != "WITH-CASE-1" or (header[1] != "exit" and header[1] != "panic"):
+        return test_agreement_failure("invalid evaluator response", native, target, selected, directives, worker.stdout)
+    let kind = header[1]
+    let rc = test_parse_i32(header[2])
+    let n = test_parse_i32(header[3])
+    let m = test_parse_i32(header[4])
+    let body = worker.stdout.slice(line + 1, worker.stdout.len())
+    if n < 0 or m < 0 or n as i64 + m as i64 != body.len() or worker.stdout.slice(0, line) != f"WITH-CASE-1 {kind} {rc} {n} {m}":
+        return test_agreement_failure("invalid evaluator result lengths", native, target, selected, directives, worker.stdout)
+    let observed = TestRunResult { rc, stdout: body.slice(0, n), stderr: body.slice(n, body.len()) }
+    let eval_ok = validate_test_run(observed, directives, target, selected)
+    let panicked = test_has_panic(native)
+    let difference = test_first_difference(native, observed, kind, native_ok, eval_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0)
+    if difference.len() == 0:
+        if native.stdout != observed.stdout or native.stderr != observed.stderr:
+            with_eprint(f"agreement {target} {selected}: checked {directives.expect_stdout_contains.len()} stdout and {directives.expect_stderr.len()} stderr fragments, panic={panicked}")
+        return true
+    test_agreement_failure(difference, native, target, selected, directives, f"evaluator {kind} status={rc} stdout=[{observed.stdout}] stderr=[{observed.stderr}]")
+
 fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet: bool, directives: &TestDirectives) -> i32:
     let result = run_test_process(bin_path, test_name, quiet)
+    if cli_has_flag(with_arg_count(), "--agreement"):
+        let header = parse_test_directives_for_target(target)
+        if header.evaluator_exclusion.len() > 0:
+            emit_test_stage_error("exclusion requires inventory review: " ++ header.evaluator_exclusion, target, "agreement", test_name)
+            return 1
+        let worker = test_eval_worker(target, test_name, quiet, bin_path)
+        let verdict = test_agreement(result, worker, target, test_name, directives)
+        if quiet:
+            let selector = if test_name.len() > 0: test_name ++ "" else: "*"
+            with_println_str((if verdict: "pass " else: "fail ") ++ selector)
+        return (not verdict) as i32
     if validate_test_run(result, directives, target, test_name):
         return 0
     // Quiet spares the log a passing test's output. A failing test's output
@@ -5533,6 +5631,8 @@ fn run_test_file_with_build_settings(target: &str, opt_level: i32, no_std: bool,
     if directives.skip or directives.directive_error.len() > 0:
         return run_test_directive_command(target, directives, quiet)
     let known_issue = move directives.known_issue
+    if cli_has_flag(with_arg_count(), "--agreement") or cli_has_flag(with_arg_count(), "--eval-case"):
+        return run_test_file_with_build_settings_inner(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter, include_paths, defines, link_libs, link_search_paths, link_rpaths)
     if known_issue.len() == 0:
         return run_test_file_with_build_settings_inner(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter, include_paths, defines, link_libs, link_search_paths, link_rpaths)
     let rc = run_test_file_with_build_settings_inner(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter, include_paths, defines, link_libs, link_search_paths, link_rpaths)
@@ -5628,7 +5728,7 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
     let effective_runtime_available = runtime_available and not test_extra_arg_present(directives.extra_args, "--no-runtime") and not test_extra_arg_present(directives.extra_args, "--freestanding")
     let effective_alloc_mode = alloc_mode or test_extra_arg_present(directives.extra_args, "--alloc")
     let effective_prelude_mode = test_effective_prelude_mode(prelude_mode, directives.extra_args)
-    let comp = Compilation.init()
+    var comp = Compilation.init()
     comp.configure(effective_opt_level, effective_no_std, effective_alloc_mode, effective_runtime_available)
     comp.set_prelude_mode(effective_prelude_mode)
     let effective_overflow_mode = test_effective_overflow_mode(directives.extra_args)
@@ -5641,6 +5741,22 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
     comp.set_link_bundles(driver_link_bundle_args(with_arg_count()))
     let synthetic_source = maybe_synthesize_test_source(target)
     comp.set_link_paths(link_search_paths, link_rpaths)
+    if cli_has_flag(with_arg_count(), "--eval-case"):
+        let source = if synthetic_source.len() > 0: synthetic_source ++ "" else: with_fs_read_file(target)
+        let tree = comp.compile_entry_source_text(target, source)
+        if tree.decl_count() == 0 or comp.has_errors():
+            emit_test_stage_error("evaluator compilation failed", target, "agreement", filter)
+            return 1
+        let sema = comp.zcu.take_last_sema()
+        let entry = sema.pool_lookup_symbol("main")
+        if entry == 0:
+            emit_test_stage_error("missing evaluator entry", target, "agreement", filter)
+            return 1
+        let argv0 = cli_value_or_prefix(with_arg_count(), "--test-argv0", "--test-argv0=")
+        let inputs = ["WITH_TEST_COMPILER=" ++ test_running_compiler_path()]
+        for pair in directives.env_pairs: inputs.push(pair ++ "")
+        let ok = unsafe { comptime_eval_test(&raw mut sema as *mut Sema, sema.ast, sema.pool, entry, inputs, filter, quiet, argv0) }
+        return (not ok) as i32
     let test_bin_path = test_unique_binary_path(target)
     var bin_path = ""
     if synthetic_source.len() > 0:
@@ -5727,6 +5843,137 @@ fn test_command_collect_targets(argc: i32) -> List[str]:
 fn test_is_compiler_contract(d: &TestDirectives) -> bool:
     d.check_only or d.expect_check_fail.len() > 0 or d.expect_check_stdout.len() > 0 or d.expect_check_stdout_not.len() > 0 or d.expect_build_fail.len() > 0 or d.expect_build_stderr.len() > 0 or d.expect_build_stderr_not.len() > 0
 
+// One portable review inventory. The path and selector identify the run,
+// and the platform predicates identify exactly which targets it covers.
+// A rename, changed gate or new exclusion cannot borrow another case's pass.
+fn test_inventory_keys(path: &str, d: &TestDirectives) -> List[str]:
+    let text = with_fs_read_file(path)
+    var gates = ""
+    for line in text.split("\n"):
+        if line.starts_with("//! only-on:") or line.starts_with("//! skip"):
+            gates = gates ++ "\t" ++ line.trim()
+    let discovery = discover_test_functions(text)
+    let named = discovery.parse_ok and not discovery.has_main and discovery.test_names.len() > 0 and not test_directives_have_run_expectations(d)
+    let rel = build_cache_project_relative(test_command_root(), path)
+    let keys = []
+    if named:
+        for name in discovery.test_names: keys.push(rel ++ "\t" ++ name ++ gates)
+    else:
+        keys.push(rel ++ "\t*" ++ gates)
+    keys
+
+fn test_inventory_status_valid(status: &str) -> bool:
+    if status == "evaluator": return true
+    if not status.starts_with("excluded: "): return false
+    let reason = status.slice(10, status.len()).trim()
+    let sep = reason.find(": ")
+    sep > 0 and sep + 2 < reason.len()
+
+fn test_inventory_last_tab(row: &str) -> i64:
+    var pos: i64 = -1
+    var i: i64 = 0
+    while i < row.len():
+        if row[i] == 9u8: pos = i
+        i = i + 1
+    pos
+
+fn test_agreement_suite(dir: &str, listing: bool) -> i32:
+    let root = test_command_root()
+    let files = build_graph_test_target_files(root, dir ++ "/*.with")
+    if files.len() == 0:
+        with_eprint("empty agreement suite: " ++ dir)
+        return 1
+    let reviewed = with_fs_read_file("test/foundations/agreement.tsv")
+    let prior_status: HashMap[str, str] = [:]
+    let prior_rows = []
+    var failed = false
+    if not listing:
+        for row in reviewed.split("\n"):
+            if row.len() == 0: continue
+            let tab = test_inventory_last_tab(row)
+            if tab <= 0:
+                with_eprint("invalid agreement inventory row: " ++ row)
+                failed = true
+                continue
+            let key = row.slice(0, tab)
+            let status = row.slice(tab + 1, row.len())
+            if not test_inventory_status_valid(status):
+                with_eprint("invalid agreement inventory status: " ++ row)
+                failed = true
+                continue
+            if prior_status.contains(key):
+                with_eprint("duplicate agreement inventory key: " ++ key)
+                failed = true
+                continue
+            prior_status.insert(key ++ "", status ++ "")
+            prior_rows.push(row ++ "")
+    let seen: HashMap[str, i32] = [:]
+    let eligible = []
+    let selectors = []
+    var restricted = 0
+    var compiler_only = 0
+    var excluded = 0
+    var runnable = 0
+    for path in files:
+        let d = parse_test_directives_for_target(path, true)
+        if d.directive_error.len() > 0 or (d.skip and d.skip_reason.len() == 0):
+            with_eprint(path ++ ": invalid directives " ++ d.directive_error)
+            failed = true
+            continue
+        if test_is_compiler_contract(d):
+            compiler_only = compiler_only + 1
+            continue
+        let keys = test_inventory_keys(path, d)
+        var file_excluded = 0
+        for key in keys:
+            let suffix = if d.evaluator_exclusion.len() > 0: "excluded: " ++ d.evaluator_exclusion else: "evaluator"
+            if listing: with_println_str(key ++ "\t" ++ suffix)
+            if seen.contains(key):
+                with_eprint("duplicate case: " ++ key)
+                failed = true
+            seen.insert(key ++ "", 1)
+            if not listing:
+                let reviewed_status = prior_status.get(key).unwrap_or("")
+                if d.evaluator_exclusion.len() > 0:
+                    if reviewed_status != suffix:
+                        with_eprint("new unsupported case: " ++ key ++ "\t" ++ suffix)
+                        failed = true
+                    file_excluded = file_excluded + 1
+                else if reviewed_status.starts_with("excluded: "):
+                    file_excluded = file_excluded + 1
+        if parse_test_directives_for_target(path).skip:
+            restricted = restricted + keys.len()
+            continue
+        runnable = runnable + keys.len()
+        if file_excluded == keys.len():
+            excluded = excluded + file_excluded
+            continue
+        if file_excluded > 0:
+            with_eprint("partial-file evaluator exclusion is unsupported: " ++ path)
+            failed = true
+            continue
+        eligible.push(path ++ "")
+        var names = ""
+        for key in keys:
+            if names.len() > 0: names = names ++ "\n"
+            names = names ++ key.split("\t")[1]
+        selectors.push(names)
+    if listing: return failed as i32
+    for row in prior_rows:
+        let tab = test_inventory_last_tab(row)
+        let key = row.slice(0, tab)
+        if not seen.contains(key):
+            with_eprint("lost agreement case: " ++ row)
+            failed = true
+    with_eprint(f"agreement {target_spec_os()}-{target_spec_arch()}: {files.len()} files, {compiler_only} compiler-only, {restricted} restricted, {runnable} runnable, {excluded} reviewed exclusions")
+    if failed or eligible.len() == 0: return 1
+    let lane = empty_build_graph_target()
+    lane.name = "evaluator-agreement"
+    lane.args = ["--agreement"]
+    let compiler = test_running_compiler_path()
+    test_pool_prewarm_caches(root, lane, compiler, eligible)
+    build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+
 fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool) -> i32:
     let verbose = cli_test_verbose(argc)
     var quiet = cli_test_quiet(argc)
@@ -5735,10 +5982,19 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
     let keep_binary = cli_test_keep_binary(argc)
     let filter = cli_test_filter(argc)
     let targets = test_command_collect_targets(argc)
+    let inventory = cli_has_flag(argc, "--agreement-inventory")
+    let agreement = cli_has_flag(argc, "--agreement")
+    let worker = cli_has_flag(argc, "--eval-case")
     let objects = cli_has_flag(argc, "--object-pairs")
-    if objects and (targets.len() == 0 or cli_has_flag(argc, "--validate-only")):
-        with_eprint("expected test files and one execution mode")
-        return 1
+    if agreement or worker or objects or inventory:
+        if targets.len() == 0 or (worker and (targets.len() != 1 or test_target_is_directory(targets[0]))) or cli_has_flag(argc, "--validate-only") or (agreement as i32 + worker as i32 + objects as i32 + inventory as i32) != 1:
+            with_eprint("expected test files and one execution mode")
+            return 1
+    if inventory or (cli_has_flag(argc, "--agreement") and targets.len() == 1 and test_target_is_directory(targets[0])):
+        if targets.len() != 1 or filter.len() != 0 or not test_target_is_directory(targets[0]):
+            with_eprint("agreement inventory requires one unfiltered directory")
+            return 1
+        return test_agreement_suite(targets[0], inventory)
     if targets.len() == 0:
         let build_options = build_command_options_default()
         build_options.opt_level = opt_level
@@ -5781,7 +6037,8 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
         return 1
     if files.len() > 1:
         let lane = empty_build_graph_target()
-        lane.name = if objects: "object-pairs" else: "with-test"
+        lane.name = "with-test"
+        if cli_has_flag(argc, "--object-pairs"): lane.name = "object-pairs"
         lane.args = test_command_pass_through_args(argc)
         let root = test_command_root()
         let compiler = test_running_compiler_path()
@@ -6888,6 +7145,7 @@ fn print_usage:
     with_write("                   Print ownership state across one MIR CFG edge\n")
     with_write("  --validate-all   Run all MIR validators from 'check'\n")
     with_write("  --validate-only  With 'test': run all MIR validators over each test and run none\n")
+    with_write("  --agreement      With 'test': compare native and restricted evaluator results\n")
     with_write("  --object-pairs   With 'test': compare independent repeat and mapped objects\n")
     with_write("  --no-std         Disable standard library support\n")
     with_write("  --no-runtime     Disable the fiber runtime; async constructs are errors\n")
