@@ -13287,21 +13287,9 @@ impl MirBuilder:
             return lower_precondition_form(fn_op, sig_idx, sema.precondition_form_calls.get(node).unwrap(), actual_ret_type_id, 0, arg_exprs_start, arg_exprs_count, node)
 
         let args: List[i32] = []
-        // Use sema-resolved arg order for named-arg and implicit-arg calls
         if sema.has_resolved_call_args(node):
-            let resolved_count = sema.get_resolved_call_arg_count(node)
-            for i in 0..resolved_count:
-                let arg_node = sema.get_resolved_call_arg(node, i)
-                if arg_node < 0:
-                    // Negative value = implicit parameter marker: 0 - bind_sym
-                    args.push(lower_implicit_fill(0 - arg_node, sig_idx, i))
-                else if arg_node != 0:
-                    if sema.resolved_call_arg_is_default(node, i):
-                        args.push(lower_default_call_arg(arg_node, node, sig_idx, callable_fn_tid, i))
-                    else:
-                        args.push(lower_call_arg(arg_node, sig_idx, callable_fn_tid, i, bc_callee_sym))
-                else:
-                    args.push(unit_operand())
+            for operand in lower_resolved_args(node, 0, sig_idx, callable_fn_tid, bc_callee_sym):
+                args.push(operand)
         else:
             for i in 0..arg_exprs_count:
                 let arg_node = ast.get_extra(arg_exprs_start + i)
@@ -13477,6 +13465,32 @@ impl MirBuilder:
             return body.new_operand(OperandKind.OK_COPY, result_place)
         body.new_operand(OperandKind.OK_MOVE, result_place)
 
+    // §3.2a: evaluate the written arguments from left to right. Sema's
+    // resolved array is in parameter order, the order needed at the call.
+    // The receiver or piped argument has already been handled by the caller.
+    mut fn lower_resolved_args(node: i32, offset: i32, sig: i32, callable: i32, callee: i32) -> List[i32]:
+        let count = sema.get_resolved_call_arg_count(node)
+        let operands = []
+        for _ in 0..count: operands.push(-1i32)
+        if ast.kind(node as NodeId) == NodeKind.NK_CALL:
+            let start = ast.get_data1(node as NodeId)
+            for i in 0..ast.get_data2(node as NodeId):
+                let expr = ast.get_extra(start + i)
+                if expr <= 0: continue
+                for pi in 0..count:
+                    if sema.get_resolved_call_arg(node, pi) != expr or sema.resolved_call_arg_is_default(node, pi): continue
+                    operands[pi] = lower_call_arg(expr, sig, callable, offset + pi, callee)
+                    break
+        for pi in 0..count:
+            if operands[pi] >= 0: continue
+            let expr = sema.get_resolved_call_arg(node, pi)
+            let index = offset + pi
+            operands[pi] = if expr < 0: lower_implicit_fill(0 - expr, sig, index)
+                else if expr == 0: unit_operand()
+                else if sema.resolved_call_arg_is_default(node, pi): lower_default_call_arg(expr, node, sig, callable, index)
+                else: lower_call_arg(expr, sig, callable, index, callee)
+        operands
+
     // Like lower_call but takes arg node indices in a List instead of reading from
     // pool.extra. This avoids mutating the shared AstPool (which would trigger
     // List realloc and invalidate other copies' pointers — use-after-free).
@@ -13510,15 +13524,18 @@ impl MirBuilder:
         else if deferred_recv > 0:
             args.push(-1)
             arg_pos = 1
-        let default_offset = if sema.has_resolved_call_args(resolved_node): arg_node_list.len() - sema.get_resolved_call_arg_count(resolved_node) else: 0
-        for i in 0..arg_node_list.len():
+        let resolved = sema.has_resolved_call_args(resolved_node)
+        let prefix = if resolved: arg_node_list.len() - sema.get_resolved_call_arg_count(resolved_node) else: arg_node_list.len()
+        let target = if callable_tid != 0: 0 else: callee_sym
+        for i in 0..prefix:
             let arg_node = arg_node_list[i]
             if arg_node < 0:
                 args.push(lower_implicit_fill(0 - arg_node, sig_idx, (i + arg_pos) as i32))
-            else if i >= default_offset and sema.resolved_call_arg_is_default(resolved_node, (i - default_offset) as i32):
-                args.push(lower_default_call_arg(arg_node, resolved_node, sig_idx, callable_tid, (i + arg_pos) as i32))
             else:
-                args.push(lower_call_arg(arg_node, sig_idx, callable_tid, (i + arg_pos) as i32, if callable_tid != 0: 0 else: callee_sym))
+                args.push(lower_call_arg(arg_node, sig_idx, callable_tid, (i + arg_pos) as i32, target))
+        if resolved:
+            for operand in lower_resolved_args(resolved_node, (prefix + arg_pos) as i32, sig_idx, callable_tid, target):
+                args.push(operand)
         // D172 (§3.2a): a `mut` receiver without an index projection is
         // resolved after the arguments: an argument that replaces a field's
         // contents or frees an owning pointer's pointee has run by then.
