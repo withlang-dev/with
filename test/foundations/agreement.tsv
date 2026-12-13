@@ -168,7 +168,7 @@ test/behavior/behav_1882_c_import_fn_same_signature.with	*	excluded: c-interop: 
 test/behavior/behav_1882_c_import_fn_scoped_to_importer.with	*	evaluator
 test/behavior/behav_1882_c_import_overflow_helpers_beside_bundle.with	*	evaluator
 test/behavior/behav_1884_build_layer_no_home.with	*	excluded: env: reads ambient environment variable
-test/behavior/behav_1884_windows_install_home_unset.with	*	//! only-on: windows	evaluator
+test/behavior/behav_1884_windows_install_home_unset.with	*	//! only-on: windows	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_1885_in_root_store_and_env_replan.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_1899_build_store_serves_any_target.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_1899_build_store_undeclared_read.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
@@ -178,9 +178,9 @@ test/behavior/behav_1904_facade_callback_closure_literal_userdata.with	*	exclude
 test/behavior/behav_1907_hex_spec_own_width.with	*	evaluator
 test/behavior/behav_1915_ar_indexes_coff_objects.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_1915_cimport_mingw_header_shapes.with	*	excluded: raw-memory: requires native memory layout or pointer arithmetic
-test/behavior/behav_1915_read_file_without_a_size.with	*	//! only-on: linux	evaluator
-test/behavior/behav_1915_windows_link_finds_gnu_archive.with	*	//! only-on: windows	evaluator
-test/behavior/behav_1915_windows_program_imports_in_box_dlls.with	*	//! only-on: windows	evaluator
+test/behavior/behav_1915_read_file_without_a_size.with	*	//! only-on: linux	excluded: host-fs: reads /proc/self/stat and writes /tmp
+test/behavior/behav_1915_windows_link_finds_gnu_archive.with	*	//! only-on: windows	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_1915_windows_program_imports_in_box_dlls.with	*	//! only-on: windows	excluded: ffi-runtime: calls UCRT printf and Win32 GetCurrentProcessId
 test/behavior/behav_1915_windows_target_is_gnu.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_1916_process_run_many_args.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_1919_extern_beside_std_fn.with	*	excluded: c-interop: requires C ABI or FFI lowering
@@ -192,8 +192,8 @@ test/behavior/behav_1944_drop_after_field_vacate.with	*	evaluator
 test/behavior/behav_1944_move_into_reference_timing.with	*	evaluator
 test/behavior/behav_1944_nested_tail_move_cleanup.with	*	evaluator
 test/behavior/behav_1951_remove_tree_symlink_trailing_slash.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_1952_windows_walkers_junctions.with	*	//! only-on: windows	evaluator
-test/behavior/behav_1953_panic_location_backslash_path.with	*	//! only-on: windows	evaluator
+test/behavior/behav_1952_windows_walkers_junctions.with	*	//! only-on: windows	excluded: host-fs: creates NTFS junctions via cmd.exe
+test/behavior/behav_1953_panic_location_backslash_path.with	*	//! only-on: windows	excluded: subprocess: spawns compiler subprocess with backslash path
 test/behavior/behav_1954_vecrange_len_is_empty.with	*	evaluator
 test/behavior/behav_1958_option_over_aligned_payload.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
 test/behavior/behav_1964_enum_payload_over_aligned_fields.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
@@ -332,7 +332,7 @@ test/behavior/behav_2759_driver_names_itself_with.with	*	excluded: subprocess: s
 test/behavior/behav_2760_comptime_list_literal_argument.with	*	evaluator
 test/behavior/behav_2772_user_types_named_like_type_params.with	*	evaluator
 test/behavior/behav_2773_os_error_text.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_2773_windows_os_error_text.with	*	//! only-on: windows	evaluator
+test/behavior/behav_2773_windows_os_error_text.with	*	//! only-on: windows	excluded: host-fs: reads Windows filesystem error text
 test/behavior/behav_2774_enum_into_numeric_ref.with	*	evaluator
 test/behavior/behav_2815_c_import_extern_var_beside_module_global.with	*	excluded: c-interop: requires C ABI or FFI lowering
 test/behavior/behav_2815_module_global_beside_c_import_extern_var.with	*	evaluator
@@ -846,7 +846,7 @@ test/behavior/behav_c_import_lends_str_to_const_char.with	*	excluded: ffi-runtim
 test/behavior/behav_c_import_local_anon_union.with	*	evaluator
 test/behavior/behav_c_import_macro_call_constants.with	*	evaluator
 test/behavior/behav_c_import_macro_emission_dependencies.with	*	evaluator
-test/behavior/behav_c_import_macro_naming_a_type_is_skipped.with	*	//! only-on: windows	evaluator
+test/behavior/behav_c_import_macro_naming_a_type_is_skipped.with	*	//! only-on: windows	excluded: ffi-runtime: calls C stdlib abs
 test/behavior/behav_c_import_macro_omission_expression_forms.with	*	evaluator
 test/behavior/behav_c_import_macro_probe_recovery.with	*	evaluator
 test/behavior/behav_c_import_macro_source_lines.with	*	evaluator
@@ -887,7 +887,7 @@ test/behavior/behav_c_import_unary_call_macro_is_untranslated.with	*	evaluator
 test/behavior/behav_c_import_union_layout.with	*	excluded: c-interop: requires C ABI or FFI lowering
 test/behavior/behav_c_import_uppercase_param_suffix_macro.with	*	excluded: c-interop: requires C ABI or FFI lowering
 test/behavior/behav_c_import_vector_types_import.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
-test/behavior/behav_c_import_winsock_gethostname.with	*	//! only-on: windows	evaluator
+test/behavior/behav_c_import_winsock_gethostname.with	*	//! only-on: windows	excluded: ffi-runtime: calls Winsock gethostname and WSAStartup
 test/behavior/behav_c_import_wrapper_beside_module_extern.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_c_import_zero_length_array_tail.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
 test/behavior/behav_c_record_zeroed.with	*	evaluator
@@ -1602,11 +1602,11 @@ test/behavior/behav_fs_list_dir.with	*	excluded: env: reads ambient environment 
 test/behavior/behav_fs_list_files_file_path.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_fs_mkdir_native_separators.with	*	excluded: host-fs: accesses ambient host filesystem
 test/behavior/behav_fs_read_file_io_error.with	*	//! skip-on: windows IoError.Os carries Win32 codes there (#2773); the Windows case is behav_fs_read_file_io_error_windows.with	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_fs_read_file_io_error_windows.with	*	//! only-on: windows	evaluator
+test/behavior/behav_fs_read_file_io_error_windows.with	*	//! only-on: windows	excluded: host-fs: reads Windows filesystem IoError codes
 test/behavior/behav_fs_remove_tree.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_fs_remove_tree_read_only.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_fs_remove_tree_windows_junctions.with	*	//! only-on: windows	evaluator
-test/behavior/behav_fs_windows_unicode_names.with	*	//! only-on: windows	evaluator
+test/behavior/behav_fs_remove_tree_windows_junctions.with	*	//! only-on: windows	excluded: host-fs: creates and removes NTFS junctions via cmd.exe
+test/behavior/behav_fs_windows_unicode_names.with	*	//! only-on: windows	excluded: host-fs: creates and reads UTF-16 host files
 test/behavior/behav_fstring_codegen.with	*	evaluator
 test/behavior/behav_fstring_debug.with	*	evaluator
 test/behavior/behav_fstring_debug_nested.with	*	evaluator
@@ -2165,9 +2165,9 @@ test/behavior/behav_std_encoding_rfc4648_strict.with	*	excluded: bundle-abi: cal
 test/behavior/behav_std_encoding_rfc4648_vectors.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_std_int_traits_every_width.with	*	evaluator
 test/behavior/behav_std_os.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_std_process_args_windows_unicode.with	*	//! only-on: windows	evaluator
+test/behavior/behav_std_process_args_windows_unicode.with	*	//! only-on: windows	excluded: subprocess: relaunches self with Unicode argv
 test/behavior/behav_std_process_command.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_std_process_env_windows_unicode.with	*	//! only-on: windows	evaluator
+test/behavior/behav_std_process_env_windows_unicode.with	*	//! only-on: windows	excluded: env: mutates Windows process environment variables
 test/behavior/behav_std_thread_spawn_closure.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
 test/behavior/behav_std_thread_spawn_os.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
 test/behavior/behav_stdlib_foreign_symbol_collision.with	*	excluded: subprocess: spawns compiler or host process
