@@ -1,5 +1,7 @@
 # v0.17 executable cache
 
+**`with run` performs the same build operation as `with build`, then executes the resulting program.** Both commands share one compilation pipeline, one artifact store and one set of freshness and invalidation rules. For the same executable target, inputs and build settings, either command can reuse the other’s work. The build operation decides which steps are necessary. The launcher starts the program once after a successful build and never starts it after a failed build.
+
 Running a With program twice with unchanged build inputs compiles it once and executes it twice. The second invocation reads today's arguments, input and data. A program that appends a line to a file appends another line.
 
 ## User experience
@@ -79,3 +81,4 @@ Measure cold and warm launch latency separately, including archive validation an
 5. Remove a required dependency, corrupt an entry, interrupt publication and introduce a compile error after a successful run. Verify that stale code never executes. Race two first launches and run cleanup during execution.
 6. Run the same one-liner over two files. Confirm reuse with fresh counters and distinct input. Change the expansion and verify a miss. Compare warm and cold warnings, traces, debugger source paths and exit status.
 7. Reopen an edited archive in an editor. Verify that the saved project, a dirty snapshot and a later external replacement each run the intended revision, including on a cache hit.
+8. **Build and run share the same result.** Start with an empty store and clean outputs. Run `with build` followed by `with run` for the same executable and settings. The build compiles and links without launching the program. The run performs zero additional compiler or linker invocations and launches the program exactly once. Repeat from a clean start in reverse order. The final build reuses the executable, materializes the requested output and leaves the launch count at one. Cover a standalone source file, a project with a build recipe and a portable archive. Change a transitive input between commands and verify that both orders rebuild the affected work.
