@@ -406,13 +406,14 @@ impl Sema:
         if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
             return -1
         // A function value lent to `&fn(...)`: a closure in a binding, or a
-        // function, whose type the pointee accepts. It is a borrow like any
-        // other `&T` argument. Left to the by-value path, the checker saw a
-        // parameter that does not own and allowed a second use, while MIR
-        // moved the closure and zeroed its binding: the second `call(f)`
-        // passed a null function pointer.
+        // function, whose type the pointee accepts (types_compatible_leaf
+        // admits any TY_FN against a `&TY_FN` view). It is always a borrow
+        // like any other `&T` argument, never a move: returning -1 deferred
+        // to fn_types_assignable and disagreed with types_compatible_leaf
+        // when return integer widths differed (e.g. fn(i32)->isize meeting
+        // &fn(i32)->i32), causing MIR to move the closure twice.
         if pointee_kind == TypeKind.TY_FN and actual_kind == TypeKind.TY_FN:
-            return -1
+            return 1
         0
 
     // D196: `HashMap[K, V, Minted]` / `HashSet[T, Minted]` receivers auto-ref
