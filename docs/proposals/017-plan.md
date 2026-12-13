@@ -11,7 +11,7 @@ The goal of v0.17.0 is to make With useful throughout a working day. A developer
 | Track | What ships |
 |---|---|
 | Test foundations | Native and compile-time evaluation checked against each other, plus reproducible builds of a sample of user programs |
-| Interactive | Persistent sessions, a Jupyter kernel, `with repl`, `with notebook` for `.with`, `.ipynb` and `.iwnb`, and fast shell one-liners |
+| Interactive | Persistent sessions, time-travel debugging, a Jupyter kernel, `with repl`, `with notebook` for `.with`, `.ipynb` and `.iwnb`, and fast shell one-liners |
 | Editors | `with lsp`, `with fmt` and eight first-party editor integrations, with interactive `// %%` cells in VS Code and other capable editors |
 | Language | Product loops, enum iteration, structural types and typed JSON |
 | Standard library | Math, `from` queries over collections, JSON and SQL, jq and SQLite |
@@ -25,8 +25,8 @@ The language track is complete. Product loops and enum iteration landed under D2
 
 | Milestone | Work | Evidence |
 |---|---|---|
-| 1. Foundations | Establish the two test lanes first. Build the session engine, in-memory queries, shared editor analysis and grammars. | Two independent sessions produce the same results in one process. Queries agree with hand-written pipelines. The language server passes protocol tests. |
-| 2. Interactive use | Bring up the Jupyter kernel, headless notebook execution, REPL and one-liners. Connect editor clients to live sessions. | The kernel passes interoperability tests on all five platforms. A developer runs and debugs cells directly in a With source file. |
+| 1. Foundations | Establish the two test lanes first. Build the session engine with execution recording, in-memory queries, shared editor analysis and grammars. | Two independent kernels run concurrently and recover independently. Queries agree with hand-written pipelines. The language server passes protocol tests. |
+| 2. Interactive use | Bring up the Jupyter kernel, headless notebook execution, REPL and one-liners. Connect editors and time-travel controls. | The kernel passes interoperability tests on all five platforms. A developer steps backward through a loop, inspects earlier values and resumes execution from an earlier stop. |
 | 3. Applications and data | Deliver the notebook application, rich results, the full editor set, math, JSON queries and SQL providers. | A notebook loads data, queries it and displays a table. Equivalent queries agree across providers. Each integration passes its user scenarios. |
 | 4. Release | Publish editor integrations, kernel installation, example notebooks, guides and platform results. | The examples run in CI and each advertised workflow passes on the platforms it claims. |
 

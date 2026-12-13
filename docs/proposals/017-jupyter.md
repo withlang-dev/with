@@ -1,13 +1,11 @@
 # With Jupyter Engine
-## Normative architecture, semantics, protocols, debugging, and verification
+## Architecture, semantics, protocols, debugging and verification
 
-**Status:** Architecture proposal incorporating the approved rulings.
+**Status** — Committee revision for review. The language clauses in §2.1 are proposed words. The question of script rebinding remains open.
 
-**Baseline:** With repository commit `94195e2` (2026-11-27), as named in the supplied v0.17 plan.  
-**Scope:** The persistent execution engine, the v0.17 With Jupyter kernel and its dependencies, and how With’s own `with notebook` frontend opens, runs and saves `.with`, `.ipynb` and `.iwnb` files.
+**Baseline** — With `5c34a825e` (December 12, 2026), language specification v7.108.
 
-**Precedence:** Once accepted, this document supersedes contradictory Jupyter-engine provisions in the v0.17 release plan and the earlier broad normative addendum. It does not silently override the core With language specification. Explicit session-mode semantic rules and divergences are recorded in §2.  
-**Notation:** **MUST** is mandatory; **MUST NOT** prohibited; **SHOULD** a strong default with documented reason for any exception; **MAY** optional. Rule IDs are stable references for agent tasks and conformance tests. Names of internal APIs below are conceptual unless explicitly presented as existing With CLI syntax.
+The kernel owns a single execution session. Its public contracts are the Jupyter protocol, the kernel CLI, the With declarations in §8 and the observable behaviour below. Rule IDs identify conformance cases. MUST indicates a requirement, SHOULD a default and MAY an option.
 
 ---
 
@@ -15,9 +13,9 @@
 
 **ENG-001 — Mission.** A Jupyter frontend MUST be able to submit independent With cells to one persistent native-code session; retain owned values, types, functions, imports, and scheduler state between executions; interact with native C libraries; receive precise protocol-compatible outputs and diagnostics; interrupt supported running computations; and inspect the session's submission history and debugger state. Executing cell N MUST NOT reexecute earlier cells implicitly.
 
-**ENG-002 — One engine.** The Jupyter kernel and `with notebook` use the same `SessionEngine` for With execution. The frontend owns file formats and cell boundaries (§11.1). The Jupyter adapter owns wire protocol, connection file, message routing, frontend-specific display, and kernelspec installation. The parser, resolver, type/ownership checker, compiler, LLVM ORC materializer, scheduler, session-frame store, diagnostic mapper, and semantic inspection APIs MUST be shared by any future REPL or notebook-file runner.
+**ENG-002 — One engine.** Each kernel runs a single `SessionEngine`. Frontends own documents, cell boundaries and file operations. The adapter owns the wire protocol, message routing and installation. The engine owns parsing, resolution, ownership checks, compilation, ORC materialization, scheduling, persistent bindings, diagnostics and inspection.
 
-**ENG-003 — In-process execution.** The core engine executes LLVM ORC JIT code in the kernel process. Native-memory corruption, `abort()`, C-frame crashes and native deadlocks can require restarting the kernel (RUN-007). Every execution backend MUST obey the same session semantics.
+**ENG-003 — One session per process.** A kernel process creates exactly one session in its lifetime. A manager starts one kernel per independent interactive session. Several clients may attach to the same kernel and share that session. Restart ends the old process and launches a new one with a fresh identity. The manager retains the document and reports lost state. Execution resumes on an explicit request.
 
 **ENG-004 — Supported platforms.** The acceptance matrix includes macOS arm64, Linux, and Windows on the architectures distributed as supported. Every claimed platform MUST pass hermetic battery checks (native JIT, structured session unwind, networking, pure-With protocol, and `libzmq` fetched via `with get`) and `uat/` interoperability checks (real JupyterLab, SQLite, and raylib); unsupported OS/ABI combinations fail with a named, actionable diagnostic. A platform cannot be advertised solely because a build succeeds.
 
@@ -47,34 +45,43 @@ JupyterLab / notebook frontend
        Submission & version ledger (TT-030)
 ```
 
-**ENG-006 — Dependencies that are in scope.** Session-scoped compiler state; LLVM bridge and ORC; main-thread execution executor; runtime drop and structured session unwinding/cancellation; C import/migration (`contract` / `facts`) and native-symbol resolution; `std.net` byte I/O/poll; pure-With ZMTP; Jupyter message implementation; parser-backed completeness and read-only semantic inspection; `Present`/MIME display; local kernelspec installation and `with kernel status` diagnostics; source/debug metadata; immutable submission/version identity hooks (`TT-030`); corresponding hermetic battery and `uat/` conformance tooling.
+**ENG-006 — Dependency inventory at the baseline.** Each row separates existing pieces from the work the kernel requires.
+
+| Area | Available on main | Kernel work |
+|---|---|---|
+| Compiler and runtime | Parser, Sema, MIR, LLVM code generation, C imports, scheduler and drop machinery. The REPL in `src/main.with` rebuilds accumulated source. | Persistent catalog and slots, LLVM ORC bridge, version dispatch, cooperative unwind through JIT frames, source maps and pause points |
+| Networking | `std.net` has loopback listen, TCP connect, timeouts, byte-slice send and `List[u8]` receive. Empty receive conflates outcomes. | Distinct EOF/error/readiness results, wakeable polling, multipart framing and pure-With ZMTP |
+| Authentication and encoding | SHA-256 and internal incremental HMAC-SHA256 in `std.crypto`, a public HMAC known-answer test, and `std.encoding.base64` | A byte-oriented frame signing API, fixed-length digest comparison and authenticated Jupyter envelopes |
+| JSON | D284 `std.json` supplies `Json` including `Exact`, typed readers and fallible writers. | Typed protocol records, extension-field preservation, limits and wire fixtures |
+| Presentation | `std.traits.Display.to_str`, `Debug.debug_str`, structural records and field reflection | `Present`, MIME output routing and read-only previews |
+| Integration | Existing CLI, diagnostic and test infrastructure | Kernel entry points, discovery and installation, DAP adapter, With client and interoperability suite |
 
 **ENG-007 — Clients.** The kernel, `with repl`, `with notebook` and one-liners share the engine. Editor integrations use the same analysis and submit interactive cells through the kernel. `%get` is a strict 1:1 passthrough to `with get`.
 
-## 2. Locked decisions and explicit session-mode semantic rules
+## 2. Decisions and proposed language clauses
 
-Every normative decision below is locked against `docs/mission.md`, citing its governing Law(s) and answering each Law's *Test* question verbatim. Explicit session-mode semantic rules that differ from ordinary AOT compilation — **session-frame locals**, **structured session unwinding**, **`let` rebinding**, and **cross-cell indirection** — are explicitly enumerated here.
+### 2.1 Proposed specification placement
 
-### 2.1 Explicit session-mode semantic rules
+1. **Persistent locals — §29.15 and §9.1c.** An interactive submission executes in a persistent frame. Its top-level bindings are locals with ordinary move, initialization and destruction rules. Imported module globals retain D52. A helper captures a frame local under D184 and OWN-005.
+2. **Structured unwind — new §10.10, with §14.7.** A supported panic or cooperative interrupt unwinds the active With frames through the cancellation cleanup path. It preserves completed effects and destroys remaining live temporaries in reverse order. Losing a trustworthy ownership state terminates the kernel.
+3. **Rebinding — §29.8 and §29.15.** A later interactive submission may replace a top-level binding by a fresh declaration. The initializer sees the previous binding. The new generation becomes visible after successful initialization. Each individual `let` is immutable. Within a submission, ordinary §29.8 applies.
+4. **Versioned calls — §9.1 and §9.3a.** Calls and stored safe function values crossing a replaceable session boundary follow same-ABI replacements. An active frame finishes its original version. A changed signature creates a new binding for subsequent compilation and preserves pinned callers of the earlier signature (DEF-003).
 
-1. **Session-frame locals (preserving D52 for module globals):** Top-level `let`/`var` bindings in interactive submissions are modeled as **session-frame locals**, not module globals. Ordinary module globals remain governed strictly by **D52** (never moved out). Session-frame locals follow function-local ownership, move, drop, and provenance rules across submissions without weakening D52.
-2. **Structured session unwinding (no native Itanium/SEH exception tables for v0.17):** Session-compiled With code reuses the compiler-generated structured unwinding path that task cancellation already uses so panics and cooperative interrupts unwind cleanly and run drops in reverse construction order across macOS, Linux, and Windows. Native Itanium/SEH exception unwinding (`__unwind_info`, `.eh_frame`, `.pdata` personality/landingpads) is **not** built for v0.17. C-frame crashes remain process-fatal until out-of-process worker recovery exists.
-3. **`let` rebinding at session top level:** Within a submission or function body, `let` remains immutable. A subsequent top-level submission may explicitly rebind an existing `let` name by introducing a new binding generation; the previous live value is dropped only after the new initializer succeeds.
-4. **Cross-cell indirection (`DEF-002`):** Calls crossing replaceable session-defined function boundaries use stable versioned dispatch indirection at both `-O1` and release optimization so later same-ABI redefinitions take effect for previously compiled callers and stored safe function handles. `std` and package bundles remain direct-called unless explicitly redefined in the session.
+**Script parity needs a language ruling.** §29.15 makes script bindings locals of the implicit main. §29.8 permits consuming rebinds, including D220’s final read of a destructor-free value. Today two independent declarations such as `let a = 10` followed by `let a = 30` require separate submissions. The proposed extension would allow explicit replacement at script top level with the same lifetime and dependency checks. Script views already last for the script. Function replacement, top-level await, interactive commands and expression output each require their own treatment when exporting a session to a script. A successful interactive run alone cannot establish script equivalence.
 
-### 2.2 Locked decisions (mission-tested)
+### 2.2 Architecture decisions
 
-| ID | Decision to lock | Governing Law(s) & verbatim *Test* answer |
+| ID | Decision | Governing laws and tests |
 |---|---|---|
 | DEC-01 | Compile/link errors have zero user-visible execution effect. A runtime panic or interrupt unwinds cleanly via structured session unwinding and does **not** roll back completed effects. | **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*): Arbitrary in-process native side effects cannot be transacted; promising fake rollback would fabricate a guarantee. **Law 5** (*"does this operation create an owner the type system does not know about?"*): Preserving completed moves/drops keeps ownership tracking truthful. |
 | DEC-02 | Top-level session bindings are **session-frame locals** (not module globals, preserving D52 intact for module globals), and top-level `let`/`var` rebinding is by name, not by notebook-file cell ID. | **Law 5** (*"does this operation create an owner the type system does not know about?"*): Modeling cell bindings as session-frame locals preserves exact single-owner move/drop rules without breaking D52 for module globals. **Law 1** (*"does this make the programmer state something the compiler can establish, or something with no consequence?"*): Notebook JSON cell IDs are unstable frontend metadata, never language identity. |
 | DEC-03 | Incompatible type redefinition is rejected while live values or ABI dependents exist; never silently drop transitive session bindings. | **Law 5** (*"does this operation create an owner the type system does not know about?"*): Silently dropping or reinterpreting live values violates ownership and type-representation safety. **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*): Failing with the exact dependency chain beats destructive workarounds. |
 | DEC-04 | Same-ABI function replacement uses stable versioned dispatch at `-O1` and release optimization; stored safe function values follow the replacement. `std` and package bundles stay direct-called unless redefined in the session. Changing a function's signature is a **redefinition** replacing the name in session scope (no overload sets); live/earlier callers keep their pinned old version and the kernel reports which earlier functions still call the old signature. | **Law 3** (*"if deleting this downstream code could change which programs are accepted, the boundary is wrong."*): Sema owns the versioned declaration/indirection contract; codegen materializes it identically across optimization levels without inventing overload resolution. **Law 6** (*"is the programmer promising something to a reader who cannot see the body? Then spell it. Otherwise never."*): The signature remains the ABI contract; changing it replaces the binding rather than silently overloading. |
-| DEC-05 | Session-mode panics and cooperative interrupts use **structured session unwinding** (reusing compiler-generated structured cancellation unwind) across macOS, Linux, and Windows rather than native Itanium/SEH exception unwinding. C-frame crashes remain process-fatal until out-of-process worker recovery. | **Law 9** (*"is this route still the unique way to say something, or a habit?"*): Reusing the existing structured unwind mechanism avoids building a second OS-specific exception runtime. **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*): Declaring C-frame crashes unrecoverable in-process is honest rather than promising unsound cross-C unwinding. |
+| DEC-05 | Panics and cooperative interrupts use structured With cancellation cleanup. A C crash ends the kernel. | **Law 9** (*"is this route still the unique way to say something, or a habit?"*) One cleanup path handles With frames. **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*) Process termination exposes the loss of native state. |
 | DEC-06 | The persistent session compiler is versioned; compilation and introspection operate on coherent immutable snapshots. | **Law 3** (*"if deleting this downstream code could change which programs are accepted, the boundary is wrong."*): Single-owner immutable snapshots keep Sema, MIR, codegen, and read-only inspection consistent without re-deriving facts. |
-| DEC-07 | Only controlled With state is session-isolated. Native process globals, file descriptors, OS environment, and arbitrary C state are not. | **Law 4** (*"what happens if this inference is wrong?"*): Never claim isolation the compiler cannot prove across foreign C state. **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*): Document hard in-process boundaries explicitly. |
+| DEC-07 | Each session has its own kernel process. The manager replaces a failed process. | **Law 4** (*"what happens if this inference is wrong?"*) Sharing a process could couple globals and misroute captured output. **Law 14** (*"What can the caller observe, rely on, or still do before and after? For every difference, where did the program authorize it?"*) Restart targets one session. Other kernels continue. External effects already performed remain observable. |
 | DEC-08 | Superseded JIT code uses **pin-counted retention**: retain while any active stack frame, closure, or C callback pins it, and reclaim once pins drop to zero. | **Law 5** (*"does this operation create an owner the type system does not know about?"*): Pin counts track every live reference so reachable code is never freed prematurely and unreferenced code is never leaked by default (mission: leaking is a defect). |
-| DEC-09 | v0.17 preserves immutable submission IDs and pins live code versions (`TT-030`). | **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*) The debugger resolves the source actually executed. **Law 9** (*"is this route still the unique way to say something, or a habit?"*) Execution, diagnostics and debugging share one version identity. |
+| DEC-09 | v0.17 records dynamic statement visits, restores execution state for reverse stepping and supports live execution from an earlier stop. | **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*) Restored values and continued execution prove a real rewind. **Law 14** (*"What can the caller observe, rely on, or still do before and after? For every difference, where did the program authorize it?"*) Inspection reads history. Resume Here authorizes the program to run again, including its external effects. |
 | DEC-10 | `%get` remains explicit and is defined as a strict 1:1 passthrough to `with get` (handling version pins, offline safety, and header-vs-package name mismatches). | **Law 1** (*"does this make the programmer state something the compiler can establish, or something with no consequence?"*): Package source, version pin, and network fetch are real choices with consequences, so spelling `%get` is a guardrail, not ceremony. **Law 9** (*"is this route still the unique way to say something, or a habit?"*): Strict 1:1 passthrough guarantees one package model, never a second one. |
 | DEC-11 | `Present` provides an automatic `text/plain` fallback from `Display` (and `Debug` otherwise) so users never have to implement two traits. | **Law 1** (*"does this make the programmer state something the compiler can establish, or something with no consequence?"*): If a type already implements `Display` or `Debug`, the compiler already knows how to render `text/plain`. **Law 9** (*"is this route still the unique way to say something, or a habit?"*): Reuses `std.traits.Display` rather than duplicating plain-text formatting. |
 | DEC-12 | `with kernel install`, `with kernel install --check`, and `with kernel status` are Python-free. Conformance splits cleanly under D171: hermetic With-native wire/protocol tests (plus `libzmq` fetched via `with get`, never host-installed) run in the **battery**; real Python/JupyterLab interoperability tests run in **`uat/`**. | **Law 8** (*"does carrying this remove an environmental dependency from an ordinary build, or does it just add a tool?"*): Keeps the compiler battery 100% hermetic and free of host Python or host-installed `libzmq`, while `uat/` validates real external frontends (D171). **Law 10** (*"what program would fail if this rule were quietly lost? If there is none, write it before the rule lands."*): Both battery tests and `uat/` scenarios fail loudly if wire protocol or frontend interop regresses. |
@@ -84,7 +91,7 @@ Every normative decision below is locked against `docs/mission.md`, citing its g
 
 ## 3. Terminology, state, identities, and lifecycle
 
-**SES-001 — Session.** A `Session` contains: a unique `session_id`; versioned compiler/semantic catalog; session-specific Clang/C migration handles; import table; project root; session-frame local slots with initialization/move states; persistent task registry and scheduler; immutable source/submission ledger (`TT-030`); pin-counted executable-code tracker; Jupyter execution counter (when attached to Jupyter); output router; cancellation state; and diagnostic history. Process-global immutable compiler tables and synchronized content-addressed caches may be shared.
+**SES-001 — Session.** The process owns one `session_id`, compiler catalog, C import state, project root, session frame, scheduler, source ledger, JIT trackers, execution counter, output router and diagnostic history. A manager identifies replies by kernel instance and request. Late replies from a replaced kernel cannot enter its successor.
 
 **SES-002 — Submission.** A submission is one complete source string delivered for evaluation. In Jupyter it comes from an `execute_request`. Its internal `submission_id` is unique and independent of notebook cell IDs or execution counters. The source is immutable after acceptance and is retained for source maps and debugging until no debugger/history references remain.
 
@@ -96,7 +103,7 @@ Every normative decision below is locked against `docs/mission.md`, citing its g
 
 **SES-006 — Source location.** Every diagnostic references `submission_id`, optional Jupyter execution number, original source line/column, compiler phase, and ownership provenance. User-facing cross-cell diagnostics say e.g. `value moved in cell [2], line 1` or `view ended with cell [2]`, not raw synthesized function names.
 
-**SES-007 — Session states.** A session is one of `starting`, `ready`, `executing`, `paused`, `closing`, `closed`, or `poisoned`. The transition `poisoned → ready` is forbidden. A poisoned session rejects new code and requests a process/kernel restart if reset cannot establish a safe state.
+**SES-007 — Session states.** Startup leads to ready. Executing may pause and resume. A healthy execution finishes ready. Closing drains resources and exits. Poisoning is terminal and leads directly to process exit (RUN-009).
 
 **SES-008 — Single writer.** Compiler publication, session-frame local mutations, scheduler advancement, and cell execution have one serialized session executor. At most one With cell body is running in the process-main-thread executor at a time. Network/heartbeat/control threads MAY collect, authenticate, queue, and service read-only requests but MUST NOT mutate user-owned values directly.
 
@@ -117,7 +124,7 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **EXE-004 — Error recovery.** A supported With panic, checked runtime error, or cooperative interruption triggers **structured session unwinding** through current With frames; drops owned live stack values in reverse construction order; releases cell-local views; records a structured error; and returns to `ready` **only** if owner tracking and runtime invariants remain consistent. Already-completed moves, mutations, drops, file/network writes, and native side effects remain.
 
-**EXE-005 — Destructor failure.** User `Drop` implementations MUST satisfy the non-unwinding destructor contract. If a destructor panics during unwinding or leaves an ambiguous owner graph, transition to `poisoned`, reject new execution, and require restart if no proven-safe cleanup path exists. Never resume based on guessed ownership state.
+**EXE-005 — Destructor failure.** A panic during cleanup or an ambiguous owner graph poisons the session. The kernel follows RUN-009 immediately.
 
 **EXE-006 — Statement failure ordering.** A failing initializer does not publish its incomplete new slot. However, side effects or moves it already performed on existing values remain, consistently with ordinary runtime failure. A succeeding initializer may replace an old value only after the new value is fully constructed and the replacement point is reached.
 
@@ -131,9 +138,14 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **OWN-004 — Views.** Cell-top-level views are lexical to the submission. They MUST NOT escape to session-frame locals, closures, or persistent tasks unless an existing language rule proves an independently owned representation. Later access produces a precise `view ended with cell [N]` diagnostic. The script top level counts as one submission for this purpose.
 
-**OWN-005 — Old compilation.** Previously compiled code that operates on persistent session-frame locals MUST consult the correct current slot/version/ownership state, or fail before unsafe access. A later move or rebind cannot cause an older function to read freed memory. Static rejection is preferred when the state is known; dynamic guards are required across versioned boundaries.
+**OWN-005 — Static dependencies on captured bindings.** A helper that names a frame local observes it or mutates a mutable binding. It cannot consume it (D184). Sema records the slot, settled type, required access and source location of each capture, including transitive calls. It checks the proposed catalog before publication. A live dependency includes a published function or any still-callable version retained by a caller, stored handle, suspended task, live frame or callback.
 
-**OWN-006 — Drops and reset.** Normal rebinding drops only the previous live value in the named slot, not unrelated state. A reset drains/cancels supported tasks, performs dependency-safe drops, revokes session handles, clears session history state as requested, and retains the project manifest. It cannot undo external effects or guarantee unloading an arbitrary native library.
+- A move, retype, or change of mutability that invalidates a required access is a compile error. This includes a move inside a replacement initializer. The diagnostic names the binding, the offending operation and a path to each blocking function with submission and line. The entire submission fails before effects.
+- A compatible replacement preserves the logical slot. Future calls see its new generation. Ordinary conflicting views still block replacement. Replacing the last dependent function removes its edge once every retained version using the slot has retired.
+- A newly published helper can reference a slot initialized later in that submission. Sema rejects calls or escapes before definite initialization. After a failed initializer the next compilation sees the slot’s actual state. A helper whose prerequisites were left uninitialized stays unavailable until they are established. No published callable may outlive a required slot’s validity.
+- Sema rechecks affected callers when replacing a body adds capture requirements. A change that would invalidate a callable or suspended use is rejected with its dependency path. The JIT consumes the checked slot accesses. Ownership errors are compile diagnostics.
+
+**OWN-006 — Drops and reset.** Normal rebinding drops the previous live value in the named slot exactly once. A healthy `%reset` drains tasks, retires definitions, drops locals and clears interactive bindings and history in the same session. The project manifest and native process state persist. Restart replaces the entire kernel process.
 
 ### 3.3 Functions and type redefinition
 
@@ -174,13 +186,13 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **JIT-005 — Archives/frameworks.** ORC MUST resolve dynamic shared libraries, static archives, platform frameworks, relocation requirements, and transitive dependencies through explicit target/lockfile metadata. Error messages identify the missing symbol, object/library, target, and import that required it. UATs MUST exercise `sqlite3` and `raylib`, including static archives and macOS frameworks as applicable.
 
-**JIT-006 — Session-scoped C bridge.** Mutable Clang parser, `c_import`, C migrator, header search, and `contract` / `facts` state MUST be per session. Shared immutable tables or synchronized content-addressed caches are allowed. Two sessions importing the same header concurrently must not contaminate one another's ABI assumptions.
+**JIT-006 — C bridge.** The kernel owns its Clang parser, C migration state, header paths and `contract` / `facts` registrations for its lifetime. Imports use the session’s project root and locked target. The persistent process can reuse its own parsed headers.
 
 **JIT-007 — Native-library lifetime.** A native library or callback remains pinned while live values, code, tasks, and registered callbacks depend on it. If a C API cannot unregister a callback safely, keep the corresponding code and trampoline pinned until kernel-process exit, report it, and prevent unsafe hot-replacement.
 
 **JIT-008 — Platform JIT validity.** Foundation checks exercise executable-memory permissions, code signing and entitlements, allocator protections, relocation, structured session unwinding, symbol registration, debugging and JIT write/execute transitions. On Apple Silicon they exercise LLVM’s JIT memory manager on arm64 macOS with the release signing configuration. `with kernel status` must show actionable capability failures.
 
-**JIT-009 — Structured session unwinding.** For v0.17, session-compiled With code uses **structured session unwinding**—reusing the compiler-generated structured unwind path already used by task cancellation—so panics and cooperative interrupts unwind cleanly and run drops in reverse construction order across macOS, Linux, and Windows without building native Itanium/SEH exception tables (`__unwind_info`, `.eh_frame`, `.pdata` personality/landingpads). Prove With panic, async panic, and cancellation unwind through ORC-created frames on each claimed platform. Native C-frame crashes remain process-fatal until out-of-process worker recovery is added.
+**JIT-009 — Structured session unwinding.** Compiler-generated cancellation cleanup handles panic and interrupt through ORC-created With frames. Exercise synchronous panic, async panic and cancellation on macOS, Linux and Windows. A foreign crash terminates the process (RUN-007).
 
 **JIT-010 — Optimized debugging.** Generate native source mappings and target-correct debugging metadata; on DWARF platforms this includes line tables, location lists where required, inlining ranges, and usable call-frame info for backtraces and debugger inspection. Optimized-away variables MUST be reported unavailable, not fabricated. Debug metadata is a source interpretation layer, not a reverse-execution recorder.
 
@@ -190,11 +202,11 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 ## 5. Main-thread executor, isolation, cancellation, and failure classes
 
-**RUN-001 — Execution threading.** All user With cell bodies and scheduled With fibers execute on the process main thread (required for supported native GUI/window operations). Protocol, heartbeat, and network I/O use other threads. Concurrent frontends or two `Session` objects queue to one main-thread executor; they do not execute user cells concurrently within a process.
+**RUN-001 — Execution threading.** User cells and With fibers run on the kernel’s main thread. Network, Control and heartbeat threads remain responsive. Requests from clients sharing this kernel are serialized in accepted order. Independent kernels execute concurrently.
 
 **RUN-002 — Consistent read-only inspection.** Completion/inspection/history/debug reads MUST use an immutable published snapshot or a main-thread safe point. No frontend request may dereference mutable JIT-owned memory concurrently without synchronization and ownership validation.
 
-**RUN-003 — Per-session isolation.** Symbol tables, session-frame locals, source maps, import catalogs, JIT domains, tasks, and cancellation flags are session-specific. OS file descriptors, loaded shared libraries, environment variables, process working directory, signal handlers, and arbitrary C static variables remain process-scoped. The two-session gate compares controlled outputs/diagnostics after normalizing addresses, timestamps, and generated IDs; it does not promise arbitrary native-process isolation.
+**RUN-003 — Process boundary.** Each kernel owns its address space, C globals, descriptors, output pipes, working directory, loaded libraries, scheduler and cancellation state. The manager gives each process its own control and capture channels. Files, databases and other external resources can still be shared.
 
 **RUN-004 — Working directory.** Each session captures its absolute project root at creation. Paths for package imports and kernel-local resources resolve relative to that root without process-wide `chdir`. If native code changes CWD, that is an explicitly unisolated native side effect.
 
@@ -202,13 +214,33 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **RUN-006 — Interrupt semantics.** The kernel acknowledges that an interrupt was **requested**, not that execution necessarily stopped. It becomes effective when With code reaches a checkpoint and triggers structured session unwinding. Blocking native C calls and foreign deadlocks are not guaranteed interruptible. Stdin waits and With scheduler waits must be woken cooperatively.
 
-**RUN-007 — Foreign failure boundary.** A With panic may be recovered only across supported With frames via structured session unwinding. Foreign segmentation faults, `abort()`, C-frame crashes, arbitrary C++ exceptions, memory corruption, and uninterruptible native calls are outside that guarantee and remain process-fatal until out-of-process worker recovery exists. A With panic MUST NOT unwind across an unsupported C ABI frame. `contract` / `facts` bindings must use ABI-safe error/reporting or reject an unsafe callback mode.
+**RUN-007 — Foreign failure.** Supported With unwind stops at the foreign ABI boundary. A crash or abort ends the kernel. A native call still blocked after the interrupt grace period produces `UninterruptibleNativeCall` on Control. The frontend offers a process restart. The manager can terminate a stuck process independently of its main thread, waits for exit and starts a fresh kernel. It reports lost bindings and retains earlier outputs. Other kernels remain usable.
 
-**RUN-008 — Output capture.** Capture kernel-process FD 1/2 once at startup through nonblocking pipes or equivalent, forwarding native `printf` and With output to IOPub stream messages. During serialized cell execution, assign controlled output to the current request; native background-thread output is best-effort and may be unattributable. Restore descriptors at teardown. Authentication, Control, and heartbeat MUST remain responsive when output is backpressured.
+**RUN-008 — Captured bytes.** The kernel captures descriptors 1 and 2 once, drains them independently and emits ordered IOPub streams. It flushes controlled writes before idle. Late native writes with no provable parent are published as unparented kernel output. A background thread may outlive its originating request even in a single session.
 
-**RUN-009 — Poisoning.** Failure of core ownership or unwind invariants marks the session poisoned. A poisoned session may answer read-only diagnostics and shutdown requests but MUST NOT execute arbitrary user code. It must not respond with a superficially healthy `ready` state.
+Each stream retains an incomplete UTF-8 suffix across reads. Valid spans are emitted exactly. On malformed input or a truncated sequence at EOF, flush the valid prefix and report the stream, absolute byte offset and offending bytes as uppercase hex in an ASCII diagnostic. Continue at the next valid span. For bytes `41 FF 42` the visible sequence is `A`, a diagnostic naming byte 1 and `FF`, then `B`. Capture honours D276 by keeping arbitrary bytes out of `str`. Backpressure leaves Control and heartbeat responsive.
 
-**RUN-010 — Operational limits.** Configurable limits MUST exist for: compile/runtime memory, JIT code cache, session heap, task count, message sizes, output size/queue, submission history retention, and execution timeouts where cooperatively enforceable. Resource-limit messages MUST distinguish user-configured ceilings from OS allocation failure.
+**RUN-009 — Poisoning.** On failure of an ownership or unwind invariant, stop dispatch, attempt a bounded `PoisonedSession` notification on the control path, then exit nonzero. Further user code, including destructors, cannot safely run. The manager treats unexpected exit as kernel loss even when no final message arrives.
+
+**RUN-010 — Operational defaults.** Each ceiling applies to one kernel. Repeated `--limit NAME=VALUE` options configure distinct names. Sizes are integer bytes, counts are integers and durations are integer milliseconds. MiB and GiB below denote powers of two. Values are positive except that zero disables the execution deadline.
+
+| Name | Default | Enforcement |
+|---|---:|---|
+| `compiler-bytes` | 2 GiB | Compiler allocations including unpublished candidates |
+| `runtime-bytes` | 2 GiB | Managed runtime allocations including the session heap |
+| `jit-bytes` | 512 MiB | Resident generated code and data including retired pins |
+| `heap-bytes` | 1 GiB | Live managed session heap within the runtime budget |
+| `tasks` | 1,024 | Live tasks including suspended tasks |
+| `frame-bytes`, `message-bytes`, `frames` | 64 MiB, 128 MiB, 256 | Each inbound frame, complete multipart message and frame count respectively |
+| `output-bytes`, `queue-bytes` | 8 MiB, 16 MiB | Per submission and pending output per kernel respectively |
+| `history-entries`, `history-bytes` | 1,000, 64 MiB | Evict oldest unpinned history first. Charge pinned source against compiler memory. |
+| `recording-bytes`, `recording-events`, `recording-ms` | 256 MiB, 100,000, 1,800,000 | Retain complete reconstructible intervals, preserving the selected stop. |
+| `checkpoint-events` | 1,024 | Maximum interval between recording baselines in statement events |
+| `execution-ms` | 0 | Cooperative deadline for active execution, excluding debugger pauses |
+| `interrupt-grace-ms` | 2,000 | Delay before reporting an outstanding native call |
+| `shutdown-ms` | 5,000 | Manager’s graceful shutdown deadline before forced exit |
+
+Exhaustion reports `ResourceLimit` with the name, current use, requested amount and effective bound. OS allocation failure is distinct. Reject an over-budget candidate before publication. Preserve live pins. Output overflow produces a bounded truncation notice with reserved capacity. Deadlines request cooperative cancellation. Native allocations outside the managed allocators require separate OS accounting.
 
 ## 6. `std.net` substrate and pure-With ZMTP 3.0
 
@@ -238,7 +270,7 @@ This layer is required for the Jupyter kernel but is intentionally reusable inde
 
 **JUP-004 — Wire envelope.** Encode/decode `identity frames → <IDS|MSG> → signature → header → parent_header → metadata → content → optional binary buffers`. HMAC-SHA256 covers the **exact serialized byte frames** of the four JSON header/content objects in order. Verify before JSON parsing/executing instructions. Reject invalid signature length, malformed frame count, JSON errors, or unsigned messages (except a deliberately configured empty key) without disclosing secrets.
 
-**JUP-005 — Integrity and bounds.** HMAC comparison is constant-time for fixed-length valid digests. Default inbound limits are 64 MiB/frame, 128 MiB/whole message, and 256 frames/message, configurable downward for restricted environments. Bounds are checked before large allocation. Protocol errors must release buffers and disconnect the offending peer without destroying unrelated sessions.
+**JUP-005 — Integrity and bounds.** Compare fixed-length HMAC digests in constant time. Enforce RUN-010 wire bounds before allocation. An invalid envelope releases its buffers and disconnects the offending peer. Other clients remain connected.
 
 **JUP-006 — Channels.** Shell, Control, Stdin, IOPub, and heartbeat have separate queues and correct routing. IOPub events retain the corresponding `parent_header`; Shell replies go only to the requesting frontend. Stdin requests route to the frontend associated with the active execution; a reply from the wrong identity is rejected. Heartbeat remains responsive independent of compiler or user-code progress.
 
@@ -252,28 +284,44 @@ This layer is required for the Jupyter kernel but is intentionally reusable inde
 
 **JUP-011 — Read-only semantic services.** `complete_request`, `inspect_request`, `is_complete_request`, and `history_request` use the session compiler's read-only semantic/history services. They MUST NOT execute user code or advance fibers. `is_complete` uses the parser, not bracket-counting heuristics. Completion cursor offsets use Unicode code-point indexing as Jupyter requires, not byte offsets; translated LSP offsets are not part of this kernel's protocol contract.
 
-**JUP-012 — Interrupt/shutdown.** Handle `interrupt_request/reply` and `shutdown_request/reply` on Control. `interrupt_reply` confirms the request was received; it does not guarantee a stalled native library has exited. Graceful shutdown drains owned tasks and releases kernel resources when safe. When a frontend requests restart, follow the frontend/kernel manager's process-restart convention; do not pretend to restart a corrupted kernel in place.
+**JUP-012 — Interrupt and shutdown.** Control acknowledges an interrupt request promptly. The kernel replies to `shutdown_request` with the requested restart flag, then completes teardown and exits. For restart the manager launches a new process and requires a new handshake. A crashed or hung process follows RUN-007.
 
 **JUP-013 — Stdin.** Route a With `read_line()`-like operation to `input_request`/`input_reply` on the Stdin channel. When `allow_stdin=false`, fail immediately with a meaningful error; do not fall back to reading kernel terminal stdin. Interrupt and shutdown must unblock a pending frontend input request.
 
 **JUP-014 — Multi-client behavior.** Multiple frontends share one kernel session. Submissions are linearized in the main-thread executor's accepted order. Replies preserve requester identity. Completion and inspection are snapshot-consistent. Clients must not assume notebook page order and must not receive another client's private Shell/Stdin reply.
 
 **JUP-015 — Protocol test split (D171 / Law 8).** Conformance is cleanly separated into two tiers:
-1. **Battery (hermetic, no host Python or host-installed `libzmq`):** pure-With protocol client tests plus an independent real `libzmq` peer fetched via `with get`, covering startup, authentication, execution, display, errors, cancellation, completion, introspection, multi-client routing, and clean shutdown on each claimed platform.
-2. **UAT (`uat/`, host frontend permitted under D171):** real Python / JupyterLab end-to-end interoperability scenarios exercising the same production kernel binary.
+1. **Battery.** The pure-With client and an independent `libzmq` peer fetched via `with get` exercise startup, authentication, display, cancellation, routing and shutdown.
+2. **UAT.** Real JupyterLab and Python clients drive the production kernel binary.
+
+**JUP-016 — JSON codec.** Sign outgoing UTF-8 frames only after `std.json.to_json` succeeds. Verify the incoming wire bytes before decoding. Use `from_json` on typed headers and message records, and `Json` for open-ended metadata and MIME values. Preserve unknown keys where the protocol carries them forward. Validate required fields, kinds and ranges explicitly. Integer fields reject decimal tokens. Preserve `Exact` values in dynamic data. A malformed frame or serialization error identifies the message part and field and ends the request without publishing a partial envelope.
 
 
 ## 8. Results, rich display, source introspection, and kernel commands
 
 ### 8.1 Display contract
 
-**DSP-001 — Presentation interface.** `Present` converts a value into a Jupyter MIME bundle, supporting `text/plain`, `text/html`, `image/png`, `image/svg+xml`, `application/json`, and `text/markdown`. `Present` MUST provide an automatic `text/plain` fallback from `std.traits.Display` (and from `Debug` otherwise) so users never have to implement two traits just to get plain-text output. Every emitted user result MUST provide `text/plain` unless the relevant protocol intentionally permits its omission.
+**DSP-001 — Presentation interface.** The proposed `std.notebook` surface uses these declarations.
 
-**DSP-002 — Implicit result.** The completed expression result of a non-silent cell is emitted at most once as `execute_result` when the language's expression-result semantics provide a value. Explicit `display(value)` produces `display_data`. Do not implicitly display each intermediate statement, re-evaluate a final expression, or print non-displayable unit values unless language policy explicitly requires it.
+```with
+use std.collections.HashMap
+use std.json.Json
 
-**DSP-003 — Safety.** Presentation MUST NOT implicitly consume or move a persistent session-frame local. A `Present` (or `Display`) implementation that has side effects is user code and follows ordinary runtime semantics; the engine MUST NOT secretly invoke it on completion/inspection paths that promise read-only behavior. Inspector preview requests therefore use a separate certified read-only formatter or return only type/provenance metadata.
+pub type MimeBundle = HashMap[str, Json]
 
-**DSP-004 — Tables.** `List[Struct]` or an equivalent statically introspectable record collection MAY derive table display through `T.fields()`. Truncate long tables by row/byte limits with visible notices; escape HTML, bound cell sizes, preserve plain-text alternatives, and avoid allocating an unbounded copy just to render output. The notebook engine does not require a new `from` query language to demonstrate tables.
+pub trait Present:
+    fn present(self: &Self) -> MimeBundle
+```
+
+The public function signature is `pub fn display[T: Present](value: &T) -> Unit`. Its implementation obtains the bundle once and publishes one `display_data` on the current request. A presentation error takes the cell’s structured error path. A user implementation supplies rich entries. In its absence the compiler supplies a plain presentation for a type implementing `Display` or `Debug`, preferring `Display.to_str` to `Debug.debug_str`. An explicit bundle missing `text/plain` receives the same fallback. If neither is available, the implementation must include `text/plain` or receive a display error.
+
+Text, Markdown, HTML, SVG and base64-encoded PNG use `Json.String` under `text/plain`, `text/markdown`, `text/html`, `image/svg+xml` and `image/png` respectively. `application/json` carries a `Json` value directly.
+
+**DSP-002 — Implicit result.** The last top-level item after parsing must be an expression with a value other than `Unit` or the diverging type. Blank lines and comments leave that choice intact. A declaration, assignment, loop, explicit `display` call or failed evaluation produces no implicit result. Sema determines the expression’s type before presentation. A non-silent request evaluates it once and emits one `execute_result` with that request’s count. A place is observed, a temporary lives through presentation and then drops. A missing presentation names the result type at the expression. Explicit streams and displays keep their order. A silent request evaluates the program with display output suppressed.
+
+**DSP-003 — Inspection.** Inspection uses a closed compiler-provided formatter over an immutable snapshot or a paused frame. Its permitted operations are reading initialized scalar values, bounded UTF-8 text, active variant tags and visible fields by compiler layout. It may traverse known sequence elements using recorded bounds. Depth is limited to 4, collections to 32 entries and a preview to 4 KiB of UTF-8 with visible truncation. For other values return type, location and availability. Raw pointers stay opaque. Moved, inaccessible, dropped and optimized-out values carry their status. The formatter cannot call user code, trait methods, getters or arbitrary pointer dereferences. User presentation runs only on an execution path.
+
+**DSP-004 — Tables.** A list of records, including structural shapes (§4.3e), can present a table using visible fields in reflection order. Shape columns follow byte-wise name order. A custom `Present` implementation takes priority. Escape HTML, retain plain text and show the first 100 rows within the output budget with a truncation notice and total count.
 
 **DSP-005 — Binary and content types.** Binary `image/png` uses the Jupyter-compatible representation; other MIME entries follow protocol JSON serialization rules. Reject malformed MIME values, excessive payloads, and invalid markup inputs as explicit display errors rather than sending plausible but corrupt output. Do not silently accept arbitrary HTML injection from untrusted external data without the documented escaping/sanitization policy; explicitly user-authored trusted HTML remains a deliberate action.
 
@@ -283,40 +331,61 @@ This layer is required for the Jupyter kernel but is intentionally reusable inde
 
 **SEM-001** The compiler exposes a consistent read-only semantic snapshot supporting symbol lookup, type inspection, ownership/move provenance, completion, signature/hover information, expression completeness, and source-mapped diagnostics. This is a dependency of the kernel's Jupyter completion/inspection and debugger interfaces, **not** a mandate to build an entire language-server/editor ecosystem.
 
-**SEM-002 — Command parsing.** Kernel `%` commands are interpreted at submission start by a shared command dispatcher rather than compiled as ordinary With. A command never triggers replay of previous submissions. Unsupported/unknown commands fail with their exact name and available commands.
+**SEM-002 — Command grammar.** After leading whitespace, a submission beginning with `%` is one command. Names are case-sensitive. A command consumes its whole submission. Here `ws` is one or more spaces or tabs. The source operand is the remaining With source, including newlines.
+
+```text
+command = "%get" ws arguments | "%remove" ws package
+        | "%deps" | "%reset" | "%who" | "%help"
+        | "%time" ws source | "%type" ws expression
+        | "%timeline" | "%back" [ws event] | "%forward" [ws event]
+        | "%live" | "%resume"
+event   = one or more decimal digits
+```
+
+Package arguments use whitespace-separated words, with single or double quotes for literal spans and a backslash to quote the next character outside single quotes. The dispatcher passes the resulting argument vector directly to the package command. `package` is one word. Trailing whitespace is ignored. Bad quoting, missing operands, surplus operands and unknown names produce a usage diagnostic before effects. `%type` parses exactly one expression. `%time` runs one ordinary submission once. A command occupies a submission of its own.
 
 **SEM-003 — Core command set.** The kernel command dispatcher supports `%get`, `%remove`, `%deps`, `%reset`, `%time`, `%who`, `%type`, and `%help`. `%get` is explicit and MUST be a strict 1:1 passthrough to `with get` (preserving version pins, offline safety, and header-vs-package name handling with no second package model); it updates future import resolution without retroactively rewriting old compiled code. The project root is discovered at session startup or defaults to the kernel's startup directory, not an imagined notebook-file path. `%remove` checks dependencies; removing a package does not unload pinned native code. `%who` shows name, static type, live/moved/uninitialized state, generation, and provenance. `%type` is read-only. `%time SOURCE` executes exactly once, showing compilation and execution time separately. `%reset` follows `OWN-006`. The command table itself generates `%help`.
+
+`%timeline` lists retained events and their branches. `%back` and `%forward` select the preceding or following retained submission boundary for inspection, or the specified event in that direction. An ambiguous branch requires an event number. `%live` selects the original live stop. `%resume` is **Resume Here**. It executes forward from the selected stop on a new branch. These commands are also available to the REPL.
 
 **SEM-004 — Source history.** Store submission source, execution order, result class, error summary, and metadata for Jupyter `history_request` and debugger source mapping. History source is not a replayable native-memory snapshot. History retention is bounded and configurable. Non-persisted (`store_history=false`) Jupyter submissions still require ephemeral source maps while executing, but are not silently appended to the public input-history collection.
 
 ## 9. Debugger integration and source-level stepping
 
-**DBG-001 — Live debugging.** The kernel provides forward source debugging over live JIT code. Debugger metadata (DWARF/PDB or equivalent) maps each frame to its compiled version and submitted source (§10).
+**DBG-001 — Live and recorded debugging.** The kernel supports forward and reverse source debugging. Debugger metadata (DWARF/PDB or equivalent) maps each frame to its compiled version and submitted source (§10). Recorded continuations and state changes supply the earlier execution state.
 
-**DBG-002 — Jupyter debugger protocol.** When debugging is supported, accept Jupyter `debug_request`/`debug_reply` on Control and emit `debug_event` on IOPub. Contents follow the Jupyter debugger extensions to DAP, including notebook-specific source registration (`dumpCell`), debugger state restoration (`debugInfo`), and supported variable inspection. Advertise `'debugger'` in `kernel_info_reply.supported_features` **only after** the required request/event compatibility suite passes.
+**DBG-002 — Required debugger.** v0.17 implements Jupyter `debug_request` and `debug_reply` on Control and `debug_event` on IOPub. It supports `debugInfo`, `dumpCell`, DAP initialization, attachment, breakpoint configuration, pause, continue, stepping, threads, stack traces, scopes, variables and disconnect. The release gate requires the compatibility suite and `debugger` in `kernel_info_reply.supported_features`.
 
 **DBG-003 — Immutable source identities.** Every submission has a canonical immutable virtual source identity and source text. Where a debugger requires actual files, mirror exact source bytes in a secure kernel-owned temp directory with stable versioned paths, user-only permissions, and cleanup policy. A new submission or edited cell MUST NOT overwrite the source corresponding to an earlier compiled code version. The Jupyter `dumpCell` mapping must be deterministic for identical source bytes within the session without implying that edited content is the same execution.
 
-**DBG-004 — Debug state.** Maintain breakpoints, source-version references, selected execution/frame, and paused state in session-owned debugger state. The `debugInfo` response MUST be consistent with what has actually been installed, including behavior after a frontend reconnects.
+**DBG-004 — Statement checkpoints.** The compiler assigns an executable statement ID before optimization and emits a debugger poll before its first effect, using the interrupt checkpoint machinery. Loop back-edges and function entries retain their cancellation checks. The compiler preserves statement order and inline call-site identities at both optimization levels. Breakpoints bind to the first executable statement on the requested line of the specified source version. A line with no such statement returns an unverified breakpoint and a reason. The poll compares the active breakpoint set and step plan with the statement, invocation depth and fiber. Each visit has a new event ID, including repeated visits to the same line.
 
-**DBG-005 — Safe pause.** When paused at a With safe point, the main-thread executor runs a restricted debugger control loop and does not start unrelated user submissions. Control channel remains responsive. Source inspection uses paused-state read-only views. Stepping resumes only the selected live execution domain. Native code outside With-controlled safe points may not be pausable by the core engine without a platform debugger backend.
+**DBG-005 — Pause and step.** A matching poll parks the main executor before the statement and emits `stopped`. Control and heartbeat remain responsive. A restricted control loop serves inspection and resume operations. Step In stops at the next dynamic statement, Next at the next statement in the same invocation or its caller, and Step Out at the first caller statement after return. Continue skips the current stop once. An interrupt wakes the pause loop for cancellation. Execution inside a foreign call reaches the next With poll on return. The compiler and runtime implement these stops directly. `debugInfo` reconstructs installed breakpoints and paused state after reconnect.
 
 **DBG-006 — Stack and variable truthfulness.** Source mapping uses statement boundaries, actual compilation versions, inline frame info, live owner states, and target-native debug information. If a value has been moved, dropped, optimized out, or made inaccessible by the runtime, report that exact status rather than inventing a historical value. A debug print must not accidentally call an unsafe formatter or perform arbitrary user side effects.
 
-**DBG-007 — Debug capabilities.** DAP capabilities are negotiated strictly according to proven support. In v0.17, `supportsStepBack` and `supportsReverseContinue` MUST be advertised as `false`, and any reverse-stepping request MUST fail explicitly with `UnsupportedFeature`. Never synthesize a `stepBack` success by merely moving a source-code cursor to a previous line.
+**DBG-007 — Recorded execution.** Debug mode records dynamic statement visits, state changes, call depth, source and code versions, ownership transitions and scheduler choices. Step Back restores the previous recorded stop. Reverse Continue finds the preceding recorded breakpoint. The DAP capability `supportsStepBack` covers both requests and is true for a recording target that can restore execution state. An unavailable range produces a specific boundary diagnostic. An ordinary editor history cursor is separate from this execution stop.
 
-## 10. Submission identity and code lifetime
+## 10. Recorded execution and code lifetime
 
-**TT-030 — Architectural invariants.** The engine preserves three facts from the first JIT publication.
+**TT-030 — Architectural invariants.** From the first JIT publication, the engine preserves monotonic event IDs, parent and branch relationships, and the following identities.
 1. **Immutable `submission_id`s** and immutable submission source text (`SES-002`, `DBG-003`) that are never overwritten by later edits or re-executions.
 2. **Versioned code identities and explicit pin counts** (`JIT-002`, `JIT-003`) for every compiled unit, native callback trampoline and debug mapping.
 3. **Explicit ownership/move provenance** (`SES-004`, `SES-006`) tying binding generations and moves to the `submission_id` that performed them.
 
-An active frame keeps its original source map and code alive across edits and redefinitions. Once the last pin drops, the engine can reclaim that version.
+A checkpoint pins the source, code and metadata required to reconstruct its event. A historical inspection leaves live state and the external world alone. **Resume Here** forks a live branch at the selected stop. From that point onward the program can perform external actions again, including writing the same file. The debugger reports the selected event and mode.
 
-## 11. Installation, local diagnostics, headless execution and notebooks
+## 11. Kernel installation and diagnostics
 
 **OPS-001 — Kernel CLI.** `with kernel install` writes a discoverable `kernel.json` and logos directly. Its `argv` contains the absolute path to `with` followed by `kernel`, `-f` and `{connection_file}`. The kernelspec sets `language=with`, a display name and `interrupt_mode=message` on every supported OS. Installation works on a machine with With alone.
+
+```text
+with kernel -f CONNECTION_FILE [--limit NAME=VALUE]...
+with kernel install [--check] [--prefix DIRECTORY | --sys-prefix]
+with kernel status
+```
+
+The connection file is required for a launch. Limits use RUN-010. Installation defaults to the user directory. `--check` reads the selected installation. Status probes a temporary kernel process and waits for its exit. Usage errors, repeated names, invalid limits and incompatible flags exit 2. Startup, installation and probe failures exit 1 with a diagnostic. Successful commands exit 0. A kernel terminating after poison exits nonzero.
 
 **OPS-002 — Installation paths.** Default to the current user's standard Jupyter data path, respecting documented environment overrides. `--prefix` and `--sys-prefix` are mutually exclusive; `--sys-prefix` must resolve to an explicitly known prefix and fail helpfully otherwise. `with kernel install --check` verifies actual kernelspec discoverability, path validity, and executable correctness without modifying files. Reinstalling With preserves unrelated kernelspecs.
 
@@ -324,29 +393,7 @@ An active frame keeps its original source map and code alive across edits and re
 
 **OPS-004 — Headless protocol driver and UAT split.** Ship a pure-With Jupyter protocol client and a `with get`-fetched `libzmq` peer for the hermetic **battery**, plus real Python/JupyterLab interoperability scenarios in **`uat/`**. Both tiers use the same production kernel binary; no separate interpreter, mock compiler, or replay of earlier cells.
 
-**OPS-005 — Headless notebook runner.** The kernel can be tested independently of `with notebook run`. The runner executes notebook code cells in file order for integration tests and reproducible examples. It follows §11.1 for loading, kernel selection and execution. For either notebook extension it preserves source, metadata and attachments and writes a separate `.executed.ipynb` or `.executed.iwnb` file by default, matching the input extension. In-place replacement requires an explicit request and is atomic.
-
 **OPS-006 — Security posture.** The default kernel is local-only, authenticated by the connection-file key, and should be run with user-level OS privileges. This is not a hostile multi-tenant sandbox. Do not claim that `127.0.0.1`, HMAC, or in-process JIT contains malicious code supplied by an authenticated local user.
-
-
-### 11.1 The With notebook frontend
-
-**NB-001 — Opening and saving.** `with notebook` provides one interface for all three extensions. A new notebook created in With defaults to `.iwnb` with the With kernel. A With notebook created in JupyterLab uses JupyterLab’s usual `.ipynb` extension. Saving an existing file preserves its extension and format. Opening a file neither converts it nor runs its cells.
-
-| Command | Document |
-|---|---|
-| `with notebook` | New With notebook, saved as `.iwnb` by default |
-| `with notebook analysis.with` | Ordinary With source with interactive cells |
-| `with notebook analysis.ipynb` | Standard Jupyter notebook |
-| `with notebook analysis.iwnb` | Native With notebook in the same Jupyter format |
-
-**NB-002 — Source cells.** A standalone top-level `// %%` comment starts a code cell in a `.with` file. A `// %% [markdown]` marker starts a Markdown cell of comment lines and blank lines. An uncommented statement in that cell is diagnosed. Source before the first marker forms the first cell if present. A file without markers opens as one cell. Marker text in a string has no effect. The notebook frontend and editor integrations use the same cell boundaries. Saving writes With source with its markers intact. Outputs, execution counts and notebook metadata stay out of the file. Under `with run` the markers are ordinary comments and the script remains one submission (OWN-004).
-
-**NB-003 — Notebook files.** Both `.ipynb` and `.iwnb` use Jupyter nbformat 4.5 JSON and the same reader and writer. Both preserve cell IDs, code, Markdown, raw cells, attachments, outputs including MIME bundles, execution counts and unknown metadata across an open and save. New With notebooks identify the With kernel in `metadata.kernelspec`. Optional With-specific data belongs under `metadata.with`. Renaming a With notebook from `.iwnb` to `.ipynb` is sufficient to open it in JupyterLab and, with the With kernel installed, execute it.
-
-**NB-004 — Kernel selection.** Source files use With. For either notebook extension the declared kernel takes precedence over the extension. Without a kernel declaration, an explicit foreign language still requires a matching kernel. An otherwise unlabelled `.iwnb` defaults to With and an unlabelled `.ipynb` requires a kernel choice before execution. If a declared kernel is unavailable, the document remains readable and editable. The frontend names the missing kernel and MUST NOT silently run its cells as With.
-
-**NB-005 — Execution.** For all three extensions, running a With code cell submits it once to the document’s persistent `SessionEngine`. Run All submits code cells in file order, one submission per cell. The same ownership, view lifetime, error and scheduling rules apply as in the Jupyter kernel. Rerunning a cell never implicitly replays earlier cells.
 
 ## 12. Verification gates (engineering dependencies, not release milestones)
 
@@ -370,7 +417,9 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-B-7:** Redefining a function with a changed signature replaces the name in session scope for new callers (no overload sets); earlier compiled callers keep their pinned old version, and the kernel reports which earlier functions still call the old signature.  
 **GATE-B-8:** Type redefinition with `List[Old]`, maps, captured closures, suspended task, or native callback that depends on `Old` is rejected with concrete blocker paths; unrelated values are not dropped.  
 **GATE-B-9:** Persistent async task advances only during a deliberate cell-run/scheduler drive. An async-cell panic and interrupt unwind cleanly via structured session unwinding without orphan references.  
-**GATE-B-10:** A panic during `Drop` poisons the session and prevents subsequent code from running.
+**GATE-B-10:** A panic during cleanup poisons the kernel. Verify nonzero exit, a fresh identity on restart and no replay.
+
+**GATE-B-11:** Publish a helper capturing a resource. A later move or incompatible rebind fails before any earlier side effect in the candidate. Check the named dependency through a retained old caller. Release the last dependency and repeat the move successfully. A compatible rebind is visible through the helper.
 
 ### Gate C — Transport and multi-client protocol (battery + `uat/`)
 
@@ -379,7 +428,9 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-C-3:** Execute success/error/interrupt with correct `busy → messages → reply → idle`, count/history semantics, parent headers, and targeted client replies.  
 **GATE-C-4:** `silent`, `store_history`, `allow_stdin`, `stop_on_error`, and `user_expressions` each have positive and adversarial fixtures; two clients submit queued commands and continue to receive correctly routed replies.  
 **GATE-C-5:** Main-thread execution of a GUI-sensitive native function coexists with Control/heartbeat responsiveness; C `printf` appears in IOPub `stream` output.  
-**GATE-C-6:** Two sessions in one process have independent compiler state, session-frame locals, and cancellation; a cancellation for one never cancels the other. Explicitly demonstrate the documented limits of native process-global isolation.
+**GATE-C-6:** Start two kernels with different process and session IDs. Run the same imports and conflicting bindings. Interrupt, crash and replace one while the other continues to execute and capture its own output. Exercise a native call that needs manager termination. Verify a fresh session, preserved frontend document and zero replay.
+
+**GATE-C-7:** Split a UTF-8 scalar across reads, then inject malformed bytes and a truncated final sequence. Verify exact output, byte offsets and separate stderr/stdout decoder states. Exercise wire limits, HMAC over the original bytes and `Json.Exact` in metadata.
 
 ### Gate D — Inspector, display, and debugger (battery)
 
@@ -387,7 +438,9 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-D-2:** `Present` emits correct MIME bundles and automatically falls back to `Display` (and `Debug` otherwise) for `text/plain`; HTML table output is escaped/truncated safely; panics in a user-authored renderer unwind honestly as cell errors.  
 **GATE-D-3:** Source maps remain accurate after repeated cell edits and function replacement; older JIT code still maps to its own immutable `submission_id` source version (`TT-030`).  
 **GATE-D-4:** A paused debugger can inspect a moved/optimized-out variable without fabricating a value; Control channel remains responsive. `debugger` is advertised only when the Jupyter debugger protocol tests pass.  
-**GATE-D-5:** DAP reverse stepping is advertised `supportsStepBack=false` / `supportsReverseContinue=false` in v0.17 and rejected with `UnsupportedFeature`, never faked as cursor movement.
+**GATE-D-5:** At both optimization levels, stop twice at one line in a loop, step back to the earlier iteration and inspect its earlier locals. Reverse Continue reaches a prior breakpoint. Resume on a new branch and verify the resulting program state, including an explicit second file write. Check capability negotiation, expiration and boundary diagnostics.
+
+**GATE-D-6:** Test command grammar, every default and limit override, zero and duplicate limits, last-expression classification and a user formatter with a visible side effect. Inspection invokes it zero times. Explicit presentation invokes it once.
 
 ### Gate E — Pin-counted reclamation and submission identity (battery)
 
@@ -401,12 +454,6 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-F-2 (`uat/`):** Real notebooks covering ownership, prior-cell function replacement, `%get` passthrough, native SQLite, native raylib, rich display, async cells, interrupts, and source/debugger maps execute successfully through production paths.  
 **GATE-F-3 (battery):** A soak test executes thousands of submissions, redefinitions, asynchronous tasks, compile failures, and runtime errors. Memory use, pin-counted JIT code bytes, descriptor counts, and compilation latency remain bounded (proving unpinned superseded code is reclaimed) or fail visibly at configured limits.  
 **GATE-F-4 (battery):** The shutdown path does not leave owned live handles dangling or leak debug/JIT registrations. When a native library prevents unloading, the kernel records and reports that limitation honestly.
-
-**GATE-F-5 (battery):** The same two-cell With program runs in all three formats. The second cell observes the first cell’s binding and rerunning it never repeats the first cell’s side effect. The saved `.with` file runs as ordinary source, retains its `// %%` markers and contains no outputs. An unmarked file opens as one cell.
-
-**GATE-F-6 (battery):** A new notebook defaults to `.iwnb` and declares With. Both notebook extensions survive an open, save and reopen with the extension and all NB-003 content intact. A notebook declaring an unavailable foreign kernel remains editable and makes zero submissions to With.
-
-**GATE-F-7 (`uat/`):** JupyterLab opens and executes a `.iwnb` created by `with notebook` after only a rename to `.ipynb`. In the other direction, `with notebook` opens, executes and saves a With `.ipynb` created by JupyterLab. JupyterLab reopens the result with its outputs and attachments intact.
 
 ### 12.1 Adversarial scenario matrix
 
@@ -424,13 +471,13 @@ These gates define **architectural readiness**, not dates or separate releases. 
 | Interrupt during pure With infinite loop | Cooperative structured unwind and ready session, if no poison | RUN-005, RUN-006, JIT-009 |
 | Interrupt inside uncooperative C call | Request acknowledged; completion not falsely guaranteed | RUN-006, RUN-007 |
 | Frontend reconnects while source version is retired | Debug mapping still resolves correct original `submission_id` | JIT-003, DBG-003, TT-030 |
-| Jupyter requests DAP `stepBack` in v0.17 | Rejected with `UnsupportedFeature` (`supportsStepBack=false`); no fake cursor move | DBG-007 |
+| DAP `stepBack` after a repeated loop line | Prior execution instance, stack and values are restored | DBG-007, TT-030 |
 | Two frontends issue Shell requests, one requests input | Stdin and Shell replies go only to rightful requester | JUP-006, JUP-014 |
 | Invalid HMAC and valid request arrive together | Invalid request never executes; valid connection remains functional | JUP-004, JUP-005 |
 
-## 13. Shared interfaces and swarm coordination contract
+## 13. Interface ownership and conformance
 
-The following are **semantic boundaries**. Exact API names and wire schemas should be captured in machine-readable fixtures before parallel implementation begins.
+The IDs above identify the contracts. Each gate exercises its producer and consumer against the same versioned fixtures.
 
 | Contract | Primary owner | Consumers | Stability gate |
 |---|---|---|---|
@@ -454,61 +501,78 @@ The following are **semantic boundaries**. Exact API names and wire schemas shou
 
 **AGT-005 — Law 7.** Unsupported operations fail loudly and state the precise missing capability or reason. No fallback may produce plausible but incorrect state, protocol output, debugger variable, or safety guarantee.
 
-## 14. Conformance examples (conceptual With syntax)
+## 14. Conformance examples
 
-These examples describe intended behavior, not final parser-approved spellings. Actual source syntax MUST come from the canonical With language specification and be used in test and UAT fixtures.
+Each With block is a separate complete script for `with check`. The interactive tests submit the parts separated by `// %%`. Comments after the marker describe the next action.
 
 ### 14.1 Stateful execution
 
 ```with
-// Submission 1
 var x = 10
-// Submission 2
+// %%
 x += 5
-// Submission 3
+// %%
 x *= 2
+print(x)
 ```
 
-After Submission 3, the session-frame local `x` holds `30`, and the submission ledger (`TT-030`) holds three immutable `submission_id` entries with their original source text and provenance.
+Three submissions produce `30` and three distinct submission IDs. Step Back across the multiplication shows `15` in the earlier state.
 
-### 14.2 Rebinding without editor-cell identity
+### 14.2 Capturing a binding
 
 ```with
-// First submission
+var count = 0
+fn bump(): count = count + 1
+// %%
+bump()
+print(count)
+```
+
+The second submission prints `1`. In a separate interactive request, attempting to retype `count` as `str` names `bump` as the blocking capture. A whole-script consuming rebind also has a positive case.
+
+```with
 let a = 10
 let b = 20
-// Later submission (possibly from edited same notebook cell)
-let a = 30
+let a = a + 20
+print(a + b)
 ```
 
-`a` refers to a new owned generation with value `30`; `b` remains `20`. Notebook-cell location or notebook JSON cell ID does not delete `b`.
+This prints `50`. The interactive test additionally replaces the third declaration in a later submission with `let a = 30`. The unrelated `b` remains `20`.
 
-### 14.3 Declaration and runtime failure
+### 14.3 Failure ordering
 
 ```with
-// Candidate submission whose final declaration fails to compile:
+var count = 0
+// %%
 fn helper(n: i64) -> i64:
     n + 1
-// If any part of this submission fails before publication, helper is absent.
+count = helper(1)
+panic("stop")
 ```
 
-By contrast, a successfully compiled submission that publishes `helper`, mutates a session-frame local, then panics retains its published declaration and completed mutation after structured session unwinding runs local drops.
+The interactive panic leaves `count` at `2` and `helper` published. The compile-error variant replaces the panic with `print(missing)`. The diagnostic names an undefined variable, `count` stays zero and the candidate helper remains unpublished.
 
-### 14.4 Function redefinition and pin-counted code reclamation
+### 14.4 Function replacement
 
 ```with
-// Submission 1
 fn compute(x: i64) -> i64:
     x + 1
+
 fn caller() -> i64:
     compute(41)
 
-// Submission 2 (same-ABI replacement)
+print(caller())
+```
+
+The first request prints `42`. Submit the following block in the same session.
+
+```with
 fn compute(x: i64) -> i64:
     x + 10
 ```
 
-`caller()` invokes the new `compute` body (`51`) via versioned dispatch at both `-O1` and release optimization; any active frame finishes the version it entered, and the superseded version is reclaimed once its pin count drops to zero. If Submission 3 instead defines `fn compute(x: i64, y: i64) -> i64`, `compute` is redefined in session scope (no overload set), `caller()` keeps its pinned 1-arg version, and the kernel reports that `caller` still calls the old signature.
+Calling the existing `caller()` now yields `51`. A frame that entered the original version finishes there. Repeat with a stored handle, then change the signature and check the pinned old caller under DEF-003.
+
 
 ## 15. Source basis and standards boundaries
 
@@ -532,4 +596,4 @@ If these external standards and an illustrative description here conflict on mes
 
 ---
 
-**Definition of done for the v0.17 Jupyter engine:** A real notebook frontend can create one persistent With session, execute JIT-compiled native code cell-by-cell without replay, preserve session-frame ownership and compiler state safely, call C libraries via `contract` / `facts`, display useful results with automatic `Display`/`Debug` fallback, receive accurate semantic feedback, interrupt and recover from supported With panics via structured session unwinding, reclaim unpinned JIT code, preserve immutable submission/version identities (`TT-030`), debug honestly with forward DAP stepping, and shut down cleanly—with hermetic battery gates and `uat/` frontend tests green on every advertised platform.
+**Release criteria.** A real notebook frontend starts a dedicated With kernel and runs native cells once per request. It preserves ownership across submissions, calls modeled C libraries, displays rich results with automatic plain text, provides semantic feedback, interrupts execution and recovers from supported panics. The developer can step forward and backward, inspect earlier bindings and resume on a new branch. The kernel reclaims unpinned JIT code and shuts down cleanly. The battery and frontend UAT pass on every advertised platform.

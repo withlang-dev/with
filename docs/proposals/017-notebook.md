@@ -124,6 +124,8 @@ Each tab shows the filename, an unsaved dot when applicable and a close button. 
 
 Switching tabs restores the selected cell, caret, scroll position, undo history, edits and output. Each open document keeps its own kernel session, bindings and execution count. A running cell continues when the user switches away. Its output, input prompts and diagnostics stay with the originating document. Save, Run All, Interrupt and Restart Kernel target the active tab. Switching tabs neither saves nor runs code.
 
+The server manages a separate kernel process for each With session. Restart replaces that process. If a kernel crashes or reports a poisoned session, the server starts a fresh kernel for that document and reports the lost state. For a stuck native call, Restart Kernel terminates and replaces the affected process. Other documents retain their sessions. Saved output and unsaved edits belong to the document and survive kernel replacement.
+
 Closing a document tab ends just its session. A busy tab asks for confirmation before stopping execution. Closing a background tab preserves the current selection. Closing the active tab selects the next tab to the right, or the preceding tab at the end. With a single document, **Close** is available in the header’s More menu. Closing the last document reveals the navigator and **New Notebook** and **Open** in the empty work area. The server stays available.
 
 ## Working with cells
@@ -178,6 +180,14 @@ On touch screens a tap selects a cell and exposes its actions. Insertion control
 
 Clearing output removes the displayed results and counts from the document. The live bindings remain available. In a notebook file, new or cleared output marks the document unsaved. Running a `.with` file changes only its interactive view.
 
+## Time-travel debugging
+
+**Debug Cell** in the cell menu starts recording before the first statement. Selecting a line in the gutter toggles a breakpoint. While paused, a compact strip below the header shows the branch, event, **Step Back**, **Reverse Continue**, forward stepping and **Continue**. An expandable panel shows the stack, local values, moves and drops for the selected stop.
+
+Selecting an earlier stop changes the strip to **History**. The editor shows the original submitted source and highlights the statement about to execute. Earlier output is shown with its event. **Return to Live** restores the original stop. **Resume Here** executes from the selected stop on a new branch. An effect such as appending to a file can happen again on that branch. The history panel shows the path taken through cells in execution order, including repeated visits to one cell.
+
+Each document has its own recording. Switching tabs preserves a paused stop. The strip and inspector close when debugging ends. Saving a notebook stores document results independently of debugger memory.
+
 ## Session states and recovery
 
 | State | What the user sees and can do |
@@ -207,7 +217,7 @@ Save writes a complete replacement atomically. A failed save keeps the buffer an
 
 The runner stops on the first error by default. `--continue` lets the remaining cells run. Any failed cell makes the command exit unsuccessfully. A run of a `.with` file sends results to the caller and leaves the script unchanged.
 
-With execution goes directly through the persistent session engine in process. Each code cell is a submission. An earlier binding is available in later cells subject to the same ownership rules as in the With kernel. The runner never reconstructs state by replaying cells.
+The runner launches one kernel process for the document and closes it when the run ends. Each code cell is a submission. Earlier bindings remain available under the kernel’s ownership rules.
 
 ## Source notebooks
 
@@ -225,7 +235,9 @@ The interactive command owns browser launch. `with notebook run` and `with noteb
 
 ## Jupyter interchange
 
-Both notebook extensions use the same nbformat 4.5 reader and writer. New With notebooks set `metadata.kernelspec.name` to `with` and use the kernel’s `language_info`. Optional With data belongs in `metadata.with`. An existing kernel declaration takes precedence over either extension. An unavailable kernel leaves the notebook editable and prevents execution until a suitable kernel is selected. A headless run reports the problem and exits unsuccessfully.
+The current interchange design uses one nbformat 4.5 reader and writer for both notebook extensions. Both preserve cell IDs, code, Markdown, raw cells, attachments, output MIME bundles, execution counts and unknown metadata. New With notebooks set `metadata.kernelspec.name` to `with` and use the kernel’s `language_info`. Optional With data belongs in `metadata.with`.
+
+An existing kernel declaration takes precedence over either extension. A declared foreign language requires a matching kernel. With no kernel or language information, `.iwnb` defaults to With and `.ipynb` asks for a kernel before execution. An unavailable kernel leaves the notebook editable and prevents execution until a suitable kernel is selected. A headless run reports the problem and exits unsuccessfully.
 
 ## Acceptance
 
@@ -247,6 +259,10 @@ Both notebook extensions use the same nbformat 4.5 reader and writer. New With n
 - Close a busy document, cancel a close with unsaved changes, and force a save failure during Save All and Shut Down. Check that the remaining sessions and unsaved buffers survive. Reconnect through the terminal URL and verify the active document and open tabs.
 
 ### Execution and interchange
+
+- Record a loop, step back to the previous iteration and inspect the earlier total. Browse past an append and check that the file is unchanged. Resume before the append and verify a second line. Switch tabs while paused and verify that both sessions still have the correct state.
+- Run a two-cell program in all three formats. Rerunning the second cell preserves the first cell’s binding and its single side effect. Check that a saved `.with` script retains its markers and runs with `with run`. Check that unmarked source opens as one cell.
+- Save and reopen both notebook extensions with raw and Markdown cells, attachments, unknown metadata and a rich output. Verify each field. A notebook declaring an unavailable foreign kernel remains editable and makes zero submissions to With.
 
 - Rename a new `.iwnb` to `.ipynb` and execute it in JupyterLab with the With kernel installed. Open a JupyterLab notebook in With, edit it and reopen it in JupyterLab. Check IDs, cell kinds, attachments, MIME outputs, execution counts and unknown metadata.
 - Run the same example in all three formats. Rerun the last cell and verify that the first cell’s side effect occurs only once. Save the script and run it with `with run`.
