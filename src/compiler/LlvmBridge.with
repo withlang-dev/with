@@ -1356,6 +1356,12 @@ fn wl_build_insert_value(b: i64, agg: i64, val: i64, idx: isize) -> i64:
 // was skipped (the vtable slot was empty too).
 extern fn LLVMGetIntrinsicID(fn_val: *mut u8) -> u32
 extern fn LLVMGetTypeContext(ty: *mut u8) -> *mut u8
+extern fn LLVMSearchForAddressOfSymbol(sym_name: *const u8) -> *mut u8
+
+fn wl_search_symbol(name: &str) -> u64:
+    let cs = to_cstr(name)
+    let p = unsafe { LLVMSearchForAddressOfSymbol(cs) }
+    p as u64
 
 var g_wl_active_unwind_bb: i64 = 0
 var g_wl_active_funclet_pad: i64 = 0

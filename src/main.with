@@ -8312,6 +8312,10 @@ fn d285_gate_a4_cli_main() -> i32:
         with_eprint(f"FAIL A4-03 (-O2): {eh2.detail}")
         return 1
     print(f"PASS A4-03: cross-unit EH trace={eh1.trace_code}/{eh2.trace_code} raises={eh1.native_raises}/{eh2.native_raises} reclaimed={eh1.reclaimed_units}/{eh2.reclaimed_units}")
+    if not session_eh_foreign_rejection_ok():
+        with_eprint("FAIL A4-03-foreign: personality/SEH filter failed to reject foreign exception")
+        return 1
+    print("PASS A4-03-foreign: Itanium WITHSESS personality and Windows SEH filter reject foreign exceptions")
 
     // 3. A4-04 / A4-05 / A4-07 / A4-09: Independent cleanup_depth, unwind_active, containment_depth
     var ctx = session_exec_context_new(1, 1, 7)

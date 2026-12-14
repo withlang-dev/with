@@ -1752,6 +1752,32 @@ pub fn rt_cpu_time_ns() -> i64:
 // chdir alters the working directory, setrlimit the limits, fork and exec
 // the children, …). One becomes a domain, with rows here, the first time a
 // facade presents a safe view whose validity it decides.
+// ── D285 session unwind primitives (Itanium ABI) ────────────────────────────
+extern fn _Unwind_RaiseException(exn: *mut u8) -> i32
+extern fn _Unwind_DeleteException(exn: *mut u8)
+extern fn _Unwind_Resume(exn: i64) -> Never
+extern fn _Unwind_GetIP(ctx: *mut u8) -> u64
+extern fn _Unwind_GetRegionStart(ctx: *mut u8) -> u64
+extern fn _Unwind_GetLanguageSpecificData(ctx: *mut u8) -> *const u8
+extern fn _Unwind_SetGR(ctx: *mut u8, reg: i32, val: u64)
+extern fn _Unwind_SetIP(ctx: *mut u8, ip: u64)
+
+pub fn rt_unwind_raise(exn: *mut u8) -> i32: _Unwind_RaiseException(exn)
+pub fn rt_unwind_delete(exn: *mut u8): _Unwind_DeleteException(exn)
+pub fn rt_unwind_resume_addr() -> u64:
+    let f: extern "C" fn(i64) -> Never = _Unwind_Resume
+    f as u64
+pub fn rt_unwind_get_ip(ctx: *mut u8) -> u64: _Unwind_GetIP(ctx)
+pub fn rt_unwind_get_region_start(ctx: *mut u8) -> u64: _Unwind_GetRegionStart(ctx)
+pub fn rt_unwind_get_lsda(ctx: *mut u8) -> *const u8: _Unwind_GetLanguageSpecificData(ctx)
+pub fn rt_unwind_set_gr(ctx: *mut u8, reg: i32, val: u64): _Unwind_SetGR(ctx, reg, val)
+pub fn rt_unwind_set_ip(ctx: *mut u8, ip: u64): _Unwind_SetIP(ctx, ip)
+pub fn rt_win_raise_exception(code: u32, flags: u32, nargs: u32, args: *const u64): ()
+pub fn rt_win_load_dll_restricted(path_utf8: *const u8, path_len: i64) -> u64: 0
+pub fn rt_win_get_proc(handle: u64, sym_cstr: *const u8) -> u64: 0
+pub fn rt_win_free_dll(handle: u64) -> i32: 0
+pub fn rt_win_has_unwind_entry(pc: u64) -> i32: 0
+
 contract libsystem:
     domain errno thread
     domain environ process written by any
@@ -2188,5 +2214,31 @@ contract libsystem:
     // POSIX setrlimit(2): sets a resource limit; does not modify the process
     // environment or locale.
     fn rt_libc_setrlimit
+        preserves domain environ
+        preserves domain locale
+    // Itanium unwind ABI primitives (libunwind in libSystem): inspect/transfer
+    // stack frames during structured session unwinding; preserve environ/locale.
+    fn _Unwind_RaiseException
+        preserves domain environ
+        preserves domain locale
+    fn _Unwind_DeleteException
+        preserves domain environ
+        preserves domain locale
+    fn _Unwind_Resume
+        preserves domain environ
+        preserves domain locale
+    fn _Unwind_GetIP
+        preserves domain environ
+        preserves domain locale
+    fn _Unwind_GetRegionStart
+        preserves domain environ
+        preserves domain locale
+    fn _Unwind_GetLanguageSpecificData
+        preserves domain environ
+        preserves domain locale
+    fn _Unwind_SetGR
+        preserves domain environ
+        preserves domain locale
+    fn _Unwind_SetIP
         preserves domain environ
         preserves domain locale

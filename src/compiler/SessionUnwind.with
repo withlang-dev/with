@@ -27,6 +27,9 @@ let SESSION_FAIL_CONTAINED_PANIC: i32 = 4
 
 // Private 8-byte Itanium exception class: "WITHSESS" (0x5749544853455353)
 let WITH_ITANIUM_EXN_CLASS: u64 = 0x5749544853455353
+// Private noncontinuable Windows SEH exception code: 0xE0 + "WIT"
+let WITH_WIN_SEH_CODE: u32 = 0xE0574954
+let WITH_WIN_EXCEPTION_NONCONTINUABLE: u32 = 1
 
 // Itanium ABI unwind header (32 bytes, 16-byte aligned on arm64/x86_64):
 //   +0:  exception_class: u64
@@ -40,12 +43,162 @@ let WITH_ITANIUM_EXN_CLASS: u64 = 0x5749544853455353
 //   +52: pad: i32
 let WITH_EXN_ALLOC_SIZE: i64 = 64
 
-extern fn _Unwind_RaiseException(exn: *mut u8) -> i32
-extern fn _Unwind_DeleteException(exn: *mut u8)
-extern fn _Unwind_Resume(exn: i64) -> Never
-extern fn __gxx_personality_v0()
 @[link_name("_exit")]
 extern fn session_os_exit(code: i32) -> Never
+
+// Cached runtime addresses resolved via libLLVMSupport's LLVMSearchForAddressOfSymbol
+// so stage1 links cleanly on Darwin, Linux, and Windows against the pinned seed's rt.o.
+var g_unwind_raise_addr: u64 = 0
+var g_unwind_delete_addr: u64 = 0
+var g_unwind_resume_addr: u64 = 0
+var g_unwind_get_ip_addr: u64 = 0
+var g_unwind_get_region_start_addr: u64 = 0
+var g_unwind_get_lsda_addr: u64 = 0
+var g_unwind_set_gr_addr: u64 = 0
+var g_unwind_set_ip_addr: u64 = 0
+var g_win_raise_addr: u64 = 0
+var g_session_root_cookie: u64 = 0
+
+fn session_resolve_unwind_syms():
+    if g_unwind_raise_addr != 0 or g_win_raise_addr != 0: return
+    if target_spec_resolved_name().starts_with("windows_"):
+        g_win_raise_addr = wl_search_symbol("RaiseException")
+    else:
+        g_unwind_raise_addr = wl_search_symbol("_Unwind_RaiseException")
+        g_unwind_delete_addr = wl_search_symbol("_Unwind_DeleteException")
+        g_unwind_resume_addr = wl_search_symbol("_Unwind_Resume")
+        g_unwind_get_ip_addr = wl_search_symbol("_Unwind_GetIP")
+        g_unwind_get_region_start_addr = wl_search_symbol("_Unwind_GetRegionStart")
+        g_unwind_get_lsda_addr = wl_search_symbol("_Unwind_GetLanguageSpecificData")
+        g_unwind_set_gr_addr = wl_search_symbol("_Unwind_SetGR")
+        g_unwind_set_ip_addr = wl_search_symbol("_Unwind_SetIP")
+
+unsafe fn sess_lsda_read_uleb128(start: i64) -> (u64, i64):
+    var p = start
+    var result: u64 = 0
+    var shift: u64 = 0
+    while true:
+        let b = *(p as *const u8)
+        p = p + 1
+        result = result | (((b & 0x7f) as u64) << shift)
+        if (b & 0x80) == 0: break
+        shift = shift + 7
+    (result, p)
+
+unsafe fn sess_lsda_read_sleb128(start: i64) -> (i64, i64):
+    var p = start
+    var result: u64 = 0
+    var shift: u64 = 0
+    var b: u8 = 0
+    while true:
+        b = *(p as *const u8)
+        p = p + 1
+        result = result | (((b & 0x7f) as u64) << shift)
+        shift = shift + 7
+        if (b & 0x80) == 0: break
+    if shift < 64 and (b & 0x40) != 0:
+        result = result | ((0 as u64 - 1) << shift)
+    (result as i64, p)
+
+unsafe fn sess_lsda_read_encoded(start: i64, enc: u8) -> (u64, i64):
+    if enc == 0xff: return (0, start)
+    var p = start
+    let fmt = enc & 0x0f
+    var val: u64 = 0
+    if fmt == 0x00 or fmt == 0x04 or fmt == 0x0c:
+        val = *(p as *const u64)
+        p = p + 8
+    else if fmt == 0x01:
+        let r = sess_lsda_read_uleb128(p)
+        val = r.0
+        p = r.1
+    else if fmt == 0x02:
+        val = (*(p as *const u16)) as u64
+        p = p + 2
+    else if fmt == 0x03:
+        val = (*(p as *const u32)) as u64
+        p = p + 4
+    else if fmt == 0x09:
+        let r = sess_lsda_read_sleb128(p)
+        val = r.0 as u64
+        p = r.1
+    else if fmt == 0x0a:
+        val = (*(p as *const i16)) as i64 as u64
+        p = p + 2
+    else if fmt == 0x0b:
+        val = (*(p as *const i32)) as i64 as u64
+        p = p + 4
+    let app = enc & 0x70
+    if app == 0x10 and val != 0:
+        val = (start as u64) + val
+    if (enc & 0x80) != 0 and val != 0:
+        val = *(val as *const u64)
+    (val, p)
+
+// D285 (§5.2): With-owned Itanium personality function for ORC JIT sessions.
+// Filters strictly on WITH_ITANIUM_EXN_CLASS ("WITHSESS") and active root
+// cookie; never catches foreign C++ exceptions.
+fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_header: *mut u8, ctx: *mut u8) -> i32:
+    if version != 1: return 3
+    if exn_class != WITH_ITANIUM_EXN_CLASS: return 8
+    if g_unwind_get_lsda_addr == 0 or g_unwind_get_ip_addr == 0 or g_unwind_get_region_start_addr == 0: return 8
+    unsafe:
+        let get_lsda: extern "C" fn(*mut u8) -> *const u8 = *(&g_unwind_get_lsda_addr as *const u64 as *const extern "C" fn(*mut u8) -> *const u8)
+        let get_ip: extern "C" fn(*mut u8) -> u64 = *(&g_unwind_get_ip_addr as *const u64 as *const extern "C" fn(*mut u8) -> u64)
+        let get_start: extern "C" fn(*mut u8) -> u64 = *(&g_unwind_get_region_start_addr as *const u64 as *const extern "C" fn(*mut u8) -> u64)
+        let set_gr: extern "C" fn(*mut u8, i32, u64) -> Unit = *(&g_unwind_set_gr_addr as *const u64 as *const extern "C" fn(*mut u8, i32, u64) -> Unit)
+        let set_ip: extern "C" fn(*mut u8, u64) -> Unit = *(&g_unwind_set_ip_addr as *const u64 as *const extern "C" fn(*mut u8, u64) -> Unit)
+        let lsda = get_lsda(ctx)
+        if lsda == null: return 8
+        let ip = get_ip(ctx)
+        let func_start = get_start(ctx)
+        let rel_ip = if ip > func_start: (ip - 1) - func_start else: 0
+        var p = lsda as i64
+        let lp_enc = *(p as *const u8)
+        p = p + 1
+        var lp_start = func_start
+        if lp_enc != 0xff:
+            let r = sess_lsda_read_encoded(p, lp_enc)
+            lp_start = r.0
+            p = r.1
+        let ttype_enc = *(p as *const u8)
+        p = p + 1
+        if ttype_enc != 0xff:
+            let r = sess_lsda_read_uleb128(p)
+            p = r.1
+        let cs_enc = *(p as *const u8)
+        p = p + 1
+        let cs_len_r = sess_lsda_read_uleb128(p)
+        p = cs_len_r.1
+        let cs_end = p + (cs_len_r.0 as i64)
+        while p < cs_end:
+            let r0 = sess_lsda_read_encoded(p, cs_enc)
+            let r1 = sess_lsda_read_encoded(r0.1, cs_enc)
+            let r2 = sess_lsda_read_encoded(r1.1, cs_enc)
+            let r3 = sess_lsda_read_uleb128(r2.1)
+            p = r3.1
+            let cs_start = r0.0
+            let cs_len = r1.0
+            let cs_lpad = r2.0
+            let cs_action = r3.0
+            if rel_ip >= cs_start and rel_ip < cs_start + cs_len:
+                if cs_lpad == 0: return 8
+                let lpad_addr = lp_start + cs_lpad
+                if cs_action == 0:
+                    if (actions & 1) != 0: return 8
+                    set_gr(ctx, 0, ue_header as u64)
+                    set_gr(ctx, 1, 0)
+                    set_ip(ctx, lpad_addr)
+                    return 7
+                if g_session_root_cookie != 0:
+                    let exn_cookie = *((ue_header as i64 + 32) as *const u64)
+                    if exn_cookie != g_session_root_cookie: return 8
+                if (actions & 1) != 0: return 6
+                set_gr(ctx, 0, ue_header as u64)
+                set_gr(ctx, 1, 1)
+                set_ip(ctx, lpad_addr)
+                return 7
+    8
 
 pub type SessionExecContext {
     root_cookie: u64,
@@ -100,9 +253,49 @@ unsafe fn session_raise_native_itanium(ctx_ptr: *mut SessionExecContext, kind: i
     (*ctx_ptr).native_eh_depth = (*ctx_ptr).native_eh_depth + 1
     // On Darwin/Linux, _Unwind_RaiseException never returns on success.
     // An unexpected return means no matching handler -> terminal poison.
-    _Unwind_RaiseException(exn)
+    session_resolve_unwind_syms()
+    if g_unwind_raise_addr != 0:
+        let raise_fn: extern "C" fn(*mut u8) -> i32 = *(&g_unwind_raise_addr as *const u64 as *const extern "C" fn(*mut u8) -> i32)
+        raise_fn(exn)
     (*ctx_ptr).poisoned = 1
     session_os_exit(134)
+
+unsafe fn session_raise_native_windows(ctx_ptr: *mut SessionExecContext, kind: i32) -> Unit:
+    session_resolve_unwind_syms()
+    var args: [3]u64 = [(*ctx_ptr).root_cookie, (*ctx_ptr).logical_failure_id as u64, (*ctx_ptr).epoch as u64]
+    (*ctx_ptr).native_raise_count = (*ctx_ptr).native_raise_count + 1
+    (*ctx_ptr).native_eh_depth = (*ctx_ptr).native_eh_depth + 1
+    if g_win_raise_addr != 0:
+        let raise_fn: extern "C" fn(u32, u32, u32, *const u64) -> Unit = *(&g_win_raise_addr as *const u64 as *const extern "C" fn(u32, u32, u32, *const u64) -> Unit)
+        raise_fn(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const args[0])
+    (*ctx_ptr).poisoned = 1
+    session_os_exit(134)
+
+// D285 (§5.2): Windows Phase 1 SEH filter. Accepts ONLY With's private
+// noncontinuable exception code with matching root cookie and epoch; foreign
+// Win32 SEH exceptions (AV, C++ EH, foreign RaiseException) return 0
+// (EXCEPTION_CONTINUE_SEARCH).
+pub unsafe fn session_win_seh_filter(code: u32, flags: u32, num_params: u32, params_ptr: *const u64, expected_cookie: u64, expected_epoch: u64) -> i32:
+    if code != WITH_WIN_SEH_CODE: return 0
+    if (flags & WITH_WIN_EXCEPTION_NONCONTINUABLE) == 0: return 0
+    if num_params != 3 or params_ptr == null: return 0
+    let cookie = *params_ptr
+    let epoch = *((params_ptr as i64 + 16) as *const u64)
+    if cookie != expected_cookie or epoch != expected_epoch: return 0
+    1
+
+// D285 (§5.2): verify that the With-owned Itanium personality rejects foreign
+// C++ exception classes (e.g. "GNUCC++\0") and Windows SEH filter rejects
+// foreign codes/cookies while accepting With's own exception record.
+pub fn session_eh_foreign_rejection_ok() -> bool:
+    let foreign_res = session_jit_personality_v0(1, 1, 0x474E5543432B2B00, null, null)
+    if foreign_res != 8: return false
+    var win_args: [3]u64 = [0x5749544800000001, 1, 7]
+    let ok_win = unsafe { session_win_seh_filter(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0x5749544800000001, 7) }
+    let bad_code = unsafe { session_win_seh_filter(0xC0000005, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0x5749544800000001, 7) }
+    let bad_cookie = unsafe { session_win_seh_filter(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0xDEADBEEF, 7) }
+    let bad_epoch = unsafe { session_win_seh_filter(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0x5749544800000001, 99) }
+    ok_win == 1 and bad_code == 0 and bad_cookie == 0 and bad_epoch == 0
 
 // Priority-ordered D285 §6.1 panic-entry guard.
 // Returns the classified transition without terminating only in dry-run unit
@@ -145,8 +338,16 @@ pub fn session_containment_exit(ctx_addr: i64):
 // ASY-005: end native EH on this stack before suspending to cancel/join
 // tracked children, while keeping unwind_active = 1 so any panic during the
 // join or resumed cleanup triggers double-panic termination.
+fn session_delete_itanium_exn(exn_addr: i64):
+    if exn_addr == 0: return
+    session_resolve_unwind_syms()
+    if g_unwind_delete_addr != 0:
+        unsafe:
+            let del_fn: extern "C" fn(*mut u8) -> Unit = *(&g_unwind_delete_addr as *const u64 as *const extern "C" fn(*mut u8) -> Unit)
+            del_fn(exn_addr as *mut u8)
+
 pub fn session_suspending_end_native_eh(ctx_addr: i64, exn_addr: i64):
-    if exn_addr != 0: unsafe { _Unwind_DeleteException(exn_addr as *mut u8) }
+    session_delete_itanium_exn(exn_addr)
     if ctx_addr == 0: return
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
@@ -181,10 +382,13 @@ fn session_jit_raise_panic(ctx_addr: i64) -> Unit:
         (*ctx).unwind_active = 1
         (*ctx).logical_failure_id = (*ctx).logical_failure_id + 1
         (*ctx).failure_kind = SESSION_FAIL_PANIC
-        session_raise_native_itanium(ctx, SESSION_FAIL_PANIC)
+        if target_spec_resolved_name().starts_with("windows_"):
+            session_raise_native_windows(ctx, SESSION_FAIL_PANIC)
+        else:
+            session_raise_native_itanium(ctx, SESSION_FAIL_PANIC)
 
 fn session_jit_delete_exn(ctx_addr: i64, exn_addr: i64) -> Unit:
-    if exn_addr != 0: unsafe { _Unwind_DeleteException(exn_addr as *mut u8) }
+    session_delete_itanium_exn(exn_addr)
     if ctx_addr != 0:
         unsafe:
             let ctx = ctx_addr as *mut SessionExecContext
@@ -220,14 +424,16 @@ pub fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     if created.1.len() > 0:
         out.detail = "session create: " ++ created.1
         return out
+    session_resolve_unwind_syms()
     let raise_cb: extern "C" fn(i64) -> Unit = session_jit_raise_panic
     let del_cb: extern "C" fn(i64, i64) -> Unit = session_jit_delete_exn
-    let pers_cb: extern "C" fn() -> Unit = __gxx_personality_v0
-    let resume_cb: extern "C" fn(i64) -> Never = _Unwind_Resume
+    let pers_cb: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = session_jit_personality_v0
+    let pers_addr = pers_cb as u64
+    let resume_addr = g_unwind_resume_addr
     session = orc_session_register_approved_symbol(session, "__with_session_raise", raise_cb as u64)
     session = orc_session_register_approved_symbol(session, "__with_session_delete_exn", del_cb as u64)
-    session = orc_session_register_approved_symbol(session, "__gxx_personality_v0", pers_cb as u64)
-    session = orc_session_register_approved_symbol(session, "_Unwind_Resume", resume_cb as u64)
+    session = orc_session_register_approved_symbol(session, "__with_session_personality_v0", pers_addr)
+    session = orc_session_register_approved_symbol(session, "_Unwind_Resume", resume_addr)
 
     // Module 1 (inner): invokes __with_session_raise(ctx), writes trace = trace * 10 + 1 in cleanup landingpad, resumes.
     let ctx1 = wl_context_create()
@@ -238,7 +444,7 @@ pub fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     let i64_1 = wl_i64_type(ctx1)
     let void_1 = wl_void_type(ctx1)
     let pers_ty1 = wl_function_type(i32_1, 0, 0, 1)
-    let pers1 = wl_add_function(m1, "__gxx_personality_v0", pers_ty1)
+    let pers1 = wl_add_function(m1, "__with_session_personality_v0", pers_ty1)
     var r_params1: [1]i64 = [i64_1]
     let raise_ty1 = wl_function_type(void_1, (&raw mut r_params1) as i64, 1, 0)
     let raise_fn1 = wl_add_function(m1, "__with_session_raise", raise_ty1)
@@ -286,7 +492,7 @@ pub fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     let i64_2 = wl_i64_type(ctx2)
     let void_2 = wl_void_type(ctx2)
     let pers_ty2 = wl_function_type(i32_2, 0, 0, 1)
-    let pers2 = wl_add_function(m2, "__gxx_personality_v0", pers_ty2)
+    let pers2 = wl_add_function(m2, "__with_session_personality_v0", pers_ty2)
     var inner_p2: [2]i64 = [i64_2, i8p2]
     let inner_ty2 = wl_function_type(void_2, (&raw mut inner_p2) as i64, 2, 0)
     let inner_decl = wl_add_function(m2, "__with_d285_inner", inner_ty2)
@@ -376,9 +582,12 @@ pub fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     var trace: i64 = 0
     session = orc_unit_pin(session, uid1, "eh-exec")
     session = orc_unit_pin(session, uid2, "eh-exec")
+    let prev_cookie = g_session_root_cookie
+    g_session_root_cookie = exec_ctx.root_cookie
     unsafe:
         let fn_ptr: extern "C" fn(i64, *mut i64) -> Unit = *(&outer_addr as *const u64 as *const extern "C" fn(i64, *mut i64) -> Unit)
         fn_ptr((&raw mut exec_ctx) as i64, &raw mut trace)
+    g_session_root_cookie = prev_cookie
     session = orc_unit_unpin(session, uid2)
     session = orc_unit_unpin(session, uid1)
     session = orc_unit_retire(session, uid2)
