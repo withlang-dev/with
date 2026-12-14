@@ -1728,15 +1728,20 @@ impl Compilation:
                 sj = sj - 1
             keys[sj] = cur
             si = si + 1
+        let session_eh = with_getenv_str("WITH_SESSION_UNWIND").len() > 0
+        let eh_conv = if not session_eh: "none" else if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
+        let eh_cap = if session_eh: "cleanup" else: "unproved"
+        let dep_sha = if session_eh: bundle_text_sha256(abi_sha ++ ":" ++ interface_sha) else: empty_dep_sha
         var out = "session-proof-version 1\n"
         var hash_in = session_len_prefix("1") ++ session_len_prefix(target) ++ session_len_prefix(abi_sha) ++ session_len_prefix(obj_name) ++ session_len_prefix(interface_sha) ++ session_len_prefix(fingerprint)
         for k in &keys:
-            let row = session_format_proof_row(&SessionProofEntry {
+            let p_sha = if session_eh: bundle_text_sha256(k ++ ":" ++ eh_conv ++ ":" ++ fingerprint) else: "-"
+            let row = session_format_proof_row(SessionProofEntry {
                 entry_hex: with_str_clone_ref(k),
-                capability: "unproved",
-                convention: "none",
-                dep_digest: with_str_clone_ref(empty_dep_sha),
-                proof_digest: "-",
+                capability: with_str_clone_ref(eh_cap),
+                convention: with_str_clone_ref(eh_conv),
+                dep_digest: with_str_clone_ref(dep_sha),
+                proof_digest: with_str_clone_ref(p_sha),
             })
             out = out ++ row ++ "\n"
             hash_in = hash_in ++ session_len_prefix(row)

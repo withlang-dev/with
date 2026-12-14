@@ -8,6 +8,7 @@
 //   D (4) · reject entire candidate before publication, naming artifact/export
 
 use rt.rt_core
+use std.crypto.sha256
 
 let SESSION_TIER_A: i32 = 1
 let SESSION_TIER_B: i32 = 2
@@ -255,3 +256,17 @@ fn session_admit_bundle_entry(
         export_name: with_str_clone_ref(entry_sym),
         reason: if not manifest.present: "legacy artifact lacks session capability proof and no enforceable Tier C contract" else: "entry unproved and no enforceable Tier C contract",
     }
+
+// D285 (§6.3): cryptographically verify session-proof-sha against the
+// length-prefixed canonical digest over manifest metadata and proof rows.
+fn session_verify_proof_sha(manifest: &SessionProofManifest, target: &str, abi_sha: &str, obj_name: &str, interface_sha: &str, fingerprint: &str) -> bool:
+    if not manifest.valid or not manifest.present: return false
+    var hash_in = session_len_prefix(f"{manifest.version}") ++ session_len_prefix(target) ++ session_len_prefix(abi_sha) ++ session_len_prefix(obj_name) ++ session_len_prefix(interface_sha) ++ session_len_prefix(fingerprint)
+    for e in &manifest.entries:
+        hash_in = hash_in ++ session_len_prefix(session_format_proof_row(e))
+    for r in &manifest.requires:
+        hash_in = hash_in ++ session_len_prefix(session_format_require_row(r))
+    var digest: [u8; 32] = [0 as u8; 32]
+    sha256_hash_str(hash_in, &raw mut digest[0])
+    let expected = sha256_hex(&digest[0] as *const u8)
+    expected == manifest.proof_sha

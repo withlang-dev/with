@@ -560,8 +560,16 @@ impl MirBuilder:
         mark_no_suspend_terminator()
         if kind == TermKind.TK_CALL:
             clear_settled_moved_fields_after_call(d1)
-        if kind == TermKind.TK_CALL or body.bb_stmt_counts[call_bb] > 0:
+        if kind == TermKind.TK_CALL or body.bb_stmt_counts[call_bb] > 0 or body.bb_checkpoint_safe_at(call_bb) != 0:
             maybe_attach_session_unwind(call_bb, span)
+
+    // D285 (§5.1, Law 14): mark a MIR-verified loop-header checkpoint in
+    // session-unwind mode. Never marks cleanup blocks; leaves AOT untouched.
+    mut fn maybe_mark_session_checkpoint(bb: i32):
+        if in_session_eh_cleanup: return
+        if with_getenv_str("WITH_SESSION_UNWIND").len() == 0: return
+        if body.bb_is_cleanup[bb] != 0: return
+        body.set_bb_checkpoint_safe(bb, 1)
 
     // D285 (§5.1): in session-unwind mode, attach a shared MIR cleanup
     // landing-pad block (defers LIFO excluding errdefer, live owned drops in
@@ -588,6 +596,7 @@ impl MirBuilder:
         var cb = lpad_i
         while cb < body.block_count():
             body.bb_is_cleanup[cb] = 1
+            body.set_bb_checkpoint_safe(cb, 0)
             cb = cb + 1
         switch_to(saved_bb)
         in_session_eh_cleanup = false
@@ -8521,6 +8530,7 @@ impl MirBuilder:
         terminate(TermKind.TK_GOTO, header_bb, 0, 0, 0)
 
         switch_to(header_bb)
+        maybe_mark_session_checkpoint(header_bb as i32)
         terminate(TermKind.TK_GOTO, body_bb, 0, 0, 0)
 
         push_control_target(ast.get_data1(node as NodeId), ControlTargetKind.CT_LOOP, header_bb, break_bb, result_place)
@@ -8561,6 +8571,7 @@ impl MirBuilder:
         push_control_target(ast.get_data2(node as NodeId), ControlTargetKind.CT_LOOP, cond_bb, exit_bb, -1)
 
         switch_to(cond_bb)
+        maybe_mark_session_checkpoint(cond_bb as i32)
         var cond_op: i32 = 0
         var regex_capture_node: i32 = 0
         var regex_captures_opt_place: i32 = -1

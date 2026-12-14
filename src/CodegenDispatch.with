@@ -11787,6 +11787,20 @@ impl Codegen:
             result = wl_build_call(builder, scft2, sc_fn, 0, 0)
 
         else if intrinsic == MirIntrinsic.SCOPE_AWAIT_ALL:
+            // D285 (ASY-005): if we are inside a session EH cleanup landing pad,
+            // end native EH before suspending to join tracked children while
+            // keeping unwind_active = 1 so child joins can park/resume safely.
+            if mir_eh_pad_slot != 0 and mir_eh_pad_ty != 0 and not mir_eh_suspended_in_cleanup and target_spec_os() != "Windows":
+                let exn_pair = wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot)
+                let exn_ptr = wl_extract_value(builder, exn_pair, 0)
+                var end_fn = wl_get_named_function(llmod, "with_session_suspending_end_eh")
+                var end_p: [1]i64 = [wl_ptr_type(context)]
+                let end_ty = wl_function_type(wl_void_type(context), (&raw mut end_p) as i64, 1, 0)
+                if end_fn == 0:
+                    end_fn = wl_add_function(llmod, "with_session_suspending_end_eh", end_ty)
+                var end_args: [1]i64 = [exn_ptr]
+                wl_build_call(builder, end_ty, end_fn, (&raw mut end_args) as i64, 1)
+                mir_eh_suspended_in_cleanup = true
             // with_scope_await_all(handle: i64)
             let sa_handle = mir_intrinsic_arg(body, args_id, 0)
             var sa_fn = wl_get_named_function(llmod, "with_scope_await_all")
@@ -13894,6 +13908,15 @@ impl Codegen:
         if tk == TermKind.TK_RESUME:
             if target_spec_os() == "Windows":
                 wl_build_cleanup_ret(builder, mir_cur_eh_pad_val, 0)
+            else if mir_eh_suspended_in_cleanup:
+                // ASY-005 phase 2: native EH was ended before child join;
+                // start a fresh native EH segment for outer frames.
+                var re_fn = wl_get_named_function(llmod, "with_session_suspending_reenter_eh")
+                let re_ty = wl_function_type(wl_void_type(context), 0, 0, 0)
+                if re_fn == 0:
+                    re_fn = wl_add_function(llmod, "with_session_suspending_reenter_eh", re_ty)
+                wl_build_call(builder, re_ty, re_fn, 0, 0)
+                wl_build_unreachable(builder)
             else:
                 let exn_val = if mir_eh_pad_slot != 0 and mir_eh_pad_ty != 0: wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot) else: mir_cur_eh_pad_val
                 wl_build_resume(builder, exn_val)
@@ -13944,6 +13967,16 @@ impl Codegen:
             let pfn = mir_eh_personality_fn()
             wl_set_personality_fn(current_function, pfn)
             prev_unwind = wl_set_active_unwind_bb(mir_bb_values[utgt])
+        // D285 (§5.1, §6.1): emit cooperative interrupt poll at MIR-verified
+        // safe checkpoints (only non-zero in WITH_SESSION_UNWIND=1 builds).
+        // Emitted after wl_set_active_unwind_bb so wl_build_call automatically
+        // lowers it to an invoke with unwind edge when live obligations exist.
+        if body.bb_checkpoint_safe_at(bb) != 0:
+            var poll_fn = wl_get_named_function(llmod, "with_session_checkpoint_poll")
+            let poll_ty = wl_function_type(wl_void_type(context), 0, 0, 0)
+            if poll_fn == 0:
+                poll_fn = wl_add_function(llmod, "with_session_checkpoint_poll", poll_ty)
+            wl_build_call(builder, poll_ty, poll_fn, 0, 0)
         (prev_unwind, prev_funclet)
 
     mut fn mir_eh_leave_block(saved: (i64, i64)):
@@ -14430,6 +14463,7 @@ impl Codegen:
         mir_eh_pad_slot = 0
         mir_eh_pad_ty = 0
         mir_cur_eh_pad_val = 0
+        mir_eh_suspended_in_cleanup = false
         mir_terminate_default_unreachable()
         debug_declare_mir_locals(body, function, 1, param_count)
         run_mir_cleanup_passes(function, name_str)

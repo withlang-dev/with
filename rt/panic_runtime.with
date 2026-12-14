@@ -21,6 +21,9 @@ extern fn rt_unwind_set_ip(ctx: *mut u8, ip: u64)
 // converges on the unified panic-entry guard before rendering or allocation.
 var g_session_panic_hook: i64 = 0
 var g_session_active_root_cookie: u64 = 0
+var g_session_checkpoint_hook: i64 = 0
+var g_session_suspending_end_hook: i64 = 0
+var g_session_suspending_reenter_hook: i64 = 0
 
 pub fn with_session_set_panic_hook(hook: i64) -> i64:
     let prev = g_session_panic_hook
@@ -31,6 +34,39 @@ pub fn with_session_set_root_cookie(cookie: u64) -> u64:
     let prev = g_session_active_root_cookie
     g_session_active_root_cookie = cookie
     prev
+
+pub fn with_session_set_checkpoint_hook(hook: i64) -> i64:
+    let prev = g_session_checkpoint_hook
+    g_session_checkpoint_hook = hook
+    prev
+
+pub fn with_session_set_suspending_hooks(end_hook: i64, reenter_hook: i64):
+    g_session_suspending_end_hook = end_hook
+    g_session_suspending_reenter_hook = reenter_hook
+
+// D285 (§5.1, §6.1): cooperative interrupt poll emitted only at MIR-verified
+// safe checkpoints in session-unwind builds. Zero overhead in AOT binaries.
+pub fn with_session_checkpoint_poll():
+    if g_session_checkpoint_hook != 0:
+        unsafe:
+            let hook_fn: extern "C" fn() -> Unit = *(&g_session_checkpoint_hook as *const i64 as *const extern "C" fn() -> Unit)
+            hook_fn()
+
+// D285 (ASY-005): end native EH before suspending to join tracked children
+// while keeping unwind_active = 1.
+pub fn with_session_suspending_end_eh(exn: *mut u8):
+    if g_session_suspending_end_hook != 0:
+        unsafe:
+            let hook_fn: extern "C" fn(*mut u8) -> Unit = *(&g_session_suspending_end_hook as *const i64 as *const extern "C" fn(*mut u8) -> Unit)
+            hook_fn(exn)
+
+// D285 (ASY-005): re-enter native EH after suspending child join completes
+// to continue unwinding outer frames.
+pub fn with_session_suspending_reenter_eh():
+    if g_session_suspending_reenter_hook != 0:
+        unsafe:
+            let hook_fn: extern "C" fn() -> Unit = *(&g_session_suspending_reenter_hook as *const i64 as *const extern "C" fn() -> Unit)
+            hook_fn()
 
 unsafe fn lsda_read_uleb128(start: i64) -> (u64, i64):
     var p = start

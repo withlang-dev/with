@@ -135,6 +135,7 @@ type Codegen ephemeral {
     mir_cur_eh_pad_val: i64,
     mir_eh_pad_slot: i64,
     mir_eh_pad_ty: i64,
+    mir_eh_suspended_in_cleanup: bool,
     // Async trampolines: fn_sym → LLVM trampoline function value
     async_trampolines: HashMap[i32, i64, Minted],
     current_function: i64,
@@ -1121,6 +1122,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         mir_cur_eh_pad_val: 0,
         mir_eh_pad_slot: 0,
         mir_eh_pad_ty: 0,
+        mir_eh_suspended_in_cleanup: false,
         async_trampolines: [:],
         current_function: 0,
         current_function_name_sym: 0,
