@@ -14,7 +14,7 @@ let SESSION_TIER_B: i32 = 2
 let SESSION_TIER_C: i32 = 3
 let SESSION_TIER_D: i32 = 4
 
-pub type SessionProofEntry {
+type SessionProofEntry {
     entry_hex: str,
     capability: str,   // "cleanup" | "nounwind" | "unproved"
     convention: str,   // "itanium-v1" | "seh-v1" | "none"
@@ -22,14 +22,14 @@ pub type SessionProofEntry {
     proof_digest: str, // lowercase sha256 or "-"
 }
 
-pub type SessionRequireRow {
+type SessionRequireRow {
     entry_hex: str,
     edge_key: str,
     dep_kind: str,
     contract_digest: str,
 }
 
-pub type SessionProofManifest {
+type SessionProofManifest {
     present: bool,
     valid: bool,
     version: i32,
@@ -44,7 +44,7 @@ pub type SessionProofManifest {
     error: str,
 }
 
-pub type SessionAdmissionVerdict {
+type SessionAdmissionVerdict {
     tier: i32,
     admitted: bool,
     requires_containment: bool,
@@ -53,7 +53,7 @@ pub type SessionAdmissionVerdict {
     reason: str,
 }
 
-pub fn session_hex_encode_bytes(s: &str) -> str:
+fn session_hex_encode_bytes(s: &str) -> str:
     let digits = "0123456789abcdef"
     var out = ""
     var i: i64 = 0
@@ -65,19 +65,19 @@ pub fn session_hex_encode_bytes(s: &str) -> str:
         i = i + 1
     out
 
-pub fn session_len_prefix(field: &str) -> str:
+fn session_len_prefix(field: &str) -> str:
     f"{field.len()}:{field}"
 
-pub fn session_format_proof_row(e: &SessionProofEntry) -> str:
+fn session_format_proof_row(e: &SessionProofEntry) -> str:
     "session-proof\t" ++ e.entry_hex ++ "\t" ++ e.capability ++ "\t" ++ e.convention ++ "\t" ++ e.dep_digest ++ "\t" ++ e.proof_digest
 
-pub fn session_format_require_row(r: &SessionRequireRow) -> str:
+fn session_format_require_row(r: &SessionRequireRow) -> str:
     "session-requires\t" ++ r.entry_hex ++ "\t" ++ r.edge_key ++ "\t" ++ r.dep_kind ++ "\t" ++ r.contract_digest
 
-pub fn session_is_valid_capability(cap: &str) -> bool:
+fn session_is_valid_capability(cap: &str) -> bool:
     cap == "cleanup" or cap == "nounwind" or cap == "unproved"
 
-pub fn session_is_valid_convention(cap: &str, conv: &str) -> bool:
+fn session_is_valid_convention(cap: &str, conv: &str) -> bool:
     if cap == "cleanup": conv == "itanium-v1" or conv == "seh-v1"
     else: conv == "none"
 
@@ -92,7 +92,7 @@ fn session_split_tabs(line: &str) -> List[str]:
         i = i + 1
     out
 
-pub fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
+fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
     var m = SessionProofManifest {
         present: false,
         valid: false,
@@ -200,7 +200,7 @@ pub fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest
     m.valid = true
     m
 
-pub fn session_admit_bundle_entry(
+fn session_admit_bundle_entry(
     artifact: &str,
     manifest: &SessionProofManifest,
     entry_sym: &str,

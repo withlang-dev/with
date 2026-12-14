@@ -200,7 +200,7 @@ fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_hea
                 return 7
     8
 
-pub type SessionExecContext {
+type SessionExecContext {
     root_cookie: u64,
     session_id: i64,
     submission_id: i64,
@@ -219,7 +219,7 @@ pub type SessionExecContext {
 
 var g_active_session_ctx: i64 = 0
 
-pub fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
+fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
     SessionExecContext {
         root_cookie: 0x5749544800000001 ^ (session_id as u64),
         session_id: session_id,
@@ -237,11 +237,11 @@ pub fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64)
         last_msg: "",
     }
 
-fn with_exn_cleanup_cb(reason: i32, exn: *mut u8) -> Unit:
+fn with_exn_cleanup_cb(reason: i32, exn: *mut u8):
     if reason == -999: return
     if exn as i64 != 0: with_free(exn)
 
-unsafe fn session_raise_native_itanium(ctx_ptr: *mut SessionExecContext, kind: i32) -> Unit:
+unsafe fn session_raise_native_itanium(ctx_ptr: *mut SessionExecContext, kind: i32):
     let exn = with_alloc_zeroed(1, WITH_EXN_ALLOC_SIZE)
     let cb: extern "C" fn(i32, *mut u8) -> Unit = with_exn_cleanup_cb
     *(exn as *mut u64) = WITH_ITANIUM_EXN_CLASS
@@ -260,7 +260,7 @@ unsafe fn session_raise_native_itanium(ctx_ptr: *mut SessionExecContext, kind: i
     (*ctx_ptr).poisoned = 1
     session_os_exit(134)
 
-unsafe fn session_raise_native_windows(ctx_ptr: *mut SessionExecContext, kind: i32) -> Unit:
+unsafe fn session_raise_native_windows(ctx_ptr: *mut SessionExecContext, kind: i32):
     session_resolve_unwind_syms()
     var args: [3]u64 = [(*ctx_ptr).root_cookie, (*ctx_ptr).logical_failure_id as u64, (*ctx_ptr).epoch as u64]
     (*ctx_ptr).native_raise_count = (*ctx_ptr).native_raise_count + 1
@@ -275,7 +275,7 @@ unsafe fn session_raise_native_windows(ctx_ptr: *mut SessionExecContext, kind: i
 // noncontinuable exception code with matching root cookie and epoch; foreign
 // Win32 SEH exceptions (AV, C++ EH, foreign RaiseException) return 0
 // (EXCEPTION_CONTINUE_SEARCH).
-pub unsafe fn session_win_seh_filter(code: u32, flags: u32, num_params: u32, params_ptr: *const u64, expected_cookie: u64, expected_epoch: u64) -> i32:
+unsafe fn session_win_seh_filter(code: u32, flags: u32, num_params: u32, params_ptr: *const u64, expected_cookie: u64, expected_epoch: u64) -> i32:
     if code != WITH_WIN_SEH_CODE: return 0
     if (flags & WITH_WIN_EXCEPTION_NONCONTINUABLE) == 0: return 0
     if num_params != 3 or params_ptr == null: return 0
@@ -287,7 +287,7 @@ pub unsafe fn session_win_seh_filter(code: u32, flags: u32, num_params: u32, par
 // D285 (§5.2): verify that the With-owned Itanium personality rejects foreign
 // C++ exception classes (e.g. "GNUCC++\0") and Windows SEH filter rejects
 // foreign codes/cookies while accepting With's own exception record.
-pub fn session_eh_foreign_rejection_ok() -> bool:
+fn session_eh_foreign_rejection_ok() -> bool:
     let foreign_res = session_jit_personality_v0(1, 1, 0x474E5543432B2B00, null, null)
     if foreign_res != 8: return false
     var win_args: [3]u64 = [0x5749544800000001, 1, 7]
@@ -301,31 +301,31 @@ pub fn session_eh_foreign_rejection_ok() -> bool:
 // Returns the classified transition without terminating only in dry-run unit
 // tests; in live mode (live != 0), double panic and contained panic terminate
 // immediately before any native raise.
-pub fn session_panic_classify(ctx: &SessionExecContext) -> i32:
+fn session_panic_classify(ctx: &SessionExecContext) -> i32:
     if ctx.poisoned != 0: return SESSION_FAIL_DOUBLE_PANIC
     if ctx.unwind_active != 0: return SESSION_FAIL_DOUBLE_PANIC
     if ctx.containment_depth > 0: return SESSION_FAIL_CONTAINED_PANIC
     SESSION_FAIL_PANIC
 
-pub fn session_cleanup_enter(ctx_addr: i64):
+fn session_cleanup_enter(ctx_addr: i64):
     if ctx_addr == 0: return
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         (*ctx).cleanup_depth = (*ctx).cleanup_depth + 1
 
-pub fn session_cleanup_exit(ctx_addr: i64):
+fn session_cleanup_exit(ctx_addr: i64):
     if ctx_addr == 0: return
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).cleanup_depth > 0: (*ctx).cleanup_depth = (*ctx).cleanup_depth - 1
 
-pub fn session_containment_enter(ctx_addr: i64):
+fn session_containment_enter(ctx_addr: i64):
     if ctx_addr == 0: return
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         (*ctx).containment_depth = (*ctx).containment_depth + 1
 
-pub fn session_containment_exit(ctx_addr: i64):
+fn session_containment_exit(ctx_addr: i64):
     if ctx_addr == 0: return
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
@@ -346,7 +346,7 @@ fn session_delete_itanium_exn(exn_addr: i64):
             let del_fn: extern "C" fn(*mut u8) -> Unit = *(&g_unwind_delete_addr as *const u64 as *const extern "C" fn(*mut u8) -> Unit)
             del_fn(exn_addr as *mut u8)
 
-pub fn session_suspending_end_native_eh(ctx_addr: i64, exn_addr: i64):
+fn session_suspending_end_native_eh(ctx_addr: i64, exn_addr: i64):
     session_delete_itanium_exn(exn_addr)
     if ctx_addr == 0: return
     unsafe:
@@ -356,7 +356,7 @@ pub fn session_suspending_end_native_eh(ctx_addr: i64, exn_addr: i64):
 // ASY-005 phase 2: after child tasks have been cancelled and joined while
 // native_eh_depth == 0 and unwind_active == 1, re-enter native EH to continue
 // unwinding outer frames on this stack.
-pub fn session_suspending_reenter_native_eh(ctx_addr: i64) -> Unit:
+fn session_suspending_reenter_native_eh(ctx_addr: i64):
     if ctx_addr == 0: session_os_exit(134)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
@@ -368,7 +368,7 @@ pub fn session_suspending_reenter_native_eh(ctx_addr: i64) -> Unit:
 
 // Cooperative interrupt checkpoint poll (RUN-005, D285 §6.1).
 // Masked during cleanup_depth > 0, unwind_active != 0, or containment_depth > 0.
-pub fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
+fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
     if ctx.poisoned != 0: return false
     if ctx.cleanup_depth > 0: return false
     if ctx.unwind_active != 0: return false
@@ -377,7 +377,7 @@ pub fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
 
 // Runtime C-ABI entry invoked from JIT-compiled code to raise a session panic
 // through the unified D285 §6.1 guard.
-fn session_jit_raise_panic(ctx_addr: i64) -> Unit:
+fn session_jit_raise_panic(ctx_addr: i64):
     if ctx_addr == 0: session_os_exit(134)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
@@ -400,7 +400,7 @@ fn session_jit_raise_panic(ctx_addr: i64) -> Unit:
         else:
             session_raise_native_itanium(ctx, SESSION_FAIL_PANIC)
 
-fn session_jit_delete_exn(ctx_addr: i64, exn_addr: i64) -> Unit:
+fn session_jit_delete_exn(ctx_addr: i64, exn_addr: i64):
     session_delete_itanium_exn(exn_addr)
     if ctx_addr != 0:
         unsafe:
@@ -414,7 +414,7 @@ fn session_jit_delete_exn(ctx_addr: i64, exn_addr: i64) -> Unit:
 // inner from outer, raises through session_jit_raise_panic, observes ordered
 // inner-cleanup -> outer-catch execution, and reclaims both trackers cleanly.
 
-pub type OrcEhProbeResult {
+type OrcEhProbeResult {
     ok: bool,
     opt_level: i32,
     trace_code: i64,
@@ -423,7 +423,7 @@ pub type OrcEhProbeResult {
     detail: str,
 }
 
-pub fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
+fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     var out = OrcEhProbeResult {
         ok: false,
         opt_level: opt_level,
@@ -627,7 +627,7 @@ pub fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     out
 
 // ── A4-02: Candidate abort leaves zero resident units/bytes and unchanged revision ──
-pub fn session_eh_candidate_abort_probe() -> (bool, str):
+fn session_eh_candidate_abort_probe() -> (bool, str):
     let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0: return (false, "create: " ++ created.1)
@@ -678,7 +678,7 @@ pub fn session_eh_candidate_abort_probe() -> (bool, str):
     (true, "ok")
 
 // ── A4-06 (ASY-005): Suspending cleanup ends native EH while unwind_active == 1 ──
-fn session_jit_suspending_join_cb(ctx_addr: i64, exn_addr: i64, trace_addr: i64) -> Unit:
+fn session_jit_suspending_join_cb(ctx_addr: i64, exn_addr: i64, trace_addr: i64):
     // Phase 1: end native EH before parking to cancel/join child tasks.
     session_suspending_end_native_eh(ctx_addr, exn_addr)
     unsafe:
@@ -697,7 +697,7 @@ fn session_jit_suspending_join_cb(ctx_addr: i64, exn_addr: i64, trace_addr: i64)
     // Phase 2: after child join completes, re-enter native EH for outer frames.
     session_suspending_reenter_native_eh(ctx_addr)
 
-pub fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
+fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0: return (false, "create: " ++ created.1)
@@ -814,7 +814,7 @@ pub fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
     (true, "ok")
 
 // ── A4-12: Pin-counted retirement and ResourceLimit(jit-bytes) enforcement ──
-pub fn session_eh_pin_and_budget_probe() -> (bool, str):
+fn session_eh_pin_and_budget_probe() -> (bool, str):
     // 32 KiB limit: fits one 16 KiB page-rounded unit, rejects a second over-budget candidate.
     let created = orc_session_create(1, 32768)
     var session = created.0
@@ -870,7 +870,7 @@ pub fn session_eh_pin_and_budget_probe() -> (bool, str):
     (true, "ok")
 
 // ── A4-07 / A4-09: Live terminal-poison subprocess entries ──────
-pub fn session_subproc_poison_test(mode: &str) -> i32:
+fn session_subproc_poison_test(mode: &str) -> i32:
     var ctx = session_exec_context_new(9, 1, 1)
     if mode == "double-panic":
         ctx.unwind_active = 1

@@ -26,7 +26,7 @@ let ORC_UNIT_RECLAIMED: i32 = 3
 let ORC_DEFAULT_JIT_BYTES_LIMIT: i64 = 536870912 // 512 MiB (RUN-010)
 let ORC_PAGE_GRANULARITY: i64 = 16384            // conservative 16 KiB page rounding
 
-pub type OrcTargetCapability {
+type OrcTargetCapability {
     triple: str,
     target_name: str,
     provider: str,
@@ -37,7 +37,7 @@ pub type OrcTargetCapability {
     detail: str,
 }
 
-pub type OrcPeAudit {
+type OrcPeAudit {
     ok: bool,
     is_dll: bool,
     entry_rva: u32,
@@ -51,7 +51,7 @@ pub type OrcPeAudit {
     error: str,
 }
 
-pub type OrcUnit {
+type OrcUnit {
     unit_id: i64,
     submission_id: i64,
     dylib_handle: i64,
@@ -66,7 +66,7 @@ pub type OrcUnit {
     pe_image_path: str,
 }
 
-pub type OrcCandidate {
+type OrcCandidate {
     submission_id: i64,
     base_revision: i64,
     dylib_handle: i64,
@@ -77,7 +77,7 @@ pub type OrcCandidate {
     aborted: bool,
 }
 
-pub type OrcMetrics {
+type OrcMetrics {
     live_bytes: i64,
     pinned_bytes: i64,
     retired_bytes: i64,
@@ -87,7 +87,7 @@ pub type OrcMetrics {
     reclaimed_units: i32,
 }
 
-pub type OrcSession {
+type OrcSession {
     lljit: i64,
     es: i64,
     triple: str,
@@ -108,17 +108,17 @@ pub type OrcSession {
 
 // ── Pure platform & accounting helpers (tested across all targets on every host) ──
 
-pub fn orc_provider_for_target(target_name: &str) -> str:
+fn orc_provider_for_target(target_name: &str) -> str:
     if target_name == "windows_x86_64" or target_name == "windows_aarch64": return "win-pe"
     if target_name == "darwin_aarch64" or target_name == "linux_x86_64" or target_name == "linux_aarch64": return "jitlink"
     ""
 
-pub fn orc_eh_convention_for_target(target_name: &str) -> str:
+fn orc_eh_convention_for_target(target_name: &str) -> str:
     if target_name == "windows_x86_64" or target_name == "windows_aarch64": return "seh-v1"
     if target_name == "darwin_aarch64" or target_name == "linux_x86_64" or target_name == "linux_aarch64": return "itanium-v1"
     "none"
 
-pub fn orc_page_round(bytes: i64) -> i64:
+fn orc_page_round(bytes: i64) -> i64:
     if bytes <= 0: return ORC_PAGE_GRANULARITY
     let rem = bytes % ORC_PAGE_GRANULARITY
     if rem == 0: bytes else: bytes + (ORC_PAGE_GRANULARITY - rem)
@@ -168,7 +168,7 @@ fn pe_rva_to_offset(rva: u32, sec_vaddr: &List[u32], sec_vsize: &List[u32], sec_
 fn pe_is_unintended_vcruntime(dll_lower: &str) -> bool:
     dll_lower.starts_with("vcruntime") or dll_lower.starts_with("msvcp") or dll_lower.starts_with("concrt") or dll_lower.starts_with("vccorlib")
 
-pub fn orc_audit_pe_bytes(data: &List[u8]) -> OrcPeAudit:
+fn orc_audit_pe_bytes(data: &List[u8]) -> OrcPeAudit:
     var audit = OrcPeAudit {
         ok: false,
         is_dll: false,
@@ -292,7 +292,7 @@ type OrcLookupState {
     err_ptr: *mut u8,
 }
 
-fn orc_lookup_callback(err_addr: i64, result_addr: i64, num_pairs: u64, ctx_addr: i64) -> Unit:
+fn orc_lookup_callback(err_addr: i64, result_addr: i64, num_pairs: u64, ctx_addr: i64):
     unsafe:
         let st = ctx_addr as *mut OrcLookupState
         if err_addr != 0:
@@ -345,7 +345,7 @@ fn orc_define_absolute_symbols(lljit: i64, jd: i64, names: &List[str], addrs: &L
 
 // ── OrcSession lifecycle ────────────────────────────────────────
 
-pub fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str):
+fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str):
     let limit = if jit_bytes_limit > 0: jit_bytes_limit else: ORC_DEFAULT_JIT_BYTES_LIMIT
     let target_name = target_spec_resolved_name()
     let provider = orc_provider_for_target(target_name)
@@ -387,12 +387,12 @@ pub fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, 
     empty.global_prefix = wl_orc_lljit_get_global_prefix(lljit)
     (empty, "")
 
-pub fn orc_session_register_approved_symbol(mut session: OrcSession, name: &str, addr: u64) -> OrcSession:
+fn orc_session_register_approved_symbol(mut session: OrcSession, name: &str, addr: u64) -> OrcSession:
     session.approved_names.push(with_str_clone_ref(name))
     session.approved_addrs.push(addr)
     session
 
-pub fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSession, OrcCandidate, str):
+fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSession, OrcCandidate, str):
     let reserved = orc_page_round(estimated_bytes)
     let sub_id = session.next_submission_id
     var cand = OrcCandidate {
@@ -555,7 +555,7 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
     session.jit_bytes_resident = session.jit_bytes_resident + mapped
     (session, cand, uid, "")
 
-pub fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
+fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
     if session.provider == "win-pe":
         return orc_win_pe_materialize_object(session, cand, obj_buf, demanded_exports)
     let raw_size = wl_mem_buf_size(obj_buf)
@@ -606,7 +606,7 @@ pub fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandid
     session.jit_bytes_resident = session.jit_bytes_resident + mapped
     (session, cand, uid, "")
 
-pub fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):
+fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):
     if cand.aborted: return (session, cand, "ORC: cannot publish aborted candidate")
     if cand.base_revision != session.catalog_revision:
         return (session, cand, "ORC: catalog revision mismatch at publish")
@@ -616,7 +616,7 @@ pub fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) ->
     cand.committed = true
     (session, cand, "")
 
-pub fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):
+fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):
     if cand.committed: return (session, cand, "ORC: cannot abort committed candidate")
     var first_err = ""
     // Release trackers in reverse order
@@ -644,7 +644,7 @@ pub fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (
     cand.aborted = true
     (session, cand, first_err)
 
-pub fn orc_unit_lookup_export(session: &OrcSession, unit_id: i64, name: &str) -> u64:
+fn orc_unit_lookup_export(session: &OrcSession, unit_id: i64, name: &str) -> u64:
     for u in &session.units:
         if u.unit_id == unit_id:
             var ei: i64 = 0
@@ -653,7 +653,7 @@ pub fn orc_unit_lookup_export(session: &OrcSession, unit_id: i64, name: &str) ->
                 ei = ei + 1
     0
 
-pub fn orc_unit_pin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSession:
+fn orc_unit_pin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSession:
     var ui: i64 = 0
     while ui < session.units.len():
         if session.units[ui].unit_id == unit_id:
@@ -663,7 +663,7 @@ pub fn orc_unit_pin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcS
         ui = ui + 1
     session
 
-pub fn orc_unit_unpin(mut session: OrcSession, unit_id: i64) -> OrcSession:
+fn orc_unit_unpin(mut session: OrcSession, unit_id: i64) -> OrcSession:
     var ui: i64 = 0
     while ui < session.units.len():
         if session.units[ui].unit_id == unit_id:
@@ -673,7 +673,7 @@ pub fn orc_unit_unpin(mut session: OrcSession, unit_id: i64) -> OrcSession:
         ui = ui + 1
     session
 
-pub fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
+fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
     var ui: i64 = 0
     while ui < session.units.len():
         if session.units[ui].unit_id == unit_id:
@@ -683,7 +683,7 @@ pub fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
         ui = ui + 1
     session
 
-pub fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
+fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
     var reclaimed: i32 = 0
     var first_err = ""
     var ui: i64 = 0
@@ -707,7 +707,7 @@ pub fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
         ui = ui + 1
     (session, reclaimed, first_err)
 
-pub fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
+fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
     var m = OrcMetrics {
         live_bytes: 0,
         pinned_bytes: 0,
@@ -734,7 +734,7 @@ pub fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
             m.reclaimed_units = m.reclaimed_units + 1
     m
 
-pub fn orc_session_dispose(mut session: OrcSession) -> str:
+fn orc_session_dispose(mut session: OrcSession) -> str:
     var first_err = ""
     var ui: i64 = 0
     while ui < session.units.len():
@@ -758,7 +758,7 @@ pub fn orc_session_dispose(mut session: OrcSession) -> str:
 
 // ── Platform capability probe (with kernel status / GATE-A-4) ───
 
-pub fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
+fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
     let target_name = target_spec_resolved_name()
     var cap = OrcTargetCapability {
         triple: "",
