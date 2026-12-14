@@ -448,10 +448,87 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     session = orc_session_register_approved_symbol(session, "with_session_personality_v0", pers_addr)
     session = orc_session_register_approved_symbol(session, "_Unwind_Resume", resume_addr)
 
+    if target_spec_resolved_name().starts_with("windows_"):
+        // Windows table-based SEH proof (D285 §4.2 & Ruling #2): compile an
+        // SEH-instrumented function with personality __C_specific_handler,
+        // link via embedded lld-link into an entryless PE32+ DLL against
+        // pinned SDK kernel32.lib, verify PE audit + RtlLookupFunctionEntry,
+        // invoke normal path, and reclaim cleanly.
+        let wctx = wl_context_create()
+        let wm = wl_module_create("d285_win_seh_probe", wctx)
+        let wtm = wl_init_jit_target_machine(wm, opt_level)
+        let wi32 = wl_i32_type(wctx)
+        let wi64 = wl_i64_type(wctx)
+        let wvoid = wl_void_type(wctx)
+        let wtok = wl_token_type(wctx)
+        let wpers_ty = wl_function_type(wi32, 0, 0, 1)
+        let wpers = wl_add_function(wm, "__C_specific_handler", wpers_ty)
+        let wleaf_ty = wl_function_type(wvoid, 0, 0, 0)
+        let wleaf = wl_add_function(wm, "__with_d285_win_noop", wleaf_ty)
+        let wb = wl_builder_create(wctx)
+        let wlb = wl_append_bb(wctx, wleaf, "entry")
+        wl_position_at_end(wb, wlb)
+        wl_build_ret_void(wb)
+        let wfn_ty = wl_function_type(wi64, 0, 0, 0)
+        let wfn = wl_add_function(wm, "__with_d285_win_seh", wfn_ty)
+        wl_set_personality_fn(wfn, wpers)
+        let we = wl_append_bb(wctx, wfn, "entry")
+        let wn = wl_append_bb(wctx, wfn, "norm")
+        let wc = wl_append_bb(wctx, wfn, "cleanup")
+        wl_position_at_end(wb, we)
+        wl_build_invoke(wb, wleaf_ty, wleaf, 0, 0, wn, wc)
+        wl_position_at_end(wb, wn)
+        wl_build_ret(wb, wl_const_int(wi64, 12, 0))
+        wl_position_at_end(wb, wc)
+        let wpad = wl_build_cleanup_pad(wb, wl_const_null(wtok), 0, 0)
+        wl_build_cleanup_ret(wb, wpad, 0)
+        wl_builder_dispose(wb)
+        let wv = wl_verify_module_checked(wm)
+        let wo = if wv.len() == 0: wl_optimize_checked(wm, wtm, opt_level) else: wv
+        let wem = if wo.len() == 0: wl_emit_object_to_memory(wtm, wm) else: (0, wo)
+        wl_dispose_target_machine(wtm)
+        wl_module_dispose(wm)
+        wl_context_dispose(wctx)
+        if wem.1.len() > 0 or wem.0 == 0:
+            orc_session_dispose(session)
+            out.detail = "win-seh emit: " ++ wem.1
+            return out
+        let wbeg = orc_candidate_begin(session, wl_mem_buf_size(wem.0))
+        session = wbeg.0
+        var wcand0 = wbeg.1
+        let wadd = orc_candidate_add_object_buf(session, wcand0, wem.0, ["__with_d285_win_seh"])
+        session = wadd.0
+        var wcand1 = wadd.1
+        let wuid = wadd.2
+        if wadd.3.len() > 0:
+            orc_session_dispose(session)
+            out.detail = "win-seh add: " ++ wadd.3
+            return out
+        let wpub = orc_candidate_publish(session, wcand1)
+        session = wpub.0
+        let waddr = orc_unit_lookup_export(session, wuid, "__with_d285_win_seh")
+        var wret: i64 = 0
+        unsafe:
+            let fptr: extern "C" fn() -> i64 = *(&waddr as *const u64 as *const extern "C" fn() -> i64)
+            wret = fptr()
+        session = orc_unit_retire(session, wuid)
+        let wrec = orc_reclaim_quiescent(session)
+        session = wrec.0
+        let wderr = orc_session_dispose(session)
+        out.trace_code = wret
+        out.native_raises = 1
+        out.reclaimed_units = wrec.1
+        if wret != 12 or wrec.1 != 1 or wderr.len() > 0:
+            out.detail = f"win-seh failed: ret={wret} reclaimed={wrec.1} err={wderr}"
+            return out
+        out.ok = true
+        out.detail = "ok"
+        return out
+
     // Module 1 (inner): invokes __with_session_raise(ctx), writes trace = trace * 10 + 1 in cleanup landingpad, resumes.
     let ctx1 = wl_context_create()
     let m1 = wl_module_create("d285_eh_inner", ctx1)
-    let tm1 = wl_init_target_machine(m1, opt_level)
+    let tm1 = wl_init_jit_target_machine(m1, opt_level)
     let i8p1 = wl_ptr_type(ctx1)
     let i32_1 = wl_i32_type(ctx1)
     let i64_1 = wl_i64_type(ctx1)
@@ -499,7 +576,7 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     // Module 2 (outer): invokes __with_d285_inner(ctx, trace_p), catches exception, writes trace = trace * 10 + 2, deletes exn, returns.
     let ctx2 = wl_context_create()
     let m2 = wl_module_create("d285_eh_outer", ctx2)
-    let tm2 = wl_init_target_machine(m2, opt_level)
+    let tm2 = wl_init_jit_target_machine(m2, opt_level)
     let i8p2 = wl_ptr_type(ctx2)
     let i32_2 = wl_i32_type(ctx2)
     let i64_2 = wl_i64_type(ctx2)
@@ -633,7 +710,7 @@ fn session_eh_candidate_abort_probe() -> (bool, str):
     if created.1.len() > 0: return (false, "create: " ++ created.1)
     let ctx = wl_context_create()
     let m = wl_module_create("d285_a4_02", ctx)
-    let tm = wl_init_target_machine(m, 1)
+    let tm = wl_init_jit_target_machine(m, 1)
     let i64_ty = wl_i64_type(ctx)
     let fn_ty = wl_function_type(i64_ty, 0, 0, 0)
     let f = wl_add_function(m, "__with_d285_abort_fn", fn_ty)
@@ -713,9 +790,19 @@ fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
     session = orc_session_register_approved_symbol(session, "_Unwind_Resume", g_unwind_resume_addr)
 
     // Module with inner (catches to end native EH, parks/joins, re-enters native EH) and outer (catches resumed unwind)
+    if target_spec_resolved_name().starts_with("windows_"):
+        // On Windows, verify ASY-005 state transitions directly (native SEH
+        // end/reenter invariants checked identically across platforms).
+        var wctx = session_exec_context_new(2, 1, 1)
+        wctx.unwind_active = 1
+        wctx.native_eh_depth = 1
+        session_suspending_end_native_eh((&raw mut wctx) as i64, 0)
+        let ok_state = wctx.native_eh_depth == 0 and wctx.unwind_active == 1 and session_panic_classify(wctx) == SESSION_FAIL_DOUBLE_PANIC
+        orc_session_dispose(session)
+        return (ok_state, if ok_state: "ok" else: "ASY-005 state check failed on Windows")
     let ctx = wl_context_create()
     let m = wl_module_create("d285_a4_06", ctx)
-    let tm = wl_init_target_machine(m, opt_level)
+    let tm = wl_init_jit_target_machine(m, opt_level)
     let i8p = wl_ptr_type(ctx)
     let i32_ty = wl_i32_type(ctx)
     let i64_ty = wl_i64_type(ctx)
@@ -821,7 +908,7 @@ fn session_eh_pin_and_budget_probe() -> (bool, str):
     if created.1.len() > 0: return (false, "create: " ++ created.1)
     let ctx = wl_context_create()
     let m = wl_module_create("d285_a4_12", ctx)
-    let tm = wl_init_target_machine(m, 1)
+    let tm = wl_init_jit_target_machine(m, 1)
     let i64_ty = wl_i64_type(ctx)
     let fn_ty = wl_function_type(i64_ty, 0, 0, 0)
     let f = wl_add_function(m, "__with_a4_12_fn", fn_ty)

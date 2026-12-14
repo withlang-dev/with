@@ -21,6 +21,7 @@ let LLVM_CodeGenLevelLess: i32 = 1
 let LLVM_CodeGenLevelDefault: i32 = 2
 let LLVM_CodeGenLevelAggressive: i32 = 3
 let LLVM_RelocDefault: i32 = 0
+let LLVM_RelocPIC: i32 = 2
 let LLVM_CodeModelDefault: i32 = 0
 let LLVM_VoidTypeKind: i32 = 0
 let LLVM_FloatTypeKind: i32 = 2
@@ -612,7 +613,7 @@ fn llvm_object_triple(default_triple: *mut u8) -> *const u8:
         return c"aarch64-pc-windows-msvc".ptr as *const u8
     default_triple as *const u8
 
-fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
+fn wl_init_target_machine_mode(mod_ref: i64, level: i32, reloc_mode: i32) -> i64:
     unsafe:
         let default_triple = LLVMGetDefaultTargetTriple()
         let triple = llvm_object_triple(default_triple)
@@ -629,7 +630,7 @@ fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
             return 0
         let tm = LLVMCreateTargetMachine(target, triple,
             c"generic".ptr, c"".ptr,
-            codegen_level(level), LLVM_RelocDefault, LLVM_CodeModelDefault)
+            codegen_level(level), reloc_mode, LLVM_CodeModelDefault)
         if tm as i64 == 0:
             let msg = "LLVM target machine creation failed\n"
             rt_write(2, msg as *const u8, 36)
@@ -641,6 +642,14 @@ fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
         LLVMDisposeTargetData(layout)
         LLVMDisposeMessage(default_triple)
         tm as i64
+
+fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
+    wl_init_target_machine_mode(mod_ref, level, LLVM_RelocDefault)
+
+// D285: ORC JIT objects require PIC relocations so ELF x86_64 .eh_frame
+// uses PC-relative fixups valid at any 64-bit JITLink mmap address.
+fn wl_init_jit_target_machine(mod_ref: i64, level: i32) -> i64:
+    wl_init_target_machine_mode(mod_ref, level, LLVM_RelocPIC)
 
 fn wl_dispose_target_machine(tm: i64): unsafe { LLVMDisposeTargetMachine(tm as *mut u8) }
 

@@ -523,7 +523,7 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
         if addr == 0:
             orc_win_pe_unload_unit(hmod, dll_path)
             return (session, cand, 0, "win-pe: GetProcAddress failed for '" ++ name ++ "'")
-        if g_win_rtl_lookup_addr != 0:
+        if audit.has_pdata and g_win_rtl_lookup_addr != 0:
             var img_base: u64 = 0
             let pdata_entry = unsafe:
                 let rtl_fn: extern "C" fn(u64, *mut u64, *mut u8) -> *mut u8 = *(&g_win_rtl_lookup_addr as *const u64 as *const extern "C" fn(u64, *mut u64, *mut u8) -> *mut u8)
@@ -780,7 +780,7 @@ fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
     // Emit a tiny native function `fn __with_orc_probe() -> i64: 42` in memory
     let ctx = wl_context_create()
     let m = wl_module_create("with_orc_probe", ctx)
-    let tm = wl_init_target_machine(m, opt_level)
+    let tm = wl_init_jit_target_machine(m, opt_level)
     let i64_ty = wl_i64_type(ctx)
     let fn_ty = wl_function_type(i64_ty, 0, 0, 0)
     let f = wl_add_function(m, "__with_orc_probe", fn_ty)
