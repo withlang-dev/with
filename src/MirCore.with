@@ -671,7 +671,7 @@ impl MirBody:
         bb_is_cleanup.push(0)
         bb_unwind_target.push(-1)
         bb_cleanup_state_id.push(-1)
-        bb_checkpoint_safe.push(1)
+        bb_checkpoint_safe.push(0)
         bb_term_spans.push(0)
         bb_no_suspend_nodes.push(0)
         BlockId(id)
@@ -3646,6 +3646,15 @@ fn validate_mir_body(body: &MirBody) -> str:
         let stmt_span_count = body.bb_stmt_counts[bb]
         if not mir_span_in_range(stmt_start, stmt_span_count, stmt_count):
             return f"bb{bb}: statement span out of range (start={stmt_start}, count={stmt_span_count}, total={stmt_count})"
+        // D285 Law 14 static checkpoint-safety invariant:
+        //   1. Cleanup blocks must never host cooperative interrupt polls.
+        //   2. Any checkpoint-marked block with live cleanup state must carry a
+        //      valid unwind target so interrupt delivery discharges all obligations.
+        if body.bb_checkpoint_safe_at(bb) != 0:
+            if body.bb_is_cleanup[bb] != 0:
+                return f"bb{bb}: Law 14 violation: interrupt checkpoint in cleanup block"
+            if body.bb_cleanup_state_at(bb) >= 0 and body.bb_unwind_target_at(bb) < 0:
+                return f"bb{bb}: Law 14 violation: interrupt checkpoint with live cleanup state lacks unwind target"
 
         let term_kind = body.bb_term_kinds[bb]
         let d0 = body.bb_term_d0[bb]

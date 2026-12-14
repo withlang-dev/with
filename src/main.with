@@ -8466,4 +8466,32 @@ fn d285_gate_a4_cli_main() -> bool:
         with_eprint(f"FAIL A4-12: {a12.1}")
         return false
     print("PASS A4-12: pin-counted retirement and ResourceLimit(jit-bytes) enforced")
+
+    // 9. Real compiled With cells in ORC JIT (A4-03 real Drop+2 defers+xs[99]+next cell,
+    //    A4-04 real normal-exit BadGuard.drop panic recovery, A4-05 real tight-loop
+    //    cooperative interrupt checkpoint + TT-030 non-allocating event log)
+    let cells = session_run_real_with_cells_probe(self_bin)
+    if not cells.0:
+        with_eprint(f"FAIL A4-real-cells: {cells.1}")
+        return false
+    print("PASS A4-real-cells: real compiled With Drop/defer/xs[99], normal-exit Drop panic, loop interrupt, and TT-030 verified in ORC JIT")
+
+    // 10. Cryptographic session-proof-sha verification & tamper rejection + Tier C containment wrapper
+    var tc_ctx = session_exec_context_new(77, 1, 1)
+    let tc_rc = session_tier_c_call_contained((&raw mut tc_ctx) as i64, 0)
+    if tc_rc != 0 or tc_ctx.containment_depth != 0 or tc_ctx.tt_event_count != 2:
+        with_eprint("FAIL A4-08-tier-c: Tier C containment wrapper state/event mismatch")
+        return false
+    let sha_in = session_len_prefix("1") ++ session_len_prefix("darwin_aarch64") ++ session_len_prefix(good_sha) ++ session_len_prefix("bundle.o") ++ session_len_prefix(good_sha) ++ session_len_prefix(good_sha) ++ session_len_prefix("session-proof\t" ++ sym_a_hex ++ "\tcleanup\titanium-v1\t" ++ good_sha ++ "\t" ++ good_sha)
+    var real_digest: [u8; 32] = [0 as u8; 32]
+    sha256_hash_str(sha_in, &raw mut real_digest[0])
+    let real_sha = sha256_hex(&real_digest[0] as *const u8)
+    let signed_m = session_parse_proof_manifest("session-proof-version 1\nsession-proof\t" ++ sym_a_hex ++ "\tcleanup\titanium-v1\t" ++ good_sha ++ "\t" ++ good_sha ++ "\nsession-proof-sha " ++ real_sha ++ "\n")
+    if not session_verify_proof_sha(signed_m, "darwin_aarch64", good_sha, "bundle.o", good_sha, good_sha):
+        with_eprint("FAIL A4-08-sha: valid canonical session-proof-sha rejected")
+        return false
+    if session_verify_proof_sha(signed_m, "linux_x86_64", good_sha, "bundle.o", good_sha, good_sha):
+        with_eprint("FAIL A4-11-sha: tampered target accepted by session-proof-sha")
+        return false
+    print("PASS A4-08/11-sha: canonical session-proof-sha verification, tamper rejection, and Tier C containment wrapper verified")
     true

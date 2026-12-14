@@ -644,7 +644,8 @@ fn wl_init_target_machine_mode(mod_ref: i64, level: i32, reloc_mode: i32) -> i64
         tm as i64
 
 fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
-    wl_init_target_machine_mode(mod_ref, level, LLVM_RelocDefault)
+    let reloc = if bridge_len(with_getenv_str("WITH_SESSION_UNWIND")) > 0: LLVM_RelocPIC else: LLVM_RelocDefault
+    wl_init_target_machine_mode(mod_ref, level, reloc)
 
 // D285: ORC JIT objects require PIC relocations so ELF x86_64 .eh_frame
 // uses PC-relative fixups valid at any 64-bit JITLink mmap address.
@@ -1365,6 +1366,7 @@ fn wl_build_insert_value(b: i64, agg: i64, val: i64, idx: isize) -> i64:
 // was skipped (the vtable slot was empty too).
 extern fn LLVMGetIntrinsicID(fn_val: *mut u8) -> u32
 extern fn LLVMGetTypeContext(ty: *mut u8) -> *mut u8
+extern fn LLVMGetInstructionParent(inst: *mut u8) -> *mut u8
 extern fn LLVMSearchForAddressOfSymbol(sym_name: *const u8) -> *mut u8
 
 fn wl_search_symbol(name: &str) -> u64:
@@ -1399,10 +1401,11 @@ fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> 
         let cur_bb = LLVMGetInsertBlock(b as *mut u8)
         let cur_fn = LLVMGetBasicBlockParent(cur_bb)
         let unwind_ok = g_wl_active_unwind_bb != 0 and not is_intrinsic and LLVMGetBasicBlockParent(g_wl_active_unwind_bb as *mut u8) == cur_fn
+        let funclet_ok = g_wl_active_funclet_pad != 0 and not is_intrinsic and LLVMGetBasicBlockParent(LLVMGetInstructionParent(g_wl_active_funclet_pad as *mut u8)) == cur_fn
         if unwind_ok:
             let ctx = LLVMGetTypeContext(fn_ty as *mut u8)
             let cont_bb = LLVMAppendBasicBlockInContext(ctx, cur_fn, c"inv.ok".ptr as *const u8)
-            let inv = if g_wl_active_funclet_pad != 0:
+            let inv = if funclet_ok:
                 var pad_ptr = g_wl_active_funclet_pad as *mut u8
                 let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
                 var bundle_ptr = bundle
@@ -1415,7 +1418,7 @@ fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> 
                 LLVMSetInstructionCallConv(inv, LLVMGetFunctionCallConv(fn_val as *mut u8))
             LLVMPositionBuilderAtEnd(b as *mut u8, cont_bb)
             return inv as i64
-        let call = if g_wl_active_funclet_pad != 0 and not is_intrinsic:
+        let call = if funclet_ok:
             var pad_ptr = g_wl_active_funclet_pad as *mut u8
             let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
             var bundle_ptr = bundle
