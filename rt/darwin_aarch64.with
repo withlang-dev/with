@@ -2216,29 +2216,35 @@ contract libsystem:
     fn rt_libc_setrlimit
         preserves domain environ
         preserves domain locale
-    // Itanium unwind ABI primitives (libunwind in libSystem): inspect/transfer
-    // stack frames during structured session unwinding; preserve environ/locale.
+    // Itanium C++ ABI §1.3.1 _Unwind_RaiseException (libunwind): raises an unwind exception; does not modify environ or locale.
     fn _Unwind_RaiseException
         preserves domain environ
         preserves domain locale
+    // Itanium C++ ABI §1.3.3 _Unwind_DeleteException (libunwind): frees an unwind exception; does not modify environ or locale.
     fn _Unwind_DeleteException
         preserves domain environ
         preserves domain locale
+    // Itanium C++ ABI §1.3.2 _Unwind_Resume (libunwind): resumes stack unwinding; does not modify environ or locale.
     fn _Unwind_Resume
         preserves domain environ
         preserves domain locale
+    // Itanium C++ ABI §1.4 _Unwind_GetIP (libunwind): reads frame instruction pointer; does not modify environ or locale.
     fn _Unwind_GetIP
         preserves domain environ
         preserves domain locale
+    // Itanium C++ ABI §1.4 _Unwind_GetRegionStart (libunwind): reads function start address; does not modify environ or locale.
     fn _Unwind_GetRegionStart
         preserves domain environ
         preserves domain locale
+    // Itanium C++ ABI §1.4 _Unwind_GetLanguageSpecificData (libunwind): reads LSDA pointer; does not modify environ or locale.
     fn _Unwind_GetLanguageSpecificData
         preserves domain environ
         preserves domain locale
+    // Itanium C++ ABI §1.4 _Unwind_SetGR (libunwind): sets unwind register value; does not modify environ or locale.
     fn _Unwind_SetGR
         preserves domain environ
         preserves domain locale
+    // Itanium C++ ABI §1.4 _Unwind_SetIP (libunwind): sets landing-pad IP; does not modify environ or locale.
     fn _Unwind_SetIP
         preserves domain environ
         preserves domain locale

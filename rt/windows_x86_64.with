@@ -2841,19 +2841,23 @@ contract win32:
     fn setsockopt
     fn getaddrinfo
     fn freeaddrinfo
-    // D285 Windows SEH / entryless-PE DLL loader primitives (kernel32):
+    // Win32 RaiseException (errhandlingapi.h): raises a structured exception on the calling thread; preserves environ and locale.
     fn RaiseException
         preserves domain environ
         preserves domain locale
+    // Win32 LoadLibraryExW (libloaderapi.h): loads an entryless PE image with restricted search flags; preserves environ and locale.
     fn LoadLibraryExW
         preserves domain environ
         preserves domain locale
+    // Win32 GetProcAddress (libloaderapi.h): resolves an exported symbol from a loaded DLL; preserves environ and locale.
     fn GetProcAddress
         preserves domain environ
         preserves domain locale
+    // Win32 FreeLibrary (libloaderapi.h): unloads a quiescent entryless PE image; preserves environ and locale.
     fn FreeLibrary
         preserves domain environ
         preserves domain locale
+    // Win32 RtlLookupFunctionEntry (winnt.h): queries registered .pdata unwind table for a PC; preserves environ and locale.
     fn RtlLookupFunctionEntry
         preserves domain environ
         preserves domain locale
