@@ -644,7 +644,7 @@ fn wl_init_target_machine_mode(mod_ref: i64, level: i32, reloc_mode: i32) -> i64
         tm as i64
 
 fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
-    let reloc = if with_getenv_str("WITH_SESSION_UNWIND").len() > 0: LLVM_RelocPIC else: LLVM_RelocDefault
+    let reloc = if bridge_len(with_getenv_str("WITH_SESSION_UNWIND")) > 0: LLVM_RelocPIC else: LLVM_RelocDefault
     wl_init_target_machine_mode(mod_ref, level, reloc)
 
 // D285: ORC JIT objects require PIC relocations so ELF x86_64 .eh_frame
