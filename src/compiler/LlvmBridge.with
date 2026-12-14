@@ -2104,7 +2104,7 @@ extern fn LLVMOrcLLJITMangleAndIntern(j: *mut u8, unmangled_name: *const u8) -> 
 extern fn LLVMOrcLLJITAddObjectFile(j: *mut u8, jd: *mut u8, obj_buf: *mut u8) -> *mut u8
 extern fn LLVMOrcLLJITAddObjectFileWithRT(j: *mut u8, rt: *mut u8, obj_buf: *mut u8) -> *mut u8
 extern fn LLVMOrcLLJITLookup(j: *mut u8, result: *mut u64, name: *const u8) -> *mut u8
-extern fn LLVMOrcCreateObjectLinkingLayerWithInProcessMemoryManager(es: *mut u8) -> *mut u8
+extern fn LLVMOrcCreateObjectLinkingLayerWithInProcessMemoryManager(result: *mut *mut u8, es: *mut u8) -> *mut u8
 extern fn LLVMOrcExecutionSessionCreateBareJITDylib(es: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMOrcExecutionSessionIntern(es: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMOrcReleaseSymbolStringPoolEntry(s: *mut u8)
@@ -2309,8 +2309,12 @@ fn wl_orc_lljit_lookup(j: i64, name: &str) -> (u64, str):
         if err as i64 != 0: return (0, wl_llvm_error_message(err as i64))
         (addr, "")
 
-fn wl_orc_create_jitlink_layer(es: i64) -> i64:
-    unsafe { LLVMOrcCreateObjectLinkingLayerWithInProcessMemoryManager(es as *mut u8) as i64 }
+fn wl_orc_create_jitlink_layer(es: i64) -> (i64, str):
+    unsafe:
+        var layer = 0 as *mut u8
+        let err = LLVMOrcCreateObjectLinkingLayerWithInProcessMemoryManager(&raw mut layer, es as *mut u8)
+        if err as i64 != 0: return (0, wl_llvm_error_message(err as i64))
+        (layer as i64, "")
 
 fn wl_orc_es_create_bare_dylib(es: i64, name: &str) -> i64:
     unsafe { LLVMOrcExecutionSessionCreateBareJITDylib(es as *mut u8, to_cstr(name)) as i64 }

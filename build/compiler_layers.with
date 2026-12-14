@@ -87,7 +87,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "base-bridges",
         "src",
-        "BuildGraphRuntime.with,CiFacts.with,CiGir.with,CiIR.with,CiSyncFunctions.with,Uat.with,compiler/Bzip2.with,compiler/ClangBridge.with,compiler/ClangDriver.with,compiler/ConanPatch.with,compiler/ConanRecipe.with,compiler/DlltoolDriver.with,compiler/DsymutilDriver.with,compiler/EmbeddedSysroot.with,compiler/FrameworkStubs.with,compiler/HostLibs.with,compiler/Link.with,compiler/LldDriver.with,compiler/LlvmBridge.with,compiler/PkgConfig.with,compiler/RecipeInterp.with,compiler/TarExtract.with,compiler/WasmHost.with,compiler/WindowsImportLibs.with,compiler/Xz.with",
+        "BuildGraphRuntime.with,CiFacts.with,CiGir.with,CiIR.with,CiSyncFunctions.with,Uat.with,compiler/Bzip2.with,compiler/ClangBridge.with,compiler/ClangDriver.with,compiler/ConanPatch.with,compiler/ConanRecipe.with,compiler/DlltoolDriver.with,compiler/DsymutilDriver.with,compiler/EmbeddedSysroot.with,compiler/FrameworkStubs.with,compiler/HostLibs.with,compiler/Link.with,compiler/LldDriver.with,compiler/LlvmBridge.with,compiler/OrcSession.with,compiler/PkgConfig.with,compiler/RecipeInterp.with,compiler/TarExtract.with,compiler/WasmHost.with,compiler/WindowsImportLibs.with,compiler/Xz.with",
         "gen-embedded,base-core,embedded-std",
     ))
     // Wave 2 (parallel): resolve-build (starts right after ast-parse) || cimport (starts after base-bridges)

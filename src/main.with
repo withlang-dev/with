@@ -38,6 +38,7 @@ use std.collections.HashMap
 use BuildGraphCache
 use compiler.ClangDriver
 use compiler.LldDriver
+use compiler.OrcSession
 use compiler.FrameworkStubs
 use compiler.WindowsImportLibs
 use compiler.DlltoolDriver
@@ -1158,6 +1159,14 @@ fn run_cli(full_argc: i32) -> i32:
             with_eprint("error: this build of `with` carries no SDK build tools")
             return 1
         print(tools_dir)
+        return 0
+    if cli_command(argc) == "__orc-probe":
+        let opt = if argc > 2 and with_arg_at(2) == "-O2": 2 else: 1
+        let cap = orc_probe_platform_capabilities(opt)
+        print(f"orc-probe target={cap.target_name} triple={cap.triple} provider={cap.provider} eh={cap.eh_convention} opt=-O{cap.opt_level} ok={cap.probe_ok}")
+        if not cap.probe_ok:
+            with_eprint(f"error: orc-probe failed at {cap.failing_stage}: {cap.detail}")
+            return 1
         return 0
     // #2198: a flag the driver does not know is an error. It used to be
     // ignored, so a misspelled `--validate-al` (or the removed
