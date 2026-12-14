@@ -560,16 +560,18 @@ impl MirBuilder:
         mark_no_suspend_terminator()
         if kind == TermKind.TK_CALL:
             clear_settled_moved_fields_after_call(d1)
+        if kind == TermKind.TK_CALL or body.bb_stmt_counts[call_bb] > 0:
             maybe_attach_session_unwind(call_bb, span)
 
     // D285 (§5.1): in session-unwind mode, attach a shared MIR cleanup
     // landing-pad block (defers LIFO excluding errdefer, live owned drops in
-    // reverse order, ending in TK_RESUME) to any escaping call block with live
-    // obligations. Ordinary AOT builds leave bb_unwind_target = -1.
+    // reverse order, ending in TK_RESUME) to any escaping call or panicking
+    // block with live obligations. Ordinary AOT builds leave bb_unwind_target = -1.
     mut fn maybe_attach_session_unwind(call_bb: i32, span: i32):
         if in_session_eh_cleanup: return
         if with_getenv_str("WITH_SESSION_UNWIND").len() == 0: return
         if body.bb_is_cleanup[call_bb] != 0: return
+        if body.bb_unwind_target_at(call_bb) >= 0: return
         if drop_local_ids.len() == 0 and defer_nodes.len() == 0: return
         let saved_bb = cur_bb
         in_session_eh_cleanup = true
@@ -1771,14 +1773,22 @@ impl MirBuilder:
 
         let scope_idx = drop_scope_starts.len() - 1
         let drop_start = drop_scope_starts[scope_idx]
-        var i = drop_local_ids.len() - 1
-        while i >= drop_start:
-            emit_drop_entry(drop_local_ids[i], drop_kinds[i])
-            i = i - 1
-
+        let session_eh = not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0
         while drop_local_ids.len() > drop_start:
-            drop_local_ids.pop()
-            drop_kinds.pop()
+            if session_eh:
+                let drop_bb = new_block()
+                terminate(TermKind.TK_GOTO, drop_bb as i32, 0, 0, 0)
+                switch_to(drop_bb)
+                let local_id = drop_local_ids.pop().unwrap()
+                let drop_kind = drop_kinds.pop().unwrap()
+                emit_drop_entry(local_id, drop_kind)
+                let after_bb = new_block()
+                terminate(TermKind.TK_GOTO, after_bb as i32, 0, 0, 0)
+                switch_to(after_bb)
+            else:
+                let local_id = drop_local_ids.pop().unwrap()
+                let drop_kind = drop_kinds.pop().unwrap()
+                emit_drop_entry(local_id, drop_kind)
         drop_scope_starts.pop()
         defer_scope_starts.pop()
 
@@ -1825,10 +1835,33 @@ impl MirBuilder:
             i = i - 1
 
     mut fn emit_drops_for_range(start: isize, end: isize):
+        let session_eh = not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0
+        if not session_eh:
+            var i = end - 1
+            while i >= start:
+                emit_drop_entry(drop_local_ids[i], drop_kinds[i])
+                i = i - 1
+            return
+        let saved_ids = []
+        let saved_kinds = []
         var i = end - 1
         while i >= start:
-            emit_drop_entry(drop_local_ids[i], drop_kinds[i])
+            let drop_bb = new_block()
+            terminate(TermKind.TK_GOTO, drop_bb as i32, 0, 0, 0)
+            switch_to(drop_bb)
+            let local_id = drop_local_ids[i]
+            let drop_kind = drop_kinds[i]
+            while drop_local_ids.len() > i:
+                saved_ids.push(drop_local_ids.pop().unwrap())
+                saved_kinds.push(drop_kinds.pop().unwrap())
+            emit_drop_entry(local_id, drop_kind)
+            let after_bb = new_block()
+            terminate(TermKind.TK_GOTO, after_bb as i32, 0, 0, 0)
+            switch_to(after_bb)
             i = i - 1
+        while saved_ids.len() > 0:
+            drop_local_ids.push(saved_ids.pop().unwrap())
+            drop_kinds.push(saved_kinds.pop().unwrap())
 
     // Leave every scope down to `target`, innermost first: each scope's
     // defers, then its drops. A scope's drops, once emitted on this path,
