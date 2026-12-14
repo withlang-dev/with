@@ -4966,7 +4966,7 @@ pub fn build(ctx: BuildCtx) -> Build:
         else:
             foundation = foundation.arg("--object-pairs")
             if name == "object-pairs-full":
-                foundation = foundation.arg("test/behavior")
+                foundation = foundation.arg("test/behavior").dep("behavior-tests")
             else:
                 for sample in "arithmetic float_unsigned_cast generic_method_mono dyn_ref_param_autoref_drops drop_enum_match d284_shape_materialized enum_generic_payload_layout comptime_enum_ops hashmap_remove_option closure_capture d189_tuple_await_any_arity 2119_c_record_by_value_export d284_shape_modules".split(" "):
                     foundation = foundation.arg("test/behavior/behav_" ++ sample ++ ".with")
