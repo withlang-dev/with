@@ -13,6 +13,7 @@
 
 use compiler.LlvmBridge.*
 use compiler.Runtime
+use compiler.Link
 use TargetSpec
 use rt.rt_core
 use rt.platform
@@ -416,7 +417,146 @@ pub fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (Or
     cand.dylib_handle = jd
     (session, cand, "")
 
+// ── Windows entryless-PE materializer (D285 §4.2, #3972) ────────
+// Shared by x86_64-w64-windows-gnu and aarch64-pc-windows-msvc.
+// Resolves kernel32 DLL loader/SEH APIs at runtime via LLVMSearchForAddressOfSymbol
+// so non-Windows hosts carry zero link-time Windows symbol dependencies.
+
+var g_win_load_lib_addr: u64 = 0
+var g_win_get_proc_addr: u64 = 0
+var g_win_free_lib_addr: u64 = 0
+var g_win_rtl_lookup_addr: u64 = 0
+
+fn orc_win_resolve_loader_syms():
+    if g_win_load_lib_addr != 0: return
+    g_win_load_lib_addr = wl_search_symbol("LoadLibraryExA")
+    g_win_get_proc_addr = wl_search_symbol("GetProcAddress")
+    g_win_free_lib_addr = wl_search_symbol("FreeLibrary")
+    g_win_rtl_lookup_addr = wl_search_symbol("RtlLookupFunctionEntry")
+
+fn orc_win_pe_unload_unit(handle: i64, image_path: &str):
+    if handle != 0:
+        orc_win_resolve_loader_syms()
+        if g_win_free_lib_addr != 0:
+            unsafe:
+                let free_fn: extern "C" fn(i64) -> i32 = *(&g_win_free_lib_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+                free_fn(handle)
+    if image_path.len() > 0:
+        runtime_remove_file(image_path)
+
+fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
+    let raw_size = wl_mem_buf_size(obj_buf)
+    let raw_ptr = wl_mem_buf_start(obj_buf)
+    let mapped = orc_page_round(raw_size)
+    if session.jit_bytes_resident + mapped > session.jit_bytes_limit:
+        wl_mem_buf_dispose(obj_buf)
+        return (session, cand, 0, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} mapped={mapped} limit={session.jit_bytes_limit}")
+    let uid = session.next_unit_id
+    let work_dir = runtime_temp_dir() ++ f"/with_orc_{runtime_getpid()}_{cand.submission_id}_{uid}"
+    if runtime_mkdir_p(work_dir) != 0:
+        wl_mem_buf_dispose(obj_buf)
+        return (session, cand, 0, "win-pe: failed to create private temp dir " ++ work_dir)
+    let obj_path = work_dir ++ "/unit.obj"
+    let dll_path = work_dir ++ "/unit.dll"
+    let obj_bytes = with_str_from_bytes(raw_ptr as *const u8, raw_size)
+    let wrote_ok = runtime_write_file(obj_path, obj_bytes)
+    wl_mem_buf_dispose(obj_buf)
+    if not wrote_ok:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: failed to write COFF object " ++ obj_path)
+    var self_exe = with_self_exe()
+    if self_exe.len() == 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: cannot locate self executable for embedded lld-link")
+    let is_arm64 = session.target_name == "windows_aarch64"
+    var packed = self_exe ++ "\0__ld\0-flavor\0link\0/DLL\0/NOENTRY\0/OPT:REF\0/NOLOGO\0"
+    packed = packed ++ (if is_arm64: "/MACHINE:ARM64\0" else: "/MACHINE:X64\0")
+    packed = packed ++ "/OUT:" ++ dll_path ++ "\0"
+    for sym in demanded_exports:
+        packed = packed ++ "/EXPORT:" ++ sym ++ "\0"
+    let libc_root = link_stage_windows_libc_root()
+    if libc_root.len() > 0:
+        let arch_dir = if is_arm64: "arm64" else: "x64"
+        packed = packed ++ "/LIBPATH:" ++ libc_root ++ "/lib/" ++ arch_dir ++ "\0"
+        packed = packed ++ "/LIBPATH:" ++ libc_root ++ "/lib\0"
+    packed = packed ++ obj_path ++ "\0ntdll.lib\0kernel32.lib\0"
+    let out_log = work_dir ++ "/lld.stdout"
+    let err_log = work_dir ++ "/lld.stderr"
+    let link_rc = runtime_exec_argv_capture(packed, out_log, err_log, 120000)
+    runtime_remove_file(obj_path)
+    if link_rc != 0:
+        let diag = runtime_read_file(out_log) ++ runtime_read_file(err_log)
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, f"win-pe: lld-link exited {link_rc}: " ++ diag)
+    runtime_remove_file(out_log)
+    runtime_remove_file(err_log)
+    let dll_str = runtime_read_file(dll_path)
+    let dll_bytes = List[u8].new()
+    var bi: i64 = 0
+    while bi < dll_str.len():
+        dll_bytes.push(dll_str.byte_at(bi) as u8)
+        bi = bi + 1
+    let audit = orc_audit_pe_bytes(&dll_bytes)
+    if not audit.ok:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: " ++ audit.error)
+    orc_win_resolve_loader_syms()
+    if g_win_load_lib_addr == 0 or g_win_get_proc_addr == 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: kernel32 LoadLibraryExA/GetProcAddress unavailable")
+    var hmod: i64 = 0
+    unsafe:
+        let load_fn: extern "C" fn(*const u8, i64, u32) -> i64 = *(&g_win_load_lib_addr as *const u64 as *const extern "C" fn(*const u8, i64, u32) -> i64)
+        let path_cs = to_cstr(dll_path)
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+        hmod = load_fn(path_cs, 0, 0x00000900 as u32)
+    if hmod == 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: LoadLibraryExA failed for " ++ dll_path)
+    let export_names = List[str].new()
+    let export_addrs = List[u64].new()
+    for name in demanded_exports:
+        var addr: u64 = 0
+        unsafe:
+            let gp_fn: extern "C" fn(i64, *const u8) -> u64 = *(&g_win_get_proc_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
+            addr = gp_fn(hmod, to_cstr(name))
+        if addr == 0:
+            orc_win_pe_unload_unit(hmod, dll_path)
+            return (session, cand, 0, "win-pe: GetProcAddress failed for '" ++ name ++ "'")
+        if g_win_rtl_lookup_addr != 0:
+            var img_base: u64 = 0
+            let pdata_entry = unsafe:
+                let rtl_fn: extern "C" fn(u64, *mut u64, *mut u8) -> *mut u8 = *(&g_win_rtl_lookup_addr as *const u64 as *const extern "C" fn(u64, *mut u64, *mut u8) -> *mut u8)
+                rtl_fn(addr, &raw mut img_base, null)
+            if pdata_entry == null:
+                orc_win_pe_unload_unit(hmod, dll_path)
+                return (session, cand, 0, "win-pe: RtlLookupFunctionEntry missing .pdata for '" ++ name ++ "'")
+        export_names.push(with_str_clone_ref(name))
+        export_addrs.push(addr)
+    session.next_unit_id = uid + 1
+    let unit = OrcUnit {
+        unit_id: uid,
+        submission_id: cand.submission_id,
+        dylib_handle: cand.dylib_handle,
+        rt_handle: 0,
+        exports: export_names,
+        export_addrs: export_addrs,
+        mapped_bytes: mapped,
+        pin_count: 0,
+        pin_reasons: [],
+        state: ORC_UNIT_CANDIDATE,
+        pe_module_handle: hmod,
+        pe_image_path: dll_path,
+    }
+    let idx = session.units.len()
+    session.units.push(unit)
+    cand.unit_indices.push(idx)
+    session.jit_bytes_resident = session.jit_bytes_resident + mapped
+    (session, cand, uid, "")
+
 pub fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
+    if session.provider == "win-pe":
+        return orc_win_pe_materialize_object(session, cand, obj_buf, demanded_exports)
     let raw_size = wl_mem_buf_size(obj_buf)
     let mapped = orc_page_round(raw_size)
     if session.jit_bytes_resident + mapped > session.jit_bytes_limit:
@@ -488,6 +628,10 @@ pub fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (
             if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
             wl_orc_release_rt(rt)
             session.units[idx].rt_handle = 0
+        if session.units[idx].pe_module_handle != 0:
+            orc_win_pe_unload_unit(session.units[idx].pe_module_handle, session.units[idx].pe_image_path)
+            session.units[idx].pe_module_handle = 0
+            session.units[idx].pe_image_path = ""
         session.jit_bytes_resident = session.jit_bytes_resident - session.units[idx].mapped_bytes
         if session.jit_bytes_resident < 0: session.jit_bytes_resident = 0
         session.units[idx].mapped_bytes = 0
@@ -550,6 +694,10 @@ pub fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
                 if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
                 wl_orc_release_rt(rt)
                 session.units[ui].rt_handle = 0
+            if session.units[ui].pe_module_handle != 0:
+                orc_win_pe_unload_unit(session.units[ui].pe_module_handle, session.units[ui].pe_image_path)
+                session.units[ui].pe_module_handle = 0
+                session.units[ui].pe_image_path = ""
             session.jit_bytes_resident = session.jit_bytes_resident - session.units[ui].mapped_bytes
             if session.jit_bytes_resident < 0: session.jit_bytes_resident = 0
             session.units[ui].mapped_bytes = 0
@@ -595,6 +743,10 @@ pub fn orc_session_dispose(mut session: OrcSession) -> str:
             if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
             wl_orc_release_rt(rt)
             session.units[ui].rt_handle = 0
+        if session.units[ui].pe_module_handle != 0:
+            orc_win_pe_unload_unit(session.units[ui].pe_module_handle, session.units[ui].pe_image_path)
+            session.units[ui].pe_module_handle = 0
+            session.units[ui].pe_image_path = ""
         ui = ui + 1
     if session.lljit != 0:
         let derr = wl_orc_dispose_lljit(session.lljit)
