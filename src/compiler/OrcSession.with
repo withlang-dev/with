@@ -497,7 +497,7 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
     while bi < dll_str.len():
         dll_bytes.push(dll_str.byte_at(bi) as u8)
         bi = bi + 1
-    let audit = orc_audit_pe_bytes(&dll_bytes)
+    let audit = orc_audit_pe_bytes(dll_bytes)
     if not audit.ok:
         runtime_remove_tree(work_dir)
         return (session, cand, 0, "win-pe: " ++ audit.error)
@@ -850,7 +850,7 @@ fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
         cap.failing_stage = "publish"
         cap.detail = perr
         return cap
-    let addr = orc_unit_lookup_export(&session, uid, "__with_orc_probe")
+    let addr = orc_unit_lookup_export(session, uid, "__with_orc_probe")
     if addr == 0:
         orc_session_dispose(session)
         cap.failing_stage = "lookup"
