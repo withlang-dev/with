@@ -27,3 +27,31 @@ bundle carries only the declaration form.)*
 The bundle build proves that the interface yields the same
 exported declaration model as the source, records that fingerprint in the
 manifest, and rejects a mismatch before linking.
+
+## Session admission
+
+A verified With bundle may participate in recovery with a compatible
+cleanup proof or proof that no failure can escape the activation.
+Otherwise, admit only a contracted native engine with a status channel for
+all supported failures, an explicit terminal internal-failure contract
+and an enforceable non-propagating boundary. A panic that would have to
+cross such an active boundary poisons the kernel. A panic raised by the
+With caller after the boundary closes follows ordinary session recovery.
+If a required guarantee cannot be met, reject the submission before
+publication and identify the incompatible artifact. No bundle is
+reclassified as C.
+
+Enforce the non-propagating boundary mechanically at panic entry
+(covering callbacks and re-entry through the contained activation) so
+a panic cannot begin unwinding through an unverified frame—it poisons
+and terminates immediately, while a With panic raised *after* the boundary
+closes recovers normally.
+
+Stamp explicit cleanup-proof / `nounwind` capability metadata into newly
+produced `.wo` artifacts going forward so admission never relies on
+heuristic unwind-table inspection.
+
+*Implementation status (D285). The four tiers and new manifest records
+are specified in the [implementation plan](../proposals/017-orc-session-unwind.md#62-four-tier-bundle-admission).
+Emission, admission and [§10.10](../spec/010_errors.md#1010-structured-session-unwinding)
+remain open. D282 continues to prohibit rebuilding the corpus fleet.*
