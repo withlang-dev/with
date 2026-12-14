@@ -212,15 +212,15 @@ unsafe fn regex_pattern_info_count(code: *const i8, what: c_int, label: &str) ->
     regex_pattern_info(code, what, (&raw mut count) as *mut c_void, label)
     count as i32
 
-// The match ovector as [start, end] pairs; empty when nothing matched.
-unsafe fn regex_match_spans_at(code: *const i8, text: &str, start_offset: i32) -> List[i32]:
+// Dedicated lexical scope so both PCRE2 handles are armed with `defer`
+// immediately after acquisition and released in LIFO order before status
+// translation, including on allocation panics or loop-back-edge interrupts (D285).
+unsafe fn regex_match_exec_and_copy(code: *const i8, text: &str, start_offset: i32) -> (i32, List[i32]):
     let spans: List[i32] = []
-    if code as i64 == 0 or start_offset < 0 or start_offset as i64 > text.len():
-        return spans
-    if (start_offset as i64) < text.len() and (text[start_offset as i64] & 0xC0) == 0x80:
-        panic("regex: start offset inside a UTF-8 character")
     let gcontext = regex_general_context("Regex.captures_at")
+    defer: unsafe { pcre2_general_context_free_8(gcontext) }
     let match_data = regex_match_data(code, gcontext, "Regex.captures_at")
+    defer: unsafe { pcre2_match_data_free_8(match_data) }
     let rc = unsafe { pcre2_match_8(
         code as *const pcre2_real_code_8,
         regex_str_data(text),
@@ -236,12 +236,21 @@ unsafe fn regex_match_spans_at(code: *const i8, text: &str, start_offset: i32) -
         for i in 0..count:
             spans.push(unsafe { *((ovector as i64 + i as i64 * 16) as *const u64) } as i32)
             spans.push(unsafe { *((ovector as i64 + i as i64 * 16 + 8) as *const u64) } as i32)
-    unsafe { pcre2_match_data_free_8(match_data) }
-    unsafe { pcre2_general_context_free_8(gcontext) }
+    (rc as i32, spans)
+
+// The match ovector as [start, end] pairs; empty when nothing matched.
+unsafe fn regex_match_spans_at(code: *const i8, text: &str, start_offset: i32) -> List[i32]:
+    if code as i64 == 0 or start_offset < 0 or start_offset as i64 > text.len():
+        return []
+    if (start_offset as i64) < text.len() and (text[start_offset as i64] & 0xC0) == 0x80:
+        panic("regex: start offset inside a UTF-8 character")
+    let res = regex_match_exec_and_copy(code, text, start_offset)
+    let rc = res.0
+    let spans = res.1
     // Anything else the engine refuses (a match or depth limit, for one) is
     // not "no match": reported as one, it was a wrong answer with no sign.
     if rc < 0 and rc != PCRE2_ERROR_NOMATCH:
-        with_panic("regex match: " ++ regex_error_message(rc as i32), "", 0)
+        with_panic("regex match: " ++ regex_error_message(rc), "", 0)
     spans
 
 unsafe fn regex_group_index(code: *const i8, name: &str) -> i32:
