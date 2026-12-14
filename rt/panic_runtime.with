@@ -11,6 +11,16 @@ extern fn with_fiber_panic_capture(msg: *const u8, msg_len: i32) -> Unit
 extern fn rt_libc_exit(code: i32) -> Never
 extern fn rt_backtrace_print()
 
+// D285: optional session panic-entry hook. Zero in ordinary AOT binaries (no
+// change to AOT panic behavior); set by the session runtime so every panic
+// converges on the unified panic-entry guard before rendering or allocation.
+var g_session_panic_hook: i64 = 0
+
+pub fn with_session_set_panic_hook(hook: i64) -> i64:
+    let prev = g_session_panic_hook
+    g_session_panic_hook = hook
+    prev
+
 pub fn str_data(s: &str) -> *const u8:
     unsafe *(s as *const str as *const *const u8)
 
@@ -28,6 +38,11 @@ pub fn with_panic(msg: str, file: str, line: i32) -> Never:
     with_panic_ref(msg, file, line)
 
 pub fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never:
+    if g_session_panic_hook != 0:
+        unsafe:
+            let hook_fn: extern "C" fn(*const u8, i64, *const u8, i64, i32) -> Unit = *(&g_session_panic_hook as *const i64 as *const extern "C" fn(*const u8, i64, *const u8, i64, i32) -> Unit)
+            hook_fn(str_data(msg), rt_str_len(msg), str_data(file), rt_str_len(file), line)
+        rt_libc_exit(134)
     let rendered = panic_render(msg, file, line)
     if with_fiber_in_fiber() != 0:
         with_fiber_panic_capture(str_data(rendered), rt_str_len(rendered) as i32)

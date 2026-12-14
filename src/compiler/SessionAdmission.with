@@ -1,0 +1,257 @@
+// compiler/SessionAdmission.with — D285 §6.2–§6.4 and §18.5c four-tier
+// bundle session admission and canonical capability manifest parser/verifier.
+//
+// Tiers:
+//   A (1) · compatible cleanup proof + matching EH convention
+//   B (2) · proven nounwind across reachable closure
+//   C (3) · strictly contracted native engine under mechanical containment
+//   D (4) · reject entire candidate before publication, naming artifact/export
+
+use rt.rt_core
+
+let SESSION_TIER_A: i32 = 1
+let SESSION_TIER_B: i32 = 2
+let SESSION_TIER_C: i32 = 3
+let SESSION_TIER_D: i32 = 4
+
+pub type SessionProofEntry {
+    entry_hex: str,
+    capability: str,   // "cleanup" | "nounwind" | "unproved"
+    convention: str,   // "itanium-v1" | "seh-v1" | "none"
+    dep_digest: str,
+    proof_digest: str, // lowercase sha256 or "-"
+}
+
+pub type SessionRequireRow {
+    entry_hex: str,
+    edge_key: str,
+    dep_kind: str,
+    contract_digest: str,
+}
+
+pub type SessionProofManifest {
+    present: bool,
+    valid: bool,
+    version: i32,
+    target: str,
+    abi_sha: str,
+    object_name: str,
+    interface_sha: str,
+    fingerprint: str,
+    proof_sha: str,
+    entries: List[SessionProofEntry],
+    requires: List[SessionRequireRow],
+    error: str,
+}
+
+pub type SessionAdmissionVerdict {
+    tier: i32,
+    admitted: bool,
+    requires_containment: bool,
+    artifact: str,
+    export_name: str,
+    reason: str,
+}
+
+pub fn session_hex_encode_bytes(s: &str) -> str:
+    let digits = "0123456789abcdef"
+    var out = ""
+    var i: i64 = 0
+    while i < s.len():
+        let b = (s[i] as i32) & 0xFF
+        let hi = (b >> 4) & 0xF
+        let lo = b & 0xF
+        out = out ++ digits.slice(hi as i64, hi as i64 + 1) ++ digits.slice(lo as i64, lo as i64 + 1)
+        i = i + 1
+    out
+
+pub fn session_len_prefix(field: &str) -> str:
+    f"{field.len()}:{field}"
+
+pub fn session_format_proof_row(e: &SessionProofEntry) -> str:
+    "session-proof\t" ++ e.entry_hex ++ "\t" ++ e.capability ++ "\t" ++ e.convention ++ "\t" ++ e.dep_digest ++ "\t" ++ e.proof_digest
+
+pub fn session_format_require_row(r: &SessionRequireRow) -> str:
+    "session-requires\t" ++ r.entry_hex ++ "\t" ++ r.edge_key ++ "\t" ++ r.dep_kind ++ "\t" ++ r.contract_digest
+
+pub fn session_is_valid_capability(cap: &str) -> bool:
+    cap == "cleanup" or cap == "nounwind" or cap == "unproved"
+
+pub fn session_is_valid_convention(cap: &str, conv: &str) -> bool:
+    if cap == "cleanup": conv == "itanium-v1" or conv == "seh-v1"
+    else: conv == "none"
+
+fn session_split_tabs(line: &str) -> List[str]:
+    let out = List[str].new()
+    var start: i64 = 0
+    var i: i64 = 0
+    while i <= line.len():
+        if i == line.len() or line[i] == '\t':
+            out.push(with_str_clone_ref(line.slice(start, i)))
+            start = i + 1
+        i = i + 1
+    out
+
+pub fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
+    var m = SessionProofManifest {
+        present: false,
+        valid: false,
+        version: 0,
+        target: "",
+        abi_sha: "",
+        object_name: "",
+        interface_sha: "",
+        fingerprint: "",
+        proof_sha: "",
+        entries: List[SessionProofEntry].new(),
+        requires: List[SessionRequireRow].new(),
+        error: "",
+    }
+    var seen_version = false
+    var seen_sha = false
+    var start: i64 = 0
+    while start < manifest_text.len():
+        var end = start
+        while end < manifest_text.len() and manifest_text[end] != '\n':
+            end = end + 1
+        var line = manifest_text.slice(start, end)
+        if line.len() > 0 and line[line.len() - 1] == '\r':
+            line = line.slice(0, line.len() - 1)
+        start = end + 1
+        if line.len() == 0: continue
+        if line.starts_with("abi-sha "):
+            m.abi_sha = with_str_clone_ref(line.slice(8, line.len()))
+        else if line.starts_with("target "):
+            m.target = with_str_clone_ref(line.slice(7, line.len()))
+        else if line.starts_with("object "):
+            m.object_name = with_str_clone_ref(line.slice(7, line.len()))
+        else if line.starts_with("interface-sha "):
+            m.interface_sha = with_str_clone_ref(line.slice(14, line.len()))
+        else if line.starts_with("fingerprint "):
+            m.fingerprint = with_str_clone_ref(line.slice(12, line.len()))
+        else if line.starts_with("session-proof-version "):
+            m.present = true
+            if seen_version:
+                m.error = "duplicate session-proof-version"
+                return m
+            seen_version = true
+            let ver = line.slice(22, line.len())
+            if ver != "1":
+                m.error = "unsupported session-proof-version: " ++ ver
+                return m
+            m.version = 1
+        else if line.starts_with("session-proof-sha "):
+            m.present = true
+            if seen_sha:
+                m.error = "duplicate session-proof-sha"
+                return m
+            seen_sha = true
+            m.proof_sha = with_str_clone_ref(line.slice(18, line.len()))
+        else if line.starts_with("session-proof\t"):
+            m.present = true
+            let cols = session_split_tabs(line)
+            if cols.len() != 6:
+                m.error = "malformed session-proof row"
+                return m
+            let ehex = cols[1]
+            let cap = cols[2]
+            let conv = cols[3]
+            let dep_d = cols[4]
+            let proof_d = cols[5]
+            if not session_is_valid_capability(cap):
+                m.error = "invalid session-proof capability: " ++ cap
+                return m
+            if not session_is_valid_convention(cap, conv):
+                m.error = "invalid session-proof convention '" ++ conv ++ "' for capability '" ++ cap ++ "'"
+                return m
+            for prev in &m.entries:
+                if prev.entry_hex == ehex:
+                    m.error = "duplicate session-proof entry: " ++ ehex
+                    return m
+            m.entries.push(SessionProofEntry {
+                entry_hex: with_str_clone_ref(ehex),
+                capability: with_str_clone_ref(cap),
+                convention: with_str_clone_ref(conv),
+                dep_digest: with_str_clone_ref(dep_d),
+                proof_digest: with_str_clone_ref(proof_d),
+            })
+        else if line.starts_with("session-requires\t"):
+            m.present = true
+            let cols = session_split_tabs(line)
+            if cols.len() != 5:
+                m.error = "malformed session-requires row"
+                return m
+            m.requires.push(SessionRequireRow {
+                entry_hex: with_str_clone_ref(cols[1]),
+                edge_key: with_str_clone_ref(cols[2]),
+                dep_kind: with_str_clone_ref(cols[3]),
+                contract_digest: with_str_clone_ref(cols[4]),
+            })
+    if not m.present:
+        // Legacy artifact with no capability block: valid legacy manifest, zero positive proof.
+        m.valid = true
+        return m
+    if not seen_version:
+        m.error = "missing session-proof-version"
+        return m
+    if not seen_sha or m.proof_sha.len() != 64:
+        m.error = "missing or malformed session-proof-sha"
+        return m
+    m.valid = true
+    m
+
+pub fn session_admit_bundle_entry(
+    artifact: &str,
+    manifest: &SessionProofManifest,
+    entry_sym: &str,
+    target_eh_conv: &str,
+    contracted_tier_c: bool,
+    containment_enforceable: bool,
+) -> SessionAdmissionVerdict:
+    if not manifest.valid:
+        return SessionAdmissionVerdict {
+            tier: SESSION_TIER_D,
+            admitted: false,
+            requires_containment: false,
+            artifact: with_str_clone_ref(artifact),
+            export_name: with_str_clone_ref(entry_sym),
+            reason: "invalid capability manifest: " ++ manifest.error,
+        }
+    let ehex = session_hex_encode_bytes(entry_sym)
+    for e in &manifest.entries:
+        if e.entry_hex == ehex:
+            if e.capability == "cleanup" and e.convention == target_eh_conv and e.proof_digest.len() == 64:
+                return SessionAdmissionVerdict {
+                    tier: SESSION_TIER_A,
+                    admitted: true,
+                    requires_containment: false,
+                    artifact: with_str_clone_ref(artifact),
+                    export_name: with_str_clone_ref(entry_sym),
+                    reason: "compatible cleanup proof (" ++ e.convention ++ ")",
+                }
+            if e.capability == "nounwind" and e.convention == "none" and e.proof_digest.len() == 64:
+                return SessionAdmissionVerdict {
+                    tier: SESSION_TIER_B,
+                    admitted: true,
+                    requires_containment: false,
+                    artifact: with_str_clone_ref(artifact),
+                    export_name: with_str_clone_ref(entry_sym),
+                    reason: "proven nounwind",
+                }
+    if contracted_tier_c and containment_enforceable:
+        return SessionAdmissionVerdict {
+            tier: SESSION_TIER_C,
+            admitted: true,
+            requires_containment: true,
+            artifact: with_str_clone_ref(artifact),
+            export_name: with_str_clone_ref(entry_sym),
+            reason: "contracted native engine under mechanical containment",
+        }
+    SessionAdmissionVerdict {
+        tier: SESSION_TIER_D,
+        admitted: false,
+        requires_containment: false,
+        artifact: with_str_clone_ref(artifact),
+        export_name: with_str_clone_ref(entry_sym),
+        reason: if not manifest.present: "legacy artifact lacks session capability proof and no enforceable Tier C contract" else: "entry unproved and no enforceable Tier C contract",
+    }

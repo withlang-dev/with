@@ -39,6 +39,8 @@ use BuildGraphCache
 use compiler.ClangDriver
 use compiler.LldDriver
 use compiler.OrcSession
+use compiler.SessionAdmission
+use compiler.SessionUnwind
 use compiler.FrameworkStubs
 use compiler.WindowsImportLibs
 use compiler.DlltoolDriver
@@ -1168,6 +1170,16 @@ fn run_cli(full_argc: i32) -> i32:
             with_eprint(f"error: orc-probe failed at {cap.failing_stage}: {cap.detail}")
             return 1
         return 0
+    if cli_command(argc) == "__orc-eh-probe":
+        let opt = if argc > 2 and with_arg_at(2) == "-O2": 2 else: 1
+        let res = session_eh_cross_unit_probe(opt)
+        print(f"orc-eh-probe opt=-O{res.opt_level} trace={res.trace_code} raises={res.native_raises} reclaimed={res.reclaimed_units} ok={res.ok}")
+        if not res.ok:
+            with_eprint(f"error: orc-eh-probe failed: {res.detail}")
+            return 1
+        return 0
+    if cli_command(argc) == "__d285-gate-a4":
+        return d285_gate_a4_cli_main()
     // #2198: a flag the driver does not know is an error. It used to be
     // ignored, so a misspelled `--validate-al` (or the removed
     // `--dump-drop-flags`) printed `ok` for a check that never ran, and
@@ -8276,3 +8288,96 @@ fn run_update_command(argc: i32) -> i32:
         with_eprint("error: failed to update with.toml")
         return 1
     lock_write(root, next_lock)
+
+
+fn d285_gate_a4_cli_main() -> i32:
+    // 1. A4-01: ORC materialize, execute, pin, retire, reclaim at -O1 and -O2
+    let p1 = orc_probe_platform_capabilities(1)
+    let p2 = orc_probe_platform_capabilities(2)
+    if not p1.probe_ok:
+        with_eprint(f"FAIL A4-01 (-O1): {p1.failing_stage}: {p1.detail}")
+        return 1
+    if not p2.probe_ok:
+        with_eprint(f"FAIL A4-01 (-O2): {p2.failing_stage}: {p2.detail}")
+        return 1
+    print(f"PASS A4-01: target={p1.target_name} provider={p1.provider} eh={p1.eh_convention} (-O1,-O2)")
+
+    // 2. A4-03: Cross-unit native EH unwinding through two separate ORC trackers
+    let eh1 = session_eh_cross_unit_probe(1)
+    let eh2 = session_eh_cross_unit_probe(2)
+    if not eh1.ok:
+        with_eprint(f"FAIL A4-03 (-O1): {eh1.detail}")
+        return 1
+    if not eh2.ok:
+        with_eprint(f"FAIL A4-03 (-O2): {eh2.detail}")
+        return 1
+    print(f"PASS A4-03: cross-unit EH trace={eh1.trace_code}/{eh2.trace_code} raises={eh1.native_raises}/{eh2.native_raises} reclaimed={eh1.reclaimed_units}/{eh2.reclaimed_units}")
+
+    // 3. A4-04 / A4-05 / A4-07 / A4-09: Independent cleanup_depth, unwind_active, containment_depth
+    var ctx = session_exec_context_new(1, 1, 7)
+    ctx.interrupt_requested_epoch = 7
+    if not session_interrupt_should_deliver(&ctx):
+        with_eprint("FAIL A4-05: interrupt should deliver at clean checkpoint")
+        return 1
+    ctx.cleanup_depth = 1
+    if session_interrupt_should_deliver(&ctx):
+        with_eprint("FAIL A4-05: interrupt must be masked while cleanup_depth > 0")
+        return 1
+    if session_panic_classify(&ctx) != SESSION_FAIL_PANIC:
+        with_eprint("FAIL A4-04: first panic during normal-exit Drop/defer (cleanup_depth>0, unwind_active=0) must be recoverable")
+        return 1
+    ctx.unwind_active = 1
+    if session_panic_classify(&ctx) != SESSION_FAIL_DOUBLE_PANIC:
+        with_eprint("FAIL A4-07: panic while unwind_active=1 must classify as double panic")
+        return 1
+    ctx.unwind_active = 0
+    ctx.cleanup_depth = 0
+    ctx.containment_depth = 1
+    if session_interrupt_should_deliver(&ctx):
+        with_eprint("FAIL A4-05: interrupt must be masked while containment_depth > 0")
+        return 1
+    if session_panic_classify(&ctx) != SESSION_FAIL_CONTAINED_PANIC:
+        with_eprint("FAIL A4-09: panic while containment_depth > 0 must classify as contained panic")
+        return 1
+    print("PASS A4-04/05/07/09: cleanup_depth, unwind_active, containment_depth guards verified")
+
+    // 4. A4-08 / A4-11: Four-tier bundle admission & capability manifest validation
+    let good_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let sym_a_hex = session_hex_encode_bytes("with_fn_a")
+    let sym_b_hex = session_hex_encode_bytes("with_fn_b")
+    let sym_u_hex = session_hex_encode_bytes("with_fn_u")
+    let manifest_ok = "abi-sha " ++ good_sha ++ "\ntarget darwin_aarch64\nobject bundle.o\nsession-proof-version 1\nsession-proof\t" ++ sym_a_hex ++ "\tcleanup\titanium-v1\t" ++ good_sha ++ "\t" ++ good_sha ++ "\nsession-proof\t" ++ sym_b_hex ++ "\tnounwind\tnone\t" ++ good_sha ++ "\t" ++ good_sha ++ "\nsession-proof\t" ++ sym_u_hex ++ "\tunproved\tnone\t" ++ good_sha ++ "\t-\nsession-proof-sha " ++ good_sha ++ "\n"
+    let parsed = session_parse_proof_manifest(manifest_ok)
+    if not parsed.valid or not parsed.present:
+        with_eprint("FAIL A4-08: valid manifest rejected: " ++ parsed.error)
+        return 1
+    let va = session_admit_bundle_entry("test.wo", &parsed, "with_fn_a", "itanium-v1", false, false)
+    let va_wrong = session_admit_bundle_entry("test.wo", &parsed, "with_fn_a", "seh-v1", false, false)
+    let vb = session_admit_bundle_entry("test.wo", &parsed, "with_fn_b", "itanium-v1", false, false)
+    let vc = session_admit_bundle_entry("test.wo", &parsed, "with_fn_u", "itanium-v1", true, true)
+    let vd = session_admit_bundle_entry("test.wo", &parsed, "with_fn_u", "itanium-v1", false, false)
+    if va.tier != SESSION_TIER_A or not va.admitted or va_wrong.tier != SESSION_TIER_D or vb.tier != SESSION_TIER_B or vc.tier != SESSION_TIER_C or not vc.requires_containment or vd.tier != SESSION_TIER_D:
+        with_eprint("FAIL A4-08/A4-11: tier admission mismatch")
+        return 1
+    let legacy = session_parse_proof_manifest("abi-sha " ++ good_sha ++ "\ntarget darwin_aarch64\nobject pcre2.o\n")
+    let vl_d = session_admit_bundle_entry("pcre2.wo", &legacy, "pcre2_match_8", "itanium-v1", false, false)
+    let vl_c = session_admit_bundle_entry("pcre2.wo", &legacy, "pcre2_match_8", "itanium-v1", true, true)
+    if not legacy.valid or legacy.present or vl_d.tier != SESSION_TIER_D or vl_c.tier != SESSION_TIER_C:
+        with_eprint("FAIL A4-11: legacy bundle admission mismatch")
+        return 1
+    let bad_dup = session_parse_proof_manifest("session-proof-version 1\nsession-proof-version 1\nsession-proof-sha " ++ good_sha ++ "\n")
+    if bad_dup.valid:
+        with_eprint("FAIL A4-11: duplicate session-proof-version was not rejected")
+        return 1
+    print("PASS A4-08/A4-11: four-tier bundle admission and capability manifest validation verified")
+
+    // 5. Pure-With PE32+ auditor (by-construction Windows entryless-PE defense on every host)
+    let bad_pe = List[u8].new()
+    bad_pe.push(0x4D)
+    bad_pe.push(0x5A)
+    let pe_res = orc_audit_pe_bytes(&bad_pe)
+    if pe_res.ok:
+        with_eprint("FAIL PE-audit: truncated PE accepted")
+        return 1
+    print("PASS PE-audit: entryless PE32+ verifier active")
+    0
