@@ -12,6 +12,8 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D285 — Native session unwinding, ORC materialization and four-tier bundle admission (ruled, v7.109, §10.10 and §18.5c)](2026-12-13-D285-session-unwinding.md)
+
 - [D284 — Shapes, width and lossless JSON (ruled, v7.108 blessed)](2026-12-11-D284-structural-types.md)
 
 - [D283 — Law 14 limits implicit work to changes the program authorizes (ruled)](2026-12-11-D283-implicit-work.md)

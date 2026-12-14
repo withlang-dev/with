@@ -382,4 +382,32 @@ An `error` declaration may list both: `error E from A, B =` followed by
 variants. A written variant whose name equals a generated wrapper's name
 is a compile-time error.
 
+### 10.10 Structured session unwinding
+
+Session execution uses native unwinding within a participating With stack.
+MIR determines cleanup for every exit. A session interrupt takes effect at
+a cooperative checkpoint. Each stack ends its own unwind before control
+passes to another stack. Ordinary task cancellation retains §14.7. No
+source exception facility or change to ordinary binary behavior follows.
+
+A panic raised during normal scope exit, including from a destructor or
+`defer`, begins structured session unwinding. Cleanup actions already
+entered are not repeated. Remaining live ownership obligations are
+discharged according to the ordinary cleanup rules.
+
+A panic raised while structured unwinding is already in progress, including
+unwinding caused by cancellation or interruption and cleanup that has
+suspended to join child tasks, immediately poisons and terminates the
+kernel. No nested unwind begins.
+
+Loss of trustworthy ownership state or violation of a non-propagating
+boundary remains immediately terminal.
+
+See §2.4 for scope cleanup, §§14.7 and 14.9 for cancellation and
+structured concurrency, and [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission)
+for the boundary of a participating bundle.
+
+*Implementation status (D285). Structured session unwinding is required
+and remains unimplemented.*
+
 ---

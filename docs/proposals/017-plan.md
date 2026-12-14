@@ -1,14 +1,16 @@
-# With v0.17.0 roadmap
+# With v0.17.0 — Luxury Lifestyle
 
 Nov 27, 2026 · @Eric
 
-The goal of v0.17.0 is to make With useful throughout a working day. A developer can explore data in a notebook, try an idea in the terminal, run a cell in the editor and turn the result into a native program.
+The first program a visitor sees on withlang.org is theirs to change. With compiles and runs their edits in the browser before they install anything. They can take the same source to the terminal, explore it in a notebook, run a cell in the editor and turn it into a native program.
 
 ## Progress
 
 The language track is complete. Product loops and enum iteration landed under D279, iteration through `Values` under D280, and structural types and typed JSON under D284.
 
-**Start with the test foundations. Then build the session engine and time-travel debugger together.** The tests establish a baseline for compiler correctness before we introduce persistent state. The engine keeps code and bindings alive between inputs and serves the Jupyter kernel, REPL, notebook application and fast one-liners.
+Test foundations are complete (#3941): object-pair determinism and ratcheted compile-time vs. native evaluator agreement are in place.
+
+**Next: build the session engine and time-travel debugger together.** The engine keeps code and bindings alive between inputs and serves the Jupyter kernel, REPL, notebook application and fast one-liners.
 
 ## Implementation order
 
@@ -16,7 +18,7 @@ Use this priority order when choosing the next piece of work. Independent work c
 
 | Priority | Initiative | What ships |
 |---|---|---|
-| 1 | Test foundations | Compare compile-time and native results. Verify reproducible builds of a sample of user programs. |
+| 1 | Test foundations (**Complete**, #3941) | Compare compile-time and native results. Verify reproducible builds of a sample of user programs. |
 | 2 | Jupyter engine and time-travel debugging | Build recording into the session engine from the first JIT compilation. Support stepping backward, inspecting earlier values and resuming from an earlier stop. |
 | 3 | Executable cache | Share one build operation and one set of freshness rules between `with build` and `with run`. |
 | 4 | Portable project archives | Distribute, build, run and test complete projects as `.with.zip` files. |
@@ -31,6 +33,16 @@ Use this priority order when choosing the next piece of work. Independent work c
 | 13 | jq | Query JSON through `from` while preserving With's JSON number semantics. |
 | 14 | Standard-library math | Expand `std.math`. |
 
+### Interactive homepage
+
+Can start immediately and ship independently of the persistent session engine.
+
+| Order | Initiative | What ships |
+|---|---|---|
+| 1 | Browser compiler | Compile and run edited With source locally in a browser. Keep working offline after the release assets load. |
+| 2 | First impressions | Open with editable FizzBuzz, syntax highlighting, compiler diagnostics and a way to take the edited source home. |
+| 3 | Showcase | Offer ten interactive examples, including the three interchangeable block forms. Give each a change to try and a result the visitor can verify. |
+
 ### Coordination
 
 - Editor analysis, grammars, in-memory queries and math can start alongside the session engine. One-liners and queries share the same `--expand` facility.
@@ -41,6 +53,8 @@ Use this priority order when choosing the next piece of work. Independent work c
 
 | Milestone | Evidence |
 |---|---|
+| Browser compilation | After disconnecting the network, a visitor enters a new program, runs it, introduces an error, follows the diagnostic and runs the corrected version. |
+| First fifteen minutes | A newcomer independently changes a working example, solves a small task, discovers three conveniences and downloads a working program. |
 | Foundations | Both test lanes pass. Two independent kernels run concurrently and recover independently. A developer steps backward through a loop, inspects earlier values and resumes from an earlier stop. |
 | Interactive use | The kernel passes interoperability tests on all five platforms. A developer builds and runs an unchanged archive with one compilation, uses the REPL and one-liners, and runs a notebook headlessly and in the browser. |
 | Editors and data | The language server passes protocol tests. Each integration passes its user scenarios. In-memory queries agree with hand-written pipelines. Equivalent queries agree across providers. A notebook loads data, queries it and displays a table. |
@@ -48,6 +62,7 @@ Use this priority order when choosing the next piece of work. Independent work c
 
 ## Release decisions
 
+- Select the browser backend on evidence from the same programs, including download size, compilation time, memory use and agreement with the release compiler.
 - Measure the cost of shipping SQLite as a prebuilt bundle before deciding its inclusion.
 - Complete the independent TLS review before claiming production SQL Server support.
 - Verify SDK support for LLDB to settle the release target for compiled-program debugging.
@@ -55,3 +70,9 @@ Use this priority order when choosing the next piece of work. Independent work c
 ## Release criteria
 
 Each feature has a guide for a new With user and a passing end-to-end scenario on each supported platform. Failures explain what happened and how to proceed. Developers can install the kernel and find their editor integration through the channels they normally use.
+
+The published homepage passes its exercises in Chromium, Firefox and WebKit. An edited download produces the same explicit output locally. A first-time use trial records where newcomers succeed independently and where they need help.
+
+## Next release
+
+v0.18 expands the browser experience with interactive graphics, SQLite, compiler explanations, debugging, shareable projects and direct handoff to With Notebook.

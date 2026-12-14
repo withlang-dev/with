@@ -1,3 +1,13 @@
+**With is the ultimate luxury programming language.**
+
+Its ambition is to make every aspect of programming a pleasure, from the smallest expression to the largest system, from the first experiment to the final deployment.
+
+Every inconvenience experienced by a programmer is a design problem worthy of our attention. Every unnecessary obligation is an opportunity for the language to do better.
+
+We accept complexity in the implementation so that the programmer may enjoy simplicity in the experience.
+
+We pursue this standard deliberately, comprehensively and without apology.
+
 With is an ergonomics-first systems language: close to the machine, native by default, exactly as safe as Rust, and built to remove the suffering.
 
 Every character the program has already determined is a compiler failure if the programmer still has to write it. When exactly one meaning is forced — by types, by scope, by a header, by an ABI, by a proof — With infers it, imports it, fetches it, binds it, proves it, generates it, links it, migrates it, wraps it, or makes it safe. When two meanings remain, the programmer spells the choice. That spelling is a guardrail, not ceremony. A documented default may stand in for the choice only when the alternatives are representations of the same meaning (an unsuffixed `1` is `isize` unless context says otherwise, D114); a default never selects between meanings.

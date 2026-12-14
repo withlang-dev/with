@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.108
+# The With Programming Language — Specification v7.109
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,13 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.109** — [D285](../meetings/2026-12-13-D285-session-unwinding.md),
+ruled 2026-12-13. [§10.10](010_errors.md#1010-structured-session-unwinding)
+specifies stack-local session unwinding, normal-exit cleanup panics, and
+double-panic termination. [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission)
+specifies session admission of With bundles. Implementation and GATE-A-4
+verification remain open.
 
 **Changelog v7.108** — D284, structural types and JSON. Eric blessed
 §§2.2, 4.3e, 4.5, 11.2, 11.4, 15.9 and 30 on 2026-12-12.
@@ -536,6 +543,7 @@ arbitrary statements and `goto` (§13.5a, §13.5b).
   - [§10.7 Collection Combinators: `sequence` and `traverse`](010_errors.md#107-collection-combinators-sequence-and-traverse)
   - [§10.8 Error Declarations](010_errors.md#108-error-declarations)
   - [§10.9 Error Conversion with `from`](010_errors.md#109-error-conversion-with-from)
+  - [§10.10 Structured session unwinding](010_errors.md#1010-structured-session-unwinding)
 - [§11. Traits](011_traits.md)
   - [§11.1 Definition and Implementation](011_traits.md#111-definition-and-implementation)
   - [§11.2 Generic Bounds](011_traits.md#112-generic-bounds)

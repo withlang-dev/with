@@ -1,7 +1,7 @@
 # With Jupyter Engine
 ## Architecture, semantics, protocols, debugging and verification
 
-**Status** — The distinction between document source and session replacement is settled. The interactive language clauses in §2.1 are proposed words.
+**Status** — The distinction between document source and session replacement is settled. [D285](../meetings/2026-12-13-D285-session-unwinding.md) settles structured session unwinding and bundle admission. The remaining interactive language clauses in §2.1 are proposed words. [GATE-A-4](017-orc-session-unwind.md#7-gate-a-4-executable-proof) remains open.
 
 **Baseline** — With `5c34a825e` (December 12, 2026), language specification v7.108.
 
@@ -49,7 +49,7 @@ JupyterLab / notebook frontend
 
 | Area | Available on main | Kernel work |
 |---|---|---|
-| Compiler and runtime | Parser, Sema, MIR, LLVM code generation, C imports, scheduler and drop machinery. The REPL in `src/main.with` rebuilds accumulated source. | Persistent catalog and slots, LLVM ORC bridge, version dispatch, cooperative unwind through JIT frames, source maps and pause points |
+| Compiler and runtime | Parser, Sema, MIR, LLVM code generation, C imports, scheduler and drop machinery. The REPL in `src/main.with` rebuilds accumulated source. | Persistent catalog and slots, LLVM ORC bridge, version dispatch, native unwind through JIT frames, cooperative interrupt checkpoints, source maps and pause points |
 | Networking | `std.net` has loopback listen, TCP connect, timeouts, byte-slice send and `List[u8]` receive. Empty receive conflates outcomes. | Distinct EOF/error/readiness results, wakeable polling, multipart framing and pure-With ZMTP |
 | Authentication and encoding | SHA-256 and internal incremental HMAC-SHA256 in `std.crypto`, a public HMAC known-answer test, and `std.encoding.base64` | A byte-oriented frame signing API, fixed-length digest comparison and authenticated Jupyter envelopes |
 | JSON | D284 `std.json` supplies `Json` including `Exact`, typed readers and fallible writers. | Typed protocol records, extension-field preservation, limits and wire fixtures |
@@ -60,10 +60,10 @@ JupyterLab / notebook frontend
 
 ## 2. Decisions and proposed language clauses
 
-### 2.1 Proposed specification placement
+### 2.1 Specification placement
 
 1. **Persistent locals — §29.15 and §9.1c.** An interactive submission executes in a persistent frame. Its top-level bindings are locals with ordinary move, initialization and destruction rules. Imported module globals retain D52. A helper captures a frame local under D184 and OWN-005.
-2. **Structured unwind — new §10.10, with §14.7.** A supported panic or cooperative interrupt unwinds the active With frames through the cancellation cleanup path. It preserves completed effects and destroys remaining live temporaries in reverse order. Losing a trustworthy ownership state terminates the kernel.
+2. **Structured unwind — ruled in v7.109.** [§10.10](../spec/010_errors.md#1010-structured-session-unwinding) governs native unwinding within a participating With stack, including normal-exit `Drop`/`defer` panics and terminal double-panic behavior. Cooperative checkpoints deliver interrupts where MIR proves checkpoint safety. One MIR cleanup plan preserves completed effects and destroys live temporaries in reverse order. §§14.7 and 14.9 govern cancellation and joins. [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission) governs bundle admission.
 3. **Interactive rebinding.** A later submission may replace a top-level binding by a fresh declaration. The initializer sees the previous binding. The new generation becomes visible after successful initialization. Each individual `let` is immutable. Within a submission, ordinary §29.8 applies. Script bindings keep §29.8 and §29.15 (D184, D220) unchanged.
 4. **Versioned calls — §9.1 and §9.3a.** Calls and stored safe function values crossing a replaceable session boundary follow same-ABI replacements. An active frame finishes its original version. A changed signature creates a new binding for subsequent compilation and preserves pinned callers of the earlier signature (DEF-003).
 
@@ -79,7 +79,7 @@ JupyterLab / notebook frontend
 | DEC-02 | Top-level session bindings are **session-frame locals** (not module globals, preserving D52 intact for module globals), and top-level `let`/`var` rebinding is by name, not by notebook-file cell ID. | **Law 5** (*"does this operation create an owner the type system does not know about?"*): Modeling cell bindings as session-frame locals preserves exact single-owner move/drop rules without breaking D52 for module globals. **Law 1** (*"does this make the programmer state something the compiler can establish, or something with no consequence?"*): Notebook JSON cell IDs are unstable frontend metadata, never language identity. |
 | DEC-03 | Incompatible type redefinition is rejected while live values or ABI dependents exist; never silently drop transitive session bindings. | **Law 5** (*"does this operation create an owner the type system does not know about?"*): Silently dropping or reinterpreting live values violates ownership and type-representation safety. **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*): Failing with the exact dependency chain beats destructive workarounds. |
 | DEC-04 | Same-ABI function replacement uses stable versioned dispatch at `-O1` and release optimization; stored safe function values follow the replacement. `std` and package bundles stay direct-called unless redefined in the session. Changing a function's signature is a **redefinition** replacing the name in session scope (no overload sets); live/earlier callers keep their pinned old version and the kernel reports which earlier functions still call the old signature. | **Law 3** (*"if deleting this downstream code could change which programs are accepted, the boundary is wrong."*): Sema owns the versioned declaration/indirection contract; codegen materializes it identically across optimization levels without inventing overload resolution. **Law 6** (*"is the programmer promising something to a reader who cannot see the body? Then spell it. Otherwise never."*): The signature remains the ABI contract; changing it replaces the binding rather than silently overloading. |
-| DEC-05 | Panics and cooperative interrupts use structured With cancellation cleanup. A C crash ends the kernel. | **Law 9** (*"is this route still the unique way to say something, or a habit?"*) One cleanup path handles With frames. **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*) Process termination exposes the loss of native state. |
+| DEC-05 | D285 uses native EH on each participating stack and one MIR cleanup plan. A first panic during normal scope exit (including in `Drop` or `defer`) unwinds normally; a panic while unwinding is already in progress, a panic inside containment, loss of trustworthy ownership state, and a C crash end the kernel. | **Law 9** (*"is this route still the unique way to say something, or a habit?"*) One cleanup path handles With frames. **Law 7** (*"did I make the success condition true by doing the work, or by redefining it?"*) Process termination exposes the loss of native state. |
 | DEC-06 | The persistent session compiler is versioned; compilation and introspection operate on coherent immutable snapshots. | **Law 3** (*"if deleting this downstream code could change which programs are accepted, the boundary is wrong."*): Single-owner immutable snapshots keep Sema, MIR, codegen, and read-only inspection consistent without re-deriving facts. |
 | DEC-07 | Each session has its own kernel process. The manager replaces a failed process. | **Law 4** (*"what happens if this inference is wrong?"*) Sharing a process could couple globals and misroute captured output. **Law 14** (*"What can the caller observe, rely on, or still do before and after? For every difference, where did the program authorize it?"*) Restart targets one session. Other kernels continue. External effects already performed remain observable. |
 | DEC-08 | Superseded JIT code uses **pin-counted retention**: retain while any active stack frame, closure, or C callback pins it, and reclaim once pins drop to zero. | **Law 5** (*"does this operation create an owner the type system does not know about?"*): Pin counts track every live reference so reachable code is never freed prematurely and unreferenced code is never leaked by default (mission: leaking is a defect). |
@@ -126,7 +126,7 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **EXE-004 — Error recovery.** A supported With panic, checked runtime error, or cooperative interruption triggers **structured session unwinding** through current With frames; drops owned live stack values in reverse construction order; releases cell-local views; records a structured error; and returns to `ready` **only** if owner tracking and runtime invariants remain consistent. Already-completed moves, mutations, drops, file/network writes, and native side effects remain.
 
-**EXE-005 — Destructor failure.** A panic during cleanup or an ambiguous owner graph poisons the session. The kernel follows RUN-009 immediately.
+**EXE-005 — Double panic and ownership loss.** A first panic during normal scope exit—including from `Drop`, `defer`, or a replacement drop—begins structured session unwinding, disarms the entered action so it is never repeated, and discharges remaining live ownership obligations. A panic raised while structured unwinding is already in progress (including cancellation unwinding, interruption unwinding, or cleanup suspended to join child tasks), or any loss of trustworthy ownership state, poisons and terminates the kernel immediately at panic entry before a nested unwind can begin. Follow RUN-009 without further user code.
 
 **EXE-006 — Statement failure ordering.** A failing initializer does not publish its incomplete new slot. However, side effects or moves it already performed on existing values remain, consistently with ordinary runtime failure. A succeeding initializer may replace an old value only after the new value is fully constructed and the replacement point is reached.
 
@@ -175,6 +175,8 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **ASY-004** Main-thread code MUST NOT synchronously wait on a control/I/O worker whose completion requires the main-thread executor. Such cycles are diagnosed as unsupported deadlock-risk conditions, not silently blocked.
 
+**ASY-005 — Suspending cleanup.** End native EH on the owning stack before cancelling or joining tracked children during `async scope` cleanup. Preserve the owned reason, `unwind_active`, remaining MIR actions, live referents and pins through suspension. Join every child before releasing its borrowed referents. Resume the same logical failure once. A child transfers an owned outcome after ending its own unwind. No switch occurs inside a landing pad, funclet or unwinder.
+
 
 ## 4. Persistent LLVM ORC JIT and native-code lifecycle
 
@@ -192,15 +194,17 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **JIT-007 — Native-library lifetime.** A native library or callback remains pinned while live values, code, tasks, and registered callbacks depend on it. If a C API cannot unregister a callback safely, keep the corresponding code and trampoline pinned until kernel-process exit, report it, and prevent unsafe hot-replacement.
 
-**JIT-008 — Platform JIT validity.** Foundation checks exercise executable-memory permissions, code signing and entitlements, allocator protections, relocation, structured session unwinding, symbol registration, debugging and JIT write/execute transitions. On Apple Silicon they exercise LLVM’s JIT memory manager on arm64 macOS with the release signing configuration. `with kernel status` must show actionable capability failures.
+**JIT-008 — Platform JIT validity.** Use LLVM ORC LLJIT/JITLink on macOS and Linux. Require the release-signed macOS arm64 kernel with effective `com.apple.security.cs.allow-jit`. Windows x64 (`x86_64-w64-windows-gnu`) and ARM64 (`aarch64-pc-windows-msvc`) share one custom ORC materializer using embedded `lld` to link an entryless PE image with table-based SEH (`__C_specific_handler` resolved from the pinned Windows SDK). Windows owns mapping, unwind registration and unload. Exercise executable-memory permissions, code signing, allocator protections, relocation, write/execute transitions, unwind and debug registration and retirement. `with kernel status` must show actionable capability failures.
 
-**JIT-009 — Structured session unwinding.** Compiler-generated cancellation cleanup handles panic and interrupt through ORC-created With frames. Exercise synchronous panic, async panic and cancellation on macOS, Linux and Windows. A foreign crash terminates the process (RUN-007).
+**JIT-009 — Structured session unwinding.** Native EH reaches one MIR cleanup plan for supported panic (including a first panic during normal-exit `Drop`/`defer`) and delivered interruption within each participating With stack. MIR must establish that every emitted interrupt checkpoint preserves resource safety. Exercise real synchronous and async panic, interrupt and cancellation through ORC-created frames. Apply EXE-005 and ASY-005. A foreign crash terminates the process (RUN-007).
 
 **JIT-010 — Optimized debugging.** Generate native source mappings and target-correct debugging metadata; on DWARF platforms this includes line tables, location lists where required, inlining ranges, and usable call-frame info for backtraces and debugger inspection. Optimized-away variables MUST be reported unavailable, not fabricated. Debug metadata is a source interpretation layer, not a reverse-execution recorder.
 
 **JIT-011 — Teardown ordering.** Stop accepting submissions → request cancellation and drain supported tasks → deactivate exported callbacks/trampolines → drop live session-frame locals safely → release debug pins → reclaim unpinned JIT versions → unload native libraries only where safe → close session. If teardown cannot meet these invariants, report retained pinned resources and request full process exit.
 
 **JIT-012 — Observability.** Engine metrics MUST include live/pinned/retired code bytes, pin counts and pin reasons per version, code versions per symbol, count/reasons of pinned callbacks, unresolved imports, compilation/materialization time, and per-session frame/heap use. A long-running session cannot accumulate unbounded resources without showing usage and enforcing configured ceilings.
+
+**JIT-013 — Bundle admission.** Before publication, verify each reached With bundle entry under [D285's four tiers](017-orc-session-unwind.md#62-four-tier-bundle-admission). Compatible cleanup proof permits unwinding. Proven `nounwind` permits normal execution. A contracted native engine may run under containment only with a documented status channel for every supported failure, explicit terminal internal-failure terms and an enforceable non-propagating boundary. Otherwise reject the whole candidate and name the incompatible artifact. New `.wo` manifests carry explicit cleanup-proof or `nounwind` capability metadata, recording unproved entries explicitly. No heuristic inspection of unwind tables, reclassification as C or corpus fleet rebuild.
 
 ## 5. Main-thread executor, isolation, cancellation, and failure classes
 
@@ -243,6 +247,8 @@ Each stream retains an incomplete UTF-8 suffix across reads. Valid spans are emi
 | `shutdown-ms` | 5,000 | Manager’s graceful shutdown deadline before forced exit |
 
 Exhaustion reports `ResourceLimit` with the name, current use, requested amount and effective bound. OS allocation failure is distinct. Reject an over-budget candidate before publication. Preserve live pins. Output overflow produces a bounded truncation notice with reserved capacity. Deadlines request cooperative cancellation. Native allocations outside the managed allocators require separate OS accounting.
+
+**RUN-011 — Contained panic.** Check for any active JIT-013 containment boundary (`containment_depth > 0`) at panic entry, including callbacks, re-entry and nested calls. Poison and terminate immediately under RUN-009 before any native raise or fiber capture. A closer handler cannot override containment. After the last relevant boundary closes normally, a panic raised by the With caller, including translation of a returned status, follows EXE-004. Reject any activation whose coverage cannot be proved.
 
 ## 6. `std.net` substrate and pure-With ZMTP 3.0
 
@@ -410,8 +416,17 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-A-1:** Compile, materialize, and execute a cell through ORC; publish one top-level session-frame local; execute another cell using it without replay. Assert source-specific diagnostics.  
 **GATE-A-2:** Import a C header through a session-scoped compiler (`contract` / `facts`), call one real native function from JIT code, and resolve a static/archive symbol.  
 **GATE-A-3:** Start a minimal actual Jupyter Protocol 5.5 handshake, execute one With cell, and observe proper Shell/IOPub/Control behavior through the pure-With client.  
-**GATE-A-4:** Verify JIT code signing/executable-memory permissions and structured session unwinding on macOS, Linux, and Windows supported targets **before** widening session semantics.  
-**GATE-A-5:** Plug the ORC JIT execution path into the `TestAgreement` harness (`017-test-foundations.md`), starting each case in a fresh session and comparing native and JIT outcomes across `test/behavior/*.with` — including the native-capability cases (`.wo` bundle bodies, C FFI, fibers, subprocesses, ambient host I/O) excluded on the pure-evaluator path in `test/foundations/agreement.tsv` — with independent per-path verdict evidence and zero loss of existing evaluator coverage.
+**GATE-A-4:** Required **before closing Stage 1 or widening session semantics**. Run the [executable proof matrix](017-orc-session-unwind.md#7-gate-a-4-executable-proof) natively at `-O1` and release optimization on **macOS arm64, Linux x86-64 and AArch64, Windows x64 (`x86_64-w64-windows-gnu`) and ARM64 (`aarch64-pc-windows-msvc`)**. All of the following are required on their production paths.
+
+- Prove actual JIT execution, relocation, write/execute protection, registration and reclamation. Require macOS release signing with effective `com.apple.security.cs.allow-jit`, Linux LLJIT/JITLink and the shared embedded-`lld` entryless PE path on both Windows architectures (including verifying `__C_specific_handler` resolution from the pinned SDK, clean PE imports with no unintended VC++ redistributable dependency, resolved handler references in unwind data, and real filtered catch/cleanup on main and fiber stacks).
+- Observe real With `Drop` and `defer` order across distinct JIT units on main and fiber stacks, including recoverable first panics from `Drop`, `defer` and replacement drops during normal scope exit. Prove exactly-once release, completed effects, no leaks and a healthy next cell after supported panic or cooperative interrupt.
+- Force `async scope` cleanup to suspend. Show native EH ended **before** cancelling and joining children, then show the last borrower joined before its referent dropped. Prove child panic propagation and ordinary task cancellation separately.
+- Cause double panic from `Drop` and `defer` while unwinding (including during cancellation unwinding and resumed cleanup after a suspending join). Prove immediate poison, no nested unwind, no further user actions and nonzero termination.
+- Exercise all four bundle tiers, new capability emission and validation, unchanged legacy artifacts, callback and re-entry panic before any native raise, recoverable status translation after return, resource-safe interrupt checkpoints and named rejection with zero publication.
+
+Missing, skipped, synthetic-only, ad hoc signed or cross-compiled-only evidence keeps this gate open. A refusal of a required normal operation cannot earn a pass here or in GATE-A-5.
+
+**GATE-A-5:** Plug the ORC JIT execution path into the `TestAgreement` harness ([017-test-foundations.md](../completed/017-test-foundations.md)), starting each case in a fresh session and comparing native and JIT outcomes across `test/behavior/*.with` — including the native-capability cases (`.wo` bundle bodies, C FFI, fibers, subprocesses, ambient host I/O) excluded on the pure-evaluator path in `test/foundations/agreement.tsv` — with independent per-path verdict evidence and zero loss of existing evaluator coverage.
 
 ### Gate B — Ownership, versions, and recovery (battery)
 
@@ -424,7 +439,7 @@ These gates define **architectural readiness**, not dates or separate releases. 
 **GATE-B-7:** Redefining a function with a changed signature replaces the name in session scope for new callers (no overload sets); earlier compiled callers keep their pinned old version, and the kernel reports which earlier functions still call the old signature.  
 **GATE-B-8:** Type redefinition with `List[Old]`, maps, captured closures, suspended task, or native callback that depends on `Old` is rejected with concrete blocker paths; unrelated values are not dropped.  
 **GATE-B-9:** Persistent async task advances only during a deliberate cell-run/scheduler drive. An async-cell panic and interrupt unwind cleanly via structured session unwinding without orphan references.  
-**GATE-B-10:** A panic during cleanup poisons the kernel. Verify nonzero exit, a fresh identity on restart and no replay.
+**GATE-B-10:** A first panic in `Drop` or `defer` during normal scope exit unwinds remaining obligations and keeps the kernel ready. A panic while unwinding is already in progress (double panic) poisons the kernel; verify nonzero exit, a fresh identity on restart and no replay.
 
 **GATE-B-11:** Publish a helper capturing a resource. A later move or incompatible rebind fails before any earlier side effect in the candidate. Check the named dependency through a retained old caller. Release the last dependency and repeat the move successfully. A compatible rebind is visible through the helper.
 
@@ -481,6 +496,12 @@ These gates define **architectural readiness**, not dates or separate releases. 
 | Superseded JIT code after all pins drop | Reclaimed automatically; memory does not grow unboundedly | JIT-003 |
 | Interrupt during pure With infinite loop | Cooperative structured unwind and ready session, if no poison | RUN-005, RUN-006, JIT-009 |
 | Interrupt inside uncooperative C call | Request acknowledged; completion not falsely guaranteed | RUN-006, RUN-007 |
+| First panic in `Drop` or `defer` on normal scope exit | Disarms entered action, unwinds remaining live obligations cleanly, kernel returns to `ready` | EXE-004, EXE-005 |
+| Panic in `Drop` or `defer` while unwinding (or during suspending join) | No second native raise or remaining cleanup. Kernel exits nonzero | EXE-005, RUN-009 |
+| Panic with a tracked child still borrowing | Native unwind ends, cancel and join may suspend, referent drops after join | ASY-005, JIT-009 |
+| Callback re-enters With under a contained engine | Panic is terminal before EH, including behind a nearer handler | JIT-013, RUN-011 |
+| Engine returns documented failure to With | After boundary closure, facade panic releases live owners and session recovers | JIT-013, EXE-004 |
+| Required bundle lacks proof and enforceable containment | Named artifact diagnostic, no publication or user effects | JIT-013, EXE-002 |
 | Frontend reconnects while source version is retired | Debug mapping still resolves correct original `submission_id` | JIT-003, DBG-003, TT-030 |
 | DAP `stepBack` after a repeated loop line | Prior execution instance, stack and values are restored | DBG-007, TT-030 |
 | Two frontends issue Shell requests, one requests input | Stdin and Shell replies go only to rightful requester | JUP-006, JUP-014 |
@@ -495,7 +516,8 @@ The IDs above identify the contracts. Each gate exercises its producer and consu
 | Session lifecycle, submission (`TT-030`), and state snapshot API | Session engine | Jupyter host, CLI adapters, debugger | Gate A |
 | Session-frame local slot, move-state, provenance, destructor API | Compiler/runtime | JIT, inspector, debugger | Gate B |
 | Definition version/dispatch and pin-counted resource API | Compiler/ORC | Runtime, debugger, `contract` / `facts` | Gate B |
-| Structured session unwind, cancellation safe-point, and scheduler API | Runtime | Jupyter Control, debugger, async cells | Gates B/C |
+| MIR cleanup, native session unwind, cancellation checkpoints and scheduler API | Compiler/runtime | Jupyter Control, debugger, async cells | GATE-A-4, Gates B/C |
+| Bundle capability manifest, admission and panic-entry guard | Bundle producer, session linker and runtime | ORC and native adapters | GATE-A-4 and GATE-A-5 |
 | Native import and callback ABI contract | C/Clang bridge | ORC, `contract` / `facts` | Gates A/B |
 | Socket/poller and multipart framing contract | `std.net`/ZMTP | Jupyter wire host | Gate C |
 | Jupyter message serialization/validation fixtures | Kernel protocol | Kernel host, battery clients, `uat/` JupyterLab | Gate C |
