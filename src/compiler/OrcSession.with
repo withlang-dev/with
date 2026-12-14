@@ -292,23 +292,24 @@ type OrcLookupState {
     err_ptr: *mut u8,
 }
 
-unsafe fn orc_lookup_callback(err: *mut u8, result: *mut u8, num_pairs: u64, ctx: *mut u8) -> Unit:
-    let st = ctx as *mut OrcLookupState
-    if err as i64 != 0:
-        (*st).err_ptr = err
-        (*st).addr = 0
+fn orc_lookup_callback(err_addr: i64, result_addr: i64, num_pairs: u64, ctx_addr: i64) -> Unit:
+    unsafe:
+        let st = ctx_addr as *mut OrcLookupState
+        if err_addr != 0:
+            (*st).err_ptr = err_addr as *mut u8
+            (*st).addr = 0
+            (*st).done = 1
+            return
+        if num_pairs > 0 and result_addr != 0:
+            // LLVMOrcCSymbolMapPair: { Name (8), Address (8), Flags (2), pad (6) }
+            (*st).addr = *((result_addr + 8) as *const u64)
         (*st).done = 1
-        return
-    if num_pairs > 0 and result as i64 != 0:
-        // LLVMOrcCSymbolMapPair: { Name (8), Address (8), Flags (2), pad (6) }
-        (*st).addr = *((result as i64 + 8) as *const u64)
-    (*st).done = 1
 
 fn orc_lookup_in_dylib(es: i64, jd: i64, mangled_sym: i64) -> (u64, str):
     var search_buf: [2]i64 = [jd, LLVM_OrcJITDylibLookupFlagsMatchExportedSymbolsOnly as i64]
     var sym_buf: [2]i64 = [mangled_sym, LLVM_OrcSymbolLookupFlagsRequiredSymbol as i64]
     var state = OrcLookupState { done: 0, addr: 0, err_ptr: 0 as *mut u8 }
-    let cb: extern "C" fn(*mut u8, *mut u8, u64, *mut u8) -> Unit = (err, result, num_pairs, ctx) => { unsafe { orc_lookup_callback(err, result, num_pairs, ctx) } }
+    let cb: extern "C" fn(i64, i64, u64, i64) -> Unit = orc_lookup_callback
     wl_orc_es_lookup(
         es,
         LLVM_OrcLookupKindStatic,
