@@ -13902,7 +13902,7 @@ impl Codegen:
         false
 
     mut fn mir_eh_personality_fn() -> i64:
-        let pname = if target_spec_os() == "Windows": "__C_specific_handler" else: "__with_session_personality_v0"
+        let pname = if target_spec_os() == "Windows": "__C_specific_handler" else: "with_session_personality_v0"
         var pfn = wl_get_named_function(llmod, pname)
         if pfn == 0:
             let pty = wl_function_type(wl_i32_type(context), 0, 0, 1)

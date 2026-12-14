@@ -297,7 +297,7 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
 // Every flag the driver reads, for any command (#2198). A flag is known by
 // its name, the part before any `=`.
 fn cli_known_flags() -> List[str]:
-    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
+    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--orc-agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
 // The first argument that looks like a flag and names none the driver
 // knows, or "". A flag's value (`-o out`, `--target x`) is skipped.
@@ -1180,6 +1180,9 @@ fn run_cli(full_argc: i32) -> i32:
         return 0
     if cli_command(argc) == "__d285-gate-a4":
         return d285_gate_a4_cli_main()
+    if cli_command(argc) == "__d285-subproc":
+        let mode = if argc >= 3: with_arg_at(2) else: ""
+        return session_subproc_poison_test(mode)
     // #2198: a flag the driver does not know is an error. It used to be
     // ignored, so a misspelled `--validate-al` (or the removed
     // `--dump-drop-flags`) printed `ok` for a check that never ran, and
@@ -5616,6 +5619,39 @@ fn test_agreement(native: &TestRunResult, worker: &TestRunResult, target: &str, 
 
 fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet: bool, directives: &TestDirectives) -> i32:
     let result = run_test_process(bin_path, test_name, quiet)
+    if cli_has_flag(with_arg_count(), "--orc-agreement"):
+        let sess_dir = test_capture_dir(target, "orc-session")
+        let _mk = with_fs_mkdir_p(sess_dir)
+        let sess_bin = sess_dir ++ "/sess_test"
+        var b_argv = build_graph_argv_append("", test_running_compiler_path())
+        b_argv = build_graph_argv_append(b_argv, "build")
+        b_argv = build_graph_argv_append(b_argv, target)
+        b_argv = build_graph_argv_append(b_argv, "-O1")
+        b_argv = build_graph_argv_append(b_argv, "-o")
+        b_argv = build_graph_argv_append(b_argv, sess_bin)
+        let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
+        runtime_setenv("WITH_SESSION_UNWIND", "1")
+        let b_rc = with_exec_argv_capture(b_argv, sess_dir ++ "/b.out", sess_dir ++ "/b.err", TEST_HANG_GUARD_MS)
+        runtime_setenv("WITH_SESSION_UNWIND", prev_su)
+        if b_rc != 0:
+            emit_test_stage_error("orc-session build failed: " ++ with_fs_read_file(sess_dir ++ "/b.err"), target, "orc-agreement", test_name)
+            return 1
+        let sess_res = run_test_process(sess_bin, test_name, quiet)
+        let _rm_bin = with_fs_remove_file(sess_bin)
+        let _rm_bo = with_fs_remove_file(sess_dir ++ "/b.out")
+        let _rm_be = with_fs_remove_file(sess_dir ++ "/b.err")
+        let _rm_dir = with_fs_remove_dir(sess_dir)
+        let native_ok = validate_test_run(result, directives, target, test_name)
+        let sess_ok = validate_test_run(sess_res, directives, target, test_name)
+        let kind = if test_has_panic(sess_res): "panic" else: "exit"
+        let diff = test_first_difference(result, sess_res, kind, native_ok, sess_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0)
+        if diff.len() > 0:
+            test_agreement_failure("orc-agreement: " ++ diff, result, target, test_name, directives, f"session {kind} status={sess_res.rc} stdout=[{sess_res.stdout}] stderr=[{sess_res.stderr}]")
+            return 1
+        if quiet:
+            let selector = if test_name.len() > 0: test_name ++ "" else: "*"
+            with_println_str("pass " ++ selector)
+        return 0
     if cli_has_flag(with_arg_count(), "--agreement"):
         let header = parse_test_directives_for_target(target)
         if header.evaluator_exclusion.len() > 0:
@@ -8302,6 +8338,13 @@ fn d285_gate_a4_cli_main() -> i32:
         return 1
     print(f"PASS A4-01: target={p1.target_name} provider={p1.provider} eh={p1.eh_convention} (-O1,-O2)")
 
+    // 1b. A4-02: Candidate abort leaves zero resident units/bytes and unchanged revision
+    let a2 = session_eh_candidate_abort_probe()
+    if not a2.0:
+        with_eprint(f"FAIL A4-02: {a2.1}")
+        return 1
+    print("PASS A4-02: candidate abort reclaims tracker and leaves zero resident state")
+
     // 2. A4-03: Cross-unit native EH unwinding through two separate ORC trackers
     let eh1 = session_eh_cross_unit_probe(1)
     let eh2 = session_eh_cross_unit_probe(2)
@@ -8384,4 +8427,43 @@ fn d285_gate_a4_cli_main() -> i32:
         with_eprint("FAIL PE-audit: truncated PE accepted")
         return 1
     print("PASS PE-audit: entryless PE32+ verifier active")
+
+    // 6. A4-06 (ASY-005): Suspending async-scope cleanup (end native EH -> park/join -> re-enter native EH)
+    let a6_1 = session_eh_suspending_cleanup_probe(1)
+    let a6_2 = session_eh_suspending_cleanup_probe(2)
+    if not a6_1.0:
+        with_eprint(f"FAIL A4-06 (-O1): {a6_1.1}")
+        return 1
+    if not a6_2.0:
+        with_eprint(f"FAIL A4-06 (-O2): {a6_2.1}")
+        return 1
+    print("PASS A4-06: ASY-005 suspending cleanup ends/reenters native EH while unwind_active=1 (-O1,-O2)")
+
+    // 7. A4-07 / A4-09: Live subprocess proofs for double-panic and Tier C contained-panic termination
+    let self_bin = with_self_exe()
+    let sub_dir = runtime_temp_dir() ++ f"/d285_sub_{runtime_getpid()}"
+    let _smk = with_fs_mkdir_p(sub_dir)
+    var dp_argv = build_graph_argv_append("", self_bin)
+    dp_argv = build_graph_argv_append(dp_argv, "__d285-subproc")
+    dp_argv = build_graph_argv_append(dp_argv, "double-panic")
+    let dp_rc = with_exec_argv_capture(dp_argv, sub_dir ++ "/dp.out", sub_dir ++ "/dp.err", 30000)
+    var cp_argv = build_graph_argv_append("", self_bin)
+    cp_argv = build_graph_argv_append(cp_argv, "__d285-subproc")
+    cp_argv = build_graph_argv_append(cp_argv, "contained-panic")
+    let cp_rc = with_exec_argv_capture(cp_argv, sub_dir ++ "/cp.out", sub_dir ++ "/cp.err", 30000)
+    let _srm = runtime_remove_tree(sub_dir)
+    if dp_rc != 134:
+        with_eprint(f"FAIL A4-07-live: expected double-panic exit 134, got {dp_rc}")
+        return 1
+    if cp_rc != 134:
+        with_eprint(f"FAIL A4-09-live: expected contained-panic exit 134, got {cp_rc}")
+        return 1
+    print("PASS A4-07/A4-09-live: double-panic and Tier C contained-panic terminate immediately (rc=134)")
+
+    // 8. A4-12: Pin-counted retirement & ResourceLimit(jit-bytes) enforcement
+    let a12 = session_eh_pin_and_budget_probe()
+    if not a12.0:
+        with_eprint(f"FAIL A4-12: {a12.1}")
+        return 1
+    print("PASS A4-12: pin-counted retirement and ResourceLimit(jit-bytes) enforced")
     0

@@ -97,7 +97,7 @@ unsafe fn lsda_read_encoded(start: i64, enc: u8) -> (u64, i64):
 // D285 (§5.2): With-owned Itanium personality function. Filters strictly on
 // WITH_ITANIUM_EXN_CLASS ("WITHSESS" = 0x5749544853455353) and active root
 // cookie so foreign C++ exceptions are never caught by With session frames.
-pub fn __with_session_personality_v0(version: i32, actions: i32, exn_class: u64, ue_header: *mut u8, ctx: *mut u8) -> i32:
+pub fn with_session_personality_v0(version: i32, actions: i32, exn_class: u64, ue_header: *mut u8, ctx: *mut u8) -> i32:
     if version != 1: return 3
     if exn_class != 0x5749544853455353: return 8
     unsafe:
@@ -154,7 +154,7 @@ pub fn __with_session_personality_v0(version: i32, actions: i32, exn_class: u64,
     8
 
 pub fn with_session_personality_addr() -> u64:
-    let f: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = __with_session_personality_v0
+    let f: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = with_session_personality_v0
     f as u64
 
 pub fn str_data(s: &str) -> *const u8:
