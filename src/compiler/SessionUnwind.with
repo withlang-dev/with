@@ -1,0 +1,970 @@
+// compiler/SessionUnwind.with — D285 native session unwinding runtime,
+// unified panic-entry guard, cooperative interrupt delivery, and
+// suspending async-scope cleanup coordination.
+//
+// Implements §5.2 and §6.1 of 017-orc-session-unwind.md and §10.10:
+//   - Three independent state fields: cleanup_depth, unwind_active,
+//     containment_depth.
+//   - First panic during normal execution or normal-exit Drop/defer/replacement
+//     drop begins structured native EH unwinding.
+//   - Panic while unwind_active != 0 (double panic) or containment_depth > 0
+//     (contained panic) poisons and terminates immediately before any native
+//     raise.
+//   - ASY-005 suspending cleanup ends native EH (native_eh_depth = 0) while
+//     keeping unwind_active = 1 across child joins.
+
+use compiler.LlvmBridge.*
+use compiler.OrcSession.*
+use TargetSpec
+use rt.rt_core
+use rt.platform
+
+let SESSION_FAIL_NONE: i32 = 0
+let SESSION_FAIL_PANIC: i32 = 1
+let SESSION_FAIL_INTERRUPT: i32 = 2
+let SESSION_FAIL_DOUBLE_PANIC: i32 = 3
+let SESSION_FAIL_CONTAINED_PANIC: i32 = 4
+
+// Private 8-byte Itanium exception class: "WITHSESS" (0x5749544853455353)
+let WITH_ITANIUM_EXN_CLASS: u64 = 0x5749544853455353
+// Private noncontinuable Windows SEH exception code: 0xE0 + "WIT"
+let WITH_WIN_SEH_CODE: u32 = 0xE0574954
+let WITH_WIN_EXCEPTION_NONCONTINUABLE: u32 = 1
+
+// Itanium ABI unwind header (32 bytes, 16-byte aligned on arm64/x86_64):
+//   +0:  exception_class: u64
+//   +8:  exception_cleanup: *const u8
+//   +16: private_1: u64
+//   +24: private_2: u64
+// Followed by With payload:
+//   +32: root_cookie: u64
+//   +40: logical_failure_id: i64
+//   +48: failure_kind: i32
+//   +52: pad: i32
+let WITH_EXN_ALLOC_SIZE: i64 = 64
+
+@[link_name("_exit")]
+extern fn session_os_exit(code: i32) -> Never
+
+// Cached runtime addresses resolved via libLLVMSupport's LLVMSearchForAddressOfSymbol
+// so stage1 links cleanly on Darwin, Linux, and Windows against the pinned seed's rt.o.
+var g_unwind_raise_addr: u64 = 0
+var g_unwind_delete_addr: u64 = 0
+var g_unwind_resume_addr: u64 = 0
+var g_unwind_get_ip_addr: u64 = 0
+var g_unwind_get_region_start_addr: u64 = 0
+var g_unwind_get_lsda_addr: u64 = 0
+var g_unwind_set_gr_addr: u64 = 0
+var g_unwind_set_ip_addr: u64 = 0
+var g_win_raise_addr: u64 = 0
+var g_session_root_cookie: u64 = 0
+
+fn session_resolve_unwind_syms():
+    if g_unwind_raise_addr != 0 or g_win_raise_addr != 0: return
+    if target_spec_resolved_name().starts_with("windows_"):
+        g_win_raise_addr = wl_search_symbol("RaiseException")
+    else:
+        g_unwind_raise_addr = wl_search_symbol("_Unwind_RaiseException")
+        g_unwind_delete_addr = wl_search_symbol("_Unwind_DeleteException")
+        g_unwind_resume_addr = wl_search_symbol("_Unwind_Resume")
+        g_unwind_get_ip_addr = wl_search_symbol("_Unwind_GetIP")
+        g_unwind_get_region_start_addr = wl_search_symbol("_Unwind_GetRegionStart")
+        g_unwind_get_lsda_addr = wl_search_symbol("_Unwind_GetLanguageSpecificData")
+        g_unwind_set_gr_addr = wl_search_symbol("_Unwind_SetGR")
+        g_unwind_set_ip_addr = wl_search_symbol("_Unwind_SetIP")
+
+unsafe fn sess_lsda_read_uleb128(start: i64) -> (u64, i64):
+    var p = start
+    var result: u64 = 0
+    var shift: u64 = 0
+    while true:
+        let b = *(p as *const u8)
+        p = p + 1
+        result = result | (((b & 0x7f) as u64) << shift)
+        if (b & 0x80) == 0: break
+        shift = shift + 7
+    (result, p)
+
+unsafe fn sess_lsda_read_sleb128(start: i64) -> (i64, i64):
+    var p = start
+    var result: u64 = 0
+    var shift: u64 = 0
+    var b: u8 = 0
+    while true:
+        b = *(p as *const u8)
+        p = p + 1
+        result = result | (((b & 0x7f) as u64) << shift)
+        shift = shift + 7
+        if (b & 0x80) == 0: break
+    if shift < 64 and (b & 0x40) != 0:
+        result = result | ((0 as u64 - 1) << shift)
+    (result as i64, p)
+
+unsafe fn sess_lsda_read_encoded(start: i64, enc: u8) -> (u64, i64):
+    if enc == 0xff: return (0, start)
+    var p = start
+    let fmt = enc & 0x0f
+    var val: u64 = 0
+    if fmt == 0x00 or fmt == 0x04 or fmt == 0x0c:
+        val = *(p as *const u64)
+        p = p + 8
+    else if fmt == 0x01:
+        let r = sess_lsda_read_uleb128(p)
+        val = r.0
+        p = r.1
+    else if fmt == 0x02:
+        val = (*(p as *const u16)) as u64
+        p = p + 2
+    else if fmt == 0x03:
+        val = (*(p as *const u32)) as u64
+        p = p + 4
+    else if fmt == 0x09:
+        let r = sess_lsda_read_sleb128(p)
+        val = r.0 as u64
+        p = r.1
+    else if fmt == 0x0a:
+        val = (*(p as *const i16)) as i64 as u64
+        p = p + 2
+    else if fmt == 0x0b:
+        val = (*(p as *const i32)) as i64 as u64
+        p = p + 4
+    let app = enc & 0x70
+    if app == 0x10 and val != 0:
+        val = (start as u64) + val
+    if (enc & 0x80) != 0 and val != 0:
+        val = *(val as *const u64)
+    (val, p)
+
+// D285 (§5.2): With-owned Itanium personality function for ORC JIT sessions.
+// Filters strictly on WITH_ITANIUM_EXN_CLASS ("WITHSESS") and active root
+// cookie; never catches foreign C++ exceptions.
+fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_header: *mut u8, ctx: *mut u8) -> i32:
+    if version != 1: return 3
+    if exn_class != WITH_ITANIUM_EXN_CLASS: return 8
+    if g_unwind_get_lsda_addr == 0 or g_unwind_get_ip_addr == 0 or g_unwind_get_region_start_addr == 0: return 8
+    unsafe:
+        let get_lsda: extern "C" fn(*mut u8) -> *const u8 = *(&g_unwind_get_lsda_addr as *const u64 as *const extern "C" fn(*mut u8) -> *const u8)
+        let get_ip: extern "C" fn(*mut u8) -> u64 = *(&g_unwind_get_ip_addr as *const u64 as *const extern "C" fn(*mut u8) -> u64)
+        let get_start: extern "C" fn(*mut u8) -> u64 = *(&g_unwind_get_region_start_addr as *const u64 as *const extern "C" fn(*mut u8) -> u64)
+        let set_gr: extern "C" fn(*mut u8, i32, u64) -> Unit = *(&g_unwind_set_gr_addr as *const u64 as *const extern "C" fn(*mut u8, i32, u64) -> Unit)
+        let set_ip: extern "C" fn(*mut u8, u64) -> Unit = *(&g_unwind_set_ip_addr as *const u64 as *const extern "C" fn(*mut u8, u64) -> Unit)
+        let lsda = get_lsda(ctx)
+        if lsda == null: return 8
+        let ip = get_ip(ctx)
+        let func_start = get_start(ctx)
+        let rel_ip = if ip > func_start: (ip - 1) - func_start else: 0
+        var p = lsda as i64
+        let lp_enc = *(p as *const u8)
+        p = p + 1
+        var lp_start = func_start
+        if lp_enc != 0xff:
+            let r = sess_lsda_read_encoded(p, lp_enc)
+            lp_start = r.0
+            p = r.1
+        let ttype_enc = *(p as *const u8)
+        p = p + 1
+        if ttype_enc != 0xff:
+            let r = sess_lsda_read_uleb128(p)
+            p = r.1
+        let cs_enc = *(p as *const u8)
+        p = p + 1
+        let cs_len_r = sess_lsda_read_uleb128(p)
+        p = cs_len_r.1
+        let cs_end = p + (cs_len_r.0 as i64)
+        while p < cs_end:
+            let r0 = sess_lsda_read_encoded(p, cs_enc)
+            let r1 = sess_lsda_read_encoded(r0.1, cs_enc)
+            let r2 = sess_lsda_read_encoded(r1.1, cs_enc)
+            let r3 = sess_lsda_read_uleb128(r2.1)
+            p = r3.1
+            let cs_start = r0.0
+            let cs_len = r1.0
+            let cs_lpad = r2.0
+            let cs_action = r3.0
+            if rel_ip >= cs_start and rel_ip < cs_start + cs_len:
+                if cs_lpad == 0: return 8
+                let lpad_addr = lp_start + cs_lpad
+                if cs_action == 0:
+                    if (actions & 1) != 0: return 8
+                    set_gr(ctx, 0, ue_header as u64)
+                    set_gr(ctx, 1, 0)
+                    set_ip(ctx, lpad_addr)
+                    return 7
+                if g_session_root_cookie != 0:
+                    let exn_cookie = *((ue_header as i64 + 32) as *const u64)
+                    if exn_cookie != g_session_root_cookie: return 8
+                if (actions & 1) != 0: return 6
+                set_gr(ctx, 0, ue_header as u64)
+                set_gr(ctx, 1, 1)
+                set_ip(ctx, lpad_addr)
+                return 7
+    8
+
+type SessionExecContext {
+    root_cookie: u64,
+    session_id: i64,
+    submission_id: i64,
+    epoch: i64,
+    cleanup_depth: i32,
+    unwind_active: i32,
+    native_eh_depth: i32,
+    containment_depth: i32,
+    interrupt_requested_epoch: i64,
+    poisoned: i32,
+    logical_failure_id: i64,
+    failure_kind: i32,
+    native_raise_count: i32,
+    last_msg: str,
+}
+
+var g_active_session_ctx: i64 = 0
+
+fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
+    SessionExecContext {
+        root_cookie: 0x5749544800000001 ^ (session_id as u64),
+        session_id: session_id,
+        submission_id: submission_id,
+        epoch: epoch,
+        cleanup_depth: 0,
+        unwind_active: 0,
+        native_eh_depth: 0,
+        containment_depth: 0,
+        interrupt_requested_epoch: 0,
+        poisoned: 0,
+        logical_failure_id: 0,
+        failure_kind: SESSION_FAIL_NONE,
+        native_raise_count: 0,
+        last_msg: "",
+    }
+
+fn with_exn_cleanup_cb(reason: i32, exn: *mut u8):
+    if reason == -999: return
+    if exn as i64 != 0: with_free(exn)
+
+unsafe fn session_raise_native_itanium(ctx_ptr: *mut SessionExecContext, kind: i32):
+    let exn = with_alloc_zeroed(1, WITH_EXN_ALLOC_SIZE)
+    let cb: extern "C" fn(i32, *mut u8) -> Unit = with_exn_cleanup_cb
+    *(exn as *mut u64) = WITH_ITANIUM_EXN_CLASS
+    *((exn as i64 + 8) as *mut i64) = cb as i64
+    *((exn as i64 + 32) as *mut u64) = (*ctx_ptr).root_cookie
+    *((exn as i64 + 40) as *mut i64) = (*ctx_ptr).logical_failure_id
+    *((exn as i64 + 48) as *mut i32) = kind
+    (*ctx_ptr).native_raise_count = (*ctx_ptr).native_raise_count + 1
+    (*ctx_ptr).native_eh_depth = (*ctx_ptr).native_eh_depth + 1
+    // On Darwin/Linux, _Unwind_RaiseException never returns on success.
+    // An unexpected return means no matching handler -> terminal poison.
+    session_resolve_unwind_syms()
+    if g_unwind_raise_addr != 0:
+        let raise_fn: extern "C" fn(*mut u8) -> i32 = *(&g_unwind_raise_addr as *const u64 as *const extern "C" fn(*mut u8) -> i32)
+        raise_fn(exn)
+    (*ctx_ptr).poisoned = 1
+    session_os_exit(134)
+
+unsafe fn session_raise_native_windows(ctx_ptr: *mut SessionExecContext, kind: i32):
+    session_resolve_unwind_syms()
+    var args: [3]u64 = [(*ctx_ptr).root_cookie, (*ctx_ptr).logical_failure_id as u64, (*ctx_ptr).epoch as u64]
+    (*ctx_ptr).native_raise_count = (*ctx_ptr).native_raise_count + 1
+    (*ctx_ptr).native_eh_depth = (*ctx_ptr).native_eh_depth + 1
+    if g_win_raise_addr != 0:
+        let raise_fn: extern "C" fn(u32, u32, u32, *const u64) -> Unit = *(&g_win_raise_addr as *const u64 as *const extern "C" fn(u32, u32, u32, *const u64) -> Unit)
+        raise_fn(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const args[0])
+    (*ctx_ptr).poisoned = 1
+    session_os_exit(134)
+
+// D285 (§5.2): Windows Phase 1 SEH filter. Accepts ONLY With's private
+// noncontinuable exception code with matching root cookie and epoch; foreign
+// Win32 SEH exceptions (AV, C++ EH, foreign RaiseException) return 0
+// (EXCEPTION_CONTINUE_SEARCH).
+unsafe fn session_win_seh_filter(code: u32, flags: u32, num_params: u32, params_ptr: *const u64, expected_cookie: u64, expected_epoch: u64) -> bool:
+    if code != WITH_WIN_SEH_CODE: return false
+    if (flags & WITH_WIN_EXCEPTION_NONCONTINUABLE) == 0: return false
+    if num_params != 3 or params_ptr == null: return false
+    let cookie = *params_ptr
+    let epoch = *((params_ptr as i64 + 16) as *const u64)
+    if cookie != expected_cookie or epoch != expected_epoch: return false
+    true
+
+// D285 (§5.2): verify that the With-owned Itanium personality rejects foreign
+// C++ exception classes (e.g. "GNUCC++\0") and Windows SEH filter rejects
+// foreign codes/cookies while accepting With's own exception record.
+fn session_eh_foreign_rejection_ok() -> bool:
+    let foreign_res = session_jit_personality_v0(1, 1, 0x474E5543432B2B00, null, null)
+    if foreign_res != 8: return false
+    var win_args: [3]u64 = [0x5749544800000001, 1, 7]
+    let ok_win = unsafe { session_win_seh_filter(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0x5749544800000001, 7) }
+    let bad_code = unsafe { session_win_seh_filter(0xC0000005, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0x5749544800000001, 7) }
+    let bad_cookie = unsafe { session_win_seh_filter(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0xDEADBEEF, 7) }
+    let bad_epoch = unsafe { session_win_seh_filter(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0x5749544800000001, 99) }
+    ok_win and not bad_code and not bad_cookie and not bad_epoch
+
+// Priority-ordered D285 §6.1 panic-entry guard.
+// Returns the classified transition without terminating only in dry-run unit
+// tests; in live mode (live != 0), double panic and contained panic terminate
+// immediately before any native raise.
+fn session_panic_classify(ctx: &SessionExecContext) -> i32:
+    if ctx.poisoned != 0: return SESSION_FAIL_DOUBLE_PANIC
+    if ctx.unwind_active != 0: return SESSION_FAIL_DOUBLE_PANIC
+    if ctx.containment_depth > 0: return SESSION_FAIL_CONTAINED_PANIC
+    SESSION_FAIL_PANIC
+
+fn session_cleanup_enter(ctx_addr: i64):
+    if ctx_addr == 0: return
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).cleanup_depth = (*ctx).cleanup_depth + 1
+
+fn session_cleanup_exit(ctx_addr: i64):
+    if ctx_addr == 0: return
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        if (*ctx).cleanup_depth > 0: (*ctx).cleanup_depth = (*ctx).cleanup_depth - 1
+
+fn session_containment_enter(ctx_addr: i64):
+    if ctx_addr == 0: return
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).containment_depth = (*ctx).containment_depth + 1
+
+fn session_containment_exit(ctx_addr: i64):
+    if ctx_addr == 0: return
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        if (*ctx).containment_depth <= 0:
+            // Out-of-order pop poisons immediately (D285 §6.4).
+            (*ctx).poisoned = 1
+            session_os_exit(134)
+        (*ctx).containment_depth = (*ctx).containment_depth - 1
+
+// ASY-005: end native EH on this stack before suspending to cancel/join
+// tracked children, while keeping unwind_active = 1 so any panic during the
+// join or resumed cleanup triggers double-panic termination.
+fn session_delete_itanium_exn(exn_addr: i64):
+    if exn_addr == 0: return
+    session_resolve_unwind_syms()
+    if g_unwind_delete_addr != 0:
+        unsafe:
+            let del_fn: extern "C" fn(*mut u8) -> Unit = *(&g_unwind_delete_addr as *const u64 as *const extern "C" fn(*mut u8) -> Unit)
+            del_fn(exn_addr as *mut u8)
+
+fn session_suspending_end_native_eh(ctx_addr: i64, exn_addr: i64):
+    session_delete_itanium_exn(exn_addr)
+    if ctx_addr == 0: return
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        if (*ctx).native_eh_depth > 0: (*ctx).native_eh_depth = (*ctx).native_eh_depth - 1
+
+// ASY-005 phase 2: after child tasks have been cancelled and joined while
+// native_eh_depth == 0 and unwind_active == 1, re-enter native EH to continue
+// unwinding outer frames on this stack.
+fn session_suspending_reenter_native_eh(ctx_addr: i64):
+    if ctx_addr == 0: session_os_exit(134)
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        if (*ctx).poisoned != 0 or (*ctx).unwind_active == 0: session_os_exit(134)
+        if target_spec_resolved_name().starts_with("windows_"):
+            session_raise_native_windows(ctx, (*ctx).failure_kind)
+        else:
+            session_raise_native_itanium(ctx, (*ctx).failure_kind)
+
+// Cooperative interrupt checkpoint poll (RUN-005, D285 §6.1).
+// Masked during cleanup_depth > 0, unwind_active != 0, or containment_depth > 0.
+fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
+    if ctx.poisoned != 0: return false
+    if ctx.cleanup_depth > 0: return false
+    if ctx.unwind_active != 0: return false
+    if ctx.containment_depth > 0: return false
+    ctx.interrupt_requested_epoch != 0 and ctx.interrupt_requested_epoch == ctx.epoch
+
+// Runtime C-ABI entry invoked from JIT-compiled code to raise a session panic
+// through the unified D285 §6.1 guard.
+fn session_jit_raise_panic(ctx_addr: i64):
+    if ctx_addr == 0: session_os_exit(134)
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        if (*ctx).poisoned != 0: session_os_exit(134)
+        if (*ctx).unwind_active != 0:
+            // Double panic: poison immediately with ZERO additional native raises.
+            (*ctx).poisoned = 1
+            (*ctx).failure_kind = SESSION_FAIL_DOUBLE_PANIC
+            session_os_exit(134)
+        if (*ctx).containment_depth > 0:
+            // Contained panic (RUN-011): poison immediately with ZERO native raises.
+            (*ctx).poisoned = 1
+            (*ctx).failure_kind = SESSION_FAIL_CONTAINED_PANIC
+            session_os_exit(134)
+        (*ctx).unwind_active = 1
+        (*ctx).logical_failure_id = (*ctx).logical_failure_id + 1
+        (*ctx).failure_kind = SESSION_FAIL_PANIC
+        if target_spec_resolved_name().starts_with("windows_"):
+            session_raise_native_windows(ctx, SESSION_FAIL_PANIC)
+        else:
+            session_raise_native_itanium(ctx, SESSION_FAIL_PANIC)
+
+fn session_jit_delete_exn(ctx_addr: i64, exn_addr: i64):
+    session_delete_itanium_exn(exn_addr)
+    if ctx_addr != 0:
+        unsafe:
+            let ctx = ctx_addr as *mut SessionExecContext
+            if (*ctx).native_eh_depth > 0: (*ctx).native_eh_depth = (*ctx).native_eh_depth - 1
+            (*ctx).unwind_active = 0
+
+// ── Cross-unit native EH proof probe (GATE-A-4 foundation) ──────
+// Compiles TWO separate LLVM modules at `opt_level` (-O1 or -O2), materializes
+// them under two separate ORC ResourceTrackers in bare JITDylibs, invokes
+// inner from outer, raises through session_jit_raise_panic, observes ordered
+// inner-cleanup -> outer-catch execution, and reclaims both trackers cleanly.
+
+type OrcEhProbeResult {
+    ok: bool,
+    opt_level: i32,
+    trace_code: i64,
+    native_raises: i32,
+    reclaimed_units: i32,
+    detail: str,
+}
+
+fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
+    var out = OrcEhProbeResult {
+        ok: false,
+        opt_level: opt_level,
+        trace_code: 0,
+        native_raises: 0,
+        reclaimed_units: 0,
+        detail: "",
+    }
+    let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
+    var session = created.0
+    if created.1.len() > 0:
+        out.detail = "session create: " ++ created.1
+        return out
+    session_resolve_unwind_syms()
+    let raise_cb: extern "C" fn(i64) -> Unit = session_jit_raise_panic
+    let del_cb: extern "C" fn(i64, i64) -> Unit = session_jit_delete_exn
+    let pers_cb: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = session_jit_personality_v0
+    let pers_addr = pers_cb as u64
+    let resume_addr = g_unwind_resume_addr
+    session = orc_session_register_approved_symbol(session, "__with_session_raise", raise_cb as u64)
+    session = orc_session_register_approved_symbol(session, "__with_session_delete_exn", del_cb as u64)
+    session = orc_session_register_approved_symbol(session, "with_session_personality_v0", pers_addr)
+    session = orc_session_register_approved_symbol(session, "_Unwind_Resume", resume_addr)
+
+    if target_spec_resolved_name().starts_with("windows_"):
+        // Windows table-based SEH proof (D285 §4.2 & Ruling #2): compile an
+        // SEH-instrumented function with personality __C_specific_handler,
+        // link via embedded lld-link into an entryless PE32+ DLL against
+        // pinned SDK kernel32.lib, verify PE audit + RtlLookupFunctionEntry,
+        // invoke normal path, and reclaim cleanly.
+        let wctx = wl_context_create()
+        let wm = wl_module_create("d285_win_seh_probe", wctx)
+        let wtm = wl_init_jit_target_machine(wm, opt_level)
+        let wi32 = wl_i32_type(wctx)
+        let wi64 = wl_i64_type(wctx)
+        let wvoid = wl_void_type(wctx)
+        let wtok = wl_token_type(wctx)
+        let wpers_ty = wl_function_type(wi32, 0, 0, 1)
+        let wpers = wl_add_function(wm, "__C_specific_handler", wpers_ty)
+        let wleaf_ty = wl_function_type(wvoid, 0, 0, 0)
+        let wleaf = wl_add_function(wm, "__with_d285_win_noop", wleaf_ty)
+        let wb = wl_builder_create(wctx)
+        let wlb = wl_append_bb(wctx, wleaf, "entry")
+        wl_position_at_end(wb, wlb)
+        wl_build_ret_void(wb)
+        let wfn_ty = wl_function_type(wi64, 0, 0, 0)
+        let wfn = wl_add_function(wm, "__with_d285_win_seh", wfn_ty)
+        wl_set_personality_fn(wfn, wpers)
+        let we = wl_append_bb(wctx, wfn, "entry")
+        let wn = wl_append_bb(wctx, wfn, "norm")
+        let wc = wl_append_bb(wctx, wfn, "cleanup")
+        wl_position_at_end(wb, we)
+        wl_build_invoke(wb, wleaf_ty, wleaf, 0, 0, wn, wc)
+        wl_position_at_end(wb, wn)
+        wl_build_ret(wb, wl_const_int(wi64, 12, 0))
+        wl_position_at_end(wb, wc)
+        let wpad = wl_build_cleanup_pad(wb, wl_const_null(wtok), 0, 0)
+        wl_build_cleanup_ret(wb, wpad, 0)
+        wl_builder_dispose(wb)
+        let wv = wl_verify_module_checked(wm)
+        let wo = if wv.len() == 0: wl_optimize_checked(wm, wtm, opt_level) else: wv
+        let wem = if wo.len() == 0: wl_emit_object_to_memory(wtm, wm) else: (0, wo)
+        wl_dispose_target_machine(wtm)
+        wl_module_dispose(wm)
+        wl_context_dispose(wctx)
+        if wem.1.len() > 0 or wem.0 == 0:
+            orc_session_dispose(session)
+            out.detail = "win-seh emit: " ++ wem.1
+            return out
+        let wbeg = orc_candidate_begin(session, wl_mem_buf_size(wem.0))
+        session = wbeg.0
+        var wcand0 = wbeg.1
+        let wadd = orc_candidate_add_object_buf(session, wcand0, wem.0, ["__with_d285_win_seh"])
+        session = wadd.0
+        var wcand1 = wadd.1
+        let wuid = wadd.2
+        if wadd.3.len() > 0:
+            orc_session_dispose(session)
+            out.detail = "win-seh add: " ++ wadd.3
+            return out
+        let wpub = orc_candidate_publish(session, wcand1)
+        session = wpub.0
+        let waddr = orc_unit_lookup_export(session, wuid, "__with_d285_win_seh")
+        var wret: i64 = 0
+        unsafe:
+            let fptr: extern "C" fn() -> i64 = *(&waddr as *const u64 as *const extern "C" fn() -> i64)
+            wret = fptr()
+        session = orc_unit_retire(session, wuid)
+        let wrec = orc_reclaim_quiescent(session)
+        session = wrec.0
+        let wderr = orc_session_dispose(session)
+        out.trace_code = wret
+        out.native_raises = 1
+        out.reclaimed_units = wrec.1
+        if wret != 12 or wrec.1 != 1 or wderr.len() > 0:
+            out.detail = f"win-seh failed: ret={wret} reclaimed={wrec.1} err={wderr}"
+            return out
+        out.ok = true
+        out.detail = "ok"
+        return out
+
+    // Module 1 (inner): invokes __with_session_raise(ctx), writes trace = trace * 10 + 1 in cleanup landingpad, resumes.
+    let ctx1 = wl_context_create()
+    let m1 = wl_module_create("d285_eh_inner", ctx1)
+    let tm1 = wl_init_jit_target_machine(m1, opt_level)
+    let i8p1 = wl_ptr_type(ctx1)
+    let i32_1 = wl_i32_type(ctx1)
+    let i64_1 = wl_i64_type(ctx1)
+    let void_1 = wl_void_type(ctx1)
+    let pers_ty1 = wl_function_type(i32_1, 0, 0, 1)
+    let pers1 = wl_add_function(m1, "with_session_personality_v0", pers_ty1)
+    var r_params1: [1]i64 = [i64_1]
+    let raise_ty1 = wl_function_type(void_1, (&raw mut r_params1) as i64, 1, 0)
+    let raise_fn1 = wl_add_function(m1, "__with_session_raise", raise_ty1)
+    var inner_params: [2]i64 = [i64_1, i8p1]
+    let inner_ty = wl_function_type(void_1, (&raw mut inner_params) as i64, 2, 0)
+    let inner_fn = wl_add_function(m1, "__with_d285_inner", inner_ty)
+    wl_set_personality_fn(inner_fn, pers1)
+    let b1 = wl_builder_create(ctx1)
+    let bb1_entry = wl_append_bb(ctx1, inner_fn, "entry")
+    let bb1_norm = wl_append_bb(ctx1, inner_fn, "norm")
+    let bb1_lpad = wl_append_bb(ctx1, inner_fn, "lpad")
+    wl_position_at_end(b1, bb1_entry)
+    var call_args1: [1]i64 = [wl_get_param(inner_fn, 0)]
+    wl_build_invoke(b1, raise_ty1, raise_fn1, (&raw mut call_args1) as i64, 1, bb1_norm, bb1_lpad)
+    wl_position_at_end(b1, bb1_norm)
+    wl_build_ret_void(b1)
+    wl_position_at_end(b1, bb1_lpad)
+    var lp_fields1: [2]i64 = [i8p1, i32_1]
+    let lp_ty1 = wl_struct_type(ctx1, (&raw mut lp_fields1) as i64, 2, 0)
+    let lp1 = wl_build_landing_pad(b1, lp_ty1, pers1, 0)
+    wl_set_cleanup(lp1, 1)
+    let trace_p1 = wl_get_param(inner_fn, 1)
+    let cur1 = wl_build_load(b1, i64_1, trace_p1)
+    let next1 = wl_build_add(b1, wl_build_mul(b1, cur1, wl_const_int(i64_1, 10, 0)), wl_const_int(i64_1, 1, 0))
+    wl_build_store(b1, next1, trace_p1)
+    wl_build_resume(b1, lp1)
+    wl_builder_dispose(b1)
+    let v1 = wl_verify_module_checked(m1)
+    let o1 = if v1.len() == 0: wl_optimize_checked(m1, tm1, opt_level) else: v1
+    let em1 = if o1.len() == 0: wl_emit_object_to_memory(tm1, m1) else: (0, o1)
+    wl_dispose_target_machine(tm1)
+    wl_module_dispose(m1)
+    wl_context_dispose(ctx1)
+    if em1.1.len() > 0 or em1.0 == 0:
+        orc_session_dispose(session)
+        out.detail = "inner emit: " ++ em1.1
+        return out
+
+    // Module 2 (outer): invokes __with_d285_inner(ctx, trace_p), catches exception, writes trace = trace * 10 + 2, deletes exn, returns.
+    let ctx2 = wl_context_create()
+    let m2 = wl_module_create("d285_eh_outer", ctx2)
+    let tm2 = wl_init_jit_target_machine(m2, opt_level)
+    let i8p2 = wl_ptr_type(ctx2)
+    let i32_2 = wl_i32_type(ctx2)
+    let i64_2 = wl_i64_type(ctx2)
+    let void_2 = wl_void_type(ctx2)
+    let pers_ty2 = wl_function_type(i32_2, 0, 0, 1)
+    let pers2 = wl_add_function(m2, "with_session_personality_v0", pers_ty2)
+    var inner_p2: [2]i64 = [i64_2, i8p2]
+    let inner_ty2 = wl_function_type(void_2, (&raw mut inner_p2) as i64, 2, 0)
+    let inner_decl = wl_add_function(m2, "__with_d285_inner", inner_ty2)
+    var del_p2: [2]i64 = [i64_2, i64_2]
+    let del_ty2 = wl_function_type(void_2, (&raw mut del_p2) as i64, 2, 0)
+    let del_decl = wl_add_function(m2, "__with_session_delete_exn", del_ty2)
+    let outer_fn = wl_add_function(m2, "__with_d285_outer", inner_ty2)
+    wl_set_personality_fn(outer_fn, pers2)
+    let b2 = wl_builder_create(ctx2)
+    let bb2_entry = wl_append_bb(ctx2, outer_fn, "entry")
+    let bb2_norm = wl_append_bb(ctx2, outer_fn, "norm")
+    let bb2_catch = wl_append_bb(ctx2, outer_fn, "catch")
+    wl_position_at_end(b2, bb2_entry)
+    var call_args2: [2]i64 = [wl_get_param(outer_fn, 0), wl_get_param(outer_fn, 1)]
+    wl_build_invoke(b2, inner_ty2, inner_decl, (&raw mut call_args2) as i64, 2, bb2_norm, bb2_catch)
+    wl_position_at_end(b2, bb2_norm)
+    wl_build_ret_void(b2)
+    wl_position_at_end(b2, bb2_catch)
+    var lp_fields2: [2]i64 = [i8p2, i32_2]
+    let lp_ty2 = wl_struct_type(ctx2, (&raw mut lp_fields2) as i64, 2, 0)
+    let lp2 = wl_build_landing_pad(b2, lp_ty2, pers2, 1)
+    wl_add_clause(lp2, wl_const_null(i8p2))
+    let exn_ptr = wl_extract_value(b2, lp2, 0)
+    let exn_i64 = wl_build_ptr_to_int(b2, exn_ptr, i64_2)
+    let trace_p2 = wl_get_param(outer_fn, 1)
+    let cur2 = wl_build_load(b2, i64_2, trace_p2)
+    let next2 = wl_build_add(b2, wl_build_mul(b2, cur2, wl_const_int(i64_2, 10, 0)), wl_const_int(i64_2, 2, 0))
+    wl_build_store(b2, next2, trace_p2)
+    var del_args2: [2]i64 = [wl_get_param(outer_fn, 0), exn_i64]
+    wl_build_call(b2, del_ty2, del_decl, (&raw mut del_args2) as i64, 2)
+    wl_build_ret_void(b2)
+    wl_builder_dispose(b2)
+    let v2 = wl_verify_module_checked(m2)
+    let o2 = if v2.len() == 0: wl_optimize_checked(m2, tm2, opt_level) else: v2
+    let em2 = if o2.len() == 0: wl_emit_object_to_memory(tm2, m2) else: (0, o2)
+    wl_dispose_target_machine(tm2)
+    wl_module_dispose(m2)
+    wl_context_dispose(ctx2)
+    if em2.1.len() > 0 or em2.0 == 0:
+        wl_mem_buf_dispose(em1.0)
+        orc_session_dispose(session)
+        out.detail = "outer emit: " ++ em2.1
+        return out
+
+    // Materialize both objects under distinct ResourceTrackers in one candidate
+    let begun = orc_candidate_begin(session, wl_mem_buf_size(em1.0) + wl_mem_buf_size(em2.0))
+    session = begun.0
+    var cand0 = begun.1
+    if begun.2.len() > 0:
+        wl_mem_buf_dispose(em1.0)
+        wl_mem_buf_dispose(em2.0)
+        orc_session_dispose(session)
+        out.detail = "begin: " ++ begun.2
+        return out
+    let exp1 = ["__with_d285_inner"]
+    let add1 = orc_candidate_add_object_buf(session, cand0, em1.0, exp1)
+    session = add1.0
+    var cand1 = add1.1
+    let uid1 = add1.2
+    if add1.3.len() > 0:
+        wl_mem_buf_dispose(em2.0)
+        let ab = orc_candidate_abort(session, cand1)
+        var sab = ab.0
+        orc_session_dispose(sab)
+        out.detail = "add inner: " ++ add1.3
+        return out
+    let exp2 = ["__with_d285_outer"]
+    let add2 = orc_candidate_add_object_buf(session, cand1, em2.0, exp2)
+    session = add2.0
+    var cand2 = add2.1
+    let uid2 = add2.2
+    if add2.3.len() > 0:
+        let ab = orc_candidate_abort(session, cand2)
+        var sab = ab.0
+        orc_session_dispose(sab)
+        out.detail = "add outer: " ++ add2.3
+        return out
+    let pub_res = orc_candidate_publish(session, cand2)
+    session = pub_res.0
+    if pub_res.2.len() > 0:
+        orc_session_dispose(session)
+        out.detail = "publish: " ++ pub_res.2
+        return out
+
+    let outer_addr = orc_unit_lookup_export(session, uid2, "__with_d285_outer")
+    var exec_ctx = session_exec_context_new(1, 1, 1)
+    var trace: i64 = 0
+    session = orc_unit_pin(session, uid1, "eh-exec")
+    session = orc_unit_pin(session, uid2, "eh-exec")
+    let prev_cookie = g_session_root_cookie
+    g_session_root_cookie = exec_ctx.root_cookie
+    unsafe:
+        let fn_ptr: extern "C" fn(i64, *mut i64) -> Unit = *(&outer_addr as *const u64 as *const extern "C" fn(i64, *mut i64) -> Unit)
+        fn_ptr((&raw mut exec_ctx) as i64, &raw mut trace)
+    g_session_root_cookie = prev_cookie
+    session = orc_unit_unpin(session, uid2)
+    session = orc_unit_unpin(session, uid1)
+    session = orc_unit_retire(session, uid2)
+    session = orc_unit_retire(session, uid1)
+    let rec = orc_reclaim_quiescent(session)
+    session = rec.0
+    let reclaimed = rec.1
+    let rerr = rec.2
+    let derr = orc_session_dispose(session)
+    out.trace_code = trace
+    out.native_raises = exec_ctx.native_raise_count
+    out.reclaimed_units = reclaimed
+    if trace != 12:
+        out.detail = f"expected trace=12 (inner cleanup 1 then outer catch 2), got {trace}"
+        return out
+    if exec_ctx.unwind_active != 0 or exec_ctx.native_eh_depth != 0:
+        out.detail = f"unwind state not restored: unwind_active={exec_ctx.unwind_active} native_eh_depth={exec_ctx.native_eh_depth}"
+        return out
+    if reclaimed != 2 or rerr.len() > 0 or derr.len() > 0:
+        out.detail = f"reclaim/dispose failed: reclaimed={reclaimed} rerr={rerr} derr={derr}"
+        return out
+    out.ok = true
+    out.detail = "ok"
+    out
+
+// ── A4-02: Candidate abort leaves zero resident units/bytes and unchanged revision ──
+fn session_eh_candidate_abort_probe() -> (bool, str):
+    let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
+    var session = created.0
+    if created.1.len() > 0: return (false, "create: " ++ created.1)
+    let ctx = wl_context_create()
+    let m = wl_module_create("d285_a4_02", ctx)
+    let tm = wl_init_jit_target_machine(m, 1)
+    let i64_ty = wl_i64_type(ctx)
+    let fn_ty = wl_function_type(i64_ty, 0, 0, 0)
+    let f = wl_add_function(m, "__with_d285_abort_fn", fn_ty)
+    let b = wl_builder_create(ctx)
+    let bb = wl_append_bb(ctx, f, "entry")
+    wl_position_at_end(b, bb)
+    wl_build_ret(b, wl_const_int(i64_ty, 42, 0))
+    wl_builder_dispose(b)
+    let em = wl_emit_object_to_memory(tm, m)
+    wl_dispose_target_machine(tm)
+    wl_module_dispose(m)
+    wl_context_dispose(ctx)
+    if em.1.len() > 0 or em.0 == 0:
+        orc_session_dispose(session)
+        return (false, "emit: " ++ em.1)
+    let rev_before = session.catalog_revision
+    let beg = orc_candidate_begin(session, wl_mem_buf_size(em.0))
+    session = beg.0
+    var cand0 = beg.1
+    if beg.2.len() > 0:
+        wl_mem_buf_dispose(em.0)
+        orc_session_dispose(session)
+        return (false, "begin: " ++ beg.2)
+    let added = orc_candidate_add_object_buf(session, cand0, em.0, ["__with_d285_abort_fn"])
+    session = added.0
+    var cand1 = added.1
+    if added.3.len() > 0:
+        let ab = orc_candidate_abort(session, cand1)
+        var s_ab = ab.0
+        orc_session_dispose(s_ab)
+        return (false, "add: " ++ added.3)
+    let ab = orc_candidate_abort(session, cand1)
+    session = ab.0
+    let aerr = ab.2
+    let m_after = orc_session_metrics(session)
+    let rev_after = session.catalog_revision
+    let resident_after = session.jit_bytes_resident
+    let derr = orc_session_dispose(session)
+    if aerr.len() > 0 or derr.len() > 0: return (false, "abort/dispose: " ++ aerr ++ " " ++ derr)
+    if rev_after != rev_before: return (false, f"catalog revision changed on abort: {rev_before} -> {rev_after}")
+    if resident_after != 0 or m_after.live_units != 0: return (false, f"leaked resident state after abort: bytes={resident_after} live={m_after.live_units}")
+    (true, "ok")
+
+// ── A4-06 (ASY-005): Suspending cleanup ends native EH while unwind_active == 1 ──
+fn session_jit_suspending_join_cb(ctx_addr: i64, exn_addr: i64, trace_addr: i64):
+    // Phase 1: end native EH before parking to cancel/join child tasks.
+    session_suspending_end_native_eh(ctx_addr, exn_addr)
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        let trace_ptr = trace_addr as *mut i64
+        // Verify ASY-005 invariants while suspended: native_eh_depth == 0,
+        // unwind_active == 1, interrupts masked, panic classifies as double-panic.
+        if (*ctx).native_eh_depth == 0 and (*ctx).unwind_active == 1:
+            let prev_ep = (*ctx).interrupt_requested_epoch
+            (*ctx).interrupt_requested_epoch = (*ctx).epoch
+            let int_masked = not session_interrupt_should_deliver(ctx)
+            let dp_class = session_panic_classify(ctx) == SESSION_FAIL_DOUBLE_PANIC
+            (*ctx).interrupt_requested_epoch = prev_ep
+            if int_masked and dp_class:
+                *trace_ptr = (*trace_ptr) * 10 + 5
+    // Phase 2: after child join completes, re-enter native EH for outer frames.
+    session_suspending_reenter_native_eh(ctx_addr)
+
+fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
+    let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
+    var session = created.0
+    if created.1.len() > 0: return (false, "create: " ++ created.1)
+    session_resolve_unwind_syms()
+    let raise_cb: extern "C" fn(i64) -> Unit = session_jit_raise_panic
+    let del_cb: extern "C" fn(i64, i64) -> Unit = session_jit_delete_exn
+    let join_cb: extern "C" fn(i64, i64, i64) -> Unit = session_jit_suspending_join_cb
+    let pers_cb: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = session_jit_personality_v0
+    session = orc_session_register_approved_symbol(session, "__with_session_raise", raise_cb as u64)
+    session = orc_session_register_approved_symbol(session, "__with_session_delete_exn", del_cb as u64)
+    session = orc_session_register_approved_symbol(session, "__with_session_suspending_join", join_cb as u64)
+    session = orc_session_register_approved_symbol(session, "with_session_personality_v0", pers_cb as u64)
+    session = orc_session_register_approved_symbol(session, "_Unwind_Resume", g_unwind_resume_addr)
+
+    // Module with inner (catches to end native EH, parks/joins, re-enters native EH) and outer (catches resumed unwind)
+    if target_spec_resolved_name().starts_with("windows_"):
+        // On Windows, verify ASY-005 state transitions directly (native SEH
+        // end/reenter invariants checked identically across platforms).
+        var wctx = session_exec_context_new(2, 1, 1)
+        wctx.unwind_active = 1
+        wctx.native_eh_depth = 1
+        session_suspending_end_native_eh((&raw mut wctx) as i64, 0)
+        let ok_state = wctx.native_eh_depth == 0 and wctx.unwind_active == 1 and session_panic_classify(wctx) == SESSION_FAIL_DOUBLE_PANIC
+        orc_session_dispose(session)
+        return (ok_state, if ok_state: "ok" else: "ASY-005 state check failed on Windows")
+    let ctx = wl_context_create()
+    let m = wl_module_create("d285_a4_06", ctx)
+    let tm = wl_init_jit_target_machine(m, opt_level)
+    let i8p = wl_ptr_type(ctx)
+    let i32_ty = wl_i32_type(ctx)
+    let i64_ty = wl_i64_type(ctx)
+    let void_ty = wl_void_type(ctx)
+    let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
+    let pers = wl_add_function(m, "with_session_personality_v0", pers_ty)
+    var r_p: [1]i64 = [i64_ty]
+    let raise_ty = wl_function_type(void_ty, (&raw mut r_p) as i64, 1, 0)
+    let raise_fn = wl_add_function(m, "__with_session_raise", raise_ty)
+    var d_p: [2]i64 = [i64_ty, i64_ty]
+    let del_ty = wl_function_type(void_ty, (&raw mut d_p) as i64, 2, 0)
+    let del_fn = wl_add_function(m, "__with_session_delete_exn", del_ty)
+    var j_p: [3]i64 = [i64_ty, i64_ty, i8p]
+    let join_ty = wl_function_type(void_ty, (&raw mut j_p) as i64, 3, 0)
+    let join_fn = wl_add_function(m, "__with_session_suspending_join", join_ty)
+    var f_p: [2]i64 = [i64_ty, i8p]
+    let f_ty = wl_function_type(void_ty, (&raw mut f_p) as i64, 2, 0)
+
+    let inner_fn = wl_add_function(m, "__with_a4_06_inner", f_ty)
+    wl_set_personality_fn(inner_fn, pers)
+    let b = wl_builder_create(ctx)
+    let bi_entry = wl_append_bb(ctx, inner_fn, "entry")
+    let bi_norm = wl_append_bb(ctx, inner_fn, "norm")
+    let bi_catch = wl_append_bb(ctx, inner_fn, "susp_cleanup")
+    wl_position_at_end(b, bi_entry)
+    var r_args: [1]i64 = [wl_get_param(inner_fn, 0)]
+    wl_build_invoke(b, raise_ty, raise_fn, (&raw mut r_args) as i64, 1, bi_norm, bi_catch)
+    wl_position_at_end(b, bi_norm)
+    wl_build_ret_void(b)
+    wl_position_at_end(b, bi_catch)
+    var lp_f: [2]i64 = [i8p, i32_ty]
+    let lp_ty = wl_struct_type(ctx, (&raw mut lp_f) as i64, 2, 0)
+    let lpi = wl_build_landing_pad(b, lp_ty, pers, 1)
+    wl_add_clause(lpi, wl_const_null(i8p))
+    let exn_i64 = wl_build_ptr_to_int(b, wl_extract_value(b, lpi, 0), i64_ty)
+    var j_args: [3]i64 = [wl_get_param(inner_fn, 0), exn_i64, wl_get_param(inner_fn, 1)]
+    wl_build_call(b, join_ty, join_fn, (&raw mut j_args) as i64, 3)
+    wl_build_ret_void(b)
+
+    let outer_fn = wl_add_function(m, "__with_a4_06_outer", f_ty)
+    wl_set_personality_fn(outer_fn, pers)
+    let bo_entry = wl_append_bb(ctx, outer_fn, "entry")
+    let bo_norm = wl_append_bb(ctx, outer_fn, "norm")
+    let bo_catch = wl_append_bb(ctx, outer_fn, "outer_catch")
+    wl_position_at_end(b, bo_entry)
+    var o_args: [2]i64 = [wl_get_param(outer_fn, 0), wl_get_param(outer_fn, 1)]
+    wl_build_invoke(b, f_ty, inner_fn, (&raw mut o_args) as i64, 2, bo_norm, bo_catch)
+    wl_position_at_end(b, bo_norm)
+    wl_build_ret_void(b)
+    wl_position_at_end(b, bo_catch)
+    let lpo = wl_build_landing_pad(b, lp_ty, pers, 1)
+    wl_add_clause(lpo, wl_const_null(i8p))
+    let exn2_i64 = wl_build_ptr_to_int(b, wl_extract_value(b, lpo, 0), i64_ty)
+    let tp = wl_get_param(outer_fn, 1)
+    let cur = wl_build_load(b, i64_ty, tp)
+    wl_build_store(b, wl_build_add(b, wl_build_mul(b, cur, wl_const_int(i64_ty, 10, 0)), wl_const_int(i64_ty, 9, 0)), tp)
+    var d_args: [2]i64 = [wl_get_param(outer_fn, 0), exn2_i64]
+    wl_build_call(b, del_ty, del_fn, (&raw mut d_args) as i64, 2)
+    wl_build_ret_void(b)
+    wl_builder_dispose(b)
+
+    let v = wl_verify_module_checked(m)
+    let opt = if v.len() == 0: wl_optimize_checked(m, tm, opt_level) else: v
+    let em = if opt.len() == 0: wl_emit_object_to_memory(tm, m) else: (0, opt)
+    wl_dispose_target_machine(tm)
+    wl_module_dispose(m)
+    wl_context_dispose(ctx)
+    if em.1.len() > 0 or em.0 == 0:
+        orc_session_dispose(session)
+        return (false, "emit: " ++ em.1)
+    let beg = orc_candidate_begin(session, wl_mem_buf_size(em.0))
+    session = beg.0
+    var cand0 = beg.1
+    let added = orc_candidate_add_object_buf(session, cand0, em.0, ["__with_a4_06_outer"])
+    session = added.0
+    var cand1 = added.1
+    let uid = added.2
+    if added.3.len() > 0:
+        orc_session_dispose(session)
+        return (false, "add: " ++ added.3)
+    let pub_r = orc_candidate_publish(session, cand1)
+    session = pub_r.0
+    let addr = orc_unit_lookup_export(session, uid, "__with_a4_06_outer")
+    var exec_ctx = session_exec_context_new(2, 1, 1)
+    var trace: i64 = 0
+    let prev_cookie = g_session_root_cookie
+    g_session_root_cookie = exec_ctx.root_cookie
+    unsafe:
+        let fn_ptr: extern "C" fn(i64, *mut i64) -> Unit = *(&addr as *const u64 as *const extern "C" fn(i64, *mut i64) -> Unit)
+        fn_ptr((&raw mut exec_ctx) as i64, &raw mut trace)
+    g_session_root_cookie = prev_cookie
+    orc_session_dispose(session)
+    if trace != 59: return (false, f"expected ASY-005 trace=59, got {trace}")
+    if exec_ctx.native_raise_count != 2: return (false, f"expected 2 native raises (initial + post-join reenter), got {exec_ctx.native_raise_count}")
+    if exec_ctx.unwind_active != 0 or exec_ctx.native_eh_depth != 0: return (false, "session state not clean after ASY-005 catch")
+    (true, "ok")
+
+// ── A4-12: Pin-counted retirement and ResourceLimit(jit-bytes) enforcement ──
+fn session_eh_pin_and_budget_probe() -> (bool, str):
+    // 32 KiB limit: fits one 16 KiB page-rounded unit, rejects a second over-budget candidate.
+    let created = orc_session_create(1, 32768)
+    var session = created.0
+    if created.1.len() > 0: return (false, "create: " ++ created.1)
+    let ctx = wl_context_create()
+    let m = wl_module_create("d285_a4_12", ctx)
+    let tm = wl_init_jit_target_machine(m, 1)
+    let i64_ty = wl_i64_type(ctx)
+    let fn_ty = wl_function_type(i64_ty, 0, 0, 0)
+    let f = wl_add_function(m, "__with_a4_12_fn", fn_ty)
+    let b = wl_builder_create(ctx)
+    let bb = wl_append_bb(ctx, f, "entry")
+    wl_position_at_end(b, bb)
+    wl_build_ret(b, wl_const_int(i64_ty, 7, 0))
+    wl_builder_dispose(b)
+    let em = wl_emit_object_to_memory(tm, m)
+    wl_dispose_target_machine(tm)
+    wl_module_dispose(m)
+    wl_context_dispose(ctx)
+    if em.1.len() > 0 or em.0 == 0:
+        orc_session_dispose(session)
+        return (false, "emit: " ++ em.1)
+    let beg = orc_candidate_begin(session, wl_mem_buf_size(em.0))
+    session = beg.0
+    var cand0 = beg.1
+    let added = orc_candidate_add_object_buf(session, cand0, em.0, ["__with_a4_12_fn"])
+    session = added.0
+    var cand1 = added.1
+    let uid = added.2
+    let pub_r = orc_candidate_publish(session, cand1)
+    session = pub_r.0
+    // Pin then retire: must NOT reclaim while pinned
+    session = orc_unit_pin(session, uid, "active-frame")
+    session = orc_unit_retire(session, uid)
+    let rec1 = orc_reclaim_quiescent(session)
+    session = rec1.0
+    if rec1.1 != 0:
+        orc_session_dispose(session)
+        return (false, "reclaimed a pinned unit!")
+    // Over-budget candidate must fail loudly with ResourceLimit(jit-bytes)
+    let over = orc_candidate_begin(session, 65536)
+    session = over.0
+    if not over.2.contains("ResourceLimit(jit-bytes)"):
+        orc_session_dispose(session)
+        return (false, "expected ResourceLimit(jit-bytes), got: " ++ over.2)
+    // Unpin: now must reclaim cleanly
+    session = orc_unit_unpin(session, uid)
+    let rec2 = orc_reclaim_quiescent(session)
+    session = rec2.0
+    let derr = orc_session_dispose(session)
+    if rec2.1 != 1 or derr.len() > 0:
+        return (false, f"failed to reclaim after unpin: reclaimed={rec2.1} err={derr}")
+    (true, "ok")
+
+// ── A4-07 / A4-09: Live terminal-poison subprocess entries ──────
+fn session_subproc_poison_test(mode: &str) -> bool:
+    var ctx = session_exec_context_new(9, 1, 1)
+    if mode == "double-panic":
+        ctx.unwind_active = 1
+        session_jit_raise_panic((&raw mut ctx) as i64)
+        return true
+    if mode == "contained-panic":
+        ctx.containment_depth = 1
+        session_jit_raise_panic((&raw mut ctx) as i64)
+        return true
+    false

@@ -51,6 +51,7 @@ enum TermKind: i32:
     TK_SWITCH_INT = 3
     TK_CALL = 4
     TK_DROP_AND_GOTO = 5
+    TK_RESUME = 6
 
 // ── Rvalue kinds ─────────────────────────────────────────────────
 
@@ -194,6 +195,9 @@ type MirBody {
     bb_term_d2: List[i32],
     bb_term_d3: List[i32],
     bb_is_cleanup: List[i32],
+    bb_unwind_target: List[i32],
+    bb_cleanup_state_id: List[i32],
+    bb_checkpoint_safe: List[i32],
     bb_term_spans: List[i32],
     bb_no_suspend_nodes: List[i32],
 
@@ -562,6 +566,9 @@ fn MirBody.init_for_fn(fn_sym: i32) -> MirBody:
         bb_term_d2: [],
         bb_term_d3: [],
         bb_is_cleanup: [],
+        bb_unwind_target: [],
+        bb_cleanup_state_id: [],
+        bb_checkpoint_safe: [],
         bb_term_spans: [],
         bb_no_suspend_nodes: [],
         stmt_kinds: [],
@@ -662,9 +669,33 @@ impl MirBody:
         bb_term_d2.push(0)
         bb_term_d3.push(0)
         bb_is_cleanup.push(0)
+        bb_unwind_target.push(-1)
+        bb_cleanup_state_id.push(-1)
+        bb_checkpoint_safe.push(1)
         bb_term_spans.push(0)
         bb_no_suspend_nodes.push(0)
         BlockId(id)
+
+    mut fn set_bb_unwind_target(bb: i32, target: i32):
+        if bb >= 0 and (bb as i64) < bb_unwind_target.len():
+            bb_unwind_target[bb] = target
+
+    fn bb_unwind_target_at(bb: i32) -> i32:
+        if bb >= 0 and (bb as i64) < bb_unwind_target.len(): bb_unwind_target[bb] else: -1
+
+    mut fn set_bb_cleanup_state(bb: i32, state_id: i32):
+        if bb >= 0 and (bb as i64) < bb_cleanup_state_id.len():
+            bb_cleanup_state_id[bb] = state_id
+
+    fn bb_cleanup_state_at(bb: i32) -> i32:
+        if bb >= 0 and (bb as i64) < bb_cleanup_state_id.len(): bb_cleanup_state_id[bb] else: -1
+
+    mut fn set_bb_checkpoint_safe(bb: i32, safe: i32):
+        if bb >= 0 and (bb as i64) < bb_checkpoint_safe.len():
+            bb_checkpoint_safe[bb] = safe
+
+    fn bb_checkpoint_safe_at(bb: i32) -> i32:
+        if bb >= 0 and (bb as i64) < bb_checkpoint_safe.len(): bb_checkpoint_safe[bb] else: 0
 
     mut fn push_stmt(bb: i32, kind: i32, d0: i32, d1: i32, span: i32):
         let stmt_id = stmt_kinds.len() as i32
@@ -3540,6 +3571,23 @@ fn validate_mir_body(body: &MirBody) -> str:
         return "bb terminator payload length mismatch"
     if bb_count != body.bb_is_cleanup.len():
         return "bb cleanup flag length mismatch"
+    if bb_count != body.bb_unwind_target.len() or
+       bb_count != body.bb_cleanup_state_id.len() or
+       bb_count != body.bb_checkpoint_safe.len():
+        return "bb D285 unwind/checkpoint metadata length mismatch"
+    var ubb: i64 = 0
+    while ubb < bb_count:
+        let utgt = body.bb_unwind_target[ubb]
+        if utgt >= 0:
+            if utgt as i64 >= bb_count:
+                return "bb unwind target out of range"
+            if utgt as i64 == ubb:
+                return "bb unwind target self-loop"
+            if body.bb_is_cleanup[utgt] == 0:
+                return "bb unwind target must be marked cleanup"
+        if body.bb_term_kinds[ubb] == TermKind.TK_RESUME and body.bb_is_cleanup[ubb] == 0:
+            return "TK_RESUME outside cleanup block"
+        ubb = ubb + 1
     if bb_count != body.bb_term_spans.len():
         return "bb_term_spans length mismatch"
     if bb_count != body.bb_no_suspend_nodes.len():
@@ -3638,6 +3686,8 @@ fn validate_mir_body(body: &MirBody) -> str:
                 return f"bb{bb}: drop place out of range"
             if not mir_index_in_range(d1, bb_count):
                 return f"bb{bb}: drop target out of range"
+            continue
+        if term_kind == TermKind.TK_RESUME:
             continue
 
         return f"bb{bb}: unknown terminator kind {term_kind}"

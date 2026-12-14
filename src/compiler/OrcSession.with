@@ -1,0 +1,884 @@
+// compiler/OrcSession.with — D285 ORC JIT materialization, candidate
+// transactions, pin-counted retirement, and platform providers.
+//
+// Implements §3 and §4 of 017-orc-session-unwind.md:
+//   - Eager in-memory object emission + bare JITDylib isolation (no ambient
+//     process symbol search, JIT-004).
+//   - Candidate transaction: prepare -> isolate -> materialize -> force Ready
+//     -> validate -> single snapshot publish (or full abort cleanup).
+//   - Pin-counted unit retirement and page-rounded jit-bytes accounting.
+//   - Mach-O / ELF explicit JITLink provider.
+//   - Windows x64 (x86_64-w64-windows-gnu) and ARM64 (aarch64-pc-windows-msvc)
+//     shared entryless-PE materializer + pure-With PE header/import auditor.
+
+use compiler.LlvmBridge.*
+use compiler.Runtime
+use compiler.Link
+use TargetSpec
+use rt.rt_core
+use rt.platform
+
+let ORC_UNIT_CANDIDATE: i32 = 0
+let ORC_UNIT_PUBLISHED: i32 = 1
+let ORC_UNIT_RETIRED: i32 = 2
+let ORC_UNIT_RECLAIMED: i32 = 3
+
+let ORC_DEFAULT_JIT_BYTES_LIMIT: i64 = 536870912 // 512 MiB (RUN-010)
+let ORC_PAGE_GRANULARITY: i64 = 16384            // conservative 16 KiB page rounding
+
+type OrcTargetCapability {
+    triple: str,
+    target_name: str,
+    provider: str,
+    eh_convention: str,
+    opt_level: i32,
+    probe_ok: bool,
+    failing_stage: str,
+    detail: str,
+}
+
+type OrcPeAudit {
+    ok: bool,
+    is_dll: bool,
+    entry_rva: u32,
+    tls_rva: u32,
+    tls_size: u32,
+    has_rwx_section: bool,
+    imports: List[str],
+    has_seh_handler: bool,
+    seh_provider_dll: str,
+    has_unintended_vcruntime: bool,
+    error: str,
+}
+
+type OrcUnit {
+    unit_id: i64,
+    submission_id: i64,
+    dylib_handle: i64,
+    rt_handle: i64,
+    exports: List[str],
+    export_addrs: List[u64],
+    mapped_bytes: i64,
+    pin_count: i32,
+    pin_reasons: List[str],
+    state: i32,
+    pe_module_handle: i64,
+    pe_image_path: str,
+}
+
+type OrcCandidate {
+    submission_id: i64,
+    base_revision: i64,
+    dylib_handle: i64,
+    dylib_name: str,
+    unit_indices: List[i64],
+    reserved_bytes: i64,
+    committed: bool,
+    aborted: bool,
+}
+
+type OrcMetrics {
+    live_bytes: i64,
+    pinned_bytes: i64,
+    retired_bytes: i64,
+    live_units: i32,
+    pinned_units: i32,
+    retired_units: i32,
+    reclaimed_units: i32,
+}
+
+type OrcSession {
+    lljit: i64,
+    es: i64,
+    triple: str,
+    target_name: str,
+    provider: str,
+    eh_convention: str,
+    global_prefix: u8,
+    opt_level: i32,
+    next_submission_id: i64,
+    next_unit_id: i64,
+    catalog_revision: i64,
+    jit_bytes_limit: i64,
+    jit_bytes_resident: i64,
+    units: List[OrcUnit],
+    approved_names: List[str],
+    approved_addrs: List[u64],
+}
+
+// ── Pure platform & accounting helpers (tested across all targets on every host) ──
+
+fn orc_provider_for_target(target_name: &str) -> str:
+    if target_name == "windows_x86_64" or target_name == "windows_aarch64": return "win-pe"
+    if target_name == "darwin_aarch64" or target_name == "linux_x86_64" or target_name == "linux_aarch64": return "jitlink"
+    ""
+
+fn orc_eh_convention_for_target(target_name: &str) -> str:
+    if target_name == "windows_x86_64" or target_name == "windows_aarch64": return "seh-v1"
+    if target_name == "darwin_aarch64" or target_name == "linux_x86_64" or target_name == "linux_aarch64": return "itanium-v1"
+    "none"
+
+fn orc_page_round(bytes: i64) -> i64:
+    if bytes <= 0: return ORC_PAGE_GRANULARITY
+    let rem = bytes % ORC_PAGE_GRANULARITY
+    if rem == 0: bytes else: bytes + (ORC_PAGE_GRANULARITY - rem)
+
+// ── Pure PE32+ entryless DLL & import directory auditor (D285 §4.2) ──────────
+
+fn pe_u16(data: &List[u8], off: i64) -> u32:
+    if off < 0 or off + 2 > data.len(): return 0
+    (data[off] as u32) | ((data[off + 1] as u32) << 8)
+
+fn pe_u32(data: &List[u8], off: i64) -> u32:
+    if off < 0 or off + 4 > data.len(): return 0
+    (data[off] as u32) | ((data[off + 1] as u32) << 8) | ((data[off + 2] as u32) << 16) | ((data[off + 3] as u32) << 24)
+
+fn pe_u64(data: &List[u8], off: i64) -> u64:
+    if off < 0 or off + 8 > data.len(): return 0
+    (pe_u32(data, off) as u64) | ((pe_u32(data, off + 4) as u64) << 32)
+
+fn pe_cstr(data: &List[u8], off: i64) -> str:
+    if off < 0 or off >= data.len(): return ""
+    var end = off
+    while end < data.len() and data[end] != 0 and (end - off) < 256:
+        end = end + 1
+    let len = end - off
+    if len <= 0: return ""
+    unsafe:
+        let buf = with_alloc(len + 1)
+        for i in 0..len:
+            *((buf as i64 + i) as *mut u8) = data[off + i]
+        *((buf as i64 + len) as *mut u8) = 0
+        let out = with_str_from_cstr(buf as *const c_char)
+        with_free(buf)
+        out
+
+fn pe_rva_to_offset(rva: u32, sec_vaddr: &List[u32], sec_vsize: &List[u32], sec_raw_ptr: &List[u32], sec_raw_size: &List[u32]) -> i64:
+    var i: i64 = 0
+    while i < sec_vaddr.len():
+        let va = sec_vaddr[i]
+        let span = if sec_vsize[i] > sec_raw_size[i]: sec_vsize[i] else: sec_raw_size[i]
+        if rva >= va and rva < va + span:
+            let delta = (rva - va) as i64
+            if delta < (sec_raw_size[i] as i64):
+                return (sec_raw_ptr[i] as i64) + delta
+        i = i + 1
+    -1
+
+fn pe_is_unintended_vcruntime(dll_lower: &str) -> bool:
+    dll_lower.starts_with("vcruntime") or dll_lower.starts_with("msvcp") or dll_lower.starts_with("concrt") or dll_lower.starts_with("vccorlib")
+
+fn orc_audit_pe_bytes(data: &List[u8]) -> OrcPeAudit:
+    var audit = OrcPeAudit {
+        ok: false,
+        is_dll: false,
+        entry_rva: 0,
+        tls_rva: 0,
+        tls_size: 0,
+        has_rwx_section: false,
+        imports: [],
+        has_seh_handler: false,
+        seh_provider_dll: "",
+        has_unintended_vcruntime: false,
+        error: "",
+    }
+    if data.len() < 64 or data[0] != 0x4D or data[1] != 0x5A:
+        audit.error = "PE audit: missing MZ header"
+        return audit
+    let pe_off = pe_u32(data, 60) as i64
+    if pe_off + 24 > data.len():
+        audit.error = "PE audit: truncated COFF header"
+        return audit
+    if data[pe_off] != 0x50 or data[pe_off + 1] != 0x45 or data[pe_off + 2] != 0 or data[pe_off + 3] != 0:
+        audit.error = "PE audit: invalid PE signature"
+        return audit
+    let num_sections = pe_u16(data, pe_off + 6) as i64
+    let opt_size = pe_u16(data, pe_off + 20) as i64
+    let chars = pe_u16(data, pe_off + 22)
+    audit.is_dll = (chars & 0x2000) != 0
+    if not audit.is_dll:
+        audit.error = "PE audit: image is not a DLL (/DLL missing)"
+        return audit
+    let opt_off = pe_off + 24
+    if opt_size < 112 or opt_off + opt_size > data.len():
+        audit.error = "PE audit: truncated optional header"
+        return audit
+    let magic = pe_u16(data, opt_off)
+    if magic != 0x20B:
+        audit.error = "PE audit: expected PE32+ (64-bit) optional header"
+        return audit
+    audit.entry_rva = pe_u32(data, opt_off + 16)
+    if audit.entry_rva != 0:
+        audit.error = "PE audit: non-zero AddressOfEntryPoint (must be /NOENTRY)"
+        return audit
+    let num_rvas = pe_u32(data, opt_off + 108)
+    let dd_off = opt_off + 112
+    var import_rva: u32 = 0
+    if num_rvas > 1 and dd_off + 16 <= opt_off + opt_size:
+        import_rva = pe_u32(data, dd_off + 8)
+    if num_rvas > 9 and dd_off + 80 <= opt_off + opt_size:
+        audit.tls_rva = pe_u32(data, dd_off + 72)
+        audit.tls_size = pe_u32(data, dd_off + 76)
+    if audit.tls_rva != 0 or audit.tls_size != 0:
+        audit.error = "PE audit: non-empty TLS directory (TLS callbacks forbidden)"
+        return audit
+    let sec_off = opt_off + opt_size
+    if sec_off + num_sections * 40 > data.len():
+        audit.error = "PE audit: truncated section table"
+        return audit
+    let sec_vaddr = List[u32].new()
+    let sec_vsize = List[u32].new()
+    let sec_raw_ptr = List[u32].new()
+    let sec_raw_size = List[u32].new()
+    for si in 0..num_sections:
+        let s = sec_off + si * 40
+        let vsize = pe_u32(data, s + 8)
+        let vaddr = pe_u32(data, s + 12)
+        let rsize = pe_u32(data, s + 16)
+        let rptr = pe_u32(data, s + 20)
+        let schars = pe_u32(data, s + 36)
+        // IMAGE_SCN_MEM_EXECUTE (0x20000000) | IMAGE_SCN_MEM_WRITE (0x80000000)
+        if (schars & 0x20000000) != 0 and (schars & 0x80000000) != 0:
+            audit.has_rwx_section = true
+            audit.error = "PE audit: executable writable (RWX) section forbidden"
+            return audit
+        sec_vaddr.push(vaddr)
+        sec_vsize.push(vsize)
+        sec_raw_ptr.push(rptr)
+        sec_raw_size.push(rsize)
+    if import_rva != 0:
+        var desc = pe_rva_to_offset(import_rva, sec_vaddr, sec_vsize, sec_raw_ptr, sec_raw_size)
+        while desc >= 0 and desc + 20 <= data.len():
+            let ilt_rva = pe_u32(data, desc)
+            let name_rva = pe_u32(data, desc + 12)
+            let iat_rva = pe_u32(data, desc + 16)
+            if ilt_rva == 0 and name_rva == 0 and iat_rva == 0:
+                break
+            let name_off = pe_rva_to_offset(name_rva, sec_vaddr, sec_vsize, sec_raw_ptr, sec_raw_size)
+            let dll_name = pe_cstr(data, name_off)
+            let dll_lower = dll_name.to_lower()
+            audit.imports.push(with_str_clone_ref(dll_name))
+            if pe_is_unintended_vcruntime(dll_lower):
+                audit.has_unintended_vcruntime = true
+                audit.error = "PE audit: unintended VC++ redistributable import: " ++ dll_name
+                return audit
+            let thunk_rva = if ilt_rva != 0: ilt_rva else: iat_rva
+            var thunk_off = pe_rva_to_offset(thunk_rva, sec_vaddr, sec_vsize, sec_raw_ptr, sec_raw_size)
+            while thunk_off >= 0 and thunk_off + 8 <= data.len():
+                let entry = pe_u64(data, thunk_off)
+                if entry == 0: break
+                // Not an ordinal import (bit 63 clear)
+                if (entry & 0x8000000000000000) == 0:
+                    let hint_off = pe_rva_to_offset(entry as u32, sec_vaddr, sec_vsize, sec_raw_ptr, sec_raw_size)
+                    let sym_name = pe_cstr(data, hint_off + 2)
+                    if sym_name == "__C_specific_handler":
+                        audit.has_seh_handler = true
+                        audit.seh_provider_dll = with_str_clone_ref(dll_name)
+                thunk_off = thunk_off + 8
+            desc = desc + 20
+    audit.ok = true
+    audit
+
+// ── ORC C API callbacks ─────────────────────────────────────────
+
+fn orc_jitlink_layer_creator(ctx: *mut u8, es: *mut u8, triple: *const u8) -> *mut u8:
+    if ctx as i64 == -1 and triple as i64 == -1: return 0 as *mut u8
+    let res = wl_orc_create_jitlink_layer(es as i64)
+    res.0 as *mut u8
+
+type OrcLookupState {
+    done: i32,
+    addr: u64,
+    err_ptr: *mut u8,
+}
+
+fn orc_lookup_callback(err_addr: i64, result_addr: i64, num_pairs: u64, ctx_addr: i64):
+    unsafe:
+        let st = ctx_addr as *mut OrcLookupState
+        if err_addr != 0:
+            (*st).err_ptr = err_addr as *mut u8
+            (*st).addr = 0
+            (*st).done = 1
+            return
+        if num_pairs > 0 and result_addr != 0:
+            // LLVMOrcCSymbolMapPair: { Name (8), Address (8), Flags (2), pad (6) }
+            (*st).addr = *((result_addr + 8) as *const u64)
+        (*st).done = 1
+
+fn orc_lookup_in_dylib(es: i64, jd: i64, mangled_sym: i64) -> (u64, str):
+    var search_buf: [2]i64 = [jd, LLVM_OrcJITDylibLookupFlagsMatchExportedSymbolsOnly as i64]
+    var sym_buf: [2]i64 = [mangled_sym, LLVM_OrcSymbolLookupFlagsRequiredSymbol as i64]
+    var state = OrcLookupState { done: 0, addr: 0, err_ptr: 0 as *mut u8 }
+    let cb: extern "C" fn(i64, i64, u64, i64) -> Unit = orc_lookup_callback
+    wl_orc_es_lookup(
+        es,
+        LLVM_OrcLookupKindStatic,
+        (&raw mut search_buf) as i64,
+        1,
+        (&raw mut sym_buf) as i64,
+        1,
+        cb as i64,
+        (&raw mut state) as i64,
+    )
+    if state.err_ptr as i64 != 0:
+        return (0, wl_llvm_error_message(state.err_ptr as i64))
+    if state.done == 0 or state.addr == 0:
+        return (0, "ORC lookup failed: symbol not materialized")
+    (state.addr, "")
+
+fn orc_define_absolute_symbols(lljit: i64, jd: i64, names: &List[str], addrs: &List[u64]) -> str:
+    if names.len() == 0: return ""
+    unsafe:
+        // Each LLVMOrcCSymbolMapPair is 24 bytes: Name (8), Address (8), GenericFlags (1), TargetFlags (1), pad (6)
+        let n = names.len()
+        let buf = with_alloc(n * 24)
+        for i in 0..n:
+            let sym = wl_orc_lljit_mangle_and_intern(lljit, names[i])
+            let base = buf as i64 + i * 24
+            *(base as *mut i64) = sym
+            *((base + 8) as *mut u64) = addrs[i]
+            *((base + 16) as *mut u8) = LLVM_JITSymbolGenericFlagsExported | LLVM_JITSymbolGenericFlagsCallable
+            *((base + 17) as *mut u8) = 0
+        let mu = wl_orc_absolute_symbols(buf as i64, n)
+        with_free(buf)
+        wl_orc_dylib_define(jd, mu)
+
+// ── OrcSession lifecycle ────────────────────────────────────────
+
+fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str):
+    let limit = if jit_bytes_limit > 0: jit_bytes_limit else: ORC_DEFAULT_JIT_BYTES_LIMIT
+    let target_name = target_spec_resolved_name()
+    let provider = orc_provider_for_target(target_name)
+    let eh_conv = orc_eh_convention_for_target(target_name)
+    var empty = OrcSession {
+        lljit: 0,
+        es: 0,
+        triple: "",
+        target_name: target_name,
+        provider: provider,
+        eh_convention: eh_conv,
+        global_prefix: 0,
+        opt_level: opt_level,
+        next_submission_id: 1,
+        next_unit_id: 1,
+        catalog_revision: 0,
+        jit_bytes_limit: limit,
+        jit_bytes_resident: 0,
+        units: [],
+        approved_names: [],
+        approved_addrs: [],
+    }
+    if provider.len() == 0:
+        return (empty, "unsupported ORC target: " ++ empty.target_name)
+    wl_init_native_target()
+    wl_init_native_asm_printer()
+    let builder = wl_orc_create_lljit_builder()
+    if builder == 0:
+        return (empty, "LLVMOrcCreateLLJITBuilder returned null")
+    if provider == "jitlink":
+        let creator: extern "C" fn(*mut u8, *mut u8, *const u8) -> *mut u8 = orc_jitlink_layer_creator
+        wl_orc_lljit_builder_set_object_linking_layer_creator(builder, creator as i64, 0)
+    let (lljit, err) = wl_orc_create_lljit(builder)
+    if err.len() > 0 or lljit == 0:
+        return (empty, "LLVMOrcCreateLLJIT failed: " ++ err)
+    empty.lljit = lljit
+    empty.es = wl_orc_lljit_get_execution_session(lljit)
+    empty.triple = wl_orc_lljit_get_triple(lljit)
+    empty.global_prefix = wl_orc_lljit_get_global_prefix(lljit)
+    (empty, "")
+
+fn orc_session_register_approved_symbol(mut session: OrcSession, name: &str, addr: u64) -> OrcSession:
+    session.approved_names.push(with_str_clone_ref(name))
+    session.approved_addrs.push(addr)
+    session
+
+fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSession, OrcCandidate, str):
+    let reserved = orc_page_round(estimated_bytes)
+    let sub_id = session.next_submission_id
+    var cand = OrcCandidate {
+        submission_id: sub_id,
+        base_revision: session.catalog_revision,
+        dylib_handle: 0,
+        dylib_name: f"with.session.sub_{sub_id}",
+        unit_indices: [],
+        reserved_bytes: reserved,
+        committed: false,
+        aborted: false,
+    }
+    if session.jit_bytes_resident + reserved > session.jit_bytes_limit:
+        return (session, cand, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} requested={reserved} limit={session.jit_bytes_limit}")
+    let jd = wl_orc_es_create_bare_dylib(session.es, cand.dylib_name)
+    if jd == 0:
+        return (session, cand, "ORC: failed to create bare JITDylib " ++ cand.dylib_name)
+    let def_err = orc_define_absolute_symbols(session.lljit, jd, session.approved_names, session.approved_addrs)
+    if def_err.len() > 0:
+        wl_orc_dylib_clear(jd)
+        return (session, cand, "ORC: failed to define approved symbols: " ++ def_err)
+    session.next_submission_id = sub_id + 1
+    cand.dylib_handle = jd
+    (session, cand, "")
+
+// ── Windows entryless-PE materializer (D285 §4.2, #3972) ────────
+// Shared by x86_64-w64-windows-gnu and aarch64-pc-windows-msvc.
+// Resolves kernel32 DLL loader/SEH APIs at runtime via LLVMSearchForAddressOfSymbol
+// so non-Windows hosts carry zero link-time Windows symbol dependencies.
+
+var g_win_load_lib_addr: u64 = 0
+var g_win_get_proc_addr: u64 = 0
+var g_win_free_lib_addr: u64 = 0
+var g_win_rtl_lookup_addr: u64 = 0
+
+fn orc_win_resolve_loader_syms():
+    if g_win_load_lib_addr != 0: return
+    g_win_load_lib_addr = wl_search_symbol("LoadLibraryExA")
+    g_win_get_proc_addr = wl_search_symbol("GetProcAddress")
+    g_win_free_lib_addr = wl_search_symbol("FreeLibrary")
+    g_win_rtl_lookup_addr = wl_search_symbol("RtlLookupFunctionEntry")
+
+fn orc_win_pe_unload_unit(handle: i64, image_path: &str):
+    if handle != 0:
+        orc_win_resolve_loader_syms()
+        if g_win_free_lib_addr != 0:
+            unsafe:
+                let free_fn: extern "C" fn(i64) -> i32 = *(&g_win_free_lib_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+                free_fn(handle)
+    if image_path.len() > 0:
+        runtime_remove_file(image_path)
+
+fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
+    let raw_size = wl_mem_buf_size(obj_buf)
+    let raw_ptr = wl_mem_buf_start(obj_buf)
+    let mapped = orc_page_round(raw_size)
+    if session.jit_bytes_resident + mapped > session.jit_bytes_limit:
+        wl_mem_buf_dispose(obj_buf)
+        return (session, cand, 0, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} mapped={mapped} limit={session.jit_bytes_limit}")
+    let uid = session.next_unit_id
+    let work_dir = runtime_temp_dir() ++ f"/with_orc_{runtime_getpid()}_{cand.submission_id}_{uid}"
+    if runtime_mkdir_p(work_dir) != 0:
+        wl_mem_buf_dispose(obj_buf)
+        return (session, cand, 0, "win-pe: failed to create private temp dir " ++ work_dir)
+    let obj_path = work_dir ++ "/unit.obj"
+    let dll_path = work_dir ++ "/unit.dll"
+    let obj_bytes = with_str_from_bytes(raw_ptr as *const u8, raw_size)
+    let write_rc = runtime_write_file(obj_path, obj_bytes)
+    wl_mem_buf_dispose(obj_buf)
+    if write_rc != 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: failed to write COFF object " ++ obj_path)
+    var self_exe = with_self_exe()
+    if self_exe.len() == 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: cannot locate self executable for embedded lld-link")
+    let is_arm64 = session.target_name == "windows_aarch64"
+    var packed = self_exe ++ "\0__ld\0-flavor\0link\0/DLL\0/NOENTRY\0/OPT:REF\0/NOLOGO\0"
+    packed = packed ++ (if is_arm64: "/MACHINE:ARM64\0" else: "/MACHINE:X64\0")
+    packed = packed ++ "/OUT:" ++ dll_path ++ "\0"
+    for sym in demanded_exports:
+        packed = packed ++ "/EXPORT:" ++ sym ++ "\0"
+    let libc_root = link_stage_windows_libc_root()
+    if libc_root.len() > 0:
+        let arch_dir = if is_arm64: "aarch64" else: "x86_64"
+        packed = packed ++ "/LIBPATH:" ++ libc_root ++ "/" ++ arch_dir ++ "-w64-mingw32/lib\0"
+    packed = packed ++ obj_path ++ "\0kernel32.lib\0ntdll.lib\0"
+    let out_log = work_dir ++ "/lld.stdout"
+    let err_log = work_dir ++ "/lld.stderr"
+    let link_rc = runtime_exec_argv_capture(packed, out_log, err_log, 120000)
+    runtime_remove_file(obj_path)
+    if link_rc != 0:
+        let diag = runtime_read_file(out_log) ++ runtime_read_file(err_log)
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, f"win-pe: lld-link exited {link_rc}: " ++ diag)
+    runtime_remove_file(out_log)
+    runtime_remove_file(err_log)
+    let dll_str = runtime_read_file(dll_path)
+    let dll_bytes = List[u8].new()
+    var bi: i64 = 0
+    while bi < dll_str.len():
+        dll_bytes.push(dll_str.byte_at(bi) as u8)
+        bi = bi + 1
+    let audit = orc_audit_pe_bytes(dll_bytes)
+    if not audit.ok:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: " ++ audit.error)
+    orc_win_resolve_loader_syms()
+    if g_win_load_lib_addr == 0 or g_win_get_proc_addr == 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: kernel32 LoadLibraryExA/GetProcAddress unavailable")
+    var hmod: i64 = 0
+    unsafe:
+        let load_fn: extern "C" fn(*const u8, i64, u32) -> i64 = *(&g_win_load_lib_addr as *const u64 as *const extern "C" fn(*const u8, i64, u32) -> i64)
+        let path_cs = to_cstr(dll_path)
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+        hmod = load_fn(path_cs, 0, 0x00000900 as u32)
+    if hmod == 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, "win-pe: LoadLibraryExA failed for " ++ dll_path)
+    let export_names = List[str].new()
+    let export_addrs = List[u64].new()
+    for name in demanded_exports:
+        var addr: u64 = 0
+        unsafe:
+            let gp_fn: extern "C" fn(i64, *const u8) -> u64 = *(&g_win_get_proc_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
+            addr = gp_fn(hmod, to_cstr(name))
+        if addr == 0:
+            orc_win_pe_unload_unit(hmod, dll_path)
+            return (session, cand, 0, "win-pe: GetProcAddress failed for '" ++ name ++ "'")
+        if audit.has_seh_handler and g_win_rtl_lookup_addr != 0:
+            var img_base: u64 = 0
+            let pdata_entry = unsafe:
+                let rtl_fn: extern "C" fn(u64, *mut u64, *mut u8) -> *mut u8 = *(&g_win_rtl_lookup_addr as *const u64 as *const extern "C" fn(u64, *mut u64, *mut u8) -> *mut u8)
+                rtl_fn(addr, &raw mut img_base, null)
+            if pdata_entry == null:
+                orc_win_pe_unload_unit(hmod, dll_path)
+                return (session, cand, 0, "win-pe: RtlLookupFunctionEntry missing .pdata for '" ++ name ++ "'")
+        export_names.push(with_str_clone_ref(name))
+        export_addrs.push(addr)
+    session.next_unit_id = uid + 1
+    let unit = OrcUnit {
+        unit_id: uid,
+        submission_id: cand.submission_id,
+        dylib_handle: cand.dylib_handle,
+        rt_handle: 0,
+        exports: export_names,
+        export_addrs: export_addrs,
+        mapped_bytes: mapped,
+        pin_count: 0,
+        pin_reasons: [],
+        state: ORC_UNIT_CANDIDATE,
+        pe_module_handle: hmod,
+        pe_image_path: dll_path,
+    }
+    let idx = session.units.len()
+    session.units.push(unit)
+    cand.unit_indices.push(idx)
+    session.jit_bytes_resident = session.jit_bytes_resident + mapped
+    (session, cand, uid, "")
+
+fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
+    if session.provider == "win-pe":
+        return orc_win_pe_materialize_object(session, cand, obj_buf, demanded_exports)
+    let raw_size = wl_mem_buf_size(obj_buf)
+    let mapped = orc_page_round(raw_size)
+    if session.jit_bytes_resident + mapped > session.jit_bytes_limit:
+        wl_mem_buf_dispose(obj_buf)
+        return (session, cand, 0, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} mapped={mapped} limit={session.jit_bytes_limit}")
+    let rt = wl_orc_dylib_create_rt(cand.dylib_handle)
+    if rt == 0:
+        wl_mem_buf_dispose(obj_buf)
+        return (session, cand, 0, "ORC: failed to create ResourceTracker")
+    let add_err = wl_orc_lljit_add_object_file_with_rt(session.lljit, rt, obj_buf)
+    if add_err.len() > 0:
+        wl_orc_rt_remove(rt)
+        wl_orc_release_rt(rt)
+        return (session, cand, 0, "ORC materialize failed: " ++ add_err)
+    let export_names = List[str].new()
+    let export_addrs = List[u64].new()
+    for name in demanded_exports:
+        let mangled = wl_orc_lljit_mangle_and_intern(session.lljit, name)
+        let (addr, lerr) = orc_lookup_in_dylib(session.es, cand.dylib_handle, mangled)
+        wl_orc_release_sym(mangled)
+        if lerr.len() > 0 or addr == 0:
+            wl_orc_rt_remove(rt)
+            wl_orc_release_rt(rt)
+            return (session, cand, 0, "ORC lookup failed for '" ++ name ++ "': " ++ lerr)
+        export_names.push(with_str_clone_ref(name))
+        export_addrs.push(addr)
+    let uid = session.next_unit_id
+    session.next_unit_id = uid + 1
+    let unit = OrcUnit {
+        unit_id: uid,
+        submission_id: cand.submission_id,
+        dylib_handle: cand.dylib_handle,
+        rt_handle: rt,
+        exports: export_names,
+        export_addrs: export_addrs,
+        mapped_bytes: mapped,
+        pin_count: 0,
+        pin_reasons: [],
+        state: ORC_UNIT_CANDIDATE,
+        pe_module_handle: 0,
+        pe_image_path: "",
+    }
+    let idx = session.units.len()
+    session.units.push(unit)
+    cand.unit_indices.push(idx)
+    session.jit_bytes_resident = session.jit_bytes_resident + mapped
+    (session, cand, uid, "")
+
+fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):
+    if cand.aborted: return (session, cand, "ORC: cannot publish aborted candidate")
+    if cand.base_revision != session.catalog_revision:
+        return (session, cand, "ORC: catalog revision mismatch at publish")
+    for idx in &cand.unit_indices:
+        session.units[idx].state = ORC_UNIT_PUBLISHED
+    session.catalog_revision = session.catalog_revision + 1
+    cand.committed = true
+    (session, cand, "")
+
+fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):
+    if cand.committed: return (session, cand, "ORC: cannot abort committed candidate")
+    var first_err = ""
+    // Release trackers in reverse order
+    var ui = cand.unit_indices.len() - 1
+    while ui >= 0:
+        let idx = cand.unit_indices[ui]
+        let rt = session.units[idx].rt_handle
+        if rt != 0:
+            let rerr = wl_orc_rt_remove(rt)
+            if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
+            wl_orc_release_rt(rt)
+            session.units[idx].rt_handle = 0
+        if session.units[idx].pe_module_handle != 0:
+            orc_win_pe_unload_unit(session.units[idx].pe_module_handle, session.units[idx].pe_image_path)
+            session.units[idx].pe_module_handle = 0
+            session.units[idx].pe_image_path = ""
+        session.jit_bytes_resident = session.jit_bytes_resident - session.units[idx].mapped_bytes
+        if session.jit_bytes_resident < 0: session.jit_bytes_resident = 0
+        session.units[idx].mapped_bytes = 0
+        session.units[idx].state = ORC_UNIT_RECLAIMED
+        ui = ui - 1
+    if cand.dylib_handle != 0:
+        let cerr = wl_orc_dylib_clear(cand.dylib_handle)
+        if first_err.len() == 0 and cerr.len() > 0: first_err = cerr
+    cand.aborted = true
+    (session, cand, first_err)
+
+fn orc_unit_lookup_export(session: &OrcSession, unit_id: i64, name: &str) -> u64:
+    for u in &session.units:
+        if u.unit_id == unit_id:
+            var ei: i64 = 0
+            while ei < u.exports.len():
+                if u.exports[ei] == name: return u.export_addrs[ei]
+                ei = ei + 1
+    0
+
+fn orc_unit_pin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSession:
+    var ui: i64 = 0
+    while ui < session.units.len():
+        if session.units[ui].unit_id == unit_id:
+            session.units[ui].pin_count = session.units[ui].pin_count + 1
+            session.units[ui].pin_reasons.push(with_str_clone_ref(reason))
+            break
+        ui = ui + 1
+    session
+
+fn orc_unit_unpin(mut session: OrcSession, unit_id: i64) -> OrcSession:
+    var ui: i64 = 0
+    while ui < session.units.len():
+        if session.units[ui].unit_id == unit_id:
+            if session.units[ui].pin_count > 0:
+                session.units[ui].pin_count = session.units[ui].pin_count - 1
+            break
+        ui = ui + 1
+    session
+
+fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
+    var ui: i64 = 0
+    while ui < session.units.len():
+        if session.units[ui].unit_id == unit_id:
+            if session.units[ui].state == ORC_UNIT_PUBLISHED:
+                session.units[ui].state = ORC_UNIT_RETIRED
+            break
+        ui = ui + 1
+    session
+
+fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
+    var reclaimed: i32 = 0
+    var first_err = ""
+    var ui: i64 = 0
+    while ui < session.units.len():
+        if session.units[ui].state == ORC_UNIT_RETIRED and session.units[ui].pin_count == 0:
+            let rt = session.units[ui].rt_handle
+            if rt != 0:
+                let rerr = wl_orc_rt_remove(rt)
+                if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
+                wl_orc_release_rt(rt)
+                session.units[ui].rt_handle = 0
+            if session.units[ui].pe_module_handle != 0:
+                orc_win_pe_unload_unit(session.units[ui].pe_module_handle, session.units[ui].pe_image_path)
+                session.units[ui].pe_module_handle = 0
+                session.units[ui].pe_image_path = ""
+            session.jit_bytes_resident = session.jit_bytes_resident - session.units[ui].mapped_bytes
+            if session.jit_bytes_resident < 0: session.jit_bytes_resident = 0
+            session.units[ui].mapped_bytes = 0
+            session.units[ui].state = ORC_UNIT_RECLAIMED
+            reclaimed = reclaimed + 1
+        ui = ui + 1
+    (session, reclaimed, first_err)
+
+fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
+    var m = OrcMetrics {
+        live_bytes: 0,
+        pinned_bytes: 0,
+        retired_bytes: 0,
+        live_units: 0,
+        pinned_units: 0,
+        retired_units: 0,
+        reclaimed_units: 0,
+    }
+    for u in &session.units:
+        if u.state == ORC_UNIT_PUBLISHED:
+            m.live_units = m.live_units + 1
+            m.live_bytes = m.live_bytes + u.mapped_bytes
+            if u.pin_count > 0:
+                m.pinned_units = m.pinned_units + 1
+                m.pinned_bytes = m.pinned_bytes + u.mapped_bytes
+        else if u.state == ORC_UNIT_RETIRED:
+            m.retired_units = m.retired_units + 1
+            m.retired_bytes = m.retired_bytes + u.mapped_bytes
+            if u.pin_count > 0:
+                m.pinned_units = m.pinned_units + 1
+                m.pinned_bytes = m.pinned_bytes + u.mapped_bytes
+        else if u.state == ORC_UNIT_RECLAIMED:
+            m.reclaimed_units = m.reclaimed_units + 1
+    m
+
+fn orc_session_dispose(mut session: OrcSession) -> str:
+    var first_err = ""
+    var ui: i64 = 0
+    while ui < session.units.len():
+        let rt = session.units[ui].rt_handle
+        if rt != 0:
+            let rerr = wl_orc_rt_remove(rt)
+            if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
+            wl_orc_release_rt(rt)
+            session.units[ui].rt_handle = 0
+        if session.units[ui].pe_module_handle != 0:
+            orc_win_pe_unload_unit(session.units[ui].pe_module_handle, session.units[ui].pe_image_path)
+            session.units[ui].pe_module_handle = 0
+            session.units[ui].pe_image_path = ""
+        ui = ui + 1
+    if session.lljit != 0:
+        let derr = wl_orc_dispose_lljit(session.lljit)
+        if first_err.len() == 0 and derr.len() > 0: first_err = derr
+        session.lljit = 0
+        session.es = 0
+    first_err
+
+// ── Platform capability probe (with kernel status / GATE-A-4) ───
+
+fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
+    let target_name = target_spec_resolved_name()
+    var cap = OrcTargetCapability {
+        triple: "",
+        target_name: target_name,
+        provider: orc_provider_for_target(target_name),
+        eh_convention: orc_eh_convention_for_target(target_name),
+        opt_level: opt_level,
+        probe_ok: false,
+        failing_stage: "",
+        detail: "",
+    }
+    let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
+    var session = created.0
+    let serr = created.1
+    if serr.len() > 0:
+        cap.failing_stage = "create-lljit"
+        cap.detail = serr
+        return cap
+    cap.triple = with_str_clone_ref(session.triple)
+    // Emit a tiny native function `fn __with_orc_probe() -> i64: 42` in memory
+    let ctx = wl_context_create()
+    let m = wl_module_create("with_orc_probe", ctx)
+    let tm = wl_init_jit_target_machine(m, opt_level)
+    let i64_ty = wl_i64_type(ctx)
+    let fn_ty = wl_function_type(i64_ty, 0, 0, 0)
+    let f = wl_add_function(m, "__with_orc_probe", fn_ty)
+    let bb = wl_append_bb(ctx, f, "entry")
+    let b = wl_builder_create(ctx)
+    wl_position_at_end(b, bb)
+    wl_build_ret(b, wl_const_int(i64_ty, 42, 0))
+    wl_builder_dispose(b)
+    let verr = wl_verify_module_checked(m)
+    if verr.len() > 0:
+        wl_dispose_target_machine(tm)
+        wl_module_dispose(m)
+        wl_context_dispose(ctx)
+        orc_session_dispose(session)
+        cap.failing_stage = "verify-ir"
+        cap.detail = verr
+        return cap
+    let oerr = wl_optimize_checked(m, tm, opt_level)
+    if oerr.len() > 0:
+        wl_dispose_target_machine(tm)
+        wl_module_dispose(m)
+        wl_context_dispose(ctx)
+        orc_session_dispose(session)
+        cap.failing_stage = "optimize-ir"
+        cap.detail = oerr
+        return cap
+    let emitted = wl_emit_object_to_memory(tm, m)
+    let obj_buf = emitted.0
+    let eerr = emitted.1
+    wl_dispose_target_machine(tm)
+    wl_module_dispose(m)
+    wl_context_dispose(ctx)
+    if eerr.len() > 0 or obj_buf == 0:
+        orc_session_dispose(session)
+        cap.failing_stage = "emit-object"
+        cap.detail = eerr
+        return cap
+    let begun = orc_candidate_begin(session, wl_mem_buf_size(obj_buf))
+    session = begun.0
+    var cand0 = begun.1
+    let berr = begun.2
+    if berr.len() > 0:
+        wl_mem_buf_dispose(obj_buf)
+        orc_session_dispose(session)
+        cap.failing_stage = "candidate-begin"
+        cap.detail = berr
+        return cap
+    let exports = ["__with_orc_probe"]
+    let added = orc_candidate_add_object_buf(session, cand0, obj_buf, exports)
+    session = added.0
+    var cand1 = added.1
+    let uid = added.2
+    let aerr = added.3
+    if aerr.len() > 0:
+        let aborted = orc_candidate_abort(session, cand1)
+        var s_ab = aborted.0
+        orc_session_dispose(s_ab)
+        cap.failing_stage = "materialize"
+        cap.detail = aerr
+        return cap
+    let published = orc_candidate_publish(session, cand1)
+    session = published.0
+    let perr = published.2
+    if perr.len() > 0:
+        orc_session_dispose(session)
+        cap.failing_stage = "publish"
+        cap.detail = perr
+        return cap
+    let addr = orc_unit_lookup_export(session, uid, "__with_orc_probe")
+    if addr == 0:
+        orc_session_dispose(session)
+        cap.failing_stage = "lookup"
+        cap.detail = "zero address for __with_orc_probe"
+        return cap
+    session = orc_unit_pin(session, uid, "probe-exec")
+    var got: i64 = 0
+    unsafe:
+        let fn_ptr: extern "C" fn() -> i64 = *( (&addr) as *const u64 as *const extern "C" fn() -> i64 )
+        got = fn_ptr()
+    session = orc_unit_unpin(session, uid)
+    session = orc_unit_retire(session, uid)
+    let rec = orc_reclaim_quiescent(session)
+    session = rec.0
+    let reclaimed = rec.1
+    let rerr = rec.2
+    let derr = orc_session_dispose(session)
+    if got != 42:
+        cap.failing_stage = "execute"
+        cap.detail = f"expected 42, got {got}"
+        return cap
+    if reclaimed != 1 or rerr.len() > 0:
+        cap.failing_stage = "reclaim"
+        cap.detail = if rerr.len() > 0: rerr else: f"expected 1 reclaimed unit, got {reclaimed}"
+        return cap
+    if derr.len() > 0:
+        cap.failing_stage = "dispose"
+        cap.detail = derr
+        return cap
+    cap.probe_ok = true
+    cap.detail = "ok"
+    cap

@@ -574,6 +574,20 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
     for a in ["--eh-frame-hdr", "--hash-style=gnu", "--build-id", "--gc-sections", "--as-needed", "-dynamic-linker"]:
         args.push(a)
     args.push(link_stage_linux_own_dynamic_linker())
+    // D285: keep and export static libunwind's section-level frame-registration
+    // and Itanium unwind symbols in the compiler binary so ORC JITLink's
+    // in-process dlsym(RTLD_DEFAULT, "__register_frame") calls libunwind's
+    // __unw_add_dynamic_eh_frame_section (whole .eh_frame section) with zero
+    // dependency on host libgcc_s.so.1.
+    if compiler_link:
+        for sym in ["__unw_add_dynamic_eh_frame_section", "__unw_remove_dynamic_eh_frame_section", "_Unwind_RaiseException", "_Unwind_DeleteException", "_Unwind_Resume", "_Unwind_GetIP", "_Unwind_GetRegionStart", "_Unwind_GetLanguageSpecificData", "_Unwind_SetGR", "_Unwind_SetIP"]:
+            args.push("-u")
+            args.push(sym)
+            args.push("--export-dynamic-symbol=" ++ sym)
+        args.push("--defsym=__register_frame=__unw_add_dynamic_eh_frame_section")
+        args.push("--defsym=__deregister_frame=__unw_remove_dynamic_eh_frame_section")
+        args.push("--export-dynamic-symbol=__register_frame")
+        args.push("--export-dynamic-symbol=__deregister_frame")
     // The sysroot's libc is link stubs: they define what a program may name,
     // not glibc's private interfaces (GLIBC_PRIVATE). A shared library from
     // a package or the host that reaches those (the host's libmvec:

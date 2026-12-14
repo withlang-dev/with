@@ -211,3 +211,12 @@ pub fn with_channel_release_receiver(ch_handle: i64):
     if ch_handle == 0:
         return
     with_channel_unavailable()
+
+var stub_session_ctx: i64 = 0
+
+pub fn with_fiber_session_ctx_get() -> i64: stub_session_ctx
+
+pub fn with_fiber_session_ctx_set(ctx: i64) -> i64:
+    let prev = stub_session_ctx
+    stub_session_ctx = ctx
+    prev

@@ -37,6 +37,7 @@ use compiler.Zcu
 use compiler.Runtime
 use compiler.DsymutilDriver
 use compiler.LldDriver
+use compiler.SessionAdmission
 use Overflow
 use Analysis
 use TargetSpec
@@ -1699,10 +1700,48 @@ impl Compilation:
         if contracts == "<failed>":
             return false
         text = text ++ contracts
+        text = text ++ bundle_session_proof_block(compiler_abi_sha(), target_spec_resolved_name(), link_stage_basename(obj_path), interface_sha, fingerprint, model)
         if runtime_write_file(bundle_manifest_path, text) != 0:
             with_eprint("error: could not write bundle manifest: " ++ bundle_manifest_path)
             return false
         true
+
+    // D285 (§18.5c, 017-orc-session-unwind.md §6.3): canonical capability
+    // metadata block stamped onto every newly produced bundle manifest.
+    // Records `unproved` explicitly when session-unwind proof was not run
+    // (never inferring cleanup or nounwind from unwind sections).
+    fn bundle_session_proof_block(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, model: &BundleInterfaceModel) -> str:
+        let empty_dep_sha = bundle_text_sha256("")
+        let keys = List[str].new()
+        for exp in &model.exports:
+            if exp.kind != BX_FN: continue
+            let ehex = session_hex_encode_bytes(exp.name)
+            if not keys.contains(ehex):
+                keys.push(ehex)
+        // Insertion sort ascending by UTF-8 byte order for deterministic manifests.
+        var si: i64 = 1
+        while si < keys.len():
+            let cur = with_str_clone_ref(keys[si])
+            var sj = si
+            while sj > 0 and keys[sj - 1] > cur:
+                keys[sj] = with_str_clone_ref(keys[sj - 1])
+                sj = sj - 1
+            keys[sj] = cur
+            si = si + 1
+        var out = "session-proof-version 1\n"
+        var hash_in = session_len_prefix("1") ++ session_len_prefix(target) ++ session_len_prefix(abi_sha) ++ session_len_prefix(obj_name) ++ session_len_prefix(interface_sha) ++ session_len_prefix(fingerprint)
+        for k in &keys:
+            let row = session_format_proof_row(&SessionProofEntry {
+                entry_hex: with_str_clone_ref(k),
+                capability: "unproved",
+                convention: "none",
+                dep_digest: with_str_clone_ref(empty_dep_sha),
+                proof_digest: "-",
+            })
+            out = out ++ row ++ "\n"
+            hash_in = hash_in ++ session_len_prefix(row)
+        let block_sha = bundle_text_sha256(hash_in)
+        out ++ "session-proof-sha " ++ block_sha ++ "\n"
 
     // D138 (wo_bundles.md "Imports"): the contract rows
     // of the manifest. The runtime bundle records every runtime symbol it

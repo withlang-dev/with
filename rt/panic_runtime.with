@@ -10,6 +10,152 @@ extern fn with_fiber_panic_capture(msg: *const u8, msg_len: i32) -> Unit
 @[link_name("_exit")]
 extern fn rt_libc_exit(code: i32) -> Never
 extern fn rt_backtrace_print()
+extern fn rt_unwind_get_ip(ctx: *mut u8) -> u64
+extern fn rt_unwind_get_region_start(ctx: *mut u8) -> u64
+extern fn rt_unwind_get_lsda(ctx: *mut u8) -> *const u8
+extern fn rt_unwind_set_gr(ctx: *mut u8, reg: i32, val: u64)
+extern fn rt_unwind_set_ip(ctx: *mut u8, ip: u64)
+
+// D285: optional session panic-entry hook. Zero in ordinary AOT binaries (no
+// change to AOT panic behavior); set by the session runtime so every panic
+// converges on the unified panic-entry guard before rendering or allocation.
+var g_session_panic_hook: i64 = 0
+var g_session_active_root_cookie: u64 = 0
+
+pub fn with_session_set_panic_hook(hook: i64) -> i64:
+    let prev = g_session_panic_hook
+    g_session_panic_hook = hook
+    prev
+
+pub fn with_session_set_root_cookie(cookie: u64) -> u64:
+    let prev = g_session_active_root_cookie
+    g_session_active_root_cookie = cookie
+    prev
+
+unsafe fn lsda_read_uleb128(start: i64) -> (u64, i64):
+    var p = start
+    var result: u64 = 0
+    var shift: u64 = 0
+    while true:
+        let b = *(p as *const u8)
+        p = p + 1
+        result = result | (((b & 0x7f) as u64) << shift)
+        if (b & 0x80) == 0: break
+        shift = shift + 7
+    (result, p)
+
+unsafe fn lsda_read_sleb128(start: i64) -> (i64, i64):
+    var p = start
+    var result: u64 = 0
+    var shift: u64 = 0
+    var b: u8 = 0
+    while true:
+        b = *(p as *const u8)
+        p = p + 1
+        result = result | (((b & 0x7f) as u64) << shift)
+        shift = shift + 7
+        if (b & 0x80) == 0: break
+    if shift < 64 and (b & 0x40) != 0:
+        result = result | ((0 as u64 - 1) << shift)
+    (result as i64, p)
+
+unsafe fn lsda_read_encoded(start: i64, enc: u8) -> (u64, i64):
+    if enc == 0xff: return (0, start)
+    var p = start
+    let fmt = enc & 0x0f
+    var val: u64 = 0
+    if fmt == 0x00 or fmt == 0x04 or fmt == 0x0c:
+        val = *(p as *const u64)
+        p = p + 8
+    else if fmt == 0x01:
+        let r = lsda_read_uleb128(p)
+        val = r.0
+        p = r.1
+    else if fmt == 0x02:
+        val = (*(p as *const u16)) as u64
+        p = p + 2
+    else if fmt == 0x03:
+        val = (*(p as *const u32)) as u64
+        p = p + 4
+    else if fmt == 0x09:
+        let r = lsda_read_sleb128(p)
+        val = r.0 as u64
+        p = r.1
+    else if fmt == 0x0a:
+        val = (*(p as *const i16)) as i64 as u64
+        p = p + 2
+    else if fmt == 0x0b:
+        val = (*(p as *const i32)) as i64 as u64
+        p = p + 4
+    let app = enc & 0x70
+    if app == 0x10 and val != 0:
+        val = (start as u64) + val
+    if (enc & 0x80) != 0 and val != 0:
+        val = *(val as *const u64)
+    (val, p)
+
+// D285 (§5.2): With-owned Itanium personality function. Filters strictly on
+// WITH_ITANIUM_EXN_CLASS ("WITHSESS" = 0x5749544853455353) and active root
+// cookie so foreign C++ exceptions are never caught by With session frames.
+pub fn with_session_personality_v0(version: i32, actions: i32, exn_class: u64, ue_header: *mut u8, ctx: *mut u8) -> i32:
+    if version != 1: return 3
+    if exn_class != 0x5749544853455353: return 8
+    unsafe:
+        let lsda = rt_unwind_get_lsda(ctx)
+        if lsda == null: return 8
+        let ip = rt_unwind_get_ip(ctx)
+        let func_start = rt_unwind_get_region_start(ctx)
+        let rel_ip = if ip > func_start: (ip - 1) - func_start else: 0
+        var p = lsda as i64
+        let lp_enc = *(p as *const u8)
+        p = p + 1
+        var lp_start = func_start
+        if lp_enc != 0xff:
+            let r = lsda_read_encoded(p, lp_enc)
+            lp_start = r.0
+            p = r.1
+        let ttype_enc = *(p as *const u8)
+        p = p + 1
+        if ttype_enc != 0xff:
+            let r = lsda_read_uleb128(p)
+            p = r.1
+        let cs_enc = *(p as *const u8)
+        p = p + 1
+        let cs_len_r = lsda_read_uleb128(p)
+        p = cs_len_r.1
+        let cs_end = p + (cs_len_r.0 as i64)
+        while p < cs_end:
+            let r0 = lsda_read_encoded(p, cs_enc)
+            let r1 = lsda_read_encoded(r0.1, cs_enc)
+            let r2 = lsda_read_encoded(r1.1, cs_enc)
+            let r3 = lsda_read_uleb128(r2.1)
+            p = r3.1
+            let cs_start = r0.0
+            let cs_len = r1.0
+            let cs_lpad = r2.0
+            let cs_action = r3.0
+            if rel_ip >= cs_start and rel_ip < cs_start + cs_len:
+                if cs_lpad == 0: return 8
+                let lpad_addr = lp_start + cs_lpad
+                if cs_action == 0:
+                    if (actions & 1) != 0: return 8
+                    rt_unwind_set_gr(ctx, 0, ue_header as u64)
+                    rt_unwind_set_gr(ctx, 1, 0)
+                    rt_unwind_set_ip(ctx, lpad_addr)
+                    return 7
+                if g_session_active_root_cookie != 0:
+                    let exn_cookie = *((ue_header as i64 + 32) as *const u64)
+                    if exn_cookie != g_session_active_root_cookie: return 8
+                if (actions & 1) != 0: return 6
+                rt_unwind_set_gr(ctx, 0, ue_header as u64)
+                rt_unwind_set_gr(ctx, 1, 1)
+                rt_unwind_set_ip(ctx, lpad_addr)
+                return 7
+    8
+
+pub fn with_session_personality_addr() -> u64:
+    let f: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = with_session_personality_v0
+    f as u64
 
 pub fn str_data(s: &str) -> *const u8:
     unsafe *(s as *const str as *const *const u8)
@@ -28,6 +174,11 @@ pub fn with_panic(msg: str, file: str, line: i32) -> Never:
     with_panic_ref(msg, file, line)
 
 pub fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never:
+    if g_session_panic_hook != 0:
+        unsafe:
+            let hook_fn: extern "C" fn(*const u8, i64, *const u8, i64, i32) -> Unit = *(&g_session_panic_hook as *const i64 as *const extern "C" fn(*const u8, i64, *const u8, i64, i32) -> Unit)
+            hook_fn(str_data(msg), rt_str_len(msg), str_data(file), rt_str_len(file), line)
+        rt_libc_exit(134)
     let rendered = panic_render(msg, file, line)
     if with_fiber_in_fiber() != 0:
         with_fiber_panic_capture(str_data(rendered), rt_str_len(rendered) as i32)

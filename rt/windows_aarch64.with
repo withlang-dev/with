@@ -2552,6 +2552,40 @@ pub fn with_net_close(sock: i32) -> i32:
 // it, so the runtime-domain-audit lane records each call's effect by its C
 // symbol instead (build/compiler.with comp_process_state_alterers; spec
 // §16.2b.14, D76).
+// ── D285 session unwind & entryless-PE loader primitives (Windows SEH) ──────
+extern fn RaiseException(code: u32, flags: u32, nargs: u32, args: *const u64)
+extern fn LoadLibraryExW(path: *const u16, reserved: i64, flags: u32) -> i64
+extern fn GetProcAddress(handle: i64, name: *const u8) -> u64
+extern fn FreeLibrary(handle: i64) -> i32
+extern fn RtlLookupFunctionEntry(pc: u64, image_base: *mut u64, history: *mut u8) -> *mut u8
+
+pub fn rt_unwind_raise(exn: *mut u8) -> i32: -1
+pub fn rt_unwind_delete(exn: *mut u8): ()
+pub fn rt_unwind_resume_addr() -> u64: 0
+pub fn rt_unwind_get_ip(ctx: *mut u8) -> u64: 0
+pub fn rt_unwind_get_region_start(ctx: *mut u8) -> u64: 0
+pub fn rt_unwind_get_lsda(ctx: *mut u8) -> *const u8: null
+pub fn rt_unwind_set_gr(ctx: *mut u8, reg: i32, val: u64): ()
+pub fn rt_unwind_set_ip(ctx: *mut u8, ip: u64): ()
+pub fn rt_win_raise_exception(code: u32, flags: u32, nargs: u32, args: *const u64):
+    RaiseException(code, flags, nargs, args)
+pub fn rt_win_load_dll_restricted(path_utf8: *const u8, path_len: i64) -> u64:
+    var wbuf: [1024]u16 = [0; 1024]
+    let wlen = win_utf8_to_utf16(path_utf8, path_len, &raw mut wbuf[0], 1024)
+    if wlen <= 0: return 0
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+    LoadLibraryExW(&raw const wbuf[0], 0, 0x00000900 as u32) as u64
+pub fn rt_win_get_proc(handle: u64, sym_cstr: *const u8) -> u64:
+    if handle == 0: return 0
+    GetProcAddress(handle as i64, sym_cstr)
+pub fn rt_win_free_dll(handle: u64) -> i32:
+    if handle == 0: return 0
+    FreeLibrary(handle as i64)
+pub fn rt_win_has_unwind_entry(pc: u64) -> i32:
+    var img_base: u64 = 0
+    let entry = RtlLookupFunctionEntry(pc, &raw mut img_base, null)
+    (entry != null) as i32
+
 contract win32:
     domain errno thread
     domain environ process written by any
@@ -2717,3 +2751,23 @@ contract win32:
     fn setsockopt
     fn getaddrinfo
     fn freeaddrinfo
+    // Win32 RaiseException (errhandlingapi.h): raises a structured exception on the calling thread; preserves environ and locale.
+    fn RaiseException
+        preserves domain environ
+        preserves domain locale
+    // Win32 LoadLibraryExW (libloaderapi.h): loads an entryless PE image with restricted search flags; preserves environ and locale.
+    fn LoadLibraryExW
+        preserves domain environ
+        preserves domain locale
+    // Win32 GetProcAddress (libloaderapi.h): resolves an exported symbol from a loaded DLL; preserves environ and locale.
+    fn GetProcAddress
+        preserves domain environ
+        preserves domain locale
+    // Win32 FreeLibrary (libloaderapi.h): unloads a quiescent entryless PE image; preserves environ and locale.
+    fn FreeLibrary
+        preserves domain environ
+        preserves domain locale
+    // Win32 RtlLookupFunctionEntry (winnt.h): queries registered .pdata unwind table for a PC; preserves environ and locale.
+    fn RtlLookupFunctionEntry
+        preserves domain environ
+        preserves domain locale

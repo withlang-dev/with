@@ -713,6 +713,9 @@ impl Codegen:
         let d1 = body.term_data1(bb)
         let d2 = body.term_data2(bb)
         let d3 = body.term_data3(bb)
+        let utgt = body.bb_unwind_target_at(bb)
+        if utgt >= 0:
+            mir_add_successor(body, stack, visited, utgt)
         if kind == TermKind.TK_GOTO:
             mir_add_successor(body, stack, visited, d0)
             return
@@ -764,6 +767,8 @@ impl Codegen:
                 let count = body.switch_table_counts[d1]
                 for ti in 0..count: out.push(body.switch_table_targets[(start + ti)])
             out.push(d2)
+        let utgt = body.bb_unwind_target_at(bb)
+        if utgt >= 0: out.push(utgt)
         out
 
     // The order blocks are emitted in: reverse postorder over the reachable
@@ -13886,7 +13891,64 @@ impl Codegen:
             wl_build_br(builder, target_bb)
             return true
 
+        if tk == TermKind.TK_RESUME:
+            if target_spec_os() == "Windows":
+                wl_build_cleanup_ret(builder, mir_cur_eh_pad_val, 0)
+            else:
+                let exn_val = if mir_eh_pad_slot != 0 and mir_eh_pad_ty != 0: wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot) else: mir_cur_eh_pad_val
+                wl_build_resume(builder, exn_val)
+            return true
+
         false
+
+    mut fn mir_eh_personality_fn() -> i64:
+        let pname = if target_spec_os() == "Windows": "__C_specific_handler" else: "with_session_personality_v0"
+        var pfn = wl_get_named_function(llmod, pname)
+        if pfn == 0:
+            let pty = wl_function_type(wl_i32_type(context), 0, 0, 1)
+            pfn = wl_add_function(llmod, pname, pty)
+        pfn
+
+    fn mir_bb_is_eh_pad(body: &MirBody, bb: i32) -> bool:
+        if body.bb_is_cleanup[bb] == 0: return false
+        var bi: i32 = 0
+        while bi < body.block_count():
+            if body.bb_unwind_target_at(bi) == bb: return true
+            bi = bi + 1
+        false
+
+    mut fn mir_eh_enter_block(body: &MirBody, bb: i32) -> (i64, i64):
+        var prev_unwind: i64 = 0
+        var prev_funclet: i64 = 0
+        mir_cur_eh_pad_val = 0
+        if mir_bb_is_eh_pad(body, bb):
+            let pfn = mir_eh_personality_fn()
+            wl_set_personality_fn(current_function, pfn)
+            if target_spec_os() == "Windows":
+                let none_tok = wl_const_null(wl_token_type(context))
+                let pad = wl_build_cleanup_pad(builder, none_tok, 0, 0)
+                mir_cur_eh_pad_val = pad
+                prev_funclet = wl_set_active_funclet_pad(pad)
+            else:
+                var fields: [2]i64 = [wl_ptr_type(context), wl_i32_type(context)]
+                let lp_ty = wl_struct_type(context, (&raw mut fields) as i64, 2, 0)
+                let lp = wl_build_landing_pad(builder, lp_ty, pfn, 0)
+                wl_set_cleanup(lp, 1)
+                mir_cur_eh_pad_val = lp
+                mir_eh_pad_ty = lp_ty
+                if mir_eh_pad_slot == 0:
+                    mir_eh_pad_slot = create_entry_alloca(lp_ty)
+                wl_build_store(builder, lp, mir_eh_pad_slot)
+        let utgt = body.bb_unwind_target_at(bb)
+        if utgt >= 0 and utgt < mir_bb_values.len():
+            let pfn = mir_eh_personality_fn()
+            wl_set_personality_fn(current_function, pfn)
+            prev_unwind = wl_set_active_unwind_bb(mir_bb_values[utgt])
+        (prev_unwind, prev_funclet)
+
+    mut fn mir_eh_leave_block(saved: (i64, i64)):
+        wl_set_active_unwind_bb(saved.0)
+        wl_set_active_funclet_pad(saved.1)
 
     // #2006 (No Silent Fallbacks): a MIR statement or terminator codegen
     // could not emit is a compiler BUG, never a placeholder. Post-Sema MIR is
@@ -13913,17 +13975,21 @@ impl Codegen:
     // For the synthesized bodies (default trait methods, global
     // initializers, async blocks), which carry no debug scope of their own.
     mut fn mir_emit_block_or_report(body: &MirBody, bb: i32, fn_name: &str, loc_node: i32) -> bool:
+        let eh_saved = mir_eh_enter_block(body, bb)
         let stmt_start = body.bb_stmt_starts[bb]
         for si in 0..body.bb_stmt_counts[bb]:
             let stmt_id = stmt_start + si
             if not mir_emit_stmt(body, stmt_id):
+                mir_eh_leave_block(eh_saved)
                 mir_emit_failed(f"statement {stmt_id} in bb{bb}", fn_name, loc_node, body.stmt_spans[stmt_id])
                 return false
         let term_bb = wl_get_insert_block(builder)
         if term_bb != 0 and wl_get_bb_terminator(term_bb) == 0:
             if not mir_emit_term(body, bb):
+                mir_eh_leave_block(eh_saved)
                 mir_emit_failed(f"the terminator of bb{bb}", fn_name, loc_node, body.bb_term_spans[bb])
                 return false
+        mir_eh_leave_block(eh_saved)
         true
 
     fn mir_cleanup_dump_enabled(name_str: &str) -> bool:
@@ -14319,6 +14385,7 @@ impl Codegen:
             let stmt_start = body.bb_stmt_starts[bb]
             let stmt_count = body.bb_stmt_counts[bb]
             debug_enter_mir_block(body, bb, saved_fn_scope)
+            let eh_saved = mir_eh_enter_block(body, bb)
             for si in 0..stmt_count:
                 let stmt_id = stmt_start + si
                 let stmt_span = body.stmt_spans[stmt_id]
@@ -14357,8 +14424,12 @@ impl Codegen:
                     with_eprint(f"[mir-cg] fn={name_str} bb={bb} term_ok={ok as i32}")
                 if not ok:
                     mir_emit_failed(f"the terminator of bb{bb}", name_str, fn_node, term_span)
+            mir_eh_leave_block(eh_saved)
 
         di_current_scope = saved_fn_scope
+        mir_eh_pad_slot = 0
+        mir_eh_pad_ty = 0
+        mir_cur_eh_pad_val = 0
         mir_terminate_default_unreachable()
         debug_declare_mir_locals(body, function, 1, param_count)
         run_mir_cleanup_passes(function, name_str)

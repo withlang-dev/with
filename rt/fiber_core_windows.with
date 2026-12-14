@@ -52,7 +52,7 @@ let FIBER_STATE_SUSPENDED: i32 = 2
 let FIBER_STATE_DONE: i32 = 3
 
 let FIBER_CTX_SIZE: i64 = 328
-let FIBER_SIZE: i64 = 456
+let FIBER_SIZE: i64 = 464
 let FIBER_OFF_STATE: i64 = 328
 let FIBER_OFF_STACK: i64 = 336
 let FIBER_OFF_STACK_SIZE: i64 = 344
@@ -72,6 +72,7 @@ let FIBER_OFF_PANIC_MSG_LEN: i64 = 432
 let FIBER_OFF_OWNER_WORKER: i64 = 436
 let FIBER_OFF_COMPLETION_SEQUENCE: i64 = 440
 let FIBER_OFF_WAKE_AT: i64 = 448
+let FIBER_OFF_SESSION_CTX: i64 = 456
 let FIBER_SLEEP_SLICE_NS: i64 = 2000000
 
 let MAP_FAILED: i64 = -1
@@ -910,6 +911,25 @@ fn fiber_wake_at(f: i64) -> i64:
 
 fn fiber_set_wake_at(f: i64, value: i64):
     store_i64(f, FIBER_OFF_WAKE_AT, value)
+
+var main_session_ctx: i64 = 0
+
+pub fn with_fiber_session_ctx_get() -> i64:
+    let worker = current_worker_index()
+    let current = worker_current_fibers[worker]
+    if current != 0: return load_i64(current, FIBER_OFF_SESSION_CTX)
+    main_session_ctx
+
+pub fn with_fiber_session_ctx_set(ctx: i64) -> i64:
+    let worker = current_worker_index()
+    let current = worker_current_fibers[worker]
+    if current != 0:
+        let prev = load_i64(current, FIBER_OFF_SESSION_CTX)
+        store_i64(current, FIBER_OFF_SESSION_CTX, ctx)
+        return prev
+    let prev = main_session_ctx
+    main_session_ctx = ctx
+    prev
 
 // The earliest wake time among the queued fibers and `own`, or 0 when a
 // queued fiber is not asleep. Caller holds the scheduler lock.

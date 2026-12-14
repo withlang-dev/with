@@ -21,6 +21,7 @@ let LLVM_CodeGenLevelLess: i32 = 1
 let LLVM_CodeGenLevelDefault: i32 = 2
 let LLVM_CodeGenLevelAggressive: i32 = 3
 let LLVM_RelocDefault: i32 = 0
+let LLVM_RelocPIC: i32 = 2
 let LLVM_CodeModelDefault: i32 = 0
 let LLVM_VoidTypeKind: i32 = 0
 let LLVM_FloatTypeKind: i32 = 2
@@ -612,7 +613,7 @@ fn llvm_object_triple(default_triple: *mut u8) -> *const u8:
         return c"aarch64-pc-windows-msvc".ptr as *const u8
     default_triple as *const u8
 
-fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
+fn wl_init_target_machine_mode(mod_ref: i64, level: i32, reloc_mode: i32) -> i64:
     unsafe:
         let default_triple = LLVMGetDefaultTargetTriple()
         let triple = llvm_object_triple(default_triple)
@@ -629,7 +630,7 @@ fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
             return 0
         let tm = LLVMCreateTargetMachine(target, triple,
             c"generic".ptr, c"".ptr,
-            codegen_level(level), LLVM_RelocDefault, LLVM_CodeModelDefault)
+            codegen_level(level), reloc_mode, LLVM_CodeModelDefault)
         if tm as i64 == 0:
             let msg = "LLVM target machine creation failed\n"
             rt_write(2, msg as *const u8, 36)
@@ -641,6 +642,14 @@ fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
         LLVMDisposeTargetData(layout)
         LLVMDisposeMessage(default_triple)
         tm as i64
+
+fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
+    wl_init_target_machine_mode(mod_ref, level, LLVM_RelocDefault)
+
+// D285: ORC JIT objects require PIC relocations so ELF x86_64 .eh_frame
+// uses PC-relative fixups valid at any 64-bit JITLink mmap address.
+fn wl_init_jit_target_machine(mod_ref: i64, level: i32) -> i64:
+    wl_init_target_machine_mode(mod_ref, level, LLVM_RelocPIC)
 
 fn wl_dispose_target_machine(tm: i64): unsafe { LLVMDisposeTargetMachine(tm as *mut u8) }
 
@@ -1354,6 +1363,28 @@ fn wl_build_insert_value(b: i64, agg: i64, val: i64, idx: isize) -> i64:
 // value, `undef`, `poison` or the null pointer constant. LLVM's verifier
 // accepts `call undef(…)`, and one reached a binary when a default method
 // was skipped (the vtable slot was empty too).
+extern fn LLVMGetIntrinsicID(fn_val: *mut u8) -> u32
+extern fn LLVMGetTypeContext(ty: *mut u8) -> *mut u8
+extern fn LLVMSearchForAddressOfSymbol(sym_name: *const u8) -> *mut u8
+
+fn wl_search_symbol(name: &str) -> u64:
+    let cs = to_cstr(name)
+    let p = unsafe { LLVMSearchForAddressOfSymbol(cs) }
+    p as u64
+
+var g_wl_active_unwind_bb: i64 = 0
+var g_wl_active_funclet_pad: i64 = 0
+
+fn wl_set_active_unwind_bb(bb: i64) -> i64:
+    let prev = g_wl_active_unwind_bb
+    g_wl_active_unwind_bb = bb
+    prev
+
+fn wl_set_active_funclet_pad(pad: i64) -> i64:
+    let prev = g_wl_active_funclet_pad
+    g_wl_active_funclet_pad = pad
+    prev
+
 fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> i64:
     unsafe:
         let target_kind = if fn_val == 0: LLVM_UndefValueValueKind else: LLVMGetValueKind(fn_val as *mut u8)
@@ -1363,8 +1394,37 @@ fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> 
             // 0xC0000409 on Windows, and the test of this line reads 134.
             with_exit(134)
         let args = if cnt > 0: args_ptr as *const *mut u8 else: 0 as *const *mut u8
-        let call = LLVMBuildCall2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args, cnt as u32, empty_cstr())
-        if LLVMIsAFunction(fn_val as *mut u8) != null:
+        let is_fn = LLVMIsAFunction(fn_val as *mut u8) != null
+        let is_intrinsic = is_fn and LLVMGetIntrinsicID(fn_val as *mut u8) != 0
+        let cur_bb = LLVMGetInsertBlock(b as *mut u8)
+        let cur_fn = LLVMGetBasicBlockParent(cur_bb)
+        let unwind_ok = g_wl_active_unwind_bb != 0 and not is_intrinsic and LLVMGetBasicBlockParent(g_wl_active_unwind_bb as *mut u8) == cur_fn
+        if unwind_ok:
+            let ctx = LLVMGetTypeContext(fn_ty as *mut u8)
+            let cont_bb = LLVMAppendBasicBlockInContext(ctx, cur_fn, c"inv.ok".ptr as *const u8)
+            let inv = if g_wl_active_funclet_pad != 0:
+                var pad_ptr = g_wl_active_funclet_pad as *mut u8
+                let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
+                var bundle_ptr = bundle
+                let r = LLVMBuildInvokeWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, cont_bb, g_wl_active_unwind_bb as *mut u8, &raw mut bundle_ptr, 1 as u32, empty_cstr())
+                LLVMDisposeOperandBundle(bundle)
+                r
+            else:
+                LLVMBuildInvoke2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, cont_bb, g_wl_active_unwind_bb as *mut u8, empty_cstr())
+            if is_fn:
+                LLVMSetInstructionCallConv(inv, LLVMGetFunctionCallConv(fn_val as *mut u8))
+            LLVMPositionBuilderAtEnd(b as *mut u8, cont_bb)
+            return inv as i64
+        let call = if g_wl_active_funclet_pad != 0 and not is_intrinsic:
+            var pad_ptr = g_wl_active_funclet_pad as *mut u8
+            let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
+            var bundle_ptr = bundle
+            let r = LLVMBuildCallWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, &raw mut bundle_ptr, 1 as u32, empty_cstr())
+            LLVMDisposeOperandBundle(bundle)
+            r
+        else:
+            LLVMBuildCall2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args, cnt as u32, empty_cstr())
+        if is_fn:
             LLVMSetInstructionCallConv(call, LLVMGetFunctionCallConv(fn_val as *mut u8))
         call as i64
 
@@ -2052,3 +2112,345 @@ fn wl_compile_ir_to_object(source_path: &str, output_path: &str) -> i32:
         LLVMDisposeModule(m)
         LLVMContextDispose(ctx)
         rc
+
+
+// ── D285: Checked emission, EH IR builders, and LLVM ORC v2 C API ───────────
+
+let LLVM_OrcLookupKindStatic: i32 = 0
+let LLVM_OrcLookupKindDLSym: i32 = 1
+let LLVM_OrcJITDylibLookupFlagsMatchExportedSymbolsOnly: i32 = 0
+let LLVM_OrcJITDylibLookupFlagsMatchAllSymbols: i32 = 1
+let LLVM_OrcSymbolLookupFlagsRequiredSymbol: i32 = 0
+let LLVM_OrcSymbolLookupFlagsWeaklyReferencedSymbol: i32 = 1
+let LLVM_JITSymbolGenericFlagsNone: u8 = 0
+let LLVM_JITSymbolGenericFlagsExported: u8 = 1
+let LLVM_JITSymbolGenericFlagsWeak: u8 = 2
+let LLVM_JITSymbolGenericFlagsCallable: u8 = 4
+let LLVM_JITSymbolGenericFlagsMaterializationSideEffectsOnly: u8 = 8
+
+extern fn LLVMConsumeError(err: *mut u8)
+extern fn LLVMTargetMachineEmitToMemoryBuffer(tm: *mut u8, m: *mut u8, codegen: i32, err_msg: *mut *mut u8, out_buf: *mut *mut u8) -> i32
+extern fn LLVMCreateMemoryBufferWithMemoryRangeCopy(data: *const u8, len: u64, name: *const u8) -> *mut u8
+extern fn LLVMTokenTypeInContext(c: *mut u8) -> *mut u8
+extern fn LLVMSetPersonalityFn(fn_val: *mut u8, pers_fn: *mut u8)
+extern fn LLVMBuildInvoke2(b: *mut u8, ty: *mut u8, fn_val: *mut u8, args: *mut *mut u8, num_args: u32, then_bb: *mut u8, catch_bb: *mut u8, name: *const u8) -> *mut u8
+extern fn LLVMBuildInvokeWithOperandBundles(b: *mut u8, ty: *mut u8, fn_val: *mut u8, args: *mut *mut u8, num_args: u32, then_bb: *mut u8, catch_bb: *mut u8, bundles: *mut *mut u8, num_bundles: u32, name: *const u8) -> *mut u8
+extern fn LLVMBuildCallWithOperandBundles(b: *mut u8, ty: *mut u8, fn_val: *mut u8, args: *mut *mut u8, num_args: u32, bundles: *mut *mut u8, num_bundles: u32, name: *const u8) -> *mut u8
+extern fn LLVMBuildLandingPad(b: *mut u8, ty: *mut u8, pers_fn: *mut u8, num_clauses: u32, name: *const u8) -> *mut u8
+extern fn LLVMSetCleanup(lpi: *mut u8, val: i32)
+extern fn LLVMAddClause(lpi: *mut u8, clause_val: *mut u8)
+extern fn LLVMBuildResume(b: *mut u8, exn: *mut u8) -> *mut u8
+extern fn LLVMBuildCleanupPad(b: *mut u8, parent_pad: *mut u8, args: *mut *mut u8, num_args: u32, name: *const u8) -> *mut u8
+extern fn LLVMBuildCleanupRet(b: *mut u8, catch_pad: *mut u8, bb: *mut u8) -> *mut u8
+extern fn LLVMBuildCatchSwitch(b: *mut u8, parent_pad: *mut u8, unwind_bb: *mut u8, num_handlers: u32, name: *const u8) -> *mut u8
+extern fn LLVMAddHandler(catch_switch: *mut u8, dest: *mut u8)
+extern fn LLVMBuildCatchPad(b: *mut u8, parent_pad: *mut u8, args: *mut *mut u8, num_args: u32, name: *const u8) -> *mut u8
+extern fn LLVMBuildCatchRet(b: *mut u8, catch_pad: *mut u8, bb: *mut u8) -> *mut u8
+extern fn LLVMCreateOperandBundle(tag: *const u8, tag_len: u64, args: *mut *mut u8, num_args: u32) -> *mut u8
+extern fn LLVMDisposeOperandBundle(bundle: *mut u8)
+
+// LLVM ORC v2 C API
+extern fn LLVMOrcCreateLLJITBuilder() -> *mut u8
+extern fn LLVMOrcDisposeLLJITBuilder(builder: *mut u8)
+extern fn LLVMOrcLLJITBuilderSetJITTargetMachineBuilder(builder: *mut u8, jtmb: *mut u8)
+extern fn LLVMOrcLLJITBuilderSetObjectLinkingLayerCreator(builder: *mut u8, f: *const u8, ctx: *mut u8)
+extern fn LLVMOrcCreateLLJIT(result: *mut *mut u8, builder: *mut u8) -> *mut u8
+extern fn LLVMOrcDisposeLLJIT(j: *mut u8) -> *mut u8
+extern fn LLVMOrcLLJITGetExecutionSession(j: *mut u8) -> *mut u8
+extern fn LLVMOrcLLJITGetMainJITDylib(j: *mut u8) -> *mut u8
+extern fn LLVMOrcLLJITGetTripleString(j: *mut u8) -> *const u8
+extern fn LLVMOrcLLJITGetGlobalPrefix(j: *mut u8) -> u8
+extern fn LLVMOrcLLJITMangleAndIntern(j: *mut u8, unmangled_name: *const u8) -> *mut u8
+extern fn LLVMOrcLLJITAddObjectFile(j: *mut u8, jd: *mut u8, obj_buf: *mut u8) -> *mut u8
+extern fn LLVMOrcLLJITAddObjectFileWithRT(j: *mut u8, rt: *mut u8, obj_buf: *mut u8) -> *mut u8
+extern fn LLVMOrcLLJITLookup(j: *mut u8, result: *mut u64, name: *const u8) -> *mut u8
+extern fn LLVMOrcCreateObjectLinkingLayerWithInProcessMemoryManager(result: *mut *mut u8, es: *mut u8) -> *mut u8
+extern fn LLVMOrcExecutionSessionCreateBareJITDylib(es: *mut u8, name: *const u8) -> *mut u8
+extern fn LLVMOrcExecutionSessionIntern(es: *mut u8, name: *const u8) -> *mut u8
+extern fn LLVMOrcReleaseSymbolStringPoolEntry(s: *mut u8)
+extern fn LLVMOrcRetainSymbolStringPoolEntry(s: *mut u8)
+extern fn LLVMOrcSymbolStringPoolEntryStr(s: *mut u8) -> *const u8
+extern fn LLVMOrcJITDylibCreateResourceTracker(jd: *mut u8) -> *mut u8
+extern fn LLVMOrcJITDylibGetDefaultResourceTracker(jd: *mut u8) -> *mut u8
+extern fn LLVMOrcReleaseResourceTracker(rt: *mut u8)
+extern fn LLVMOrcResourceTrackerRemove(rt: *mut u8) -> *mut u8
+extern fn LLVMOrcResourceTrackerTransferTo(src_rt: *mut u8, dst_rt: *mut u8)
+extern fn LLVMOrcJITDylibClear(jd: *mut u8) -> *mut u8
+extern fn LLVMOrcJITDylibDefine(jd: *mut u8, mu: *mut u8) -> *mut u8
+extern fn LLVMOrcAbsoluteSymbols(syms: *mut u8, num_pairs: u64) -> *mut u8
+extern fn LLVMOrcExecutionSessionLookup(es: *mut u8, k: i32, search_order: *mut u8, search_order_size: u64, symbols: *mut u8, symbols_size: u64, handle_result: *const u8, ctx: *mut u8)
+extern fn LLVMOrcCreateCustomMaterializationUnit(name: *const u8, ctx: *mut u8, syms: *mut u8, num_syms: u64, init_sym: *mut u8, materialize: *const u8, discard: *const u8, destroy: *const u8) -> *mut u8
+extern fn LLVMOrcDisposeMaterializationUnit(mu: *mut u8)
+extern fn LLVMOrcDisposeMaterializationResponsibility(mr: *mut u8)
+extern fn LLVMOrcMaterializationResponsibilityNotifyResolved(mr: *mut u8, syms: *mut u8, num_pairs: u64) -> *mut u8
+extern fn LLVMOrcMaterializationResponsibilityNotifyEmitted(mr: *mut u8, sym_dep_groups: *mut u8, num_groups: u64) -> *mut u8
+extern fn LLVMOrcMaterializationResponsibilityFailMaterialization(mr: *mut u8)
+extern fn LLVMOrcJITTargetMachineBuilderDetectHost(result: *mut *mut u8) -> *mut u8
+extern fn LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine(tm: *mut u8) -> *mut u8
+extern fn LLVMOrcDisposeJITTargetMachineBuilder(jtmb: *mut u8)
+extern fn LLVMOrcExecutionSessionSetErrorReporter(es: *mut u8, report_fn: *const u8, ctx: *mut u8)
+
+fn wl_llvm_error_message(err: i64) -> str:
+    if err == 0: return ""
+    unsafe:
+        let msg = LLVMGetErrorMessage(err as *mut u8)
+        if msg as i64 == 0: return "unknown LLVM error"
+        let out = with_str_from_cstr(msg as *const c_char)
+        LLVMDisposeErrorMessage(msg)
+        out
+
+fn wl_llvm_consume_error(err: i64):
+    if err != 0: unsafe { LLVMConsumeError(err as *mut u8) }
+
+fn wl_verify_module_checked(m: i64) -> str:
+    unsafe:
+        var err = 0 as *mut u8
+        let rc = LLVMVerifyModule(m as *mut u8, LLVM_ReturnStatusAction, &raw mut err)
+        var out = ""
+        if err as i64 != 0:
+            if rc != 0: out = with_str_from_cstr(err as *const c_char)
+            LLVMDisposeMessage(err)
+        if rc != 0 and bridge_len(out) == 0: return "LLVM module verification failed"
+        out
+
+fn wl_optimize_checked(m: i64, tm: i64, level: i32) -> str:
+    unsafe:
+        llvm_wasm_disable_lp64_libc_builtins(m as *mut u8)
+        llvm_windows_enable_uwtable(m as *mut u8)
+        let passes = if level == 0: "default<O0>"
+            else if level == 1: "default<O1>"
+            else if level == 3: "default<O3>"
+            else: "default<O2>"
+        let opts = LLVMCreatePassBuilderOptions()
+        let err = LLVMRunPasses(m as *mut u8, to_cstr(passes), tm as *mut u8, opts)
+        LLVMDisposePassBuilderOptions(opts)
+        wl_llvm_error_message(err as i64)
+
+fn wl_emit_object_to_memory(tm: i64, m: i64) -> (i64, str):
+    if tm == 0: return (0, "LLVM emit error: null target machine")
+    if m == 0: return (0, "LLVM emit error: null module")
+    unsafe:
+        var err = 0 as *mut u8
+        var buf = 0 as *mut u8
+        llvm_section_per_function(m as *mut u8)
+        let rc = LLVMTargetMachineEmitToMemoryBuffer(tm as *mut u8, m as *mut u8, LLVM_ObjectFile, &raw mut err, &raw mut buf)
+        if rc != 0:
+            var out = "LLVM emit error"
+            if err as i64 != 0:
+                out = with_str_from_cstr(err as *const c_char)
+                LLVMDisposeMessage(err)
+            return (0, out)
+        if err as i64 != 0: LLVMDisposeMessage(err)
+        (buf as i64, "")
+
+fn wl_mem_buf_start(buf: i64) -> i64:
+    if buf == 0: return 0
+    unsafe { LLVMGetBufferStart(buf as *mut u8) as i64 }
+
+fn wl_mem_buf_size(buf: i64) -> i64:
+    if buf == 0: return 0
+    unsafe { LLVMGetBufferSize(buf as *mut u8) as i64 }
+
+fn wl_mem_buf_copy_from_bytes(data: i64, len: i64, name: &str) -> i64:
+    unsafe { LLVMCreateMemoryBufferWithMemoryRangeCopy(data as *const u8, len as u64, to_cstr(name)) as i64 }
+
+fn wl_mem_buf_dispose(buf: i64):
+    if buf != 0: unsafe { LLVMDisposeMemoryBuffer(buf as *mut u8) }
+
+// ── EH IR builders ──────────────────────────────────────────────
+
+fn wl_token_type(c: i64) -> i64: unsafe { LLVMTokenTypeInContext(c as *mut u8) as i64 }
+
+fn wl_set_personality_fn(fn_val: i64, pers_fn: i64):
+    unsafe { LLVMSetPersonalityFn(fn_val as *mut u8, pers_fn as *mut u8) }
+
+fn wl_build_invoke(b: i64, fn_ty: i64, fn_val: i64, args: i64, num_args: i32, then_bb: i64, catch_bb: i64) -> i64:
+    unsafe { LLVMBuildInvoke2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, num_args as u32, then_bb as *mut u8, catch_bb as *mut u8, empty_cstr()) as i64 }
+
+fn wl_create_operand_bundle(tag: &str, args: i64, num_args: i32) -> i64:
+    unsafe { LLVMCreateOperandBundle(to_cstr(tag), bridge_len(tag) as u64, args as *mut *mut u8, num_args as u32) as i64 }
+
+fn wl_dispose_operand_bundle(bundle: i64):
+    if bundle != 0: unsafe { LLVMDisposeOperandBundle(bundle as *mut u8) }
+
+fn wl_build_invoke_with_funclet(b: i64, fn_ty: i64, fn_val: i64, args: i64, num_args: i32, then_bb: i64, catch_bb: i64, funclet_pad: i64) -> i64:
+    if funclet_pad == 0: return wl_build_invoke(b, fn_ty, fn_val, args, num_args, then_bb, catch_bb)
+    unsafe:
+        var pad_ptr = funclet_pad as *mut u8
+        let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
+        var bundle_ptr = bundle
+        let res = LLVMBuildInvokeWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, num_args as u32, then_bb as *mut u8, catch_bb as *mut u8, &raw mut bundle_ptr, 1 as u32, empty_cstr())
+        LLVMDisposeOperandBundle(bundle)
+        res as i64
+
+fn wl_build_call_with_funclet(b: i64, fn_ty: i64, fn_val: i64, args: i64, num_args: i32, funclet_pad: i64) -> i64:
+    if funclet_pad == 0: return wl_build_call(b, fn_ty, fn_val, args, num_args)
+    unsafe:
+        var pad_ptr = funclet_pad as *mut u8
+        let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
+        var bundle_ptr = bundle
+        let res = LLVMBuildCallWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, num_args as u32, &raw mut bundle_ptr, 1 as u32, empty_cstr())
+        LLVMDisposeOperandBundle(bundle)
+        res as i64
+
+fn wl_build_landing_pad(b: i64, ty: i64, pers_fn: i64, num_clauses: i32) -> i64:
+    unsafe { LLVMBuildLandingPad(b as *mut u8, ty as *mut u8, pers_fn as *mut u8, num_clauses as u32, empty_cstr()) as i64 }
+
+fn wl_set_cleanup(lpi: i64, val: i32):
+    unsafe { LLVMSetCleanup(lpi as *mut u8, val) }
+
+fn wl_add_clause(lpi: i64, clause_val: i64):
+    unsafe { LLVMAddClause(lpi as *mut u8, clause_val as *mut u8) }
+
+fn wl_build_resume(b: i64, exn: i64) -> i64:
+    unsafe { LLVMBuildResume(b as *mut u8, exn as *mut u8) as i64 }
+
+fn wl_build_cleanup_pad(b: i64, parent_pad: i64, args: i64, num_args: i32) -> i64:
+    unsafe { LLVMBuildCleanupPad(b as *mut u8, parent_pad as *mut u8, args as *mut *mut u8, num_args as u32, empty_cstr()) as i64 }
+
+fn wl_build_cleanup_ret(b: i64, catch_pad: i64, bb: i64) -> i64:
+    unsafe { LLVMBuildCleanupRet(b as *mut u8, catch_pad as *mut u8, bb as *mut u8) as i64 }
+
+fn wl_build_catch_switch(b: i64, parent_pad: i64, unwind_bb: i64, num_handlers: i32) -> i64:
+    unsafe { LLVMBuildCatchSwitch(b as *mut u8, parent_pad as *mut u8, unwind_bb as *mut u8, num_handlers as u32, empty_cstr()) as i64 }
+
+fn wl_add_handler(catch_switch: i64, dest: i64):
+    unsafe { LLVMAddHandler(catch_switch as *mut u8, dest as *mut u8) }
+
+fn wl_build_catch_pad(b: i64, parent_pad: i64, args: i64, num_args: i32) -> i64:
+    unsafe { LLVMBuildCatchPad(b as *mut u8, parent_pad as *mut u8, args as *mut *mut u8, num_args as u32, empty_cstr()) as i64 }
+
+fn wl_build_catch_ret(b: i64, catch_pad: i64, bb: i64) -> i64:
+    unsafe { LLVMBuildCatchRet(b as *mut u8, catch_pad as *mut u8, bb as *mut u8) as i64 }
+
+// ── LLVM ORC v2 wrappers ────────────────────────────────────────
+
+fn wl_orc_create_lljit_builder() -> i64: unsafe { LLVMOrcCreateLLJITBuilder() as i64 }
+fn wl_orc_dispose_lljit_builder(builder: i64):
+    if builder != 0: unsafe { LLVMOrcDisposeLLJITBuilder(builder as *mut u8) }
+
+fn wl_orc_lljit_builder_set_jtmb(builder: i64, jtmb: i64):
+    unsafe { LLVMOrcLLJITBuilderSetJITTargetMachineBuilder(builder as *mut u8, jtmb as *mut u8) }
+
+fn wl_orc_lljit_builder_set_object_linking_layer_creator(builder: i64, creator_fn: i64, ctx: i64):
+    unsafe { LLVMOrcLLJITBuilderSetObjectLinkingLayerCreator(builder as *mut u8, creator_fn as *const u8, ctx as *mut u8) }
+
+fn wl_orc_create_lljit(builder: i64) -> (i64, str):
+    unsafe:
+        var j = 0 as *mut u8
+        let err = LLVMOrcCreateLLJIT(&raw mut j, builder as *mut u8)
+        if err as i64 != 0: return (0, wl_llvm_error_message(err as i64))
+        (j as i64, "")
+
+fn wl_orc_dispose_lljit(j: i64) -> str:
+    if j == 0: return ""
+    unsafe { wl_llvm_error_message(LLVMOrcDisposeLLJIT(j as *mut u8) as i64) }
+
+fn wl_orc_lljit_get_execution_session(j: i64) -> i64: unsafe { LLVMOrcLLJITGetExecutionSession(j as *mut u8) as i64 }
+fn wl_orc_lljit_get_main_dylib(j: i64) -> i64: unsafe { LLVMOrcLLJITGetMainJITDylib(j as *mut u8) as i64 }
+fn wl_orc_lljit_get_global_prefix(j: i64) -> u8: unsafe { LLVMOrcLLJITGetGlobalPrefix(j as *mut u8) }
+
+fn wl_orc_lljit_get_triple(j: i64) -> str:
+    unsafe:
+        let s = LLVMOrcLLJITGetTripleString(j as *mut u8)
+        if s as i64 == 0: return ""
+        with_str_from_cstr(s as *const c_char)
+
+fn wl_orc_lljit_mangle_and_intern(j: i64, name: &str) -> i64:
+    unsafe { LLVMOrcLLJITMangleAndIntern(j as *mut u8, to_cstr(name)) as i64 }
+
+fn wl_orc_lljit_add_object_file_with_rt(j: i64, rt: i64, obj_buf: i64) -> str:
+    unsafe { wl_llvm_error_message(LLVMOrcLLJITAddObjectFileWithRT(j as *mut u8, rt as *mut u8, obj_buf as *mut u8) as i64) }
+
+fn wl_orc_lljit_lookup(j: i64, name: &str) -> (u64, str):
+    unsafe:
+        var addr: u64 = 0
+        let err = LLVMOrcLLJITLookup(j as *mut u8, &raw mut addr, to_cstr(name))
+        if err as i64 != 0: return (0, wl_llvm_error_message(err as i64))
+        (addr, "")
+
+fn wl_orc_create_jitlink_layer(es: i64) -> (i64, str):
+    unsafe:
+        var layer = 0 as *mut u8
+        let err = LLVMOrcCreateObjectLinkingLayerWithInProcessMemoryManager(&raw mut layer, es as *mut u8)
+        if err as i64 != 0: return (0, wl_llvm_error_message(err as i64))
+        (layer as i64, "")
+
+fn wl_orc_es_create_bare_dylib(es: i64, name: &str) -> i64:
+    unsafe { LLVMOrcExecutionSessionCreateBareJITDylib(es as *mut u8, to_cstr(name)) as i64 }
+
+fn wl_orc_es_intern(es: i64, name: &str) -> i64:
+    unsafe { LLVMOrcExecutionSessionIntern(es as *mut u8, to_cstr(name)) as i64 }
+
+fn wl_orc_release_sym(sym: i64):
+    if sym != 0: unsafe { LLVMOrcReleaseSymbolStringPoolEntry(sym as *mut u8) }
+
+fn wl_orc_retain_sym(sym: i64):
+    if sym != 0: unsafe { LLVMOrcRetainSymbolStringPoolEntry(sym as *mut u8) }
+
+fn wl_orc_sym_str(sym: i64) -> str:
+    if sym == 0: return ""
+    unsafe:
+        let s = LLVMOrcSymbolStringPoolEntryStr(sym as *mut u8)
+        if s as i64 == 0: return ""
+        with_str_from_cstr(s as *const c_char)
+
+fn wl_orc_dylib_create_rt(jd: i64) -> i64: unsafe { LLVMOrcJITDylibCreateResourceTracker(jd as *mut u8) as i64 }
+fn wl_orc_dylib_get_default_rt(jd: i64) -> i64: unsafe { LLVMOrcJITDylibGetDefaultResourceTracker(jd as *mut u8) as i64 }
+
+fn wl_orc_release_rt(rt: i64):
+    if rt != 0: unsafe { LLVMOrcReleaseResourceTracker(rt as *mut u8) }
+
+fn wl_orc_rt_remove(rt: i64) -> str:
+    if rt == 0: return ""
+    unsafe { wl_llvm_error_message(LLVMOrcResourceTrackerRemove(rt as *mut u8) as i64) }
+
+fn wl_orc_rt_transfer_to(src_rt: i64, dst_rt: i64):
+    unsafe { LLVMOrcResourceTrackerTransferTo(src_rt as *mut u8, dst_rt as *mut u8) }
+
+fn wl_orc_dylib_clear(jd: i64) -> str:
+    if jd == 0: return ""
+    unsafe { wl_llvm_error_message(LLVMOrcJITDylibClear(jd as *mut u8) as i64) }
+
+fn wl_orc_dylib_define(jd: i64, mu: i64) -> str:
+    unsafe { wl_llvm_error_message(LLVMOrcJITDylibDefine(jd as *mut u8, mu as *mut u8) as i64) }
+
+fn wl_orc_absolute_symbols(syms: i64, num_pairs: i64) -> i64:
+    unsafe { LLVMOrcAbsoluteSymbols(syms as *mut u8, num_pairs as u64) as i64 }
+
+fn wl_orc_es_lookup(es: i64, kind: i32, search_order: i64, search_order_len: i64, symbols: i64, symbols_len: i64, callback: i64, ctx: i64):
+    unsafe { LLVMOrcExecutionSessionLookup(es as *mut u8, kind, search_order as *mut u8, search_order_len as u64, symbols as *mut u8, symbols_len as u64, callback as *const u8, ctx as *mut u8) }
+
+fn wl_orc_create_custom_mu(name: &str, ctx: i64, syms: i64, num_syms: i64, init_sym: i64, materialize: i64, discard: i64, destroy: i64) -> i64:
+    unsafe { LLVMOrcCreateCustomMaterializationUnit(to_cstr(name), ctx as *mut u8, syms as *mut u8, num_syms as u64, init_sym as *mut u8, materialize as *const u8, discard as *const u8, destroy as *const u8) as i64 }
+
+fn wl_orc_dispose_mu(mu: i64):
+    if mu != 0: unsafe { LLVMOrcDisposeMaterializationUnit(mu as *mut u8) }
+
+fn wl_orc_dispose_mr(mr: i64):
+    if mr != 0: unsafe { LLVMOrcDisposeMaterializationResponsibility(mr as *mut u8) }
+
+fn wl_orc_mr_notify_resolved(mr: i64, syms: i64, num_pairs: i64) -> str:
+    unsafe { wl_llvm_error_message(LLVMOrcMaterializationResponsibilityNotifyResolved(mr as *mut u8, syms as *mut u8, num_pairs as u64) as i64) }
+
+fn wl_orc_mr_notify_emitted(mr: i64, sym_dep_groups: i64, num_groups: i64) -> str:
+    unsafe { wl_llvm_error_message(LLVMOrcMaterializationResponsibilityNotifyEmitted(mr as *mut u8, sym_dep_groups as *mut u8, num_groups as u64) as i64) }
+
+fn wl_orc_mr_fail(mr: i64):
+    unsafe { LLVMOrcMaterializationResponsibilityFailMaterialization(mr as *mut u8) }
+
+fn wl_orc_jtmb_detect_host() -> (i64, str):
+    unsafe:
+        var jtmb = 0 as *mut u8
+        let err = LLVMOrcJITTargetMachineBuilderDetectHost(&raw mut jtmb)
+        if err as i64 != 0: return (0, wl_llvm_error_message(err as i64))
+        (jtmb as i64, "")
+
+fn wl_orc_jtmb_from_tm(tm: i64) -> i64:
+    unsafe { LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine(tm as *mut u8) as i64 }
+
+fn wl_orc_dispose_jtmb(jtmb: i64):
+    if jtmb != 0: unsafe { LLVMOrcDisposeJITTargetMachineBuilder(jtmb as *mut u8) }
+
+fn wl_orc_es_set_error_reporter(es: i64, report_fn: i64, ctx: i64):
+    unsafe { LLVMOrcExecutionSessionSetErrorReporter(es as *mut u8, report_fn as *const u8, ctx as *mut u8) }
