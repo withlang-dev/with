@@ -579,7 +579,7 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
     // dlsym(RTLD_DEFAULT, "__register_frame") and session unwinding work with
     // zero dependency on host libgcc_s.so.1.
     if compiler_link:
-        for sym in ["__register_frame", "__deregister_frame", "_Unwind_RaiseException", "_Unwind_DeleteException", "_Unwind_Resume", "_Unwind_GetIP", "_Unwind_GetRegionStart", "_Unwind_GetLanguageSpecificData", "_Unwind_SetGR", "_Unwind_SetIP"]:
+        for sym in ["__unw_add_dynamic_eh_frame_section", "__unw_remove_dynamic_eh_frame_section", "__register_frame", "__deregister_frame", "_Unwind_RaiseException", "_Unwind_DeleteException", "_Unwind_Resume", "_Unwind_GetIP", "_Unwind_GetRegionStart", "_Unwind_GetLanguageSpecificData", "_Unwind_SetGR", "_Unwind_SetIP"]:
             args.push("-u")
             args.push(sym)
             args.push("--export-dynamic-symbol=" ++ sym)
