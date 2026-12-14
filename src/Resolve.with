@@ -1769,11 +1769,29 @@ fn resolve_fetched_facade_candidate(root: &str, rel_path: &str) -> str:
 // and for a package with nothing recorded.
 fn resolve_stated_contract_proofs(path: &str) -> str:
     let p = path.replace("\\", "/")
+    if p.len() == 0 or p.starts_with("<") or p.contains(".with/deps/"): return ""
     let at = p.find("/contracts/")
-    if at < 0 or not p.ends_with(".with") or p.contains(".with/deps/"): return ""
-    let drawn = resolve_fetched_facade_candidate(resolve_find_project_root(p.slice(0, at)), p.slice(at + 1, p.len()))
-    if drawn.len() == 0: return ""
-    with_fs_read_file(drawn.slice(0, drawn.len() - "contract.with".len()) ++ "contract-proofs.txt")
+    if at >= 0 and p.ends_with(".with") and not p.contains(".with/deps/"):
+        let drawn = resolve_fetched_facade_candidate(resolve_find_project_root(p.slice(0, at)), p.slice(at + 1, p.len()))
+        if drawn.len() > 0:
+            let fetched = with_fs_read_file(drawn.slice(0, drawn.len() - "contract.with".len()) ++ "contract-proofs.txt")
+            if fetched.len() > 0: return fetched
+    // Sidecar `contract-proofs.txt` beside the contract file itself.
+    let dir = resolve_dirname(p)
+    if dir.len() > 0:
+        let sidecar = resolve_join(dir, "contract-proofs.txt")
+        if resolve_file_exists(sidecar):
+            let s = with_fs_read_file(sidecar)
+            if s.len() > 0: return s
+    // §31.8.5 (#3891): project's own C sources compiled by `build.with` write
+    // their closed-world proofs to `<project_root>/out/contract-proofs.txt`.
+    if dir.len() > 0 and not p.contains(".with/deps/"):
+        let root = resolve_find_project_root(dir)
+        if root.len() > 0:
+            let proj_proofs = resolve_join(root, "out/contract-proofs.txt")
+            if resolve_file_exists(proj_proofs):
+                return with_fs_read_file(proj_proofs)
+    ""
 
 // #3117: the report `with get` wrote beside a fetched package's facade.
 fn resolve_fetched_facade_report(facade_path: &str) -> str:

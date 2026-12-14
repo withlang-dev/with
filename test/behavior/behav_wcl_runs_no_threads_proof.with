@@ -1,0 +1,46 @@
+//! expect-stdout: ok
+// §31.8.5 (#3891): `runs no threads` closed-world proof.
+//   1. A project's own C sources compiled by `build.with` earn `runs no threads`
+//      by proof without writing the clause (allowing safe C global access).
+//   2. A stated `runs no threads` contradicted by a failed proof is refused.
+//   3. `override runs no threads` stands against the failed proof and appears
+//      in `with analyze ... contract` with `against proof:` and `stale-overrides=0`.
+use std.fs
+use pre_d_build_runner
+
+fn main:
+    // Part 1: build.with C sources earn `runs no threads` by proof automatically.
+    let proj = p7_prepare_case("wcl_runs_no_threads_proof", "build_proj")
+    p7_write(proj, "with.toml", "[package]\nname = \"build_proj\"\nversion = \"0.1.0\"\n\n[link]\nsearch_paths = [\"out/lib\"]\n")
+    p7_write(proj, "vendor/sync_lib.h", "extern int sync_counter;\nvoid sync_bump(void);\n")
+    p7_write(proj, "vendor/sync_lib.c", "#include \"sync_lib.h\"\nint sync_counter = 0;\nvoid sync_bump(void) { sync_counter += 1; }\n")
+    p7_write(proj, "build.with", "use std.build\ncomptime with BuildCtx as ctx:\npub fn build -> Build:\n    var out = ctx.new_build().compile_c_object(\"sync-obj\", \"vendor/sync_lib.c\", \"out/lib/sync_lib.o\")\n    out = out.add_target(target_new(.CreateStaticArchive, \"sync\", \"\").output(\"out/lib/libsync.a\").input(\"out/lib/sync_lib.o\").dep(\"sync-obj\"))\n    out = out.add_target(target_new(.Executable, \"app\", \"src/main.with\").include_path(\"vendor\").dep(\"sync\"))\n    out.default(\"app\")\n")
+    // Notice: no `runs no threads` clause written anywhere!
+    p7_write(proj, "src/main.with", "use c_import(\"sync_lib.h\", link: \"sync\")\ncontract sync_lib:\n    fn sync_bump\nfn main:\n    sync_bump()\n    print(sync_counter)\n")
+    let built = p7_run(proj, "build-sync", p7_argv_append("", "build"))
+    p7_assert_success(built, "build.with C sources should earn runs no threads by proof")
+    let proofs = read_file(proj ++ "/out/contract-proofs.txt") ?? ""
+    assert(proofs.contains("*\truns-no-threads\t0\t"))
+
+    // Part 2 & 3: failed proof contradicts `runs no threads`, and `override runs no threads` stands.
+    let root = p7_prepare_case("wcl_runs_no_threads_proof", "override_case")
+    p7_write(root, "with.toml", "[package]\nname = \"override_case\"\nversion = \"0.1.0\"\n\n[deps]\nc.fake = \"1.0\"\n")
+    p7_write(root, ".with/deps/c/fake/1.0/metadata.json", "{\n  \"name\": \"fake\",\n  \"version\": \"1.0\",\n  \"include_paths\": [\"include\"],\n  \"lib_paths\": [],\n  \"libs\": []\n}\n")
+    p7_write(root, ".with/deps/c/fake/1.0/include/fake.h", "extern int fake_val;\nint fake_get(void);\n")
+    p7_write(root, ".with/deps/c/fake/1.0/contract.with", "use c_import(\"fake.h\")\n\ncontract fake:\n    fn fake_get\n")
+    p7_write(root, ".with/deps/c/fake/1.0/contract-proofs.txt", "*\truns-threads-fail\t0\treferences outside function `pthread_create` at fake.c:12:5, which is not on the known synchronous list (§31.8.5 rule 2)\n")
+    p7_write(root, "src/main.with", "use contracts.fake\n\nfn main: print(\"x\")\n")
+
+    p7_write(root, "src/contracts/fake.with", "use c_import(\"fake.h\")\n\ncontract fake:\n    runs no threads\n    fn fake_get\n")
+    let refused = p7_run(root, "threads-contradiction", p7_argv_append(p7_argv_append("", "check"), "src/main.with"))
+    let said = refused.stdout ++ refused.stderr
+    assert(said.contains("`runs no threads` contradicts a proof"))
+    assert(said.contains("pthread_create"))
+
+    p7_write(root, "src/contracts/fake.with", "use c_import(\"fake.h\")\n\ncontract fake:\n    override runs no threads\n    fn fake_get\n")
+    let view = p7_run(root, "threads-override-view", p7_argv_append(p7_argv_append(p7_argv_append("", "analyze"), "src/main.with"), "contract"))
+    p7_assert_success(view, "override runs no threads view")
+    let shown = view.stdout ++ view.stderr
+    assert(shown.contains("against proof: references outside function `pthread_create`"))
+    assert(shown.contains("overrides=1 stale-overrides=0"))
+    print("ok")

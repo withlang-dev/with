@@ -32,6 +32,7 @@ use CiIR
 use CImport
 use CiGir
 use CiFacts
+use CiSyncFunctions
 use std.string.parse
 use std.string.StringBuilder
 use rt.rt_core
@@ -596,6 +597,27 @@ impl CiProject:
                 for origin in symbol.borrow_from: out.push_str(f"{symbol.name}\treturns-part\t{origin}\t{symbol.own_reason.slice(7, symbol.own_reason.len())}\n")
             // §31.8.6: the third column is the global, not a parameter.
             for assigned in symbol.assigned_globals: out.push_str(f"{symbol.name}\tassigns\t{assigned}\tthe body of {symbol.name} assigns {assigned}\n")
+            // §31.4, §31.8.4 (#3890): proven invalidators with (file:line) evidence.
+            let inv_param_seen: HashMap[str, i32] = [:]
+            for invp in symbol.invalidates_params:
+                let tab = invp.find("\t")
+                if tab <= 0: continue
+                let pstr = invp.slice(0, tab)
+                let detail = invp.slice(tab + 1, invp.len())
+                if inv_param_seen.contains(pstr): continue
+                inv_param_seen.insert(pstr, 1)
+                let pi_val = parse(pstr)
+                if pi_val >= 0 and pi_val < symbol.param_destroys.len() and symbol.param_destroys[pi_val] != 0: continue
+                out.push_str(f"{symbol.name}\tinvalidates-param\t{pstr}\t{detail}\n")
+            let inv_glob_seen: HashMap[str, i32] = [:]
+            for invg in symbol.invalidates_globals:
+                let tab = invg.find("\t")
+                if tab <= 0: continue
+                let gname = invg.slice(0, tab)
+                let detail = invg.slice(tab + 1, invg.len())
+                if inv_glob_seen.contains(gname): continue
+                inv_glob_seen.insert(gname, 1)
+                out.push_str(f"{symbol.name}\tinvalidates-global\t{gname}\t{detail}\n")
         // A function that reaches an assigner assigns (#3338). The walk goes
         // from each assigner back through its callers, by name: functions a
         // unit defines and static definitions (two units' statics of one name
@@ -605,20 +627,41 @@ impl CiProject:
         // (§31.7).
         // `name<TAB>global` and `caller<TAB>callee`, as the facts are written.
         let assigners = []
+        let glob_invalidators = []
         let edges = []
         let said: HashMap[str, i32] = [:]
+        let said_inv: HashMap[str, i32] = [:]
         for symbol in symbols:
             if symbol.kind != CiProjectSymbolKind.CIPS_FN or symbol.has_definition == 0: continue
             for assigned in symbol.assigned_globals:
                 said.insert(f"{symbol.name}\t{assigned}", 1)
                 assigners.push(f"{symbol.name}\t{assigned}")
+            for invg in symbol.invalidates_globals:
+                let tab = invg.find("\t")
+                if tab > 0:
+                    let gname = invg.slice(0, tab)
+                    let detail = invg.slice(tab + 1, invg.len())
+                    said_inv.insert(f"{symbol.name}\t{gname}", 1)
+                    glob_invalidators.push(f"{symbol.name}\t{gname}\t{detail}")
             for callee in symbol.callees: edges.push(f"{symbol.name}\t{callee}")
         var sti = -1
         for name in static_names:
             sti += 1
             for assigned in static_assigns[sti]: assigners.push(f"{name}\t{assigned}")
+            for invg in static_inv_globals[sti]:
+                let tab = invg.find("\t")
+                if tab > 0:
+                    let gname = invg.slice(0, tab)
+                    let detail = invg.slice(tab + 1, invg.len())
+                    glob_invalidators.push(f"{name}\t{gname}\t{detail}")
             for callee in static_callees[sti]: edges.push(f"{name}\t{callee}")
-        if assigners.len() == 0: return out.to_str()
+        // §31.8.5 (#3891): record the closed-world `runs no threads` proof
+        // outcome (proven or first failing rule).
+        if threads_proven:
+            out.push_str(f"*\truns-no-threads\t0\tclosed-world check over {threads_unit_count} C unit(s) (§31.8.5)\n")
+        else if threads_proof_failure.len() > 0:
+            out.push_str(f"*\truns-threads-fail\t0\t{threads_proof_failure}\n")
+        if assigners.len() == 0 and glob_invalidators.len() == 0: return out.to_str()
         let callers_index: HashMap[str, isize] = [:]
         let callers: List[List[str]] = []
         for edge in edges:
@@ -655,6 +698,32 @@ impl CiProject:
                     if ci < 0 or symbols[ci].has_definition == 0 or said.contains(key): continue
                     said.insert(key, 1)
                     out.push_str(f"{caller}\tassigns\t{assigned}\t{caller} reaches {assigner}, whose body assigns {assigned}\n")
+        // §31.4, §31.8.4 (#3890): propagate global/domain invalidators back through callers.
+        for triple in glob_invalidators:
+            let parts = triple.split("\t")
+            if parts.len() < 3: continue
+            let inv_fn = parts[0]
+            let gname = parts[1]
+            let detail = parts[2]
+            let seen: HashMap[str, i32] = [:]
+            seen.insert(inv_fn, 1)
+            let stack = [inv_fn]
+            while stack.len() > 0:
+                let reached = stack.pop().unwrap()
+                var at = -1
+                match callers_index.get(reached):
+                    Some(i) => at = *i
+                    None => {}
+                if at < 0: continue
+                for caller in callers[at]:
+                    if seen.contains(caller): continue
+                    seen.insert(caller, 1)
+                    stack.push(caller)
+                    let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, caller)
+                    let key = f"{caller}\t{gname}"
+                    if ci < 0 or symbols[ci].has_definition == 0 or said_inv.contains(key): continue
+                    said_inv.insert(key, 1)
+                    out.push_str(f"{caller}\tinvalidates-global\t{gname}\t{caller} reaches {inv_fn} ({detail})\n")
         out.to_str()
 
     // What the registry says about `si`, for the report.
@@ -1292,6 +1361,36 @@ impl CiProject:
 
     // D121: the corpus-wide ownership proofs, drawn once after every unit
     // is scanned. Each phase is a monotone fixed point; the order of units
+    // §31.8.5 (#3891): closed-world 6-rule proof for `runs no threads`.
+    mut fn resolve_threads_proof():
+        threads_proven = false
+        threads_proof_failure = ""
+        // Rule 1: every unit of the build was read.
+        if threads_parse_failed_unit.len() > 0:
+            threads_proof_failure = f"unit could not be parsed: {threads_parse_failed_unit} (§31.8.5 rule 1)"
+            return
+        if unread.len() > 0:
+            threads_proof_failure = f"unit could not be parsed: {unread[0]} (§31.8.5 rule 1)"
+            return
+        if threads_unit_count <= 0:
+            threads_proof_failure = "no C units were read (§31.8.5 rule 1)"
+            return
+        // Rules 3, 4, 5, 6: direct AST/pragma failures.
+        if threads_direct_failure.len() > 0:
+            threads_proof_failure = threads_direct_failure.to_owned()
+            return
+        // Rule 2: every outside function called or address-taken is known synchronous.
+        for ref_entry in threads_fn_refs:
+            let tab = ref_entry.find("\t")
+            if tab <= 0: continue
+            let fname = ref_entry.slice(0, tab)
+            let floc = ref_entry.slice(tab + 1, ref_entry.len())
+            if threads_defined_fns.contains(fname): continue
+            if ci_is_known_synchronous_fn(fname): continue
+            threads_proof_failure = f"references outside function `{fname}` at {floc}, which is not on the known synchronous list (§31.8.5 rule 2)"
+            return
+        threads_proven = true
+
     // never enters. Retention and destruction are facts about pointer
     // parameters, reached directly or through a local that stands for one.
     mut fn resolve_ownership():
@@ -1318,6 +1417,8 @@ impl CiProject:
                 symbols[si].own_reason = ""
             fd_resolve_retention_and_destruction(true)
             resolve_ownership_after_retention(true)
+        // §31.8.5 (#3891): closed-world `runs no threads` proof.
+        resolve_threads_proof()
         // WITH_DEBUG_MIGRATE_CONTRACT=1: every definition's evidence and
         // verdicts, for reading a verdict back to the line that gave it.
         if with_getenv_str("WITH_DEBUG_MIGRATE_CONTRACT").len() > 0:
@@ -2315,6 +2416,7 @@ impl CiProject:
         text.push_str(header)
         if registry_utf8.len() > 0: text.push_str("    text utf8    // registry: " ++ registry_utf8 ++ "\n")
         if registry_threads.len() > 0: text.push_str("    runs threads    // registry: " ++ registry_threads ++ "\n")
+        else if threads_proven: text.push_str(f"    runs no threads    // proof: closed-world check over {threads_unit_count} C unit(s) (§31.8.5)\n")
         draft_name = name
         let inplace = fd_inplace_records()
         for record in modeled:

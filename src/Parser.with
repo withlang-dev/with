@@ -4546,8 +4546,8 @@ impl Parser:
             let overriding = current_ident_is("override")
             if overriding:
                 advance()
-                if not current_ident_is("runs"):
-                    emit_error("at a contract's own level `override` marks `runs no threads`; on a resource or an fn item it is written before the clause (§31.7)")
+                if not current_ident_is("runs") and not current_ident_is("preserves"):
+                    emit_error("at a contract's own level `override` marks `runs no threads` or `preserves domain D`; on a resource or an fn item it is written before the clause (§31.7)")
                     return poisoned_expr()
             let item = parse_facade_item(col)
             if item == 0: return poisoned_expr()
@@ -5357,6 +5357,33 @@ impl Parser:
                 if r == 0: return 0
                 ops.push(r)
                 ops.push(0)
+        else if word == "establishes":
+            kind = ContractDomainClause.Establishes as i32
+            if not current_ident_is("domain"):
+                emit_error("expected 'establishes domain <D>' (§31.5, §31.8.4)")
+                return 0
+            advance()
+            let d = expect_ident()
+            if d == 0: return 0
+            ops.push(d)
+        else if word == "ends":
+            kind = ContractDomainClause.Ends as i32
+            if not current_ident_is("domain"):
+                emit_error("expected 'ends domain <D>' (§31.5, §31.8.4)")
+                return 0
+            advance()
+            let d = expect_ident()
+            if d == 0: return 0
+            ops.push(d)
+        else if word == "requires":
+            kind = ContractDomainClause.Requires as i32
+            if not current_ident_is("domain"):
+                emit_error("expected 'requires domain <D>' (§31.5, §31.8.4)")
+                return 0
+            advance()
+            let d = expect_ident()
+            if d == 0: return 0
+            ops.push(d)
         else if word == "of":
             kind = CONTRACT_CLAUSE_OF
             let res = expect_ident()

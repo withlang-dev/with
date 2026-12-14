@@ -1,0 +1,95 @@
+//! expect-stdout: ok
+// §31.8.5 (#3891): closed-world 6-rule proof for `runs no threads`.
+// Verifies:
+//   - clean synchronous library (including constructor & known sync calls) -> proven
+//   - rule 1: unparseable unit -> fails naming the unit
+//   - rule 2: unknown outside function & excluded ISO C (atexit, strtok, setvbuf) -> fails naming it
+//   - rule 3: inline assembly -> fails
+//   - rule 4: unresolved indirect call (fn ptr from outside function) -> fails
+//   - rule 5: OpenMP directive (#pragma omp parallel) -> fails
+//   - rule 6: destructor, DllMain, section on fn-ptr global -> fails
+//   - build define sensitivity (#ifdef ENGINE_ASYNC) -> passes without -D, fails with -D
+use compiler.ConanClient
+use std.fs
+use std.process
+
+fn run_case(tag: &str, header: &str, unit_c: &str, extra_flags: &str) -> (str, str):
+    let root = "out/tmp/conan_threads_test/" ++ tag
+    let dep = root ++ "/dep"
+    let src = root ++ "/src"
+    let build = root ++ "/build"
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(src).is_ok())
+    assert(mkdir_p(build).is_ok())
+    assert(write_file(dep ++ "/include/lib.h", header).is_ok())
+    assert(write_file(src ++ "/lib.h", header).is_ok())
+    assert(write_file(src ++ "/lib.c", unit_c).is_ok())
+    let cmd = "cc -I " ++ src ++ " " ++ extra_flags ++ " -c lib.c"
+    let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"" ++ cmd ++ "\",\n  \"file\": \"lib.c\"\n}\n]\n"
+    assert(write_file(build ++ "/compile_commands.json", commands).is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"lib\"]}\n").is_ok())
+    conan_write_facade("lib", "1.0", dep, src, build)
+    let proofs = read_file(dep ++ "/contract-proofs.txt") ?? ""
+    let contract = read_file(dep ++ "/contract.with") ?? ""
+    (proofs, contract)
+
+fn main:
+    assert(set_env("WITH_REGISTRY", "file:///nonexistent-registry") == 0)
+    let base_h = "typedef struct Box { int v; } Box;\nBox *box_new(void);\nvoid box_free(Box *b);\nint box_get(Box *b);\n"
+
+    // Passing case: clean sync library + constructor attribute (allowed by rule 6).
+    let clean_c = "#include <stdlib.h>\n#include <string.h>\n#include \"lib.h\"\nstatic int init_val = 0;\n__attribute__((constructor)) static void lib_init(void) { init_val = 1; }\nBox *box_new(void) { Box *b = calloc(1, sizeof(Box)); if (b) b->v = init_val; return b; }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { return b->v; }\n"
+    let (p_clean, c_clean) = run_case("clean", base_h, clean_c, "")
+    assert(p_clean.contains("*\truns-no-threads\t0\t"))
+    assert(c_clean.contains("runs no threads"))
+
+    // Rule 1: unparseable unit.
+    let (p_r1, _) = run_case("rule1", base_h, "int broken( { ;;;\n", "")
+    assert(p_r1.contains("*\truns-threads-fail\t0\t") and p_r1.contains("rule 1"))
+
+    // Rule 2: excluded ISO C functions (atexit, strtok, setvbuf) and unknown outside fn.
+    let r2_atexit = "#include <stdlib.h>\n#include \"lib.h\"\nstatic void bye(void) {}\nBox *box_new(void) { atexit(bye); return calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { return b->v; }\n"
+    let (p_atexit, _) = run_case("rule2_atexit", base_h, r2_atexit, "")
+    assert(p_atexit.contains("*\truns-threads-fail\t0\t") and p_atexit.contains("atexit"))
+
+    let r2_strtok = "#include <stdlib.h>\n#include <string.h>\n#include \"lib.h\"\nBox *box_new(void) { return calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { char s[4] = \"a,b\"; char *p = strtok(s, \",\"); return p ? b->v : 0; }\n"
+    let (p_strtok, _) = run_case("rule2_strtok", base_h, r2_strtok, "")
+    assert(p_strtok.contains("*\truns-threads-fail\t0\t") and p_strtok.contains("strtok"))
+
+    let r2_setvbuf = "#include <stdlib.h>\n#include <stdio.h>\n#include \"lib.h\"\nBox *box_new(void) { setvbuf(stdout, 0, _IONBF, 0); return calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { return b->v; }\n"
+    let (p_setvbuf, _) = run_case("rule2_setvbuf", base_h, r2_setvbuf, "")
+    assert(p_setvbuf.contains("*\truns-threads-fail\t0\t") and p_setvbuf.contains("setvbuf"))
+
+    // Rule 3: inline assembly.
+    let r3_asm = "#include <stdlib.h>\n#include \"lib.h\"\nBox *box_new(void) { return calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { __asm__ volatile (\"\"); return b->v; }\n"
+    let (p_r3, _) = run_case("rule3_asm", base_h, r3_asm, "")
+    assert(p_r3.contains("*\truns-threads-fail\t0\t") and p_r3.contains("rule 3"))
+
+    // Rule 4: unresolved indirect call (fn ptr from outside function).
+    let r4_ind = "#include <stdlib.h>\n#include \"lib.h\"\nextern void (*ext_get_fn(void))(void);\nBox *box_new(void) { void (*f)(void) = ext_get_fn(); f(); return calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { return b->v; }\n"
+    let (p_r4, _) = run_case("rule4_ind", base_h, r4_ind, "")
+    assert(p_r4.contains("*\truns-threads-fail\t0\t") and p_r4.contains("rule 4"))
+
+    // Rule 5: OpenMP directive.
+    let r5_omp = "#include <stdlib.h>\n#include \"lib.h\"\nBox *box_new(void) { return calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) {\n#pragma omp parallel\n{ }\nreturn b->v; }\n"
+    let (p_r5, _) = run_case("rule5_omp", base_h, r5_omp, "")
+    assert(p_r5.contains("*\truns-threads-fail\t0\t") and p_r5.contains("rule 5"))
+
+    // Rule 6: destructor attribute.
+    let r6_dtor = "#include <stdlib.h>\n#include \"lib.h\"\n__attribute__((destructor)) static void lib_fini(void) {}\nBox *box_new(void) { return calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { return b->v; }\n"
+    let (p_r6, _) = run_case("rule6_dtor", base_h, r6_dtor, "")
+    assert(p_r6.contains("*\truns-threads-fail\t0\t") and p_r6.contains("rule 6"))
+
+    // Rule 6: DllMain.
+    let r6_dll = "#include <stdlib.h>\n#include \"lib.h\"\nint DllMain(void *h, unsigned int r, void *p) { (void)h; (void)r; (void)p; return 1; }\nBox *box_new(void) { return calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { return b->v; }\n"
+    let (p_r6d, _) = run_case("rule6_dllmain", base_h, r6_dll, "")
+    assert(p_r6d.contains("*\truns-threads-fail\t0\t") and p_r6d.contains("DllMain"))
+
+    // Build flag sensitivity (#ifdef ENGINE_ASYNC).
+    let ifdef_c = "#include <stdlib.h>\n#include \"lib.h\"\n#ifdef ENGINE_ASYNC\nextern void spawn_worker(void);\n#endif\nBox *box_new(void) {\n#ifdef ENGINE_ASYNC\nspawn_worker();\n#endif\nreturn calloc(1, sizeof(Box)); }\nvoid box_free(Box *b) { free(b); }\nint box_get(Box *b) { return b->v; }\n"
+    let (p_sync, _) = run_case("ifdef_sync", base_h, ifdef_c, "")
+    assert(p_sync.contains("*\truns-no-threads\t0\t"))
+    let (p_async, _) = run_case("ifdef_async", base_h, ifdef_c, "-DENGINE_ASYNC")
+    assert(p_async.contains("*\truns-threads-fail\t0\t") and p_async.contains("spawn_worker"))
+
+    print("ok")

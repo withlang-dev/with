@@ -90,7 +90,7 @@ otherwise:
 | A variadic function | raw: a variadic signature is an unmodeled contract (§16.3c). |
 | A C global | one the header declares `const` is safe to read in any program, and one it declares thread-local is safe to read and to write. Any other is safe to read or write when every call into the library that declares it and every access to its globals is provably on one thread, and the library runs no threads of its own: its contract says `runs no threads`, by a proof or by a claim (§31.8.1). Otherwise reading or writing it is raw. Assigning a global whose type holds a pointer is raw in every program; reading one is not (§16.3b). |
 | A function over value records and scalars only | safe as imported. No clause is needed. |
-| A proven invalidator | raw. Where the drafter proves that an undescribed function frees or resets memory reachable from a declared resource, a call of it is raw, with the proof printed, until a contract describes it. A function with no proof against it is unaffected. What a contract then writes is in §31.8.4. **Adopted 2026-11-11, not yet implemented.** |
+| A proven invalidator | raw. Where the drafter proves that an undescribed function frees or resets memory reachable from a declared resource, a call of it is raw, with the proof printed, until a contract describes it. A function with no proof against it is unaffected. What a contract then writes is in §31.8.4. |
 
 A contract can only move a function from raw to safe by stating what the
 base rule could not know, or leave it raw. It never makes a safe import raw
@@ -544,7 +544,7 @@ operation borrows that resource. (§16.2b.5, D198.)
 
 ### 31.8.4 Describing a proven invalidator
 
-(Adopted 2026-11-11, not yet implemented.) The drafter has proven that `f`,
+The drafter has proven that `f`,
 which no contract describes, frees or resets memory reachable from a
 declared resource `N`; a call of `f` is raw until a contract describes it
 (§31.4). The proof names one fact, and a contract answers that fact. An
@@ -624,11 +624,7 @@ the library's state. A library can start no thread and still fail it: by
 handing its own function, or the address of its own state, to code that
 uses it later from another thread.
 
-**The proof is specified here and not built.** The analysis produces no
-provenance `proof` for this clause. A library has `runs no threads` only
-from a stated claim or a registry claim, counted as one.
-
-**The proof** (adopted 2026-11-11, not implemented) is closed-world: it
+**The proof** (adopted 2026-11-11) is closed-world: it
 holds only when the drafter has seen everything the library can reach. It
 holds when all of these hold, and fails otherwise, naming the first thing
 that failed. With no proof the clause is not written.

@@ -4093,6 +4093,7 @@ impl Sema:
     // (comp_resolved) and every function taken as a value, from the function
     // being checked (0: top level).
     mut fn note_call_resolution(node: i32, fn_sym: i32):
+        let first_note = not comp_resolved.contains(node)
         if comp_resolved.contains(node):
             let prev_sym: i32 = comp_resolved.get(node).unwrap()
             if prev_sym != 0 and prev_sym != fn_sym:
@@ -4102,6 +4103,8 @@ impl Sema:
                 call_alt_target_next.push(prev_head)
         comp_resolved.insert(node, fn_sym)
         note_call_edge(fn_sym, node)
+        if first_note and fn_sym != 0 and facade_domain_list.len() > 0 and not current_file_is_generated("<facade ") and not current_file_is_generated("<c_import "):
+            check_domain_lifecycle_call(fn_sym, node)
 
     mut fn call_alt_targets_may_suspend(node: i32) -> bool:
         var idx = call_alt_target_head.get(node) ?? -1
@@ -7000,6 +7003,8 @@ impl Sema:
         union_last_written = sema_new_map_i32_i32()
         union_tracked_syms = []
         union_in_assign_target = 0
+        fn_ended_domains = [:]
+        fn_live_domain_resources = []
         let saved_body_file_id = local_file_id
         // #747 instance C: capture by move, not view. update_decl_source_context
         // reassigns current_module_path during the body, so a view here names the
@@ -13137,6 +13142,22 @@ impl Sema:
             if sema_name_is_compiler_abi_extern(name) and sema_path_is_user_lint_source(current_module_path):
                 return f"manual extern function call requires unsafe context; '{name}' is the compiler's own runtime (D30), not an interface for programs: call the std API that wraps it"
             return "manual extern function call requires unsafe context"
+        // §31.4, §31.8.4 (#3890): an undescribed C function proven to free or
+        // reset memory reachable from a declared resource is raw until a
+        // contract describes it.
+        if not presented and not facade_fn_is_described(fn_sym) and facade_resources.len() > 0 and facade_proven_invalidators.contains(fn_sym):
+            let name = pool_resolve(fn_sym)
+            let rec = facade_proven_invalidators.get(fn_sym).unwrap()
+            let parts = rec.split("\t")
+            let fact_kind = if parts.len() >= 1: parts[0] else: "invalidates"
+            let proof_txt = if parts.len() >= 3: parts[2] else: rec
+            let guidance = if fact_kind == "invalidates-global":
+                f"describe `{name}` in the contract with `ends domain D` (agreeing) or `override preserves domain D` (disputing), with `requires domain D` on the resource (§31.8.4)"
+            else if fact_kind == "frees" or fact_kind == "stores":
+                f"describe `{name}` with `drop {name}` / `destroys {name}` (agreeing) or `override lend` (disputing) (§31.8.4)"
+            else:
+                f"describe `{name}` with `fn {name}` (agreeing) or `override preserves param p` (disputing) (§31.8.4)"
+            return f"call of undescribed proven invalidator `{name}` requires unsafe context (§31.4)\n = proof: {proof_txt}\n = help: {guidance}"
         ""
 
     // #3117: when a fetched package's facade is applied and its report says
