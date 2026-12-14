@@ -460,9 +460,9 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
     let obj_path = work_dir ++ "/unit.obj"
     let dll_path = work_dir ++ "/unit.dll"
     let obj_bytes = with_str_from_bytes(raw_ptr as *const u8, raw_size)
-    let wrote_ok = runtime_write_file(obj_path, obj_bytes)
+    let write_rc = runtime_write_file(obj_path, obj_bytes)
     wl_mem_buf_dispose(obj_buf)
-    if not wrote_ok:
+    if write_rc != 0:
         runtime_remove_tree(work_dir)
         return (session, cand, 0, "win-pe: failed to write COFF object " ++ obj_path)
     var self_exe = with_self_exe()
