@@ -1104,13 +1104,33 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_session_personality_v0", pers_cb as u64)
     if g_unwind_resume_addr != 0:
         session = orc_session_register_approved_symbol(session, "_Unwind_Resume", g_unwind_resume_addr)
+    // Register core rt symbols by direct function address so Linux ELF (where
+    // dlsym(RTLD_DEFAULT) only sees .dynsym) resolves them identically to Mach-O.
+    let f_alloc: extern "C" fn(i64) -> *mut u8 = with_alloc
+    let f_free: extern "C" fn(*mut c_void) -> Unit = with_free
+    let f_vec_new: extern "C" fn(*mut u8, i64) -> Unit = with_vec_new_out
+    let f_vec_push: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_vec_push_es
+    let f_vec_grow: extern "C" fn(*mut u8, i64) -> Unit = with_vec_grow_es
+    let f_vec_get: extern "C" fn(*mut u8, i64, i64) -> *mut u8 = with_vec_get_ptr_es
+    let f_vec_free_at: extern "C" fn(*mut u8, i64, i64, i64) -> Unit = with_vec_free_buffer_at
+    let f_vec_free_do: extern "C" fn(*mut u8, i64, i64, i64, *const u8, i64) -> Unit = with_vec_free_buffer_drop_origin_at
+    let f_vec_rel: extern "C" fn(*mut u8, i64) -> i64 = with_vec_release_last
+    let f_str_free_do: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_str_free_drop_origin
+    session = orc_session_register_approved_symbol(session, "with_alloc", f_alloc as u64)
+    session = orc_session_register_approved_symbol(session, "with_free", f_free as u64)
+    session = orc_session_register_approved_symbol(session, "with_vec_new_out", f_vec_new as u64)
+    session = orc_session_register_approved_symbol(session, "with_vec_push_es", f_vec_push as u64)
+    session = orc_session_register_approved_symbol(session, "with_vec_grow_es", f_vec_grow as u64)
+    session = orc_session_register_approved_symbol(session, "with_vec_get_ptr_es", f_vec_get as u64)
+    session = orc_session_register_approved_symbol(session, "with_vec_free_buffer_at", f_vec_free_at as u64)
+    session = orc_session_register_approved_symbol(session, "with_vec_free_buffer_drop_origin_at", f_vec_free_do as u64)
+    session = orc_session_register_approved_symbol(session, "with_vec_release_last", f_vec_rel as u64)
+    session = orc_session_register_approved_symbol(session, "with_str_free_drop_origin", f_str_free_do as u64)
     let rt_syms = [
-        "with_alloc", "with_alloc_zeroed", "with_alloc_origin", "with_free", "with_realloc",
+        "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
         "with_write", "with_ewrite", "with_println_str", "with_str_concat", "with_str_clone",
-        "with_i64_to_str", "with_vec_free_buffer_drop_origin_at", "with_vec_free_buffer_at",
-        "with_vec_new_out", "with_vec_push_es", "with_vec_release_last", "with_str_free_drop_origin",
-        "with_vec_grow", "with_vec_get_ptr_es", "with_panic_bounds", "with_exit",
+        "with_i64_to_str", "with_vec_grow", "with_panic_bounds", "with_exit",
         "with_fmt_buf_new", "with_fmt_buf_write_str_ref", "with_fmt_buf_write_i64", "with_fmt_buf_finish",
     ]
     for s in &rt_syms:
