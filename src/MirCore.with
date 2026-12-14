@@ -3687,6 +3687,8 @@ fn validate_mir_body(body: &MirBody) -> str:
             if not mir_index_in_range(d1, bb_count):
                 return f"bb{bb}: drop target out of range"
             continue
+        if term_kind == TermKind.TK_RESUME:
+            continue
 
         return f"bb{bb}: unknown terminator kind {term_kind}"
 

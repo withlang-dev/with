@@ -1354,6 +1354,22 @@ fn wl_build_insert_value(b: i64, agg: i64, val: i64, idx: isize) -> i64:
 // value, `undef`, `poison` or the null pointer constant. LLVM's verifier
 // accepts `call undef(…)`, and one reached a binary when a default method
 // was skipped (the vtable slot was empty too).
+extern fn LLVMGetIntrinsicID(fn_val: *mut u8) -> u32
+extern fn LLVMGetTypeContext(ty: *mut u8) -> *mut u8
+
+var g_wl_active_unwind_bb: i64 = 0
+var g_wl_active_funclet_pad: i64 = 0
+
+fn wl_set_active_unwind_bb(bb: i64) -> i64:
+    let prev = g_wl_active_unwind_bb
+    g_wl_active_unwind_bb = bb
+    prev
+
+fn wl_set_active_funclet_pad(pad: i64) -> i64:
+    let prev = g_wl_active_funclet_pad
+    g_wl_active_funclet_pad = pad
+    prev
+
 fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> i64:
     unsafe:
         let target_kind = if fn_val == 0: LLVM_UndefValueValueKind else: LLVMGetValueKind(fn_val as *mut u8)
@@ -1363,8 +1379,36 @@ fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> 
             // 0xC0000409 on Windows, and the test of this line reads 134.
             with_exit(134)
         let args = if cnt > 0: args_ptr as *const *mut u8 else: 0 as *const *mut u8
-        let call = LLVMBuildCall2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args, cnt as u32, empty_cstr())
-        if LLVMIsAFunction(fn_val as *mut u8) != null:
+        let is_fn = LLVMIsAFunction(fn_val as *mut u8) != null
+        let is_intrinsic = is_fn and LLVMGetIntrinsicID(fn_val as *mut u8) != 0
+        if g_wl_active_unwind_bb != 0 and not is_intrinsic:
+            let cur_bb = LLVMGetInsertBlock(b as *mut u8)
+            let cur_fn = LLVMGetBasicBlockParent(cur_bb)
+            let ctx = LLVMGetTypeContext(fn_ty as *mut u8)
+            let cont_bb = LLVMAppendBasicBlockInContext(ctx, cur_fn, c"inv.ok".ptr as *const u8)
+            let inv = if g_wl_active_funclet_pad != 0:
+                var pad_ptr = g_wl_active_funclet_pad as *mut u8
+                let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
+                var bundle_ptr = bundle
+                let r = LLVMBuildInvokeWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, cont_bb, g_wl_active_unwind_bb as *mut u8, &raw mut bundle_ptr, 1 as u32, empty_cstr())
+                LLVMDisposeOperandBundle(bundle)
+                r
+            else:
+                LLVMBuildInvoke2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, cont_bb, g_wl_active_unwind_bb as *mut u8, empty_cstr())
+            if is_fn:
+                LLVMSetInstructionCallConv(inv, LLVMGetFunctionCallConv(fn_val as *mut u8))
+            LLVMPositionBuilderAtEnd(b as *mut u8, cont_bb)
+            return inv as i64
+        let call = if g_wl_active_funclet_pad != 0 and not is_intrinsic:
+            var pad_ptr = g_wl_active_funclet_pad as *mut u8
+            let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
+            var bundle_ptr = bundle
+            let r = LLVMBuildCallWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, &raw mut bundle_ptr, 1 as u32, empty_cstr())
+            LLVMDisposeOperandBundle(bundle)
+            r
+        else:
+            LLVMBuildCall2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args, cnt as u32, empty_cstr())
+        if is_fn:
             LLVMSetInstructionCallConv(call, LLVMGetFunctionCallConv(fn_val as *mut u8))
         call as i64
 

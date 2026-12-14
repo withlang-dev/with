@@ -127,6 +127,7 @@ type MirBuilder ephemeral {
     body: MirBody,
     anonymous_bodies: List[MirBody],
     cur_bb: BlockId,
+    in_session_eh_cleanup: bool,
 
     // Drop scope stack (flat storage + per-scope start offsets).
     drop_local_ids: List[i32],
@@ -362,6 +363,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         body,
         anonymous_bodies: [],
         cur_bb: entry,
+        in_session_eh_cleanup: false,
         drop_local_ids: [],
         drop_kinds: [],
         drop_scope_starts: [],
@@ -553,10 +555,40 @@ impl MirBuilder:
             emit_cancelled_return_check(d2, d3)
             return
         settle_payload_resets_at_terminator(kind, d2, d3)
+        let call_bb = cur_bb as i32
         body.set_terminator(cur_bb, kind, d0, d1, d2, d3, span)
         mark_no_suspend_terminator()
         if kind == TermKind.TK_CALL:
             clear_settled_moved_fields_after_call(d1)
+            maybe_attach_session_unwind(call_bb, span)
+
+    // D285 (§5.1): in session-unwind mode, attach a shared MIR cleanup
+    // landing-pad block (defers LIFO excluding errdefer, live owned drops in
+    // reverse order, ending in TK_RESUME) to any escaping call block with live
+    // obligations. Ordinary AOT builds leave bb_unwind_target = -1.
+    mut fn maybe_attach_session_unwind(call_bb: i32, span: i32):
+        if in_session_eh_cleanup: return
+        if with_getenv_str("WITH_SESSION_UNWIND").len() == 0: return
+        if body.bb_is_cleanup[call_bb] != 0: return
+        if drop_local_ids.len() == 0 and defer_nodes.len() == 0: return
+        let saved_bb = cur_bb
+        in_session_eh_cleanup = true
+        let lpad = new_block()
+        let lpad_i = lpad as i32
+        body.bb_is_cleanup[lpad_i] = 1
+        body.set_bb_unwind_target(call_bb, lpad_i)
+        body.set_bb_cleanup_state(call_bb, lpad_i)
+        switch_to(lpad)
+        emit_pending_resets_since(0, 0, 0)
+        emit_defers_for_return(false)
+        emit_drops_for_return()
+        body.set_terminator(cur_bb, TermKind.TK_RESUME, 0, 0, 0, 0, span)
+        var cb = lpad_i
+        while cb < body.block_count():
+            body.bb_is_cleanup[cb] = 1
+            cb = cb + 1
+        switch_to(saved_bb)
+        in_session_eh_cleanup = false
 
     // A direct call (or a generic one, through its specialization) of a sync
     // fn that may suspend (Sema's settled fact). The callee is the one Sema
