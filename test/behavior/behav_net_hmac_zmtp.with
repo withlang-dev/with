@@ -1,0 +1,62 @@
+//! expect-stdout: ok
+// Behavior test for NET-001/NET-002 (distinct EOF/WouldBlock, wakeable NetPoller)
+// and std.crypto.hmac (byte-oriented incremental HMAC-SHA256 + constant-time compare).
+
+use std.net.*
+use std.crypto.hmac.*
+
+fn bytes_of(s: &str) -> List[u8]:
+    let out = List[u8].new()
+    var i: isize = 0
+    while i < s.len():
+        out.push(s.byte_at(i) as u8)
+        i = i + 1
+    out
+
+fn main():
+    // 1. NET-001: distinct WouldBlock vs Eof
+    let lfd = tcp_listen_loopback(0)
+    assert(lfd >= 0)
+    let port = sock_port(lfd)
+    let cfd = tcp_connect("127.0.0.1", port)
+    let sfd = tcp_accept(lfd)
+    let _c0 = socket_close(lfd)
+    let _nb1 = set_nonblocking(sfd, true)
+    let _nb2 = set_nonblocking(cfd, true)
+    let wb = recv_checked(sfd, 64)
+    let is_wb = match wb.outcome:
+        NetOutcome.WouldBlock => true
+        _ => false
+    assert(is_wb)
+    let _c1 = socket_close(cfd)
+    let (_prc, _prev) = poll_sockets([sfd], [NET_POLL_READ], 500)
+    let eof_r = recv_checked(sfd, 64)
+    let is_eof = match eof_r.outcome:
+        NetOutcome.Eof => true
+        _ => false
+    let _c2 = socket_close(sfd)
+    assert(is_eof)
+
+    // 2. NET-002: wakeable NetPoller
+    var (poller, perr) = NetPoller.new()
+    assert(perr == 0)
+    assert(poller.wake())
+    let (_rc_w, _rev_w, woken) = poller.poll([], [], 500)
+    poller.close()
+    assert(woken)
+
+    // 3. std.crypto.hmac: byte-oriented incremental frame HMAC + constant-time compare
+    assert(hmac_sha256_kat() == 0)
+    let kb = bytes_of("Jefe")
+    let f1 = bytes_of("what do ya ")
+    let f2 = bytes_of("want for nothing?")
+    let d = hmac_sha256_frames_hex(kb[0..kb.len()], [f1, f2])
+    assert(constant_time_eq_hex_digest(d, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"))
+    assert(not constant_time_eq_hex_digest(d, "0bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"))
+
+    // 4. HmacSha256 incremental update API
+    var h = HmacSha256.init(kb[0..kb.len()])
+    h.update(f1[0..f1.len()])
+    h.update(f2[0..f2.len()])
+    assert(constant_time_eq_hex_digest(h.finish_hex(), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"))
+    print("ok")

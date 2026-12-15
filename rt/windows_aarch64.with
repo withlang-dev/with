@@ -2235,6 +2235,8 @@ extern fn rt_libc_send(s: i64, buf: *const u8, len: i32, flags: i32) -> i32
 extern fn rt_libc_recv(s: i64, buf: *mut u8, len: i32, flags: i32) -> i32
 extern fn closesocket(s: i64) -> i32
 extern fn WSAGetLastError() -> i32
+extern fn WSAPoll(fds: *mut u8, nfds: u32, timeout: i32) -> i32
+extern fn ioctlsocket(s: i64, cmd: i32, argp: *mut u32) -> i32
 extern fn setsockopt(s: i64, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32
 extern fn getaddrinfo(node: *const u8, service: *const u8, hints: *const WindowsAddrInfo, res: *mut *mut WindowsAddrInfo) -> i32
 extern fn freeaddrinfo(res: *mut WindowsAddrInfo) -> Unit
@@ -2524,12 +2526,67 @@ pub fn with_net_recv_bytes_out(sock: i32, max_len: i64, out_vec: *mut u8) -> i64
     if buf as i64 == 0:
         return 0
     let r = rt_libc_recv(sock as i64, buf, max_len as i32, 0)
-    if r <= 0:
+    if r < 0:
         with_free(buf)
-        return r as i64
+        return rt_net_failed() as i64
+    if r == 0:
+        with_free(buf)
+        return 0
     with_vec_append_raw_bytes(out_vec, buf as *const u8, r as i64)
     with_free(buf)
     r as i64
+
+pub fn with_net_set_nonblocking(sock: i32, nonblocking: i32) -> i32:
+    var mode: u32 = (nonblocking != 0) as u32
+    if ioctlsocket(sock as i64, -2147195266, &raw mut mode) != 0: return rt_net_failed()
+    0
+
+pub fn with_net_poll(fds: *const i32, events: *const i32, revents: *mut i32, count: i32, timeout_ms: i32) -> i32:
+    if count <= 0: return 0
+    let pbuf = with_alloc((count as i64) * 16)
+    if pbuf as i64 == 0: return -12
+    var i: i32 = 0
+    while i < count:
+        let off = (i as i64) * 16
+        let fd_val = unsafe { *((fds as i64 + (i as i64) * 4) as *const i32) }
+        let ev_val = unsafe { *((events as i64 + (i as i64) * 4) as *const i32) }
+        var native_ev: i16 = 0
+        if (ev_val & 1) != 0: native_ev = native_ev | 0x0100
+        if (ev_val & 2) != 0: native_ev = native_ev | 0x0010
+        unsafe:
+            *((pbuf as i64 + off) as *mut i64) = fd_val as i64
+            *((pbuf as i64 + off + 8) as *mut i16) = native_ev
+            *((pbuf as i64 + off + 10) as *mut i16) = 0
+            *((pbuf as i64 + off + 12) as *mut i32) = 0
+        i = i + 1
+    let r = WSAPoll(pbuf, count as u32, timeout_ms)
+    if r < 0:
+        let err = rt_net_failed()
+        with_free(pbuf)
+        return err
+    i = 0
+    while i < count:
+        let off = (i as i64) * 16
+        let rev = unsafe { *((pbuf as i64 + off + 10) as *const i16) } as i32
+        var norm: i32 = 0
+        if (rev & 0x0100) != 0 or (rev & 0x0300) != 0: norm = norm | 1
+        if (rev & 0x0010) != 0: norm = norm | 2
+        if (rev & 0x0002) != 0: norm = norm | 4
+        if (rev & 0x0001) != 0: norm = norm | 8
+        if (rev & 0x0004) != 0: norm = norm | 16
+        unsafe { *((revents as i64 + (i as i64) * 4) as *mut i32) = norm }
+        i = i + 1
+    with_free(pbuf)
+    r
+
+pub fn with_net_classify_error(err: i64) -> i32:
+    if err >= 0: return 0
+    let e = -err
+    if e == 10035: return 1
+    if e == 10060: return 2
+    if e == 10004: return 3
+    if e == 10009 or e == 10038 or e == 10053 or e == 10054 or e == 10057: return 4
+    5
 
 pub fn with_net_close(sock: i32) -> i32:
     if closesocket(sock as i64) != 0: return rt_net_failed()
@@ -2747,6 +2804,8 @@ contract win32:
         preserves domain environ
         preserves domain locale
     fn closesocket
+    fn WSAPoll
+    fn ioctlsocket
     fn WSAGetLastError
     fn setsockopt
     fn getaddrinfo

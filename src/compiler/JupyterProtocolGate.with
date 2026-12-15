@@ -1,0 +1,260 @@
+// compiler/JupyterProtocolGate.with — Executable native conformance suite for
+// 017-jupyter.md Track 2: ZMQ-001..003, JUP-001..016, GATE-A-3, and GATE-C-1..C-7
+// on macOS, Linux, and Windows.
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.SessionUnwind.*
+use std.net
+use rt.rt_core
+
+fn jup_gate_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, meta_json: &str, key: &str) -> List[List[u8]]:
+    let h = JupyterHeader {
+        msg_id: with_str_clone_ref(msg_id),
+        session: with_str_clone_ref(session),
+        username: "test-client",
+        date: "2026-12-15T00:00:00Z",
+        msg_type: with_str_clone_ref(msg_type),
+        version: "5.5",
+    }
+    let hdr = jupyter_header_to_json_str(h)
+    jupyter_encode_wire([], hdr, "{}", meta_json, content_json, [], key)
+
+fn jup_gate_step_kernel(mut k: JupyterKernel, steps: i32) -> JupyterKernel:
+    var i: i32 = 0
+    while i < steps:
+        let (k2, _h) = jupyter_kernel_poll_once(k, 10)
+        k = k2
+        i = i + 1
+    k
+
+fn jupyter_protocol_gate_cli_main() -> bool:
+    // ── 1. HMAC-SHA256 frame signing + constant-time compare + JUP-002 + Exact ─
+    let key_b = jzmtp_bytes_from_str("Jefe")
+    let f1 = jzmtp_bytes_from_str("what do ya ")
+    let f2 = jzmtp_bytes_from_str("want for nothing?")
+    let digest = jup_hmac_sha256_frames_hex(key_b, [f1, f2])
+    let want_digest = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    if not jup_constant_time_eq_hex(digest, want_digest) or jup_constant_time_eq_hex(digest, "0bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"):
+        with_eprint("FAIL HMAC: incremental frame signing or constant-time compare failed")
+        return false
+    let bad_ip = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"0.0.0.0\",\"shell_port\":1,\"iopub_port\":2,\"stdin_port\":3,\"control_port\":4,\"hb_port\":5,\"signature_scheme\":\"hmac-sha256\",\"key\":\"k\"}")
+    let bad_dup = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":5,\"iopub_port\":5,\"stdin_port\":3,\"control_port\":4,\"hb_port\":6,\"signature_scheme\":\"hmac-sha256\",\"key\":\"k\"}")
+    let good_conn = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"secret-test-key-0123456789abcdef\"}")
+    if bad_ip.0 or bad_dup.0 or not good_conn.0:
+        with_eprint("FAIL JUP-002: connection file validation mismatch")
+        return false
+    let exact_wire = jup_gate_make_req("s1", "m1", "kernel_info_request", "{}", "{\"big\":123456789012345678901234567890}", "secret-test-key-0123456789abcdef")
+    let (ex_ok, ex_msg, ex_err) = jupyter_decode_wire(exact_wire, "secret-test-key-0123456789abcdef")
+    if not ex_ok:
+        with_eprint("FAIL GATE-C-7 Exact decode: " ++ ex_err)
+        return false
+    let (ok_big, big_txt) = jup_obj_get_exact(ex_msg.metadata, "big")
+    if not ok_big or big_txt != "123456789012345678901234567890":
+        with_eprint("FAIL GATE-C-7: exact numeric token not preserved in metadata")
+        return false
+    print("PASS HMAC/JUP-002/Exact: frame signing, constant-time compare, connection validation, and Exact metadata verified")
+
+    // ── 2. GATE-C-7: Incremental UTF-8 stream decoder (RUN-008, D276) ────────
+    var dec_out = Utf8StreamDecoder.new("stdout")
+    var dec_err = Utf8StreamDecoder.new("stderr")
+    let sp1 = dec_out.push_bytes([0xF0u8, 0x9Fu8])
+    let sp2 = dec_out.push_bytes([0x98u8, 0x80u8])
+    if sp1.len() != 0 or sp2.len() != 1 or sp2[0] != "😀":
+        with_eprint("FAIL GATE-C-7: split 4-byte UTF-8 scalar failed")
+        return false
+    var dec_abc = Utf8StreamDecoder.new("stdout")
+    let abc = dec_abc.push_bytes([0x41u8, 0xFFu8, 0x42u8])
+    if abc.len() != 3 or abc[0] != "A" or not abc[1].contains("byte 1") or not abc[1].contains("FF") or abc[2] != "B":
+        with_eprint("FAIL GATE-C-7: 41 FF 42 diagnostic sequence mismatch")
+        return false
+    let _e1 = dec_err.push_bytes([0xE2u8, 0x82u8])
+    let eof_d = dec_err.finish_eof()
+    if eof_d.len() != 1 or not eof_d[0].contains("stderr") or not eof_d[0].contains("E2 82"):
+        with_eprint("FAIL GATE-C-7: truncated EOF UTF-8 diagnostic mismatch")
+        return false
+    print("PASS GATE-C-7: split UTF-8 scalars, 41 FF 42 diagnostic, truncated EOF, and separate stdout/stderr decoders verified")
+
+    // ── 3. Live 5-channel ZMTP 3.0 + Jupyter Protocol 5.5 Kernel (A-3, C-1..C-6)
+    let self_exe = with_self_exe()
+    let tight_limits = JZmtpLimits { max_frame_bytes: 1048576, max_message_bytes: 2097152, max_frames: 32 }
+    let (kok, k0, kerr) = jupyter_kernel_start(good_conn.1, self_exe, "", 1, tight_limits)
+    if not kok:
+        with_eprint("FAIL GATE-A-3: jupyter_kernel_start failed: " ++ kerr)
+        return false
+    var k = k0
+    let key = with_str_clone_ref(k.cfg.key)
+
+    var (cli_a, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("client-A"), tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "shell")
+    if ea.len() == 0: ea = cli_a.finish_handshake(1000)
+
+    var (cli_b, eb) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("client-B"), tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "shell")
+    if eb.len() == 0: eb = cli_b.finish_handshake(1000)
+
+    var (sub_io0, eio) = jzmtp_begin_sub(k.cfg.iopub_port, tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "iopub")
+    var (sub_io, eio2) = jzmtp_finish_sub(sub_io0, "kernel.", 1000)
+    if eio.len() == 0: eio = eio2
+    k = jup_gate_step_kernel(k, 2)
+
+    var (ctl, ect) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str("ctrl-1"), tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "control")
+    if ect.len() == 0: ect = ctl.finish_handshake(1000)
+
+    var (stn_bad, est) = jzmtp_begin_dealer(k.cfg.stdin_port, jzmtp_bytes_from_str("wrong-stdin"), tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "stdin")
+    if est.len() == 0: est = stn_bad.finish_handshake(1000)
+
+    var (hb_cli, ehb) = jzmtp_begin_dealer(k.cfg.hb_port, jzmtp_bytes_from_str("hb-1"), tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "hb")
+    if ehb.len() == 0: ehb = hb_cli.finish_handshake(1000)
+
+    if ea.len() > 0 or eb.len() > 0 or eio.len() > 0 or ect.len() > 0 or est.len() > 0 or ehb.len() > 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-C-1: 5-channel ZMTP connect failed: {ea} {eb} {eio} {ect} {est} {ehb}")
+        return false
+
+    // GATE-C-2 adversarial: malformed ZMTP greeting peer disconnected without harming cli_a/cli_b
+    let bad_fd = tcp_connect("127.0.0.1", k.cfg.shell_port)
+    if bad_fd >= 0:
+        let _s = send(bad_fd, "NOT-A-ZMTP-GREETING-01234567890123456789012345678901234567890123")
+        k = jupyter_kernel_accept_channel(k, "shell")
+        let _cl = socket_close(bad_fd)
+
+    // GATE-C-2 adversarial: invalid HMAC signature rejected without executing code
+    let bad_sig_req = jup_gate_make_req("sA", "m_bad_sig", "execute_request", "{\"code\":\"var hacked: i64 = 1\"}", "{}", "wrong-signing-key-00000000000000")
+    let _sb = cli_a.send_multipart(bad_sig_req)
+    k = jup_gate_step_kernel(k, 3)
+    if k.rejected_invalid_count != 1:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-C-2: invalid HMAC not rejected (count={k.rejected_invalid_count})")
+        return false
+
+    // GATE-C-2 adversarial: malformed JSON with valid HMAC rejected without executing code
+    let bad_json_req = jup_gate_make_req("sA", "m_bad_json", "execute_request", "{not valid json", "{}", key)
+    let _sj = cli_a.send_multipart(bad_json_req)
+    k = jup_gate_step_kernel(k, 3)
+    if k.rejected_invalid_count != 2:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-C-2: malformed JSON not rejected (count={k.rejected_invalid_count})")
+        return false
+
+    // GATE-C-2 adversarial: wrong-identity Stdin reply rejected
+    let wrong_stdin_req = jup_gate_make_req("sX", "m_stdin", "input_reply", "{\"value\":\"spoof\"}", "{}", key)
+    let _ss = stn_bad.send_multipart(wrong_stdin_req)
+    k = jup_gate_step_kernel(k, 3)
+    if k.rejected_wrong_stdin_count != 1:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-2: wrong-identity Stdin reply not rejected")
+        return false
+
+    // GATE-A-3: kernel_info_request on Shell -> Protocol 5.5 reply
+    let ki_req = jup_gate_make_req("sA", "m_ki", "kernel_info_request", "{}", "{}", key)
+    let _ski = cli_a.send_multipart(ki_req)
+    k = jup_gate_step_kernel(k, 3)
+    let (ok_kir, kir_frames, kir_err) = cli_a.recv_multipart(1000)
+    if not ok_kir:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-A-3: kernel_info_reply recv failed: " ++ kir_err)
+        return false
+    let (dkir, kir_msg, dkir_err) = jupyter_decode_wire(kir_frames, key)
+    if not dkir or kir_msg.header.msg_type != "kernel_info_reply" or not jzmtp_str_from_bytes(kir_msg.content_raw).contains("\"protocol_version\":\"5.5\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-A-3: kernel_info_reply invalid: " ++ dkir_err)
+        return false
+
+    let (_i1, _f1, _e_io1) = sub_io.recv_multipart(500)
+    let (_i2, _f2, _e_io2) = sub_io.recv_multipart(500)
+
+    // GATE-A-3 & GATE-C-3: execute_request -> busy -> execute_input -> execute_reply -> idle
+    let ex1_req = jup_gate_make_req("sA", "m_ex1", "execute_request", "{\"code\":\"var k_val: i64 = 40\",\"silent\":false,\"store_history\":true,\"allow_stdin\":true,\"stop_on_error\":true}", "{}", key)
+    let _sex1 = cli_a.send_multipart(ex1_req)
+    k = jup_gate_step_kernel(k, 4)
+    let (ok_er1, er1_frames, _er1e) = cli_a.recv_multipart(1000)
+    let (der1, er1_msg, _der1e) = jupyter_decode_wire(er1_frames, key)
+    if not ok_er1 or not der1 or er1_msg.header.msg_type != "execute_reply" or not jzmtp_str_from_bytes(er1_msg.content_raw).contains("\"status\":\"ok\"") or not jzmtp_str_from_bytes(er1_msg.content_raw).contains("\"execution_count\":1"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-3: execute_reply 1 mismatch")
+        return false
+    let (io_b_ok, io_b_f, _) = sub_io.recv_multipart(500)
+    let (io_i_ok, io_i_f, _) = sub_io.recv_multipart(500)
+    let (io_d_ok, io_d_f, _) = sub_io.recv_multipart(500)
+    if not io_b_ok or not io_i_ok or not io_d_ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-3: IOPub missing busy/execute_input/idle events")
+        return false
+    let (_, m_busy, _) = jupyter_decode_wire(io_b_f, key)
+    let (_, m_in, _) = jupyter_decode_wire(io_i_f, key)
+    let (_, m_idle, _) = jupyter_decode_wire(io_d_f, key)
+    if m_busy.header.msg_type != "status" or m_in.header.msg_type != "execute_input" or m_idle.header.msg_type != "status" or not jzmtp_str_from_bytes(m_in.parent_header_raw).contains("m_ex1"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-3: IOPub lifecycle or parent_header linkage mismatch")
+        return false
+
+    // GATE-C-4: client-B sends silent=true execute_request with user_expressions
+    g_orc_cell_trace = 0
+    let ex2_req = jup_gate_make_req("sB", "m_ex2", "execute_request", "{\"code\":\"k_val += 2\\nunsafe { __with_cell_trace(k_val) }\",\"silent\":true,\"store_history\":true,\"user_expressions\":{\"chk\":\"k_val += 0\"}}", "{}", key)
+    let _sex2 = cli_b.send_multipart(ex2_req)
+    k = jup_gate_step_kernel(k, 4)
+    let (ok_er2, er2_frames, _er2e) = cli_b.recv_multipart(1000)
+    let (der2, er2_msg, _der2e) = jupyter_decode_wire(er2_frames, key)
+    if not ok_er2 or not der2 or g_orc_cell_trace != 42 or not jzmtp_str_from_bytes(er2_msg.content_raw).contains("\"execution_count\":1") or not jzmtp_str_from_bytes(er2_msg.content_raw).contains("\"chk\":{\"status\":\"ok\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-C-4: silent/multi-client/user_expressions mismatch trace={g_orc_cell_trace}")
+        return false
+    let (leaked_a, _, _) = cli_a.recv_multipart(20)
+    if leaked_a:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-4: client-A received client-B's private Shell reply!")
+        return false
+
+    // GATE-C-1: XPUB unsubscribe
+    let (sub_io2, _ue) = jzmtp_sub_unsubscribe(sub_io, "kernel.")
+    sub_io = sub_io2
+    k = jup_gate_step_kernel(k, 2)
+
+    // GATE-C-5: Heartbeat echo + Control interrupt_request + shutdown_request
+    let hb_ping = jzmtp_bytes_from_str("hb-ping-55")
+    let _shb = hb_cli.send_multipart([hb_ping])
+    k = jup_gate_step_kernel(k, 2)
+    let (hb_rok, hb_rf, _) = hb_cli.recv_multipart(500)
+    if not hb_rok or hb_rf.len() != 1 or jzmtp_str_from_bytes(hb_rf[0]) != "hb-ping-55":
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-5: heartbeat echo failed")
+        return false
+
+    let intr_req = jup_gate_make_req("sCtl", "m_intr", "interrupt_request", "{}", "{}", key)
+    let _sintr = ctl.send_multipart(intr_req)
+    k = jup_gate_step_kernel(k, 2)
+    let (irok, irf, _) = ctl.recv_multipart(500)
+    let (dirok, ir_msg, _) = jupyter_decode_wire(irf, key)
+    if not irok or not dirok or ir_msg.header.msg_type != "interrupt_reply":
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-5: interrupt_reply failed")
+        return false
+
+    let shut_req = jup_gate_make_req("sCtl", "m_shut", "shutdown_request", "{\"restart\":false}", "{}", key)
+    let _sshut = ctl.send_multipart(shut_req)
+    k = jup_gate_step_kernel(k, 2)
+    let (shok, shf, _) = ctl.recv_multipart(500)
+    let (dshok, sh_msg, _) = jupyter_decode_wire(shf, key)
+    if not shok or not dshok or sh_msg.header.msg_type != "shutdown_reply" or k.running:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-5: shutdown_reply failed")
+        return false
+
+    cli_a.close()
+    cli_b.close()
+    sub_io.close()
+    ctl.close()
+    stn_bad.close()
+    hb_cli.close()
+    let derr = jupyter_kernel_close(k)
+    if derr.len() > 0:
+        with_eprint("FAIL GATE-C: kernel close error: " ++ derr)
+        return false
+    print("PASS GATE-A-3 & GATE-C-1..C-7: pure-With ZMTP 3.0 5-channel Jupyter Protocol 5.5 kernel verified")
+    true

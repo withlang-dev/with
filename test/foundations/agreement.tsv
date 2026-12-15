@@ -1948,6 +1948,7 @@ test/behavior/behav_nested_error_payload_multi.with	*	evaluator
 test/behavior/behav_nested_error_payload_qualified.with	*	evaluator
 test/behavior/behav_nested_generic_record_layout.with	*	evaluator
 test/behavior/behav_nested_pattern_tuple_container.with	*	evaluator
+test/behavior/behav_net_hmac_zmtp.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_net_loopback.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_no_alloc_arena_approved.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_no_alloc_elided_literal.with	*	evaluator

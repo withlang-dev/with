@@ -1,0 +1,325 @@
+// compiler/JupyterProtocol.with — Jupyter Messaging Protocol 5.5 wire envelope,
+// connection-file validation, exact-frame HMAC-SHA256 verification, exact
+// numeric token preservation, and incremental UTF-8 stream decoders
+// (JUP-001..005, JUP-016, RUN-008, GATE-C-2, GATE-C-7).
+
+use compiler.JupyterZmtp.*
+use std.collections
+use rt.rt_core
+
+pub const JUPYTER_PROTOCOL_VERSION: str = "5.5"
+pub const JUPYTER_DELIMITER: str = "<IDS|MSG>"
+
+type JupyterConnectionConfig {
+    transport: str,
+    ip: str,
+    shell_port: i32,
+    iopub_port: i32,
+    stdin_port: i32,
+    control_port: i32,
+    hb_port: i32,
+    signature_scheme: str,
+    key: str,
+    empty_key_warning: bool,
+}
+
+fn jupyter_parse_connection_json(text: &str) -> (bool, JupyterConnectionConfig, str):
+    let empty = JupyterConnectionConfig {
+        transport: "", ip: "", shell_port: 0, iopub_port: 0, stdin_port: 0,
+        control_port: 0, hb_port: 0, signature_scheme: "", key: "", empty_key_warning: false,
+    }
+    let obj = jup_parse_json_obj(text)
+    if not obj.ok: return (false, empty, "connection file invalid JSON: " ++ obj.err)
+    let (ok_tr, tr) = jup_obj_get_str(obj, "transport")
+    if not ok_tr or tr != "tcp":
+        return (false, empty, "unsupported transport (baseline requires tcp)")
+    let (ok_ip, ip) = jup_obj_get_str(obj, "ip")
+    if not ok_ip or ip != "127.0.0.1":
+        return (false, empty, "unsupported bind ip (baseline requires loopback 127.0.0.1)")
+    let (ok_sc, scheme) = jup_obj_get_str(obj, "signature_scheme")
+    if not ok_sc or scheme != "hmac-sha256":
+        return (false, empty, "unsupported signature_scheme (required hmac-sha256)")
+    let (ok_k, key) = jup_obj_get_str(obj, "key")
+    if not ok_k:
+        return (false, empty, "connection file missing string field 'key'")
+    let (ok_sh, sh) = jup_obj_get_i64(obj, "shell_port")
+    let (ok_io, io) = jup_obj_get_i64(obj, "iopub_port")
+    let (ok_st, st) = jup_obj_get_i64(obj, "stdin_port")
+    let (ok_ct, ct) = jup_obj_get_i64(obj, "control_port")
+    let (ok_hb, hb) = jup_obj_get_i64(obj, "hb_port")
+    if not ok_sh or not ok_io or not ok_st or not ok_ct or not ok_hb:
+        return (false, empty, "connection file missing or non-integer port field")
+    let ports = [sh, io, st, ct, hb]
+    for p in &ports:
+        if p < 0 or p > 65535:
+            return (false, empty, f"invalid port {p} in connection file")
+    var i: isize = 0
+    while i < ports.len():
+        var j = i + 1
+        while j < ports.len():
+            if ports[i] != 0 and ports[i] == ports[j]:
+                return (false, empty, f"duplicate port {ports[i]} in connection file")
+            j = j + 1
+        i = i + 1
+    let cfg = JupyterConnectionConfig {
+        transport: tr, ip,
+        shell_port: sh as i32, iopub_port: io as i32, stdin_port: st as i32,
+        control_port: ct as i32, hb_port: hb as i32,
+        signature_scheme: scheme, key: with_str_clone_ref(key),
+        empty_key_warning: key.len() == 0,
+    }
+    (true, cfg, "")
+
+type JupyterHeader {
+    msg_id: str,
+    session: str,
+    username: str,
+    date: str,
+    msg_type: str,
+    version: str,
+}
+
+type JupyterMessage {
+    identities: List[List[u8]],
+    signature: str,
+    header_raw: List[u8],
+    parent_header_raw: List[u8],
+    metadata_raw: List[u8],
+    content_raw: List[u8],
+    buffers: List[List[u8]],
+    header: JupyterHeader,
+    parent_header: JupJsonObj,
+    metadata: JupJsonObj,
+    content: JupJsonObj,
+}
+
+fn jupyter_header_to_json_str(h: &JupyterHeader) -> str:
+    "{\"msg_id\":" ++ jup_json_quote(h.msg_id) ++
+    ",\"session\":" ++ jup_json_quote(h.session) ++
+    ",\"username\":" ++ jup_json_quote(h.username) ++
+    ",\"date\":" ++ jup_json_quote(h.date) ++
+    ",\"msg_type\":" ++ jup_json_quote(h.msg_type) ++
+    ",\"version\":" ++ jup_json_quote(h.version) ++ "}"
+
+fn jupyter_sign_raw_frames(key: &str, h: &List[u8], p: &List[u8], m: &List[u8], c: &List[u8]) -> str:
+    if key.len() == 0: return ""
+    let kb = jzmtp_bytes_from_str(key)
+    let signed = List[List[u8]].new()
+    signed.push(jzmtp_copy_bytes(h))
+    signed.push(jzmtp_copy_bytes(p))
+    signed.push(jzmtp_copy_bytes(m))
+    signed.push(jzmtp_copy_bytes(c))
+    jup_hmac_sha256_frames_hex(kb, signed)
+
+fn jupyter_encode_wire(identities: &List[List[u8]], header_json: &str, parent_header_json: &str, metadata_json: &str, content_json: &str, buffers: &List[List[u8]], key: &str) -> List[List[u8]]:
+    let h_bytes = jzmtp_bytes_from_str(header_json)
+    let p_bytes = jzmtp_bytes_from_str(parent_header_json)
+    let m_bytes = jzmtp_bytes_from_str(metadata_json)
+    let c_bytes = jzmtp_bytes_from_str(content_json)
+    let sig = jupyter_sign_raw_frames(key, h_bytes, p_bytes, m_bytes, c_bytes)
+    let out = List[List[u8]].new()
+    for idf in identities: out.push(jzmtp_copy_bytes(idf))
+    out.push(jzmtp_bytes_from_str(JUPYTER_DELIMITER))
+    out.push(jzmtp_bytes_from_str(sig))
+    out.push(h_bytes)
+    out.push(p_bytes)
+    out.push(m_bytes)
+    out.push(c_bytes)
+    for b in buffers: out.push(jzmtp_copy_bytes(b))
+    out
+
+fn jup_empty_obj() -> JupJsonObj:
+    JupJsonObj { ok: false, entries: [], err: "" }
+
+fn jup_empty_msg() -> JupyterMessage:
+    JupyterMessage {
+        identities: [], signature: "",
+        header_raw: [], parent_header_raw: [], metadata_raw: [], content_raw: [],
+        buffers: [],
+        header: JupyterHeader { msg_id: "", session: "", username: "", date: "", msg_type: "", version: "" },
+        parent_header: jup_empty_obj(), metadata: jup_empty_obj(), content: jup_empty_obj(),
+    }
+
+/// Decode a Jupyter Protocol 5.5 multipart wire envelope.
+/// Verifies exact-frame HMAC-SHA256 in constant time BEFORE JSON parsing (JUP-004, JUP-005, JUP-016).
+fn jupyter_decode_wire(frames: &List[List[u8]], key: &str) -> (bool, JupyterMessage, str):
+    let delim = jzmtp_bytes_from_str(JUPYTER_DELIMITER)
+    var delim_idx: isize = -1
+    var fi: isize = 0
+    for f in frames:
+        if jzmtp_bytes_eq(f, delim):
+            delim_idx = fi
+            break
+        fi = fi + 1
+    if delim_idx < 0:
+        return (false, jup_empty_msg(), "ProtocolError: missing <IDS|MSG> delimiter")
+    if frames.len() < delim_idx + 6:
+        return (false, jup_empty_msg(), "ProtocolError: truncated Jupyter envelope")
+    let sig_str = jzmtp_str_from_bytes(frames[delim_idx + 1])
+    let h_raw = jzmtp_copy_bytes(frames[delim_idx + 2])
+    let p_raw = jzmtp_copy_bytes(frames[delim_idx + 3])
+    let m_raw = jzmtp_copy_bytes(frames[delim_idx + 4])
+    let c_raw = jzmtp_copy_bytes(frames[delim_idx + 5])
+
+    // 1. Constant-time HMAC-SHA256 verification over original wire bytes BEFORE JSON parsing!
+    if key.len() > 0:
+        if sig_str.len() != 64:
+            return (false, jup_empty_msg(), "SecurityError: invalid HMAC signature length")
+        let expected = jupyter_sign_raw_frames(key, h_raw, p_raw, m_raw, c_raw)
+        if not jup_constant_time_eq_hex(sig_str, expected):
+            return (false, jup_empty_msg(), "SecurityError: HMAC-SHA256 signature verification failed")
+
+    // 2. Parse the 4 JSON objects preserving exact numeric text & unknown keys (JUP-016)
+    let h_obj = jup_parse_json_obj(jzmtp_str_from_bytes(h_raw))
+    if not h_obj.ok: return (false, jup_empty_msg(), "ProtocolError: malformed JSON in header: " ++ h_obj.err)
+    let p_obj = jup_parse_json_obj(jzmtp_str_from_bytes(p_raw))
+    if not p_obj.ok: return (false, jup_empty_msg(), "ProtocolError: malformed JSON in parent_header: " ++ p_obj.err)
+    let m_obj = jup_parse_json_obj(jzmtp_str_from_bytes(m_raw))
+    if not m_obj.ok: return (false, jup_empty_msg(), "ProtocolError: malformed JSON in metadata: " ++ m_obj.err)
+    let c_obj = jup_parse_json_obj(jzmtp_str_from_bytes(c_raw))
+    if not c_obj.ok: return (false, jup_empty_msg(), "ProtocolError: malformed JSON in content: " ++ c_obj.err)
+
+    let (ok_mid, mid) = jup_obj_get_str(h_obj, "msg_id")
+    let (ok_mt, mtype) = jup_obj_get_str(h_obj, "msg_type")
+    if not ok_mid or not ok_mt:
+        return (false, jup_empty_msg(), "ProtocolError: header missing required msg_id or msg_type")
+    let (_ok_s, sess) = jup_obj_get_str(h_obj, "session")
+    let (_ok_u, user) = jup_obj_get_str(h_obj, "username")
+    let (_ok_d, date) = jup_obj_get_str(h_obj, "date")
+    let (_ok_v, ver) = jup_obj_get_str(h_obj, "version")
+
+    let idents = List[List[u8]].new()
+    var ii: isize = 0
+    while ii < delim_idx:
+        idents.push(jzmtp_copy_bytes(frames[ii]))
+        ii = ii + 1
+    let bufs = List[List[u8]].new()
+    var bi: isize = delim_idx + 6
+    while bi < frames.len():
+        bufs.push(jzmtp_copy_bytes(frames[bi]))
+        bi = bi + 1
+
+    let msg = JupyterMessage {
+        identities: idents, signature: sig_str,
+        header_raw: h_raw, parent_header_raw: p_raw, metadata_raw: m_raw, content_raw: c_raw,
+        buffers: bufs,
+        header: JupyterHeader { msg_id: mid, session: sess, username: user, date, msg_type: mtype, version: ver },
+        parent_header: p_obj, metadata: m_obj, content: c_obj,
+    }
+    (true, msg, "")
+
+// ── Incremental UTF-8 Stream Decoder (RUN-008, GATE-C-7, D276) ───────────────
+
+type Utf8StreamDecoder {
+    stream_name: str,
+    pending: List[u8],
+    total_offset: i64,
+}
+
+fn Utf8StreamDecoder.new(stream_name: &str) -> Utf8StreamDecoder:
+    Utf8StreamDecoder { stream_name: with_str_clone_ref(stream_name), pending: [], total_offset: 0 }
+
+fn utf8_hex_byte_upper(b: u8) -> str:
+    let digits = "0123456789ABCDEF"
+    let hi = ((b as i32) >> 4) & 0xF
+    let lo = (b as i32) & 0xF
+    digits.slice(hi as isize, (hi + 1) as isize) ++ digits.slice(lo as isize, (lo + 1) as isize)
+
+fn utf8_expected_len(b0: u8) -> i32:
+    if b0 < 0x80: return 1
+    if b0 >= 0xC2 and b0 <= 0xDF: return 2
+    if b0 >= 0xE0 and b0 <= 0xEF: return 3
+    if b0 >= 0xF0 and b0 <= 0xF4: return 4
+    0
+
+fn utf8_is_valid_seq(buf: &List[u8], pos: isize, seq_len: i32) -> bool:
+    if seq_len == 1: return buf[pos] < 0x80
+    if pos + (seq_len as isize) > buf.len(): return false
+    let b0 = buf[pos]
+    let b1 = buf[pos + 1]
+    if seq_len == 2: return (b1 & 0xC0) == 0x80
+    let b2 = buf[pos + 2]
+    if seq_len == 3:
+        if (b1 & 0xC0) != 0x80 or (b2 & 0xC0) != 0x80: return false
+        if b0 == 0xE0 and b1 < 0xA0: return false
+        if b0 == 0xED and b1 >= 0xA0: return false
+        return true
+    if seq_len == 4:
+        let b3 = buf[pos + 3]
+        if (b1 & 0xC0) != 0x80 or (b2 & 0xC0) != 0x80 or (b3 & 0xC0) != 0x80: return false
+        if b0 == 0xF0 and b1 < 0x90: return false
+        if b0 == 0xF4 and b1 > 0x8F: return false
+        return true
+    false
+
+impl Utf8StreamDecoder:
+    mut fn push_bytes(chunk: &List[u8]) -> List[str]:
+        let buf = List[u8].new()
+        for b in &pending: buf.push(b)
+        for b in chunk: buf.push(b)
+        pending = []
+        let out = List[str].new()
+        let valid_run = List[u8].new()
+        var pos: isize = 0
+        while pos < buf.len():
+            let b0 = buf[pos]
+            let need = utf8_expected_len(b0)
+            if need == 0:
+                if valid_run.len() > 0:
+                    out.push(jzmtp_str_from_bytes(valid_run))
+                    valid_run.clear()
+                let byte_off = total_offset + pos as i64
+                out.push(f"[{stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
+                pos = pos + 1
+                continue
+            if pos + (need as isize) > buf.len():
+                var partial_ok = true
+                var ci: isize = 1
+                while pos + ci < buf.len():
+                    if (buf[pos + ci] & 0xC0) != 0x80: partial_ok = false
+                    ci = ci + 1
+                if partial_ok:
+                    var ri = pos
+                    while ri < buf.len():
+                        pending.push(buf[ri])
+                        ri = ri + 1
+                    break
+                else:
+                    if valid_run.len() > 0:
+                        out.push(jzmtp_str_from_bytes(valid_run))
+                        valid_run.clear()
+                    let byte_off = total_offset + pos as i64
+                    out.push(f"[{stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
+                    pos = pos + 1
+                    continue
+            if utf8_is_valid_seq(buf, pos, need):
+                var vi: isize = 0
+                while vi < need as isize:
+                    valid_run.push(buf[pos + vi])
+                    vi = vi + 1
+                pos = pos + need as isize
+            else:
+                if valid_run.len() > 0:
+                    out.push(jzmtp_str_from_bytes(valid_run))
+                    valid_run.clear()
+                let byte_off = total_offset + pos as i64
+                out.push(f"[{stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
+                pos = pos + 1
+        if valid_run.len() > 0:
+            out.push(jzmtp_str_from_bytes(valid_run))
+        total_offset = total_offset + (pos as i64)
+        out
+
+    mut fn finish_eof() -> List[str]:
+        let out = List[str].new()
+        if pending.len() == 0: return out
+        var hex = ""
+        var first = true
+        for b in &pending:
+            if not first: hex = hex ++ " "
+            first = false
+            hex = hex ++ utf8_hex_byte_upper(b)
+        out.push(f"[{stream_name} truncated UTF-8 at byte {total_offset}: {hex}]")
+        total_offset = total_offset + pending.len()
+        pending = []
+        out

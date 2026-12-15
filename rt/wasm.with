@@ -1369,6 +1369,15 @@ pub fn with_net_recv(sock: i32, max_len: i64) -> str:
 pub fn with_net_recv_bytes_out(sock: i32, max_len: i64, out_vec: *mut u8) -> i64:
     wasm_fail(WASI_ENOSYS) as i64
 
+pub fn with_net_set_nonblocking(sock: i32, nonblocking: i32) -> i32:
+    wasm_fail(WASI_ENOSYS)
+
+pub fn with_net_poll(fds: *const i32, events: *const i32, revents: *mut i32, count: i32, timeout_ms: i32) -> i32:
+    wasm_fail(WASI_ENOSYS)
+
+pub fn with_net_classify_error(err: i64) -> i32:
+    if err >= 0: 0 else: 5
+
 pub fn with_net_close(sock: i32) -> i32:
     rt_close(sock)
 
