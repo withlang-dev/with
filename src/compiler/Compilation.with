@@ -1575,6 +1575,7 @@ impl Compilation:
         require_active_pool(prepared_pool)
         let active_pool = prepared_pool
         let opt_level = config.opt_level
+        let nounwind_exports = collect_proved_nounwind_exports()
         let backend_rc = zcu.compile_to_object_backend(active_pool, opt_level, obj_path, config.debug_info, config.release, true)
         if backend_rc != 0:
             compilation_remove_file_best_effort(obj_path)
@@ -1599,7 +1600,7 @@ impl Compilation:
                 if fingerprint.len() == 0:
                     compilation_remove_file_best_effort(obj_path)
                     return ""
-            if bundle_manifest_path.len() > 0 and not write_bundle_manifest(obj_path, fingerprint, interface_sha, model):
+            if bundle_manifest_path.len() > 0 and not write_bundle_manifest(obj_path, fingerprint, interface_sha, model, nounwind_exports):
                 compilation_remove_file_best_effort(obj_path)
                 return ""
         with_str_clone_ref(obj_path)
@@ -1626,7 +1627,7 @@ impl Compilation:
     // interface check; never a prelude or std module the object happens to
     // contain). build.with adds the bundle name, the key, and the corpus hash
     // it computed.
-    fn write_bundle_manifest(obj_path: &str, fingerprint: &str, interface_sha: &str, model: &BundleInterfaceModel) -> bool:
+    fn write_bundle_manifest(obj_path: &str, fingerprint: &str, interface_sha: &str, model: &BundleInterfaceModel, nounwind_exports: &List[str]) -> bool:
         if not compiler_abi_sha_is_stamped():
             with_eprint("error: --emit-bundle-manifest: this compiler carries no ABI stamp (unstamped binary); a bundle key needs one")
             return false
@@ -1700,51 +1701,100 @@ impl Compilation:
         if contracts == "<failed>":
             return false
         text = text ++ contracts
-        text = text ++ bundle_session_proof_block(compiler_abi_sha(), target_spec_resolved_name(), link_stage_basename(obj_path), interface_sha, fingerprint, model)
+        text = text ++ bundle_session_proof_block(compiler_abi_sha(), target_spec_resolved_name(), link_stage_basename(obj_path), interface_sha, fingerprint, model, nounwind_exports)
         if runtime_write_file(bundle_manifest_path, text) != 0:
             with_eprint("error: could not write bundle manifest: " ++ bundle_manifest_path)
             return false
         true
 
+    // D285 (§6.2 Tier B): sound MIR proof that a function body cannot panic,
+    // call any escaping function, run a Drop, or hit an interrupt checkpoint.
+    fn mir_body_is_proved_nounwind(body: &MirBody) -> bool:
+        if body.block_count() == 0: return false
+        var bb: i64 = 0
+        while bb < body.block_count():
+            let tk = body.bb_term_kinds[bb]
+            if tk != TermKind.TK_GOTO and tk != TermKind.TK_RETURN and tk != TermKind.TK_SWITCH_INT:
+                return false
+            if body.bb_unwind_target_at(bb as i32) >= 0: return false
+            if body.bb_checkpoint_safe_at(bb as i32) != 0: return false
+            let st_start = body.bb_stmt_starts[bb]
+            let st_cnt = body.bb_stmt_counts[bb]
+            var si: i64 = 0
+            while si < st_cnt:
+                let idx = st_start + si
+                let sk = body.stmt_kinds[idx]
+                if sk == StmtKind.Drop: return false
+                if sk == StmtKind.Assign:
+                    let rv = body.stmt_d1[idx]
+                    if rv >= 0 and (rv as i64) < body.rval_kinds.len():
+                        let rk = body.rval_kinds[rv]
+                        if rk != RvalueKind.RK_USE and rk != RvalueKind.RK_REF and rk != RvalueKind.RK_ADDR_OF and rk != RvalueKind.RK_AGGREGATE and rk != RvalueKind.RK_DISCRIMINANT and rk != RvalueKind.RK_LEN:
+                            return false
+                si = si + 1
+            bb = bb + 1
+        true
+
+    fn collect_proved_nounwind_exports() -> List[str]:
+        let out = List[str].new()
+        var bi: i64 = 0
+        while bi < zcu.last_mir_module.body_fn_syms.len():
+            if mir_body_is_proved_nounwind(zcu.last_mir_module.bodies[bi]):
+                let fn_name = zcu.pool.resolve(zcu.last_mir_module.body_fn_syms[bi] as Symbol)
+                if not out.contains(fn_name):
+                    out.push(with_str_clone_ref(fn_name))
+            bi = bi + 1
+        out
+
     // D285 (§18.5c, 017-orc-session-unwind.md §6.3): canonical capability
     // metadata block stamped onto every newly produced bundle manifest.
     // Records `unproved` explicitly when session-unwind proof was not run
     // (never inferring cleanup or nounwind from unwind sections).
-    fn bundle_session_proof_block(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, model: &BundleInterfaceModel) -> str:
+    fn bundle_session_proof_block(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, model: &BundleInterfaceModel, nounwind_exports: &List[str]) -> str:
         let empty_dep_sha = bundle_text_sha256("")
         let keys = List[str].new()
+        let key_names = List[str].new()
         for exp in &model.exports:
             if exp.kind != BX_FN: continue
             let ehex = session_hex_encode_bytes(exp.name)
             if not keys.contains(ehex):
                 keys.push(ehex)
+                key_names.push(with_str_clone_ref(exp.name))
         // Insertion sort ascending by UTF-8 byte order for deterministic manifests.
         var si: i64 = 1
         while si < keys.len():
             let cur = with_str_clone_ref(keys[si])
+            let cur_n = with_str_clone_ref(key_names[si])
             var sj = si
             while sj > 0 and keys[sj - 1] > cur:
                 keys[sj] = with_str_clone_ref(keys[sj - 1])
+                key_names[sj] = with_str_clone_ref(key_names[sj - 1])
                 sj = sj - 1
             keys[sj] = cur
+            key_names[sj] = cur_n
             si = si + 1
         let session_eh = with_getenv_str("WITH_SESSION_UNWIND").len() > 0
         let eh_conv = if not session_eh: "none" else if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
-        let eh_cap = if session_eh: "cleanup" else: "unproved"
         let dep_sha = if session_eh: bundle_text_sha256(abi_sha ++ ":" ++ interface_sha) else: empty_dep_sha
         var out = "session-proof-version 1\n"
         var hash_in = session_len_prefix("1") ++ session_len_prefix(target) ++ session_len_prefix(abi_sha) ++ session_len_prefix(obj_name) ++ session_len_prefix(interface_sha) ++ session_len_prefix(fingerprint)
-        for k in &keys:
-            let p_sha = if session_eh: bundle_text_sha256(k ++ ":" ++ eh_conv ++ ":" ++ fingerprint) else: "-"
+        var ki: i64 = 0
+        while ki < keys.len():
+            let k = keys[ki]
+            let is_nw = session_eh and nounwind_exports.contains(key_names[ki])
+            let row_cap = if not session_eh: "unproved" else if is_nw: "nounwind" else: "cleanup"
+            let row_conv = if not session_eh or is_nw: "none" else: eh_conv
+            let p_sha = if session_eh: bundle_text_sha256(k ++ ":" ++ row_cap ++ ":" ++ row_conv ++ ":" ++ fingerprint) else: "-"
             let row = session_format_proof_row(SessionProofEntry {
                 entry_hex: with_str_clone_ref(k),
-                capability: with_str_clone_ref(eh_cap),
-                convention: with_str_clone_ref(eh_conv),
+                capability: with_str_clone_ref(row_cap),
+                convention: with_str_clone_ref(row_conv),
                 dep_digest: with_str_clone_ref(dep_sha),
                 proof_digest: with_str_clone_ref(p_sha),
             })
             out = out ++ row ++ "\n"
             hash_in = hash_in ++ session_len_prefix(row)
+            ki = ki + 1
         let block_sha = bundle_text_sha256(hash_in)
         out ++ "session-proof-sha " ++ block_sha ++ "\n"
 

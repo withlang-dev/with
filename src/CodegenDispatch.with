@@ -13943,7 +13943,8 @@ impl Codegen:
     mut fn mir_eh_enter_block(body: &MirBody, bb: i32) -> (i64, i64):
         var prev_unwind: i64 = 0
         var prev_funclet: i64 = 0
-        mir_cur_eh_pad_val = 0
+        if body.bb_is_cleanup[bb] == 0:
+            mir_cur_eh_pad_val = 0
         if mir_bb_is_eh_pad(body, bb):
             let pfn = mir_eh_personality_fn()
             wl_set_personality_fn(current_function, pfn)
@@ -13962,6 +13963,8 @@ impl Codegen:
                 if mir_eh_pad_slot == 0:
                     mir_eh_pad_slot = create_entry_alloca(lp_ty)
                 wl_build_store(builder, lp, mir_eh_pad_slot)
+        else if body.bb_is_cleanup[bb] != 0 and target_spec_os() == "Windows" and mir_cur_eh_pad_val != 0:
+            prev_funclet = wl_set_active_funclet_pad(mir_cur_eh_pad_val)
         let utgt = body.bb_unwind_target_at(bb)
         if utgt >= 0 and utgt < mir_bb_values.len():
             let pfn = mir_eh_personality_fn()
