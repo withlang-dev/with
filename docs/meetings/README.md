@@ -12,6 +12,8 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D286 — Interactive session semantics: persistent locals, rebinding, and versioned calls (ruled, v7.110, §9.1, §9.1c, §9.3a, §29.8, §29.15)](2026-12-14-D286-interactive-session-semantics.md)
+
 - [D285 — Native session unwinding, ORC materialization and four-tier bundle admission (ruled, v7.109, §10.10 and §18.5c)](2026-12-13-D285-session-unwinding.md)
 
 - [D284 — Shapes, width and lossless JSON (ruled, v7.108 blessed)](2026-12-11-D284-structural-types.md)

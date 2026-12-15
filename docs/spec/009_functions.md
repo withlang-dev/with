@@ -151,6 +151,17 @@ unless the if-branch is `Never`-typed.
 error. A working copy is a consuming rebind (§29.8), `var x = x`. To
 change the caller's variable, declare the parameter `mut x: T` (§3.8a).
 
+**Versioned calls in interactive sessions (D286).** In an interactive
+session (§29.15), calls and stored safe function values crossing a
+replaceable session boundary follow same-ABI replacements at every
+optimization level. An active frame finishes on the body version it
+entered. Redefining a function with a changed signature creates a new
+binding in session scope for subsequent submissions (With has no ad-hoc
+overloading) and preserves pinned callers of the earlier signature.
+Ordinary scripts and compiled modules retain ordinary direct function
+resolution; versioned dispatch belongs to the session. (*Status:
+normative (v7.110); implementation open, #3996.*)
+
 ### 9.1a Named Arguments, Default Parameters, and Implicit Parameters
 
 Function parameters may be passed positionally or by name. Parameters
@@ -261,7 +272,10 @@ additionally be reassigned to a new value of the same type.
 
 A global always holds a value: it is observed, mutated in place, or
 reassigned, never moved out of; an owned copy is spelled `.clone()`. A
-`const` is a value, not a place — each use materializes it.
+`const` is a value, not a place — each use materializes it. Top-level
+bindings in an interactive session are persistent session-frame locals
+(§29.15, D286), not module globals; imported module globals retain D52
+unchanged.
 
 **Initialization.** Global initializers are ordinary expressions.
 Runtime globals initialize before `main`, on the initial thread, in
@@ -468,6 +482,11 @@ the ones the compiler implements itself (`List[i32].len`,
 `HashMap[str, i32].get`, `List[i32].new`), those of a generic type's
 instance included. A method with type parameters of its own, and a generic
 type named without its arguments, are refused.*
+
+In an interactive session (§9.1, §29.15, D286), a stored safe function or
+method value crossing a replaceable session boundary follows same-ABI
+replacements; an active frame finishes its entered version. (*Status:
+normative (v7.110); implementation open, #3996.*)
 
 ### 9.4 Partial Application
 

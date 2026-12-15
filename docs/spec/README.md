@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.109
+# The With Programming Language — Specification v7.110
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,15 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.110** — [D286](../meetings/2026-12-14-D286-interactive-session-semantics.md),
+blessed by Eric 2026-12-14. [§29.15](029_lexical-and-binding-rules.md#2915-scripts-top-level-statements),
+[§29.8](029_lexical-and-binding-rules.md#298-no-shadowing),
+[§9.1](009_functions.md#91-functions), [§9.1c](009_functions.md#91c-global-declarations),
+and [§9.3a](009_functions.md#93a-methods-as-values) specify interactive-session
+persistent frame locals, cross-submission rebinding, the one-way script
+guarantee, and same-ABI versioned calls. Not yet implemented (#3994, #3995,
+#3996).
 
 **Changelog v7.109** — [D285](../meetings/2026-12-13-D285-session-unwinding.md),
 ruled 2026-12-13. [§10.10](010_errors.md#1010-structured-session-unwinding)

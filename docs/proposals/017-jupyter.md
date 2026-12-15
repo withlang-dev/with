@@ -1,7 +1,7 @@
 # With Jupyter Engine
 ## Architecture, semantics, protocols, debugging and verification
 
-**Status** — The distinction between document source and session replacement is settled. [D285](../meetings/2026-12-13-D285-session-unwinding.md) settles structured session unwinding and bundle admission. The remaining interactive language clauses in §2.1 are proposed words. [GATE-A-4](../completed/017-orc-session-unwind.md#7-gate-a-4-executable-proof) software implementation is complete and verified on `darwin_aarch64`, `linux_x86_64`, and `windows_x86_64` (remaining hardware/release-signing checks tracked in #3992).
+**Status** — The distinction between document source and session replacement is settled. [D285](../meetings/2026-12-13-D285-session-unwinding.md) settles structured session unwinding and bundle admission (v7.109). [D286](../meetings/2026-12-14-D286-interactive-session-semantics.md) blesses the remaining interactive language clauses in §2.1 (v7.110). [GATE-A-4](../completed/017-orc-session-unwind.md#7-gate-a-4-executable-proof) software implementation is complete and verified on `darwin_aarch64`, `linux_x86_64`, and `windows_x86_64` (remaining hardware/release-signing checks tracked in #3992). Implementation is tracked in #3994–#4001.
 
 **Baseline** — With `5c34a825e` (December 12, 2026), language specification v7.108.
 
@@ -58,14 +58,14 @@ JupyterLab / notebook frontend
 
 **ENG-007 — Clients.** The kernel, `with repl`, `with notebook` and one-liners share the engine. Editor integrations use the same analysis and submit interactive cells through the kernel. `%get` is a strict 1:1 passthrough to `with get`.
 
-## 2. Decisions and proposed language clauses
+## 2. Decisions and normative language clauses
 
 ### 2.1 Specification placement
 
-1. **Persistent locals — §29.15 and §9.1c.** An interactive submission executes in a persistent frame. Its top-level bindings are locals with ordinary move, initialization and destruction rules. Imported module globals retain D52. A helper captures a frame local under D184 and OWN-005.
+1. **Persistent locals — ruled in v7.110 ([D286](../meetings/2026-12-14-D286-interactive-session-semantics.md)), [§29.15](../spec/029_lexical-and-binding-rules.md#2915-scripts-top-level-statements) and [§9.1c](../spec/009_functions.md#91c-global-declarations).** An interactive submission executes in a persistent frame. Its top-level bindings are locals with ordinary move, initialization and destruction rules. Imported module globals retain D52. A helper captures a frame local under D184 and OWN-005.
 2. **Structured unwind — ruled in v7.109.** [§10.10](../spec/010_errors.md#1010-structured-session-unwinding) governs native unwinding within a participating With stack, including normal-exit `Drop`/`defer` panics and terminal double-panic behavior. Cooperative checkpoints deliver interrupts where MIR proves checkpoint safety. One MIR cleanup plan preserves completed effects and destroys live temporaries in reverse order. §§14.7 and 14.9 govern cancellation and joins. [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission) governs bundle admission.
-3. **Interactive rebinding.** A later submission may replace a top-level binding by a fresh declaration. The initializer sees the previous binding. The new generation becomes visible after successful initialization. Each individual `let` is immutable. Within a submission, ordinary §29.8 applies. Script bindings keep §29.8 and §29.15 (D184, D220) unchanged.
-4. **Versioned calls — §9.1 and §9.3a.** Calls and stored safe function values crossing a replaceable session boundary follow same-ABI replacements. An active frame finishes its original version. A changed signature creates a new binding for subsequent compilation and preserves pinned callers of the earlier signature (DEF-003).
+3. **Interactive rebinding — ruled in v7.110 ([D286](../meetings/2026-12-14-D286-interactive-session-semantics.md)), [§29.8](../spec/029_lexical-and-binding-rules.md#298-no-shadowing) and [§29.15](../spec/029_lexical-and-binding-rules.md#2915-scripts-top-level-statements).** A later submission may replace a top-level binding by a fresh declaration. The initializer sees the previous binding. The new generation becomes visible after successful initialization. Each individual `let` is immutable. Within a submission, ordinary §29.8 applies. Script bindings keep §29.8 and §29.15 (D184, D220) unchanged.
+4. **Versioned calls — ruled in v7.110 ([D286](../meetings/2026-12-14-D286-interactive-session-semantics.md)), [§9.1](../spec/009_functions.md#91-functions) and [§9.3a](../spec/009_functions.md#93a-methods-as-values).** Calls and stored safe function values crossing a replaceable session boundary follow same-ABI replacements. An active frame finishes its original version. A changed signature creates a new binding for subsequent compilation and preserves pinned callers of the earlier signature (DEF-003).
 
 **Document and session.** Editing a declaration and submitting it again replaces a session definition. Two declarations present together in the source are checked together. For example, `let a = 10` followed by `let a = 30` is a duplicate in a script, even across a cell marker. The consuming rebind `let a = a + 20` remains legal under §29.8. Ordinary scripts retain ordinary function resolution. Versioned dispatch belongs to the session.
 
