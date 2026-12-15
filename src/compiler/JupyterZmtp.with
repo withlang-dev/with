@@ -541,13 +541,16 @@ impl JZmtpConn:
 
     mut fn send_multipart(frames: &List[List[u8]]) -> str:
         if self.closed or not self.handshake_done: return "not ready"
+        let wire = List[u8].new()
         var i: isize = 0
         for f in frames:
             let more = (i + 1) < frames.len()
-            if not jzmtp_send_all(self.fd, jzmtp_encode_frame(f, more, false)):
-                self.close()
-                return "send failed"
+            let enc = jzmtp_encode_frame(f, more, false)
+            for b in &enc: wire.push(b)
             i = i + 1
+        if wire.len() > 0 and not jzmtp_send_all(self.fd, wire):
+            self.close()
+            return "send failed"
         ""
 
     mut fn recv_multipart(timeout_ms: i32) -> (bool, List[List[u8]], str):
@@ -555,7 +558,8 @@ impl JZmtpConn:
         let out = List[List[u8]].new()
         var total: i64 = 0
         loop:
-            let (ok, frame, err) = self.read_frame(timeout_ms)
+            let frame_tmo = if out.len() > 0 and timeout_ms < 500: 500 else: timeout_ms
+            let (ok, frame, err) = self.read_frame(frame_tmo)
             if not ok: return (false, [], err)
             if frame.is_command: continue
             if out.len() >= self.limits.max_frames:

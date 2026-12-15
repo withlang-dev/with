@@ -374,16 +374,18 @@ impl ZmtpConn:
         if self.closed or not self.handshake_done:
             return "cannot send before ZMTP handshake completes"
         if frames.len() == 0: return ""
+        let wire = List[u8].new()
         var i: isize = 0
         for f in frames:
             let more = (i + 1) < frames.len()
-            let wire = zmtp_encode_frame(f, more, false)
-            match send_all(self.fd, wire[0..wire.len()]):
-                NetOutcome.Ok(_) => {}
-                _ =>
-                    self.close()
-                    return "send_multipart failed"
+            let enc = zmtp_encode_frame(f, more, false)
+            for b in &enc: wire.push(b)
             i = i + 1
+        match send_all(self.fd, wire[0..wire.len()]):
+            NetOutcome.Ok(_) => {}
+            _ =>
+                self.close()
+                return "send_multipart failed"
         ""
 
     pub mut fn recv_multipart(timeout_ms: i32) -> (bool, List[List[u8]], str):
@@ -392,7 +394,8 @@ impl ZmtpConn:
         let out = List[List[u8]].new()
         var total_bytes: i64 = 0
         loop:
-            let (ok, frame, err) = self.read_frame(timeout_ms)
+            let frame_tmo = if out.len() > 0 and timeout_ms < 500: 500 else: timeout_ms
+            let (ok, frame, err) = self.read_frame(frame_tmo)
             if not ok: return (false, [], err)
             if frame.is_command:
                 // Ignore PING/PONG commands cleanly if any arrive post-handshake
