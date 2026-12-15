@@ -575,10 +575,17 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
     var builtins_lib = ""
     if libc_root.len() > 0:
         packed = packed ++ "/LIBPATH:" ++ libc_root ++ "/" ++ arch_dir ++ "-w64-mingw32/lib\0"
-        let sdk_dir = link_stage_dirname(libc_root)
-        let cand_builtins = link_stage_windows_builtins(sdk_dir, arch_dir)
-        if link_stage_file_exists(cand_builtins):
-            builtins_lib = cand_builtins
+        var last_sep: i64 = -1
+        var si: i64 = 0
+        while si < libc_root.len():
+            let b = libc_root.byte_at(si)
+            if b == 47 or b == 92: last_sep = si
+            si = si + 1
+        if last_sep > 0:
+            let sdk_dir = libc_root.slice(0, last_sep)
+            let cand_builtins = link_stage_windows_builtins(sdk_dir, arch_dir)
+            if link_stage_file_exists(cand_builtins):
+                builtins_lib = cand_builtins
     for op in obj_paths:
         packed = packed ++ op ++ "\0"
     if builtins_lib.len() > 0:
