@@ -1,0 +1,799 @@
+// compiler/JupyterZmtp.with — Seed-compatible (v0.16.1+) pure-With ZMTP 3.0
+// NULL transport, incremental HMAC-SHA256 frame signing, constant-time digest
+// comparison, and strict JSON object parser preserving exact numeric tokens.
+// Mirrors lib/std/internal/zmtp.with and lib/std/crypto/hmac.with so stage1
+// compiles cleanly under the pinned seed while user programs use std.*.
+
+use std.net
+use std.crypto.sha256
+use std.collections
+use rt.rt_core
+use rt.platform
+
+pub const JZMTP_FLAG_MORE: u8 = 0x01
+pub const JZMTP_FLAG_LONG: u8 = 0x02
+pub const JZMTP_FLAG_COMMAND: u8 = 0x04
+
+pub const JZMTP_DEFAULT_MAX_FRAME_BYTES: i64 = 67108864
+pub const JZMTP_DEFAULT_MAX_MESSAGE_BYTES: i64 = 134217728
+pub const JZMTP_DEFAULT_MAX_FRAMES: i64 = 256
+
+type JZmtpLimits {
+    max_frame_bytes: i64,
+    max_message_bytes: i64,
+    max_frames: i64,
+}
+
+fn jzmtp_default_limits() -> JZmtpLimits:
+    JZmtpLimits {
+        max_frame_bytes: JZMTP_DEFAULT_MAX_FRAME_BYTES,
+        max_message_bytes: JZMTP_DEFAULT_MAX_MESSAGE_BYTES,
+        max_frames: JZMTP_DEFAULT_MAX_FRAMES,
+    }
+
+// ── Byte helpers ─────────────────────────────────────────────────────────────
+
+fn jzmtp_bytes_from_str(s: &str) -> List[u8]:
+    let out = List[u8].new()
+    var i: isize = 0
+    while i < s.len():
+        out.push(s.byte_at(i) as u8)
+        i = i + 1
+    out
+
+fn jzmtp_str_from_bytes(b: &List[u8]) -> str:
+    if b.len() == 0: return ""
+    with_str_from_bytes(b.as_ptr(), b.len())
+
+fn jzmtp_bytes_eq(a: &List[u8], b: &List[u8]) -> bool:
+    if a.len() != b.len(): return false
+    var i: isize = 0
+    while i < a.len():
+        if a[i] != b[i]: return false
+        i = i + 1
+    true
+
+fn jzmtp_bytes_starts_with(haystack: &List[u8], prefix: &List[u8]) -> bool:
+    if prefix.len() > haystack.len(): return false
+    var i: isize = 0
+    while i < prefix.len():
+        if haystack[i] != prefix[i]: return false
+        i = i + 1
+    true
+
+fn jzmtp_copy_bytes(b: &List[u8]) -> List[u8]:
+    let out = List[u8].new()
+    for x in b:
+        out.push(x)
+    out
+
+// ── Incremental HMAC-SHA256 & constant-time comparison (JUP-004, JUP-005) ────
+
+fn jup_hmac_sha256_frames_hex(key: &List[u8], frames: &List[List[u8]]) -> str:
+    var padded: [u8; 64] = [0u8; 64]
+    if key.len() > 64:
+        var kh: [u8; 32] = [0u8; 32]
+        sha256_hash(key.as_ptr(), key.len(), &raw mut kh[0] as *mut u8)
+        var i: isize = 0
+        while i < 32:
+            padded[i] = kh[i]
+            i = i + 1
+    else:
+        var i: isize = 0
+        while i < key.len():
+            padded[i] = key[i]
+            i = i + 1
+    let inner_buf = List[u8].new()
+    var i: isize = 0
+    while i < 64:
+        inner_buf.push(padded[i] ^ 0x36u8)
+        i = i + 1
+    for f in frames:
+        for b in f:
+            inner_buf.push(b)
+    var inner_digest: [u8; 32] = [0u8; 32]
+    sha256_hash(inner_buf.as_ptr(), inner_buf.len(), &raw mut inner_digest[0] as *mut u8)
+    let outer_buf = List[u8].new()
+    i = 0
+    while i < 64:
+        outer_buf.push(padded[i] ^ 0x5Cu8)
+        i = i + 1
+    i = 0
+    while i < 32:
+        outer_buf.push(inner_digest[i])
+        i = i + 1
+    var out_digest: [u8; 32] = [0u8; 32]
+    sha256_hash(outer_buf.as_ptr(), outer_buf.len(), &raw mut out_digest[0] as *mut u8)
+    sha256_hex(&raw const out_digest[0] as *const u8)
+
+fn jup_constant_time_eq_hex(a: &str, b: &str) -> bool:
+    if a.len() != 64 or b.len() != 64: return false
+    var diff: u8 = 0
+    var i: isize = 0
+    while i < 64:
+        diff = diff | ((a.byte_at(i) as u8) ^ (b.byte_at(i) as u8))
+        i = i + 1
+    diff == 0
+
+// ── Strict JSON parser preserving exact numeric text (JUP-016, GATE-C-7) ─────
+
+fn jup_json_quote(s: &str) -> str:
+    var out = "\""
+    var i: isize = 0
+    while i < s.len():
+        let b = s.byte_at(i)
+        if b == 34: out = out ++ "\\\""
+        else if b == 92: out = out ++ "\\\\"
+        else if b == 10: out = out ++ "\\n"
+        else if b == 13: out = out ++ "\\r"
+        else if b == 9: out = out ++ "\\t"
+        else: out = out ++ s.slice(i, i + 1)
+        i = i + 1
+    out ++ "\""
+
+type JupJsonEntry {
+    key: str,
+    kind: i32, // 1=string, 2=number(exact), 3=bool, 4=null, 5=object, 6=array
+    raw: str,
+    str_val: str,
+}
+
+type JupJsonObj {
+    ok: bool,
+    entries: List[JupJsonEntry],
+    err: str,
+}
+
+fn jup_skip_ws(s: &str, start: isize) -> isize:
+    var p = start
+    while p < s.len():
+        let b = s.byte_at(p)
+        if b == 32 or b == 9 or b == 10 or b == 13: p = p + 1
+        else: break
+    p
+
+fn jup_parse_json_string(s: &str, start: isize) -> (bool, str, isize):
+    if start >= s.len() or s.byte_at(start) != 34: return (false, "", start)
+    var p = start + 1
+    var out = ""
+    while p < s.len():
+        let b = s.byte_at(p)
+        if b == 34: return (true, out, p + 1)
+        if b == 92:
+            p = p + 1
+            if p >= s.len(): return (false, "", p)
+            let e = s.byte_at(p)
+            if e == 34: out = out ++ "\""
+            else if e == 92: out = out ++ "\\"
+            else if e == 110: out = out ++ "\n"
+            else if e == 114: out = out ++ "\r"
+            else if e == 116: out = out ++ "\t"
+            else if e == 47: out = out ++ "/"
+            else: out = out ++ s.slice(p, p + 1)
+            p = p + 1
+            continue
+        out = out ++ s.slice(p, p + 1)
+        p = p + 1
+    (false, "", p)
+
+fn jup_skip_json_value(s: &str, start: isize) -> (bool, i32, str, isize):
+    let p0 = jup_skip_ws(s, start)
+    if p0 >= s.len(): return (false, 0, "", p0)
+    let b = s.byte_at(p0)
+    if b == 34:
+        let (ok, sv, nxt) = jup_parse_json_string(s, p0)
+        return (ok, 1, sv, nxt)
+    if b == 123 or b == 91:
+        let open_ch = b
+        let close_ch: u8 = if b == 123: 125 else: 93
+        var depth: i32 = 1
+        var p = p0 + 1
+        while p < s.len() and depth > 0:
+            let ch = s.byte_at(p)
+            if ch == 34:
+                let (sok, _sv, snxt) = jup_parse_json_string(s, p)
+                if not sok: return (false, 0, "", p)
+                p = snxt
+                continue
+            if ch == open_ch: depth = depth + 1
+            else if ch == close_ch: depth = depth - 1
+            p = p + 1
+        if depth != 0: return (false, 0, "", p)
+        let k: i32 = if open_ch == 123: 5 else: 6
+        return (true, k, s.slice(p0, p), p)
+    // Number, bool, or null
+    var p = p0
+    while p < s.len():
+        let ch = s.byte_at(p)
+        if ch == 44 or ch == 125 or ch == 93 or ch == 32 or ch == 9 or ch == 10 or ch == 13:
+            break
+        p = p + 1
+    let tok = s.slice(p0, p)
+    if tok == "true" or tok == "false": return (true, 3, tok, p)
+    if tok == "null": return (true, 4, tok, p)
+    if tok.len() == 0: return (false, 0, "", p0)
+    // Validate JSON number syntax
+    var ni: isize = 0
+    if tok.byte_at(0) == 45: ni = 1
+    if ni >= tok.len(): return (false, 0, "", p0)
+    var saw_digit = false
+    while ni < tok.len():
+        let c = tok.byte_at(ni)
+        if c >= 48 and c <= 57: saw_digit = true
+        else if c != 46 and c != 101 and c != 69 and c != 43 and c != 45:
+            return (false, 0, "", p0)
+        ni = ni + 1
+    if not saw_digit: return (false, 0, "", p0)
+    (true, 2, tok, p)
+
+fn jup_parse_json_obj(s: &str) -> JupJsonObj:
+    var p = jup_skip_ws(s, 0)
+    if p >= s.len() or s.byte_at(p) != 123:
+        return JupJsonObj { ok: false, entries: [], err: "expected JSON object '{'" }
+    p = jup_skip_ws(s, p + 1)
+    let entries = List[JupJsonEntry].new()
+    if p < s.len() and s.byte_at(p) == 125:
+        p = jup_skip_ws(s, p + 1)
+        if p != s.len(): return JupJsonObj { ok: false, entries: [], err: "trailing bytes after JSON object" }
+        return JupJsonObj { ok: true, entries, err: "" }
+    while p < s.len():
+        let (kok, key, p1) = jup_parse_json_string(s, p)
+        if not kok: return JupJsonObj { ok: false, entries: [], err: "expected string key in JSON object" }
+        let p2 = jup_skip_ws(s, p1)
+        if p2 >= s.len() or s.byte_at(p2) != 58:
+            return JupJsonObj { ok: false, entries: [], err: "expected ':' after key" }
+        let (vok, vkind, vtext, p3) = jup_skip_json_value(s, p2 + 1)
+        if not vok: return JupJsonObj { ok: false, entries: [], err: "malformed JSON value for key " ++ key }
+        entries.push(JupJsonEntry { key, kind: vkind, raw: with_str_clone_ref(vtext), str_val: with_str_clone_ref(vtext) })
+        let p4 = jup_skip_ws(s, p3)
+        if p4 >= s.len(): return JupJsonObj { ok: false, entries: [], err: "unterminated JSON object" }
+        if s.byte_at(p4) == 125:
+            let p5 = jup_skip_ws(s, p4 + 1)
+            if p5 != s.len(): return JupJsonObj { ok: false, entries: [], err: "trailing bytes after JSON object" }
+            return JupJsonObj { ok: true, entries, err: "" }
+        if s.byte_at(p4) != 44:
+            return JupJsonObj { ok: false, entries: [], err: "expected ',' or '}' in JSON object" }
+        p = jup_skip_ws(s, p4 + 1)
+    JupJsonObj { ok: false, entries: [], err: "unterminated JSON object" }
+
+fn jup_obj_get_str(obj: &JupJsonObj, key: &str) -> (bool, str):
+    for e in &obj.entries:
+        if e.key == key and e.kind == 1:
+            return (true, with_str_clone_ref(e.str_val))
+    (false, "")
+
+fn jup_obj_get_exact(obj: &JupJsonObj, key: &str) -> (bool, str):
+    for e in &obj.entries:
+        if e.key == key and e.kind == 2:
+            return (true, with_str_clone_ref(e.raw))
+    (false, "")
+
+fn jup_obj_get_i64(obj: &JupJsonObj, key: &str) -> (bool, i64):
+    for e in &obj.entries:
+        if e.key == key and e.kind == 2:
+            // JUP-016: integer fields reject decimal tokens!
+            if e.raw.contains(".") or e.raw.contains("e") or e.raw.contains("E"):
+                return (false, 0)
+            var neg = false
+            var i: isize = 0
+            if e.raw.len() > 0 and e.raw.byte_at(0) == 45:
+                neg = true
+                i = 1
+            var v: i64 = 0
+            while i < e.raw.len():
+                v = v * 10 + ((e.raw.byte_at(i) as i64) - 48)
+                i = i + 1
+            return (true, if neg: 0 - v else: v)
+    (false, 0)
+
+fn jup_obj_get_bool(obj: &JupJsonObj, key: &str, default_val: bool) -> bool:
+    for e in &obj.entries:
+        if e.key == key and e.kind == 3:
+            return e.raw == "true"
+    default_val
+
+fn jup_obj_get_raw_obj(obj: &JupJsonObj, key: &str) -> (bool, str):
+    for e in &obj.entries:
+        if e.key == key and e.kind == 5:
+            return (true, with_str_clone_ref(e.raw))
+    (false, "")
+
+// ── ZMTP 3.0 NULL wire protocol (ZMQ-001..003) ──────────────────────────────
+
+type JZmtpFrame {
+    is_command: bool,
+    more: bool,
+    payload: List[u8],
+}
+
+type JZmtpConn {
+    fd: i32,
+    local_type: str,
+    local_identity: List[u8],
+    peer_type: str,
+    peer_identity: List[u8],
+    handshake_done: bool,
+    closed: bool,
+    limits: JZmtpLimits,
+    rx_buf: List[u8],
+    rx_pos: isize,
+}
+
+fn jzmtp_send_all(fd: i32, data: &List[u8]) -> bool:
+    if data.len() == 0: return true
+    var off: isize = 0
+    while off < data.len():
+        let r = with_net_send_bytes(fd, data.as_ptr() + off as u64, (data.len() - off) as i64)
+        if r <= 0: return false
+        off = off + r as isize
+    true
+
+fn jzmtp_encode_greeting() -> List[u8]:
+    let g = List[u8].new()
+    g.push(0xFF)
+    var i: i32 = 0
+    while i < 8:
+        g.push(0)
+        i = i + 1
+    g.push(0x7F)
+    g.push(3)
+    g.push(0)
+    g.push(78)
+    g.push(85)
+    g.push(76)
+    g.push(76)
+    i = 0
+    while i < 48:
+        g.push(0)
+        i = i + 1
+    g
+
+fn jzmtp_validate_greeting(g: &List[u8]) -> str:
+    if g.len() != 64: return "ZMTP greeting must be 64 bytes"
+    if g[0] != 0xFF or g[9] != 0x7F: return "ZMTP malformed greeting signature"
+    if g[10] != 3: return "ZMTP unsupported major version"
+    if g[12] != 78 or g[13] != 85 or g[14] != 76 or g[15] != 76 or g[16] != 0:
+        return "ZMTP unsupported mechanism"
+    ""
+
+fn jzmtp_encode_frame(payload: &List[u8], more: bool, is_command: bool) -> List[u8]:
+    let out = List[u8].new()
+    let n: i64 = payload.len()
+    var flags: u8 = 0
+    if more: flags = flags | JZMTP_FLAG_MORE
+    if is_command: flags = flags | JZMTP_FLAG_COMMAND
+    if n <= 255:
+        out.push(flags)
+        out.push(n as u8)
+    else:
+        flags = flags | JZMTP_FLAG_LONG
+        out.push(flags)
+        var shift: i32 = 56
+        while shift >= 0:
+            out.push(((n >> shift) & 0xFF) as u8)
+            shift = shift - 8
+    for b in payload: out.push(b)
+    out
+
+fn jzmtp_push_prop(mut buf: List[u8], name: &str, val: &List[u8]) -> List[u8]:
+    let nl = name.len()
+    buf.push((nl & 0xFF) as u8)
+    var i: isize = 0
+    while i < name.len():
+        buf.push(name.byte_at(i) as u8)
+        i = i + 1
+    let vl: i64 = val.len()
+    buf.push(((vl >> 24) & 0xFF) as u8)
+    buf.push(((vl >> 16) & 0xFF) as u8)
+    buf.push(((vl >> 8) & 0xFF) as u8)
+    buf.push((vl & 0xFF) as u8)
+    for b in val: buf.push(b)
+    buf
+
+fn jzmtp_encode_ready(socket_type: &str, identity: &List[u8]) -> List[u8]:
+    var body = List[u8].new()
+    body.push(5)
+    body.push(82)
+    body.push(69)
+    body.push(65)
+    body.push(68)
+    body.push(89)
+    body = jzmtp_push_prop(body, "Socket-Type", jzmtp_bytes_from_str(socket_type))
+    if identity.len() > 0:
+        body = jzmtp_push_prop(body, "Identity", identity)
+    jzmtp_encode_frame(body, false, true)
+
+fn jzmtp_parse_ready(payload: &List[u8]) -> (bool, str, List[u8], str):
+    if payload.len() < 6 or payload[0] != 5 or payload[1] != 82 or payload[2] != 69 or payload[3] != 65 or payload[4] != 68 or payload[5] != 89:
+        return (false, "", [], "ZMTP expected READY command")
+    var pos: isize = 6
+    var sock_type = ""
+    var ident = List[u8].new()
+    while pos < payload.len():
+        let nlen = payload[pos] as isize
+        pos = pos + 1
+        if pos + nlen + 4 > payload.len(): return (false, "", [], "ZMTP READY truncated")
+        let nb = List[u8].new()
+        var ni: isize = 0
+        while ni < nlen:
+            nb.push(payload[pos + ni])
+            ni = ni + 1
+        let pname = jzmtp_str_from_bytes(nb)
+        pos = pos + nlen
+        let vlen: i64 = ((payload[pos] as i64) << 24) | ((payload[pos + 1] as i64) << 16) | ((payload[pos + 2] as i64) << 8) | (payload[pos + 3] as i64)
+        pos = pos + 4
+        if vlen < 0 or pos + vlen as isize > payload.len(): return (false, "", [], "ZMTP READY value truncated")
+        let vb = List[u8].new()
+        var vi: isize = 0
+        while vi < vlen as isize:
+            vb.push(payload[pos + vi])
+            vi = vi + 1
+        pos = pos + vlen as isize
+        if pname == "Socket-Type": sock_type = jzmtp_str_from_bytes(vb)
+        else if pname == "Identity": ident = vb
+    if sock_type.len() == 0: return (false, "", [], "ZMTP READY missing Socket-Type")
+    (true, sock_type, ident, "")
+
+fn JZmtpConn.new(fd: i32, local_type: &str, local_identity: List[u8], limits: JZmtpLimits) -> JZmtpConn:
+    JZmtpConn {
+        fd, local_type: with_str_clone_ref(local_type), local_identity,
+        peer_type: "", peer_identity: [], handshake_done: false, closed: false,
+        limits, rx_buf: [], rx_pos: 0,
+    }
+
+impl JZmtpConn:
+    fn available() -> isize: self.rx_buf.len() - self.rx_pos
+
+    mut fn read_exact(need: isize, timeout_ms: i32) -> (bool, List[u8], str):
+        if self.closed: return (false, [], "closed")
+        let tmo = if timeout_ms <= 0: 1 else: timeout_ms
+        let _st = with_net_set_timeout(self.fd, tmo)
+        while self.available() < need:
+            var chunk = List[u8].new()
+            let r = with_net_recv_bytes_out(self.fd, 4096, &raw mut chunk as *mut u8)
+            if r <= 0: return (false, [], if r == 0: "eof" else: "timeout")
+            for b in &chunk: self.rx_buf.push(b)
+        let out = List[u8].new()
+        var i: isize = 0
+        while i < need:
+            out.push(self.rx_buf[self.rx_pos + i])
+            i = i + 1
+        self.rx_pos = self.rx_pos + need
+        if self.rx_pos == self.rx_buf.len():
+            self.rx_buf = []
+            self.rx_pos = 0
+        (true, out, "")
+
+    mut fn read_frame(timeout_ms: i32) -> (bool, JZmtpFrame, str):
+        let empty = JZmtpFrame { is_command: false, more: false, payload: [] }
+        let (ok_f, hdr, herr) = self.read_exact(1, timeout_ms)
+        if not ok_f: return (false, empty, herr)
+        let flags = hdr[0]
+        if (flags & 0xF8) != 0:
+            self.close()
+            return (false, empty, "ZMTP malformed frame flags")
+        let more = (flags & JZMTP_FLAG_MORE) != 0
+        let is_long = (flags & JZMTP_FLAG_LONG) != 0
+        let is_cmd = (flags & JZMTP_FLAG_COMMAND) != 0
+        var flen: i64 = 0
+        if not is_long:
+            let (ok_l, lb, lerr) = self.read_exact(1, timeout_ms)
+            if not ok_l: return (false, empty, lerr)
+            flen = lb[0] as i64
+        else:
+            let (ok_l, lb, lerr) = self.read_exact(8, timeout_ms)
+            if not ok_l: return (false, empty, lerr)
+            if (lb[0] & 0x80) != 0:
+                self.close()
+                return (false, empty, "ZMTP frame length overflow")
+            var li: isize = 0
+            while li < 8:
+                flen = (flen << 8) | (lb[li] as i64)
+                li = li + 1
+        if flen > self.limits.max_frame_bytes:
+            self.close()
+            return (false, empty, f"ResourceLimit(frame-bytes): {flen} > {self.limits.max_frame_bytes}")
+        if flen == 0: return (true, JZmtpFrame { is_command: is_cmd, more, payload: [] }, "")
+        let (ok_p, body, perr) = self.read_exact(flen as isize, timeout_ms)
+        if not ok_p: return (false, empty, perr)
+        (true, JZmtpFrame { is_command: is_cmd, more, payload: body }, "")
+
+    mut fn begin_handshake() -> str:
+        if self.closed: return "closed"
+        if not jzmtp_send_all(self.fd, jzmtp_encode_greeting()):
+            self.close()
+            return "failed to send greeting"
+        if not jzmtp_send_all(self.fd, jzmtp_encode_ready(self.local_type, self.local_identity)):
+            self.close()
+            return "failed to send READY"
+        ""
+
+    mut fn finish_handshake(timeout_ms: i32) -> str:
+        if self.closed: return "closed"
+        let (ok_g, pg, gerr) = self.read_exact(64, timeout_ms)
+        if not ok_g:
+            self.close()
+            return "greeting read: " ++ gerr
+        let verr = jzmtp_validate_greeting(pg)
+        if verr.len() > 0:
+            self.close()
+            return verr
+        let (ok_r, rf, rerr) = self.read_frame(timeout_ms)
+        if not ok_r:
+            self.close()
+            return "READY read: " ++ rerr
+        if not rf.is_command:
+            self.close()
+            return "application message before READY"
+        let (rok, pt, pi, rperr) = jzmtp_parse_ready(rf.payload)
+        if not rok:
+            self.close()
+            return rperr
+        self.peer_type = pt
+        self.peer_identity = pi
+        self.handshake_done = true
+        ""
+
+    mut fn handshake(timeout_ms: i32) -> str:
+        let berr = self.begin_handshake()
+        if berr.len() > 0: return berr
+        self.finish_handshake(timeout_ms)
+
+    mut fn send_multipart(frames: &List[List[u8]]) -> str:
+        if self.closed or not self.handshake_done: return "not ready"
+        var i: isize = 0
+        for f in frames:
+            let more = (i + 1) < frames.len()
+            if not jzmtp_send_all(self.fd, jzmtp_encode_frame(f, more, false)):
+                self.close()
+                return "send failed"
+            i = i + 1
+        ""
+
+    mut fn recv_multipart(timeout_ms: i32) -> (bool, List[List[u8]], str):
+        if self.closed or not self.handshake_done: return (false, [], "not ready")
+        let out = List[List[u8]].new()
+        var total: i64 = 0
+        loop:
+            let (ok, frame, err) = self.read_frame(timeout_ms)
+            if not ok: return (false, [], err)
+            if frame.is_command: continue
+            if out.len() >= self.limits.max_frames:
+                self.close()
+                return (false, [], "ResourceLimit(frames)")
+            total = total + frame.payload.len()
+            if total > self.limits.max_message_bytes:
+                self.close()
+                return (false, [], "ResourceLimit(message-bytes)")
+            out.push(frame.payload)
+            if not frame.more: break
+        (true, out, "")
+
+    mut fn close():
+        if self.closed: return
+        self.closed = true
+        if self.fd >= 0:
+            let _c = with_net_close(self.fd)
+            self.fd = -1
+
+type JZmtpRouter {
+    listen_fd: i32,
+    port: i32,
+    limits: JZmtpLimits,
+    peers: List[JZmtpConn],
+    next_auto_id: i32,
+}
+
+fn JZmtpRouter.bind(port: i32, limits: JZmtpLimits) -> (JZmtpRouter, str):
+    let lfd = tcp_listen(port)
+    if lfd < 0:
+        return (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, f"bind ROUTER port {port} failed")
+    let actual = sock_port(lfd)
+    let _t = with_net_set_timeout(lfd, 5)
+    (JZmtpRouter { listen_fd: lfd, port: actual, limits, peers: [], next_auto_id: 1 }, "")
+
+impl JZmtpRouter:
+    mut fn accept_one(timeout_ms: i32) -> bool:
+        let _t = with_net_set_timeout(self.listen_fd, if timeout_ms <= 0: 5 else: timeout_ms)
+        let cfd = tcp_accept(self.listen_fd)
+        if cfd < 0: return false
+        var conn = JZmtpConn.new(cfd, "ROUTER", [], self.limits)
+        let herr = conn.handshake(200)
+        if herr.len() > 0:
+            conn.close()
+            return false
+        if conn.peer_identity.len() == 0:
+            let aid = self.next_auto_id
+            self.next_auto_id = self.next_auto_id + 1
+            let idb = List[u8].new()
+            idb.push(0)
+            idb.push(((aid >> 24) & 0xFF) as u8)
+            idb.push(((aid >> 16) & 0xFF) as u8)
+            idb.push(((aid >> 8) & 0xFF) as u8)
+            idb.push((aid & 0xFF) as u8)
+            conn.peer_identity = idb
+        self.peers.push(conn)
+        true
+
+    mut fn recv_any(timeout_ms: i32) -> (bool, List[u8], List[List[u8]], str):
+        var pi: isize = 0
+        while pi < self.peers.len():
+            if not self.peers[pi].closed:
+                let (ok, frames, err) = self.peers[pi].recv_multipart(if timeout_ms <= 0: 5 else: timeout_ms)
+                if ok:
+                    let ident = jzmtp_copy_bytes(self.peers[pi].peer_identity)
+                    return (true, ident, frames, "")
+                if err == "eof":
+                    self.peers[pi].close()
+            pi = pi + 1
+        (false, [], [], "timeout")
+
+    mut fn send_to(target_id: &List[u8], frames: &List[List[u8]]) -> str:
+        var pi: isize = 0
+        while pi < self.peers.len():
+            if not self.peers[pi].closed and jzmtp_bytes_eq(self.peers[pi].peer_identity, target_id):
+                return self.peers[pi].send_multipart(frames)
+            pi = pi + 1
+        "unknown peer identity"
+
+    mut fn close():
+        var pi: isize = 0
+        while pi < self.peers.len():
+            self.peers[pi].close()
+            pi = pi + 1
+        if self.listen_fd >= 0:
+            let _c = with_net_close(self.listen_fd)
+            self.listen_fd = -1
+
+type JZmtpXpubPeer {
+    conn: JZmtpConn,
+    subs: List[List[u8]],
+}
+
+type JZmtpXpub {
+    listen_fd: i32,
+    port: i32,
+    limits: JZmtpLimits,
+    peers: List[JZmtpXpubPeer],
+}
+
+fn JZmtpXpub.bind(port: i32, limits: JZmtpLimits) -> (JZmtpXpub, str):
+    let lfd = tcp_listen(port)
+    if lfd < 0:
+        return (JZmtpXpub { listen_fd: -1, port: 0, limits, peers: [] }, f"bind XPUB port {port} failed")
+    let actual = sock_port(lfd)
+    let _t = with_net_set_timeout(lfd, 5)
+    (JZmtpXpub { listen_fd: lfd, port: actual, limits, peers: [] }, "")
+
+impl JZmtpXpub:
+    mut fn accept_one(timeout_ms: i32) -> bool:
+        let _t = with_net_set_timeout(self.listen_fd, if timeout_ms <= 0: 5 else: timeout_ms)
+        let cfd = tcp_accept(self.listen_fd)
+        if cfd < 0: return false
+        var conn = JZmtpConn.new(cfd, "XPUB", [], self.limits)
+        let herr = conn.handshake(200)
+        if herr.len() > 0:
+            conn.close()
+            return false
+        self.peers.push(JZmtpXpubPeer { conn, subs: [] })
+        true
+
+    mut fn poll_peers():
+        var pi: isize = 0
+        while pi < self.peers.len():
+            if not self.peers[pi].conn.closed:
+                let (ok, frames, err) = self.peers[pi].conn.recv_multipart(5)
+                if ok:
+                    for f in &frames:
+                        if f.len() >= 1:
+                            let kind = f[0]
+                            let topic = List[u8].new()
+                            var ti: isize = 1
+                            while ti < f.len():
+                                topic.push(f[ti])
+                                ti = ti + 1
+                            if kind == 1:
+                                self.peers[pi].subs.push(topic)
+                            else if kind == 0:
+                                let kept = List[List[u8]].new()
+                                for s in &self.peers[pi].subs:
+                                    if not jzmtp_bytes_eq(s, topic):
+                                        kept.push(jzmtp_copy_bytes(s))
+                                self.peers[pi].subs = kept
+                else if err == "eof":
+                    self.peers[pi].conn.close()
+            pi = pi + 1
+
+    mut fn publish(frames: &List[List[u8]]):
+        self.poll_peers()
+        if frames.len() == 0: return
+        let topic = &frames[0]
+        var pi: isize = 0
+        while pi < self.peers.len():
+            if not self.peers[pi].conn.closed:
+                var matched = false
+                for sub in &self.peers[pi].subs:
+                    if jzmtp_bytes_starts_with(topic, sub): matched = true
+                if matched:
+                    let _e = self.peers[pi].conn.send_multipart(frames)
+            pi = pi + 1
+
+    mut fn close():
+        var pi: isize = 0
+        while pi < self.peers.len():
+            self.peers[pi].conn.close()
+            pi = pi + 1
+        if self.listen_fd >= 0:
+            let _c = with_net_close(self.listen_fd)
+            self.listen_fd = -1
+
+fn jzmtp_begin_dealer(port: i32, identity: List[u8], limits: JZmtpLimits, timeout_ms: i32) -> (JZmtpConn, str):
+    let fd = tcp_connect_timeout("127.0.0.1", port, timeout_ms)
+    if fd < 0: return (JZmtpConn.new(-1, "DEALER", [], limits), f"connect DEALER :{port} failed")
+    var conn = JZmtpConn.new(fd, "DEALER", identity, limits)
+    let berr = conn.begin_handshake()
+    if berr.len() > 0:
+        conn.close()
+        return (conn, berr)
+    (conn, "")
+
+fn jzmtp_begin_sub(port: i32, limits: JZmtpLimits, timeout_ms: i32) -> (JZmtpConn, str):
+    let fd = tcp_connect_timeout("127.0.0.1", port, timeout_ms)
+    if fd < 0: return (JZmtpConn.new(-1, "SUB", [], limits), f"connect SUB :{port} failed")
+    var conn = JZmtpConn.new(fd, "SUB", [], limits)
+    let berr = conn.begin_handshake()
+    if berr.len() > 0:
+        conn.close()
+        return (conn, berr)
+    (conn, "")
+
+fn jzmtp_finish_sub(mut conn: JZmtpConn, topic_prefix: &str, timeout_ms: i32) -> (JZmtpConn, str):
+    let ferr = conn.finish_handshake(timeout_ms)
+    if ferr.len() > 0:
+        conn.close()
+        return (conn, ferr)
+    let sub_f = List[u8].new()
+    sub_f.push(1)
+    let tb = jzmtp_bytes_from_str(topic_prefix)
+    for b in &tb: sub_f.push(b)
+    let serr = conn.send_multipart([sub_f])
+    if serr.len() > 0:
+        conn.close()
+        return (conn, serr)
+    (conn, "")
+
+fn jzmtp_connect_dealer(port: i32, identity: List[u8], limits: JZmtpLimits, timeout_ms: i32) -> (JZmtpConn, str):
+    let fd = tcp_connect_timeout("127.0.0.1", port, timeout_ms)
+    if fd < 0: return (JZmtpConn.new(-1, "DEALER", [], limits), f"connect DEALER :{port} failed")
+    var conn = JZmtpConn.new(fd, "DEALER", identity, limits)
+    let herr = conn.handshake(timeout_ms)
+    if herr.len() > 0:
+        conn.close()
+        return (conn, herr)
+    (conn, "")
+
+fn jzmtp_connect_sub(port: i32, topic_prefix: &str, limits: JZmtpLimits, timeout_ms: i32) -> (JZmtpConn, str):
+    let fd = tcp_connect_timeout("127.0.0.1", port, timeout_ms)
+    if fd < 0: return (JZmtpConn.new(-1, "SUB", [], limits), f"connect SUB :{port} failed")
+    var conn = JZmtpConn.new(fd, "SUB", [], limits)
+    let herr = conn.handshake(timeout_ms)
+    if herr.len() > 0:
+        conn.close()
+        return (conn, herr)
+    let sub_f = List[u8].new()
+    sub_f.push(1)
+    let tb = jzmtp_bytes_from_str(topic_prefix)
+    for b in &tb: sub_f.push(b)
+    let serr = conn.send_multipart([sub_f])
+    if serr.len() > 0:
+        conn.close()
+        return (conn, serr)
+    (conn, "")
+
+fn jzmtp_sub_unsubscribe(mut conn: JZmtpConn, topic_prefix: &str) -> (JZmtpConn, str):
+    let unsub = List[u8].new()
+    unsub.push(0)
+    let tb = jzmtp_bytes_from_str(topic_prefix)
+    for b in &tb: unsub.push(b)
+    let serr = conn.send_multipart([unsub])
+    (conn, serr)

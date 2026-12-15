@@ -4,10 +4,63 @@
 use std.crypto.sha256
 use std.internal.str_abi
 
-type HmacSha256  {
+pub type HmacSha256 {
     inner: Sha256,
     outer_key: [u8; 64],
 }
+
+pub fn HmacSha256.init(key: []u8) -> HmacSha256:
+    let ptr: *const u8 = if key.len() > 0: key.as_ptr() else: null
+    unsafe { HmacSha256.new(ptr, key.len()) }
+
+impl HmacSha256:
+    pub mut fn update(data: []u8):
+        if data.len() == 0: return
+        let ptr = data.as_ptr()
+        unsafe:
+            let p = &raw mut self as *mut HmacSha256
+            hmac_update(p, ptr, data.len())
+
+    pub fn finish() -> [u8; 32]:
+        var copy_ctx = HmacSha256 { inner: self.inner, outer_key: self.outer_key }
+        var out: [u8; 32] = [0u8; 32]
+        unsafe:
+            hmac_finish(&raw mut copy_ctx as *mut HmacSha256, &raw mut out[0] as *mut u8)
+        out
+
+    pub fn finish_hex() -> str:
+        let digest = self.finish()
+        sha256_hex(&raw const digest[0] as *const u8)
+
+/// Sign a sequence of raw byte frames in order with HMAC-SHA256 and return
+/// the 64-character lowercase hex digest (JUP-004).
+pub fn hmac_sha256_frames_hex(key: []u8, frames: &List[List[u8]]) -> str:
+    var h = HmacSha256.init(key)
+    for frame in frames:
+        if frame.len() > 0:
+            h.update(frame[0..frame.len()])
+    h.finish_hex()
+
+/// Constant-time comparison of two byte slices (JUP-005).
+/// Never short-circuits on the first differing byte.
+pub fn constant_time_eq_bytes(a: []u8, b: []u8) -> bool:
+    if a.len() != b.len(): return false
+    var diff: u8 = 0
+    var i: isize = 0
+    while i < a.len():
+        diff = diff | (a[i] ^ b[i])
+        i = i + 1
+    diff == 0
+
+/// Constant-time comparison of two fixed-length 64-byte hex HMAC-SHA256 digests (JUP-005).
+pub fn constant_time_eq_hex_digest(a: &str, b: &str) -> bool:
+    if a.len() != 64 or b.len() != 64: return false
+    var diff: u8 = 0
+    var i: isize = 0
+    while i < 64:
+        diff = diff | ((a.byte_at(i) as u8) ^ (b.byte_at(i) as u8))
+        i = i + 1
+    diff == 0
 
 unsafe fn HmacSha256.new(key: *const u8, key_len: isize) -> HmacSha256:
     let padded_key: [u8; 64] = [0 as u8; 64]

@@ -887,6 +887,8 @@ extern fn rt_libc_getsockname(fd: i32, addr: *mut u8, addrlen: *mut u32) -> i32
 extern fn rt_libc_send(fd: i32, buf: *const u8, len: u64, flags: i32) -> i64
 @[link_name("recv")]
 extern fn rt_libc_recv(fd: i32, buf: *mut u8, len: u64, flags: i32) -> i64
+@[link_name("poll")]
+extern fn rt_libc_poll(fds: *mut u8, nfds: u64, timeout: i32) -> i32
 @[link_name("getaddrinfo")]
 extern fn rt_libc_getaddrinfo(node: *const u8, service: *const u8, hints: *const LinuxAddrInfo, res: *mut *mut LinuxAddrInfo) -> i32
 @[link_name("freeaddrinfo")]
@@ -1124,12 +1126,72 @@ pub fn with_net_recv_bytes_out(sock: i32, max_len: i64, out_vec: *mut u8) -> i64
         r = rt_libc_recv(sock, buf, max_len as u64, 0)
         if r >= 0 or get_errno() != 4:
             break
-    if r <= 0:
+    if r < 0:
         with_free(buf)
-        return r
+        return -(get_errno() as i64)
+    if r == 0:
+        with_free(buf)
+        return 0
     with_vec_append_raw_bytes(out_vec, buf as *const u8, r)
     with_free(buf)
     r
+
+pub fn with_net_set_nonblocking(sock: i32, nonblocking: i32) -> i32:
+    let flags = rt_libc_fcntl(sock, 3, 0)
+    if flags < 0: return -get_errno()
+    let next = if nonblocking != 0: flags | 2048 else: flags & (~2048)
+    if rt_libc_fcntl(sock, 4, next) < 0: return -get_errno()
+    0
+
+pub fn with_net_poll(fds: *const i32, events: *const i32, revents: *mut i32, count: i32, timeout_ms: i32) -> i32:
+    if count <= 0: return 0
+    let pbuf = with_alloc((count as i64) * 8)
+    if pbuf as i64 == 0: return -12
+    var i: i32 = 0
+    while i < count:
+        let off = (i as i64) * 8
+        let fd_val = unsafe { *((fds as i64 + (i as i64) * 4) as *const i32) }
+        let ev_val = unsafe { *((events as i64 + (i as i64) * 4) as *const i32) }
+        var native_ev: i16 = 0
+        if (ev_val & 1) != 0: native_ev = native_ev | 1
+        if (ev_val & 2) != 0: native_ev = native_ev | 4
+        unsafe:
+            *((pbuf as i64 + off) as *mut i32) = fd_val
+            *((pbuf as i64 + off + 4) as *mut i16) = native_ev
+            *((pbuf as i64 + off + 6) as *mut i16) = 0
+        i = i + 1
+    var r: i32 = 0
+    loop:
+        r = rt_libc_poll(pbuf, count as u64, timeout_ms)
+        if r >= 0 or get_errno() != 4:
+            break
+    if r < 0:
+        let err = -get_errno()
+        with_free(pbuf)
+        return err
+    i = 0
+    while i < count:
+        let off = (i as i64) * 8
+        let rev = unsafe { *((pbuf as i64 + off + 6) as *const i16) } as i32
+        var norm: i32 = 0
+        if (rev & 1) != 0: norm = norm | 1
+        if (rev & 4) != 0: norm = norm | 2
+        if (rev & 16) != 0: norm = norm | 4
+        if (rev & 8) != 0: norm = norm | 8
+        if (rev & 32) != 0: norm = norm | 16
+        unsafe { *((revents as i64 + (i as i64) * 4) as *mut i32) = norm }
+        i = i + 1
+    with_free(pbuf)
+    r
+
+pub fn with_net_classify_error(err: i64) -> i32:
+    if err >= 0: return 0
+    let e = -err
+    if e == 11: return 1
+    if e == 110: return 2
+    if e == 4: return 3
+    if e == 9 or e == 32 or e == 104 or e == 107: return 4
+    5
 
 pub fn with_net_close(sock: i32) -> i32:
     rt_close(sock)
@@ -1997,6 +2059,11 @@ contract libc:
     // POSIX recv(2): receives bytes from a socket; does not modify the
     // process environment or locale.
     fn rt_libc_recv
+        preserves domain environ
+        preserves domain locale
+    // POSIX poll(2): waits for readiness events on a set of descriptors;
+    // does not modify the process environment or locale.
+    fn rt_libc_poll
         preserves domain environ
         preserves domain locale
     // POSIX getaddrinfo(3): resolves a host and service to a list of

@@ -73,3 +73,154 @@ pub fn udp_connect(host: &str, port: i32) -> i32:
 /// The local port a bound socket ended up on. Returns port, or -errno.
 pub fn sock_port(fd: i32) -> i32:
     with_net_sock_port(fd)
+
+// ── NET-001: Distinct EOF / error / timeout / would-block outcomes ───────────
+
+pub const NET_POLL_READ: i32 = 1 << 0
+pub const NET_POLL_WRITE: i32 = 1 << 1
+pub const NET_POLL_HUP: i32 = 1 << 2
+pub const NET_POLL_ERR: i32 = 1 << 3
+pub const NET_POLL_NVAL: i32 = 1 << 4
+
+pub enum NetOutcome:
+    Ok(i64)
+    Eof
+    WouldBlock
+    Timeout
+    Interrupted
+    Closed
+    OsError(i32)
+
+pub type RecvResult {
+    pub outcome: NetOutcome,
+    pub bytes: List[u8],
+}
+
+fn net_classify(r: i64) -> NetOutcome:
+    if r > 0: return NetOutcome.Ok(r)
+    if r == 0: return NetOutcome.Eof
+    let cls = with_net_classify_error(r)
+    if cls == 1: NetOutcome.WouldBlock
+    else if cls == 2: NetOutcome.Timeout
+    else if cls == 3: NetOutcome.Interrupted
+    else if cls == 4: NetOutcome.Closed
+    else: NetOutcome.OsError((-r) as i32)
+
+/// Toggle non-blocking mode on a socket. Returns 0 or -errno.
+pub fn set_nonblocking(fd: i32, nonblocking: bool) -> i32:
+    with_net_set_nonblocking(fd, nonblocking as i32)
+
+/// Receive up to `max_len` bytes, explicitly distinguishing EOF, WouldBlock,
+/// Timeout, Interrupted, Closed, and OS errors (NET-001).
+pub fn recv_checked(fd: i32, max_len: i64) -> RecvResult:
+    var out = List[u8].new()
+    let r = with_net_recv_bytes_out(fd, max_len, &raw mut out as *mut u8)
+    RecvResult { outcome: net_classify(r), bytes: out }
+
+/// Send bytes, explicitly distinguishing partial send, WouldBlock, Timeout,
+/// Interrupted, Closed, and OS errors (NET-001).
+pub fn send_checked(fd: i32, data: []u8) -> NetOutcome:
+    if data.len() == 0: return NetOutcome.Ok(0)
+    let r = with_net_send_bytes(fd, data.as_ptr(), data.len())
+    if r >= 0: NetOutcome.Ok(r) else: net_classify(r)
+
+/// Write every byte of `data` in a loop, handling partial writes cleanly.
+pub fn send_all(fd: i32, data: []u8) -> NetOutcome:
+    var off: isize = 0
+    while off < data.len():
+        let r = with_net_send_bytes(fd, data.as_ptr() + off as u64, (data.len() - off) as i64)
+        if r < 0:
+            let cls = with_net_classify_error(r)
+            if cls == 3: continue
+            return net_classify(r)
+        if r == 0:
+            return NetOutcome.Closed
+        off = off + r as isize
+    NetOutcome.Ok(data.len())
+
+/// Poll multiple sockets for normalized readiness events (NET-002).
+/// Returns (ready_count_or_neg_errno, revents).
+pub fn poll_sockets(fds: &List[i32], events: &List[i32], timeout_ms: i32) -> (i32, List[i32]):
+    let n = fds.len()
+    let rev = List[i32].new()
+    var i: isize = 0
+    while i < n:
+        rev.push(0)
+        i = i + 1
+    if n == 0 or events.len() != n: return (0, rev)
+    let rc = with_net_poll(fds.as_ptr(), events.as_ptr(), rev.as_mut_ptr(), n as i32, timeout_ms)
+    (rc, rev)
+
+/// Wakeable multi-socket poller backed by a loopback socket pair (NET-002).
+/// Works identically on macOS, Linux, and Windows without busy spinning.
+pub type NetPoller {
+    wake_rx: i32,
+    wake_tx: i32,
+    closed: bool,
+}
+
+pub fn NetPoller.new() -> (NetPoller, i32):
+    let lfd = tcp_listen_loopback(0)
+    if lfd < 0:
+        return (NetPoller { wake_rx: -1, wake_tx: -1, closed: true }, lfd)
+    let port = sock_port(lfd)
+    let tx = tcp_connect("127.0.0.1", port)
+    if tx < 0:
+        let _c = socket_close(lfd)
+        return (NetPoller { wake_rx: -1, wake_tx: -1, closed: true }, tx)
+    let rx = tcp_accept(lfd)
+    let _c = socket_close(lfd)
+    if rx < 0:
+        let _c2 = socket_close(tx)
+        return (NetPoller { wake_rx: -1, wake_tx: -1, closed: true }, rx)
+    let _nb1 = set_nonblocking(rx, true)
+    let _nb2 = set_nonblocking(tx, true)
+    (NetPoller { wake_rx: rx, wake_tx: tx, closed: false }, 0)
+
+impl NetPoller:
+    pub fn wake() -> bool:
+        if self.closed or self.wake_tx < 0: return false
+        let b: [u8; 1] = [1u8]
+        let r = with_net_send_bytes(self.wake_tx, &raw const b[0] as *const u8, 1)
+        r >= 0
+
+    pub fn drain_wake():
+        if self.closed or self.wake_rx < 0: return
+        loop:
+            let rr = recv_checked(self.wake_rx, 64)
+            match rr.outcome:
+                NetOutcome.Ok(n) =>
+                    if n <= 0: break
+                _ => break
+
+    /// Poll `fds` alongside the internal wakeup channel. Returns (rc, revents, woken).
+    pub fn poll(fds: &List[i32], events: &List[i32], timeout_ms: i32) -> (i32, List[i32], bool):
+        if self.closed: return (-9, [], false)
+        let all_fds = List[i32].new()
+        let all_evs = List[i32].new()
+        all_fds.push(self.wake_rx)
+        all_evs.push(NET_POLL_READ)
+        var i: isize = 0
+        while i < fds.len():
+            all_fds.push(fds[i])
+            all_evs.push(events[i])
+            i = i + 1
+        let (rc, all_rev) = poll_sockets(all_fds, all_evs, timeout_ms)
+        let woken = all_rev.len() > 0 and (all_rev[0] & NET_POLL_READ) != 0
+        if woken: self.drain_wake()
+        let out_rev = List[i32].new()
+        var j: isize = 1
+        while j < all_rev.len():
+            out_rev.push(all_rev[j])
+            j = j + 1
+        (rc, out_rev, woken)
+
+    pub mut fn close():
+        if self.closed: return
+        self.closed = true
+        if self.wake_rx >= 0:
+            let _c = socket_close(self.wake_rx)
+            self.wake_rx = -1
+        if self.wake_tx >= 0:
+            let _c = socket_close(self.wake_tx)
+            self.wake_tx = -1

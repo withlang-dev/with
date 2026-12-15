@@ -1,0 +1,268 @@
+// compiler/JupyterKernel.with — Five-channel Jupyter Protocol 5.5 kernel host
+// built on pure-With ZMTP 3.0 (JupyterZmtp), JupyterProtocol, and SessionEngine
+// (JUP-001..016, GATE-A-3, GATE-C-1..C-7).
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.SessionEngine.*
+use compiler.SessionUnwind.*
+use std.collections
+use rt.rt_core
+
+type JupyterKernel {
+    cfg: JupyterConnectionConfig,
+    limits: JZmtpLimits,
+    session_uuid: str,
+    msg_seq: i64,
+    running: bool,
+    restart_requested: bool,
+    shell: JZmtpRouter,
+    iopub: JZmtpXpub,
+    stdin: JZmtpRouter,
+    control: JZmtpRouter,
+    hb: JZmtpRouter,
+    engine: SessionEngine,
+    stdout_dec: Utf8StreamDecoder,
+    stderr_dec: Utf8StreamDecoder,
+    active_stdin_identity: List[u8],
+    stdin_expected: bool,
+    rejected_invalid_count: i32,
+    rejected_wrong_stdin_count: i32,
+}
+
+fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_root: &str, opt_level: i32, limits: JZmtpLimits) -> (bool, JupyterKernel, str):
+    var (shell, e1) = JZmtpRouter.bind(cfg.shell_port, limits)
+    var (iopub, e2) = if e1.len() == 0: JZmtpXpub.bind(cfg.iopub_port, limits) else: (JZmtpXpub { listen_fd: -1, port: 0, limits, peers: [] }, e1)
+    var (stdin, e3) = if e2.len() == 0: JZmtpRouter.bind(cfg.stdin_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e2)
+    var (control, e4) = if e3.len() == 0: JZmtpRouter.bind(cfg.control_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e3)
+    var (hb, e5) = if e4.len() == 0: JZmtpRouter.bind(cfg.hb_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e4)
+    let (eng, e6) = session_engine_create(self_exe, project_root, opt_level)
+    if e5.len() > 0 or e6.len() > 0:
+        shell.close()
+        iopub.close()
+        stdin.close()
+        control.close()
+        hb.close()
+        let err = if e5.len() > 0: e5 else: e6
+        var dead_eng = eng
+        let _d = session_engine_dispose(dead_eng)
+        let dummy_eng = session_engine_create(self_exe, project_root, opt_level)
+        let k = JupyterKernel {
+            cfg, limits, session_uuid: "", msg_seq: 0, running: false, restart_requested: false,
+            shell, iopub, stdin, control, hb, engine: dummy_eng.0,
+            stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
+            active_stdin_identity: [], stdin_expected: false,
+            rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
+        }
+        return (false, k, err)
+
+    var resolved_cfg = cfg
+    resolved_cfg.shell_port = shell.port
+    resolved_cfg.iopub_port = iopub.port
+    resolved_cfg.stdin_port = stdin.port
+    resolved_cfg.control_port = control.port
+    resolved_cfg.hb_port = hb.port
+
+    let suuid = f"with-sess-{eng.session_id}"
+    var k = JupyterKernel {
+        cfg: resolved_cfg, limits, session_uuid: suuid, msg_seq: 1,
+        running: true, restart_requested: false,
+        shell, iopub, stdin, control, hb, engine: eng,
+        stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
+        active_stdin_identity: [], stdin_expected: false,
+        rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
+    }
+    k = jup_pub_status(k, "{}", "starting")
+    (true, k, "")
+
+fn jup_next_header(session_uuid: &str, seq: i64, msg_type: &str) -> str:
+    let h = JupyterHeader {
+        msg_id: f"{session_uuid}-msg-{seq}",
+        session: with_str_clone_ref(session_uuid),
+        username: "with-kernel",
+        date: "2026-12-15T00:00:00Z",
+        msg_type: with_str_clone_ref(msg_type),
+        version: JUPYTER_PROTOCOL_VERSION,
+    }
+    jupyter_header_to_json_str(h)
+
+fn jup_pub_iopub(mut k: JupyterKernel, topic: &str, msg_type: &str, parent_raw: &str, content_json: &str) -> JupyterKernel:
+    let seq = k.msg_seq
+    k.msg_seq = k.msg_seq + 1
+    let hdr = jup_next_header(k.session_uuid, seq, msg_type)
+    let idents = List[List[u8]].new()
+    idents.push(jzmtp_bytes_from_str(topic))
+    let wire = jupyter_encode_wire(idents, hdr, parent_raw, "{}", content_json, [], k.cfg.key)
+    k.iopub.publish(wire)
+    k
+
+fn jup_pub_status(mut k: JupyterKernel, parent_raw: &str, exec_state: &str) -> JupyterKernel:
+    let topic = "kernel." ++ k.session_uuid ++ ".status"
+    let content = "{\"execution_state\":" ++ jup_json_quote(exec_state) ++ "}"
+    jup_pub_iopub(k, topic, "status", parent_raw, content)
+
+fn jup_send_router_reply(mut router: JZmtpRouter, peer_id: &List[u8], key: &str, session_uuid: &str, seq: i64, msg_type: &str, parent_raw: &str, metadata_json: &str, content_json: &str) -> JZmtpRouter:
+    let hdr = jup_next_header(session_uuid, seq, msg_type)
+    let wire = jupyter_encode_wire([], hdr, parent_raw, metadata_json, content_json, [], key)
+    let _err = router.send_to(peer_id, wire)
+    router
+
+fn jup_kernel_info_content() -> str:
+    "{\"status\":\"ok\"" ++
+    ",\"protocol_version\":\"5.5\"" ++
+    ",\"implementation\":\"with\"" ++
+    ",\"implementation_version\":\"0.17.0\"" ++
+    ",\"language_info\":{\"name\":\"with\",\"version\":\"0.17.0\",\"mimetype\":\"text/x-with\",\"file_extension\":\".with\",\"pygments_lexer\":\"with\"}" ++
+    ",\"banner\":\"With Interactive Native Kernel (ORC JIT + D285/D286)\"" ++
+    ",\"supported_features\":[]" ++
+    ",\"help_links\":[{\"text\":\"With Specification\",\"url\":\"https://withlang.dev/spec\"}]}"
+
+fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKernel, bool):
+    var handled = false
+    k.iopub.poll_peers()
+
+    // 1. Heartbeat channel
+    let (hb_ok, hb_id, hb_frames, _hb_err) = k.hb.recv_any(5)
+    if hb_ok:
+        let _e = k.hb.send_to(hb_id, hb_frames)
+        handled = true
+
+    // 2. Control channel
+    let (ct_ok, ct_id, ct_frames, _ct_err) = k.control.recv_any(5)
+    if ct_ok:
+        handled = true
+        let (dok, msg, _derr) = jupyter_decode_wire(ct_frames, k.cfg.key)
+        if not dok:
+            k.rejected_invalid_count = k.rejected_invalid_count + 1
+        else:
+            let parent_str = jzmtp_str_from_bytes(msg.header_raw)
+            k = jup_pub_status(k, parent_str, "busy")
+            if msg.header.msg_type == "interrupt_request":
+                k.engine.exec_ctx.interrupt_requested_epoch = k.engine.exec_ctx.epoch
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "interrupt_reply", parent_str, "{}", "{\"status\":\"ok\"}")
+            else if msg.header.msg_type == "shutdown_request":
+                let restart = jup_obj_get_bool(msg.content, "restart", false)
+                k.restart_requested = restart
+                k.running = false
+                let r_str = if restart: "true" else: "false"
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "shutdown_reply", parent_str, "{}", "{\"status\":\"ok\",\"restart\":" ++ r_str ++ "}")
+            else if msg.header.msg_type == "kernel_info_request":
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
+            k = jup_pub_status(k, parent_str, "idle")
+
+    // 3. Stdin channel (reject wrong identity per JUP-006 / GATE-C-2)
+    let (st_ok, st_id, st_frames, _st_err) = k.stdin.recv_any(5)
+    if st_ok:
+        handled = true
+        let (dok, _msg, _derr) = jupyter_decode_wire(st_frames, k.cfg.key)
+        if not dok:
+            k.rejected_invalid_count = k.rejected_invalid_count + 1
+        else if not k.stdin_expected or not jzmtp_bytes_eq(st_id, k.active_stdin_identity):
+            k.rejected_wrong_stdin_count = k.rejected_wrong_stdin_count + 1
+
+    // 4. Shell channel
+    let (sh_ok, sh_id, sh_frames, _sh_err) = k.shell.recv_any(timeout_ms)
+    if sh_ok:
+        handled = true
+        let (dok, msg, _derr) = jupyter_decode_wire(sh_frames, k.cfg.key)
+        if not dok:
+            k.rejected_invalid_count = k.rejected_invalid_count + 1
+        else:
+            let parent_str = jzmtp_str_from_bytes(msg.header_raw)
+            k = jup_pub_status(k, parent_str, "busy")
+            if msg.header.msg_type == "kernel_info_request":
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
+            else if msg.header.msg_type == "comm_info_request":
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "comm_info_reply", parent_str, "{}", "{\"status\":\"ok\",\"comms\":{}}")
+            else if msg.header.msg_type == "execute_request":
+                let (_okc, code) = jup_obj_get_str(msg.content, "code")
+                let silent = jup_obj_get_bool(msg.content, "silent", false)
+                var store_history = jup_obj_get_bool(msg.content, "store_history", true)
+                if silent: store_history = false
+                let allow_stdin = jup_obj_get_bool(msg.content, "allow_stdin", true)
+                k.active_stdin_identity = jzmtp_copy_bytes(sh_id)
+                k.stdin_expected = allow_stdin
+
+                let next_cnt = if store_history: k.engine.execution_count + 1 else: k.engine.execution_count
+                if not silent:
+                    let ei_topic = "kernel." ++ k.session_uuid ++ ".execute_input"
+                    let ei_content = "{\"code\":" ++ jup_json_quote(code) ++ f",\"execution_count\":{next_cnt}}"
+                    k = jup_pub_iopub(k, ei_topic, "execute_input", parent_str, ei_content)
+
+                let (eng2, res) = session_engine_submit(k.engine, code, store_history)
+                k.engine = eng2
+                k.stdin_expected = false
+
+                var uexpr_json = "{}"
+                if res.ok:
+                    let (has_ue, ue_raw) = jup_obj_get_raw_obj(msg.content, "user_expressions")
+                    if has_ue:
+                        let ue_obj = jup_parse_json_obj(ue_raw)
+                        if ue_obj.ok:
+                            var uout = "{"
+                            var first_ue = true
+                            for ue in &ue_obj.entries:
+                                if ue.kind == 1:
+                                    let (eng3, ures) = session_engine_submit(k.engine, ue.str_val, false)
+                                    k.engine = eng3
+                                    if not first_ue: uout = uout ++ ","
+                                    first_ue = false
+                                    if ures.ok:
+                                        uout = uout ++ jup_json_quote(ue.key) ++ ":{\"status\":\"ok\",\"data\":{\"text/plain\":\"ok\"},\"metadata\":{}}"
+                                    else:
+                                        uout = uout ++ jup_json_quote(ue.key) ++ ":{\"status\":\"error\",\"ename\":" ++ jup_json_quote(ures.error_kind) ++ ",\"evalue\":" ++ jup_json_quote(ures.error_message) ++ ",\"traceback\":[]}"
+                            uexpr_json = uout ++ "}"
+
+                if res.ok:
+                    if not silent and res.output.len() > 0:
+                        let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
+                        let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(res.output) ++ "}"
+                        k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
+                    let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{res.exec_count},\"user_expressions\":" ++ uexpr_json ++ ",\"payload\":[]}"
+                    let seq = k.msg_seq
+                    k.msg_seq = k.msg_seq + 1
+                    k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                else:
+                    if not silent:
+                        let er_topic = "kernel." ++ k.session_uuid ++ ".error"
+                        let er_content = "{\"ename\":" ++ jup_json_quote(res.error_kind) ++ ",\"evalue\":" ++ jup_json_quote(res.error_message) ++ ",\"traceback\":[" ++ jup_json_quote(res.error_message) ++ "]}"
+                        k = jup_pub_iopub(k, er_topic, "error", parent_str, er_content)
+                    let reply_c = "{\"status\":\"error\"" ++ f",\"execution_count\":{res.exec_count},\"ename\":" ++ jup_json_quote(res.error_kind) ++ ",\"evalue\":" ++ jup_json_quote(res.error_message) ++ ",\"traceback\":[" ++ jup_json_quote(res.error_message) ++ "]}"
+                    let seq = k.msg_seq
+                    k.msg_seq = k.msg_seq + 1
+                    k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+            k = jup_pub_status(k, parent_str, "idle")
+
+    (k, handled)
+
+fn jupyter_kernel_accept_channel(mut k: JupyterKernel, channel: &str) -> JupyterKernel:
+    if channel == "shell":
+        let _a = k.shell.accept_one(200)
+    else if channel == "iopub":
+        let _a = k.iopub.accept_one(200)
+    else if channel == "stdin":
+        let _a = k.stdin.accept_one(200)
+    else if channel == "control":
+        let _a = k.control.accept_one(200)
+    else if channel == "hb":
+        let _a = k.hb.accept_one(200)
+    k
+
+fn jupyter_kernel_close(mut k: JupyterKernel) -> str:
+    k.running = false
+    k.shell.close()
+    k.iopub.close()
+    k.stdin.close()
+    k.control.close()
+    k.hb.close()
+    session_engine_dispose(k.engine)
