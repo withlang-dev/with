@@ -161,6 +161,8 @@ fn main:
     print(first())       // error: 'first' is not callable
 ```
 
+**Interactive rebinding (D286).** In an interactive session (§29.15), a later submission may replace a top-level binding by a fresh declaration. The initializer sees the previous binding, and the new generation becomes visible after successful initialization. Each individual `let` remains immutable. Within a single submission, and in all ordinary scripts, §29.8 and §29.15 (D184, D220) apply unchanged: two declarations present together in the same source are checked together (for example, `let a = 10` followed by `let a = 30` is a duplicate, while the consuming rebind `let a = a + 20` remains legal).
+
 ### 29.9 Pipeline-first guidance
 
 Because rebinding/shadowing is disallowed, stepwise transformations should use pipelines (`|>`) and scoped `with` bindings instead of repeated `let name = ...` rebinding.
@@ -511,3 +513,9 @@ fn bump(): count = count + 1
 bump()
 print(count)            // 1
 ```
+
+**Interactive sessions (D286).** An interactive submission executes in a persistent frame. Its top-level bindings are persistent session-frame locals with ordinary move, initialization, and destruction rules — not module globals (imported module globals retain §9.1c / D52). A helper captures a frame local under D184: it observes or mutates the binding and never consumes it, and any move, retype, or mutability change that invalidates a live dependent callable is rejected before publication. Cell-top-level views are lexical to their submission and end at the submission boundary. A later submission may replace a top-level binding by a fresh declaration (§29.8); editing a declaration and submitting it again replaces a session definition, whereas declarations present together in one source are checked together.
+
+**One-way script guarantee.** For a With script that passes Restart and Run All, ordinary `with run` on the same program with the same project, inputs, and environment produces the same explicit output and effects. Automatic presentation of a final expression belongs to the interactive client and must preserve the script's observable effects, including evaluation count, writes, and resource lifetimes. The converse is false: a script may hold a view across a marker while an interactive submission ends views at the submission boundary. Both contexts support top-level `.await`.
+
+*Status (D286): normative (v7.110); interactive session engine implementation open (#3994, #3995).*
