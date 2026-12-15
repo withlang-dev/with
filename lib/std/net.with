@@ -179,15 +179,15 @@ pub fn NetPoller.new() -> (NetPoller, i32):
 
 impl NetPoller:
     pub fn wake() -> bool:
-        if self.closed or self.wake_tx < 0: return false
+        if closed or wake_tx < 0: return false
         let b: [u8; 1] = [1u8]
-        let r = with_net_send_bytes(self.wake_tx, &raw const b[0] as *const u8, 1)
+        let r = with_net_send_bytes(wake_tx, &raw const b[0] as *const u8, 1)
         r >= 0
 
     pub fn drain_wake():
-        if self.closed or self.wake_rx < 0: return
+        if closed or wake_rx < 0: return
         loop:
-            let rr = recv_checked(self.wake_rx, 64)
+            let rr = recv_checked(wake_rx, 64)
             match rr.outcome:
                 NetOutcome.Ok(n) =>
                     if n <= 0: break
@@ -195,10 +195,10 @@ impl NetPoller:
 
     /// Poll `fds` alongside the internal wakeup channel. Returns (rc, revents, woken).
     pub fn poll(fds: &List[i32], events: &List[i32], timeout_ms: i32) -> (i32, List[i32], bool):
-        if self.closed: return (-9, [], false)
+        if closed: return (-9, [], false)
         let all_fds = List[i32].new()
         let all_evs = List[i32].new()
-        all_fds.push(self.wake_rx)
+        all_fds.push(wake_rx)
         all_evs.push(NET_POLL_READ)
         var i: isize = 0
         while i < fds.len():
@@ -207,7 +207,7 @@ impl NetPoller:
             i = i + 1
         let (rc, all_rev) = poll_sockets(all_fds, all_evs, timeout_ms)
         let woken = all_rev.len() > 0 and (all_rev[0] & NET_POLL_READ) != 0
-        if woken: self.drain_wake()
+        if woken: drain_wake()
         let out_rev = List[i32].new()
         var j: isize = 1
         while j < all_rev.len():
@@ -216,11 +216,11 @@ impl NetPoller:
         (rc, out_rev, woken)
 
     pub mut fn close():
-        if self.closed: return
-        self.closed = true
-        if self.wake_rx >= 0:
-            let _c = socket_close(self.wake_rx)
-            self.wake_rx = -1
-        if self.wake_tx >= 0:
-            let _c = socket_close(self.wake_tx)
-            self.wake_tx = -1
+        if closed: return
+        closed = true
+        if wake_rx >= 0:
+            let _c = socket_close(wake_rx)
+            wake_rx = -1
+        if wake_tx >= 0:
+            let _c = socket_close(wake_tx)
+            wake_tx = -1

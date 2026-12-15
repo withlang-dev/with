@@ -22,14 +22,14 @@ impl HmacSha256:
             hmac_update(p, ptr, data.len())
 
     pub fn finish() -> [u8; 32]:
-        var copy_ctx = HmacSha256 { inner: self.inner, outer_key: self.outer_key }
+        var copy_ctx = HmacSha256 { inner: inner, outer_key: outer_key }
         var out: [u8; 32] = [0u8; 32]
         unsafe:
             hmac_finish(&raw mut copy_ctx as *mut HmacSha256, &raw mut out[0] as *mut u8)
         out
 
     pub fn finish_hex() -> str:
-        let digest = self.finish()
+        let digest = finish()
         sha256_hex(&raw const digest[0] as *const u8)
 
 /// Sign a sequence of raw byte frames in order with HMAC-SHA256 and return

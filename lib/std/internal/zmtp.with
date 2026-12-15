@@ -235,143 +235,143 @@ pub fn ZmtpConn.new(fd: i32, local_type: &str, local_identity: List[u8], limits:
 
 impl ZmtpConn:
     pub fn available() -> isize:
-        self.rx_buf.len() - self.rx_pos
+        rx_buf.len() - rx_pos
 
     mut fn compact_rx():
-        if self.rx_pos == 0: return
+        if rx_pos == 0: return
         let rem = List[u8].new()
-        var i = self.rx_pos
-        while i < self.rx_buf.len():
-            rem.push(self.rx_buf[i])
+        var i = rx_pos
+        while i < rx_buf.len():
+            rem.push(rx_buf[i])
             i = i + 1
-        self.rx_buf = rem
-        self.rx_pos = 0
+        rx_buf = rem
+        rx_pos = 0
 
     mut fn read_exact_bytes(need: isize, timeout_ms: i32) -> (bool, List[u8], str):
-        if self.closed: return (false, [], "connection closed")
-        while self.available() < need:
-            if self.rx_pos > 4096: self.compact_rx()
-            let (rc, rev) = poll_sockets([self.fd], [NET_POLL_READ], timeout_ms)
+        if closed: return (false, [], "connection closed")
+        while available() < need:
+            if rx_pos > 4096: compact_rx()
+            let (rc, rev) = poll_sockets([fd], [NET_POLL_READ], timeout_ms)
             if rc < 0: return (false, [], "poll error")
             if rc == 0: return (false, [], "timeout")
             if (rev[0] & (NET_POLL_ERR | NET_POLL_NVAL)) != 0:
-                self.close()
+                close()
                 return (false, [], "socket error")
-            let chunk_want = if need - self.available() > 4096: need - self.available() else: 4096
-            let rr = recv_checked(self.fd, chunk_want as i64)
+            let chunk_want = if need - available() > 4096: need - available() else: 4096
+            let rr = recv_checked(fd, chunk_want as i64)
             match rr.outcome:
                 NetOutcome.Ok(n) =>
                     if n <= 0:
-                        self.close()
+                        close()
                         return (false, [], "unexpected eof")
                     for b in &rr.bytes:
-                        self.rx_buf.push(b)
+                        rx_buf.push(b)
                 NetOutcome.Eof =>
-                    self.close()
+                    close()
                     return (false, [], "eof")
                 NetOutcome.WouldBlock => continue
                 NetOutcome.Interrupted => continue
                 NetOutcome.Timeout => return (false, [], "timeout")
                 _ =>
-                    self.close()
+                    close()
                     return (false, [], "recv error")
         let out = List[u8].new()
         var i: isize = 0
         while i < need:
-            out.push(self.rx_buf[self.rx_pos + i])
+            out.push(rx_buf[rx_pos + i])
             i = i + 1
-        self.rx_pos = self.rx_pos + need
-        if self.rx_pos == self.rx_buf.len():
-            self.rx_buf = []
-            self.rx_pos = 0
+        rx_pos = rx_pos + need
+        if rx_pos == rx_buf.len():
+            rx_buf = []
+            rx_pos = 0
         (true, out, "")
 
     pub mut fn read_frame(timeout_ms: i32) -> (bool, ZmtpFrame, str):
         let empty = ZmtpFrame { is_command: false, more: false, payload: [] }
-        let (ok_f, hdr, herr) = self.read_exact_bytes(1, timeout_ms)
+        let (ok_f, hdr, herr) = read_exact_bytes(1, timeout_ms)
         if not ok_f: return (false, empty, herr)
         let flags = hdr[0]
         // ZMTP 3.0: reserved bits 0xF8 MUST be zero (NET-003, GATE-C-2)
         if (flags & 0xF8) != 0:
-            self.close()
+            close()
             return (false, empty, "ZMTP malformed frame flags")
         let more = (flags & ZMTP_FLAG_MORE) != 0
         let is_long = (flags & ZMTP_FLAG_LONG) != 0
         let is_cmd = (flags & ZMTP_FLAG_COMMAND) != 0
         var flen: i64 = 0
         if not is_long:
-            let (ok_l, lb, lerr) = self.read_exact_bytes(1, timeout_ms)
+            let (ok_l, lb, lerr) = read_exact_bytes(1, timeout_ms)
             if not ok_l: return (false, empty, lerr)
             flen = lb[0] as i64
         else:
-            let (ok_l, lb, lerr) = self.read_exact_bytes(8, timeout_ms)
+            let (ok_l, lb, lerr) = read_exact_bytes(8, timeout_ms)
             if not ok_l: return (false, empty, lerr)
             if (lb[0] & 0x80) != 0:
-                self.close()
+                close()
                 return (false, empty, "ZMTP frame length overflow")
             var li: isize = 0
             while li < 8:
                 flen = (flen << 8) | (lb[li] as i64)
                 li = li + 1
         // Enforce RUN-010 frame-bytes limit BEFORE allocation!
-        if flen > self.limits.max_frame_bytes:
-            self.close()
-            return (false, empty, f"ResourceLimit(frame-bytes): {flen} > {self.limits.max_frame_bytes}")
+        if flen > limits.max_frame_bytes:
+            close()
+            return (false, empty, f"ResourceLimit(frame-bytes): {flen} > {limits.max_frame_bytes}")
         if flen == 0:
             return (true, ZmtpFrame { is_command: is_cmd, more, payload: [] }, "")
-        let (ok_p, body, perr) = self.read_exact_bytes(flen as isize, timeout_ms)
+        let (ok_p, body, perr) = read_exact_bytes(flen as isize, timeout_ms)
         if not ok_p: return (false, empty, perr)
         (true, ZmtpFrame { is_command: is_cmd, more, payload: body }, "")
 
     pub mut fn begin_handshake() -> str:
-        if self.closed: return "connection closed"
+        if closed: return "connection closed"
         let greet = zmtp_encode_greeting()
-        match send_all(self.fd, greet[0..greet.len()]):
+        match send_all(fd, greet[0..greet.len()]):
             NetOutcome.Ok(_) => {}
             _ =>
-                self.close()
+                close()
                 return "failed to send ZMTP greeting"
-        let ready = zmtp_encode_ready(self.local_type, self.local_identity)
-        match send_all(self.fd, ready[0..ready.len()]):
+        let ready = zmtp_encode_ready(local_type, local_identity)
+        match send_all(fd, ready[0..ready.len()]):
             NetOutcome.Ok(_) => {}
             _ =>
-                self.close()
+                close()
                 return "failed to send ZMTP READY"
         ""
 
     pub mut fn finish_handshake(timeout_ms: i32) -> str:
-        if self.closed: return "connection closed"
-        let (ok_g, peer_g, gerr) = self.read_exact_bytes(64, timeout_ms)
+        if closed: return "connection closed"
+        let (ok_g, peer_g, gerr) = read_exact_bytes(64, timeout_ms)
         if not ok_g:
-            self.close()
+            close()
             return "ZMTP greeting read failed: " ++ gerr
         let verr = zmtp_validate_greeting(peer_g)
         if verr.len() > 0:
-            self.close()
+            close()
             return verr
-        let (ok_r, rframe, rerr) = self.read_frame(timeout_ms)
+        let (ok_r, rframe, rerr) = read_frame(timeout_ms)
         if not ok_r:
-            self.close()
+            close()
             return "ZMTP READY read failed: " ++ rerr
         if not rframe.is_command:
-            self.close()
+            close()
             return "ZMTP protocol violation: application message before READY"
         let (rok, ptype, pident, rperr) = zmtp_parse_ready(rframe.payload)
         if not rok:
-            self.close()
+            close()
             return rperr
-        self.peer_type = ptype
-        self.peer_identity = pident
-        self.handshake_done = true
+        peer_type = ptype
+        peer_identity = pident
+        handshake_done = true
         ""
 
     pub mut fn handshake(timeout_ms: i32) -> str:
-        let berr = self.begin_handshake()
+        let berr = begin_handshake()
         if berr.len() > 0: return berr
-        self.finish_handshake(timeout_ms)
+        finish_handshake(timeout_ms)
 
     pub mut fn send_multipart(frames: &List[List[u8]]) -> str:
-        if self.closed or not self.handshake_done:
+        if closed or not handshake_done:
             return "cannot send before ZMTP handshake completes"
         if frames.len() == 0: return ""
         let wire = List[u8].new()
@@ -381,43 +381,43 @@ impl ZmtpConn:
             let enc = zmtp_encode_frame(f, more, false)
             for b in &enc: wire.push(b)
             i = i + 1
-        match send_all(self.fd, wire[0..wire.len()]):
+        match send_all(fd, wire[0..wire.len()]):
             NetOutcome.Ok(_) => {}
             _ =>
-                self.close()
+                close()
                 return "send_multipart failed"
         ""
 
     pub mut fn recv_multipart(timeout_ms: i32) -> (bool, List[List[u8]], str):
-        if self.closed or not self.handshake_done:
+        if closed or not handshake_done:
             return (false, [], "cannot recv before ZMTP handshake completes")
         let out = List[List[u8]].new()
         var total_bytes: i64 = 0
         loop:
             let frame_tmo = if out.len() > 0 and timeout_ms < 500: 500 else: timeout_ms
-            let (ok, frame, err) = self.read_frame(frame_tmo)
+            let (ok, frame, err) = read_frame(frame_tmo)
             if not ok: return (false, [], err)
             if frame.is_command:
                 // Ignore PING/PONG commands cleanly if any arrive post-handshake
                 continue
-            if out.len() >= self.limits.max_frames:
-                self.close()
-                return (false, [], f"ResourceLimit(frames): exceeded {self.limits.max_frames}")
+            if out.len() >= limits.max_frames:
+                close()
+                return (false, [], f"ResourceLimit(frames): exceeded {limits.max_frames}")
             total_bytes = total_bytes + frame.payload.len()
-            if total_bytes > self.limits.max_message_bytes:
-                self.close()
-                return (false, [], f"ResourceLimit(message-bytes): {total_bytes} > {self.limits.max_message_bytes}")
+            if total_bytes > limits.max_message_bytes:
+                close()
+                return (false, [], f"ResourceLimit(message-bytes): {total_bytes} > {limits.max_message_bytes}")
             out.push(frame.payload)
             if not frame.more:
                 break
         (true, out, "")
 
     pub mut fn close():
-        if self.closed: return
-        self.closed = true
-        if self.fd >= 0:
-            let _c = socket_close(self.fd)
-            self.fd = -1
+        if closed: return
+        closed = true
+        if fd >= 0:
+            let _c = socket_close(fd)
+            fd = -1
 
 // ── High-level ZMTP 3.0 Socket Roles (ROUTER, DEALER, XPUB, SUB, REP, REQ) ──
 
@@ -441,20 +441,20 @@ impl ZmtpRouter:
     pub mut fn accept_pending(handshake_timeout_ms: i32) -> i32:
         var accepted: i32 = 0
         loop:
-            let (rc, rev) = poll_sockets([self.listen_fd], [NET_POLL_READ], 0)
+            let (rc, rev) = poll_sockets([listen_fd], [NET_POLL_READ], 0)
             if rc <= 0 or (rev[0] & NET_POLL_READ) == 0: break
-            let cfd = tcp_accept(self.listen_fd)
+            let cfd = tcp_accept(listen_fd)
             if cfd < 0: break
             let _nb = set_nonblocking(cfd, true)
-            var conn = ZmtpConn.new(cfd, "ROUTER", [], self.limits)
+            var conn = ZmtpConn.new(cfd, "ROUTER", [], limits)
             let herr = conn.handshake(handshake_timeout_ms)
             if herr.len() > 0:
                 // ZMQ-002: bad peer disconnected without poisoning router or other peers!
                 conn.close()
                 continue
             if conn.peer_identity.len() == 0:
-                let aid = self.next_auto_id
-                self.next_auto_id = self.next_auto_id + 1
+                let aid = next_auto_id
+                next_auto_id = next_auto_id + 1
                 let id_b = List[u8].new()
                 id_b.push(0)
                 id_b.push(((aid >> 24) & 0xFF) as u8)
@@ -462,21 +462,21 @@ impl ZmtpRouter:
                 id_b.push(((aid >> 8) & 0xFF) as u8)
                 id_b.push((aid & 0xFF) as u8)
                 conn.peer_identity = id_b
-            self.peers.push(conn)
+            peers.push(conn)
             accepted = accepted + 1
         accepted
 
     /// Receive next multipart message from any connected peer, returning
     /// (ok, peer_identity, frames, err). Accepts new peers first.
     pub mut fn recv_any(timeout_ms: i32) -> (bool, List[u8], List[List[u8]], str):
-        let _acc = self.accept_pending(200)
+        let _acc = accept_pending(200)
         let fds = List[i32].new()
         let evs = List[i32].new()
-        fds.push(self.listen_fd)
+        fds.push(listen_fd)
         evs.push(NET_POLL_READ)
         let peer_indices = List[isize].new()
         var pi: isize = 0
-        for p in &self.peers:
+        for p in &peers:
             if not p.closed:
                 fds.push(p.fd)
                 evs.push(NET_POLL_READ)
@@ -485,37 +485,37 @@ impl ZmtpRouter:
         let (rc, rev) = poll_sockets(fds, evs, timeout_ms)
         if rc <= 0: return (false, [], [], "timeout")
         if (rev[0] & NET_POLL_READ) != 0:
-            let _a2 = self.accept_pending(200)
+            let _a2 = accept_pending(200)
         var ri: isize = 1
         for p_idx in &peer_indices:
             if ri < rev.len() and (rev[ri] & (NET_POLL_READ | NET_POLL_HUP | NET_POLL_ERR)) != 0:
-                let (ok, frames, err) = self.peers[p_idx].recv_multipart(200)
+                let (ok, frames, err) = peers[p_idx].recv_multipart(200)
                 if ok:
-                    let ident = zmtp_copy_bytes(self.peers[p_idx].peer_identity)
+                    let ident = zmtp_copy_bytes(peers[p_idx].peer_identity)
                     return (true, ident, frames, "")
                 else:
                     // Bad peer or EOF: disconnect only this peer (ZMQ-002)
-                    self.peers[p_idx].close()
+                    peers[p_idx].close()
             ri = ri + 1
         (false, [], [], "no ready message")
 
     /// Send multipart message ONLY to the peer matching `target_identity` (JUP-006, JUP-014).
     pub mut fn send_to(target_identity: &List[u8], frames: &List[List[u8]]) -> str:
         var pi: isize = 0
-        while pi < self.peers.len():
-            if not self.peers[pi].closed and zmtp_bytes_eq(self.peers[pi].peer_identity, target_identity):
-                return self.peers[pi].send_multipart(frames)
+        while pi < peers.len():
+            if not peers[pi].closed and zmtp_bytes_eq(peers[pi].peer_identity, target_identity):
+                return peers[pi].send_multipart(frames)
             pi = pi + 1
         "unknown peer identity"
 
     pub mut fn close():
         var pi: isize = 0
-        while pi < self.peers.len():
-            self.peers[pi].close()
+        while pi < peers.len():
+            peers[pi].close()
             pi = pi + 1
-        if self.listen_fd >= 0:
-            let _c = socket_close(self.listen_fd)
-            self.listen_fd = -1
+        if listen_fd >= 0:
+            let _c = socket_close(listen_fd)
+            listen_fd = -1
 
 pub type ZmtpXpubPeer {
     conn: ZmtpConn,
@@ -541,27 +541,27 @@ impl ZmtpXpub:
     pub mut fn poll_peers(handshake_timeout_ms: i32):
         // Accept new subscribers without blocking startup (ZMQ-003)
         loop:
-            let (rc, rev) = poll_sockets([self.listen_fd], [NET_POLL_READ], 0)
+            let (rc, rev) = poll_sockets([listen_fd], [NET_POLL_READ], 0)
             if rc <= 0 or (rev[0] & NET_POLL_READ) == 0: break
-            let cfd = tcp_accept(self.listen_fd)
+            let cfd = tcp_accept(listen_fd)
             if cfd < 0: break
             let _nb = set_nonblocking(cfd, true)
-            var conn = ZmtpConn.new(cfd, "XPUB", [], self.limits)
+            var conn = ZmtpConn.new(cfd, "XPUB", [], limits)
             let herr = conn.handshake(handshake_timeout_ms)
             if herr.len() > 0:
                 conn.close()
                 continue
-            self.peers.push(ZmtpXpubPeer { conn, subs: [] })
+            peers.push(ZmtpXpubPeer { conn, subs: [] })
         // Consume subscribe (0x01<topic>) / unsubscribe (0x00<topic>) frames (ZMQ-003)
         var pi: isize = 0
-        while pi < self.peers.len():
-            if not self.peers[pi].conn.closed:
+        while pi < peers.len():
+            if not peers[pi].conn.closed:
                 loop:
-                    let (rc, rev) = poll_sockets([self.peers[pi].conn.fd], [NET_POLL_READ], 0)
+                    let (rc, rev) = poll_sockets([peers[pi].conn.fd], [NET_POLL_READ], 0)
                     if rc <= 0 or (rev[0] & NET_POLL_READ) == 0: break
-                    let (ok, frames, _err) = self.peers[pi].conn.recv_multipart(50)
+                    let (ok, frames, _err) = peers[pi].conn.recv_multipart(50)
                     if not ok:
-                        self.peers[pi].conn.close()
+                        peers[pi].conn.close()
                         break
                     for f in &frames:
                         if f.len() >= 1:
@@ -572,38 +572,38 @@ impl ZmtpXpub:
                                 topic.push(f[ti])
                                 ti = ti + 1
                             if kind == 1:
-                                self.peers[pi].subs.push(topic)
+                                peers[pi].subs.push(topic)
                             else if kind == 0:
                                 let kept = List[List[u8]].new()
-                                for s in &self.peers[pi].subs:
+                                for s in &peers[pi].subs:
                                     if not zmtp_bytes_eq(s, topic):
                                         kept.push(zmtp_copy_bytes(s))
-                                self.peers[pi].subs = kept
+                                peers[pi].subs = kept
             pi = pi + 1
 
     pub mut fn publish(frames: &List[List[u8]]):
-        self.poll_peers(50)
+        poll_peers(50)
         if frames.len() == 0: return
         let topic = &frames[0]
         var pi: isize = 0
-        while pi < self.peers.len():
-            if not self.peers[pi].conn.closed:
+        while pi < peers.len():
+            if not peers[pi].conn.closed:
                 var matched = false
-                for sub in &self.peers[pi].subs:
+                for sub in &peers[pi].subs:
                     if zmtp_bytes_starts_with(topic, sub):
                         matched = true
                 if matched:
-                    let _err = self.peers[pi].conn.send_multipart(frames)
+                    let _err = peers[pi].conn.send_multipart(frames)
             pi = pi + 1
 
     pub mut fn close():
         var pi: isize = 0
-        while pi < self.peers.len():
-            self.peers[pi].conn.close()
+        while pi < peers.len():
+            peers[pi].conn.close()
             pi = pi + 1
-        if self.listen_fd >= 0:
-            let _c = socket_close(self.listen_fd)
-            self.listen_fd = -1
+        if listen_fd >= 0:
+            let _c = socket_close(listen_fd)
+            listen_fd = -1
 
 pub fn zmtp_begin_dealer(port: i32, identity: List[u8], limits: ZmtpLimits, timeout_ms: i32) -> (ZmtpConn, str):
     let fd = tcp_connect_timeout("127.0.0.1", port, timeout_ms)

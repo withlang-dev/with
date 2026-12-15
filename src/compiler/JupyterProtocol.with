@@ -255,9 +255,9 @@ fn utf8_is_valid_seq(buf: &List[u8], pos: isize, seq_len: i32) -> bool:
 impl Utf8StreamDecoder:
     mut fn push_bytes(chunk: &List[u8]) -> List[str]:
         let buf = List[u8].new()
-        for b in &self.pending: buf.push(b)
+        for b in &pending: buf.push(b)
         for b in chunk: buf.push(b)
-        self.pending = []
+        pending = []
         let out = List[str].new()
         let valid_run = List[u8].new()
         var pos: isize = 0
@@ -268,8 +268,8 @@ impl Utf8StreamDecoder:
                 if valid_run.len() > 0:
                     out.push(jzmtp_str_from_bytes(valid_run))
                     valid_run.clear()
-                let byte_off = self.total_offset + pos as i64
-                out.push(f"[{self.stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
+                let byte_off = total_offset + pos as i64
+                out.push(f"[{stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
                 pos = pos + 1
                 continue
             if pos + (need as isize) > buf.len():
@@ -281,15 +281,15 @@ impl Utf8StreamDecoder:
                 if partial_ok:
                     var ri = pos
                     while ri < buf.len():
-                        self.pending.push(buf[ri])
+                        pending.push(buf[ri])
                         ri = ri + 1
                     break
                 else:
                     if valid_run.len() > 0:
                         out.push(jzmtp_str_from_bytes(valid_run))
                         valid_run.clear()
-                    let byte_off = self.total_offset + pos as i64
-                    out.push(f"[{self.stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
+                    let byte_off = total_offset + pos as i64
+                    out.push(f"[{stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
                     pos = pos + 1
                     continue
             if utf8_is_valid_seq(buf, pos, need):
@@ -302,24 +302,24 @@ impl Utf8StreamDecoder:
                 if valid_run.len() > 0:
                     out.push(jzmtp_str_from_bytes(valid_run))
                     valid_run.clear()
-                let byte_off = self.total_offset + pos as i64
-                out.push(f"[{self.stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
+                let byte_off = total_offset + pos as i64
+                out.push(f"[{stream_name} invalid UTF-8 at byte {byte_off}: {utf8_hex_byte_upper(b0)}]")
                 pos = pos + 1
         if valid_run.len() > 0:
             out.push(jzmtp_str_from_bytes(valid_run))
-        self.total_offset = self.total_offset + (pos as i64)
+        total_offset = total_offset + (pos as i64)
         out
 
     mut fn finish_eof() -> List[str]:
         let out = List[str].new()
-        if self.pending.len() == 0: return out
+        if pending.len() == 0: return out
         var hex = ""
         var first = true
-        for b in &self.pending:
+        for b in &pending:
             if not first: hex = hex ++ " "
             first = false
             hex = hex ++ utf8_hex_byte_upper(b)
-        out.push(f"[{self.stream_name} truncated UTF-8 at byte {self.total_offset}: {hex}]")
-        self.total_offset = self.total_offset + self.pending.len()
-        self.pending = []
+        out.push(f"[{stream_name} truncated UTF-8 at byte {total_offset}: {hex}]")
+        total_offset = total_offset + pending.len()
+        pending = []
         out

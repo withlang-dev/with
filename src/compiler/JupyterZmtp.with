@@ -442,105 +442,105 @@ fn JZmtpConn.new(fd: i32, local_type: &str, local_identity: List[u8], limits: JZ
     }
 
 impl JZmtpConn:
-    fn available() -> isize: self.rx_buf.len() - self.rx_pos
+    fn available() -> isize: rx_buf.len() - rx_pos
 
     mut fn read_exact(need: isize, timeout_ms: i32) -> (bool, List[u8], str):
-        if self.closed: return (false, [], "closed")
+        if closed: return (false, [], "closed")
         let tmo = if timeout_ms <= 0: 1 else: timeout_ms
-        let _st = with_net_set_timeout(self.fd, tmo)
-        while self.available() < need:
+        let _st = with_net_set_timeout(fd, tmo)
+        while available() < need:
             var chunk = List[u8].new()
-            let r = with_net_recv_bytes_out(self.fd, 4096, &raw mut chunk as *mut u8)
+            let r = with_net_recv_bytes_out(fd, 4096, &raw mut chunk as *mut u8)
             if r <= 0: return (false, [], if r == 0: "eof" else: "timeout")
-            for b in &chunk: self.rx_buf.push(b)
+            for b in &chunk: rx_buf.push(b)
         let out = List[u8].new()
         var i: isize = 0
         while i < need:
-            out.push(self.rx_buf[self.rx_pos + i])
+            out.push(rx_buf[rx_pos + i])
             i = i + 1
-        self.rx_pos = self.rx_pos + need
-        if self.rx_pos == self.rx_buf.len():
-            self.rx_buf = []
-            self.rx_pos = 0
+        rx_pos = rx_pos + need
+        if rx_pos == rx_buf.len():
+            rx_buf = []
+            rx_pos = 0
         (true, out, "")
 
     mut fn read_frame(timeout_ms: i32) -> (bool, JZmtpFrame, str):
         let empty = JZmtpFrame { is_command: false, more: false, payload: [] }
-        let (ok_f, hdr, herr) = self.read_exact(1, timeout_ms)
+        let (ok_f, hdr, herr) = read_exact(1, timeout_ms)
         if not ok_f: return (false, empty, herr)
         let flags = hdr[0]
         if (flags & 0xF8) != 0:
-            self.close()
+            close()
             return (false, empty, "ZMTP malformed frame flags")
         let more = (flags & JZMTP_FLAG_MORE) != 0
         let is_long = (flags & JZMTP_FLAG_LONG) != 0
         let is_cmd = (flags & JZMTP_FLAG_COMMAND) != 0
         var flen: i64 = 0
         if not is_long:
-            let (ok_l, lb, lerr) = self.read_exact(1, timeout_ms)
+            let (ok_l, lb, lerr) = read_exact(1, timeout_ms)
             if not ok_l: return (false, empty, lerr)
             flen = lb[0] as i64
         else:
-            let (ok_l, lb, lerr) = self.read_exact(8, timeout_ms)
+            let (ok_l, lb, lerr) = read_exact(8, timeout_ms)
             if not ok_l: return (false, empty, lerr)
             if (lb[0] & 0x80) != 0:
-                self.close()
+                close()
                 return (false, empty, "ZMTP frame length overflow")
             var li: isize = 0
             while li < 8:
                 flen = (flen << 8) | (lb[li] as i64)
                 li = li + 1
-        if flen > self.limits.max_frame_bytes:
-            self.close()
-            return (false, empty, f"ResourceLimit(frame-bytes): {flen} > {self.limits.max_frame_bytes}")
+        if flen > limits.max_frame_bytes:
+            close()
+            return (false, empty, f"ResourceLimit(frame-bytes): {flen} > {limits.max_frame_bytes}")
         if flen == 0: return (true, JZmtpFrame { is_command: is_cmd, more, payload: [] }, "")
-        let (ok_p, body, perr) = self.read_exact(flen as isize, timeout_ms)
+        let (ok_p, body, perr) = read_exact(flen as isize, timeout_ms)
         if not ok_p: return (false, empty, perr)
         (true, JZmtpFrame { is_command: is_cmd, more, payload: body }, "")
 
     mut fn begin_handshake() -> str:
-        if self.closed: return "closed"
-        if not jzmtp_send_all(self.fd, jzmtp_encode_greeting()):
-            self.close()
+        if closed: return "closed"
+        if not jzmtp_send_all(fd, jzmtp_encode_greeting()):
+            close()
             return "failed to send greeting"
-        if not jzmtp_send_all(self.fd, jzmtp_encode_ready(self.local_type, self.local_identity)):
-            self.close()
+        if not jzmtp_send_all(fd, jzmtp_encode_ready(local_type, local_identity)):
+            close()
             return "failed to send READY"
         ""
 
     mut fn finish_handshake(timeout_ms: i32) -> str:
-        if self.closed: return "closed"
-        let (ok_g, pg, gerr) = self.read_exact(64, timeout_ms)
+        if closed: return "closed"
+        let (ok_g, pg, gerr) = read_exact(64, timeout_ms)
         if not ok_g:
-            self.close()
+            close()
             return "greeting read: " ++ gerr
         let verr = jzmtp_validate_greeting(pg)
         if verr.len() > 0:
-            self.close()
+            close()
             return verr
-        let (ok_r, rf, rerr) = self.read_frame(timeout_ms)
+        let (ok_r, rf, rerr) = read_frame(timeout_ms)
         if not ok_r:
-            self.close()
+            close()
             return "READY read: " ++ rerr
         if not rf.is_command:
-            self.close()
+            close()
             return "application message before READY"
         let (rok, pt, pi, rperr) = jzmtp_parse_ready(rf.payload)
         if not rok:
-            self.close()
+            close()
             return rperr
-        self.peer_type = pt
-        self.peer_identity = pi
-        self.handshake_done = true
+        peer_type = pt
+        peer_identity = pi
+        handshake_done = true
         ""
 
     mut fn handshake(timeout_ms: i32) -> str:
-        let berr = self.begin_handshake()
+        let berr = begin_handshake()
         if berr.len() > 0: return berr
-        self.finish_handshake(timeout_ms)
+        finish_handshake(timeout_ms)
 
     mut fn send_multipart(frames: &List[List[u8]]) -> str:
-        if self.closed or not self.handshake_done: return "not ready"
+        if closed or not handshake_done: return "not ready"
         let wire = List[u8].new()
         var i: isize = 0
         for f in frames:
@@ -548,37 +548,37 @@ impl JZmtpConn:
             let enc = jzmtp_encode_frame(f, more, false)
             for b in &enc: wire.push(b)
             i = i + 1
-        if wire.len() > 0 and not jzmtp_send_all(self.fd, wire):
-            self.close()
+        if wire.len() > 0 and not jzmtp_send_all(fd, wire):
+            close()
             return "send failed"
         ""
 
     mut fn recv_multipart(timeout_ms: i32) -> (bool, List[List[u8]], str):
-        if self.closed or not self.handshake_done: return (false, [], "not ready")
+        if closed or not handshake_done: return (false, [], "not ready")
         let out = List[List[u8]].new()
         var total: i64 = 0
         loop:
             let frame_tmo = if out.len() > 0 and timeout_ms < 500: 500 else: timeout_ms
-            let (ok, frame, err) = self.read_frame(frame_tmo)
+            let (ok, frame, err) = read_frame(frame_tmo)
             if not ok: return (false, [], err)
             if frame.is_command: continue
-            if out.len() >= self.limits.max_frames:
-                self.close()
+            if out.len() >= limits.max_frames:
+                close()
                 return (false, [], "ResourceLimit(frames)")
             total = total + frame.payload.len()
-            if total > self.limits.max_message_bytes:
-                self.close()
+            if total > limits.max_message_bytes:
+                close()
                 return (false, [], "ResourceLimit(message-bytes)")
             out.push(frame.payload)
             if not frame.more: break
         (true, out, "")
 
     mut fn close():
-        if self.closed: return
-        self.closed = true
-        if self.fd >= 0:
-            let _c = with_net_close(self.fd)
-            self.fd = -1
+        if closed: return
+        closed = true
+        if fd >= 0:
+            let _c = with_net_close(fd)
+            fd = -1
 
 type JZmtpRouter {
     listen_fd: i32,
@@ -598,17 +598,17 @@ fn JZmtpRouter.bind(port: i32, limits: JZmtpLimits) -> (JZmtpRouter, str):
 
 impl JZmtpRouter:
     mut fn accept_one(timeout_ms: i32) -> bool:
-        let _t = with_net_set_timeout(self.listen_fd, if timeout_ms <= 0: 5 else: timeout_ms)
-        let cfd = tcp_accept(self.listen_fd)
+        let _t = with_net_set_timeout(listen_fd, if timeout_ms <= 0: 5 else: timeout_ms)
+        let cfd = tcp_accept(listen_fd)
         if cfd < 0: return false
-        var conn = JZmtpConn.new(cfd, "ROUTER", [], self.limits)
+        var conn = JZmtpConn.new(cfd, "ROUTER", [], limits)
         let herr = conn.handshake(200)
         if herr.len() > 0:
             conn.close()
             return false
         if conn.peer_identity.len() == 0:
-            let aid = self.next_auto_id
-            self.next_auto_id = self.next_auto_id + 1
+            let aid = next_auto_id
+            next_auto_id = next_auto_id + 1
             let idb = List[u8].new()
             idb.push(0)
             idb.push(((aid >> 24) & 0xFF) as u8)
@@ -616,38 +616,38 @@ impl JZmtpRouter:
             idb.push(((aid >> 8) & 0xFF) as u8)
             idb.push((aid & 0xFF) as u8)
             conn.peer_identity = idb
-        self.peers.push(conn)
+        peers.push(conn)
         true
 
     mut fn recv_any(timeout_ms: i32) -> (bool, List[u8], List[List[u8]], str):
         var pi: isize = 0
-        while pi < self.peers.len():
-            if not self.peers[pi].closed:
-                let (ok, frames, err) = self.peers[pi].recv_multipart(if timeout_ms <= 0: 5 else: timeout_ms)
+        while pi < peers.len():
+            if not peers[pi].closed:
+                let (ok, frames, err) = peers[pi].recv_multipart(if timeout_ms <= 0: 5 else: timeout_ms)
                 if ok:
-                    let ident = jzmtp_copy_bytes(self.peers[pi].peer_identity)
+                    let ident = jzmtp_copy_bytes(peers[pi].peer_identity)
                     return (true, ident, frames, "")
                 if err == "eof":
-                    self.peers[pi].close()
+                    peers[pi].close()
             pi = pi + 1
         (false, [], [], "timeout")
 
     mut fn send_to(target_id: &List[u8], frames: &List[List[u8]]) -> str:
         var pi: isize = 0
-        while pi < self.peers.len():
-            if not self.peers[pi].closed and jzmtp_bytes_eq(self.peers[pi].peer_identity, target_id):
-                return self.peers[pi].send_multipart(frames)
+        while pi < peers.len():
+            if not peers[pi].closed and jzmtp_bytes_eq(peers[pi].peer_identity, target_id):
+                return peers[pi].send_multipart(frames)
             pi = pi + 1
         "unknown peer identity"
 
     mut fn close():
         var pi: isize = 0
-        while pi < self.peers.len():
-            self.peers[pi].close()
+        while pi < peers.len():
+            peers[pi].close()
             pi = pi + 1
-        if self.listen_fd >= 0:
-            let _c = with_net_close(self.listen_fd)
-            self.listen_fd = -1
+        if listen_fd >= 0:
+            let _c = with_net_close(listen_fd)
+            listen_fd = -1
 
 type JZmtpXpubPeer {
     conn: JZmtpConn,
@@ -671,22 +671,22 @@ fn JZmtpXpub.bind(port: i32, limits: JZmtpLimits) -> (JZmtpXpub, str):
 
 impl JZmtpXpub:
     mut fn accept_one(timeout_ms: i32) -> bool:
-        let _t = with_net_set_timeout(self.listen_fd, if timeout_ms <= 0: 5 else: timeout_ms)
-        let cfd = tcp_accept(self.listen_fd)
+        let _t = with_net_set_timeout(listen_fd, if timeout_ms <= 0: 5 else: timeout_ms)
+        let cfd = tcp_accept(listen_fd)
         if cfd < 0: return false
-        var conn = JZmtpConn.new(cfd, "XPUB", [], self.limits)
+        var conn = JZmtpConn.new(cfd, "XPUB", [], limits)
         let herr = conn.handshake(200)
         if herr.len() > 0:
             conn.close()
             return false
-        self.peers.push(JZmtpXpubPeer { conn, subs: [] })
+        peers.push(JZmtpXpubPeer { conn, subs: [] })
         true
 
     mut fn poll_peers():
         var pi: isize = 0
-        while pi < self.peers.len():
-            if not self.peers[pi].conn.closed:
-                let (ok, frames, err) = self.peers[pi].conn.recv_multipart(5)
+        while pi < peers.len():
+            if not peers[pi].conn.closed:
+                let (ok, frames, err) = peers[pi].conn.recv_multipart(5)
                 if ok:
                     for f in &frames:
                         if f.len() >= 1:
@@ -697,39 +697,39 @@ impl JZmtpXpub:
                                 topic.push(f[ti])
                                 ti = ti + 1
                             if kind == 1:
-                                self.peers[pi].subs.push(topic)
+                                peers[pi].subs.push(topic)
                             else if kind == 0:
                                 let kept = List[List[u8]].new()
-                                for s in &self.peers[pi].subs:
+                                for s in &peers[pi].subs:
                                     if not jzmtp_bytes_eq(s, topic):
                                         kept.push(jzmtp_copy_bytes(s))
-                                self.peers[pi].subs = kept
+                                peers[pi].subs = kept
                 else if err == "eof":
-                    self.peers[pi].conn.close()
+                    peers[pi].conn.close()
             pi = pi + 1
 
     mut fn publish(frames: &List[List[u8]]):
-        self.poll_peers()
+        poll_peers()
         if frames.len() == 0: return
         let topic = &frames[0]
         var pi: isize = 0
-        while pi < self.peers.len():
-            if not self.peers[pi].conn.closed:
+        while pi < peers.len():
+            if not peers[pi].conn.closed:
                 var matched = false
-                for sub in &self.peers[pi].subs:
+                for sub in &peers[pi].subs:
                     if jzmtp_bytes_starts_with(topic, sub): matched = true
                 if matched:
-                    let _e = self.peers[pi].conn.send_multipart(frames)
+                    let _e = peers[pi].conn.send_multipart(frames)
             pi = pi + 1
 
     mut fn close():
         var pi: isize = 0
-        while pi < self.peers.len():
-            self.peers[pi].conn.close()
+        while pi < peers.len():
+            peers[pi].conn.close()
             pi = pi + 1
-        if self.listen_fd >= 0:
-            let _c = with_net_close(self.listen_fd)
-            self.listen_fd = -1
+        if listen_fd >= 0:
+            let _c = with_net_close(listen_fd)
+            listen_fd = -1
 
 fn jzmtp_begin_dealer(port: i32, identity: List[u8], limits: JZmtpLimits, timeout_ms: i32) -> (JZmtpConn, str):
     let fd = tcp_connect_timeout("127.0.0.1", port, timeout_ms)
