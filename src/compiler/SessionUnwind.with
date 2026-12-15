@@ -1137,6 +1137,15 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let ctramp_cb: extern "C" fn(i64) -> i32 = session_orc_c_trampoline_cb
     let wait_cb: extern "C" fn() -> Unit = session_orc_parked_wait_cb
     let is_zero_cb: extern "C" fn(*const u8, i64) -> i32 = session_orc_value_is_zero_cb
+    let s_slot_addr: extern "C" fn(i64) -> i64 = session_rt_slot_addr_cb
+    let s_slot_set: extern "C" fn(i64, i32, i32) -> Unit = session_rt_slot_set_state_cb
+    let s_slot_get: extern "C" fn(i64) -> i32 = session_rt_slot_get_state_cb
+    let s_disp_load: extern "C" fn(i64) -> u64 = session_rt_dispatch_load_cb
+    let s_pin_enter: extern "C" fn(i64) -> i64 = session_rt_unit_pin_enter_cb
+    let s_pin_exit: extern "C" fn(i64) -> Unit = session_rt_unit_pin_exit_cb
+    let s_stale_trap: extern "C" fn(i64) -> Unit = session_rt_stale_trap_cb
+    let s_csym_addr: extern "C" fn(i64) -> u64 = session_rt_c_sym_addr_cb
+    let s_disp_bind: extern "C" fn(i64, u64) -> Unit = session_rt_dispatch_bind_cb
     let del_cb: extern "C" fn(i64, i64) -> Unit = session_jit_delete_exn
     let pers_cb: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = session_jit_personality_v0
     session = orc_session_register_approved_symbol(session, "with_panic_ref", panic_cb as u64)
@@ -1148,6 +1157,15 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "__with_c_trampoline", ctramp_cb as u64)
     session = orc_session_register_approved_symbol(session, "__with_session_parked_wait", wait_cb as u64)
     session = orc_session_register_approved_symbol(session, "rt_value_is_zero", is_zero_cb as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_slot_addr", s_slot_addr as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_slot_set_state", s_slot_set as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_slot_get_state", s_slot_get as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dispatch_load", s_disp_load as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_unit_pin_enter", s_pin_enter as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_unit_pin_exit", s_pin_exit as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_stale_trap", s_stale_trap as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_c_sym_addr", s_csym_addr as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dispatch_bind", s_disp_bind as u64)
     session = orc_session_register_approved_symbol(session, "__with_session_delete_exn", del_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_session_personality_v0", pers_cb as u64)
     if g_unwind_resume_addr != 0:
@@ -1291,7 +1309,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 25)
+    let tbl_ty = wl_array_type(i64_ty, 34)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1334,6 +1352,15 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 22, "with_scope_await_all", void_ty, [i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 23, "with_scope_destroy", void_ty, [i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 24, "rt_value_is_zero", i32_ty, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 25, "__with_sess_slot_addr", i64_ty, [i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 26, "__with_sess_slot_set_state", void_ty, [i64_ty, i32_ty, i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 27, "__with_sess_slot_get_state", i32_ty, [i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 28, "__with_sess_dispatch_load", i64_ty, [i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 29, "__with_sess_unit_pin_enter", i64_ty, [i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 30, "__with_sess_unit_pin_exit", void_ty, [i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 31, "__with_sess_stale_trap", void_ty, [i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 32, "__with_sess_c_sym_addr", i64_ty, [i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 33, "__with_sess_dispatch_bind", void_ty, [i64_ty, i64_ty], true)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1398,7 +1425,16 @@ fn session_win_populate_imports(set_addr: u64):
     let f_scope_await: extern "C" fn(i64) -> Unit = with_scope_await_all
     let f_scope_del: extern "C" fn(i64) -> Unit = with_scope_destroy
     let f_is_zero: extern "C" fn(*const u8, i64) -> i32 = session_orc_value_is_zero_cb
-    let addrs: [25]i64 = [
+    let s_slot_addr: extern "C" fn(i64) -> i64 = session_rt_slot_addr_cb
+    let s_slot_set: extern "C" fn(i64, i32, i32) -> Unit = session_rt_slot_set_state_cb
+    let s_slot_get: extern "C" fn(i64) -> i32 = session_rt_slot_get_state_cb
+    let s_disp_load: extern "C" fn(i64) -> u64 = session_rt_dispatch_load_cb
+    let s_pin_enter: extern "C" fn(i64) -> i64 = session_rt_unit_pin_enter_cb
+    let s_pin_exit: extern "C" fn(i64) -> Unit = session_rt_unit_pin_exit_cb
+    let s_stale_trap: extern "C" fn(i64) -> Unit = session_rt_stale_trap_cb
+    let s_csym_addr: extern "C" fn(i64) -> u64 = session_rt_c_sym_addr_cb
+    let s_disp_bind: extern "C" fn(i64, u64) -> Unit = session_rt_dispatch_bind_cb
+    let addrs: [34]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1407,11 +1443,14 @@ fn session_win_populate_imports(set_addr: u64):
         wait_cb as i64, f_println_i64 as i64,
         f_scope_new as i64, f_scope_trk as i64, f_scope_await as i64, f_scope_del as i64,
         f_is_zero as i64,
+        s_slot_addr as i64, s_slot_set as i64, s_slot_get as i64, s_disp_load as i64,
+        s_pin_enter as i64, s_pin_exit as i64, s_stale_trap as i64, s_csym_addr as i64,
+        s_disp_bind as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 25:
+        while i < 34:
             setter(i, addrs[i])
             i = i + 1
 
@@ -1773,3 +1812,326 @@ fn session_run_behavior_test_in_orc(self_exe: &str, src_path: &str) -> (bool, i3
             return (false, 0, r.2)
         return (true, 1, r.2)
     (true, if r.1 != 0: 134 else: 0, "")
+
+// ── Persistent Session Runtime Bridge (D286 / 017-jupyter.md) ────────────────
+// Single-writer process-wide tables owned by the active SessionEngine (SES-008).
+let SESS_MAX_SLOTS: i64 = 256
+let SESS_MAX_DISPATCH: i64 = 256
+let SESS_MAX_UNITS: i64 = 512
+let SESS_MAX_CSYMS: i64 = 128
+
+let SESS_SLOT_UNINIT: i32 = 0
+let SESS_SLOT_LIVE: i32 = 1
+let SESS_SLOT_MOVED: i32 = 2
+let SESS_SLOT_DROPPED: i32 = 3
+let SESS_SLOT_VIEW_ENDED: i32 = 4
+
+var g_sess_slot_addrs: [256]i64 = [0; 256]
+var g_sess_slot_states: [256]i32 = [0; 256]
+var g_sess_slot_lines: [256]i32 = [0; 256]
+var g_sess_dispatch_addrs: [256]u64 = [0; 256]
+var g_sess_dispatch_units: [256]i64 = [0; 256]
+var g_sess_dispatch_stale: [256]i32 = [0; 256]
+var g_sess_unit_active_pins: [512]i32 = [0; 512]
+var g_sess_c_sym_addrs: [128]u64 = [0; 128]
+var g_sess_stale_triggered: i32 = 0
+var g_sess_stale_dispatch_id: i64 = -1
+var g_sess_current_unit_id: i64 = 0
+
+fn session_rt_reset_tables():
+    var i: i64 = 0
+    while i < SESS_MAX_SLOTS:
+        if g_sess_slot_addrs[i] != 0:
+            unsafe:
+                with_free(g_sess_slot_addrs[i] as *mut c_void)
+            g_sess_slot_addrs[i] = 0
+        g_sess_slot_states[i] = SESS_SLOT_UNINIT
+        g_sess_slot_lines[i] = 0
+        i = i + 1
+    i = 0
+    while i < SESS_MAX_DISPATCH:
+        g_sess_dispatch_addrs[i] = 0
+        g_sess_dispatch_units[i] = 0
+        g_sess_dispatch_stale[i] = 0
+        i = i + 1
+    i = 0
+    while i < SESS_MAX_UNITS:
+        g_sess_unit_active_pins[i] = 0
+        i = i + 1
+    i = 0
+    while i < SESS_MAX_CSYMS:
+        g_sess_c_sym_addrs[i] = 0
+        i = i + 1
+    g_sess_stale_triggered = 0
+    g_sess_stale_dispatch_id = -1
+
+fn session_rt_alloc_slot_storage(slot_id: i64, byte_size: i64) -> i64:
+    if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return 0
+    let sz = if byte_size < 64: 64 else: byte_size
+    if g_sess_slot_addrs[slot_id] == 0:
+        unsafe:
+            let p = with_alloc(sz)
+            with_memset(p, 0, sz)
+            g_sess_slot_addrs[slot_id] = p as i64
+    g_sess_slot_addrs[slot_id]
+
+fn session_rt_slot_addr_cb(slot_id: i64) -> i64:
+    if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return 0
+    g_sess_slot_addrs[slot_id]
+
+fn session_rt_slot_set_state_cb(slot_id: i64, state: i32, line: i32):
+    if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return
+    g_sess_slot_states[slot_id] = state
+    if line > 0:
+        g_sess_slot_lines[slot_id] = line
+
+fn session_rt_slot_get_state_cb(slot_id: i64) -> i32:
+    if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return SESS_SLOT_UNINIT
+    g_sess_slot_states[slot_id]
+
+fn session_rt_dispatch_load_cb(dispatch_id: i64) -> u64:
+    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: return 0
+    if g_sess_dispatch_stale[dispatch_id] != 0:
+        session_rt_stale_trap_cb(dispatch_id)
+        return 0
+    g_sess_dispatch_addrs[dispatch_id]
+
+fn session_rt_unit_pin_enter_cb(dispatch_id: i64) -> i64:
+    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: return 0
+    let uid = g_sess_dispatch_units[dispatch_id]
+    if uid >= 0 and uid < SESS_MAX_UNITS:
+        g_sess_unit_active_pins[uid] = g_sess_unit_active_pins[uid] + 1
+    uid
+
+fn session_rt_unit_pin_exit_cb(unit_id: i64):
+    if unit_id >= 0 and unit_id < SESS_MAX_UNITS and g_sess_unit_active_pins[unit_id] > 0:
+        g_sess_unit_active_pins[unit_id] = g_sess_unit_active_pins[unit_id] - 1
+
+fn session_rt_stale_trap_cb(dispatch_id: i64):
+    g_sess_stale_triggered = 1
+    g_sess_stale_dispatch_id = dispatch_id
+    if g_active_session_ctx != 0:
+        session_jit_raise_panic(g_active_session_ctx)
+
+fn session_rt_c_sym_addr_cb(sym_id: i64) -> u64:
+    if sym_id < 0 or sym_id >= SESS_MAX_CSYMS: return 0
+    g_sess_c_sym_addrs[sym_id]
+
+fn session_rt_dispatch_bind_cb(dispatch_id: i64, addr: u64):
+    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: return
+    g_sess_dispatch_addrs[dispatch_id] = addr
+    g_sess_dispatch_units[dispatch_id] = g_sess_current_unit_id
+    g_sess_dispatch_stale[dispatch_id] = 0
+
+// Compile a cell to an object file, verify D285 session-proof manifest,
+// materialize into OrcSession (plus any extra C archive/object paths),
+// resolve extra exported symbols, run the cell entry under D285 structured
+// session unwinding, and KEEP the cell OrcUnit live for subsequent cells!
+type SessionMatResult {
+    session: OrcSession,
+    ok: bool,
+    caught: i32,
+    cell_unit_id: i64,
+    export_addrs: List[u64],
+    compile_error: bool,
+    err: str,
+}
+
+fn session_compile_materialize_and_run_keep(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, extra_exports: &List[str], extra_obj_paths: &List[str], extra_c_exports: &List[str]) -> SessionMatResult:
+    let src_path = work_dir ++ "/" ++ name ++ ".with"
+    let obj_path = work_dir ++ "/" ++ name ++ ".o"
+    let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
+    let out_log = work_dir ++ "/" ++ name ++ ".out"
+    let err_log = work_dir ++ "/" ++ name ++ ".err"
+    if runtime_write_file(src_path, src) != 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
+    let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
+    let opt_flag = if opt_level >= 2: "-O2" else: "-O1"
+    var packed = self_exe ++ "\0build\0" ++ src_path ++ "\0--emit-obj\0--bundle-corpus\0" ++ corpus_arg ++ "\0--emit-bundle-manifest\0" ++ mf_path ++ "\0" ++ opt_flag ++ "\0-o\0" ++ obj_path ++ "\0"
+    let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
+    runtime_setenv("WITH_SESSION_UNWIND", "1")
+    let rc = runtime_exec_argv_capture(packed, out_log, err_log, 60000)
+    runtime_setenv("WITH_SESSION_UNWIND", prev_su)
+    if rc != 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
+    let mf_text = runtime_read_file(mf_path)
+    if not mf_text.contains("session-proof-version 1") or (not mf_text.contains("\tcleanup\t") and not mf_text.contains("\tnounwind\t")):
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"manifest for {name} missing session-proof rows" }
+    var main_sym = "__with_main"
+    let mf_lines = mf_text.split("\n")
+    for ml in &mf_lines:
+        if ml.starts_with("prefix "):
+            let rest = ml.slice(7, ml.len())
+            let sp = rest.find(" ")
+            if sp > 0:
+                main_sym = rest.slice(0, sp) ++ "main"
+    let obj_str = runtime_read_file(obj_path)
+    if obj_str.len() == 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
+
+    // Build full list of exports to force-resolve
+    let cell_exports = List[str].new()
+    cell_exports.push(with_str_clone_ref(main_sym))
+    for ex in extra_exports:
+        cell_exports.push(with_str_clone_ref(ex))
+
+    if session.provider == "win-pe":
+        let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, main_sym)
+        if wroot_em.1.len() > 0 or wroot_em.0 == 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win root emit: " ++ wroot_em.1 }
+        let root_obj_path = work_dir ++ "/" ++ name ++ "_root.o"
+        let rsz = wl_mem_buf_size(wroot_em.0)
+        let rptr = wl_mem_buf_start(wroot_em.0)
+        let wrc = runtime_write_file(root_obj_path, with_str_from_bytes(rptr as *const u8, rsz))
+        wl_mem_buf_dispose(wroot_em.0)
+        if wrc != 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win write root obj failed" }
+        let win_objs = List[str].new()
+        win_objs.push(with_str_clone_ref(obj_path))
+        for eo in extra_obj_paths:
+            win_objs.push(with_str_clone_ref(eo))
+        win_objs.push(with_str_clone_ref(root_obj_path))
+        let win_exps = List[str].new()
+        win_exps.push("__with_orc_cell_root")
+        win_exps.push("__with_orc_set_import")
+        for ex in extra_exports:
+            win_exps.push(with_str_clone_ref(ex))
+        for cex in extra_c_exports:
+            win_exps.push(with_str_clone_ref(cex))
+        let beg = orc_candidate_begin(session, obj_str.len() + rsz)
+        session = beg.0
+        var cand0 = beg.1
+        if beg.2.len() > 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win begin: " ++ beg.2 }
+        let mat = orc_win_pe_materialize_objects(session, cand0, win_objs, win_exps, "__with_orc_cell_root")
+        session = mat.0
+        var cand1 = mat.1
+        let wuid = mat.2
+        if mat.3.len() > 0:
+            let ab = orc_candidate_abort(session, cand1)
+            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"win pe {name}: " ++ mat.3 }
+        let pub_r = orc_candidate_publish(session, cand1)
+        session = pub_r.0
+        if pub_r.2.len() > 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win publish: " ++ pub_r.2 }
+        let set_addr = orc_unit_lookup_export(session, wuid, "__with_orc_set_import")
+        let root_addr = orc_unit_lookup_export(session, wuid, "__with_orc_cell_root")
+        session_win_populate_imports(set_addr)
+        let resolved_addrs = List[u64].new()
+        for ex in extra_exports:
+            resolved_addrs.push(orc_unit_lookup_export(session, wuid, ex))
+        for cex in extra_c_exports:
+            resolved_addrs.push(orc_unit_lookup_export(session, wuid, cex))
+        let prev_ctx = g_active_session_ctx
+        let prev_cookie = g_session_root_cookie
+        g_active_session_ctx = ctx_addr
+        g_session_root_cookie = root_cookie
+        g_sess_stale_triggered = 0
+        session_record_event(g_active_session_ctx, TT_EV_SUBMIT, wuid as i32)
+        var caught: i32 = 0
+        unsafe:
+            let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+            caught = fn_ptr(g_active_session_ctx)
+        if caught != 0:
+            session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
+            unsafe:
+                let cptr = ctx_addr as *mut SessionExecContext
+                (*cptr).unwind_active = 0
+                (*cptr).native_eh_depth = 0
+        g_active_session_ctx = prev_ctx
+        g_session_root_cookie = prev_cookie
+        return SessionMatResult { session, ok: true, caught, cell_unit_id: wuid, export_addrs: resolved_addrs, compile_error: false, err: "" }
+
+    // Mach-O / ELF JITLink path
+    var obj_buf: i64 = 0
+    unsafe:
+        let raw_bytes = str_copy_bytes(obj_str)
+        obj_buf = wl_mem_buf_copy_from_bytes(raw_bytes as i64, obj_str.len(), name)
+        str_free_bytes(raw_bytes)
+    let root_em = session_build_cell_root_obj(opt_level, main_sym)
+    if root_em.1.len() > 0 or root_em.0 == 0:
+        wl_mem_buf_dispose(obj_buf)
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "root emit: " ++ root_em.1 }
+    var total_bytes = wl_mem_buf_size(obj_buf) + wl_mem_buf_size(root_em.0)
+    let extra_bufs = List[i64].new()
+    for eo in extra_obj_paths:
+        let eo_str = runtime_read_file(eo)
+        if eo_str.len() == 0:
+            wl_mem_buf_dispose(obj_buf)
+            wl_mem_buf_dispose(root_em.0)
+            for eb in &extra_bufs: wl_mem_buf_dispose(eb)
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "missing extra object: " ++ eo }
+        var eb: i64 = 0
+        unsafe:
+            let rb = str_copy_bytes(eo_str)
+            eb = wl_mem_buf_copy_from_bytes(rb as i64, eo_str.len(), eo)
+            str_free_bytes(rb)
+        total_bytes = total_bytes + wl_mem_buf_size(eb)
+        extra_bufs.push(eb)
+    let beg = orc_candidate_begin(session, total_bytes)
+    session = beg.0
+    var cand = beg.1
+    if beg.2.len() > 0:
+        wl_mem_buf_dispose(obj_buf)
+        wl_mem_buf_dispose(root_em.0)
+        for eb in &extra_bufs: wl_mem_buf_dispose(eb)
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "begin: " ++ beg.2 }
+    // Materialize extra C/archive object files first so cell object resolves them
+    var c_uid: i64 = 0
+    var ei: isize = 0
+    for eb in &extra_bufs:
+        let c_exps = if ei == 0: extra_c_exports else: []
+        let ae = orc_candidate_add_object_buf(session, cand, eb, c_exps)
+        session = ae.0
+        cand = ae.1
+        if ei == 0: c_uid = ae.2
+        if ae.3.len() > 0:
+            wl_mem_buf_dispose(obj_buf)
+            wl_mem_buf_dispose(root_em.0)
+            let ab = orc_candidate_abort(session, cand)
+            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add c obj: " ++ ae.3 }
+        ei = ei + 1
+    let a1 = orc_candidate_add_object_buf(session, cand, obj_buf, cell_exports)
+    session = a1.0
+    cand = a1.1
+    let uid1 = a1.2
+    if a1.3.len() > 0:
+        wl_mem_buf_dispose(root_em.0)
+        let ab = orc_candidate_abort(session, cand)
+        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add {name}: " ++ a1.3 }
+    let a2 = orc_candidate_add_object_buf(session, cand, root_em.0, ["__with_orc_cell_root"])
+    session = a2.0
+    cand = a2.1
+    let uid2 = a2.2
+    if a2.3.len() > 0:
+        let ab = orc_candidate_abort(session, cand)
+        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add root {name}: " ++ a2.3 }
+    let pub_r = orc_candidate_publish(session, cand)
+    session = pub_r.0
+    if pub_r.2.len() > 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "publish: " ++ pub_r.2 }
+    let root_addr = orc_unit_lookup_export(session, uid2, "__with_orc_cell_root")
+    let resolved_addrs = List[u64].new()
+    for ex in extra_exports:
+        resolved_addrs.push(orc_unit_lookup_export(session, uid1, ex))
+    for cex in extra_c_exports:
+        resolved_addrs.push(orc_unit_lookup_export(session, c_uid, cex))
+    let prev_ctx = g_active_session_ctx
+    let prev_cookie = g_session_root_cookie
+    g_active_session_ctx = ctx_addr
+    g_session_root_cookie = root_cookie
+    g_sess_stale_triggered = 0
+    session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
+    var caught: i32 = 0
+    unsafe:
+        let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        caught = fn_ptr(g_active_session_ctx)
+    if caught != 0:
+        session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
+    g_active_session_ctx = prev_ctx
+    g_session_root_cookie = prev_cookie
+    // Retire the temporary root wrapper unit; KEEP uid1 alive for persistent functions/slots!
+    session = orc_unit_retire(session, uid2)
+    let rec = orc_reclaim_quiescent(session)
+    session = rec.0
+    SessionMatResult { session, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }

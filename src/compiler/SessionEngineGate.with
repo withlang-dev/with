@@ -1,0 +1,329 @@
+// compiler/SessionEngineGate.with — Executable native conformance suite for
+// 017-jupyter.md Track 1: GATE-A-1, GATE-A-2, GATE-B-1..B-12, GATE-E-1..E-3
+// executed at both -O1 and -O2 on macOS, Linux, and Windows.
+
+use compiler.SessionEngine.*
+use compiler.SessionUnwind.*
+use compiler.OrcSession.*
+use compiler.LlvmBridge.*
+use compiler.Runtime
+use rt.rt_core
+
+// Emit a real native C-ABI object file exporting `c_lib_add(i64, i64) -> i64`
+// returning `a + b + 100` (no host C compiler required, D171) for GATE-A-2.
+fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str) -> str:
+    let ctx = wl_context_create()
+    let m = wl_module_create("gate_a2_c_lib", ctx)
+    let tm = wl_init_jit_target_machine(m, opt_level)
+    let i64_ty = wl_i64_type(ctx)
+    var p: [2]i64 = [i64_ty, i64_ty]
+    let fty = wl_function_type(i64_ty, (&raw mut p) as i64, 2, 0)
+    let f = wl_add_function(m, "c_lib_add", fty)
+    let b = wl_builder_create(ctx)
+    let bb = wl_append_bb(ctx, f, "entry")
+    wl_position_at_end(b, bb)
+    let ab = wl_build_add(b, wl_get_param(f, 0), wl_get_param(f, 1))
+    let res = wl_build_add(b, ab, wl_const_int(i64_ty, 100, 0))
+    wl_build_ret(b, res)
+    wl_builder_dispose(b)
+    let v = wl_verify_module_checked(m)
+    let o = if v.len() == 0: wl_optimize_checked(m, tm, opt_level) else: v
+    let em = if o.len() == 0: wl_emit_object_to_memory(tm, m) else: (0, o)
+    wl_dispose_target_machine(tm)
+    wl_module_dispose(m)
+    wl_context_dispose(ctx)
+    if em.1.len() > 0 or em.0 == 0: return "emit c obj failed: " ++ em.1
+    let sz = wl_mem_buf_size(em.0)
+    let ptr = wl_mem_buf_start(em.0)
+    let wrc = runtime_write_file(out_path, with_str_from_bytes(ptr as *const u8, sz))
+    wl_mem_buf_dispose(em.0)
+    if wrc != 0: return "write c obj failed"
+    ""
+
+fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
+    let created = session_engine_create(self_exe, "", opt_level)
+    var eng = created.0
+    if created.1.len() > 0: return (false, f"O{opt_level} create: " ++ created.1)
+
+    // ── GATE-A-1 & GATE-E-1: 3 sequential cells, zero replay, TT-030 ledger ──
+    g_orc_cell_trace = 0
+    let r1 = session_engine_submit(eng, "var x: i64 = 10\nunsafe { __with_cell_trace(1) }", true)
+    eng = r1.0
+    if not r1.1.ok or g_orc_cell_trace != 1:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-A-1 (-O{opt_level}) cell 1 failed: {r1.1.error_message} trace={g_orc_cell_trace}")
+    let r2 = session_engine_submit(eng, "x += 5", true)
+    eng = r2.0
+    if not r2.1.ok or g_orc_cell_trace != 1:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-A-1 (-O{opt_level}) cell 2 replayed cell 1 or failed: {r2.1.error_message} trace={g_orc_cell_trace}")
+    g_orc_cell_trace = 0
+    let r3 = session_engine_submit(eng, "x *= 2\nunsafe { __with_cell_trace(x) }", true)
+    eng = r3.0
+    if not r3.1.ok or g_orc_cell_trace != 30:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-A-1 (-O{opt_level}) cell 3 mismatch: trace={g_orc_cell_trace} (want 30) err={r3.1.error_message}")
+    if eng.submissions.len() != 3 or r1.1.submission_id != 1 or r2.1.submission_id != 2 or r3.1.submission_id != 3:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-1 (-O{opt_level}) submission_id ledger mismatch")
+
+    // ── GATE-A-2: Session-scoped C archive object symbol + %get passthrough ──
+    let c_obj = eng.work_dir ++ "/gate_a2_clib.o"
+    let cerr = sess_gate_emit_c_archive_obj(opt_level, c_obj)
+    if cerr.len() > 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-A-2 (-O{opt_level}) {cerr}")
+    let reg_c = session_engine_register_c_archive(eng, c_obj, ["c_lib_add"], "extern fn c_lib_add(a: i64, b: i64) -> i64")
+    eng = reg_c.0
+    g_orc_cell_trace = 0
+    let rc_call = session_engine_submit(eng, "let cr: i64 = unsafe { c_lib_add(12, 30) }\nunsafe { __with_cell_trace(cr) }", true)
+    eng = rc_call.0
+    if not rc_call.1.ok or g_orc_cell_trace != 142:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-A-2 (-O{opt_level}) C archive call failed: trace={g_orc_cell_trace} (want 142) err={rc_call.1.error_message}")
+    // %get without with.toml -> clear init diagnostic, zero writes, zero fetches (DEC-10)
+    let rget = session_engine_submit(eng, "%get c.sqlite3", true)
+    eng = rget.0
+    if rget.1.ok or not rget.1.error_message.contains("with.toml"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-A-2 (-O{opt_level}) %get without project did not fail cleanly: {rget.1.error_message}")
+
+    // ── GATE-B-1: Cross-cell move provenance & rebind ────────────────────────
+    let rb1_a = session_engine_submit(eng, "type Boxed { v: i64 }\nlet b = Boxed { v: 7 }", true)
+    eng = rb1_a.0
+    if not rb1_a.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-1 (-O{opt_level}) define Boxed failed: {rb1_a.1.error_message}")
+    let rb1_m = session_engine_submit(eng, "let _ = b", true)
+    eng = rb1_m.0
+    if not rb1_m.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-1 (-O{opt_level}) move b failed: {rb1_m.1.error_message}")
+    let rb1_use = session_engine_submit(eng, "let b2 = b", true)
+    eng = rb1_use.0
+    if rb1_use.1.ok or rb1_use.1.error_kind != SESS_ERR_OWNERSHIP or not rb1_use.1.error_message.contains("moved in cell"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-1 (-O{opt_level}) use-after-move not rejected with provenance: {rb1_use.1.error_kind} {rb1_use.1.error_message}")
+    let rb1_rebind = session_engine_submit(eng, "let b = Boxed { v: 9 }", true)
+    eng = rb1_rebind.0
+    if not rb1_rebind.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-1 (-O{opt_level}) rebind after move failed: {rb1_rebind.1.error_message}")
+
+    // ── GATE-B-2: Cell-lexical views end at submission boundary ──────────────
+    let rb2_a = session_engine_submit(eng, "let view_x: &i64 = &x", true)
+    eng = rb2_a.0
+    let rb2_use = session_engine_submit(eng, "let k = view_x", true)
+    eng = rb2_use.0
+    if rb2_use.1.ok or rb2_use.1.error_kind != SESS_ERR_OWNERSHIP or not rb2_use.1.error_message.contains("ended with cell"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-2 (-O{opt_level}) cross-cell view not rejected: {rb2_use.1.error_kind} {rb2_use.1.error_message}")
+
+    // ── GATE-B-3: Compile failure publishes nothing & executes nothing ───────
+    let snap_before = session_engine_snapshot(eng)
+    g_orc_cell_trace = 0
+    let rb3 = session_engine_submit(eng, "fn ghost() -> i64: 99\nunsafe { __with_cell_trace(999) }\nlet z = missing_ident_xyz", true)
+    eng = rb3.0
+    let snap_after = session_engine_snapshot(eng)
+    if rb3.1.ok or rb3.1.error_kind != SESS_ERR_COMPILE or g_orc_cell_trace != 0 or snap_after.revision != snap_before.revision or snap_after.fn_count != snap_before.fn_count:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-3 (-O{opt_level}) compile failure leaked state/effects: rev={snap_before.revision}->{snap_after.revision} trace={g_orc_cell_trace}")
+
+    // ── GATE-B-4: Runtime panic unwinds cleanly & preserves completed effects ─
+    let rb4_init = session_engine_submit(eng, "var count: i64 = 0", true)
+    eng = rb4_init.0
+    let rb4_panic = session_engine_submit(eng, "fn helper(n: i64) -> i64:\n    n + 1\ncount = helper(1)\nlet xs = [1, 2]\nlet _ = xs[99]", true)
+    eng = rb4_panic.0
+    if rb4_panic.1.ok or rb4_panic.1.error_kind != SESS_ERR_PANIC or not rb4_panic.1.caught_unwind or eng.state != SESSION_STATE_READY:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-4 (-O{opt_level}) panic recovery failed: kind={rb4_panic.1.error_kind} err={rb4_panic.1.error_message}")
+    g_orc_cell_trace = 0
+    let rb4_chk = session_engine_submit(eng, "unsafe { __with_cell_trace(count + helper(10)) }", true)
+    eng = rb4_chk.0
+    if not rb4_chk.1.ok or g_orc_cell_trace != 13:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-4 (-O{opt_level}) post-panic state wrong: trace={g_orc_cell_trace} (want 13) err={rb4_chk.1.error_message}")
+
+    // ── GATE-B-5 & GATE-B-12: Rebinding vs within-submission §29.8 ───────────
+    let rb12_a = session_engine_submit(eng, "let a: i64 = 10\nlet keep_b: i64 = 20", true)
+    eng = rb12_a.0
+    let rb12_b = session_engine_submit(eng, "let a: i64 = 30", true)
+    eng = rb12_b.0
+    g_orc_cell_trace = 0
+    let rb12_c = session_engine_submit(eng, "unsafe { __with_cell_trace(a + keep_b) }", true)
+    eng = rb12_c.0
+    if not rb12_c.1.ok or g_orc_cell_trace != 50:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5/12 (-O{opt_level}) cross-cell rebind failed: trace={g_orc_cell_trace} (want 50)")
+    let rb12_dup = session_engine_submit(eng, "let d: i64 = 10\nlet d: i64 = 30", true)
+    eng = rb12_dup.0
+    if rb12_dup.1.ok or not rb12_dup.1.error_message.contains("shadowing"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-12 (-O{opt_level}) same-cell duplicate not rejected: {rb12_dup.1.error_message}")
+    let rb12_cons = session_engine_submit(eng, "let c: i64 = 10\nlet c: i64 = c + 20", true)
+    eng = rb12_cons.0
+    if not rb12_cons.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-12 (-O{opt_level}) same-cell consuming rebind failed: {rb12_cons.1.error_message}")
+
+    // ── GATE-B-6, GATE-B-7, GATE-E-2, GATE-E-3: Versioned dispatch & pins ────
+    let rb6_0 = session_engine_submit(eng, "fn compute(x: i64) -> i64:\n    x + 1", true)
+    eng = rb6_0.0
+    if not rb6_0.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-6 (-O{opt_level}) define compute failed: {rb6_0.1.error_message}")
+    g_orc_cell_trace = 0
+    let rb6_1 = session_engine_submit(eng, "fn caller() -> i64:\n    compute(41)\nunsafe { __with_cell_trace(caller()) }", true)
+    eng = rb6_1.0
+    if not rb6_1.1.ok or g_orc_cell_trace != 42:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-6 (-O{opt_level}) initial compute/caller failed: trace={g_orc_cell_trace} (want 42) err={rb6_1.1.error_message}")
+    // Pin compute's v1 OrcUnit before redefining (GATE-E-2)
+    let comp_idx = sess_find_active_fn(eng.functions, "compute")
+    let comp_v1_uid = eng.functions[comp_idx].unit_id
+    eng = session_engine_pin_unit(eng, comp_v1_uid, "active-frame-test")
+    // Same-ABI replacement (DEC-04): caller() MUST see 51 at both -O1 and -O2!
+    let rb6_2 = session_engine_submit(eng, "fn compute(x: i64) -> i64:\n    x + 10", true)
+    eng = rb6_2.0
+    if not rb6_2.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-6 (-O{opt_level}) same-ABI redef failed: {rb6_2.1.error_message}")
+    let m_pinned = session_engine_metrics(eng)
+    if m_pinned.pinned_units < 1 or m_pinned.pinned_bytes <= 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-2 (-O{opt_level}) pinned superseded unit was prematurely reclaimed: pinned_units={m_pinned.pinned_units}")
+    g_orc_cell_trace = 0
+    let rb6_3 = session_engine_submit(eng, "unsafe { __with_cell_trace(caller()) }", true)
+    eng = rb6_3.0
+    if not rb6_3.1.ok or g_orc_cell_trace != 51:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-6 (-O{opt_level}) old caller did not observe same-ABI replacement: trace={g_orc_cell_trace} (want 51)")
+    // Unpin v1 -> must automatically reclaim! (GATE-E-2 / GATE-E-3)
+    let unp = session_engine_unpin_and_reclaim(eng, comp_v1_uid)
+    eng = unp.0
+    if unp.1 < 1:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-2 (-O{opt_level}) unpinned superseded unit did not reclaim: reclaimed={unp.1}")
+
+    // GATE-B-7: Changed-signature redefinition replaces name, pins old caller, reports stale callers
+    let rb7_1 = session_engine_submit(eng, "fn compute(p: i64, q: i64) -> i64:\n    p + q", true)
+    eng = rb7_1.0
+    if not rb7_1.1.ok or rb7_1.1.stale_callers.len() == 0 or not rb7_1.1.stale_callers[0].contains("caller"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-7 (-O{opt_level}) changed-signature did not report stale caller: err={rb7_1.1.error_message}")
+    g_orc_cell_trace = 0
+    let rb7_2 = session_engine_submit(eng, "unsafe { __with_cell_trace(caller() * 100 + compute(20, 22)) }", true)
+    eng = rb7_2.0
+    if not rb7_2.1.ok or g_orc_cell_trace != 5142:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-7 (-O{opt_level}) old caller + new signature mismatch: trace={g_orc_cell_trace} (want 5142) err={rb7_2.1.error_message}")
+
+    // ── GATE-B-8: Type redefinition blockers & stale-code StaleVersion ───────
+    let rb8_1 = session_engine_submit(eng, "type OldRec { x: i64 }\nfn use_old() -> i64:\n    let o = OldRec { x: 4 }\n    o.x\nlet olds: List[OldRec] = List[OldRec].new()", true)
+    eng = rb8_1.0
+    if not rb8_1.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) setup failed: {rb8_1.1.error_message}")
+    let rb8_blk = session_engine_submit(eng, "type OldRec { x: i64, y: i64 }", true)
+    eng = rb8_blk.0
+    if rb8_blk.1.ok or rb8_blk.1.error_kind != SESS_ERR_OWNERSHIP or not rb8_blk.1.error_message.contains("olds"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) live List[OldRec] blocker not rejected: {rb8_blk.1.error_kind} {rb8_blk.1.error_message}")
+    // Move `olds` out so no live blockers remain -> redefinition succeeds and marks `use_old` stale!
+    let rb8_clear = session_engine_submit(eng, "let _ = olds", true)
+    eng = rb8_clear.0
+    let rb8_redef = session_engine_submit(eng, "type OldRec { x: i64, y: i64 }", true)
+    eng = rb8_redef.0
+    if not rb8_redef.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) unblocked type redef failed: {rb8_redef.1.error_message}")
+    let rb8_stale = session_engine_submit(eng, "let _ = use_old()", true)
+    eng = rb8_stale.0
+    if rb8_stale.1.ok or rb8_stale.1.error_kind != SESS_ERR_STALE_VERSION:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) stale function did not raise StaleVersion: kind={rb8_stale.1.error_kind} err={rb8_stale.1.error_message}")
+
+    // ── GATE-B-10: Normal-exit Drop panic recovers & keeps session READY ─────
+    g_orc_cell_trace = 0
+    let rb10_src = "type OkG { id: i64 }\nimpl Drop for OkG:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\ntype BadG { id: i64 }\nimpl Drop for BadG:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\n        let xs = [1]\n        let _ = xs[99]\nfn run_g():\n    let g = OkG { id: 3 }\n    defer: unsafe { __with_cell_trace(2) }\n    let bg = BadG { id: 1 }\nrun_g()"
+    let rb10 = session_engine_submit(eng, rb10_src, true)
+    eng = rb10.0
+    if rb10.1.ok or rb10.1.error_kind != SESS_ERR_PANIC or g_orc_cell_trace != 213 or eng.state != SESSION_STATE_READY:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-10 (-O{opt_level}) normal-exit Drop panic failed: trace={g_orc_cell_trace} (want 213) kind={rb10.1.error_kind}")
+
+    // ── GATE-B-11: Static capture-dependency blocking (OWN-005) ──────────────
+    let rb11_1 = session_engine_submit(eng, "var cap_n: i64 = 0\nfn bump_cap():\n    cap_n = cap_n + 1", true)
+    eng = rb11_1.0
+    g_orc_cell_trace = 0
+    let rb11_2 = session_engine_submit(eng, "bump_cap()\nunsafe { __with_cell_trace(cap_n) }", true)
+    eng = rb11_2.0
+    if not rb11_2.1.ok or g_orc_cell_trace != 1:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) captured bump failed: trace={g_orc_cell_trace} (want 1) err={rb11_2.1.error_message}")
+    // Incompatible retype must fail before any side effect, naming bump_cap!
+    g_orc_cell_trace = 0
+    let rb11_retype = session_engine_submit(eng, "unsafe { __with_cell_trace(777) }\nlet cap_n: str = \"bad\"", true)
+    eng = rb11_retype.0
+    if rb11_retype.1.ok or rb11_retype.1.error_kind != SESS_ERR_OWNERSHIP or not rb11_retype.1.error_message.contains("bump_cap") or g_orc_cell_trace != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) retype blocker failed: trace={g_orc_cell_trace} err={rb11_retype.1.error_message}")
+    // Mutability downgrade must fail naming bump_cap!
+    let rb11_down = session_engine_submit(eng, "let cap_n: i64 = 5", true)
+    eng = rb11_down.0
+    if rb11_down.1.ok or rb11_down.1.error_kind != SESS_ERR_OWNERSHIP or not rb11_down.1.error_message.contains("bump_cap"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) mutability downgrade not blocked: {rb11_down.1.error_message}")
+    // Compatible mutable rebind is visible through bump_cap!
+    let rb11_ok = session_engine_submit(eng, "var cap_n: i64 = 10", true)
+    eng = rb11_ok.0
+    g_orc_cell_trace = 0
+    let rb11_vis = session_engine_submit(eng, "bump_cap()\nunsafe { __with_cell_trace(cap_n) }", true)
+    eng = rb11_vis.0
+    if not rb11_vis.1.ok or g_orc_cell_trace != 11:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) compatible rebind not visible through helper: trace={g_orc_cell_trace} (want 11)")
+    // Replace bump_cap so it no longer captures cap_n -> retype now succeeds!
+    let rb11_rel = session_engine_submit(eng, "fn bump_cap():\n    let _ = 0", true)
+    eng = rb11_rel.0
+    let rb11_free = session_engine_submit(eng, "let cap_n: str = \"freed\"", true)
+    eng = rb11_free.0
+    if not rb11_free.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) retype after releasing capture edge failed: {rb11_free.1.error_message}")
+
+    // ── GATE-B-9: Async scope cell unwinds cleanly ───────────────────────────
+    g_orc_cell_trace = 0
+    let rb9_src = "fn run_scope():\n    let sc = with_scope_create()\n    defer: with_scope_destroy(sc)\n    defer: unsafe { __with_cell_trace(2) }\n    let xs = [1]\n    let _ = xs[99]\nrun_scope()"
+    let rb9 = session_engine_submit(eng, rb9_src, true)
+    eng = rb9.0
+    if rb9.1.ok or rb9.1.error_kind != SESS_ERR_PANIC or g_orc_cell_trace != 2:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-9 (-O{opt_level}) async scope cell unwind failed: trace={g_orc_cell_trace} err={rb9.1.error_message}")
+
+    // ── OWN-006 / GATE-E-3: %reset clears bindings & reclaims JIT units ──────
+    let r_reset = session_engine_submit(eng, "%reset", true)
+    eng = r_reset.0
+    let snap_reset = session_engine_snapshot(eng)
+    if not r_reset.1.ok or snap_reset.slot_count != 0 or snap_reset.fn_count != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"OWN-006 (-O{opt_level}) %reset did not clear session catalog")
+
+    let derr = session_engine_dispose(eng)
+    if derr.len() > 0:
+        return (false, f"O{opt_level} dispose: " ++ derr)
+    (true, f"PASS SessionEngine Gate A/B/E (-O{opt_level}): A1, A2, B1..B12, E1..E3")
+
+fn session_engine_gate_cli_main() -> bool:
+    let self_exe = with_self_exe()
+    let r1 = session_engine_gate_run_for_opt(self_exe, 1)
+    if not r1.0:
+        with_eprint("FAIL " ++ r1.1)
+        return false
+    print(r1.1)
+    let r2 = session_engine_gate_run_for_opt(self_exe, 2)
+    if not r2.0:
+        with_eprint("FAIL " ++ r2.1)
+        return false
+    print(r2.1)
+    true
