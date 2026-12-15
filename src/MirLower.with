@@ -18839,6 +18839,7 @@ impl MirBuilder:
             let sl_tmp = new_temp(sl_ty)
             let sl_place = place_for_local(sl_tmp)
             body.push_stmt(cur_bb, StmtKind.Assign, sl_place, sl_rv, ast.get_start(node as NodeId))
+            register_stmt_temp(sl_tmp, sl_ty)
             return body.new_operand(if type_needs_value_drop(sl_ty) == false: OperandKind.OK_COPY else: OperandKind.OK_MOVE, sl_place)
 
         if kind == NodeKind.NK_RECORD_UPDATE:

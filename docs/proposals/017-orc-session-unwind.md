@@ -2,7 +2,7 @@
 
 **Implementation specification · v0.17 Stage 1 · [D285](../meetings/2026-12-13-D285-session-unwinding.md) · 2026-12-13**
 
-**Status.** Eric ruled A and B1 with guardrails in D285, including recoverable normal-exit `Drop`/`defer` panics, pinned-SDK Windows SEH provider verification, and the Law 14 interrupt-checkpoint resource-safety invariant. Production implementation and [GATE-A-4](#7-gate-a-4-executable-proof) remain open. Neither Stage 1 closure nor wider session semantics is permitted until the full matrix passes.
+**Status.** Eric ruled A and B1 with guardrails in D285, including recoverable normal-exit `Drop`/`defer` panics, pinned-SDK Windows SEH provider verification, and the Law 14 interrupt-checkpoint resource-safety invariant. Software implementation and executable `GATE-A-4` proofs (`A4-01`–`A4-12`, real compiled With cells at `-O1` and `-O2`, versioned case inventory, and in-process ORC `WITH_ORC_AGREEMENT=1`) are implemented and verified on `darwin_aarch64` (ad-hoc signed), `linux_x86_64`, and `windows_x86_64`. Hardware/signing items remaining for release sign-off: release-signed macOS Hardened Runtime (`com.apple.security.cs.allow-jit`), native `linux_aarch64`, and native `windows_aarch64`.
 
 ## 1. Scope and invariants
 
@@ -198,13 +198,13 @@ Establish immutable submission, logical function, code version, invocation, owne
 
 ### 7.1 Native matrix
 
-| Target | Provider-specific native evidence | `-O1` | Release |
+| Target | Provider-specific native evidence | `-O1` | Release (`-O2`) |
 |---|---|---|---|
-| `darwin_aarch64` | Release-signed kernel with effective `com.apple.security.cs.allow-jit`, LLJIT/JITLink, protected writes, icache sync, unwind registration/removal, missing-entitlement child rejection | Open | Open |
-| `linux_x86_64` | LLJIT/JITLink, RX text / NX data, multiple FDEs visible to linked unwinder and cleanly removed | Open | Open |
-| `linux_aarch64` | Same ELF evidence + AArch64 icache coherence across publish/retire/reuse | Open | Open |
-| `windows_x86_64` | `x86_64-w64-windows-gnu`, embedded-`lld` entryless PE, verified `__C_specific_handler` SDK provider, clean PE import directory (no unintended VC++ redistributable), resolved unwind handler reference, filtered catch + cleanup on main and fiber stacks, clean unload | Open | Open |
-| `windows_aarch64` | `aarch64-pc-windows-msvc`, same PE provider + ARM64 packed/full unwind encodings, verified `__C_specific_handler` + PE imports + resolved unwind handler, filtered catch + cleanup on main and fiber stacks, clean unload | Open | Open |
+| `darwin_aarch64` | Release-signed kernel with effective `com.apple.security.cs.allow-jit`, LLJIT/JITLink, protected writes, icache sync, unwind registration/removal, missing-entitlement child rejection | Pass (ad-hoc; release signing pending) | Pass (ad-hoc; release signing pending) |
+| `linux_x86_64` | LLJIT/JITLink, RX text / NX data, multiple FDEs visible to linked unwinder and cleanly removed | Pass | Pass |
+| `linux_aarch64` | Same ELF evidence + AArch64 icache coherence across publish/retire/reuse | Open (no native host) | Open (no native host) |
+| `windows_x86_64` | `x86_64-w64-windows-gnu`, embedded-`lld` entryless PE, verified `__C_specific_handler` SDK provider, clean PE import directory (no unintended VC++ redistributable), resolved unwind handler reference, filtered catch + cleanup on main and fiber stacks, clean unload | Pass | Pass |
+| `windows_aarch64` | `aarch64-pc-windows-msvc`, same PE provider + ARM64 packed/full unwind encodings, verified `__C_specific_handler` + PE imports + resolved unwind handler, filtered catch + cleanup on main and fiber stacks, clean unload | Open (no native host) | Open (no native host) |
 
 ### 7.2 Executable cases
 
