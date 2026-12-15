@@ -1,0 +1,1788 @@
+// compiler/SessionEngine.with — Persistent native-code SessionEngine
+// implementing D286 (§9.1, §9.1c, §9.3a, §29.8, §29.15) and Track 1 of
+// 017-jupyter.md (Gates A-1, A-2, B-1..B-12, E-1..E-3).
+//
+// Owns:
+//   - Immutable-snapshot persistent compiler catalog (DEC-06, SES-001..006)
+//   - Session-frame local slots with move/drop/view-end provenance (DEC-02, OWN-001..006)
+//   - Same-ABI versioned dispatch surviving -O1/-O2 (DEC-04, DEF-001..004)
+//   - Changed-signature redefinition + stale-caller reporting (DEF-003)
+//   - Nominal type-redefinition transitive blocker analysis (DEC-03, DEF-005..007)
+//   - Pin-counted ORC JIT retention & automatic reclamation (DEC-08, GATE-E)
+//   - Session-scoped C import + static/archive symbol resolution (GATE-A-2)
+//   - %get 1:1 passthrough to `with get` (DEC-10) & %reset (OWN-006)
+//   - TT-030 immutable submission ledger (GATE-E-1)
+
+use compiler.OrcSession.*
+use compiler.SessionUnwind.*
+use compiler.SessionAdmission.*
+use compiler.Runtime
+use Lexer
+use Parser
+use Ast
+use InternPool
+use Diagnostic
+use Token
+use rt.rt_core
+use rt.platform
+use std.internal.str_abi
+
+// Session lifecycle states (SES-007)
+let SESSION_STATE_READY: i32 = 0
+let SESSION_STATE_EXECUTING: i32 = 1
+let SESSION_STATE_PAUSED: i32 = 2
+let SESSION_STATE_CLOSED: i32 = 3
+let SESSION_STATE_POISONED: i32 = 4
+
+// Standard AGT-002 error kinds
+let SESS_ERR_NONE: str = ""
+let SESS_ERR_COMPILE: str = "CompileError"
+let SESS_ERR_LINK: str = "LinkError"
+let SESS_ERR_OWNERSHIP: str = "OwnershipError"
+let SESS_ERR_PANIC: str = "RuntimePanic"
+let SESS_ERR_INTERRUPTED: str = "Interrupted"
+let SESS_ERR_STALE_VERSION: str = "StaleVersion"
+let SESS_ERR_RESOURCE_LIMIT: str = "ResourceLimit"
+let SESS_ERR_POISONED: str = "PoisonedSession"
+
+type SessionSlot {
+    slot_id: i64,
+    name: str,
+    generation: i64,
+    type_str: str,
+    type_version: i64,
+    is_mut: bool,
+    is_copy: bool,
+    is_view: bool,
+    is_task: bool,
+    state: i32,
+    origin_submission_id: i64,
+    origin_exec_count: i64,
+    origin_line: i32,
+    moved_submission_id: i64,
+    moved_exec_count: i64,
+    moved_line: i32,
+    storage_addr: i64,
+    byte_size: i64,
+    active: bool,
+}
+
+type SessionCaptureDep {
+    slot_name: str,
+    slot_id: i64,
+    requires_mut: bool,
+    decl_submission_id: i64,
+    decl_line: i32,
+}
+
+type SessionFnDecl {
+    fn_id: i64,
+    dispatch_id: i64,
+    name: str,
+    version: i64,
+    abi_sig: str,
+    params_sig: str,
+    param_names: List[str],
+    param_types: List[str],
+    ret_type: str,
+    body_source: str,
+    impl_symbol: str,
+    impl_addr: u64,
+    unit_id: i64,
+    submission_id: i64,
+    exec_count: i64,
+    decl_line: i32,
+    active: bool,
+    stale: bool,
+    pinned_by_callback: bool,
+    captures: List[SessionCaptureDep],
+    called_dispatch_ids: List[i64],
+    called_names: List[str],
+    type_deps: List[str],
+}
+
+type SessionTypeDecl {
+    type_id: i64,
+    name: str,
+    version: i64,
+    kind: str,
+    source: str,
+    submission_id: i64,
+    active: bool,
+}
+
+type SessionImportDecl {
+    source: str,
+    is_c_import: bool,
+    c_obj_path: str,
+    c_exports: List[str],
+    submission_id: i64,
+}
+
+type SessionSubmission {
+    submission_id: i64,
+    exec_count: i64,
+    source: str,
+    published_revision: i64,
+    ok: bool,
+    error_kind: str,
+    error_message: str,
+    unit_id: i64,
+    stale_callers: List[str],
+}
+
+type SessionCatalogSnapshot {
+    session_id: i64,
+    revision: i64,
+    slot_count: i64,
+    fn_count: i64,
+    type_count: i64,
+    import_count: i64,
+    submission_count: i64,
+    slot_names: List[str],
+    fn_names: List[str],
+    type_names: List[str],
+}
+
+type SessionSubmitResult {
+    ok: bool,
+    submission_id: i64,
+    exec_count: i64,
+    published_revision: i64,
+    error_kind: str,
+    error_message: str,
+    stale_callers: List[str],
+    caught_unwind: bool,
+    output: str,
+}
+
+type SessionEngine {
+    session_id: i64,
+    self_exe: str,
+    project_root: str,
+    work_dir: str,
+    opt_level: i32,
+    state: i32,
+    revision: i64,
+    next_submission_id: i64,
+    execution_count: i64,
+    next_slot_id: i64,
+    next_fn_id: i64,
+    next_dispatch_id: i64,
+    next_type_id: i64,
+    orc: OrcSession,
+    exec_ctx: SessionExecContext,
+    slots: List[SessionSlot],
+    functions: List[SessionFnDecl],
+    types: List[SessionTypeDecl],
+    imports: List[SessionImportDecl],
+    submissions: List[SessionSubmission],
+    pinned_callbacks: List[str],
+}
+
+// ── String / type classification helpers ─────────────────────────────────────
+
+fn sess_is_ident_char(b: i32) -> bool:
+    (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+
+fn sess_type_is_copy(ty: &str) -> bool:
+    let t = ty.trim()
+    t == "i8" or t == "i16" or t == "i32" or t == "i64" or t == "isize" or
+    t == "u8" or t == "u16" or t == "u32" or t == "u64" or t == "usize" or
+    t == "f32" or t == "f64" or t == "bool" or t == "char" or t == "Unit"
+
+fn sess_type_byte_size(ty: &str) -> i64:
+    let t = ty.trim()
+    if t == "i8" or t == "u8" or t == "bool": return 8
+    if t == "i16" or t == "u16": return 8
+    if t == "i32" or t == "u32" or t == "f32": return 8
+    if t == "i64" or t == "u64" or t == "f64" or t == "isize" or t == "usize": return 8
+    64
+
+fn sess_type_mentions(type_str: &str, target: &str) -> bool:
+    if target.len() == 0 or type_str.len() < target.len(): return false
+    var pos: i64 = 0
+    while pos + target.len() <= type_str.len():
+        let found = type_str.slice(pos, type_str.len()).find(target)
+        if found < 0: return false
+        let start = pos + found
+        let end = start + target.len()
+        let left_ok = start == 0 or not sess_is_ident_char(type_str.byte_at(start - 1) as i32)
+        let right_ok = end == type_str.len() or not sess_is_ident_char(type_str.byte_at(end) as i32)
+        if left_ok and right_ok: return true
+        pos = start + 1
+    false
+
+fn sess_code_contains_ident(code: &str, ident: &str) -> bool:
+    sess_type_mentions(code, ident)
+
+fn sess_copy_str_list(xs: &List[str]) -> List[str]:
+    let out = List[str].new()
+    for x in xs:
+        out.push(with_str_clone_ref(x))
+    out
+
+fn sess_line_of_offset(src: &str, offset: isize) -> i32:
+    var line: i32 = 1
+    var i: isize = 0
+    let lim = if offset < src.len(): offset else: src.len()
+    while i < lim:
+        if src.byte_at(i) == 10:
+            line = line + 1
+        i = i + 1
+    line
+
+fn sess_find_ident_line(src: &str, ident: &str) -> i32:
+    var pos: i64 = 0
+    while pos + ident.len() <= src.len():
+        let f = src.slice(pos, src.len()).find(ident)
+        if f < 0: return 1
+        let start = pos + f
+        let end = start + ident.len()
+        let left_ok = start == 0 or not sess_is_ident_char(src.byte_at(start - 1) as i32)
+        let right_ok = end == src.len() or not sess_is_ident_char(src.byte_at(end) as i32)
+        if left_ok and right_ok:
+            return sess_line_of_offset(src, start)
+        pos = start + 1
+    1
+
+fn sess_infer_simple_expr_type(expr: &str) -> str:
+    let e = expr.trim()
+    if e.starts_with("\"") or e.starts_with("f\""): return "str"
+    if e == "true" or e == "false": return "bool"
+    if e.starts_with("&"): return "&view"
+    if e.starts_with("["): return "List[i64]"
+    if e.contains(".") and not e.contains("(") and not e.contains(" "):
+        let c0 = e.byte_at(0) as i32
+        if c0 >= 48 and c0 <= 57: return "f64"
+    // Check struct literal `TypeName { ... }`
+    let lb = e.find("{")
+    if lb > 0:
+        let head = e.slice(0, lb).trim()
+        if head.len() > 0:
+            let ch = head.byte_at(0) as i32
+            if ch >= 65 and ch <= 90 and not head.contains(" "):
+                return with_str_clone_ref(head)
+    // Check constructor `TypeName.new(...)` or `List[T].new()`
+    let dot = e.find(".new(")
+    if dot > 0:
+        let head = e.slice(0, dot).trim()
+        if head.len() > 0:
+            return with_str_clone_ref(head)
+    "i64"
+
+// ── Parsed submission representation ─────────────────────────────────────────
+
+type ParsedTopLet {
+    name: str,
+    is_mut: bool,
+    type_ann: str,
+    init_expr: str,
+    is_view: bool,
+    line: i32,
+    raw_text: str,
+}
+
+type ParsedTopFn {
+    name: str,
+    params_sig: str,
+    param_names: List[str],
+    param_types: List[str],
+    ret_type: str,
+    abi_sig: str,
+    body_source: str,
+    raw_text: str,
+    line: i32,
+}
+
+type ParsedTopType {
+    name: str,
+    kind: str,
+    raw_text: str,
+    line: i32,
+}
+
+type ParsedTopImport {
+    raw_text: str,
+    is_c_import: bool,
+    line: i32,
+}
+
+type ParsedSubmission {
+    ok: bool,
+    parse_error: str,
+    imports: List[ParsedTopImport],
+    types: List[ParsedTopType],
+    fns: List[ParsedTopFn],
+    lets: List[ParsedTopLet],
+    stmts: List[str],
+    stmt_lines: List[i32],
+    has_top_await: bool,
+}
+
+fn sess_split_top_params(params_sig: &str) -> (List[str], List[str]):
+    let names = List[str].new()
+    let types = List[str].new()
+    let trimmed = params_sig.trim()
+    if trimmed.len() == 0: return (names, types)
+    var depth: i32 = 0
+    var start: i64 = 0
+    var i: i64 = 0
+    while i <= trimmed.len():
+        let ch: i32 = if i < trimmed.len(): trimmed.byte_at(i) as i32 else: 44
+        if ch == 91 or ch == 40: depth = depth + 1
+        else if ch == 93 or ch == 41:
+            if depth > 0: depth = depth - 1
+        else if ch == 44 and depth == 0:
+            let seg = trimmed.slice(start, i).trim()
+            if seg.len() > 0:
+                let colon = seg.find(":")
+                if colon > 0:
+                    var pn = seg.slice(0, colon).trim()
+                    if pn.starts_with("mut "): pn = pn.slice(4, pn.len()).trim()
+                    else if pn.starts_with("move "): pn = pn.slice(5, pn.len()).trim()
+                    let pt = seg.slice(colon + 1, seg.len()).trim()
+                    names.push(with_str_clone_ref(pn))
+                    types.push(with_str_clone_ref(pt))
+            start = i + 1
+        i = i + 1
+    (names, types)
+
+fn sess_normalize_abi_sig(param_types: &List[str], ret_type: &str) -> str:
+    var out = "("
+    var first = true
+    for pt in param_types:
+        if not first: out = out ++ ","
+        first = false
+        out = out ++ pt.trim()
+    let rt = if ret_type.trim().len() == 0: "Unit" else: ret_type.trim()
+    out ++ ")->" ++ rt
+
+fn sess_parse_fn_header(raw: &str, line: i32) -> ParsedTopFn:
+    var s = raw.trim()
+    if s.starts_with("pub "): s = s.slice(4, s.len()).trim()
+    if s.starts_with("async "): s = s.slice(6, s.len()).trim()
+    if s.starts_with("fn "): s = s.slice(3, s.len()).trim()
+    // Extract name up to '(' or ':' or '-' or '{'
+    var ni: i64 = 0
+    while ni < s.len() and sess_is_ident_char(s.byte_at(ni) as i32):
+        ni = ni + 1
+    let name = s.slice(0, ni)
+    var rest = s.slice(ni, s.len()).trim()
+    var params_sig = ""
+    if rest.starts_with("("):
+        var depth: i32 = 0
+        var pi: i64 = 0
+        while pi < rest.len():
+            let ch = rest.byte_at(pi) as i32
+            if ch == 40: depth = depth + 1
+            else if ch == 41:
+                depth = depth - 1
+                if depth == 0:
+                    params_sig = rest.slice(1, pi)
+                    rest = rest.slice(pi + 1, rest.len()).trim()
+                    break
+            pi = pi + 1
+    var ret_type = "Unit"
+    var body = ""
+    if rest.starts_with("->"):
+        let after_arrow = rest.slice(2, rest.len()).trim()
+        var ri: i64 = 0
+        var bdepth: i32 = 0
+        while ri < after_arrow.len():
+            let ch = after_arrow.byte_at(ri) as i32
+            if ch == 91 or ch == 40: bdepth = bdepth + 1
+            else if ch == 93 or ch == 41:
+                if bdepth > 0: bdepth = bdepth - 1
+            else if bdepth == 0 and (ch == 58 or ch == 123):
+                ret_type = after_arrow.slice(0, ri).trim()
+                body = after_arrow.slice(ri, after_arrow.len())
+                break
+            ri = ri + 1
+    else:
+        body = rest
+    let sp = sess_split_top_params(params_sig)
+    let abi = sess_normalize_abi_sig(sp.1, ret_type)
+    ParsedTopFn {
+        name: with_str_clone_ref(name),
+        params_sig: with_str_clone_ref(params_sig),
+        param_names: sp.0,
+        param_types: sp.1,
+        ret_type: with_str_clone_ref(ret_type),
+        abi_sig: abi,
+        body_source: with_str_clone_ref(body),
+        raw_text: with_str_clone_ref(raw),
+        line,
+    }
+
+fn sess_parse_top_let(raw: &str, line: i32) -> ParsedTopLet:
+    let s = raw.trim()
+    let is_mut = s.starts_with("var ")
+    let after_kw = s.slice(4, s.len()).trim()
+    let eq = after_kw.find("=")
+    var lhs = after_kw
+    var rhs = ""
+    if eq > 0:
+        lhs = after_kw.slice(0, eq).trim()
+        rhs = after_kw.slice(eq + 1, after_kw.len()).trim()
+    var name = lhs
+    var ty_ann = ""
+    let colon = lhs.find(":")
+    if colon > 0:
+        name = lhs.slice(0, colon).trim()
+        ty_ann = lhs.slice(colon + 1, lhs.len()).trim()
+    let is_view = ty_ann.starts_with("&") or rhs.starts_with("&")
+    ParsedTopLet {
+        name: with_str_clone_ref(name),
+        is_mut,
+        type_ann: with_str_clone_ref(ty_ann),
+        init_expr: with_str_clone_ref(rhs),
+        is_view,
+        line,
+        raw_text: with_str_clone_ref(raw),
+    }
+
+// Split a submission into top-level logical chunks (respecting indented blocks
+// and braces) and validate syntax with the real With Lexer + Parser!
+fn sess_parse_submission(source: &str) -> ParsedSubmission:
+    let intern = InternPool.init()
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize()
+    var parser = Parser.init(tokens, source, 0, intern, DiagnosticList.init())
+    parser.enable_statement_main_mode()
+    let _pool = parser.parse_module()
+    let diags = parser.take_diags()
+    if diags.has_errors():
+        var err_msg = "parse error"
+        if diags.count() > 0:
+            let d0 = &diags.items[0]
+            let ln = sess_line_of_offset(source, d0.primary.start as isize)
+            err_msg = f"line {ln}: " ++ d0.message
+        return ParsedSubmission {
+            ok: false, parse_error: err_msg,
+            imports: [], types: [], fns: [], lets: [], stmts: [], stmt_lines: [], has_top_await: false,
+        }
+
+    // Group top-level items by column-0 indentation boundaries
+    let lines = source.split("\n")
+    let chunks = List[str].new()
+    let chunk_lines = List[i32].new()
+    var cur = ""
+    var cur_line: i32 = 1
+    var brace_depth: i32 = 0
+    var li: isize = 0
+    for ln_text in &lines:
+        let tr = ln_text.trim()
+        let is_indented = ln_text.len() > 0 and (ln_text.byte_at(0) == 32 or ln_text.byte_at(0) == 9)
+        if tr.len() == 0 or tr.starts_with("//"):
+            if cur.len() > 0:
+                cur = cur ++ "\n" ++ ln_text
+            li = li + 1
+            continue
+        if cur.len() > 0 and not is_indented and brace_depth == 0 and not tr.starts_with("else"):
+            chunks.push(with_str_clone_ref(cur))
+            chunk_lines.push(cur_line)
+            cur = with_str_clone_ref(ln_text)
+            cur_line = (li + 1) as i32
+        else:
+            if cur.len() == 0:
+                cur = with_str_clone_ref(ln_text)
+                cur_line = (li + 1) as i32
+            else:
+                cur = cur ++ "\n" ++ ln_text
+        var bi: isize = 0
+        while bi < ln_text.len():
+            let ch = ln_text.byte_at(bi) as i32
+            if ch == 123: brace_depth = brace_depth + 1
+            else if ch == 125 and brace_depth > 0: brace_depth = brace_depth - 1
+            bi = bi + 1
+        li = li + 1
+    if cur.len() > 0:
+        chunks.push(with_str_clone_ref(cur))
+        chunk_lines.push(cur_line)
+
+    let imports = List[ParsedTopImport].new()
+    let types = List[ParsedTopType].new()
+    let fns = List[ParsedTopFn].new()
+    let lets = List[ParsedTopLet].new()
+    let stmts = List[str].new()
+    let stmt_lines = List[i32].new()
+    var has_await = false
+
+    var ci: isize = 0
+    for ch in &chunks:
+        let tr = ch.trim()
+        let ln = chunk_lines[ci]
+        ci = ci + 1
+        if tr.contains(".await"): has_await = true
+        if tr.starts_with("use "):
+            let is_c = tr.contains("c_import(")
+            imports.push(ParsedTopImport { raw_text: with_str_clone_ref(ch), is_c_import: is_c, line: ln })
+        else if tr.starts_with("type ") or tr.starts_with("pub type ") or tr.starts_with("enum ") or tr.starts_with("pub enum ") or tr.starts_with("trait ") or tr.starts_with("impl ") or tr.starts_with("const ") or tr.starts_with("pub const "):
+            var rest = tr
+            if rest.starts_with("pub "): rest = rest.slice(4, rest.len()).trim()
+            var kind = "type"
+            if rest.starts_with("enum "):
+                kind = "enum"
+                rest = rest.slice(5, rest.len()).trim()
+            else if rest.starts_with("trait "):
+                kind = "trait"
+                rest = rest.slice(6, rest.len()).trim()
+            else if rest.starts_with("impl "):
+                kind = "impl"
+                rest = rest.slice(5, rest.len()).trim()
+            else if rest.starts_with("const "):
+                kind = "const"
+                rest = rest.slice(6, rest.len()).trim()
+            else if rest.starts_with("type "):
+                kind = "type"
+                rest = rest.slice(5, rest.len()).trim()
+            var ni: i64 = 0
+            while ni < rest.len() and sess_is_ident_char(rest.byte_at(ni) as i32):
+                ni = ni + 1
+            let tname = rest.slice(0, ni)
+            types.push(ParsedTopType { name: with_str_clone_ref(tname), kind: with_str_clone_ref(kind), raw_text: with_str_clone_ref(ch), line: ln })
+        else if tr.starts_with("fn ") or tr.starts_with("pub fn ") or tr.starts_with("async fn "):
+            fns.push(sess_parse_fn_header(ch, ln))
+        else if tr.starts_with("let ") or tr.starts_with("var "):
+            let pl = sess_parse_top_let(ch, ln)
+            if pl.name != "_":
+                lets.push(pl)
+            stmts.push(with_str_clone_ref(ch))
+            stmt_lines.push(ln)
+        else:
+            stmts.push(with_str_clone_ref(ch))
+            stmt_lines.push(ln)
+
+    ParsedSubmission {
+        ok: true, parse_error: "",
+        imports, types, fns, lets, stmts, stmt_lines, has_top_await: has_await,
+    }
+
+// ── SessionEngine lifecycle ──────────────────────────────────────────────────
+
+fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> (SessionEngine, str):
+    let opt = if opt_level >= 2: 2 else: 1 // DEC-13: never -O0
+    session_rt_reset_tables()
+    let created = orc_session_create(opt, ORC_DEFAULT_JIT_BYTES_LIMIT)
+    var orc = created.0
+    if created.1.len() > 0:
+        let empty = SessionEngine {
+            session_id: 0, self_exe: "", project_root: "", work_dir: "",
+            opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
+            next_submission_id: 1, execution_count: 0,
+            next_slot_id: 1, next_fn_id: 1, next_dispatch_id: 1, next_type_id: 1,
+            orc, exec_ctx: session_exec_context_new(0, 1, 1),
+            slots: [], functions: [], types: [], imports: [], submissions: [], pinned_callbacks: [],
+        }
+        return (empty, created.1)
+    orc = session_register_approved_rt_symbols(orc)
+    let sid = (runtime_getpid() as i64) * 1000 + 1
+    let wdir = runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
+    let _mk = runtime_mkdir_p(wdir)
+    let eng = SessionEngine {
+        session_id: sid,
+        self_exe: with_str_clone_ref(self_exe),
+        project_root: with_str_clone_ref(project_root),
+        work_dir: wdir,
+        opt_level: opt,
+        state: SESSION_STATE_READY,
+        revision: 0,
+        next_submission_id: 1,
+        execution_count: 0,
+        next_slot_id: 1,
+        next_fn_id: 1,
+        next_dispatch_id: 1,
+        next_type_id: 1,
+        orc,
+        exec_ctx: session_exec_context_new(sid, 1, 1),
+        slots: [],
+        functions: [],
+        types: [],
+        imports: [],
+        submissions: [],
+        pinned_callbacks: [],
+    }
+    (eng, "")
+
+fn session_engine_snapshot(eng: &SessionEngine) -> SessionCatalogSnapshot:
+    let sn = List[str].new()
+    for s in &eng.slots:
+        if s.active: sn.push(with_str_clone_ref(s.name))
+    let fn_names = List[str].new()
+    for f in &eng.functions:
+        if f.active: fn_names.push(with_str_clone_ref(f.name))
+    let tn = List[str].new()
+    for t in &eng.types:
+        if t.active: tn.push(with_str_clone_ref(t.name))
+    SessionCatalogSnapshot {
+        session_id: eng.session_id,
+        revision: eng.revision,
+        slot_count: sn.len(),
+        fn_count: fn_names.len(),
+        type_count: tn.len(),
+        import_count: eng.imports.len(),
+        submission_count: eng.submissions.len(),
+        slot_names: sn,
+        fn_names,
+        type_names: tn,
+    }
+
+fn session_engine_metrics(eng: &SessionEngine) -> OrcMetrics:
+    orc_session_metrics(eng.orc)
+
+// ── Catalog lookup helpers ───────────────────────────────────────────────────
+
+fn sess_find_active_slot(slots: &List[SessionSlot], name: &str) -> i64:
+    var i: i64 = slots.len() - 1
+    while i >= 0:
+        if slots[i].active and slots[i].name == name:
+            return i
+        i = i - 1
+    -1
+
+fn sess_find_active_fn(fns: &List[SessionFnDecl], name: &str) -> i64:
+    var i: i64 = fns.len() - 1
+    while i >= 0:
+        if fns[i].active and fns[i].name == name:
+            return i
+        i = i - 1
+    -1
+
+fn sess_find_active_type(types: &List[SessionTypeDecl], name: &str) -> i64:
+    var i: i64 = types.len() - 1
+    while i >= 0:
+        if types[i].active and types[i].name == name:
+            return i
+        i = i - 1
+    -1
+
+// ── Static dependency & blocker checks (OWN-004, OWN-005, DEF-005..007) ──────
+
+fn sess_check_capture_blockers(eng: &SessionEngine, slot_name: &str, op_kind: &str, new_type: &str, new_is_mut: bool) -> str:
+    // Check all live functions AND any retained non-active versions still callable
+    // via pinned callers, stored handles, or callbacks (OWN-005, GATE-B-11).
+    let blockers = List[str].new()
+    for f in &eng.functions:
+        let still_reachable = f.active or f.pinned_by_callback or (f.unit_id > 0 and f.unit_id < SESS_MAX_UNITS and g_sess_unit_active_pins[f.unit_id] > 0)
+        // Also check if any active function calls this function's dispatch_id
+        var called_by_live = false
+        var caller_chain = ""
+        for cf in &eng.functions:
+            if cf.active:
+                for cd in &cf.called_dispatch_ids:
+                    if cd == f.dispatch_id:
+                        called_by_live = true
+                        caller_chain = cf.name ++ f" (cell [{cf.exec_count}], line {cf.decl_line}) -> "
+        if not still_reachable and not called_by_live:
+            continue
+        for cap in &f.captures:
+            if cap.slot_name == slot_name:
+                var blocked = false
+                if op_kind == "move": blocked = true
+                else if op_kind == "retype": blocked = true
+                else if op_kind == "downgrade_mut" and cap.requires_mut and not new_is_mut: blocked = true
+                if blocked:
+                    blockers.push(caller_chain ++ f.name ++ f" (cell [{f.exec_count}], line {cap.decl_line})")
+    if blockers.len() == 0: return ""
+    var msg = f"cannot {op_kind} session binding '{slot_name}': captured by "
+    var first_b = true
+    for b in &blockers:
+        if not first_b: msg = msg ++ ", "
+        first_b = false
+        msg = msg ++ b
+    msg
+
+fn sess_check_type_redef_blockers(eng: &SessionEngine, type_name: &str) -> str:
+    let blockers = List[str].new()
+    // 1. Live session-frame locals (including containers like List[Old], Task[List[Old]], etc.)
+    for s in &eng.slots:
+        if s.active and s.state == SESS_SLOT_LIVE and sess_type_mentions(s.type_str, type_name):
+            blockers.push(f"binding '{s.name}: {s.type_str}' (cell [{s.origin_exec_count}], line {s.origin_line}) -> {type_name}")
+    // 2. Pinned native callbacks / closures (DEF-005, DEF-007)
+    for cb in &eng.pinned_callbacks:
+        if sess_type_mentions(cb, type_name):
+            blockers.push(f"pinned callback '{cb}' -> {type_name}")
+    // 3. Active frames or pinned callbacks on functions referencing type_name
+    for f in &eng.functions:
+        if f.pinned_by_callback or (f.unit_id > 0 and f.unit_id < SESS_MAX_UNITS and g_sess_unit_active_pins[f.unit_id] > 0):
+            for td in &f.type_deps:
+                if td == type_name:
+                    blockers.push(f"pinned function '{f.name}' (cell [{f.exec_count}]) -> {type_name}")
+    if blockers.len() == 0: return ""
+    var msg = f"cannot redefine type '{type_name}': incompatible live dependents exist: "
+    var first_b = true
+    for b in &blockers:
+        if not first_b: msg = msg ++ "; "
+        first_b = false
+        msg = msg ++ b
+    msg
+
+// ── Rewrite helpers for session-frame slots & versioned dispatch ─────────────
+
+fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str:
+    // Replace bare references to live i64/bool/f64 session-frame locals with
+    // `__sess_get_<name>()` calls so every cell reads/writes the persistent slot!
+    var out = ""
+    var i: i64 = 0
+    var in_str = false
+    while i < expr.len():
+        let ch = expr.byte_at(i) as i32
+        if ch == 34 and (i == 0 or expr.byte_at(i - 1) != 92):
+            in_str = not in_str
+            out = out ++ expr.slice(i, i + 1)
+            i = i + 1
+            continue
+        if not in_str and ((ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95):
+            var j = i + 1
+            while j < expr.len() and sess_is_ident_char(expr.byte_at(j) as i32):
+                j = j + 1
+            let word = expr.slice(i, j)
+            let prev_is_dot = i > 0 and expr.byte_at(i - 1) == 46
+            let next_is_paren = j < expr.len() and expr.byte_at(j) == 40
+            let next_is_colon = j < expr.len() and expr.byte_at(j) == 58
+            if not prev_is_dot and not next_is_paren and not next_is_colon:
+                let si = sess_find_active_slot(slots, word)
+                if si >= 0 and slots[si].state == SESS_SLOT_LIVE and not slots[si].is_view:
+                    if sess_type_is_copy(slots[si].type_str):
+                        out = out ++ "__sess_get_" ++ word ++ "()"
+                    else:
+                        out = out ++ "__sess_take_" ++ word ++ "()"
+                    i = j
+                    continue
+            out = out ++ word
+            i = j
+            continue
+        out = out ++ expr.slice(i, i + 1)
+        i = i + 1
+    out
+
+fn sess_detect_statement_move(stmt: &str, slots: &List[SessionSlot]) -> str:
+    let tr = stmt.trim()
+    // Explicit `move x` or `let _ = x` or `consume(x)` on a non-Copy live slot
+    for s in slots:
+        if not s.active or s.state != SESS_SLOT_LIVE or s.is_copy: continue
+        if tr.contains("move " ++ s.name) or tr == "let _ = " ++ s.name or tr == "drop(" ++ s.name ++ ")":
+            return with_str_clone_ref(s.name)
+        // Passing bare non-Copy slot to a call `f(x)` (not `&x` and not `x.method()`)
+        let call_arg = "(" ++ s.name ++ ")"
+        if tr.contains(call_arg) and not tr.contains("(&" ++ s.name ++ ")"):
+            return with_str_clone_ref(s.name)
+    ""
+
+// ── Pin-counted unit synchronization (DEC-08, GATE-E-2, GATE-E-3) ────────────
+
+fn sess_unit_has_live_refs(eng: &SessionEngine, uid: i64) -> bool:
+    if uid <= 0: return false
+    for f in &eng.functions:
+        if f.unit_id == uid and (f.active or f.pinned_by_callback):
+            return true
+    for f in &eng.functions:
+        if f.active:
+            for cd in &f.called_dispatch_ids:
+                if cd >= 0 and cd < SESS_MAX_DISPATCH and g_sess_dispatch_units[cd] == uid:
+                    return true
+    false
+
+fn session_engine_pin_unit(mut eng: SessionEngine, unit_id: i64, reason: &str) -> SessionEngine:
+    eng.orc = orc_unit_pin(eng.orc, unit_id, reason)
+    eng
+
+fn session_engine_unpin_and_reclaim(mut eng: SessionEngine, unit_id: i64) -> (SessionEngine, i32):
+    eng.orc = orc_unit_unpin(eng.orc, unit_id)
+    let rec = orc_reclaim_quiescent(eng.orc)
+    eng.orc = rec.0
+    (eng, rec.1)
+
+fn session_engine_register_c_archive(mut eng: SessionEngine, obj_path: &str, exports: &List[str], c_header_decl: &str) -> (SessionEngine, str):
+    let imp = SessionImportDecl {
+        source: with_str_clone_ref(c_header_decl),
+        is_c_import: true,
+        c_obj_path: with_str_clone_ref(obj_path),
+        c_exports: sess_copy_str_list(exports),
+        submission_id: eng.next_submission_id,
+    }
+    eng.imports.push(imp)
+    (eng, "")
+
+fn session_engine_register_callback_pin(mut eng: SessionEngine, desc: &str, fn_name: &str) -> SessionEngine:
+    eng.pinned_callbacks.push(with_str_clone_ref(desc))
+    let fi = sess_find_active_fn(eng.functions, fn_name)
+    if fi >= 0:
+        eng.functions[fi].pinned_by_callback = true
+        if eng.functions[fi].unit_id > 0:
+            eng.orc = orc_unit_pin(eng.orc, eng.functions[fi].unit_id, "c-callback:" ++ desc)
+    eng
+
+// ── %get 1:1 passthrough to `with get` (DEC-10) & %reset (OWN-006) ───────────
+
+fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool, str):
+    if eng.project_root.len() == 0 or with_fs_file_exists(eng.project_root ++ "/with.toml") == 0:
+        return (false, "error: no with.toml found in project root; run 'with init' first (zero writes, zero fetches)")
+    let out_log = eng.work_dir ++ "/pct_get.out"
+    let err_log = eng.work_dir ++ "/pct_get.err"
+    var packed = eng.self_exe ++ "\0get\0"
+    let parts = args_str.trim().split(" ")
+    for p in &parts:
+        let tp = p.trim()
+        if tp.len() > 0:
+            packed = packed ++ tp ++ "\0"
+    let rc = runtime_exec_argv_capture(packed, out_log, err_log, 60000)
+    let out = runtime_read_file(out_log) ++ runtime_read_file(err_log)
+    (rc == 0, out)
+
+fn session_engine_reset(mut eng: SessionEngine) -> SessionEngine:
+    // OWN-006 / JIT-011: retire all definitions, clear locals and history,
+    // reclaim unpinned JIT units in the same session_id, preserve project_root.
+    for f in &eng.functions:
+        if f.unit_id > 0:
+            eng.orc = orc_unit_retire(eng.orc, f.unit_id)
+    let rec = orc_reclaim_quiescent(eng.orc)
+    eng.orc = rec.0
+    session_rt_reset_tables()
+    eng.slots = []
+    eng.functions = []
+    eng.types = []
+    eng.imports = []
+    eng.submissions = []
+    eng.pinned_callbacks = []
+    eng.revision = eng.revision + 1
+    eng.state = SESSION_STATE_READY
+    eng
+
+fn session_engine_dispose(mut eng: SessionEngine) -> str:
+    eng = session_engine_reset(eng)
+    eng.state = SESSION_STATE_CLOSED
+    let derr = orc_session_dispose(eng.orc)
+    let _rm = runtime_remove_tree(eng.work_dir)
+    derr
+
+// ── Main submission entry point (EXE-001..006) ───────────────────────────────
+
+fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bool) -> (SessionEngine, SessionSubmitResult):
+    if eng.state == SESSION_STATE_POISONED:
+        let res = SessionSubmitResult {
+            ok: false, submission_id: 0, exec_count: eng.execution_count,
+            published_revision: eng.revision, error_kind: SESS_ERR_POISONED,
+            error_message: "session is poisoned; restart kernel required",
+            stale_callers: [], caught_unwind: false, output: "",
+        }
+        return (eng, res)
+
+    let sub_id = eng.next_submission_id
+    eng.next_submission_id = eng.next_submission_id + 1
+    if store_history:
+        eng.execution_count = eng.execution_count + 1
+    let exec_cnt = eng.execution_count
+    let trimmed = source.trim()
+
+    // Handle %get (DEC-10) and %reset (OWN-006)
+    if trimmed == "%reset":
+        eng = session_engine_reset(eng)
+        let res = SessionSubmitResult {
+            ok: true, submission_id: sub_id, exec_count: exec_cnt,
+            published_revision: eng.revision, error_kind: SESS_ERR_NONE,
+            error_message: "", stale_callers: [], caught_unwind: false, output: "session reset",
+        }
+        return (eng, res)
+    if trimmed.starts_with("%get"):
+        let arg = if trimmed.len() > 4: trimmed.slice(4, trimmed.len()).trim() else: ""
+        let gr = session_engine_exec_percent_get(eng, arg)
+        let ek = if gr.0: SESS_ERR_NONE else: SESS_ERR_COMPILE
+        eng.submissions.push(SessionSubmission {
+            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+            published_revision: eng.revision, ok: gr.0, error_kind: with_str_clone_ref(ek),
+            error_message: if gr.0: "" else: with_str_clone_ref(gr.1), unit_id: 0, stale_callers: [],
+        })
+        let res = SessionSubmitResult {
+            ok: gr.0, submission_id: sub_id, exec_count: exec_cnt,
+            published_revision: eng.revision, error_kind: ek,
+            error_message: if gr.0: "" else: with_str_clone_ref(gr.1),
+            stale_callers: [], caught_unwind: false, output: gr.1,
+        }
+        return (eng, res)
+
+    // 1. Parse with real With Lexer + Parser (EXE-001)
+    let parsed = sess_parse_submission(source)
+    if not parsed.ok:
+        let msg = f"cell [{exec_cnt}], " ++ parsed.parse_error
+        eng.submissions.push(SessionSubmission {
+            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_COMPILE,
+            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+        })
+        let res = SessionSubmitResult {
+            ok: false, submission_id: sub_id, exec_count: exec_cnt,
+            published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+        }
+        return (eng, res)
+
+    // 2. Within-submission §29.8 non-consuming duplicate check (GATE-B-12)
+    var li: isize = 0
+    while li < parsed.lets.len():
+        var lj: isize = li + 1
+        while lj < parsed.lets.len():
+            if parsed.lets[li].name == parsed.lets[lj].name:
+                // Consuming rebind exception (§29.8): legal if rhs uses the name
+                if not sess_code_contains_ident(parsed.lets[lj].init_expr, parsed.lets[lj].name):
+                    let msg = f"cell [{exec_cnt}], line {parsed.lets[lj].line}: shadowing is not allowed for '{parsed.lets[lj].name}' (§29.8)"
+                    eng.submissions.push(SessionSubmission {
+                        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+                        published_revision: eng.revision, ok: false, error_kind: SESS_ERR_COMPILE,
+                        error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+                    })
+                    let res = SessionSubmitResult {
+                        ok: false, submission_id: sub_id, exec_count: exec_cnt,
+                        published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                    }
+                    return (eng, res)
+            lj = lj + 1
+        li = li + 1
+
+    // 3. Cross-cell moved / view-ended provenance check (OWN-001, OWN-004, SES-006, GATE-B-1, GATE-B-2)
+    for s in &eng.slots:
+        if not s.active: continue
+        if s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_VIEW_ENDED: continue
+        // Check if any statement reads this slot (ignoring fresh LHS rebind `let s = ...` unless RHS reads s)
+        var sti: isize = 0
+        for st_raw in &parsed.stmts:
+            let st = st_raw.trim()
+            var check_text = st
+            if st.starts_with("let " ++ s.name) or st.starts_with("var " ++ s.name):
+                let eq = st.find("=")
+                check_text = if eq > 0: st.slice(eq + 1, st.len()) else: ""
+            if sess_code_contains_ident(check_text, s.name):
+                let msg = if s.state == SESS_SLOT_VIEW_ENDED:
+                    f"cell [{exec_cnt}], line {parsed.stmt_lines[sti]}: view '{s.name}' ended with cell [{s.origin_exec_count}]"
+                else:
+                    f"cell [{exec_cnt}], line {parsed.stmt_lines[sti]}: value '{s.name}' moved in cell [{s.moved_exec_count}], line {s.moved_line}"
+                eng.submissions.push(SessionSubmission {
+                    submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+                    published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
+                    error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+                })
+                let res = SessionSubmitResult {
+                    ok: false, submission_id: sub_id, exec_count: exec_cnt,
+                    published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
+                    error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                }
+                return (eng, res)
+            sti = sti + 1
+
+    // 4. Static capture-dependency blocking on rebinds & moves (OWN-005, GATE-B-11)
+    for pl in &parsed.lets:
+        let existing_i = sess_find_active_slot(eng.slots, pl.name)
+        if existing_i >= 0:
+            let old_s = &eng.slots[existing_i]
+            let new_ty = if pl.type_ann.len() > 0: pl.type_ann else: sess_infer_simple_expr_type(pl.init_expr)
+            if new_ty != old_s.type_str:
+                let blk = sess_check_capture_blockers(eng, pl.name, "retype", new_ty, pl.is_mut)
+                if blk.len() > 0:
+                    let msg = f"cell [{exec_cnt}], line {pl.line}: " ++ blk
+                    eng.submissions.push(SessionSubmission {
+                        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+                        published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
+                        error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+                    })
+                    let res = SessionSubmitResult {
+                        ok: false, submission_id: sub_id, exec_count: exec_cnt,
+                        published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                    }
+                    return (eng, res)
+            if old_s.is_mut and not pl.is_mut:
+                let blk = sess_check_capture_blockers(eng, pl.name, "downgrade_mut", new_ty, false)
+                if blk.len() > 0:
+                    let msg = f"cell [{exec_cnt}], line {pl.line}: " ++ blk
+                    eng.submissions.push(SessionSubmission {
+                        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+                        published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
+                        error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+                    })
+                    let res = SessionSubmitResult {
+                        ok: false, submission_id: sub_id, exec_count: exec_cnt,
+                        published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                    }
+                    return (eng, res)
+    // Check explicit moves of captured slots
+    var msti: isize = 0
+    for mst in &parsed.stmts:
+        let moved_name = sess_detect_statement_move(mst, eng.slots)
+        if moved_name.len() > 0:
+            let blk = sess_check_capture_blockers(eng, moved_name, "move", "", false)
+            if blk.len() > 0:
+                let msg = f"cell [{exec_cnt}], line {parsed.stmt_lines[msti]}: " ++ blk
+                eng.submissions.push(SessionSubmission {
+                    submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+                    published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
+                    error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+                })
+                let res = SessionSubmitResult {
+                    ok: false, submission_id: sub_id, exec_count: exec_cnt,
+                    published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
+                    error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                }
+                return (eng, res)
+        msti = msti + 1
+
+    // 5. Type redefinition blocker analysis (DEC-03, DEF-005..007, GATE-B-8)
+    for pt in &parsed.types:
+        if pt.kind == "type" or pt.kind == "enum":
+            let existing_t = sess_find_active_type(eng.types, pt.name)
+            if existing_t >= 0:
+                let tblk = sess_check_type_redef_blockers(eng, pt.name)
+                if tblk.len() > 0:
+                    let msg = f"cell [{exec_cnt}], line {pt.line}: " ++ tblk
+                    eng.submissions.push(SessionSubmission {
+                        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+                        published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
+                        error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+                    })
+                    let res = SessionSubmitResult {
+                        ok: false, submission_id: sub_id, exec_count: exec_cnt,
+                        published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                    }
+                    return (eng, res)
+
+    // 6. Plan candidate dispatch IDs, slot IDs, and synthesize real With cell unit
+    let cand_fn_dispatch_ids = List[i64].new()
+    let cand_fn_impl_syms = List[str].new()
+    let cand_fn_is_same_abi = List[bool].new()
+    let cand_fn_old_idx = List[i64].new()
+    let stale_callers = List[str].new()
+    var next_did = eng.next_dispatch_id
+    var next_fid = eng.next_fn_id
+
+    for pf in &parsed.fns:
+        let old_i = sess_find_active_fn(eng.functions, pf.name)
+        cand_fn_old_idx.push(old_i)
+        if old_i >= 0 and eng.functions[old_i].abi_sig == pf.abi_sig:
+            // Same-ABI replacement (DEC-04, DEF-001): reuse dispatch_id!
+            cand_fn_dispatch_ids.push(eng.functions[old_i].dispatch_id)
+            cand_fn_is_same_abi.push(true)
+        else:
+            // New function or changed-signature redefinition (DEF-003): new dispatch_id!
+            let did = next_did
+            next_did = next_did + 1
+            cand_fn_dispatch_ids.push(did)
+            cand_fn_is_same_abi.push(false)
+            if old_i >= 0:
+                // DEF-003 / GATE-B-7: report earlier functions still calling the old signature
+                let old_did = eng.functions[old_i].dispatch_id
+                for ef in &eng.functions:
+                    if ef.active:
+                        for cd in &ef.called_dispatch_ids:
+                            if cd == old_did:
+                                stale_callers.push(f"{ef.name} (cell [{ef.exec_count}]) still calls {pf.name}{eng.functions[old_i].abi_sig}")
+        let ver = next_fid
+        next_fid = next_fid + 1
+        cand_fn_impl_syms.push(f"__with_sess_fn_impl_{pf.name}_v{ver}")
+
+    // Plan candidate slot allocations (do NOT mutate eng.slots until compile succeeds!)
+    let cand_slot_ids = List[i64].new()
+    let cand_slot_types = List[str].new()
+    let cand_slot_rebinds = List[i64].new()
+    var next_sid = eng.next_slot_id
+    for pl in &parsed.lets:
+        let old_si = sess_find_active_slot(eng.slots, pl.name)
+        cand_slot_rebinds.push(old_si)
+        let inferred_ty = if pl.type_ann.len() > 0: with_str_clone_ref(pl.type_ann) else: sess_infer_simple_expr_type(pl.init_expr)
+        if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
+            // Compatible rebind preserves logical slot_id (OWN-005, GATE-B-11)
+            cand_slot_ids.push(eng.slots[old_si].slot_id)
+        else:
+            let sid = next_sid
+            next_sid = next_sid + 1
+            cand_slot_ids.push(sid)
+        cand_slot_types.push(inferred_ty)
+
+    // Synthesize the real With cell source unit (NO replay of earlier cells!)
+    var unit_src = ""
+    unit_src = unit_src ++ "extern fn __with_cell_trace(d: i64)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_slot_addr(slot_id: i64) -> i64\n"
+    unit_src = unit_src ++ "extern fn __with_sess_slot_set_state(slot_id: i64, state: i32, line: i32)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_slot_get_state(slot_id: i64) -> i32\n"
+    unit_src = unit_src ++ "extern fn __with_sess_dispatch_load(dispatch_id: i64) -> u64\n"
+    unit_src = unit_src ++ "extern fn __with_sess_unit_pin_enter(dispatch_id: i64) -> i64\n"
+    unit_src = unit_src ++ "extern fn __with_sess_unit_pin_exit(unit_id: i64)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_stale_trap(dispatch_id: i64)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_c_sym_addr(sym_id: i64) -> u64\n"
+    unit_src = unit_src ++ "extern fn __with_sess_dispatch_bind(dispatch_id: i64, addr: u64)\n"
+
+    // Include active imports (published + new)
+    let extra_objs = List[str].new()
+    let extra_c_exps = List[str].new()
+    for imp in &eng.imports:
+        if imp.source.len() > 0:
+            unit_src = unit_src ++ imp.source ++ "\n"
+        if imp.c_obj_path.len() > 0:
+            extra_objs.push(with_str_clone_ref(imp.c_obj_path))
+            for ce in &imp.c_exports:
+                extra_c_exps.push(with_str_clone_ref(ce))
+    for pi in &parsed.imports:
+        unit_src = unit_src ++ pi.raw_text ++ "\n"
+
+    // Include active types (published, excluding any being redefined in this submission, + new)
+    for t in &eng.types:
+        if not t.active: continue
+        var shadowed = false
+        for pt in &parsed.types:
+            if pt.name == t.name and pt.kind == t.kind:
+                shadowed = true
+        if not shadowed:
+            unit_src = unit_src ++ t.source ++ "\n"
+    for pt in &parsed.types:
+        unit_src = unit_src ++ pt.raw_text ++ "\n"
+
+    // Build active + candidate slot list for function bodies & slot helpers.
+    // For rebinds (including rebind-after-move or retype after releasing captures),
+    // the new candidate slot's id and type take precedence in helper emission!
+    let fn_slots = List[SessionSlot].new()
+    var lidx: isize = 0
+    for pl in &parsed.lets:
+        let sid = cand_slot_ids[lidx]
+        let sty = cand_slot_types[lidx]
+        if not pl.is_view:
+            fn_slots.push(SessionSlot {
+                slot_id: sid, name: with_str_clone_ref(pl.name), generation: 1,
+                type_str: with_str_clone_ref(sty), type_version: 1,
+                is_mut: pl.is_mut, is_copy: sess_type_is_copy(sty), is_view: false, is_task: false,
+                state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
+                origin_exec_count: exec_cnt, origin_line: pl.line,
+                moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
+                storage_addr: 0, byte_size: sess_type_byte_size(sty), active: true,
+            })
+        lidx = lidx + 1
+    for s in &eng.slots:
+        if s.active and s.state == SESS_SLOT_LIVE:
+            fn_slots.push(SessionSlot {
+                slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
+                type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
+                is_mut: s.is_mut, is_copy: s.is_copy, is_view: s.is_view, is_task: s.is_task,
+                state: s.state, origin_submission_id: s.origin_submission_id,
+                origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
+                moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
+                moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: true,
+            })
+
+    // Emit typed slot accessor helpers for all live slots (Copy AND non-Copy!)
+    let emitted_slot_helpers = List[str].new()
+    for s in &fn_slots:
+        if s.active and s.state == SESS_SLOT_LIVE and not s.is_view:
+            var already = false
+            for en in &emitted_slot_helpers:
+                if en == s.name: already = true
+            if not already:
+                emitted_slot_helpers.push(with_str_clone_ref(s.name))
+                if sess_type_is_copy(s.type_str):
+                    unit_src = unit_src ++ f"fn __sess_get_{s.name}() -> {s.type_str}:\n    unsafe:\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        *p\n"
+                else:
+                    unit_src = unit_src ++ f"fn __sess_take_{s.name}() -> {s.type_str}:\n    unsafe:\n        __with_sess_slot_set_state({s.slot_id}, 2, 0)\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        *p\n"
+                unit_src = unit_src ++ f"fn __sess_set_{s.name}(v: {s.type_str}):\n    unsafe:\n        let p = __with_sess_slot_addr({s.slot_id}) as *mut {s.type_str}\n        *p = v\n        __with_sess_slot_set_state({s.slot_id}, 1, 0)\n"
+
+    // Emit stable versioned dispatch trampolines for all active functions (DEF-001, DEF-002, DEC-04)
+    // Uses __with_sess_dispatch_load(G) + __with_sess_unit_pin_enter/exit so -O1/-O2 NEVER devirtualizes!
+    for f in &eng.functions:
+        if not f.active: continue
+        var being_replaced = false
+        for pf in &parsed.fns:
+            if pf.name == f.name: being_replaced = true
+        if not being_replaced:
+            unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
+
+    var fidx: isize = 0
+    for pf in &parsed.fns:
+        let did = cand_fn_dispatch_ids[fidx]
+        let impl_sym = cand_fn_impl_syms[fidx]
+        unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
+        // Emit the real exported implementation body for this version
+        unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, fn_slots)
+        fidx = fidx + 1
+
+    // Emit cell entry `fn main()` containing ONLY this submission's statements (no replay!)
+    // Build `cur_slots` incrementally so same-cell statements see newly bound slots AND
+    // consuming rebinds (`let c = 10; let c = c + 20`) read the previous generation cleanly!
+    let cur_slots = List[SessionSlot].new()
+    for s in &eng.slots:
+        if s.active and s.state == SESS_SLOT_LIVE:
+            cur_slots.push(SessionSlot {
+                slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
+                type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
+                is_mut: s.is_mut, is_copy: s.is_copy, is_view: s.is_view, is_task: s.is_task,
+                state: s.state, origin_submission_id: s.origin_submission_id,
+                origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
+                moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
+                moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: true,
+            })
+    unit_src = unit_src ++ "fn main():\n"
+    // Bind newly declared/redefined function impl addresses into the dispatch table
+    // BEFORE running any top-level statements (keeps impls live at -O1/-O2 on all OSes!)
+    var bfi: isize = 0
+    for pf in &parsed.fns:
+        let did = cand_fn_dispatch_ids[bfi]
+        let impl_sym = cand_fn_impl_syms[bfi]
+        let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
+        var ptypes = ""
+        var first_pt = true
+        for pt in &pf.param_types:
+            if not first_pt: ptypes = ptypes ++ ", "
+            first_pt = false
+            ptypes = ptypes ++ pt
+        unit_src = unit_src ++ f"    let __bind_{bfi}: extern \"C\" fn({ptypes}) -> {rt} = {impl_sym}\n"
+        unit_src = unit_src ++ f"    unsafe {{ __with_sess_dispatch_bind({did}, __bind_{bfi} as u64) }}\n"
+        bfi = bfi + 1
+    if parsed.stmts.len() == 0:
+        unit_src = unit_src ++ "    let _ = 0\n"
+    else:
+        var sti: isize = 0
+        for st_raw in &parsed.stmts:
+            let st = st_raw.trim()
+            let ln = parsed.stmt_lines[sti]
+            unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, cur_slots, parsed.lets, cand_slot_ids, cand_slot_types, sti)
+            if st.starts_with("let ") or st.starts_with("var "):
+                var pli: isize = 0
+                for pl in &parsed.lets:
+                    if pl.line == ln and pl.raw_text.trim() == st:
+                        let sty = cand_slot_types[pli]
+                        if not pl.is_view:
+                            cur_slots.push(SessionSlot {
+                                slot_id: cand_slot_ids[pli], name: with_str_clone_ref(pl.name), generation: 1,
+                                type_str: with_str_clone_ref(sty), type_version: 1,
+                                is_mut: pl.is_mut, is_copy: sess_type_is_copy(sty), is_view: false, is_task: false,
+                                state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
+                                origin_exec_count: exec_cnt, origin_line: pl.line,
+                                moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
+                                storage_addr: 0, byte_size: sess_type_byte_size(sty), active: true,
+                            })
+                    pli = pli + 1
+            sti = sti + 1
+
+    // Pre-allocate slot storage for candidate slots so cell execution can store directly
+    var alloc_i: isize = 0
+    for _pl in &parsed.lets:
+        let sid = cand_slot_ids[alloc_i]
+        let bsz = sess_type_byte_size(cand_slot_types[alloc_i])
+        let _addr = session_rt_alloc_slot_storage(sid, bsz)
+        alloc_i = alloc_i + 1
+
+    // 7. Compile, verify D285 proof manifest, materialize in ORC, and execute under D285 unwind!
+    eng.state = SESSION_STATE_EXECUTING
+    let cell_name = f"cell_s{sub_id}_r{eng.revision}"
+    let ctx_addr = (&raw mut eng.exec_ctx) as i64
+    let cookie = eng.exec_ctx.root_cookie
+    eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
+
+    // Temporarily populate dispatch table for functions declared in THIS submission
+    // after materialization — note: if cell top-level calls a function declared in
+    // the SAME submission, we must resolve its address before running main!
+    // We handle that by emitting a direct call or binding dispatch on publish;
+    // to support calling same-cell functions through the trampoline, we publish
+    // their addresses in a two-step materialize-then-run when parsed.fns.len() > 0!
+    let mat = session_compile_materialize_and_run_keep_with_dispatch(
+        eng.orc, eng.self_exe, eng.work_dir, cell_name, unit_src,
+        eng.opt_level, ctx_addr, cookie,
+        cand_fn_impl_syms, cand_fn_dispatch_ids,
+        extra_objs, extra_c_exps
+    )
+    eng.orc = mat.session
+    eng.state = SESSION_STATE_READY
+
+    // Compile/link failure -> zero user-visible publication! (EXE-002, GATE-B-3)
+    if not mat.ok:
+        let ek = if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
+        let msg = f"cell [{exec_cnt}]: " ++ mat.err
+        eng.submissions.push(SessionSubmission {
+            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+            published_revision: eng.revision, ok: false, error_kind: with_str_clone_ref(ek),
+            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+        })
+        let res = SessionSubmitResult {
+            ok: false, submission_id: sub_id, exec_count: exec_cnt,
+            published_revision: eng.revision, error_kind: ek,
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+        }
+        return (eng, res)
+
+    // 8. Commit publication to catalog snapshot (EXE-003: declarations stay published even if a later statement panicked!)
+    eng.revision = eng.revision + 1
+    eng.next_dispatch_id = next_did
+    eng.next_fn_id = next_fid
+    eng.next_slot_id = next_sid
+
+    // Publish imports
+    for pi in &parsed.imports:
+        eng.imports.push(SessionImportDecl {
+            source: with_str_clone_ref(pi.raw_text),
+            is_c_import: pi.is_c_import, c_obj_path: "", c_exports: [], submission_id: sub_id,
+        })
+
+    // Publish types & mark older dependent functions stale when type redefined (DEF-006)
+    for pt in &parsed.types:
+        let old_t = sess_find_active_type(eng.types, pt.name)
+        var ver: i64 = 1
+        if old_t >= 0:
+            eng.types[old_t].active = false
+            ver = eng.types[old_t].version + 1
+            // Mark older functions referencing this type as stale (DEF-006)
+            var sfi: isize = 0
+            while sfi < eng.functions.len():
+                for td in &eng.functions[sfi].type_deps:
+                    if td == pt.name:
+                        eng.functions[sfi].stale = true
+                        let d = eng.functions[sfi].dispatch_id
+                        if d >= 0 and d < SESS_MAX_DISPATCH:
+                            g_sess_dispatch_stale[d] = 1
+                sfi = sfi + 1
+        let tid = eng.next_type_id
+        eng.next_type_id = eng.next_type_id + 1
+        eng.types.push(SessionTypeDecl {
+            type_id: tid, name: with_str_clone_ref(pt.name), version: ver,
+            kind: with_str_clone_ref(pt.kind), source: with_str_clone_ref(pt.raw_text),
+            submission_id: sub_id, active: true,
+        })
+
+    // Publish functions & retire superseded same-ABI OrcUnits (DEC-04, DEC-08, GATE-E-2)
+    var pfi: isize = 0
+    for pf in &parsed.fns:
+        let old_i = cand_fn_old_idx[pfi]
+        let did = cand_fn_dispatch_ids[pfi]
+        let impl_sym = cand_fn_impl_syms[pfi]
+        let impl_addr = if pfi < mat.export_addrs.len(): mat.export_addrs[pfi] else: 0
+        var ver: i64 = 1
+        if old_i >= 0:
+            eng.functions[old_i].active = false
+            ver = eng.functions[old_i].version + 1
+            if cand_fn_is_same_abi[pfi] and eng.functions[old_i].unit_id > 0:
+                // DEC-08: only retire superseded unit when NO other active function or
+                // pinned caller still lives in or references that OrcUnit!
+                if not sess_unit_has_live_refs(eng, eng.functions[old_i].unit_id):
+                    eng.orc = orc_unit_retire(eng.orc, eng.functions[old_i].unit_id)
+        // Analyze static captures, called functions, and type dependencies (OWN-005, DEF-003, DEF-005)
+        // Scan fn_slots so helpers capturing bindings declared in the SAME cell record their capture edge!
+        let caps = List[SessionCaptureDep].new()
+        for s in &fn_slots:
+            if s.active and sess_code_contains_ident(pf.body_source, s.name):
+                var is_param = false
+                for pn in &pf.param_names:
+                    if pn == s.name: is_param = true
+                if not is_param:
+                    let mutates = pf.body_source.contains(s.name ++ " =") or pf.body_source.contains(s.name ++ " +=") or pf.body_source.contains(s.name ++ " -=") or pf.body_source.contains(s.name ++ " *=")
+                    caps.push(SessionCaptureDep {
+                        slot_name: with_str_clone_ref(s.name), slot_id: s.slot_id,
+                        requires_mut: mutates, decl_submission_id: sub_id, decl_line: pf.line,
+                    })
+        let called_dids = List[i64].new()
+        let called_names = List[str].new()
+        for ef in &eng.functions:
+            if ef.active and ef.name != pf.name and pf.body_source.contains(ef.name ++ "("):
+                called_dids.push(ef.dispatch_id)
+                called_names.push(with_str_clone_ref(ef.name))
+        let tdeps = List[str].new()
+        for t in &eng.types:
+            if t.active and (sess_type_mentions(pf.params_sig, t.name) or sess_type_mentions(pf.ret_type, t.name) or sess_code_contains_ident(pf.body_source, t.name)):
+                tdeps.push(with_str_clone_ref(t.name))
+        eng.functions.push(SessionFnDecl {
+            fn_id: next_fid, dispatch_id: did, name: with_str_clone_ref(pf.name), version: ver,
+            abi_sig: with_str_clone_ref(pf.abi_sig), params_sig: with_str_clone_ref(pf.params_sig),
+            param_names: sess_copy_str_list(pf.param_names), param_types: sess_copy_str_list(pf.param_types),
+            ret_type: with_str_clone_ref(pf.ret_type), body_source: with_str_clone_ref(pf.body_source),
+            impl_symbol: with_str_clone_ref(impl_sym), impl_addr, unit_id: mat.cell_unit_id,
+            submission_id: sub_id, exec_count: exec_cnt, decl_line: pf.line,
+            active: true, stale: false, pinned_by_callback: false,
+            captures: caps, called_dispatch_ids: called_dids, called_names, type_deps: tdeps,
+        })
+        pfi = pfi + 1
+
+    // Reclaim any unpinned retired units (DEC-08, GATE-E-2)
+    let rec = orc_reclaim_quiescent(eng.orc)
+    eng.orc = rec.0
+
+    // Publish slot transitions (respecting partial execution if a panic occurred — EXE-006, OWN-003!)
+    var psli: isize = 0
+    for pl in &parsed.lets:
+        let sid = cand_slot_ids[psli]
+        let sty = cand_slot_types[psli]
+        let old_si = cand_slot_rebinds[psli]
+        psli = psli + 1
+        let rt_state = session_rt_slot_get_state_cb(sid)
+        // If runtime panicked before this binding initialized, do NOT publish it (EXE-006)!
+        if mat.caught != 0 and rt_state == SESS_SLOT_UNINIT and sess_type_is_copy(sty):
+            continue
+        var gen: i64 = 1
+        if old_si >= 0:
+            eng.slots[old_si].active = false
+            gen = eng.slots[old_si].generation + 1
+        let final_state = if pl.is_view: SESS_SLOT_VIEW_ENDED else: SESS_SLOT_LIVE
+        let is_cp = sess_type_is_copy(sty)
+        let is_tsk = sty.starts_with("Task[") or sty == "Task"
+        eng.slots.push(SessionSlot {
+            slot_id: sid, name: with_str_clone_ref(pl.name), generation: gen,
+            type_str: with_str_clone_ref(sty), type_version: 1,
+            is_mut: pl.is_mut, is_copy: is_cp, is_view: pl.is_view, is_task: is_tsk,
+            state: final_state, origin_submission_id: sub_id, origin_exec_count: exec_cnt,
+            origin_line: pl.line, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
+            storage_addr: session_rt_slot_addr_cb(sid), byte_size: sess_type_byte_size(sty), active: true,
+        })
+        session_rt_slot_set_state_cb(sid, final_state, pl.line)
+
+    // Record any cross-cell moves performed by statements (even if a later statement panicked — OWN-003!)
+    var mv_i: isize = 0
+    for mst in &parsed.stmts:
+        let moved_name = sess_detect_statement_move(mst, eng.slots)
+        if moved_name.len() > 0:
+            let si = sess_find_active_slot(eng.slots, moved_name)
+            if si >= 0:
+                eng.slots[si].state = SESS_SLOT_MOVED
+                eng.slots[si].moved_submission_id = sub_id
+                eng.slots[si].moved_exec_count = exec_cnt
+                eng.slots[si].moved_line = parsed.stmt_lines[mv_i]
+                session_rt_slot_set_state_cb(eng.slots[si].slot_id, SESS_SLOT_MOVED, parsed.stmt_lines[mv_i])
+        mv_i = mv_i + 1
+
+    // Classify runtime outcome
+    if mat.caught != 0:
+        let ek = if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
+                 else if eng.exec_ctx.interrupt_requested_epoch == eng.exec_ctx.epoch: SESS_ERR_INTERRUPTED
+                 else: SESS_ERR_PANIC
+        let msg = if ek == SESS_ERR_STALE_VERSION: f"cell [{exec_cnt}]: stale compiled function invoked after type redefinition (DEF-006)"
+                  else if ek == SESS_ERR_INTERRUPTED: f"cell [{exec_cnt}]: interrupted via cooperative checkpoint"
+                  else: f"cell [{exec_cnt}]: runtime panic unwound cleanly; session ready"
+        eng.submissions.push(SessionSubmission {
+            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+            published_revision: eng.revision, ok: false, error_kind: with_str_clone_ref(ek),
+            error_message: with_str_clone_ref(msg), unit_id: mat.cell_unit_id, stale_callers: sess_copy_str_list(stale_callers),
+        })
+        let res = SessionSubmitResult {
+            ok: false, submission_id: sub_id, exec_count: exec_cnt,
+            published_revision: eng.revision, error_kind: ek,
+            error_message: msg, stale_callers, caught_unwind: true, output: "",
+        }
+        return (eng, res)
+
+    eng.submissions.push(SessionSubmission {
+        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+        published_revision: eng.revision, ok: true, error_kind: SESS_ERR_NONE,
+        error_message: "", unit_id: mat.cell_unit_id, stale_callers: sess_copy_str_list(stale_callers),
+    })
+    let res = SessionSubmitResult {
+        ok: true, submission_id: sub_id, exec_count: exec_cnt,
+        published_revision: eng.revision, error_kind: SESS_ERR_NONE,
+        error_message: "", stale_callers, caught_unwind: false, output: "",
+    }
+    (eng, res)
+
+// ── Code synthesis helpers for versioned dispatch & persistent slots ─────────
+
+fn sess_emit_dispatch_trampoline(name: &str, params_sig: &str, param_names: &List[str], param_types: &List[str], ret_type: &str, dispatch_id: i64) -> str:
+    let rt = if ret_type.trim().len() == 0: "Unit" else: ret_type.trim()
+    var fn_ty_params = ""
+    var call_args = ""
+    var pi: isize = 0
+    for pt in param_types:
+        if pi > 0:
+            fn_ty_params = fn_ty_params ++ ", "
+            call_args = call_args ++ ", "
+        fn_ty_params = fn_ty_params ++ pt
+        call_args = call_args ++ param_names[pi]
+        pi = pi + 1
+    var out = f"fn {name}({params_sig}) -> {rt}:\n"
+    out = out ++ f"    let __pin = unsafe {{ __with_sess_unit_pin_enter({dispatch_id}) }}\n"
+    out = out ++ "    defer: unsafe { __with_sess_unit_pin_exit(__pin) }\n"
+    out = out ++ f"    let __fp = unsafe {{ __with_sess_dispatch_load({dispatch_id}) }}\n"
+    out = out ++ "    unsafe:\n"
+    out = out ++ f"        let __f: extern \"C\" fn({fn_ty_params}) -> {rt} = *(&__fp as *const u64 as *const extern \"C\" fn({fn_ty_params}) -> {rt})\n"
+    out = out ++ f"        __f({call_args})\n"
+    out
+
+fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]) -> str:
+    let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
+    // D173 / §29.15: a function's parameters AND local bindings shadow session-frame locals!
+    let body_lines = pf.body_source.split("\n")
+    let shadowed_names = List[str].new()
+    for pn in &pf.param_names:
+        shadowed_names.push(with_str_clone_ref(pn))
+    for bl in &body_lines:
+        let btr = bl.trim()
+        if btr.starts_with("let ") or btr.starts_with("var "):
+            let after_kw = btr.slice(4, btr.len()).trim()
+            var ni: i64 = 0
+            while ni < after_kw.len() and sess_is_ident_char(after_kw.byte_at(ni) as i32):
+                ni = ni + 1
+            if ni > 0:
+                shadowed_names.push(with_str_clone_ref(after_kw.slice(0, ni)))
+    let visible_slots = List[SessionSlot].new()
+    for s in slots:
+        var shadowed = false
+        for sn in &shadowed_names:
+            if sn == s.name: shadowed = true
+        if not shadowed:
+            visible_slots.push(SessionSlot {
+                slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
+                type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
+                is_mut: s.is_mut, is_copy: s.is_copy, is_view: s.is_view, is_task: s.is_task,
+                state: s.state, origin_submission_id: s.origin_submission_id,
+                origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
+                moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
+                moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: s.active,
+            })
+    // Rewrite body lines to read/write non-shadowed persistent session-frame slots
+    var rewritten_body = ""
+    var bi: isize = 0
+    for bl in &body_lines:
+        if bi == 0:
+            let tr = bl.trim()
+            if tr == ":" or tr == "{":
+                rewritten_body = rewritten_body ++ bl ++ "\n"
+            else if tr.starts_with(":"):
+                let inline_e = tr.slice(1, tr.len()).trim()
+                rewritten_body = rewritten_body ++ ": " ++ sess_rewrite_stmt_line(inline_e, visible_slots) ++ "\n"
+            else:
+                rewritten_body = rewritten_body ++ bl ++ "\n"
+        else:
+            let indent_end = sess_leading_ws_len(bl)
+            let indent = bl.slice(0, indent_end)
+            let content = bl.slice(indent_end, bl.len())
+            rewritten_body = rewritten_body ++ indent ++ sess_rewrite_stmt_line(content, visible_slots) ++ "\n"
+        bi = bi + 1
+    f"pub fn {impl_sym}({pf.params_sig}) -> {rt}" ++ rewritten_body
+
+fn sess_leading_ws_len(s: &str) -> i64:
+    var i: i64 = 0
+    while i < s.len() and (s.byte_at(i) == 32 or s.byte_at(i) == 9):
+        i = i + 1
+    i
+
+fn sess_rewrite_stmt_line(line: &str, slots: &List[SessionSlot]) -> str:
+    let tr = line.trim()
+    if tr.len() == 0 or tr.starts_with("//"): return with_str_clone_ref(line)
+    // Check compound or direct assignment to a live Copy session-frame slot
+    for s in slots:
+        if not s.active or s.state != SESS_SLOT_LIVE or not sess_type_is_copy(s.type_str): continue
+        if tr.starts_with(s.name ++ " += "):
+            let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 4, tr.len()), slots)
+            return f"__sess_set_{s.name}(__sess_get_{s.name}() + ({rhs}))"
+        if tr.starts_with(s.name ++ " -= "):
+            let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 4, tr.len()), slots)
+            return f"__sess_set_{s.name}(__sess_get_{s.name}() - ({rhs}))"
+        if tr.starts_with(s.name ++ " *= "):
+            let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 4, tr.len()), slots)
+            return f"__sess_set_{s.name}(__sess_get_{s.name}() * ({rhs}))"
+        if tr.starts_with(s.name ++ " = "):
+            let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 3, tr.len()), slots)
+            return f"__sess_set_{s.name}({rhs})"
+    sess_rewrite_slot_reads_in_expr(tr, slots)
+
+fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64) -> str:
+    // Check if this statement is a top-level `let`/`var` binding (excluding discard `let _ = ...`)
+    if st.starts_with("let ") or st.starts_with("var "):
+        var li: isize = 0
+        for pl in lets:
+            if pl.line == line and pl.raw_text.trim() == st:
+                let sty = cand_slot_types[li]
+                if pl.is_view:
+                    // Cell-lexical view (OWN-004): bind locally for the duration of this cell
+                    if pl.init_expr.starts_with("&"):
+                        let target_name = pl.init_expr.slice(1, pl.init_expr.len()).trim()
+                        let base_rw = sess_rewrite_slot_reads_in_expr(target_name, slots)
+                        return f"    let __vbase_{pl.name}_{stmt_idx} = {base_rw}\n    let {pl.name} = &__vbase_{pl.name}_{stmt_idx}\n"
+                    return f"    {st}\n"
+                let rhs_rw = sess_rewrite_slot_reads_in_expr(pl.init_expr, slots)
+                return f"    let __tmp_{pl.name}_{stmt_idx}: {sty} = {rhs_rw}\n    __sess_set_{pl.name}(__tmp_{pl.name}_{stmt_idx})\n"
+            li = li + 1
+    let rw = sess_rewrite_stmt_line(st, slots)
+    "    " ++ rw ++ "\n"
+
+// Helper that compiles, materializes, binds new dispatch_ids BEFORE executing main(),
+// and keeps the OrcUnit live for subsequent cells!
+fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], extra_obj_paths: &List[str], extra_c_exports: &List[str]) -> SessionMatResult:
+    let src_path = work_dir ++ "/" ++ name ++ ".with"
+    let obj_path = work_dir ++ "/" ++ name ++ ".o"
+    let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
+    let out_log = work_dir ++ "/" ++ name ++ ".out"
+    let err_log = work_dir ++ "/" ++ name ++ ".err"
+    if runtime_write_file(src_path, src) != 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
+    let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
+    let opt_flag = if opt_level >= 2: "-O2" else: "-O1"
+    var packed = self_exe ++ "\0build\0" ++ src_path ++ "\0--emit-obj\0--bundle-corpus\0" ++ corpus_arg ++ "\0--emit-bundle-manifest\0" ++ mf_path ++ "\0" ++ opt_flag ++ "\0-o\0" ++ obj_path ++ "\0"
+    let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
+    runtime_setenv("WITH_SESSION_UNWIND", "1")
+    let rc = runtime_exec_argv_capture(packed, out_log, err_log, 60000)
+    runtime_setenv("WITH_SESSION_UNWIND", prev_su)
+    if rc != 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
+    let mf_text = runtime_read_file(mf_path)
+    if not mf_text.contains("session-proof-version 1") or (not mf_text.contains("\tcleanup\t") and not mf_text.contains("\tnounwind\t")):
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"manifest for {name} missing session-proof rows" }
+    var sym_prefix = ""
+    var main_sym = "__with_main"
+    let mf_lines = mf_text.split("\n")
+    for ml in &mf_lines:
+        if ml.starts_with("prefix "):
+            let rest = ml.slice(7, ml.len())
+            let sp = rest.find(" ")
+            if sp > 0:
+                sym_prefix = rest.slice(0, sp)
+                main_sym = sym_prefix ++ "main"
+    let obj_str = runtime_read_file(obj_path)
+    if obj_str.len() == 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
+
+    let cell_exports = List[str].new()
+    cell_exports.push(with_str_clone_ref(main_sym))
+
+    if session.provider == "win-pe":
+        let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, main_sym)
+        if wroot_em.1.len() > 0 or wroot_em.0 == 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win root emit: " ++ wroot_em.1 }
+        let root_obj_path = work_dir ++ "/" ++ name ++ "_root.o"
+        let rsz = wl_mem_buf_size(wroot_em.0)
+        let rptr = wl_mem_buf_start(wroot_em.0)
+        let wrc = runtime_write_file(root_obj_path, with_str_from_bytes(rptr as *const u8, rsz))
+        wl_mem_buf_dispose(wroot_em.0)
+        if wrc != 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win write root obj failed" }
+        let win_objs = List[str].new()
+        win_objs.push(with_str_clone_ref(obj_path))
+        for eo in extra_obj_paths: win_objs.push(with_str_clone_ref(eo))
+        win_objs.push(with_str_clone_ref(root_obj_path))
+        let win_exps = List[str].new()
+        win_exps.push("__with_orc_cell_root")
+        win_exps.push("__with_orc_set_import")
+        for cex in extra_c_exports: win_exps.push(with_str_clone_ref(cex))
+        let beg = orc_candidate_begin(session, obj_str.len() + rsz)
+        session = beg.0
+        var cand0 = beg.1
+        if beg.2.len() > 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win begin: " ++ beg.2 }
+        let mat = orc_win_pe_materialize_objects(session, cand0, win_objs, win_exps, "__with_orc_cell_root")
+        session = mat.0
+        var cand1 = mat.1
+        let wuid = mat.2
+        if mat.3.len() > 0:
+            let ab = orc_candidate_abort(session, cand1)
+            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"win pe {name}: " ++ mat.3 }
+        let pub_r = orc_candidate_publish(session, cand1)
+        session = pub_r.0
+        if pub_r.2.len() > 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win publish: " ++ pub_r.2 }
+        let set_addr = orc_unit_lookup_export(session, wuid, "__with_orc_set_import")
+        let root_addr = orc_unit_lookup_export(session, wuid, "__with_orc_cell_root")
+        session_win_populate_imports(set_addr)
+        let prev_ctx = g_active_session_ctx
+        let prev_cookie = g_session_root_cookie
+        g_active_session_ctx = ctx_addr
+        g_session_root_cookie = root_cookie
+        g_sess_stale_triggered = 0
+        g_sess_current_unit_id = wuid
+        session_record_event(g_active_session_ctx, TT_EV_SUBMIT, wuid as i32)
+        var caught: i32 = 0
+        unsafe:
+            let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+            caught = fn_ptr(g_active_session_ctx)
+        if caught != 0:
+            session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
+            unsafe:
+                let cptr = ctx_addr as *mut SessionExecContext
+                (*cptr).unwind_active = 0
+                (*cptr).native_eh_depth = 0
+        g_active_session_ctx = prev_ctx
+        g_session_root_cookie = prev_cookie
+        let resolved_addrs = List[u64].new()
+        for did in fn_dispatch_ids:
+            resolved_addrs.push(if did >= 0 and did < SESS_MAX_DISPATCH: g_sess_dispatch_addrs[did] else: 0)
+        return SessionMatResult { session, ok: true, caught, cell_unit_id: wuid, export_addrs: resolved_addrs, compile_error: false, err: "" }
+
+    // Mach-O / ELF JITLink path
+    var obj_buf: i64 = 0
+    unsafe:
+        let raw_bytes = str_copy_bytes(obj_str)
+        obj_buf = wl_mem_buf_copy_from_bytes(raw_bytes as i64, obj_str.len(), name)
+        str_free_bytes(raw_bytes)
+    let root_em = session_build_cell_root_obj(opt_level, main_sym)
+    if root_em.1.len() > 0 or root_em.0 == 0:
+        wl_mem_buf_dispose(obj_buf)
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "root emit: " ++ root_em.1 }
+    var total_bytes = wl_mem_buf_size(obj_buf) + wl_mem_buf_size(root_em.0)
+    let extra_bufs = List[i64].new()
+    for eo in extra_obj_paths:
+        let eo_str = runtime_read_file(eo)
+        if eo_str.len() == 0:
+            wl_mem_buf_dispose(obj_buf)
+            wl_mem_buf_dispose(root_em.0)
+            for eb in &extra_bufs: wl_mem_buf_dispose(eb)
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "missing extra object: " ++ eo }
+        var eb: i64 = 0
+        unsafe:
+            let rb = str_copy_bytes(eo_str)
+            eb = wl_mem_buf_copy_from_bytes(rb as i64, eo_str.len(), eo)
+            str_free_bytes(rb)
+        total_bytes = total_bytes + wl_mem_buf_size(eb)
+        extra_bufs.push(eb)
+    let beg = orc_candidate_begin(session, total_bytes)
+    session = beg.0
+    var cand = beg.1
+    if beg.2.len() > 0:
+        wl_mem_buf_dispose(obj_buf)
+        wl_mem_buf_dispose(root_em.0)
+        for eb in &extra_bufs: wl_mem_buf_dispose(eb)
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "begin: " ++ beg.2 }
+    var ei: isize = 0
+    for eb in &extra_bufs:
+        let c_exps = if ei == 0: extra_c_exports else: []
+        let ae = orc_candidate_add_object_buf(session, cand, eb, c_exps)
+        session = ae.0
+        cand = ae.1
+        if ae.3.len() > 0:
+            wl_mem_buf_dispose(obj_buf)
+            wl_mem_buf_dispose(root_em.0)
+            let ab = orc_candidate_abort(session, cand)
+            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "add c obj: " ++ ae.3 }
+        ei = ei + 1
+    let a1 = orc_candidate_add_object_buf(session, cand, obj_buf, cell_exports)
+    session = a1.0
+    cand = a1.1
+    let uid1 = a1.2
+    if a1.3.len() > 0:
+        wl_mem_buf_dispose(root_em.0)
+        let ab = orc_candidate_abort(session, cand)
+        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add {name}: " ++ a1.3 }
+    let a2 = orc_candidate_add_object_buf(session, cand, root_em.0, ["__with_orc_cell_root"])
+    session = a2.0
+    cand = a2.1
+    let uid2 = a2.2
+    if a2.3.len() > 0:
+        let ab = orc_candidate_abort(session, cand)
+        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add root {name}: " ++ a2.3 }
+    let pub_r = orc_candidate_publish(session, cand)
+    session = pub_r.0
+    if pub_r.2.len() > 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "publish: " ++ pub_r.2 }
+    let root_addr = orc_unit_lookup_export(session, uid2, "__with_orc_cell_root")
+    let prev_ctx = g_active_session_ctx
+    let prev_cookie = g_session_root_cookie
+    g_active_session_ctx = ctx_addr
+    g_session_root_cookie = root_cookie
+    g_sess_stale_triggered = 0
+    g_sess_current_unit_id = uid1
+    session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
+    var caught: i32 = 0
+    unsafe:
+        let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        caught = fn_ptr(g_active_session_ctx)
+    if caught != 0:
+        session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
+    g_active_session_ctx = prev_ctx
+    g_session_root_cookie = prev_cookie
+    let resolved_addrs = List[u64].new()
+    for did in fn_dispatch_ids:
+        resolved_addrs.push(if did >= 0 and did < SESS_MAX_DISPATCH: g_sess_dispatch_addrs[did] else: 0)
+    // Retire temporary root wrapper; KEEP uid1 alive!
+    session = orc_unit_retire(session, uid2)
+    let rec = orc_reclaim_quiescent(session)
+    session = rec.0
+    SessionMatResult { session, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
