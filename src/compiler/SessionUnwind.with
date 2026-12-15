@@ -1106,6 +1106,26 @@ fn session_orc_c_trampoline_cb(cb_addr: i64) -> i32:
         rc = cb()
     rc
 
+// D285 A4-05: parked-wait wakeup — simulates an interrupt waking a parked wait
+// so delivery occurs cleanly at the caller's next MIR-verified resume checkpoint.
+fn session_orc_parked_wait_cb():
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr == 0: return
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).interrupt_requested_epoch = (*ctx).epoch
+        session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, 1)
+
+// D285: pure-With rt_value_is_zero helper for guarded Drop checks in ORC cells
+fn session_orc_value_is_zero_cb(ptr: *const u8, size: i64) -> i32:
+    if ptr == null or size <= 0: return 1
+    var i: i64 = 0
+    while i < size:
+        let b = unsafe { *(ptr + i as u64) }
+        if b != 0: return 0
+        i = i + 1
+    1
+
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session_resolve_unwind_syms()
     let panic_cb: extern "C" fn(i64, i64, i64, i64, i32) -> Unit = session_orc_panic_ref_cb
@@ -1115,6 +1135,8 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let trace_cb: extern "C" fn(i64) -> Unit = session_orc_trace_cb
     let tierc_cb: extern "C" fn(i32) -> i32 = session_orc_tier_c_engine_cb
     let ctramp_cb: extern "C" fn(i64) -> i32 = session_orc_c_trampoline_cb
+    let wait_cb: extern "C" fn() -> Unit = session_orc_parked_wait_cb
+    let is_zero_cb: extern "C" fn(*const u8, i64) -> i32 = session_orc_value_is_zero_cb
     let del_cb: extern "C" fn(i64, i64) -> Unit = session_jit_delete_exn
     let pers_cb: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = session_jit_personality_v0
     session = orc_session_register_approved_symbol(session, "with_panic_ref", panic_cb as u64)
@@ -1124,6 +1146,8 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "__with_cell_trace", trace_cb as u64)
     session = orc_session_register_approved_symbol(session, "__with_tier_c_engine_run", tierc_cb as u64)
     session = orc_session_register_approved_symbol(session, "__with_c_trampoline", ctramp_cb as u64)
+    session = orc_session_register_approved_symbol(session, "__with_session_parked_wait", wait_cb as u64)
+    session = orc_session_register_approved_symbol(session, "rt_value_is_zero", is_zero_cb as u64)
     session = orc_session_register_approved_symbol(session, "__with_session_delete_exn", del_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_session_personality_v0", pers_cb as u64)
     if g_unwind_resume_addr != 0:
@@ -1140,6 +1164,13 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_vec_free_do: extern "C" fn(*mut u8, i64, i64, i64, *const u8, i64) -> Unit = with_vec_free_buffer_drop_origin_at
     let f_vec_rel: extern "C" fn(*mut u8, i64) -> i64 = with_vec_release_last
     let f_str_free_do: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_str_free_drop_origin
+    let f_println_str: extern "C" fn(&str) -> Unit = with_println_str
+    let f_println_i64: extern "C" fn(i64) -> Unit = with_println_i64
+    let f_str_eq: extern "C" fn(&str, &str) -> i32 = with_str_eq_ref
+    let f_scope_new: extern "C" fn() -> i64 = with_scope_create
+    let f_scope_trk: extern "C" fn(i64, i32, *mut u8) -> Unit = with_scope_track
+    let f_scope_await: extern "C" fn(i64) -> Unit = with_scope_await_all
+    let f_scope_del: extern "C" fn(i64) -> Unit = with_scope_destroy
     session = orc_session_register_approved_symbol(session, "with_alloc", f_alloc as u64)
     session = orc_session_register_approved_symbol(session, "with_free", f_free as u64)
     session = orc_session_register_approved_symbol(session, "with_vec_new_out", f_vec_new as u64)
@@ -1150,12 +1181,22 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_vec_free_buffer_drop_origin_at", f_vec_free_do as u64)
     session = orc_session_register_approved_symbol(session, "with_vec_release_last", f_vec_rel as u64)
     session = orc_session_register_approved_symbol(session, "with_str_free_drop_origin", f_str_free_do as u64)
+    session = orc_session_register_approved_symbol(session, "with_println_str", f_println_str as u64)
+    session = orc_session_register_approved_symbol(session, "with_println_i64", f_println_i64 as u64)
+    session = orc_session_register_approved_symbol(session, "with_str_eq_ref", f_str_eq as u64)
+    session = orc_session_register_approved_symbol(session, "with_scope_create", f_scope_new as u64)
+    session = orc_session_register_approved_symbol(session, "with_scope_track", f_scope_trk as u64)
+    session = orc_session_register_approved_symbol(session, "with_scope_await_all", f_scope_await as u64)
+    session = orc_session_register_approved_symbol(session, "with_scope_destroy", f_scope_del as u64)
     let rt_syms = [
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
-        "with_write", "with_ewrite", "with_println_str", "with_str_concat", "with_str_clone",
+        "with_write", "with_ewrite", "with_str_concat", "with_str_concat_ref", "with_str_concat_n", "with_str_clone",
         "with_i64_to_str", "with_vec_grow", "with_panic_bounds", "with_exit",
         "with_fmt_buf_new", "with_fmt_buf_write_str_ref", "with_fmt_buf_write_i64", "with_fmt_buf_finish",
+        "with_fiber_spawn", "with_fiber_await", "with_fiber_cleanup_await", "with_fiber_yield",
+        "with_fiber_cancel", "with_fiber_is_cancelled", "with_fiber_set_cancelled_return",
+        "with_fiber_was_cancelled_return", "with_fiber_live_fibers", "with_fiber_bootstrap_finish",
     ]
     for s in &rt_syms:
         let addr = wl_search_symbol(s)
@@ -1250,7 +1291,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 18)
+    let tbl_ty = wl_array_type(i64_ty, 25)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1267,7 +1308,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     wl_build_ret_void(sb)
     wl_builder_dispose(sb)
 
-    // Typed local thunks matching the exact approved link plan (indices 0..17)
+    // Typed local thunks matching the exact approved link plan (indices 0..23)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 0, "with_panic_ref", void_ty, [i64_ty, i64_ty, i64_ty, i64_ty, i32_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 1, "with_session_checkpoint_poll", void_ty, [], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 2, "with_session_suspending_end_eh", void_ty, [i64_ty], true)
@@ -1286,6 +1327,13 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 15, "with_vec_release_last", i64_ty, [i8p, i64_ty], false)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 16, "with_str_free_drop_origin", void_ty, [i8p, i8p, i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 17, "with_println_str", void_ty, [i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 18, "__with_session_parked_wait", void_ty, [], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 19, "with_println_i64", void_ty, [i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 20, "with_scope_create", i64_ty, [], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 21, "with_scope_track", void_ty, [i64_ty, i32_ty, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 22, "with_scope_await_all", void_ty, [i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 23, "with_scope_destroy", void_ty, [i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 24, "rt_value_is_zero", i32_ty, [i8p, i64_ty], false)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1343,17 +1391,27 @@ fn session_win_populate_imports(set_addr: u64):
     let f_vec_rel: extern "C" fn(*mut u8, i64) -> i64 = with_vec_release_last
     let f_str_free_do: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_str_free_drop_origin
     let f_println: extern "C" fn(&str) -> Unit = with_println_str
-    let addrs: [18]i64 = [
+    let wait_cb: extern "C" fn() -> Unit = session_orc_parked_wait_cb
+    let f_println_i64: extern "C" fn(i64) -> Unit = with_println_i64
+    let f_scope_new: extern "C" fn() -> i64 = with_scope_create
+    let f_scope_trk: extern "C" fn(i64, i32, *mut u8) -> Unit = with_scope_track
+    let f_scope_await: extern "C" fn(i64) -> Unit = with_scope_await_all
+    let f_scope_del: extern "C" fn(i64) -> Unit = with_scope_destroy
+    let f_is_zero: extern "C" fn(*const u8, i64) -> i32 = session_orc_value_is_zero_cb
+    let addrs: [25]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
         f_vec_grow as i64, f_vec_get as i64, f_vec_free_at as i64, f_vec_free_do as i64,
         f_vec_rel as i64, f_str_free_do as i64, f_println as i64,
+        wait_cb as i64, f_println_i64 as i64,
+        f_scope_new as i64, f_scope_trk as i64, f_scope_await as i64, f_scope_del as i64,
+        f_is_zero as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 18:
+        while i < 25:
             setter(i, addrs[i])
             i = i + 1
 
@@ -1602,10 +1660,66 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
     session = r5.0
     let mf12 = runtime_read_file(work_dir ++ "/cell_a4_12.manifest")
     let has_mixed_nounwind = mf12.contains("\tnounwind\t") and mf12.contains("\tcleanup\t")
+    if r5.2.len() > 0 or r5.1 != 0 or g_orc_cell_trace != 5 or not has_mixed_nounwind:
+        runtime_remove_tree(work_dir)
+        orc_session_dispose(session)
+        return (false, f"real A4-12/A4-08 (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 5) mixed_nounwind={has_mixed_nounwind} caught={r5.1} err={r5.2}")
+
+    // 8. Real A4-04c: indirect sret failure (callee drops local Guard(3); caller unwritten sret never drops)
+    //    + partial aggregate init (first Guard(4) drops; Pair.drop(9) never runs on uninit aggregate).
+    let src_a4_04c_sret = "extern fn __with_cell_trace(d: i64)\ntype Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\ntype BigSret { g1: Guard, g2: Guard, a: i64, b: i64, c: i64, d: i64 }\nfn make_big() -> BigSret:\n    let x = Guard { id: 3 }\n    let xs = [1, 2]\n    let _ = xs[99]\n    BigSret { g1: x, g2: Guard { id: 9 }, a: 1, b: 2, c: 3, d: 4 }\nfn caller():\n    let _b = make_big()\nfn main():\n    caller()\n"
+    g_orc_cell_trace = 0
+    let r6a = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_04c_sret", src_a4_04c_sret, opt_level, ctx_addr, cookie)
+    session = r6a.0
+    if r6a.2.len() > 0 or r6a.1 != 1 or g_orc_cell_trace != 3:
+        runtime_remove_tree(work_dir)
+        orc_session_dispose(session)
+        return (false, f"real A4-04c sret (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 3) caught={r6a.1} err={r6a.2}")
+
+    let src_a4_04c_part = "extern fn __with_cell_trace(d: i64)\ntype Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\ntype Pair { first: Guard, second: Guard }\nimpl Drop for Pair:\n    move fn drop():\n        unsafe { __with_cell_trace(9) }\nfn fail_guard() -> Guard:\n    let xs = [1, 2]\n    let _ = xs[99]\n    Guard { id: 8 }\nfn run_partial():\n    let _p = Pair { first: Guard { id: 4 }, second: fail_guard() }\nfn main():\n    run_partial()\n"
+    g_orc_cell_trace = 0
+    let r6b = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_04c_part", src_a4_04c_part, opt_level, ctx_addr, cookie)
+    session = r6b.0
+    if r6b.2.len() > 0 or r6b.1 != 1 or g_orc_cell_trace != 4:
+        runtime_remove_tree(work_dir)
+        orc_session_dispose(session)
+        return (false, f"real A4-04c partial-init (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 4) caught={r6b.1} err={r6b.2}")
+
+    // 9. Real A4-05c: mid-span-copy loop interrupt (regex_match_spans_at two immediately armed lexical defers -> 21)
+    //    + parked-wait wakeup delivering interrupt at resume checkpoint (WaitGuard(6) -> 6).
+    let src_a4_05c_span = "extern fn __with_cell_trace(d: i64)\nfn copy_spans():\n    if true:\n        defer: unsafe { __with_cell_trace(1) }\n        defer: unsafe { __with_cell_trace(2) }\n        var spans: List[i64] = []\n        var i: i64 = 0\n        while i < 100000:\n            spans.push(i)\n            i = i + 1\n    unsafe { __with_cell_trace(9) }\nfn main():\n    copy_spans()\n"
+    g_orc_cell_trace = 0
+    g_orc_cell_poll_ticks = 0
+    g_orc_cell_interrupt_at = 4
+    let r7a = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_05c_span", src_a4_05c_span, opt_level, ctx_addr, cookie)
+    session = r7a.0
+    g_orc_cell_interrupt_at = 0
+    if r7a.2.len() > 0 or r7a.1 != 1 or g_orc_cell_trace != 21:
+        runtime_remove_tree(work_dir)
+        orc_session_dispose(session)
+        return (false, f"real A4-05c span-copy (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 21) caught={r7a.1} err={r7a.2}")
+
+    let src_a4_05c_wait = "extern fn __with_cell_trace(d: i64)\nextern fn __with_session_parked_wait()\ntype WaitGuard { id: i64 }\nimpl Drop for WaitGuard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\nfn wait_loop():\n    let g = WaitGuard { id: 6 }\n    var i: i64 = 0\n    while i < 10:\n        unsafe { __with_session_parked_wait() }\n        i = i + 1\n    unsafe { __with_cell_trace(9) }\nfn main():\n    wait_loop()\n"
+    exec_ctx.epoch = exec_ctx.epoch + 1
+    exec_ctx.interrupt_requested_epoch = 0
+    g_orc_cell_trace = 0
+    let r7b = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_05c_wait", src_a4_05c_wait, opt_level, ctx_addr, cookie)
+    session = r7b.0
+    if r7b.2.len() > 0 or r7b.1 != 1 or g_orc_cell_trace != 6:
+        runtime_remove_tree(work_dir)
+        orc_session_dispose(session)
+        return (false, f"real A4-05c parked-wait (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 6) caught={r7b.1} err={r7b.2}")
+
+    // 10. Real A4-06: compiled With scope-cleanup cell (with_scope_create + defer with_scope_await_all
+    //     + Guard(3) + panic -> trace 23) verifying live scope teardown + cleanup order in ORC JIT.
+    let src_a4_06_cell = "extern fn __with_cell_trace(d: i64)\nextern fn with_scope_create() -> i64\nextern fn with_scope_await_all(h: i64)\nextern fn with_scope_destroy(h: i64)\ntype ScopeGuard { id: i64 }\nimpl Drop for ScopeGuard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\nfn run_scoped():\n    let g = ScopeGuard { id: 3 }\n    let sc = unsafe { with_scope_create() }\n    defer:\n        unsafe:\n            with_scope_await_all(sc)\n            with_scope_destroy(sc)\n            __with_cell_trace(2)\n    let xs = [1, 2]\n    let _ = xs[99]\n    let _ = g.id\nfn main():\n    run_scoped()\n"
+    g_orc_cell_trace = 0
+    let r8 = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_06_scope", src_a4_06_cell, opt_level, ctx_addr, cookie)
+    session = r8.0
     runtime_remove_tree(work_dir)
     let derr = orc_session_dispose(session)
-    if r5.2.len() > 0 or r5.1 != 0 or g_orc_cell_trace != 5 or not has_mixed_nounwind or derr.len() > 0:
-        return (false, f"real A4-12/A4-08 (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 5) mixed_nounwind={has_mixed_nounwind} caught={r5.1} err={r5.2} {derr}")
+    if r8.2.len() > 0 or r8.1 != 1 or g_orc_cell_trace != 23 or derr.len() > 0:
+        return (false, f"real A4-06 scope cell (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 23) caught={r8.1} err={r8.2} {derr}")
     (true, "ok")
 
 // ── §7.3 Versioned case inventory ────────────────────────────────────────────
@@ -1639,8 +1753,6 @@ fn session_inventory_format(records: &List[SessionVerdictRecord]) -> str:
 // not in the bare session allowlist, ran_in_orc=false so the caller falls back
 // to session-unwind AOT parity without silently skipping agreement.
 fn session_run_behavior_test_in_orc(self_exe: &str, src_path: &str) -> (bool, i32, str):
-    if target_spec_resolved_name().starts_with("windows_"):
-        return (false, 0, "")
     let src = runtime_read_file(src_path)
     if src.len() == 0: return (false, -1, "empty test source")
     let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
