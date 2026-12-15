@@ -1058,7 +1058,10 @@ jobs:
         env:
           WITH: ${{ github.workspace }}/src/main
           WITH_TEST_FULL: "1"
-        run: ./src/main build :release-pre-uat
+        run: |
+          # Warm out/bootstrap-lib once for the pinned v0.16.1 seed (#3840) on cold macOS runners.
+          ./src/main build :bootstrap-runtime
+          ./src/main build :release-pre-uat
 
       # A red battery leaves its evidence on the runner: the per-test captures
       # and the complexity rows are what a fix needs (D137: a red run is filed
