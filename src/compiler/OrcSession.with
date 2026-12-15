@@ -571,11 +571,18 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
     for sym in demanded_exports:
         packed = packed ++ "/EXPORT:" ++ sym ++ "\0"
     let libc_root = link_stage_windows_libc_root()
+    let arch_dir = if is_arm64: "aarch64" else: "x86_64"
+    var builtins_lib = ""
     if libc_root.len() > 0:
-        let arch_dir = if is_arm64: "aarch64" else: "x86_64"
         packed = packed ++ "/LIBPATH:" ++ libc_root ++ "/" ++ arch_dir ++ "-w64-mingw32/lib\0"
+        let sdk_dir = link_stage_dirname(libc_root)
+        let cand_builtins = link_stage_windows_builtins(sdk_dir, arch_dir)
+        if link_stage_file_exists(cand_builtins):
+            builtins_lib = cand_builtins
     for op in obj_paths:
         packed = packed ++ op ++ "\0"
+    if builtins_lib.len() > 0:
+        packed = packed ++ builtins_lib ++ "\0"
     packed = packed ++ "kernel32.lib\0ntdll.lib\0"
     let out_log = work_dir ++ "/lld.stdout"
     let err_log = work_dir ++ "/lld.stderr"
