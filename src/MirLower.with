@@ -18829,7 +18829,7 @@ impl MirBuilder:
                             sl_fields.push(def_op)
                             sl_names.push(decl_field_name)
                             expected_type = saved_expected
-                            if sema.type_has_drop_impl(decl_field_ty):
+                            if sema.type_needs_drop_frozen(decl_field_ty) != 0 or sema.type_is_task(decl_field_ty) != 0:
                                 consume_moved_operand(def_op)
             let sl_fid = body.new_agg_fields(sl_fields, sl_names)
             let sl_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, sl_fid, 0)
