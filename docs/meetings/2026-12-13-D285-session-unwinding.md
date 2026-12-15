@@ -1,12 +1,12 @@
 # D285 — ORC materialization and structured session unwinding
 
-**Ruled by Eric, 2026-12-13.** Both [briefs](../proposals/017-orc-session-unwind-briefs.md)
+**Ruled by Eric, 2026-12-13.** Both [briefs](../completed/017-orc-session-unwind-briefs.md)
 approved with guardrails, plus the normal-exit cleanup clarification, Windows SEH
 provider verification, and interrupt-checkpoint resource-safety invariant. Laws 1,
 3–10, 11, 12 and 14. Extends D38, D39, D65 and D138. Preserves D278, D282 and D283.
 The approved words are in [§10.10](../spec/010_errors.md#1010-structured-session-unwinding)
 and [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission). The
-[implementation specification](../proposals/017-orc-session-unwind.md) defines the
+[implementation specification](../completed/017-orc-session-unwind.md) defines the
 evidence for [GATE-A-4](../proposals/017-jupyter.md#gate-a--persistent-native-session-vertical-slice-battery).
 Implementation and native verification remain open.
 

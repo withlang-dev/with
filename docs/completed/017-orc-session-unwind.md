@@ -6,7 +6,7 @@
 
 ## 1. Scope and invariants
 
-This is the implementation contract for the compiler, runtime, ORC bridge, bundle producer and battery. Normative language rules live in [§10.10](../spec/010_errors.md#1010-structured-session-unwinding), [§14.7 and §14.9](../spec/014_concurrency.md), and [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission). Rule IDs come from [017-jupyter.md](017-jupyter.md). The [decision briefs](017-orc-session-unwind-briefs.md) record the alternatives weighed. [TT-030](017-time-travel.md) applies from the first submission.
+This is the implementation contract for the compiler, runtime, ORC bridge, bundle producer and battery. Normative language rules live in [§10.10](../spec/010_errors.md#1010-structured-session-unwinding), [§14.7 and §14.9](../spec/014_concurrency.md), and [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission). Rule IDs come from [017-jupyter.md](../proposals/017-jupyter.md). The [decision briefs](017-orc-session-unwind-briefs.md) record the alternatives weighed. [TT-030](../proposals/017-time-travel.md) applies from the first submission.
 
 **Acceptance example.** A cell first writes a persistent value, then moves a file into a separately compiled With helper that arms two `defer`s and fails a list bounds check inside `rt_core`. The helper and caller discharge their live cleanup obligations in reverse order: the file closes once, the unwritten result and moved source receive no drop, and the next submission sees the completed write and a ready session. If instead a required export cannot be admitted, even the first write must be absent.
 
@@ -225,4 +225,4 @@ Establish immutable submission, logical function, code version, invocation, owne
 
 ### 7.3 Verdict contract
 
-Maintain a versioned case inventory keyed by case/variant, kernel/runtime digests, compiler/SDK identity, target, optimization, signing profile, and provider. Record expected vs. observed ordered actions, failure ID, native depth/raise counts, owner/allocation balance, pin/mapping counts, PE import audit (on Windows), exit reason, and subsequent-cell or restart result. All five targets at `-O1` and release are conjunctive. `GATE-A-5` additionally requires [TestAgreement](../completed/017-test-foundations.md) with zero loss of evaluator coverage.
+Maintain a versioned case inventory keyed by case/variant, kernel/runtime digests, compiler/SDK identity, target, optimization, signing profile, and provider. Record expected vs. observed ordered actions, failure ID, native depth/raise counts, owner/allocation balance, pin/mapping counts, PE import audit (on Windows), exit reason, and subsequent-cell or restart result. All five targets at `-O1` and release are conjunctive. `GATE-A-5` additionally requires [TestAgreement](017-test-foundations.md) with zero loss of evaluator coverage.
