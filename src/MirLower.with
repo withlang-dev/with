@@ -580,7 +580,7 @@ impl MirBuilder:
         if with_getenv_str("WITH_SESSION_UNWIND").len() == 0: return
         if body.bb_is_cleanup[call_bb] != 0: return
         if body.bb_unwind_target_at(call_bb) >= 0: return
-        if drop_local_ids.len() == 0 and defer_nodes.len() == 0: return
+        if drop_local_ids.len() == 0 and defer_nodes.len() == 0 and stmt_temp_locals.len() == 0 and pending_reset_locals.len() == 0: return
         let saved_bb = cur_bb
         in_session_eh_cleanup = true
         let lpad = new_block()
@@ -1651,6 +1651,14 @@ impl MirBuilder:
     mut fn finish_stmt_temp_frame(frame_depth: isize):
         while stmt_temp_starts.len() > frame_depth:
             flush_stmt_temp_frame()
+        // D285 (§5.1): in session-unwind mode, split basic blocks at statement
+        // boundaries so a panicking statement (bounds/overflow check) never
+        // shares a landing pad with a subsequent statement's ownership moves.
+        if not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0:
+            if body.bb_term_kinds[cur_bb] == TermKind.TK_UNREACHABLE and body.bb_is_cleanup[cur_bb] == 0 and body.bb_stmt_counts[cur_bb] > 0:
+                let split_bb = new_block()
+                terminate(TermKind.TK_GOTO, split_bb, 0, 0, 0)
+                switch_to(split_bb)
 
     // A switch reads its operand after the condition's temporaries drop.
     // Copy a projected flag first when the frame owns its backing record.
