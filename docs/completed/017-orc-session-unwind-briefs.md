@@ -2,7 +2,7 @@
 
 **Two decision briefs · GATE-A-4 · v0.17**
 
-Base `d82f2cbdd` · LLVM 22.1.6 · companion to [017-jupyter.md](017-jupyter.md) and [017-time-travel.md](017-time-travel.md).
+Base `d82f2cbdd` · LLVM 22.1.6 · companion to [017-jupyter.md](../proposals/017-jupyter.md) and [017-time-travel.md](../proposals/017-time-travel.md).
 
 **Historical brief, v7.108.** Eric approved A and B1 with guardrails on 2026-12-13, along with the normal-exit cleanup panic clarification, Windows SEH SDK verification, and Law 14 interrupt-checkpoint safety invariant. The comparisons, alternatives and predictions below record the pre-ruling analysis for [D285](../meetings/2026-12-13-D285-session-unwinding.md). Follow the [implementation specification](017-orc-session-unwind.md) for the settled design and GATE-A-4.
 

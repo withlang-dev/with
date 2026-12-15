@@ -3,7 +3,7 @@
 ## Session capability metadata (D285)
 
 For new artifacts see [§18.5c](bundles-and-interfaces.md#session-admission)
-and the [manifest and admission protocol](../proposals/017-orc-session-unwind.md#63-capability-manifest).
+and the [manifest and admission protocol](../completed/017-orc-session-unwind.md#63-capability-manifest).
 The session loader checks proof for each reached entry in a verified
 object. An existing manifest without this extension grants no proof.
 Preserve existing objects, interfaces, manifests, keys and pins. Recovery
