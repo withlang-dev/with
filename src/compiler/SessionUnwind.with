@@ -1490,6 +1490,21 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_vec_ret: extern "C" fn(*mut u8, i64) -> Unit = with_vec_retain
     let f_dbg_ent: extern "C" fn(i32, i32) -> Unit = session_rt_dbg_enter_cb
     let f_dbg_lv: extern "C" fn() -> Unit = session_rt_dbg_leave_cb
+    let f_i64_str: extern "C" fn(i64) -> str = with_i64_to_str
+    let f_hm_newk: extern "C" fn(i64, i64, i64, MapKeyHashFn, MapKeyEqFn) -> *mut u8 = with_hashmap_new_keyed
+    let f_hm_getp: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_hashmap_get_ptr
+    let f_hm_occ: extern "C" fn(*mut u8, i64) -> i32 = with_hashmap_slot_occupied
+    let f_hm_insne: extern "C" fn(*mut u8, *const u8, *const u8, i64) -> i64 = with_hashmap_insert_new_entry
+    let f_hm_cap: extern "C" fn(*mut u8) -> i64 = with_hashmap_capacity
+    let f_hm_kp: extern "C" fn(*mut u8, i64) -> *mut u8 = with_hashmap_key_ptr_at
+    let f_hm_vp: extern "C" fn(*mut u8, i64) -> *mut u8 = with_hashmap_value_ptr_at
+    let f_hm_free: extern "C" fn(*mut u8) -> Unit = with_hashmap_free
+    let f_hm_rel: extern "C" fn(*mut u8) -> i64 = with_hashmap_release_last
+    let f_hm_fe: extern "C" fn(*mut u8, *const u8, i64) -> i64 = with_hashmap_find_entry
+    let f_hm_fs: extern "C" fn(*mut u8, *const u8, i64) -> i64 = with_hashmap_find_slot
+    let f_hm_se: extern "C" fn(*mut u8, i64) -> i64 = with_hashmap_slot_entry
+    let f_hm_rs: extern "C" fn(*mut u8, i64) -> Unit = with_hashmap_remove_slot
+    let f_hm_len: extern "C" fn(*mut u8) -> i64 = with_hashmap_len
     session = orc_session_register_approved_symbol(session, "with_str_concat_n", f_str_catn as u64)
     session = orc_session_register_approved_symbol(session, "with_str_concat_n_move_first", f_str_catnm as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_line", f_dbg_line as u64)
@@ -1507,6 +1522,21 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_vec_retain", f_vec_ret as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_enter", f_dbg_ent as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_leave", f_dbg_lv as u64)
+    session = orc_session_register_approved_symbol(session, "with_i64_to_str", f_i64_str as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_new_keyed", f_hm_newk as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_get_ptr", f_hm_getp as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_slot_occupied", f_hm_occ as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_insert_new_entry", f_hm_insne as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_capacity", f_hm_cap as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_key_ptr_at", f_hm_kp as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_value_ptr_at", f_hm_vp as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_free", f_hm_free as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_release_last", f_hm_rel as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_find_entry", f_hm_fe as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_find_slot", f_hm_fs as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_slot_entry", f_hm_se as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_remove_slot", f_hm_rs as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_len", f_hm_len as u64)
     let rt_syms = [
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
@@ -1611,7 +1641,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 72)
+    let tbl_ty = wl_array_type(i64_ty, 87)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1702,6 +1732,21 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 69, "with_vec_retain", void_ty, [i8p, i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 70, "__with_sess_dbg_enter", void_ty, [i32_ty, i32_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 71, "__with_sess_dbg_leave", void_ty, [], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 72, "with_i64_to_str", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 73, "with_hashmap_new_keyed", i8p, [i64_ty, i64_ty, i64_ty, i8p, i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 74, "with_hashmap_get_ptr", i8p, [i8p, i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 75, "with_hashmap_slot_occupied", i32_ty, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 76, "with_hashmap_insert_new_entry", i64_ty, [i8p, i8p, i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 77, "with_hashmap_capacity", i64_ty, [i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 78, "with_hashmap_key_ptr_at", i8p, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 79, "with_hashmap_value_ptr_at", i8p, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 80, "with_hashmap_free", void_ty, [i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 81, "with_hashmap_release_last", i64_ty, [i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 82, "with_hashmap_find_entry", i64_ty, [i8p, i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 83, "with_hashmap_find_slot", i64_ty, [i8p, i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 84, "with_hashmap_slot_entry", i64_ty, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 85, "with_hashmap_remove_slot", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 86, "with_hashmap_len", i64_ty, [i8p], false)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1812,7 +1857,22 @@ fn session_win_populate_imports(set_addr: u64):
     let f_vec_ret: extern "C" fn(*mut u8, i64) -> Unit = with_vec_retain
     let f_dbg_ent: extern "C" fn(i32, i32) -> Unit = session_rt_dbg_enter_cb
     let f_dbg_lv: extern "C" fn() -> Unit = session_rt_dbg_leave_cb
-    let addrs: [72]i64 = [
+    let f_i64_str: extern "C" fn(i64) -> str = with_i64_to_str
+    let f_hm_newk: extern "C" fn(i64, i64, i64, MapKeyHashFn, MapKeyEqFn) -> *mut u8 = with_hashmap_new_keyed
+    let f_hm_getp: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_hashmap_get_ptr
+    let f_hm_occ: extern "C" fn(*mut u8, i64) -> i32 = with_hashmap_slot_occupied
+    let f_hm_insne: extern "C" fn(*mut u8, *const u8, *const u8, i64) -> i64 = with_hashmap_insert_new_entry
+    let f_hm_cap: extern "C" fn(*mut u8) -> i64 = with_hashmap_capacity
+    let f_hm_kp: extern "C" fn(*mut u8, i64) -> *mut u8 = with_hashmap_key_ptr_at
+    let f_hm_vp: extern "C" fn(*mut u8, i64) -> *mut u8 = with_hashmap_value_ptr_at
+    let f_hm_free: extern "C" fn(*mut u8) -> Unit = with_hashmap_free
+    let f_hm_rel: extern "C" fn(*mut u8) -> i64 = with_hashmap_release_last
+    let f_hm_fe: extern "C" fn(*mut u8, *const u8, i64) -> i64 = with_hashmap_find_entry
+    let f_hm_fs: extern "C" fn(*mut u8, *const u8, i64) -> i64 = with_hashmap_find_slot
+    let f_hm_se: extern "C" fn(*mut u8, i64) -> i64 = with_hashmap_slot_entry
+    let f_hm_rs: extern "C" fn(*mut u8, i64) -> Unit = with_hashmap_remove_slot
+    let f_hm_len: extern "C" fn(*mut u8) -> i64 = with_hashmap_len
+    let addrs: [87]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1834,11 +1894,15 @@ fn session_win_populate_imports(set_addr: u64):
         f_fib_iscanc as i64, f_fib_setcr as i64, f_fib_wascr as i64, f_fib_yield as i64,
         f_fib_bfin as i64, f_rt_creq as i64, f_vec_ret as i64,
         f_dbg_ent as i64, f_dbg_lv as i64,
+        f_i64_str as i64, f_hm_newk as i64, f_hm_getp as i64, f_hm_occ as i64,
+        f_hm_insne as i64, f_hm_cap as i64, f_hm_kp as i64, f_hm_vp as i64,
+        f_hm_free as i64, f_hm_rel as i64, f_hm_fe as i64, f_hm_fs as i64,
+        f_hm_se as i64, f_hm_rs as i64, f_hm_len as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 72:
+        while i < 87:
             setter(i, addrs[i])
             i = i + 1
 
