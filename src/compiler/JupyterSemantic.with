@@ -735,6 +735,6 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
 fn jupyter_mime_plain_text(mjson: &str) -> str:
     let obj = jup_parse_json_obj(mjson)
     if obj.ok:
-        let (pok, ptxt) = jup_obj_get_str(&obj, "text/plain")
+        let (pok, ptxt) = jup_obj_get_str(obj, "text/plain")
         if pok: return ptxt
     with_str_clone_ref(mjson)
