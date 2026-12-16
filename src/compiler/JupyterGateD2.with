@@ -36,6 +36,64 @@ fn jup_d2_step(mut k: JupyterKernel, n: i32) -> JupyterKernel:
     k
 
 var g_d2_loop_hits: i64 = 0
+var g_d2_live_ctl_port: i32 = 0
+var g_d2_live_key: str = ""
+var g_d2_live_dap_ok: i32 = 0
+
+unsafe fn jup_d2_live_dap_worker(_arg: *mut u8) -> i32:
+    // Wait up to 3s for main thread to park at breakpoint line 2
+    var wait_ms: i32 = 0
+    while g_jup_dbg_parked == 0 and wait_ms < 3000:
+        with_nanosleep(10000000)
+        wait_ms = wait_ms + 10
+    if g_jup_dbg_parked == 0:
+        return 1
+    var (ctl2, e2) = jzmtp_begin_dealer(g_d2_live_ctl_port, jzmtp_bytes_from_str("d2-live-ctl"), jzmtp_default_limits(), 2000)
+    if e2.len() == 0:
+        e2 = ctl2.finish_handshake(2000)
+    if e2.len() != 0:
+        return 2
+    // 1. stackTrace while parked at line 2
+    let _s1 = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dl1", "debug_request", "{\"seq\":101,\"type\":\"request\",\"command\":\"stackTrace\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
+    let (ok1, f1, _) = ctl2.recv_multipart(2000)
+    let (_d1, m1, _) = jupyter_decode_wire(f1, g_d2_live_key)
+    let r1 = jzmtp_str_from_bytes(m1.content_raw)
+    if not ok1 or not r1.contains("\"line\":2"):
+        let _sc = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dlc1", "debug_request", "{\"seq\":199,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
+        ctl2.close()
+        return 3
+    // 2. variables while parked
+    let _s2 = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dl2", "debug_request", "{\"seq\":102,\"type\":\"request\",\"command\":\"variables\",\"arguments\":{\"variablesReference\":1}}", g_d2_live_key))
+    let (ok2, f2, _) = ctl2.recv_multipart(2000)
+    let (_d2, m2, _) = jupyter_decode_wire(f2, g_d2_live_key)
+    let r2 = jzmtp_str_from_bytes(m2.content_raw)
+    if not ok2 or not r2.contains("\"success\":true"):
+        let _sc = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dlc2", "debug_request", "{\"seq\":199,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
+        ctl2.close()
+        return 4
+    // 3. next -> step to line 3 and wait for park
+    let _s3 = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dl3", "debug_request", "{\"seq\":103,\"type\":\"request\",\"command\":\"next\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
+    let (_ok3, _f3, _) = ctl2.recv_multipart(2000)
+    var w2: i32 = 0
+    while (g_jup_dbg_parked == 0 or g_jup_dbg_stop_line != 3) and w2 < 3000:
+        with_nanosleep(10000000)
+        w2 = w2 + 10
+    if g_jup_dbg_parked == 0 or g_jup_dbg_stop_line != 3:
+        let _sc = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dlc3", "debug_request", "{\"seq\":199,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
+        ctl2.close()
+        return 5
+    // 4. stackTrace at line 3
+    let _s4 = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dl4", "debug_request", "{\"seq\":104,\"type\":\"request\",\"command\":\"stackTrace\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
+    let (ok4, f4, _) = ctl2.recv_multipart(2000)
+    let (_d4, m4, _) = jupyter_decode_wire(f4, g_d2_live_key)
+    let r4 = jzmtp_str_from_bytes(m4.content_raw)
+    // 5. continue to completion
+    let _s5 = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dl5", "debug_request", "{\"seq\":105,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
+    let (_ok5, _f5, _) = ctl2.recv_multipart(2000)
+    ctl2.close()
+    if ok4 and r4.contains("\"line\":3"):
+        g_d2_live_dap_ok = 1
+    0
 
 fn jup_d2_loop_dbg_cb(_ctx: i64, _ticks: i64):
     g_d2_loop_hits = g_d2_loop_hits + 1
@@ -298,6 +356,60 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     if not res_lp.ok or res_lp.exec_result != "10" or g_d2_loop_hits < 5 or g_sess_inproc_compile_count == 0:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4012 (-O{opt_level}): compiler-emitted loop checkpoints or in-process compile failed (ok={res_lp.ok}, res={res_lp.exec_result}, hits={g_d2_loop_hits}, inproc={g_sess_inproc_compile_count}, err={res_lp.error_message})")
+        return false
+
+    // ── #4018 DSP-004 / DEC-11 / ASY-001: List[Record] HTML table, Display auto-fallback, and async .await ─
+    let (eng_t1, res_t1) = session_engine_submit(k.engine, "type TableRow {\n    id: i64,\n    label: str,\n}\n[TableRow { id: 1, label: \"a<b\" }, TableRow { id: 2, label: \"c&d\" }]", true)
+    k.engine = eng_t1
+    if not res_t1.ok or not res_t1.exec_result.starts_with("\x1eMIME:") or not res_t1.exec_result.contains("<table><thead><tr><th>id</th><th>label</th></tr></thead><tbody>") or not res_t1.exec_result.contains("a&lt;b") or not res_t1.exec_result.contains("c&amp;d"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4018 DSP-004 (-O{opt_level}): List[Record] HTML table reflection failed (ok={res_t1.ok}, res={res_t1.exec_result}, err={res_t1.error_message})")
+        return false
+
+    let (eng_t2, res_t2) = session_engine_submit(k.engine, "type Meter {\n    val: i64,\n}\nimpl Display for Meter:\n    fn to_str() -> str:\n        f\"{self.val}m\"\nMeter { val: 7 }", true)
+    k.engine = eng_t2
+    if not res_t2.ok or res_t2.exec_result != "7m":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4018 DEC-11 (-O{opt_level}): Display auto-fallback failed (ok={res_t2.ok}, res={res_t2.exec_result}, err={res_t2.error_message})")
+        return false
+
+    let (eng_t3, res_t3) = session_engine_submit(k.engine, "async fn async_dbl(n: i64) -> i64:\n    n * 2", true)
+    k.engine = eng_t3
+    if not res_t3.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4018 ASY-001 (-O{opt_level}): async fn decl failed: " ++ res_t3.error_message)
+        return false
+    let (eng_t4, res_t4) = session_engine_submit(k.engine, "async_dbl(21).await", true)
+    k.engine = eng_t4
+    if not res_t4.ok or res_t4.exec_result != "42":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4018 ASY-001 (-O{opt_level}): top-level .await failed (ok={res_t4.ok}, res={res_t4.exec_result}, err={res_t4.error_message})")
+        return false
+
+    // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─
+    let live_cell = "let bp_a: i64 = 10\nlet bp_b: i64 = 20\nbp_a + bp_b"
+    let _sdl = ctl.send_multipart(jup_d2_make_req("sd2", "d12", "debug_request", "{\"seq\":12,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":" ++ jup_json_quote(live_cell) ++ "}}", key))
+    k = jup_d2_step(k, 3)
+    let (_odl, f_dl, _) = ctl.recv_multipart(1000)
+    let (_ddl, m_dl, _) = jupyter_decode_wire(f_dl, key)
+    let (_hdl, live_path) = jup_obj_get_str(m_dl.content, "sourcePath")
+    let _sbl = ctl.send_multipart(jup_d2_make_req("sd2", "d13", "debug_request", "{\"seq\":13,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(live_path) ++ "},\"breakpoints\":[{\"line\":2}]}}", key))
+    k = jup_d2_step(k, 3)
+    let (_obl, _f_bl, _) = ctl.recv_multipart(1000)
+    g_d2_live_ctl_port = k.cfg.control_port
+    g_d2_live_key = with_str_clone_ref(key)
+    g_d2_live_dap_ok = 0
+    let _sex = cli.send_multipart(jup_d2_make_req("sd2", "e_live", "execute_request", "{\"code\":" ++ jup_json_quote(live_cell) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    let dap_th = with_thread_spawn(jup_d2_live_dap_worker as *mut u8, 0 as *mut u8)
+    k = jup_d2_step(k, 2)
+    if dap_th >= 0:
+        let _jdap = with_thread_join(dap_th)
+    let (oex, f_ex, _) = cli.recv_multipart(2000)
+    let (_dex, m_ex, _) = jupyter_decode_wire(f_ex, key)
+    let (_hsex, ex_st) = jup_obj_get_str(m_ex.content, "status")
+    if not oex or ex_st != "ok" or g_d2_live_dap_ok != 1:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4017 (-O{opt_level}): live statement breakpoint park/step failed (oex={oex}, st={ex_st}, dap_ok={g_d2_live_dap_ok})")
         return false
 
     cli.close()

@@ -1091,6 +1091,14 @@ fn session_is_interrupt_pending() -> bool:
             return (*ctx).interrupt_requested_epoch == (*ctx).epoch and (*ctx).epoch > 0
     false
 
+fn session_rt_dbg_line_cb(line: i32):
+    if g_sess_dbg_poll_fn != 0:
+        unsafe:
+            let f: extern "C" fn(i64, i64) -> Unit = *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
+            f(g_sess_dbg_poll_ctx, -(line as i64))
+    if g_session_pending_interrupt != 0:
+        session_orc_checkpoint_poll_cb()
+
 fn session_orc_checkpoint_poll_cb():
     let ctx_addr = g_active_session_ctx
     if ctx_addr == 0: return
@@ -1448,8 +1456,34 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_fmt_buf_write_i64", f_fmt_bwi as u64)
     session = orc_session_register_approved_symbol(session, "with_fmt_buf_finish", f_fmt_bfin as u64)
     let f_str_catnm: extern "C" fn(*const str, i64) -> str = with_str_concat_n_move_first
+    let f_dbg_line: extern "C" fn(i32) -> Unit = session_rt_dbg_line_cb
+    let f_str_rep: extern "C" fn(&str, &str, &str) -> str = with_str_replace_ref
+    let f_fib_spawn: extern "C" fn(*const u8, *mut u8, *mut u8, i32, i32) -> i32 = with_fiber_spawn
+    let f_fib_await: extern "C" fn(i32) -> Unit = with_fiber_await
+    let f_fib_cawait: extern "C" fn(i32) -> Unit = with_fiber_cleanup_await
+    let f_fib_cancel: extern "C" fn(i32) -> i32 = with_fiber_cancel
+    let f_fib_iscanc: extern "C" fn() -> i32 = with_fiber_is_cancelled
+    let f_fib_setcr: extern "C" fn() -> Unit = with_fiber_set_cancelled_return
+    let f_fib_wascr: extern "C" fn(i32) -> i32 = with_fiber_was_cancelled_return
+    let f_fib_yield: extern "C" fn() -> Unit = with_fiber_yield
+    let f_fib_bfin: extern "C" fn() -> Unit = with_fiber_bootstrap_finish
+    let f_rt_creq: extern "C" fn() -> i32 = with_runtime_current_cancel_requested
+    let f_vec_ret: extern "C" fn(*mut u8, i64) -> Unit = with_vec_retain
     session = orc_session_register_approved_symbol(session, "with_str_concat_n", f_str_catn as u64)
     session = orc_session_register_approved_symbol(session, "with_str_concat_n_move_first", f_str_catnm as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dbg_line", f_dbg_line as u64)
+    session = orc_session_register_approved_symbol(session, "with_str_replace_ref", f_str_rep as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_spawn", f_fib_spawn as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_await", f_fib_await as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_cleanup_await", f_fib_cawait as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_cancel", f_fib_cancel as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_is_cancelled", f_fib_iscanc as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_set_cancelled_return", f_fib_setcr as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_was_cancelled_return", f_fib_wascr as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_yield", f_fib_yield as u64)
+    session = orc_session_register_approved_symbol(session, "with_fiber_bootstrap_finish", f_fib_bfin as u64)
+    session = orc_session_register_approved_symbol(session, "with_runtime_current_cancel_requested", f_rt_creq as u64)
+    session = orc_session_register_approved_symbol(session, "with_vec_retain", f_vec_ret as u64)
     let rt_syms = [
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
@@ -1554,7 +1588,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 57)
+    let tbl_ty = wl_array_type(i64_ty, 70)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1630,6 +1664,19 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 54, "with_panic", void_ty, [i64_ty, i64_ty, i64_ty, i64_ty, i32_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 55, "with_str_concat_n_move_first", void_ty, [i8p, i8p, i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 56, "with_str_eq_ref", i32_ty, [i8p, i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 57, "__with_sess_dbg_line", void_ty, [i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 58, "with_str_replace_ref", void_ty, [i8p, i8p, i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 59, "with_fiber_spawn", i32_ty, [i8p, i8p, i8p, i32_ty, i32_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 60, "with_fiber_await", void_ty, [i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 61, "with_fiber_cleanup_await", void_ty, [i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 62, "with_fiber_cancel", i32_ty, [i32_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 63, "with_fiber_is_cancelled", i32_ty, [], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 64, "with_fiber_set_cancelled_return", void_ty, [], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 65, "with_fiber_was_cancelled_return", i32_ty, [i32_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 66, "with_fiber_yield", void_ty, [], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 67, "with_fiber_bootstrap_finish", void_ty, [], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 68, "with_runtime_current_cancel_requested", i32_ty, [], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 69, "with_vec_retain", void_ty, [i8p, i64_ty], true)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1725,7 +1772,20 @@ fn session_win_populate_imports(set_addr: u64):
     let f_str_catn: extern "C" fn(*const str, i64) -> str = with_str_concat_n
     let f_str_catnm: extern "C" fn(*const str, i64) -> str = with_str_concat_n_move_first
     let f_str_eq: extern "C" fn(&str, &str) -> i32 = with_str_eq_ref
-    let addrs: [57]i64 = [
+    let f_dbg_line: extern "C" fn(i32) -> Unit = session_rt_dbg_line_cb
+    let f_str_rep: extern "C" fn(&str, &str, &str) -> str = with_str_replace_ref
+    let f_fib_spawn: extern "C" fn(*const u8, *mut u8, *mut u8, i32, i32) -> i32 = with_fiber_spawn
+    let f_fib_await: extern "C" fn(i32) -> Unit = with_fiber_await
+    let f_fib_cawait: extern "C" fn(i32) -> Unit = with_fiber_cleanup_await
+    let f_fib_cancel: extern "C" fn(i32) -> i32 = with_fiber_cancel
+    let f_fib_iscanc: extern "C" fn() -> i32 = with_fiber_is_cancelled
+    let f_fib_setcr: extern "C" fn() -> Unit = with_fiber_set_cancelled_return
+    let f_fib_wascr: extern "C" fn(i32) -> i32 = with_fiber_was_cancelled_return
+    let f_fib_yield: extern "C" fn() -> Unit = with_fiber_yield
+    let f_fib_bfin: extern "C" fn() -> Unit = with_fiber_bootstrap_finish
+    let f_rt_creq: extern "C" fn() -> i32 = with_runtime_current_cancel_requested
+    let f_vec_ret: extern "C" fn(*mut u8, i64) -> Unit = with_vec_retain
+    let addrs: [70]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1742,11 +1802,15 @@ fn session_win_populate_imports(set_addr: u64):
         f_fmt_bool as i64, f_fmt_f64 as i64, f_fmt_str as i64, f_str_cat as i64,
         f_fmt_bnew as i64, f_fmt_bws as i64, f_fmt_bwi as i64, f_fmt_bfin as i64,
         f_str_catn as i64, panic_cb as i64, f_str_catnm as i64, f_str_eq as i64,
+        f_dbg_line as i64, f_str_rep as i64,
+        f_fib_spawn as i64, f_fib_await as i64, f_fib_cawait as i64, f_fib_cancel as i64,
+        f_fib_iscanc as i64, f_fib_setcr as i64, f_fib_wascr as i64, f_fib_yield as i64,
+        f_fib_bfin as i64, f_rt_creq as i64, f_vec_ret as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 57:
+        while i < 70:
             setter(i, addrs[i])
             i = i + 1
 

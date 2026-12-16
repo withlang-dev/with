@@ -11790,7 +11790,7 @@ impl Codegen:
             // D285 (ASY-005): if we are inside a session EH cleanup landing pad,
             // end native EH before suspending to join tracked children while
             // keeping unwind_active = 1 so child joins can park/resume safely.
-            if mir_eh_pad_slot != 0 and mir_eh_pad_ty != 0 and not mir_eh_suspended_in_cleanup and target_spec_os() != "Windows":
+            if mir_eh_pad_slot != 0 and mir_eh_pad_owner_fn == current_function and mir_eh_pad_ty != 0 and not mir_eh_suspended_in_cleanup and target_spec_os() != "Windows":
                 let exn_pair = wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot)
                 let exn_ptr = wl_extract_value(builder, exn_pair, 0)
                 var end_fn = wl_get_named_function(llmod, "with_session_suspending_end_eh")
@@ -13918,7 +13918,7 @@ impl Codegen:
                 wl_build_call(builder, re_ty, re_fn, 0, 0)
                 wl_build_unreachable(builder)
             else:
-                let exn_val = if mir_eh_pad_slot != 0 and mir_eh_pad_ty != 0: wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot) else: mir_cur_eh_pad_val
+                let exn_val = if mir_eh_pad_slot != 0 and mir_eh_pad_owner_fn == current_function and mir_eh_pad_ty != 0: wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot) else: mir_cur_eh_pad_val
                 wl_build_resume(builder, exn_val)
             return true
 
@@ -13960,8 +13960,9 @@ impl Codegen:
                 wl_set_cleanup(lp, 1)
                 mir_cur_eh_pad_val = lp
                 mir_eh_pad_ty = lp_ty
-                if mir_eh_pad_slot == 0:
+                if mir_eh_pad_slot == 0 or mir_eh_pad_owner_fn != current_function:
                     mir_eh_pad_slot = create_entry_alloca(lp_ty)
+                    mir_eh_pad_owner_fn = current_function
                 wl_build_store(builder, lp, mir_eh_pad_slot)
         else if body.bb_is_cleanup[bb] != 0 and target_spec_os() == "Windows" and mir_cur_eh_pad_val != 0:
             prev_funclet = wl_set_active_funclet_pad(mir_cur_eh_pad_val)
@@ -14464,6 +14465,7 @@ impl Codegen:
 
         di_current_scope = saved_fn_scope
         mir_eh_pad_slot = 0
+        mir_eh_pad_owner_fn = 0
         mir_eh_pad_ty = 0
         mir_cur_eh_pad_val = 0
         mir_eh_suspended_in_cleanup = false

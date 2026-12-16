@@ -180,7 +180,27 @@ impl Present for i32:
     fn present() -> MimeBundle:
         mime_text(f"{self}")
 
+impl Present for u64:
+    fn present() -> MimeBundle:
+        mime_text(f"{self}")
+
+impl Present for u32:
+    fn present() -> MimeBundle:
+        mime_text(f"{self}")
+
+impl Present for isize:
+    fn present() -> MimeBundle:
+        mime_text(f"{self}")
+
+impl Present for usize:
+    fn present() -> MimeBundle:
+        mime_text(f"{self}")
+
 impl Present for f64:
+    fn present() -> MimeBundle:
+        mime_text(f"{self}")
+
+impl Present for f32:
     fn present() -> MimeBundle:
         mime_text(f"{self}")
 

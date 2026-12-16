@@ -533,7 +533,6 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
         let tr = ch.trim()
         let ln = chunk_lines[ci]
         ci = ci + 1
-        if tr.contains(".await"): has_await = true
         if tr.starts_with("use "):
             let is_c = tr.contains("c_import(")
             imports.push(ParsedTopImport { raw_text: with_str_clone_ref(ch), is_c_import: is_c, line: ln })
@@ -564,12 +563,14 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
         else if tr.starts_with("fn ") or tr.starts_with("pub fn ") or tr.starts_with("async fn "):
             fns.push(sess_parse_fn_header(ch, ln))
         else if tr.starts_with("let ") or tr.starts_with("var "):
+            if tr.contains(".await"): has_await = true
             let pl = sess_parse_top_let(ch, ln)
             if pl.name != "_":
                 lets.push(pl)
             stmts.push(with_str_clone_ref(ch))
             stmt_lines.push(ln)
         else:
+            if tr.contains(".await"): has_await = true
             stmts.push(with_str_clone_ref(ch))
             stmt_lines.push(ln)
 
@@ -1175,6 +1176,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     unit_src = unit_src ++ "extern fn __with_sess_stale_trap(dispatch_id: i64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_c_sym_addr(sym_id: i64) -> u64\n"
     unit_src = unit_src ++ "extern fn __with_sess_dispatch_bind(dispatch_id: i64, addr: u64)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_dbg_line(line: i32)\n"
 
     // Include active imports (published + new)
     let extra_objs = List[str].new()
@@ -1318,9 +1320,10 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             let st = st_raw.trim()
             let ln = parsed.stmt_lines[sti]
             let is_last_stmt = sti + 1 == parsed.stmts.len()
+            unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
             if is_last_stmt and sess_is_implicit_value_expr(st, eng.functions, parsed.fns):
                 let rw = sess_rewrite_stmt_line(st, cur_slots)
-                unit_src = unit_src ++ f"    let __with_cell_val = ({rw})\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ f\"{{__with_cell_val}}\")\n"
+                unit_src = unit_src ++ sess_emit_implicit_exec_result(st, rw, eng, parsed, cur_slots)
             else:
                 unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, cur_slots, parsed.lets, cand_slot_ids, cand_slot_types, sti)
             if st.starts_with("let ") or st.starts_with("var "):
@@ -1332,7 +1335,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                             cur_slots.push(SessionSlot {
                                 slot_id: cand_slot_ids[pli], name: with_str_clone_ref(pl.name), generation: 1,
                                 type_str: with_str_clone_ref(sty), type_version: 1,
-                                is_mut: pl.is_mut, is_copy: sess_type_is_copy(sty), is_view: false, is_task: false,
+                                is_mut: pl.is_mut, is_copy: sess_type_is_copy(sty), is_view: false, is_task: sty.starts_with("Task["),
                                 state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
                                 origin_exec_count: exec_cnt, origin_line: pl.line,
                                 moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
@@ -1936,6 +1939,157 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let rec = orc_reclaim_quiescent(session)
     session = rec.0
     SessionMatResult { session, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
+
+fn sess_type_has_impl(eng: &SessionEngine, parsed: &ParsedSubmission, trait_name: &str, type_name: &str) -> bool:
+    if type_name.len() == 0: return false
+    let pat = f"impl {trait_name} for {type_name}"
+    for t in &eng.types:
+        if t.active and t.kind == "impl" and t.source.contains(pat):
+            return true
+    for pt in &parsed.types:
+        if pt.kind == "impl" and pt.raw_text.contains(pat):
+            return true
+    false
+
+fn sess_extract_record_fields_from_src(src: &str) -> List[str]:
+    let fields = List[str].new()
+    let lb = src.find("{")
+    let rb = src.find("}")
+    if lb < 0 or rb <= lb: return fields
+    let body = src.slice(lb + 1, rb)
+    let lines = body.split("\n")
+    for ln in &lines:
+        let parts = ln.split(",")
+        for part in &parts:
+            let t = part.trim()
+            if t.len() == 0 or t.starts_with("//"): continue
+            let col = t.find(":")
+            if col > 0:
+                var fname = t.slice(0, col).trim()
+                if fname.starts_with("pub "): fname = fname.slice(4, fname.len()).trim()
+                if fname.len() > 0:
+                    fields.push(with_str_clone_ref(fname))
+    fields
+
+fn sess_extract_record_fields(eng: &SessionEngine, parsed: &ParsedSubmission, type_name: &str) -> List[str]:
+    if type_name.len() == 0: return []
+    for pt in &parsed.types:
+        if pt.kind == "type" and pt.name == type_name:
+            return sess_extract_record_fields_from_src(pt.raw_text)
+    for t in &eng.types:
+        if t.active and t.kind == "type" and t.name == type_name:
+            return sess_extract_record_fields_from_src(t.source)
+    []
+
+fn sess_infer_implicit_expr_type(st: &str, eng: &SessionEngine, parsed: &ParsedSubmission, cur_slots: &List[SessionSlot]) -> str:
+    let t = st.trim()
+    // 1. O(1) lookup for direct session local
+    for s in cur_slots:
+        if s.active and s.name == t:
+            return with_str_clone_ref(s.type_str)
+    // 2. O(1) lookup for direct function call returning a known type
+    let lp = t.find("(")
+    if lp > 0 and t.ends_with(")"):
+        let fname = t.slice(0, lp).trim()
+        for pf in &parsed.fns:
+            if pf.name == fname and pf.ret_type.len() > 0:
+                return with_str_clone_ref(pf.ret_type)
+        for ef in &eng.functions:
+            if ef.active and ef.name == fname and ef.ret_type.len() > 0:
+                return with_str_clone_ref(ef.ret_type)
+    // 3. Struct literal `TypeName { ... }`
+    let lb = t.find("{")
+    if lb > 0 and t.ends_with("}"):
+        let cand = t.slice(0, lb).trim()
+        if sess_extract_record_fields(eng, parsed, cand).len() > 0 or sess_type_has_impl(eng, parsed, "Present", cand) or sess_type_has_impl(eng, parsed, "Display", cand) or sess_type_has_impl(eng, parsed, "Debug", cand):
+            return with_str_clone_ref(cand)
+    // 4. List literal `[TypeName { ... }, ...]`
+    if t.starts_with("[") and t.ends_with("]"):
+        let inner = t.slice(1, t.len() - 1).trim()
+        let ilb = inner.find("{")
+        if ilb > 0:
+            let elem = inner.slice(0, ilb).trim()
+            if sess_extract_record_fields(eng, parsed, elem).len() > 0:
+                return f"List[{elem}]"
+    // 5. Fallback to Sema only when custom types/impls exist in the session
+    if eng.types.len() > 0 or parsed.types.len() > 0:
+        return sess_infer_slot_type_with_sema(eng, parsed, t)
+    ""
+
+fn sess_emit_implicit_exec_result(st: &str, rw: &str, eng: &SessionEngine, parsed: &ParsedSubmission, cur_slots: &List[SessionSlot]) -> str:
+    let expr_ty = sess_infer_implicit_expr_type(st, eng, parsed, cur_slots)
+    // Case 1 (DSP-001/002): explicit `impl Present for T` -> route through `.present()` -> MimeBundle JSON
+    if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Present", expr_ty):
+        var out = f"    let __with_cell_val = ({rw})\n"
+        out = out ++ "    let __with_cell_bundle = __with_cell_val.present()\n"
+        out = out ++ "    print(\"\\x1eWITH_EXEC_RESULT:\\x1eMIME:\" ++ mime_bundle_to_json(__with_cell_bundle))\n"
+        return out
+    // Case 2 (DSP-004): `List[Record]` automatic bounded 100-row HTML + plain-text table via record field reflection
+    if expr_ty.starts_with("List[") and expr_ty.ends_with("]"):
+        let elem_ty = expr_ty.slice(5, expr_ty.len() - 1).trim()
+        let fields = sess_extract_record_fields(eng, parsed, elem_ty)
+        if fields.len() > 0:
+            var hdr_plain = ""
+            var hdr_html = "<table><thead><tr>"
+            var fi: isize = 0
+            while fi < fields.len():
+                if fi > 0: hdr_plain = hdr_plain ++ " | "
+                hdr_plain = hdr_plain ++ fields[fi]
+                hdr_html = hdr_html ++ "<th>" ++ fields[fi] ++ "</th>"
+                fi = fi + 1
+            hdr_html = hdr_html ++ "</tr></thead><tbody>"
+            var out = f"    let __with_cell_val = ({rw})\n"
+            out = out ++ "    let __tbl_total = __with_cell_val.len()\n"
+            out = out ++ "    let __tbl_shown = if __tbl_total > 100: 100 else: __tbl_total\n"
+            out = out ++ f"    var __tbl_plain = \"{hdr_plain}\\n\"\n"
+            out = out ++ f"    var __tbl_html = \"{hdr_html}\"\n"
+            out = out ++ "    var __tbl_i: isize = 0\n"
+            out = out ++ "    while __tbl_i < __tbl_shown:\n"
+            out = out ++ "        let __tbl_row = &__with_cell_val[__tbl_i]\n"
+            out = out ++ "        __tbl_html = __tbl_html ++ \"<tr>\"\n"
+            fi = 0
+            while fi < fields.len():
+                let fnm = fields[fi]
+                if fi > 0:
+                    out = out ++ "        __tbl_plain = __tbl_plain ++ \" | \"\n"
+                out = out ++ f"        let __tbl_c_{fi} = f\"{{__tbl_row.{fnm}}}\"\n"
+                out = out ++ f"        __tbl_plain = __tbl_plain ++ __tbl_c_{fi}\n"
+                out = out ++ f"        __tbl_html = __tbl_html ++ \"<td>\" ++ __tbl_c_{fi}.replace(\"&\", \"&amp;\").replace(\"<\", \"&lt;\").replace(\">\", \"&gt;\") ++ \"</td>\"\n"
+                fi = fi + 1
+            out = out ++ "        __tbl_plain = __tbl_plain ++ \"\\n\"\n"
+            out = out ++ "        __tbl_html = __tbl_html ++ \"</tr>\"\n"
+            out = out ++ "        __tbl_i = __tbl_i + 1\n"
+            out = out ++ "    __tbl_html = __tbl_html ++ \"</tbody></table>\"\n"
+            out = out ++ "    if __tbl_total > __tbl_shown:\n"
+            out = out ++ "        __tbl_plain = __tbl_plain ++ f\"... ({__tbl_total - __tbl_shown} more rows; {__tbl_total} total rows)\\n\"\n"
+            out = out ++ "        __tbl_html = __tbl_html ++ f\"<p><em>Showing first {__tbl_shown} of {__tbl_total} rows (truncated).</em></p>\"\n"
+            out = out ++ "    let __tbl_pj = \"\\\"\" ++ __tbl_plain.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\n\", \"\\\\n\") ++ \"\\\"\"\n"
+            out = out ++ "    let __tbl_hj = \"\\\"\" ++ __tbl_html.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\n\", \"\\\\n\") ++ \"\\\"\"\n"
+            out = out ++ "    print(\"\\x1eWITH_EXEC_RESULT:\\x1eMIME:{\\\"text/plain\\\":\" ++ __tbl_pj ++ \",\\\"text/html\\\":\" ++ __tbl_hj ++ \"}\")\n"
+            return out
+    // Case 3 (DEC-11 / DSP-001): `Display` auto-fallback
+    if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Display", expr_ty):
+        return f"    let __with_cell_val = ({rw})\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __with_cell_val.to_str())\n"
+    // Case 4 (DEC-11 / DSP-001): `Debug` auto-fallback
+    if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Debug", expr_ty):
+        return f"    let __with_cell_val = ({rw})\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __with_cell_val.debug_str())\n"
+    // Case 5 (DSP-001): Single session record without Present/Display/Debug -> field reflection fallback
+    if expr_ty.len() > 0:
+        let fields = sess_extract_record_fields(eng, parsed, expr_ty)
+        if fields.len() > 0:
+            var out = f"    let __with_cell_val = ({rw})\n"
+            out = out ++ f"    var __rec_s = \"{expr_ty} {{ \"\n"
+            var fi: isize = 0
+            while fi < fields.len():
+                let fnm = fields[fi]
+                if fi > 0: out = out ++ "    __rec_s = __rec_s ++ \", \"\n"
+                out = out ++ f"    __rec_s = __rec_s ++ \"{fnm}: \" ++ f\"{{__with_cell_val.{fnm}}}\"\n"
+                fi = fi + 1
+            out = out ++ "    __rec_s = __rec_s ++ \" }\"\n"
+            out = out ++ "    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __rec_s)\n"
+            return out
+    // Case 6: Default scalar / built-in Display formatting
+    f"    let __with_cell_val = ({rw})\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ f\"{{__with_cell_val}}\")\n"
 
 fn sess_infer_slot_type_with_sema(eng: &SessionEngine, parsed: &ParsedSubmission, init_expr: &str) -> str:
     // Use real Sema type inference (D65: one owner per fact) for unannotated

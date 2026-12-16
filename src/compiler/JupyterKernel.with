@@ -129,6 +129,7 @@ var g_jup_dbg_parked: i32 = 0
 var g_jup_dbg_step_mode: i32 = 0
 var g_jup_dbg_stop_line: i32 = 1
 var g_jup_dbg_last_tick: i64 = 0
+var g_jup_dbg_active_path: str = ""
 
 // Dedicated OS thread running during cell execution to keep Heartbeat (hb_port),
 // Control (interrupt_request, debug_request, kernel_info_request), execution_ms
@@ -205,10 +206,24 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"variables\",\"body\":{{\"variables\":" ++ vars ++ "}}"
                             else if dcmd == "stackTrace":
                                 let ln = g_jup_dbg_stop_line
-                                let tick = g_jup_dbg_last_tick
-                                let fname = f"live-checkpoint (tick #{tick})"
-                                let frames = f"[{{\"id\":1,\"name\":" ++ jup_json_quote(fname) ++ f",\"line\":{ln},\"column\":1}}]"
+                                let spath = if g_jup_dbg_active_path.len() > 0: with_str_clone_ref(g_jup_dbg_active_path) else: "<cell>"
+                                let fname = f"cell_main (line {ln})"
+                                let frames = f"[{{\"id\":1,\"name\":" ++ jup_json_quote(fname) ++ ",\"source\":{\"path\":" ++ jup_json_quote(spath) ++ f"}},\"line\":{ln},\"column\":1}}]"
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stackTrace\",\"body\":{{\"stackFrames\":" ++ frames ++ ",\"totalFrames\":1}}"
+                            else if dcmd == "stepBack":
+                                let (dbg_b, bok, beid, berr) = jupyter_dbg_step_back((*kptr).dbg)
+                                (*kptr).dbg = dbg_b
+                                if bok:
+                                    dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stepBack\",\"body\":{{\"eventId\":{beid}}}}}"
+                                else:
+                                    dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":\"stepBack\",\"message\":" ++ jup_json_quote(berr) ++ ",\"body\":{}}"
+                            else if dcmd == "reverseContinue":
+                                let (dbg_r, rok, reid, rerr) = jupyter_dbg_reverse_continue((*kptr).dbg)
+                                (*kptr).dbg = dbg_r
+                                if rok:
+                                    dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"reverseContinue\",\"body\":{{\"eventId\":{reid}}}}}"
+                                else:
+                                    dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":\"reverseContinue\",\"message\":" ++ jup_json_quote(rerr) ++ ",\"body\":{}}"
                             else:
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"body\":{}}"
                         else:
@@ -219,8 +234,10 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         let dwire = jupyter_encode_wire([], dhdr, cparent, "{}", dap_reply, [], (*kptr).cfg.key)
                         let _de = (*kptr).control.send_to(ct_id, dwire)
 
-            // 3. Enforce execution_ms deadline (RUN-010) and interrupt_grace_ms UninterruptibleNativeCall (RUN-007)
+            // 3. Enforce execution_ms deadline, tasks ceiling (RUN-010), and interrupt_grace_ms UninterruptibleNativeCall (RUN-007)
             let now_ns = with_clock_nanos()
+            if (*kptr).jlim.tasks > 0 and (with_fiber_live_fibers() as i64) > (*kptr).jlim.tasks:
+                session_request_active_interrupt()
             if (*kptr).jlim.execution_ms > 0 and g_jup_dbg_parked == 0 and g_jup_exec_start_ns > 0:
                 let limit_ns = (*kptr).jlim.execution_ms * 1000000
                 if (now_ns - g_jup_exec_start_ns) >= limit_ns:
@@ -241,12 +258,22 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
 // Live mid-execution checkpoint callback (DBG-004, DBG-005): parks main thread
 // when a pause request, step mode, or active breakpoint matches, while Control
 // serves read-only DAP inspection and unparks on continue/step/interrupt.
-fn jup_dbg_live_poll_cb(ctx: i64, tick: i64):
+fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
     if ctx == 0: return
-    g_jup_dbg_last_tick = tick
-    let should_stop = g_jup_dbg_pause_req != 0 or g_jup_dbg_step_mode != 0
+    var hit_bp = false
+    var is_stmt_line = false
+    if line_or_tick < 0:
+        is_stmt_line = true
+        let stmt_line = (-line_or_tick) as i32
+        g_jup_dbg_stop_line = stmt_line
+        unsafe:
+            let kptr = ctx as *mut JupyterKernel
+            hit_bp = jupyter_dbg_has_breakpoint((*kptr).dbg, g_jup_dbg_active_path, stmt_line)
+    else:
+        g_jup_dbg_last_tick = line_or_tick
+    let should_stop = hit_bp or g_jup_dbg_pause_req != 0 or (is_stmt_line and g_jup_dbg_step_mode != 0)
     if not should_stop: return
-    let reason = if g_jup_dbg_pause_req != 0: "pause" else: "step"
+    let reason = if hit_bp: "breakpoint" else if g_jup_dbg_pause_req != 0: "pause" else: "step"
     g_jup_dbg_pause_req = 0
     g_jup_dbg_step_mode = 0
     g_jup_dbg_parked = 1
@@ -256,7 +283,7 @@ fn jup_dbg_live_poll_cb(ctx: i64, tick: i64):
         let dseq = (*kptr).msg_seq
         (*kptr).msg_seq = (*kptr).msg_seq + 1
         let dhdr = jup_next_header((*kptr).session_uuid, dseq, "debug_event")
-        let dev = "{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":" ++ jup_json_quote(reason) ++ ",\"threadId\":1,\"allThreadsStopped\":true}}"
+        let dev = "{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":" ++ jup_json_quote(reason) ++ f",\"threadId\":1,\"allThreadsStopped\":true,\"line\":{g_jup_dbg_stop_line}}}"
         let dtopic = "kernel." ++ (*kptr).session_uuid ++ ".debug_event"
         let dwire = jupyter_encode_wire([jzmtp_bytes_from_str(dtopic)], dhdr, g_jup_exec_parent, "{}", dev, [], (*kptr).cfg.key)
         (*kptr).iopub.publish(dwire)
@@ -538,10 +565,23 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     let ei_content = "{\"code\":" ++ jup_json_quote(code) ++ f",\"execution_count\":{next_cnt}}"
                     k = jup_pub_iopub(k, ei_topic, "execute_input", parent_str, ei_content)
 
-                // RUN-010: enforce jit_bytes ceiling before compiling new cell
+                // RUN-010: enforce jit_bytes, heap_bytes, runtime_bytes, compiler_bytes, and tasks ceilings before compiling
                 let cur_m = session_engine_metrics(k.engine)
+                let cur_mem = with_alloc_committed_bytes()
+                let cur_tasks = with_fiber_live_fibers() as i64
+                var limit_err = ""
                 if k.jlim.jit_bytes > 0 and cur_m.live_bytes > k.jlim.jit_bytes:
-                    let emsg = f"JIT memory ceiling exceeded ({cur_m.live_bytes} > {k.jlim.jit_bytes} bytes, RUN-010)"
+                    limit_err = jupyter_format_resource_limit("jit-bytes", cur_m.live_bytes, 0, k.jlim.jit_bytes)
+                else if k.jlim.heap_bytes > 0 and cur_mem > k.jlim.heap_bytes:
+                    limit_err = jupyter_format_resource_limit("heap-bytes", cur_mem, 0, k.jlim.heap_bytes)
+                else if k.jlim.runtime_bytes > 0 and cur_mem > k.jlim.runtime_bytes:
+                    limit_err = jupyter_format_resource_limit("runtime-bytes", cur_mem, 0, k.jlim.runtime_bytes)
+                else if k.jlim.compiler_bytes > 0 and cur_mem > k.jlim.compiler_bytes:
+                    limit_err = jupyter_format_resource_limit("compiler-bytes", cur_mem, 0, k.jlim.compiler_bytes)
+                else if k.jlim.tasks > 0 and cur_tasks > k.jlim.tasks:
+                    limit_err = jupyter_format_resource_limit("tasks", cur_tasks, 0, k.jlim.tasks)
+                if limit_err.len() > 0:
+                    let emsg = limit_err
                     if not silent:
                         let er_topic = "kernel." ++ k.session_uuid ++ ".error"
                         let er_content = "{\"ename\":\"ResourceLimitError\",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
@@ -562,7 +602,11 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 g_jup_dbg_pause_req = 0
                 g_jup_dbg_parked = 0
                 g_jup_dbg_step_mode = 0
+                g_jup_dbg_stop_line = 1
                 g_jup_dbg_last_tick = 0
+                let (dbg_d, dpath) = jupyter_dbg_dump_cell(k.dbg, code)
+                k.dbg = dbg_d
+                g_jup_dbg_active_path = with_str_clone_ref(dpath)
                 session_clear_pending_interrupt()
                 g_jup_exec_kernel_ptr = (&raw mut k) as i64
                 g_jup_exec_active = 1
@@ -668,7 +712,12 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 if res.ok:
                     if not silent and res.exec_result.len() > 0:
                         let er_topic = "kernel." ++ k.session_uuid ++ ".execute_result"
-                        let er_content = f"{{\"execution_count\":{res.exec_count},\"data\":{{\"text/plain\":" ++ jup_json_quote(res.exec_result) ++ "},\"metadata\":{}}"
+                        var er_data = ""
+                        if res.exec_result.starts_with("\x1eMIME:"):
+                            er_data = res.exec_result.slice(6, res.exec_result.len())
+                        else:
+                            er_data = "{\"text/plain\":" ++ jup_json_quote(res.exec_result) ++ "}"
+                        let er_content = f"{{\"execution_count\":{res.exec_count},\"data\":" ++ er_data ++ ",\"metadata\":{}}"
                         k = jup_pub_iopub(k, er_topic, "execute_result", parent_str, er_content)
                     let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{res.exec_count},\"user_expressions\":" ++ uexpr_json ++ ",\"payload\":[]}"
                     let seq = k.msg_seq
