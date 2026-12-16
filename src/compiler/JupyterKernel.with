@@ -114,6 +114,58 @@ fn jup_send_router_reply(mut router: JZmtpRouter, peer_id: &List[u8], key: &str,
     let _err = router.send_to(peer_id, wire)
     router
 
+var g_jup_stdin_parent: str = ""
+var g_jup_stdin_allow: bool = false
+
+fn jup_stdin_hook_cb(ctx: i64, out_buf: *mut u8, max_len: i64) -> i64:
+    if not g_jup_stdin_allow:
+        return -13
+    if ctx == 0 or max_len <= 0:
+        return -1
+    unsafe:
+        let kptr = ctx as *mut JupyterKernel
+        // Send input_request to active frontend identity over Stdin channel (JUP-013)
+        let seq = (*kptr).msg_seq
+        (*kptr).msg_seq = (*kptr).msg_seq + 1
+        let hdr = jup_next_header((*kptr).session_uuid, seq, "input_request")
+        let wire = jupyter_encode_wire([], hdr, g_jup_stdin_parent, "{}", "{\"prompt\":\"\",\"password\":false}", [], (*kptr).cfg.key)
+        let send_err = (*kptr).stdin.send_to((*kptr).active_stdin_identity, wire)
+        if send_err.len() > 0:
+            return -1
+        // Wait for matching input_reply on Stdin OR interrupt_request on Control (GATE-C-5)
+        var waits: i32 = 0
+        while waits < 6000:
+            let (ct_ok, ct_id, ct_frames, _ct_err) = (*kptr).control.recv_any(5)
+            if ct_ok:
+                let (cdok, cmsg, _cderr) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
+                if cdok and cmsg.header.msg_type == "interrupt_request":
+                    (*kptr).engine.exec_ctx.interrupt_requested_epoch = (*kptr).engine.exec_ctx.epoch
+                    let cparent = jzmtp_str_from_bytes(cmsg.header_raw)
+                    let iseq = (*kptr).msg_seq
+                    (*kptr).msg_seq = (*kptr).msg_seq + 1
+                    let ihdr = jup_next_header((*kptr).session_uuid, iseq, "interrupt_reply")
+                    let iwire = jupyter_encode_wire([], ihdr, cparent, "{}", "{\"status\":\"ok\"}", [], (*kptr).cfg.key)
+                    let _ie = (*kptr).control.send_to(ct_id, iwire)
+                    return -4
+            let (st_ok, st_id, st_frames, _st_err) = (*kptr).stdin.recv_any(5)
+            if st_ok:
+                let (sdok, smsg, _sderr) = jupyter_decode_wire(st_frames, (*kptr).cfg.key)
+                if not sdok:
+                    (*kptr).rejected_invalid_count = (*kptr).rejected_invalid_count + 1
+                else if not jzmtp_bytes_eq(st_id, (*kptr).active_stdin_identity):
+                    (*kptr).rejected_wrong_stdin_count = (*kptr).rejected_wrong_stdin_count + 1
+                else if smsg.header.msg_type == "input_reply":
+                    let (_vok, val) = jup_obj_get_str(smsg.content, "value")
+                    var n = val.len()
+                    if n > max_len: n = max_len
+                    var bi: i64 = 0
+                    while bi < n:
+                        *((out_buf as i64 + bi) as *mut u8) = val.byte_at(bi) as u8
+                        bi = bi + 1
+                    return n
+            waits = waits + 1
+    -4
+
 fn jup_kernel_info_content(debugger_enabled: bool) -> str:
     let feats = if debugger_enabled: "[\"debugger\"]" else: "[]"
     "{\"status\":\"ok\"" ++
@@ -346,7 +398,12 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     let ei_content = "{\"code\":" ++ jup_json_quote(code) ++ f",\"execution_count\":{next_cnt}}"
                     k = jup_pub_iopub(k, ei_topic, "execute_input", parent_str, ei_content)
 
+                g_jup_stdin_parent = with_str_clone_ref(parent_str)
+                g_jup_stdin_allow = allow_stdin
+                let stdin_cb: extern "C" fn(i64, *mut u8, i64) -> i64 = jup_stdin_hook_cb
+                session_set_stdin_hook(stdin_cb as i64, (&raw mut k) as i64)
                 let (eng2, res) = session_engine_submit(k.engine, code, store_history)
+                session_set_stdin_hook(0, 0)
                 k.engine = eng2
                 k.stdin_expected = false
                 if res.ok:
@@ -373,34 +430,59 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                                     if not first_ue: uout = uout ++ ","
                                     first_ue = false
                                     if ures.ok:
-                                        uout = uout ++ jup_json_quote(ue.key) ++ ":{\"status\":\"ok\",\"data\":{\"text/plain\":\"ok\"},\"metadata\":{}}"
+                                        let uval = if ures.exec_result.len() > 0: ures.exec_result else if ures.output.len() > 0: ures.output.trim() else: "ok"
+                                        uout = uout ++ jup_json_quote(ue.key) ++ ":{\"status\":\"ok\",\"data\":{\"text/plain\":" ++ jup_json_quote(uval) ++ "},\"metadata\":{}}"
                                     else:
                                         uout = uout ++ jup_json_quote(ue.key) ++ ":{\"status\":\"error\",\"ename\":" ++ jup_json_quote(ures.error_kind) ++ ",\"evalue\":" ++ jup_json_quote(ures.error_message) ++ ",\"traceback\":[]}"
                             uexpr_json = uout ++ "}"
 
+                if not silent and res.output.len() > 0:
+                    // Decode captured stdout through Utf8StreamDecoder (RUN-008, GATE-C-7)
+                    let out_bytes = jzmtp_bytes_from_str(res.output)
+                    let out_chunks1 = k.stdout_dec.push_bytes(out_bytes)
+                    let out_chunks2 = k.stdout_dec.finish_eof()
+                    var out_decoded = ""
+                    for oc in &out_chunks1: out_decoded = out_decoded ++ oc
+                    for oc in &out_chunks2: out_decoded = out_decoded ++ oc
+                    // Route \x1eWITH_DISPLAY_DATA: lines to IOPub display_data (DSP-001)
+                    let out_lines = out_decoded.split("\n")
+                    var plain_acc = ""
+                    for ol in &out_lines:
+                        if ol.starts_with("\x1eWITH_DISPLAY_DATA:"):
+                            if plain_acc.len() > 0:
+                                let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
+                                let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(plain_acc) ++ "}"
+                                k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
+                                plain_acc = ""
+                            let bundle_json = ol.slice(19, ol.len())
+                            let dd_topic = "kernel." ++ k.session_uuid ++ ".display_data"
+                            let dd_content = "{\"data\":" ++ bundle_json ++ ",\"metadata\":{}}"
+                            k = jup_pub_iopub(k, dd_topic, "display_data", parent_str, dd_content)
+                        else:
+                            if plain_acc.len() > 0: plain_acc = plain_acc ++ "\n"
+                            plain_acc = plain_acc ++ ol
+                    if plain_acc.len() > 0:
+                        let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
+                        let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(plain_acc) ++ "}"
+                        k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
+
+                if not silent and res.stderr_output.len() > 0:
+                    let err_bytes = jzmtp_bytes_from_str(res.stderr_output)
+                    let err_chunks1 = k.stderr_dec.push_bytes(err_bytes)
+                    let err_chunks2 = k.stderr_dec.finish_eof()
+                    var err_decoded = ""
+                    for ec in &err_chunks1: err_decoded = err_decoded ++ ec
+                    for ec in &err_chunks2: err_decoded = err_decoded ++ ec
+                    if err_decoded.len() > 0:
+                        let se_topic = "kernel." ++ k.session_uuid ++ ".stream"
+                        let se_content = "{\"name\":\"stderr\",\"text\":" ++ jup_json_quote(err_decoded) ++ "}"
+                        k = jup_pub_iopub(k, se_topic, "stream", parent_str, se_content)
+
                 if res.ok:
-                    if not silent and res.output.len() > 0:
-                        // Route \x1eWITH_DISPLAY_DATA: lines to IOPub display_data (DSP-001)
-                        let out_lines = res.output.split("\n")
-                        var plain_acc = ""
-                        for ol in &out_lines:
-                            if ol.starts_with("\x1eWITH_DISPLAY_DATA:"):
-                                if plain_acc.len() > 0:
-                                    let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
-                                    let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(plain_acc) ++ "}"
-                                    k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
-                                    plain_acc = ""
-                                let bundle_json = ol.slice(19, ol.len())
-                                let dd_topic = "kernel." ++ k.session_uuid ++ ".display_data"
-                                let dd_content = "{\"data\":" ++ bundle_json ++ ",\"metadata\":{}}"
-                                k = jup_pub_iopub(k, dd_topic, "display_data", parent_str, dd_content)
-                            else:
-                                if plain_acc.len() > 0: plain_acc = plain_acc ++ "\n"
-                                plain_acc = plain_acc ++ ol
-                        if plain_acc.len() > 0:
-                            let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
-                            let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(plain_acc) ++ "}"
-                            k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
+                    if not silent and res.exec_result.len() > 0:
+                        let er_topic = "kernel." ++ k.session_uuid ++ ".execute_result"
+                        let er_content = f"{{\"execution_count\":{res.exec_count},\"data\":{{\"text/plain\":" ++ jup_json_quote(res.exec_result) ++ "},\"metadata\":{}}"
+                        k = jup_pub_iopub(k, er_topic, "execute_result", parent_str, er_content)
                     let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{res.exec_count},\"user_expressions\":" ++ uexpr_json ++ ",\"payload\":[]}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1

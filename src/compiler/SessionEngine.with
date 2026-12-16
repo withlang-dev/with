@@ -154,6 +154,8 @@ type SessionSubmitResult {
     stale_callers: List[str],
     caught_unwind: bool,
     output: str,
+    stderr_output: str,
+    exec_result: str,
 }
 
 type SessionEngine {
@@ -865,7 +867,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             ok: false, submission_id: 0, exec_count: eng.execution_count,
             published_revision: eng.revision, error_kind: SESS_ERR_POISONED,
             error_message: "session is poisoned; restart kernel required",
-            stale_callers: [], caught_unwind: false, output: "",
+            stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
         }
         return (eng, res)
 
@@ -882,7 +884,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         let res = SessionSubmitResult {
             ok: true, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_NONE,
-            error_message: "", stale_callers: [], caught_unwind: false, output: "session reset",
+            error_message: "", stale_callers: [], caught_unwind: false, output: "session reset", stderr_output: "", exec_result: "",
         }
         return (eng, res)
     if trimmed.starts_with("%get"):
@@ -898,7 +900,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             ok: gr.0, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
             error_message: if gr.0: "" else: with_str_clone_ref(gr.1),
-            stale_callers: [], caught_unwind: false, output: gr.1,
+            stale_callers: [], caught_unwind: false, output: gr.1, stderr_output: "", exec_result: "",
         }
         return (eng, res)
 
@@ -914,7 +916,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         let res = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
         }
         return (eng, res)
 
@@ -935,7 +937,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                     let res = SessionSubmitResult {
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
                     }
                     return (eng, res)
             lj = lj + 1
@@ -966,7 +968,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 let res = SessionSubmitResult {
                     ok: false, submission_id: sub_id, exec_count: exec_cnt,
                     published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                    error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                    error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
                 }
                 return (eng, res)
             sti = sti + 1
@@ -989,7 +991,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                     let res = SessionSubmitResult {
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
                     }
                     return (eng, res)
             if old_s.is_mut and not pl.is_mut:
@@ -1004,7 +1006,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                     let res = SessionSubmitResult {
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
                     }
                     return (eng, res)
     // Check explicit moves of captured slots
@@ -1023,7 +1025,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 let res = SessionSubmitResult {
                     ok: false, submission_id: sub_id, exec_count: exec_cnt,
                     published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                    error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                    error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
                 }
                 return (eng, res)
         msti = msti + 1
@@ -1044,7 +1046,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                     let res = SessionSubmitResult {
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
                     }
                     return (eng, res)
 
@@ -1242,7 +1244,12 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         for st_raw in &parsed.stmts:
             let st = st_raw.trim()
             let ln = parsed.stmt_lines[sti]
-            unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, cur_slots, parsed.lets, cand_slot_ids, cand_slot_types, sti)
+            let is_last_stmt = sti + 1 == parsed.stmts.len()
+            if is_last_stmt and sess_is_implicit_value_expr(st, eng.functions, parsed.fns):
+                let rw = sess_rewrite_stmt_line(st, cur_slots)
+                unit_src = unit_src ++ f"    let __with_cell_val = ({rw})\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ f\"{{__with_cell_val}}\")\n"
+            else:
+                unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, cur_slots, parsed.lets, cand_slot_ids, cand_slot_types, sti)
             if st.starts_with("let ") or st.starts_with("var "):
                 var pli: isize = 0
                 for pl in &parsed.lets:
@@ -1303,7 +1310,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         let res = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "",
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
         }
         return (eng, res)
 
@@ -1443,6 +1450,10 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 session_rt_slot_set_state_cb(eng.slots[si].slot_id, SESS_SLOT_MOVED, parsed.stmt_lines[mv_i])
         mv_i = mv_i + 1
 
+    let raw_cap_out = runtime_read_file(eng.work_dir ++ "/" ++ cell_name ++ ".stdout.cap")
+    let raw_cap_err = runtime_read_file(eng.work_dir ++ "/" ++ cell_name ++ ".stderr.cap")
+    let (clean_out, exec_res_val) = sess_split_exec_result(raw_cap_out)
+
     // Classify runtime outcome
     if mat.caught != 0:
         let ek = if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
@@ -1459,7 +1470,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         let res = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
-            error_message: msg, stale_callers, caught_unwind: true, output: "",
+            error_message: msg, stale_callers, caught_unwind: true, output: clean_out, stderr_output: raw_cap_err, exec_result: exec_res_val,
         }
         return (eng, res)
 
@@ -1471,7 +1482,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     let res = SessionSubmitResult {
         ok: true, submission_id: sub_id, exec_count: exec_cnt,
         published_revision: eng.revision, error_kind: SESS_ERR_NONE,
-        error_message: "", stale_callers, caught_unwind: false, output: "",
+        error_message: "", stale_callers, caught_unwind: false, output: clean_out, stderr_output: raw_cap_err, exec_result: exec_res_val,
     }
     (eng, res)
 
@@ -1575,6 +1586,52 @@ fn sess_rewrite_stmt_line(line: &str, slots: &List[SessionSlot]) -> str:
             let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 3, tr.len()), slots)
             return f"__sess_set_{s.name}({rhs})"
     sess_rewrite_slot_reads_in_expr(tr, slots)
+
+fn sess_is_implicit_value_expr(st: &str, fns: &List[SessionFnDecl], cur_fns: &List[ParsedTopFn]) -> bool:
+    let tr = st.trim()
+    if tr.len() == 0 or tr.ends_with(";") or tr.contains("\n"): return false
+    if tr.starts_with("//") or tr.starts_with("let ") or tr.starts_with("var ") or tr.starts_with("fn ") or tr.starts_with("pub ") or tr.starts_with("type ") or tr.starts_with("enum ") or tr.starts_with("use ") or tr.starts_with("if ") or tr.starts_with("while ") or tr.starts_with("for ") or tr.starts_with("loop") or tr.starts_with("unsafe") or tr.starts_with("return") or tr.starts_with("break") or tr.starts_with("continue") or tr.starts_with("match ") or tr.starts_with("defer ") or tr.starts_with("with ") or tr.starts_with("print(") or tr.starts_with("eprint(") or tr.starts_with("display(") or tr.starts_with("panic(") or tr.starts_with("assert") or tr.starts_with("__with_") or tr.starts_with("with_"):
+        return false
+    if tr.contains(" = ") or tr.contains(" += ") or tr.contains(" -= ") or tr.contains(" *= ") or tr.contains(" /= "):
+        return false
+    // If it's a direct function call `name(...)`, only treat as value expression when declared return type is non-Unit
+    let lp = tr.find("(")
+    if lp > 0 and tr.ends_with(")"):
+        var all_ident = true
+        var i: isize = 0
+        while i < lp:
+            if not sess_is_ident_char(tr.byte_at(i)):
+                all_ident = false
+                break
+            i = i + 1
+        if all_ident:
+            let fname = tr.slice(0, lp)
+            for cf in cur_fns:
+                if cf.name == fname:
+                    return cf.ret_type.len() > 0 and cf.ret_type != "Unit"
+            for f in fns:
+                if f.active and f.name == fname:
+                    return f.ret_type.len() > 0 and f.ret_type != "Unit"
+            return false
+    true
+
+fn sess_split_exec_result(raw_out: &str) -> (str, str):
+    if not raw_out.contains("\x1eWITH_EXEC_RESULT:"):
+        return (with_str_clone_ref(raw_out), "")
+    let lines = raw_out.split("\n")
+    var kept = ""
+    var res_val = ""
+    var i: isize = 0
+    while i < lines.len():
+        let ln = lines[i]
+        if ln.starts_with("\x1eWITH_EXEC_RESULT:"):
+            res_val = ln.slice(18, ln.len())
+        else:
+            if kept.len() > 0: kept = kept ++ "\n"
+            kept = kept ++ ln
+        i = i + 1
+    if kept == "\n": kept = ""
+    (kept, res_val)
 
 fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64) -> str:
     // Check if this statement is a top-level `let`/`var` binding (excluding discard `let _ = ...`)
@@ -1680,10 +1737,15 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         g_sess_stale_triggered = 0
         g_sess_current_unit_id = wuid
         session_record_event(g_active_session_ctx, TT_EV_SUBMIT, wuid as i32)
+        let cap_out_w = work_dir ++ "/" ++ name ++ ".stdout.cap"
+        let cap_err_w = work_dir ++ "/" ++ name ++ ".stderr.cap"
+        let cap_rc_w = session_stdio_capture_begin(cap_out_w, cap_err_w)
         var caught: i32 = 0
         unsafe:
             let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
             caught = fn_ptr(g_active_session_ctx)
+        if cap_rc_w == 0:
+            let _ce_w = session_stdio_capture_end()
         if caught != 0:
             session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
             unsafe:
@@ -1770,10 +1832,15 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     g_sess_stale_triggered = 0
     g_sess_current_unit_id = uid1
     session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
+    let cap_out_p = work_dir ++ "/" ++ name ++ ".stdout.cap"
+    let cap_err_p = work_dir ++ "/" ++ name ++ ".stderr.cap"
+    let cap_rc_p = session_stdio_capture_begin(cap_out_p, cap_err_p)
     var caught: i32 = 0
     unsafe:
         let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
         caught = fn_ptr(g_active_session_ctx)
+    if cap_rc_p == 0:
+        let _ce_p = session_stdio_capture_end()
     if caught != 0:
         session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
     g_active_session_ctx = prev_ctx
