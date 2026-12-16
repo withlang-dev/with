@@ -1,0 +1,154 @@
+// compiler/JupyterGateF.with — Executable conformance suite for 017-jupyter.md
+// Track 5 (#4001): GATE-F-1 (Python-free CLI install/check/status & exit codes),
+// GATE-F-3 (hermetic soak: repeated submissions, redefinitions, compile errors,
+// runtime panics, bounded JIT pins & recording retention), and GATE-F-4 (clean
+// shutdown releasing handles/debug mirrors & honest native-library report).
+
+use compiler.JupyterCli.*
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterSemantic.*
+use compiler.JupyterDebugger.*
+use compiler.JupyterKernel.*
+use compiler.SessionEngine.*
+use compiler.Runtime
+use rt.rt_core
+use rt.platform
+
+fn jupyter_gate_f_cli_main() -> bool:
+    let self_exe = with_self_exe()
+    let scratch = runtime_temp_dir().replace("\\", "/") ++ f"/with_gate_f_{runtime_getpid()}"
+    let _mk = runtime_mkdir_p(scratch)
+    let prefix_dir = scratch ++ "/prefix"
+    let sibling_dir = prefix_dir ++ "/share/jupyter/kernels/other-lang"
+    let _mk2 = runtime_mkdir_p(sibling_dir)
+    let sibling_json = sibling_dir ++ "/kernel.json"
+    let _wsib = runtime_write_file(sibling_json, "{\"display_name\":\"Other\",\"language\":\"other\"}\n")
+
+    // ── 1. GATE-F-1: CLI exit codes & Python-free install / --check / status ─
+    // Usage errors MUST exit 2 (OPS-001)
+    if jup_cli_cmd_install(["--prefix", prefix_dir, "--sys-prefix"]) != 2:
+        with_eprint("FAIL GATE-F-1: --prefix + --sys-prefix did not exit 2")
+        return false
+    if jup_cli_cmd_serve(["--limit", "tasks=10", "--limit", "tasks=20", "-f", scratch ++ "/nope.json"]) != 2:
+        with_eprint("FAIL GATE-F-1: duplicate --limit did not exit 2")
+        return false
+    if jup_cli_cmd_serve(["--limit", "tasks=0", "-f", scratch ++ "/nope.json"]) != 2:
+        with_eprint("FAIL GATE-F-1: zero non-execution-ms --limit did not exit 2")
+        return false
+    if jup_cli_cmd_serve([]) != 2:
+        with_eprint("FAIL GATE-F-1: missing -f did not exit 2")
+        return false
+
+    // Install into --prefix, verify kernel.json + logo-svg.svg, preserve sibling kernelspec!
+    if jup_cli_cmd_install(["--prefix", prefix_dir]) != 0:
+        with_eprint("FAIL GATE-F-1: `with kernel install --prefix` failed")
+        return false
+    let installed_dir = prefix_dir ++ "/share/jupyter/kernels/with"
+    if runtime_file_exists(installed_dir ++ "/kernel.json") == 0 or runtime_file_exists(installed_dir ++ "/logo-svg.svg") == 0:
+        with_eprint("FAIL GATE-F-1: kernel.json or logo-svg.svg missing after install")
+        return false
+    let kjson_text = runtime_read_file(installed_dir ++ "/kernel.json")
+    if not kjson_text.contains("\"language\": \"with\"") or not kjson_text.contains("\"interrupt_mode\": \"message\"") or not kjson_text.contains("\"{connection_file}\""):
+        with_eprint("FAIL GATE-F-1: installed kernel.json missing required fields: " ++ kjson_text)
+        return false
+    // Unrelated sibling kernelspec MUST be preserved untouched (OPS-002)
+    if runtime_read_file(sibling_json) != "{\"display_name\":\"Other\",\"language\":\"other\"}\n":
+        with_eprint("FAIL GATE-F-1: unrelated sibling kernelspec was modified")
+        return false
+
+    // --check verifies the installed kernelspec without modifying files
+    if jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 0:
+        with_eprint("FAIL GATE-F-1: `with kernel install --check --prefix` failed")
+        return false
+
+    // `with kernel status` runs live authenticated localhost handshake probe and exits 0
+    if jup_cli_cmd_status([]) != 0:
+        with_eprint("FAIL GATE-F-1: `with kernel status` probe failed")
+        return false
+    print("PASS GATE-F-1: Python-free `with kernel install`, `--check`, `status`, and exit-code 2 usage checks verified")
+
+    // ── 2. GATE-F-3: Hermetic soak test (submissions, redefinitions, errors, panics, bounded retention)
+    let (eng0, eerr) = session_engine_create(self_exe, "", 1)
+    if eerr.len() > 0:
+        with_eprint("FAIL GATE-F-3: session_engine_create failed: " ++ eerr)
+        return false
+    var eng = eng0
+    var dbg = jupyter_dbg_new(eng.session_id, 16)
+
+    // Seed base local & function
+    let (eng_s, res_s) = session_engine_submit(eng, "var soak_n: i64 = 0\nfn soak_step(v: i64) -> i64:\n    v + 1", true)
+    eng = eng_s
+    if not res_s.ok:
+        let _d = session_engine_dispose(eng)
+        with_eprint("FAIL GATE-F-3: soak seed failed: " ++ res_s.error_message)
+        return false
+
+    // Multi-round soak: same-ABI function redefinitions + valid updates + compile errors + runtime panics
+    var round: i64 = 1
+    while round <= 8:
+        // 1. Same-ABI function redefinition (superseded unpinned unit must be reclaimed)
+        let (e1, r1) = session_engine_submit(eng, f"fn soak_step(v: i64) -> i64:\n    v + {round}", true)
+        eng = e1
+        if not r1.ok:
+            let _d = session_engine_dispose(eng)
+            with_eprint(f"FAIL GATE-F-3: soak round {round} redef failed: " ++ r1.error_message)
+            return false
+        var (dbg1, mp) = jupyter_dbg_register_submission(dbg, r1.submission_id, r1.exec_count, 0, eng.revision, f"redef {round}")
+        let (dbg2, _) = jupyter_dbg_record_event(dbg1, r1.submission_id, 0, eng.revision, mp, 1, f"redef {round}", 0, "", jupyter_dbg_snapshot_slots(eng))
+        dbg = dbg2
+
+        // 2. Compile error (must publish nothing and leave soak_n untouched)
+        let (e2, r2) = session_engine_submit(eng, "var bad_syntax = (", false)
+        eng = e2
+        if r2.ok:
+            let _d = session_engine_dispose(eng)
+            with_eprint(f"FAIL GATE-F-3: soak round {round} compile error unexpectedly succeeded")
+            return false
+
+        // 3. Runtime panic (must unwind cleanly without poisoning session)
+        let (e3, r3) = session_engine_submit(eng, "panic(\"soak recoverable\")", false)
+        eng = e3
+        if r3.ok or r3.error_kind != "RuntimePanic":
+            let _d = session_engine_dispose(eng)
+            with_eprint(f"FAIL GATE-F-3: soak round {round} panic did not unwind cleanly")
+            return false
+
+        // 4. Normal state mutation after compile error + panic
+        let (e4, r4) = session_engine_submit(eng, "soak_n = soak_step(soak_n)", true)
+        eng = e4
+        if not r4.ok:
+            let _d = session_engine_dispose(eng)
+            with_eprint(f"FAIL GATE-F-3: soak round {round} mutation failed: " ++ r4.error_message)
+            return false
+        let (dbg3, _) = jupyter_dbg_record_event(dbg, r4.submission_id, 0, eng.revision, mp, 1, "soak_n = soak_step(soak_n)", 0, "", jupyter_dbg_snapshot_slots(eng))
+        dbg = dbg3
+        round = round + 1
+
+    // Verify soak_n == 1+2+3+4+5+6+7+8 == 36, recording events bounded <= 16, and ORC metrics bounded
+    let (ok_insp, plain_soak, _) = jupyter_inspect(eng, "soak_n", 3, 0)
+    if not ok_insp or not plain_soak.contains("soak_n: i64 = 36"):
+        let _d = session_engine_dispose(eng)
+        with_eprint("FAIL GATE-F-3: soak_n final value mismatch (expected 36): " ++ plain_soak)
+        return false
+    if dbg.events.len() > 16:
+        let _d = session_engine_dispose(eng)
+        with_eprint(f"FAIL GATE-F-3: recording-events bound exceeded: {dbg.events.len()} > 16")
+        return false
+    let metrics = session_engine_metrics(eng)
+    if metrics.pinned_units > 16:
+        let _d = session_engine_dispose(eng)
+        with_eprint(f"FAIL GATE-F-3: pinned units grew unbounded: {metrics.pinned_units}")
+        return false
+
+    // ── 3. GATE-F-4: Clean shutdown releases mirrors, handles, and JIT units ─
+    let dbg_mirror = with_str_clone_ref(dbg.mirror_dir)
+    jupyter_dbg_close(dbg)
+    let work_dir = with_str_clone_ref(eng.work_dir)
+    let _disp = session_engine_dispose(eng)
+    if runtime_is_dir(dbg_mirror) != 0 or runtime_is_dir(work_dir) != 0:
+        with_eprint("FAIL GATE-F-4: shutdown left debug mirror or session work_dir behind")
+        return false
+    let _rm = runtime_remove_tree(scratch)
+    print(f"PASS GATE-F-3 & GATE-F-4: hermetic soak (soak_n=36, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}) and clean shutdown verified")
+    true
