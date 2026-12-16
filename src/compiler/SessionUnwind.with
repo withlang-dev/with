@@ -1056,9 +1056,13 @@ var g_orc_cell_interrupt_at: i32 = 0
 fn session_orc_trace_cb(digit: i64):
     g_orc_cell_trace = g_orc_cell_trace * 10 + digit
 
-fn session_orc_panic_ref_cb(msg_ptr: i64, msg_len: i64, file_ptr: i64, file_len: i64, line: i32):
-    if msg_ptr == -1 and msg_len == -1 and file_ptr == -1 and file_len == -1 and line == -1: return
+fn session_orc_panic_ref_cb(msg: &str, file: &str, line: i32):
     let ctx_addr = g_active_session_ctx
+    if msg.len() > 0:
+        if file.len() > 0 and line > 0:
+            with_eprint(f"panic at {file}:{line}: {msg}")
+        else:
+            with_eprint("panic: " ++ msg)
     session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
     session_jit_raise_panic(ctx_addr)
 
@@ -1097,13 +1101,15 @@ var g_sess_dbg_depth: i32 = 0
 var g_sess_dbg_stack_fns: [64]i32 = [0; 64]
 var g_sess_dbg_stack_lines: [64]i32 = [0; 64]
 
-// Active in-function local scalar/bool slots (DBG-006, DBG-007, GATE-D-5)
+// Active in-function local scalar/bool/str/opaque slots (DBG-006, DBG-007, GATE-D-5)
 var g_sess_dbg_local_count: i32 = 0
 var g_sess_dbg_local_depth: [64]i32 = [0; 64]
 var g_sess_dbg_local_name_buf: [2048]u8 = [0u8; 2048]
 var g_sess_dbg_local_name_len: [64]i32 = [0; 64]
 var g_sess_dbg_local_kind: [64]i32 = [0; 64]
 var g_sess_dbg_local_val: [64]i64 = [0; 64]
+var g_sess_dbg_local_str_buf: [4096]u8 = [0u8; 4096]
+var g_sess_dbg_local_str_len: [64]i32 = [0; 64]
 
 fn session_rt_dbg_slot_name_eq(slot: i32, name: &str) -> bool:
     let sl: i64 = g_sess_dbg_local_name_len[slot] as i64
@@ -1138,6 +1144,43 @@ fn session_rt_dbg_local_i64_cb(name: &str, kind: i32, val: i64):
         g_sess_dbg_local_name_len[idx] = nl as i32
         g_sess_dbg_local_kind[idx] = kind
         g_sess_dbg_local_val[idx] = val
+        g_sess_dbg_local_str_len[idx] = 0
+        g_sess_dbg_local_count = idx + 1
+
+fn session_rt_dbg_local_str_cb(name: &str, kind: i32, val: &str):
+    if name.len() == 0: return
+    let d = g_sess_dbg_depth
+    let vl = if val.len() > 64: 64 else: val.len()
+    var i: i32 = 0
+    while i < g_sess_dbg_local_count:
+        if g_sess_dbg_local_depth[i] == d and session_rt_dbg_slot_name_eq(i, name):
+            g_sess_dbg_local_kind[i] = kind
+            g_sess_dbg_local_str_len[i] = vl as i32
+            let sbase = i * 64
+            var vi: i64 = 0
+            while vi < vl:
+                g_sess_dbg_local_str_buf[sbase + (vi as i32)] = val.byte_at(vi) as u8
+                vi = vi + 1
+            return
+        i = i + 1
+    if g_sess_dbg_local_count < 64:
+        let idx = g_sess_dbg_local_count
+        let nl = if name.len() > 32: 32 else: name.len()
+        let base = idx * 32
+        var bi: i64 = 0
+        while bi < nl:
+            g_sess_dbg_local_name_buf[base + (bi as i32)] = name.byte_at(bi) as u8
+            bi = bi + 1
+        let sbase = idx * 64
+        var vi: i64 = 0
+        while vi < vl:
+            g_sess_dbg_local_str_buf[sbase + (vi as i32)] = val.byte_at(vi) as u8
+            vi = vi + 1
+        g_sess_dbg_local_depth[idx] = d
+        g_sess_dbg_local_name_len[idx] = nl as i32
+        g_sess_dbg_local_kind[idx] = kind
+        g_sess_dbg_local_val[idx] = 0
+        g_sess_dbg_local_str_len[idx] = vl as i32
         g_sess_dbg_local_count = idx + 1
 
 fn session_rt_dbg_enter_cb(fn_id: i32, line: i32):
@@ -1165,6 +1208,14 @@ fn session_rt_dbg_leave_cb():
                     bi = bi + 1
                 g_sess_dbg_local_kind[keep] = g_sess_dbg_local_kind[i]
                 g_sess_dbg_local_val[keep] = g_sess_dbg_local_val[i]
+                let sl = g_sess_dbg_local_str_len[i]
+                g_sess_dbg_local_str_len[keep] = sl
+                let ssb = i * 64
+                let dsb = keep * 64
+                var vi: i32 = 0
+                while vi < sl:
+                    g_sess_dbg_local_str_buf[dsb + vi] = g_sess_dbg_local_str_buf[ssb + vi]
+                    vi = vi + 1
             keep = keep + 1
         i = i + 1
     g_sess_dbg_local_count = keep
@@ -1189,6 +1240,14 @@ pub fn session_dbg_local_kind(idx: i32) -> i32:
 pub fn session_dbg_local_val(idx: i32) -> i64:
     if idx < 0 or idx >= g_sess_dbg_local_count: return 0
     g_sess_dbg_local_val[idx]
+
+pub fn session_dbg_local_str_val(idx: i32) -> str:
+    if idx < 0 or idx >= g_sess_dbg_local_count: return ""
+    let sl = g_sess_dbg_local_str_len[idx]
+    if sl <= 0: return ""
+    let base = idx * 64
+    let p = (&raw const g_sess_dbg_local_str_buf[base]) as *const u8
+    with_str_from_bytes(p, sl as i64)
 
 fn session_rt_dbg_line_cb(line: i32):
     let d = g_sess_dbg_depth
@@ -1287,7 +1346,7 @@ fn session_orc_read_line_stdin_cb() -> str:
         let cb: extern "C" fn(i64, *mut u8, i64) -> i64 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8, i64) -> i64)
         let n = cb(g_sess_stdin_hook_ctx, (&raw mut buf) as *mut [4096]u8 as *mut u8, 4095)
         if n == -4 or n == -13:
-            session_orc_panic_ref_cb(0, 0, 0, 0, 0)
+            session_orc_panic_ref_cb("", "", 0)
             return ""
         if n <= 0:
             return ""
@@ -1300,7 +1359,7 @@ fn session_orc_read_line_bytes_stdin_out_cb(out_vec: *mut u8) -> i32:
         let cb: extern "C" fn(i64, *mut u8, i64) -> i64 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8, i64) -> i64)
         let n = cb(g_sess_stdin_hook_ctx, (&raw mut buf) as *mut [4096]u8 as *mut u8, 4095)
         if n == -4:
-            session_orc_panic_ref_cb(0, 0, 0, 0, 0)
+            session_orc_panic_ref_cb("", "", 0)
             return -4
         if n == -13:
             return -13
@@ -1437,13 +1496,13 @@ fn session_stdio_capture_end() -> i32:
     g_su_cap_active = 0
     0
 
-fn session_orc_std_panic_cb(msg_ptr: i64, msg_len: i64, loc_ptr: i64, loc_len: i64):
-    session_orc_panic_ref_cb(msg_ptr, msg_len, loc_ptr, loc_len, 0)
+fn session_orc_std_panic_cb(msg: &str, loc: &str):
+    session_orc_panic_ref_cb(msg, loc, 0)
 
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session_resolve_unwind_syms()
-    let panic_cb: extern "C" fn(i64, i64, i64, i64, i32) -> Unit = session_orc_panic_ref_cb
-    let std_panic_cb: extern "C" fn(i64, i64, i64, i64) -> Unit = session_orc_std_panic_cb
+    let panic_cb: extern "C" fn(&str, &str, i32) -> Unit = session_orc_panic_ref_cb
+    let std_panic_cb: extern "C" fn(&str, &str) -> Unit = session_orc_std_panic_cb
     let poll_cb: extern "C" fn() -> Unit = session_orc_checkpoint_poll_cb
     let end_cb: extern "C" fn(i64) -> Unit = session_orc_suspending_end_cb
     let reenter_cb: extern "C" fn() -> Unit = session_orc_suspending_reenter_cb
@@ -1581,6 +1640,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_dbg_ent: extern "C" fn(i32, i32) -> Unit = session_rt_dbg_enter_cb
     let f_dbg_lv: extern "C" fn() -> Unit = session_rt_dbg_leave_cb
     let f_dbg_loc: extern "C" fn(&str, i32, i64) -> Unit = session_rt_dbg_local_i64_cb
+    let f_dbg_locs: extern "C" fn(&str, i32, &str) -> Unit = session_rt_dbg_local_str_cb
     let f_i64_str: extern "C" fn(i64) -> str = with_i64_to_str
     let f_hm_newk: extern "C" fn(i64, i64, i64, MapKeyHashFn, MapKeyEqFn) -> *mut u8 = with_hashmap_new_keyed
     let f_hm_getp: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_hashmap_get_ptr
@@ -1629,15 +1689,30 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_hashmap_remove_slot", f_hm_rs as u64)
     session = orc_session_register_approved_symbol(session, "with_hashmap_len", f_hm_len as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_i64", f_dbg_loc as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_str", f_dbg_locs as u64)
     let rt_syms = [
-        "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
+        "with_alloc_zeroed", "with_alloc_aligned", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
-        "with_write", "with_ewrite", "with_str_concat", "with_str_concat_ref", "with_str_concat_n", "with_str_clone",
-        "with_str_retain", "with_str_from_bytes", "with_str_from_vec_u8", "with_vec_append_bytes", "with_fs_read_bytes_out",
-        "with_i64_to_str", "with_vec_grow", "with_panic_bounds", "with_exit",
-        "with_fmt_buf_new", "with_fmt_buf_write_str_ref", "with_fmt_buf_write_i64", "with_fmt_buf_finish",
+        "memcpy", "memmove", "memset", "memcmp", "bzero",
+        "with_write", "with_ewrite",
+        "with_str_concat", "with_str_concat_ref", "with_str_concat_n", "with_str_clone", "with_str_clone_ref",
+        "with_str_free", "with_str_retain", "with_str_from_bytes", "with_str_from_vec_u8",
+        "with_str_own_view", "with_str_index_of_ref", "with_str_cmp_ref", "with_str_starts_with_ref",
+        "with_str_slice_ref", "with_str_contains_ref", "with_str_to_upper_ref", "with_str_to_lower_ref",
+        "with_vec_append_bytes", "with_vec_grow", "with_vec_make_unique_bits", "with_vec_remove_es",
+        "with_fs_read_bytes_out", "with_fs_remove_tree", "with_fs_mkdir_p", "with_fs_file_exists",
+        "with_i64_to_str", "with_panic_bounds", "with_exit",
+        "with_fmt_buf_new", "with_fmt_buf_write_str_ref", "with_fmt_buf_write_str_spec_ref",
+        "with_fmt_buf_write_i64", "with_fmt_buf_finish", "with_fmt_str_debug_ref",
+        "with_clock_nanos", "with_nanosleep", "with_getpid", "with_getenv_bytes_out", "with_setenv_str", "with_sysinfo_os",
+        "with_exec_wait", "with_exec_try_wait", "with_exec_child_maxrss", "with_exec_argv_capture_spawn", "with_exec_argv_capture_cwd",
+        "with_net_tcp_listen", "with_net_send_bytes", "with_net_close",
+        "with_slotmap_new", "with_slotmap_free", "with_slotmap_len", "with_slotmap_insert_out", "with_slotmap_value_ptr_at",
+        "with_channel_create", "with_channel_send", "with_channel_recv", "with_channel_close",
+        "with_channel_release_sender", "with_channel_release_receiver",
         "with_fiber_spawn", "with_fiber_await", "with_fiber_cleanup_await", "with_fiber_yield",
-        "with_fiber_cancel", "with_fiber_is_cancelled", "with_fiber_set_cancelled_return",
+        "with_fiber_cancel", "with_fiber_detach_cancel", "with_fiber_wait_cancelled",
+        "with_fiber_is_cancelled", "with_fiber_set_cancelled_return",
         "with_fiber_was_cancelled_return", "with_fiber_live_fibers", "with_fiber_bootstrap_finish",
     ]
     for s in &rt_syms:
@@ -1733,7 +1808,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 88)
+    let tbl_ty = wl_array_type(i64_ty, 89)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1840,6 +1915,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 85, "with_hashmap_remove_slot", void_ty, [i8p, i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 86, "with_hashmap_len", i64_ty, [i8p], false)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 87, "__with_sess_dbg_local_i64", void_ty, [i8p, i32_ty, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 88, "__with_sess_dbg_local_str", void_ty, [i8p, i32_ty, i8p], true)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1879,7 +1955,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     em
 
 fn session_win_populate_imports(set_addr: u64):
-    let panic_cb: extern "C" fn(i64, i64, i64, i64, i32) -> Unit = session_orc_panic_ref_cb
+    let panic_cb: extern "C" fn(&str, &str, i32) -> Unit = session_orc_panic_ref_cb
     let poll_cb: extern "C" fn() -> Unit = session_orc_checkpoint_poll_cb
     let end_cb: extern "C" fn(i64) -> Unit = session_orc_suspending_end_cb
     let reenter_cb: extern "C" fn() -> Unit = session_orc_suspending_reenter_cb
@@ -1951,6 +2027,7 @@ fn session_win_populate_imports(set_addr: u64):
     let f_dbg_ent: extern "C" fn(i32, i32) -> Unit = session_rt_dbg_enter_cb
     let f_dbg_lv: extern "C" fn() -> Unit = session_rt_dbg_leave_cb
     let f_dbg_loc: extern "C" fn(&str, i32, i64) -> Unit = session_rt_dbg_local_i64_cb
+    let f_dbg_locs: extern "C" fn(&str, i32, &str) -> Unit = session_rt_dbg_local_str_cb
     let f_i64_str: extern "C" fn(i64) -> str = with_i64_to_str
     let f_hm_newk: extern "C" fn(i64, i64, i64, MapKeyHashFn, MapKeyEqFn) -> *mut u8 = with_hashmap_new_keyed
     let f_hm_getp: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_hashmap_get_ptr
@@ -1966,7 +2043,7 @@ fn session_win_populate_imports(set_addr: u64):
     let f_hm_se: extern "C" fn(*mut u8, i64) -> i64 = with_hashmap_slot_entry
     let f_hm_rs: extern "C" fn(*mut u8, i64) -> Unit = with_hashmap_remove_slot
     let f_hm_len: extern "C" fn(*mut u8) -> i64 = with_hashmap_len
-    let addrs: [88]i64 = [
+    let addrs: [89]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1991,12 +2068,12 @@ fn session_win_populate_imports(set_addr: u64):
         f_i64_str as i64, f_hm_newk as i64, f_hm_getp as i64, f_hm_occ as i64,
         f_hm_insne as i64, f_hm_cap as i64, f_hm_kp as i64, f_hm_vp as i64,
         f_hm_free as i64, f_hm_rel as i64, f_hm_fe as i64, f_hm_fs as i64,
-        f_hm_se as i64, f_hm_rs as i64, f_hm_len as i64, f_dbg_loc as i64,
+        f_hm_se as i64, f_hm_rs as i64, f_hm_len as i64, f_dbg_loc as i64, f_dbg_locs as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 88:
+        while i < 89:
             setter(i, addrs[i])
             i = i + 1
 

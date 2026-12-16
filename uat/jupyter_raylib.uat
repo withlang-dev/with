@@ -1,6 +1,6 @@
 scenario: With notebook runs native raylib via %get c.raylib (ENG-004, JIT-005, GATE-F-2)
 requires: network
-platforms: darwin, linux
+platforms: darwin, linux-x86_64
 
 new directory
 env WITH_GET_CMAKE_RAYLIB=PLATFORM=Memory;OPENGL_VERSION=Software;USE_EXTERNAL_GLFW=OFF

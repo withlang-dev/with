@@ -5657,7 +5657,7 @@ fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet:
                 return 1
             if quiet:
                 let selector = if test_name.len() > 0: test_name ++ "" else: "*"
-                with_println_str("pass " ++ selector ++ " [native=ok orc=ok path=in-process-orc]")
+                with_println_str("pass " ++ selector)
             return 0
         let sess_dir = test_capture_dir(target, "orc-session")
         let _mk = with_fs_mkdir_p(sess_dir)
@@ -5689,7 +5689,7 @@ fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet:
             return 1
         if quiet:
             let selector = if test_name.len() > 0: test_name ++ "" else: "*"
-            with_println_str("pass " ++ selector ++ " [native=ok orc=ok path=session-unwind]")
+            with_println_str("pass " ++ selector)
         return 0
     if cli_has_flag(with_arg_count(), "--agreement"):
         let header = parse_test_directives_for_target(target)

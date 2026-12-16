@@ -4955,7 +4955,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     behavior_tests = behavior_tests.arg("compiler=" ++ release_compiler_bin("with"))
     behavior_tests = behavior_tests.dep("build")
     out = out.add_target(behavior_tests)
-    for name in ["evaluator-agreement", "object-pairs", "object-pairs-full"]:
+    for name in ["evaluator-agreement", "object-pairs", "object-pairs-full", "orc-agreement-full"]:
         let dir = "out/" ++ name
         var foundation = test_lane(.Action, name, "").output(dir).timeout(7200000)
         foundation.action = run_foundation_action
@@ -4963,6 +4963,8 @@ pub fn build(ctx: BuildCtx) -> Build:
         foundation = foundation.write_scope(dir)
         if name == "evaluator-agreement":
             foundation = foundation.input("test/foundations/agreement.tsv").arg("--agreement").arg("test/behavior")
+        else if name == "orc-agreement-full":
+            foundation = foundation.arg("--orc-agreement").arg("test/behavior")
         else:
             foundation = foundation.arg("--object-pairs")
             if name == "object-pairs-full":
@@ -5737,7 +5739,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("behavior-tests")
     tests = tests.dep("object-pairs")
     tests = tests.dep("evaluator-agreement")
-    if test_full: tests = tests.dep("object-pairs-full")
+    if test_full:
+        tests = tests.dep("object-pairs-full")
+        tests = tests.dep("orc-agreement-full")
     tests = tests.dep("native-compile-error-tests")
     tests = tests.dep("internals-tests")
     tests = tests.dep("runtime-tests")

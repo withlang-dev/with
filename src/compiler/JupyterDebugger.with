@@ -44,6 +44,7 @@ type JupSlotSnap {
     generation: i64,
     has_scalar: bool,
     scalar_i64: i64,
+    str_val: str,
     origin_submission_id: i64,
     moved_submission_id: i64,
     moved_line: i32,
@@ -218,25 +219,30 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
             generation: slot.generation,
             has_scalar: has_sc,
             scalar_i64: sc_val,
+            str_val: "",
             origin_submission_id: slot.origin_submission_id,
             moved_submission_id: slot.moved_submission_id,
             moved_line: slot.moved_line,
             storage_addr: slot.storage_addr,
         })
-    // DBG-006 / DBG-007: include active in-function scalar/bool locals from current frame
+    // DBG-006 / DBG-007: include active in-function scalar/bool/str/opaque locals from current frame
     let lcount = session_dbg_local_count()
     var li: i32 = 0
     while li < lcount:
         let lname = session_dbg_local_name(li)
         if lname.len() > 0:
             let lkind = session_dbg_local_kind(li)
+            let is_sc = lkind == 1 or lkind == 2
+            let lsv = if lkind == 3 or lkind == 4: session_dbg_local_str_val(li) else: ""
+            let lty = if lkind == 2: "bool" else if lkind == 3: "str" else if lkind == 4: "local" else: "i64"
             snaps.push(JupSlotSnap {
                 name: lname,
-                type_str: if lkind == 2: "bool" else: "i64",
+                type_str: lty,
                 state: 1,
                 generation: 1,
-                has_scalar: true,
-                scalar_i64: session_dbg_local_val(li),
+                has_scalar: is_sc,
+                scalar_i64: if is_sc: session_dbg_local_val(li) else: 0,
+                str_val: lsv,
                 origin_submission_id: 0,
                 moved_submission_id: 0,
                 moved_line: 0,
@@ -255,6 +261,7 @@ fn jup_dbg_clone_snaps(snaps: &List[JupSlotSnap]) -> List[JupSlotSnap]:
             generation: s.generation,
             has_scalar: s.has_scalar,
             scalar_i64: s.scalar_i64,
+            str_val: with_str_clone_ref(s.str_val),
             origin_submission_id: s.origin_submission_id,
             moved_submission_id: s.moved_submission_id,
             moved_line: s.moved_line,
@@ -421,6 +428,7 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     let resume_ver = dbg.events[idx].code_version
     let resume_path = with_str_clone_ref(dbg.events[idx].source_path)
     let resume_line = dbg.events[idx].line
+    let resume_depth = dbg.events[idx].call_depth
     let resume_eff = with_str_clone_ref(dbg.events[idx].effect_summary)
     let fork_parent = dbg.selected_event_id
 
@@ -447,13 +455,39 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     dbg.is_paused = false
 
     // Execute forward from the selected statement on the new branch!
-    if resume_stmt.trim().len() > 0:
-        let (eng2, res) = session_engine_submit(eng, resume_stmt, false)
+    // For mid-function stops (call_depth >= 1), synthesize a continuation block
+    // restoring the captured in-function locals and executing forward from the stop line.
+    var exec_src = with_str_clone_ref(resume_stmt)
+    if resume_depth >= 1 and (exec_src.trim().len() == 0 or exec_src.starts_with("line ")):
+        var cont_src = ""
+        for sn in &snap_slots:
+            if sn.storage_addr == 0 and sn.state == 1:
+                if sn.has_scalar and sn.type_str == "bool":
+                    let bv = if sn.scalar_i64 != 0: "true" else: "false"
+                    cont_src = cont_src ++ f"var {sn.name}: bool = {bv}\n"
+                else if sn.has_scalar:
+                    cont_src = cont_src ++ f"var {sn.name}: i64 = {sn.scalar_i64}\n"
+                else if sn.type_str == "str":
+                    cont_src = cont_src ++ f"var {sn.name}: str = " ++ jup_json_quote(sn.str_val) ++ "\n"
+        var src_line_stmt = ""
+        for se in &dbg.sources:
+            if se.mirror_path == resume_path or se.virtual_path == resume_path:
+                let slines = se.source_text.split("\n")
+                if resume_line >= 1 and (resume_line as isize) <= slines.len():
+                    src_line_stmt = slines[(resume_line - 1) as isize].trim()
+                break
+        if src_line_stmt.len() > 0 and not src_line_stmt.starts_with("while ") and not src_line_stmt.starts_with("for ") and not src_line_stmt.starts_with("fn "):
+            cont_src = cont_src ++ src_line_stmt ++ "\n"
+        else:
+            cont_src = cont_src ++ "let _ = 0\n"
+        exec_src = cont_src
+    if exec_src.trim().len() > 0:
+        let (eng2, res) = session_engine_submit(eng, exec_src, false)
         eng = eng2
         if not res.ok:
             return (dbg, eng, false, new_branch, res.error_message)
         let post_snaps = jupyter_dbg_snapshot_slots(eng)
-        let (dbg2, _neid) = jupyter_dbg_record_event(dbg, resume_sub, resume_unit, resume_ver, resume_path, resume_line, resume_stmt, 0, resume_eff, post_snaps)
+        let (dbg2, _neid) = jupyter_dbg_record_event(dbg, resume_sub, resume_unit, resume_ver, resume_path, resume_line, resume_stmt, resume_depth, resume_eff, post_snaps)
         dbg = dbg2
     (dbg, eng, true, new_branch, "")
 
@@ -468,6 +502,10 @@ fn jup_dbg_snap_value_str(sn: &JupSlotSnap) -> str:
     if sn.has_scalar:
         if sn.type_str.trim() == "bool": return if sn.scalar_i64 != 0: "true" else: "false"
         return f"{sn.scalar_i64}"
+    if sn.type_str.trim() == "str":
+        return "\"" ++ sn.str_val ++ "\""
+    if sn.str_val.len() > 0:
+        return with_str_clone_ref(sn.str_val)
     f"<{sn.type_str} (opaque)>"
 
 fn jupyter_dbg_variables_json(dbg: &JupyterDebugger, eng: &SessionEngine) -> str:

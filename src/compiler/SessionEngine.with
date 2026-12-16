@@ -1204,6 +1204,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     unit_src = unit_src ++ "extern fn __with_sess_dbg_enter(fn_id: i32, line: i32)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_leave()\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
 
     // Include active imports (published + new)
     let extra_objs = List[str].new()
@@ -1697,6 +1698,14 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                     dbg_loc_names.push(with_str_clone_ref(pname))
                     dbg_loc_kinds.push(2)
                     dbg_loc_indents.push(0)
+                else if pty == "str" or pty == "&str":
+                    dbg_loc_names.push(with_str_clone_ref(pname))
+                    dbg_loc_kinds.push(3)
+                    dbg_loc_indents.push(0)
+                else:
+                    dbg_loc_names.push(with_str_clone_ref(pname))
+                    dbg_loc_kinds.push(4)
+                    dbg_loc_indents.push(0)
     // Rewrite body lines to read/write non-shadowed persistent session-frame slots
     var rewritten_body = ""
     var bi: isize = 0
@@ -1731,13 +1740,18 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                 var dli: isize = 0
                 for dln in &dbg_loc_names:
                     let dlk = dbg_loc_kinds[dli]
-                    let dval_expr = if dlk == 2: f"if {dln}: 1 else: 0" else: f"({dln}) as i64"
-                    rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_local_i64(\"{dln}\", {dlk}, {dval_expr}) }}\n"
+                    if dlk == 1 or dlk == 2:
+                        let dval_expr = if dlk == 2: f"if {dln}: 1 else: 0" else: f"({dln}) as i64"
+                        rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_local_i64(\"{dln}\", {dlk}, {dval_expr}) }}\n"
+                    else if dlk == 3:
+                        rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_local_str(\"{dln}\", 3, {dln}) }}\n"
+                    else if dlk == 4:
+                        rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_local_str(\"{dln}\", 4, \"<local (opaque)>\") }}\n"
                     dli = dli + 1
                 let line_num = pf.line + (bi as i32)
                 rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_line({line_num}) }}\n"
             rewritten_body = rewritten_body ++ indent ++ sess_rewrite_stmt_line(content, visible_slots) ++ "\n"
-            // Record newly introduced scalar/bool local bindings for subsequent statements
+            // Record newly introduced typed AND unannotated local bindings for subsequent statements
             if in_block_body and (ctr.starts_with("let ") or ctr.starts_with("var ")):
                 let rest_v = ctr.slice(4, ctr.len()).trim()
                 var vni: i64 = 0
@@ -1753,7 +1767,15 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                             let vty = after_vn.slice(1, eqp).trim()
                             if vty == "i64" or vty == "i32" or vty == "isize": vkind = 1
                             else if vty == "bool": vkind = 2
-                    if vkind > 0:
+                            else if vty == "str" or vty == "&str": vkind = 3
+                            else: vkind = 4
+                    else if after_vn.starts_with("="):
+                        let rhs_v = after_vn.slice(1, after_vn.len()).trim()
+                        if rhs_v == "true" or rhs_v == "false": vkind = 2
+                        else if rhs_v.starts_with("\"") or rhs_v.starts_with("f\""): vkind = 3
+                        else if rhs_v.len() > 0 and ((rhs_v.byte_at(0) >= 48 and rhs_v.byte_at(0) <= 57) or rhs_v.byte_at(0) == 45): vkind = 1
+                        else: vkind = 4
+                    if vkind > 0 and vname != "_":
                         var exists_dl = false
                         for existing_dn in &dbg_loc_names:
                             if existing_dn == vname: exists_dl = true
@@ -1885,14 +1907,16 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let t_comp_start = with_clock_nanos()
     g_sess_last_compile_ms = 0
     g_sess_last_exec_ms = 0
-    let src_path = work_dir ++ "/" ++ name ++ ".with"
+    let is_orc_agree = name == "orc_agree" and extra_c_exports.len() == 1
+    let src_path = if is_orc_agree: with_str_clone_ref(extra_c_exports[0]) else: work_dir ++ "/" ++ name ++ ".with"
     let obj_path = work_dir ++ "/" ++ name ++ ".o"
     let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
     let out_log = work_dir ++ "/" ++ name ++ ".out"
     let err_log = work_dir ++ "/" ++ name ++ ".err"
-    if runtime_write_file(src_path, src) != 0:
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
-    let is_cimport_cell = src.contains("c_import(")
+    if not is_orc_agree:
+        if runtime_write_file(src_path, src) != 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
+    let is_cimport_cell = src.contains("c_import(") or is_orc_agree
     let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
     runtime_setenv("WITH_SESSION_UNWIND", "1")
@@ -1928,7 +1952,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
     if is_cimport_cell:
         sym_prefix = fn_abi_module_link_prefix(src_path)
-        main_sym = sym_prefix ++ "main"
+        main_sym = if is_orc_agree: "__with_main" else: sym_prefix ++ "main"
     // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
     // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
     var dep_lib_to_load = ""
@@ -2062,7 +2086,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let win_exps = List[str].new()
         win_exps.push("__with_orc_cell_root")
         win_exps.push("__with_orc_set_import")
-        for cex in extra_c_exports: win_exps.push(with_str_clone_ref(cex))
+        if not is_orc_agree:
+            for cex in extra_c_exports: win_exps.push(with_str_clone_ref(cex))
         let beg = orc_candidate_begin(session, obj_str.len() + rsz)
         session = beg.0
         var cand0 = beg.1
@@ -2450,7 +2475,7 @@ fn session_engine_run_behavior_test_in_orc(src_path: &str) -> (bool, i32, str, s
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         session, "", work_dir, "orc_agree", src, 1,
         (&raw mut exec_ctx) as i64, exec_ctx.root_cookie,
-        [], [], [], []
+        [], [], [], [with_str_clone_ref(src_path)]
     )
     session = mat.session
     let cap_out = runtime_read_file(work_dir ++ "/orc_agree.stdout.cap")

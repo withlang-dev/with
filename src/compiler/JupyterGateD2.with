@@ -254,8 +254,8 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let _wfirst = runtime_write_file(log_file, "tick\n")
 
     var snaps_iter1 = jupyter_dbg_snapshot_slots(k.engine)
-    snaps_iter1.push(JupSlotSnap { name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
-    snaps_iter1.push(JupSlotSnap { name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
+    snaps_iter1.push(JupSlotSnap { name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
+    snaps_iter1.push(JupSlotSnap { name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
     let (dbg_i1, _eid_iter1) = jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, append_stmt, 0, "file-append", snaps_iter1)
     k.dbg = dbg_i1
     k.dbg.mode = "History"
@@ -411,7 +411,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     k.dbg.breakpoints = []
     let ev_before = k.dbg.events.len()
     k.dbg.is_started = true
-    let _srec_fn = cli.send_multipart(jup_d2_make_req("sd2", "e_rec_fn", "execute_request", "{\"code\":\"fn acc_rec() -> i64:\\n    var acc: i64 = 0\\n    var i: i64 = 0\\n    while i < 3:\\n        acc = acc + i\\n        i = i + 1\\n    acc\\nacc_rec()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    let _srec_fn = cli.send_multipart(jup_d2_make_req("sd2", "e_rec_fn", "execute_request", "{\"code\":\"fn acc_rec() -> i64:\\n    var acc = 0\\n    let tag = \\\"iter\\\"\\n    var i = 0\\n    while i < 3:\\n        acc = acc + i\\n        i = i + 1\\n    acc\\nacc_rec()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     k = jup_d2_step(k, 2)
     let (orfn, f_rfn, _) = cli.recv_multipart(2000)
     let (_drfn, m_rfn, _) = jupyter_decode_wire(f_rfn, key)
@@ -421,6 +421,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     var saw_local_i1 = false
     var saw_local_i2 = false
     var saw_local_acc1 = false
+    var saw_local_tag = false
     var eid_i1: i64 = 0
     for ev in &k.dbg.events:
         if ev.call_depth >= 1:
@@ -432,19 +433,27 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
                     if eid_i1 == 0: eid_i1 = ev.event_id
                 if sn.name == "i" and sn.has_scalar and sn.scalar_i64 == 2: saw_local_i2 = true
                 if sn.name == "acc" and sn.has_scalar and sn.scalar_i64 == 1: saw_local_acc1 = true
-    if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1 or not g_sess_last_obj_has_debug or not saw_local_i0 or not saw_local_i1 or not saw_local_i2 or not saw_local_acc1 or eid_i1 == 0:
+                if sn.name == "tag" and sn.str_val == "iter": saw_local_tag = true
+    if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1 or not g_sess_last_obj_has_debug or not saw_local_i0 or not saw_local_i1 or not saw_local_i2 or not saw_local_acc1 or not saw_local_tag or eid_i1 == 0:
         let _d = jupyter_kernel_close(k)
-        with_eprint(f"FAIL #4022 DBG-004/006/007/JIT-010 (-O{opt_level}): automatic in-function loop local/debug recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1}, dbg_sec={g_sess_last_obj_has_debug}, i0={saw_local_i0}, i1={saw_local_i1}, i2={saw_local_i2}, acc1={saw_local_acc1})")
+        with_eprint(f"FAIL #4022 DBG-004/006/007/JIT-010 (-O{opt_level}): automatic in-function loop local/debug recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1}, dbg_sec={g_sess_last_obj_has_debug}, i0={saw_local_i0}, i1={saw_local_i1}, i2={saw_local_i2}, acc1={saw_local_acc1}, tag={saw_local_tag})")
         return false
-    // Select the earlier loop-iteration event (i == 1) and verify DAP variables reports its exact in-function locals
+    // Select the earlier loop-iteration event (i == 1) and verify DAP variables reports its exact unannotated + str in-function locals
     let (dbg_sel_fn, ok_sel_fn, _) = jupyter_dbg_select_event(k.dbg, eid_i1)
     k.dbg = dbg_sel_fn
     k.dbg.mode = "History"
     let fn_vars_json = jupyter_dbg_variables_json(k.dbg, k.engine)
-    k.dbg.mode = "Live"
-    if not ok_sel_fn or not fn_vars_json.contains("\"name\":\"i\",\"value\":\"1\""):
+    if not ok_sel_fn or not fn_vars_json.contains("\"name\":\"i\",\"value\":\"1\"") or not fn_vars_json.contains("\"name\":\"tag\",\"value\":\"\\\"iter\\\"\""):
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL DBG-006/007 (-O{opt_level}): historical in-function local inspection mismatch: " ++ fn_vars_json)
+        return false
+    // Mid-function Resume Here from eid_i1 (call_depth >= 1) forks a new live branch from restored in-function locals!
+    let (dbg_mid_res, eng_mid_res, ok_mid_res, mid_br, mid_err) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    k.dbg = dbg_mid_res
+    k.engine = eng_mid_res
+    if not ok_mid_res or mid_br < 3:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): mid-function Resume Here failed (ok={ok_mid_res}, branch={mid_br}, err={mid_err})")
         return false
 
     // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─
