@@ -1,0 +1,15 @@
+scenario: real Python jupyter_client discovers and drives with kernel (GATE-C-1, GATE-F-1)
+requires: network
+platforms: darwin, linux
+
+new directory
+run: with kernel install --prefix jp
+expect exit: 0
+expect stdout contains: installed With Jupyter kernelspec at
+run: with kernel install --check --prefix jp
+expect exit: 0
+expect stdout contains: ok: valid With kernelspec at
+env JUPYTER_PATH=jp/share/jupyter
+run: uv run --with jupyter_client python3 -c "import jupyter_client; from jupyter_client.kernelspec import KernelSpecManager; nl = chr(10); specs = KernelSpecManager().find_kernel_specs(); assert 'with' in specs, specs; km = jupyter_client.KernelManager(kernel_name='with'); km.start_kernel(); kc = km.client(); kc.start_channels(); kc.wait_for_ready(timeout=15); info = kc.kernel_info(reply=True)['content']; assert info['protocol_version'] == '5.5', info; assert info['language_info']['name'] == 'with', info; assert 'debugger' in info.get('supported_features', []), info; r1 = kc.execute_interactive('var x = 10' + nl + 'fn add(a: i64) -> i64:' + nl + '    a + x', timeout=30); assert r1['content']['status'] == 'ok', r1; outs = []; r2 = kc.execute_interactive('x = 20' + nl + 'add(22)', output_hook=lambda m: outs.append(m), timeout=30); assert r2['content']['status'] == 'ok', r2; assert any(m['msg_type'] == 'execute_result' and m['content']['data'].get('text/plain') == '42' for m in outs), outs; outs2 = []; r3 = kc.execute_interactive('fn add(a: i64) -> i64:' + nl + '    a + x + 100' + nl + 'add(22)', output_hook=lambda m: outs2.append(m), timeout=30); assert r3['content']['status'] == 'ok', r3; assert any(m['msg_type'] == 'execute_result' and m['content']['data'].get('text/plain') == '142' for m in outs2), outs2; r4 = kc.execute_interactive('var bad = (', timeout=30); assert r4['content']['status'] == 'error', r4; r5 = kc.execute_interactive('panic(\"boom\")', timeout=30); assert r5['content']['status'] == 'error', r5; outs3 = []; r6 = kc.execute_interactive('print(x)', output_hook=lambda m: outs3.append(m), timeout=30); assert r6['content']['status'] == 'ok', r6; assert any(m['msg_type'] == 'stream' and '20' in m['content'].get('text', '') for m in outs3), outs3; kc.stop_channels(); km.shutdown_kernel(); print('PASS python jupyter_client interop')"
+expect exit: 0
+expect stdout contains: PASS python jupyter_client interop

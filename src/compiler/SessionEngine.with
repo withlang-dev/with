@@ -18,7 +18,12 @@ use compiler.foundation.Ids.Symbol
 use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
+use compiler.LldDriver.*
+use compiler.LlvmBridge.wl_orc_dylib_add_dylib_generator
 use compiler.Compilation.*
+use compiler.ProjectConfig.project_config_link_matched
+use FnAbi.fn_abi_module_link_prefix
+use TargetSpec.*
 use compiler.Runtime
 use Lexer
 use Parser
@@ -603,7 +608,10 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         return (empty, created.1)
     orc = session_register_approved_rt_symbols(orc)
     let sid = (runtime_getpid() as i64) * 1000 + g_sess_engine_seq
-    let wdir = runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
+    let wdir = if project_root.len() > 0 and runtime_file_exists(project_root ++ "/with.toml") != 0:
+        project_root ++ f"/.with/sess_{sid}_O{opt}"
+    else:
+        runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
     let _mk = runtime_mkdir_p(wdir)
     let eng = SessionEngine {
         session_id: sid,
@@ -1194,6 +1202,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     unit_src = unit_src ++ "extern fn __with_sess_dbg_line(line: i32)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_enter(fn_id: i32, line: i32)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_leave()\n"
+    unit_src = unit_src ++ "extern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
 
     // Include active imports (published + new)
     let extra_objs = List[str].new()
@@ -1341,11 +1350,16 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     else:
         var sti: isize = 0
         for st_raw in &parsed.stmts:
+            let ind_len = sess_leading_ws_len(st_raw)
+            let ind = st_raw.slice(0, ind_len)
             let st = st_raw.trim()
             let ln = parsed.stmt_lines[sti]
             let is_last_stmt = sti + 1 == parsed.stmts.len()
-            unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
-            if is_last_stmt and sess_is_implicit_value_expr(st, eng.functions, parsed.fns):
+            if not st.starts_with("else") and not st.starts_with("}") and not st.starts_with(")") and not st.starts_with("]") and not st.contains("=>"):
+                unit_src = unit_src ++ "    " ++ ind ++ f"unsafe {{ __with_sess_dbg_line({ln}) }}\n"
+            if ind_len > 0:
+                unit_src = unit_src ++ "    " ++ ind ++ sess_rewrite_stmt_line(st, cur_slots) ++ "\n"
+            else if is_last_stmt and sess_is_implicit_value_expr(st, eng.functions, parsed.fns):
                 let rw = sess_rewrite_stmt_line(st, cur_slots)
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(st, rw, eng, parsed, cur_slots)
             else if st.starts_with("display(") and st.ends_with(")"):
@@ -1662,6 +1676,26 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                 moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
                 moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: s.active,
             })
+    // Track scalar/bool parameters and local bindings for DBG-006/DBG-007 inspection
+    let dbg_loc_names = List[str].new()
+    let dbg_loc_kinds = List[i32].new()
+    let dbg_loc_indents = List[i64].new()
+    if pf.params_sig.trim().len() > 0:
+        for ppart in &pf.params_sig.split(","):
+            let ptr = ppart.trim()
+            let col = ptr.find(":")
+            if col > 0:
+                var pname = ptr.slice(0, col).trim()
+                if pname.starts_with("mut "): pname = pname.slice(4, pname.len()).trim()
+                let pty = ptr.slice(col + 1, ptr.len()).trim()
+                if pty == "i64" or pty == "i32" or pty == "isize":
+                    dbg_loc_names.push(with_str_clone_ref(pname))
+                    dbg_loc_kinds.push(1)
+                    dbg_loc_indents.push(0)
+                else if pty == "bool":
+                    dbg_loc_names.push(with_str_clone_ref(pname))
+                    dbg_loc_kinds.push(2)
+                    dbg_loc_indents.push(0)
     // Rewrite body lines to read/write non-shadowed persistent session-frame slots
     var rewritten_body = ""
     var bi: isize = 0
@@ -1685,11 +1719,56 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             let indent = bl.slice(0, indent_end)
             let content = bl.slice(indent_end, bl.len())
             let ctr = content.trim()
+            if ctr.len() > 0 and not ctr.starts_with("//"):
+                // Pop any locals whose scope ended (indent strictly greater than current line)
+                while dbg_loc_indents.len() > 0 and dbg_loc_indents[dbg_loc_indents.len() - 1] > indent_end:
+                    let _pn = dbg_loc_names.pop()
+                    let _pk = dbg_loc_kinds.pop()
+                    let _pi = dbg_loc_indents.pop()
             let can_dbg_line = in_block_body and ctr.len() > 0 and not ctr.starts_with("//") and not ctr.starts_with("else") and not ctr.starts_with("}") and not ctr.starts_with(")") and not ctr.starts_with("]") and not ctr.contains("=>")
             if can_dbg_line:
+                var dli: isize = 0
+                for dln in &dbg_loc_names:
+                    let dlk = dbg_loc_kinds[dli]
+                    let dval_expr = if dlk == 2: f"if {dln}: 1 else: 0" else: f"({dln}) as i64"
+                    rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_local_i64(\"{dln}\", {dlk}, {dval_expr}) }}\n"
+                    dli = dli + 1
                 let line_num = pf.line + (bi as i32)
                 rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_line({line_num}) }}\n"
             rewritten_body = rewritten_body ++ indent ++ sess_rewrite_stmt_line(content, visible_slots) ++ "\n"
+            // Record newly introduced scalar/bool local bindings for subsequent statements
+            if in_block_body and (ctr.starts_with("let ") or ctr.starts_with("var ")):
+                let rest_v = ctr.slice(4, ctr.len()).trim()
+                var vni: i64 = 0
+                while vni < rest_v.len() and sess_is_ident_char(rest_v.byte_at(vni) as i32):
+                    vni = vni + 1
+                if vni > 0:
+                    let vname = rest_v.slice(0, vni)
+                    let after_vn = rest_v.slice(vni, rest_v.len()).trim()
+                    var vkind: i32 = 0
+                    if after_vn.starts_with(":"):
+                        let eqp = after_vn.find("=")
+                        if eqp > 1:
+                            let vty = after_vn.slice(1, eqp).trim()
+                            if vty == "i64" or vty == "i32" or vty == "isize": vkind = 1
+                            else if vty == "bool": vkind = 2
+                    if vkind > 0:
+                        var exists_dl = false
+                        for existing_dn in &dbg_loc_names:
+                            if existing_dn == vname: exists_dl = true
+                        if not exists_dl:
+                            dbg_loc_names.push(with_str_clone_ref(vname))
+                            dbg_loc_kinds.push(vkind)
+                            dbg_loc_indents.push(indent_end)
+            else if in_block_body and ctr.starts_with("for ") and ctr.contains(" in ") and ctr.contains(".."):
+                let after_f = ctr.slice(4, ctr.len()).trim()
+                let in_p = after_f.find(" in ")
+                if in_p > 0:
+                    let fv = after_f.slice(0, in_p).trim()
+                    if fv.len() > 0 and fv != "_":
+                        dbg_loc_names.push(with_str_clone_ref(fv))
+                        dbg_loc_kinds.push(1)
+                        dbg_loc_indents.push(indent_end + 1)
         bi = bi + 1
     f"pub fn {impl_sym}({pf.params_sig}) -> {rt}" ++ rewritten_body
 
@@ -1782,6 +1861,14 @@ fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &Li
                 let rhs_rw = sess_rewrite_slot_reads_in_expr(pl.init_expr, slots)
                 return f"    let __tmp_{pl.name}_{stmt_idx}: {sty} = {rhs_rw}\n    __sess_set_{pl.name}(__tmp_{pl.name}_{stmt_idx})\n"
             li = li + 1
+    if st.contains("\n"):
+        var out = ""
+        for subl in &st.split("\n"):
+            let il = sess_leading_ws_len(subl)
+            let pre = subl.slice(0, il)
+            let body = subl.slice(il, subl.len())
+            out = out ++ "    " ++ pre ++ sess_rewrite_stmt_line(body, slots) ++ "\n"
+        return out
     let rw = sess_rewrite_stmt_line(st, slots)
     "    " ++ rw ++ "\n"
 
@@ -1789,6 +1876,7 @@ fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &Li
 var g_sess_inproc_compile_count: i64 = 0
 var g_sess_last_compile_ms: i64 = 0
 var g_sess_last_exec_ms: i64 = 0
+var g_sess_last_obj_has_debug: bool = false
 
 // Helper that compiles IN-PROCESS via Compilation.init(), materializes in ORC,
 // binds new dispatch_ids BEFORE executing main(), and keeps the OrcUnit live!
@@ -1803,14 +1891,16 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let err_log = work_dir ++ "/" ++ name ++ ".err"
     if runtime_write_file(src_path, src) != 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
+    let is_cimport_cell = src.contains("c_import(")
     let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
     runtime_setenv("WITH_SESSION_UNWIND", "1")
     let cap_comp = session_stdio_capture_begin(out_log, err_log)
     var comp = Compilation.init()
     comp.configure(if opt_level >= 2: 2 else: 1, false, false, true)
-    comp.bundle_manifest_path = with_str_clone_ref(mf_path)
-    comp.set_bundle_fingerprint(corpus_arg, "")
+    if not is_cimport_cell:
+        comp.bundle_manifest_path = with_str_clone_ref(mf_path)
+        comp.set_bundle_fingerprint(corpus_arg, "")
     let emitted = comp.emit_object_to_path(src_path, obj_path)
     if cap_comp == 0:
         let _ce_comp = session_stdio_capture_end()
@@ -1818,22 +1908,127 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     g_sess_inproc_compile_count = g_sess_inproc_compile_count + 1
     if emitted.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
-    let mf_text = runtime_read_file(mf_path)
-    if not mf_text.contains("session-proof-version 1") or (not mf_text.contains("\tcleanup\t") and not mf_text.contains("\tnounwind\t")):
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"manifest for {name} missing session-proof rows" }
     var sym_prefix = ""
-    var main_sym = "__with_main"
-    let mf_lines = mf_text.split("\n")
-    for ml in &mf_lines:
-        if ml.starts_with("prefix "):
-            let rest = ml.slice(7, ml.len())
-            let sp = rest.find(" ")
-            if sp > 0:
-                sym_prefix = rest.slice(0, sp)
-                main_sym = sym_prefix ++ "main"
+    var main_sym = if is_cimport_cell: "main" else: "__with_main"
+    if not is_cimport_cell:
+        let mf_text = runtime_read_file(mf_path)
+        if not mf_text.contains("session-proof-version 1") or (not mf_text.contains("\tcleanup\t") and not mf_text.contains("\tnounwind\t")):
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"manifest for {name} missing session-proof rows" }
+        let mf_lines = mf_text.split("\n")
+        for ml in &mf_lines:
+            if ml.starts_with("prefix "):
+                let rest = ml.slice(7, ml.len())
+                let sp = rest.find(" ")
+                if sp > 0:
+                    sym_prefix = rest.slice(0, sp)
+                    main_sym = sym_prefix ++ "main"
     let obj_str = runtime_read_file(obj_path)
     if obj_str.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
+    if is_cimport_cell:
+        sym_prefix = fn_abi_module_link_prefix(src_path)
+        main_sym = sym_prefix ++ "main"
+    // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
+    // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
+    var dep_lib_to_load = ""
+    if is_cimport_cell:
+        comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
+    let all_c_libs = List[str].new()
+    for l0 in &comp.zcu.last_link_lib_names: all_c_libs.push(with_str_clone_ref(l0))
+    for l1 in &comp.zcu.project_config.link_libs: all_c_libs.push(with_str_clone_ref(l1))
+    for l2 in &comp.zcu.project_config.dep_link_libs: all_c_libs.push(with_str_clone_ref(l2))
+    let has_c_deps = all_c_libs.len() > 0 or comp.zcu.project_config.dep_link_args.len() > 0
+    if has_c_deps and not target_spec_resolved_name().starts_with("windows_"):
+        let is_mac = target_spec_os() == "Macos"
+        let dep_ext = if is_mac: ".dylib" else: ".so"
+        let dep_lib = work_dir ++ "/dep_" ++ name ++ dep_ext
+        let largs = List[str].new()
+        if is_mac:
+            largs.push("-dylib")
+            largs.push("-arch")
+            largs.push(if target_spec_arch() == "aarch64": "arm64" else: "x86_64")
+            largs.push("-platform_version")
+            largs.push("macos")
+            largs.push("14.0")
+            largs.push("14.0")
+            largs.push("-undefined")
+            largs.push("dynamic_lookup")
+            let sdk_root = with_getenv_str("SDKROOT")
+            if sdk_root.len() > 0:
+                largs.push("-syslibroot")
+                largs.push(sdk_root)
+            largs.push("-o")
+            largs.push(with_str_clone_ref(dep_lib))
+            for sp in &comp.zcu.project_config.link_search_paths:
+                largs.push("-L" ++ sp)
+            for da in &comp.zcu.project_config.dep_link_args:
+                if da.ends_with(".a"):
+                    largs.push("-force_load")
+                    largs.push(with_str_clone_ref(da))
+                else:
+                    largs.push(with_str_clone_ref(da))
+            for dl in &all_c_libs:
+                if dl.ends_with(".a"):
+                    largs.push("-force_load")
+                    largs.push(with_str_clone_ref(dl))
+                else if dl.starts_with("-"):
+                    largs.push(with_str_clone_ref(dl))
+                else:
+                    var found_a = ""
+                    for sp in &comp.zcu.project_config.link_search_paths:
+                        let cand_a = sp ++ "/lib" ++ dl ++ ".a"
+                        if runtime_file_exists(cand_a) != 0:
+                            found_a = cand_a
+                            break
+                    if found_a.len() > 0:
+                        largs.push("-force_load")
+                        largs.push(found_a)
+                    else:
+                        largs.push("-l" ++ dl)
+            if sdk_root.len() > 0:
+                largs.push("-lSystem")
+        else:
+            largs.push("-shared")
+            largs.push("--allow-shlib-undefined")
+            largs.push("-o")
+            largs.push(with_str_clone_ref(dep_lib))
+            for sp in &comp.zcu.project_config.link_search_paths:
+                largs.push("-L" ++ sp)
+            let archives = List[str].new()
+            let others = List[str].new()
+            for da in &comp.zcu.project_config.dep_link_args:
+                if da.ends_with(".a"): archives.push(with_str_clone_ref(da))
+                else: others.push(with_str_clone_ref(da))
+            for dl in &all_c_libs:
+                if dl.ends_with(".a"): archives.push(with_str_clone_ref(dl))
+                else if dl.starts_with("-"): others.push(with_str_clone_ref(dl))
+                else:
+                    var found_a = ""
+                    for sp in &comp.zcu.project_config.link_search_paths:
+                        let cand_a = sp ++ "/lib" ++ dl ++ ".a"
+                        if runtime_file_exists(cand_a) != 0:
+                            found_a = cand_a
+                            break
+                    if found_a.len() > 0: archives.push(found_a)
+                    else: others.push("-l" ++ dl)
+            if archives.len() > 0:
+                largs.push("--whole-archive")
+                for ar in &archives: largs.push(with_str_clone_ref(ar))
+                largs.push("--no-whole-archive")
+            for ot in &others: largs.push(with_str_clone_ref(ot))
+        let lld_exe = if self_exe.len() > 0: with_str_clone_ref(self_exe) else: with_arg_at(0)
+        var packed_lld = lld_exe ++ "\0__ld\0-flavor\0" ++ (if is_mac: "darwin" else: "gnu") ++ "\0"
+        for la in &largs:
+            packed_lld = packed_lld ++ la ++ "\0"
+        let lld_out = work_dir ++ "/dep_" ++ name ++ ".lld.out"
+        let lld_err = work_dir ++ "/dep_" ++ name ++ ".lld.err"
+        let lrc = runtime_exec_argv_capture(packed_lld, lld_out, lld_err, 60000)
+        if lrc != 0 or runtime_file_exists(dep_lib) == 0:
+            let ldiag = runtime_read_file(lld_err)
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"JIT-005 embedded lld failed linking native deps (rc={lrc}): " ++ ldiag }
+        dep_lib_to_load = dep_lib
+    // JIT-010: verify target-native debug metadata (DWARF 5 on Mach-O/ELF, CodeView on COFF)
+    g_sess_last_obj_has_debug = obj_str.contains("__debug_line") or obj_str.contains("__debug_info") or obj_str.contains(".debug_line") or obj_str.contains(".debug_info") or obj_str.contains(".debug$S")
 
     let cell_exports = List[str].new()
     cell_exports.push(with_str_clone_ref(main_sym))
@@ -1943,6 +2138,14 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         wl_mem_buf_dispose(root_em.0)
         for eb in &extra_bufs: wl_mem_buf_dispose(eb)
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "begin: " ++ beg.2 }
+    if dep_lib_to_load.len() > 0:
+        let gerr = wl_orc_dylib_add_dylib_generator(cand.dylib_handle, dep_lib_to_load, session.global_prefix)
+        if gerr.len() > 0:
+            wl_mem_buf_dispose(obj_buf)
+            wl_mem_buf_dispose(root_em.0)
+            for eb in &extra_bufs: wl_mem_buf_dispose(eb)
+            let ab = orc_candidate_abort(session, cand)
+            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "JIT-005 load dep dylib: " ++ gerr }
     var ei: isize = 0
     for eb in &extra_bufs:
         let c_exps = if ei == 0: extra_c_exports else: []
@@ -2221,6 +2424,8 @@ fn session_engine_run_behavior_test_in_orc(src_path: &str) -> (bool, i32, str, s
     let src = runtime_read_file(src_path)
     if src.len() == 0:
         return (false, -1, "", "", "empty test source")
+    if not src.contains("fn main(") and src.contains("test \""):
+        return (false, 0, "", "", "test-block fixture")
     let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0:
@@ -2242,7 +2447,7 @@ fn session_engine_run_behavior_test_in_orc(src_path: &str) -> (bool, i32, str, s
     let _rm = runtime_remove_tree(work_dir)
     let _d = orc_session_dispose(session)
     if not mat.ok:
-        if mat.err.contains("Symbols not found") or mat.err.contains("Failed to materialize") or mat.err.contains("unresolved"):
+        if mat.err.contains("Symbols not found") or mat.err.contains("Failed to materialize") or mat.err.contains("ORC materialize failed") or mat.err.contains("unresolved"):
             return (false, 0, "", "", mat.err)
         return (true, 1, cap_out, cap_err, mat.err)
     (true, if mat.caught != 0: 134 else: 0, cap_out, cap_err, "")

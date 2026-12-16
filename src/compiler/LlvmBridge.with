@@ -2180,6 +2180,8 @@ extern fn LLVMOrcResourceTrackerRemove(rt: *mut u8) -> *mut u8
 extern fn LLVMOrcResourceTrackerTransferTo(src_rt: *mut u8, dst_rt: *mut u8)
 extern fn LLVMOrcJITDylibClear(jd: *mut u8) -> *mut u8
 extern fn LLVMOrcJITDylibDefine(jd: *mut u8, mu: *mut u8) -> *mut u8
+extern fn LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(result: *mut *mut u8, filename: *const u8, global_prefix: c_char, filter: *const u8, filter_ctx: *mut u8) -> *mut u8
+extern fn LLVMOrcJITDylibAddGenerator(jd: *mut u8, dg: *mut u8)
 extern fn LLVMOrcAbsoluteSymbols(syms: *mut u8, num_pairs: u64) -> *mut u8
 extern fn LLVMOrcExecutionSessionLookup(es: *mut u8, k: i32, search_order: *mut u8, search_order_size: u64, symbols: *mut u8, symbols_size: u64, handle_result: *const u8, ctx: *mut u8)
 extern fn LLVMOrcCreateCustomMaterializationUnit(name: *const u8, ctx: *mut u8, syms: *mut u8, num_syms: u64, init_sym: *mut u8, materialize: *const u8, discard: *const u8, destroy: *const u8) -> *mut u8
@@ -2417,6 +2419,14 @@ fn wl_orc_dylib_clear(jd: i64) -> str:
 
 fn wl_orc_dylib_define(jd: i64, mu: i64) -> str:
     unsafe { wl_llvm_error_message(LLVMOrcJITDylibDefine(jd as *mut u8, mu as *mut u8) as i64) }
+
+pub fn wl_orc_dylib_add_dylib_generator(jd: i64, path: &str, global_prefix: u8) -> str:
+    if jd == 0 or path.len() == 0: return "empty jd or dylib path"
+    var dg: *mut u8 = 0 as *mut u8
+    let err = unsafe { wl_llvm_error_message(LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(&raw mut dg, to_cstr(path), global_prefix as c_char, 0 as *const u8, 0 as *mut u8) as i64) }
+    if err.len() > 0: return err
+    unsafe { LLVMOrcJITDylibAddGenerator(jd as *mut u8, dg) }
+    ""
 
 fn wl_orc_absolute_symbols(syms: i64, num_pairs: i64) -> i64:
     unsafe { LLVMOrcAbsoluteSymbols(syms as *mut u8, num_pairs as u64) as i64 }

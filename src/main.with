@@ -5657,7 +5657,7 @@ fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet:
                 return 1
             if quiet:
                 let selector = if test_name.len() > 0: test_name ++ "" else: "*"
-                with_println_str("pass " ++ selector)
+                with_println_str("pass " ++ selector ++ " [native=ok orc=ok path=in-process-orc]")
             return 0
         let sess_dir = test_capture_dir(target, "orc-session")
         let _mk = with_fs_mkdir_p(sess_dir)
@@ -5689,7 +5689,7 @@ fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet:
             return 1
         if quiet:
             let selector = if test_name.len() > 0: test_name ++ "" else: "*"
-            with_println_str("pass " ++ selector)
+            with_println_str("pass " ++ selector ++ " [native=ok orc=ok path=session-unwind]")
         return 0
     if cli_has_flag(with_arg_count(), "--agreement"):
         let header = parse_test_directives_for_target(target)
@@ -6071,6 +6071,64 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     test_pool_prewarm_caches(root, lane, compiler, eligible)
     build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
 
+// GATE-A-5: Full TestAgreement harness ORC path across test/behavior/*.with,
+// including native-capability cases (.wo bundle bodies, C FFI, fibers,
+// subprocesses, ambient host I/O) excluded on the pure-evaluator path in
+// test/foundations/agreement.tsv.
+fn test_orc_agreement_suite(dir: &str) -> i32:
+    let root = test_command_root()
+    let files = build_graph_test_target_files(root, dir ++ "/*.with")
+    if files.len() == 0:
+        with_eprint("empty orc-agreement suite: " ++ dir)
+        return 1
+    let reviewed = with_fs_read_file("test/foundations/agreement.tsv")
+    let eval_excluded: HashMap[str, str] = [:]
+    for raw_row in reviewed.split("\n"):
+        let row = if raw_row.ends_with("\r"): raw_row.slice(0, raw_row.len() - 1) else: raw_row
+        if row.len() == 0: continue
+        let tab = test_inventory_last_tab(row)
+        if tab <= 0: continue
+        let key = row.slice(0, tab)
+        let status = row.slice(tab + 1, row.len())
+        if status.starts_with("excluded: "):
+            eval_excluded.insert(key ++ "", status ++ "")
+    let eligible = []
+    let selectors = []
+    var restricted = 0
+    var compiler_only = 0
+    var native_cap = 0
+    var runnable = 0
+    for path in files:
+        let d = parse_test_directives_for_target(path, true)
+        if d.directive_error.len() > 0 or (d.skip and d.skip_reason.len() == 0):
+            with_eprint(path ++ ": invalid directives " ++ d.directive_error)
+            return 1
+        if test_is_compiler_contract(d):
+            compiler_only = compiler_only + 1
+            continue
+        let keys = test_inventory_keys(path, d)
+        if parse_test_directives_for_target(path).skip:
+            restricted = restricted + keys.len()
+            continue
+        runnable = runnable + keys.len()
+        for key in keys:
+            if d.evaluator_exclusion.len() > 0 or eval_excluded.contains(key):
+                native_cap = native_cap + 1
+        eligible.push(build_cache_project_relative(root, path))
+        var names = ""
+        for key in keys:
+            if names.len() > 0: names = names ++ "\n"
+            names = names ++ key.split("\t")[1]
+        selectors.push(names)
+    with_eprint(f"orc-agreement {target_spec_os()}-{target_spec_arch()}: {files.len()} files, {compiler_only} compiler-only, {restricted} restricted, {runnable} runnable ({native_cap} native-capability cases included)")
+    if eligible.len() == 0: return 1
+    let lane = empty_build_graph_target()
+    lane.name = "orc-agreement"
+    lane.args = ["--orc-agreement"]
+    let compiler = test_running_compiler_path()
+    test_pool_prewarm_caches(root, lane, compiler, eligible)
+    build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+
 fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool) -> i32:
     let verbose = cli_test_verbose(argc)
     var quiet = cli_test_quiet(argc)
@@ -6092,6 +6150,11 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
             with_eprint("agreement inventory requires one unfiltered directory")
             return 1
         return test_agreement_suite(targets[0], inventory)
+    if cli_has_flag(argc, "--orc-agreement") and targets.len() == 1 and test_target_is_directory(targets[0]):
+        if filter.len() != 0:
+            with_eprint("orc-agreement suite requires an unfiltered directory")
+            return 1
+        return test_orc_agreement_suite(targets[0])
     if targets.len() == 0:
         let build_options = build_command_options_default()
         build_options.opt_level = opt_level

@@ -76,21 +76,27 @@ fn jupyter_gate_f_cli_main() -> bool:
     var eng = eng0
     var dbg = jupyter_dbg_new(eng.session_id, 16)
 
-    // Seed base local & function
-    let (eng_s, res_s) = session_engine_submit(eng, "var soak_n: i64 = 0\nfn soak_step(v: i64) -> i64:\n    v + 1", true)
+    // Seed base local, function, and async task helper
+    let (eng_s, res_s) = session_engine_submit(eng, "var soak_n: i64 = 0\nfn soak_step(v: i64) -> i64:\n    v + 1\nasync fn soak_async(v: i64) -> i64:\n    v + 1", true)
     eng = eng_s
     if not res_s.ok:
         let _d = session_engine_dispose(eng)
         with_eprint("FAIL GATE-F-3: soak seed failed: " ++ res_s.error_message)
         return false
 
-    // Multi-round soak (25 rounds = 100 cells): same-ABI redefinitions + updates + compile errors + runtime panics
+    // Multi-round soak (250 rounds * 4 + 10 async = 1,010 submissions):
+    // same-ABI redefinitions + compile errors + runtime panics + mutations + async tasks
+    let soak_rounds: i64 = 250
+    let soak_expected: i64 = (soak_rounds * (soak_rounds + 1)) / 2
     let soak_t0 = with_clock_nanos()
     var round: i64 = 1
-    while round <= 25:
+    var total_subs: i64 = 1
+    var async_runs: i64 = 0
+    while round <= soak_rounds:
         // 1. Same-ABI function redefinition (superseded unpinned unit must be reclaimed)
         let (e1, r1) = session_engine_submit(eng, f"fn soak_step(v: i64) -> i64:\n    v + {round}", true)
         eng = e1
+        total_subs = total_subs + 1
         if not r1.ok:
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} redef failed: " ++ r1.error_message)
@@ -102,6 +108,7 @@ fn jupyter_gate_f_cli_main() -> bool:
         // 2. Compile error (must publish nothing and leave soak_n untouched)
         let (e2, r2) = session_engine_submit(eng, "var bad_syntax = (", false)
         eng = e2
+        total_subs = total_subs + 1
         if r2.ok:
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} compile error unexpectedly succeeded")
@@ -110,6 +117,7 @@ fn jupyter_gate_f_cli_main() -> bool:
         // 3. Runtime panic (must unwind cleanly without poisoning session)
         let (e3, r3) = session_engine_submit(eng, "panic(\"soak recoverable\")", false)
         eng = e3
+        total_subs = total_subs + 1
         if r3.ok or r3.error_kind != "RuntimePanic":
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} panic did not unwind cleanly")
@@ -118,20 +126,33 @@ fn jupyter_gate_f_cli_main() -> bool:
         // 4. Normal state mutation after compile error + panic
         let (e4, r4) = session_engine_submit(eng, "soak_n = soak_step(soak_n)", true)
         eng = e4
+        total_subs = total_subs + 1
         if not r4.ok:
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} mutation failed: " ++ r4.error_message)
             return false
         let (dbg3, _) = jupyter_dbg_record_event(dbg, r4.submission_id, 0, eng.revision, mp, 1, "soak_n = soak_step(soak_n)", 0, "", jupyter_dbg_snapshot_slots(eng))
         dbg = dbg3
+
+        // 5. Periodic async task execution inside soak (GATE-F-3)
+        if round % 25 == 0:
+            let (e5, r5) = session_engine_submit(eng, "soak_async(soak_n).await", true)
+            eng = e5
+            total_subs = total_subs + 1
+            async_runs = async_runs + 1
+            let exp_a = ((round * (round + 1)) / 2) + 1
+            if not r5.ok or r5.exec_result != f"{exp_a}":
+                let _d = session_engine_dispose(eng)
+                with_eprint(f"FAIL GATE-F-3: soak round {round} async task failed (ok={r5.ok}, res={r5.exec_result}, want={exp_a}, err={r5.error_message})")
+                return false
         round = round + 1
 
     let soak_ms = (with_clock_nanos() - soak_t0) / 1000000
-    // Verify soak_n == 1+2+...+25 == 325, recording events bounded <= 16, and ORC metrics bounded
+    // Verify soak_n == 1+2+...+250 == 31375, recording events bounded <= 16, and ORC metrics bounded
     let (ok_insp, plain_soak, _) = jupyter_inspect(eng, "soak_n", 3, 0)
-    if not ok_insp or not plain_soak.contains("soak_n: i64 = 325"):
+    if not ok_insp or not plain_soak.contains(f"soak_n: i64 = {soak_expected}"):
         let _d = session_engine_dispose(eng)
-        with_eprint("FAIL GATE-F-3: soak_n final value mismatch (expected 325): " ++ plain_soak)
+        with_eprint(f"FAIL GATE-F-3: soak_n final value mismatch (expected {soak_expected}): " ++ plain_soak)
         return false
     if dbg.events.len() > 16:
         let _d = session_engine_dispose(eng)
@@ -142,7 +163,10 @@ fn jupyter_gate_f_cli_main() -> bool:
         let _d = session_engine_dispose(eng)
         with_eprint(f"FAIL GATE-F-3: pinned units grew unbounded: {metrics.pinned_units}")
         return false
-    let _soak_ms_check = soak_ms
+    if metrics.live_bytes >= 512 * 1024 * 1024:
+        let _d = session_engine_dispose(eng)
+        with_eprint(f"FAIL GATE-F-3: live JIT bytes exceeded ceiling: {metrics.live_bytes}")
+        return false
 
     // ── 3. GATE-F-4: Clean shutdown releases mirrors, handles, and JIT units ─
     let dbg_mirror = with_str_clone_ref(dbg.mirror_dir)
@@ -185,5 +209,5 @@ fn jupyter_gate_f_cli_main() -> bool:
         return false
 
     let _rm = runtime_remove_tree(scratch)
-    print(f"PASS GATE-F-3, GATE-F-4 & GATE-C-6: hermetic soak (soak_n=36, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}), two-kernel isolation, and clean shutdown verified")
+    print(f"PASS GATE-F-3, GATE-F-4 & GATE-C-6: hermetic soak (submissions={total_subs}, async_runs={async_runs}, soak_n={soak_expected}, wall_ms={soak_ms}, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}), two-kernel isolation, and clean shutdown verified")
     true

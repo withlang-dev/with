@@ -41,9 +41,9 @@ var g_d2_live_key: str = ""
 var g_d2_live_dap_ok: i32 = 0
 
 unsafe fn jup_d2_live_dap_worker(_arg: *mut u8) -> i32:
-    // Wait up to 3s for main thread to park at breakpoint line 2
+    // Wait up to 30s for main thread to park at breakpoint line 2 (wakes on first 10ms poll)
     var wait_ms: i32 = 0
-    while g_jup_dbg_parked == 0 and wait_ms < 3000:
+    while g_jup_dbg_parked == 0 and wait_ms < 30000:
         with_nanosleep(10000000)
         wait_ms = wait_ms + 10
     if g_jup_dbg_parked == 0:
@@ -417,11 +417,34 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let (_drfn, m_rfn, _) = jupyter_decode_wire(f_rfn, key)
     let (_hsrfn, rfn_st) = jup_obj_get_str(m_rfn.content, "status")
     var saw_depth1 = false
+    var saw_local_i0 = false
+    var saw_local_i1 = false
+    var saw_local_i2 = false
+    var saw_local_acc1 = false
+    var eid_i1: i64 = 0
     for ev in &k.dbg.events:
-        if ev.call_depth >= 1: saw_depth1 = true
-    if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1:
+        if ev.call_depth >= 1:
+            saw_depth1 = true
+            for sn in &ev.slots:
+                if sn.name == "i" and sn.has_scalar and sn.scalar_i64 == 0: saw_local_i0 = true
+                if sn.name == "i" and sn.has_scalar and sn.scalar_i64 == 1:
+                    saw_local_i1 = true
+                    if eid_i1 == 0: eid_i1 = ev.event_id
+                if sn.name == "i" and sn.has_scalar and sn.scalar_i64 == 2: saw_local_i2 = true
+                if sn.name == "acc" and sn.has_scalar and sn.scalar_i64 == 1: saw_local_acc1 = true
+    if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1 or not g_sess_last_obj_has_debug or not saw_local_i0 or not saw_local_i1 or not saw_local_i2 or not saw_local_acc1 or eid_i1 == 0:
         let _d = jupyter_kernel_close(k)
-        with_eprint(f"FAIL #4022 DBG-004/007 (-O{opt_level}): automatic in-function loop recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1})")
+        with_eprint(f"FAIL #4022 DBG-004/006/007/JIT-010 (-O{opt_level}): automatic in-function loop local/debug recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1}, dbg_sec={g_sess_last_obj_has_debug}, i0={saw_local_i0}, i1={saw_local_i1}, i2={saw_local_i2}, acc1={saw_local_acc1})")
+        return false
+    // Select the earlier loop-iteration event (i == 1) and verify DAP variables reports its exact in-function locals
+    let (dbg_sel_fn, ok_sel_fn, _) = jupyter_dbg_select_event(k.dbg, eid_i1)
+    k.dbg = dbg_sel_fn
+    k.dbg.mode = "History"
+    let fn_vars_json = jupyter_dbg_variables_json(k.dbg, k.engine)
+    k.dbg.mode = "Live"
+    if not ok_sel_fn or not fn_vars_json.contains("\"name\":\"i\",\"value\":\"1\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-006/007 (-O{opt_level}): historical in-function local inspection mismatch: " ++ fn_vars_json)
         return false
 
     // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─

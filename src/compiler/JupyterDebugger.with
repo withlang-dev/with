@@ -4,6 +4,7 @@
 // TT-023, DEC-09, GATE-D-5).
 
 use compiler.SessionEngine.*
+use compiler.SessionUnwind.*
 use compiler.JupyterZmtp.*
 use compiler.JupyterSemantic.*
 use compiler.Runtime
@@ -222,6 +223,26 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
             moved_line: slot.moved_line,
             storage_addr: slot.storage_addr,
         })
+    // DBG-006 / DBG-007: include active in-function scalar/bool locals from current frame
+    let lcount = session_dbg_local_count()
+    var li: i32 = 0
+    while li < lcount:
+        let lname = session_dbg_local_name(li)
+        if lname.len() > 0:
+            let lkind = session_dbg_local_kind(li)
+            snaps.push(JupSlotSnap {
+                name: lname,
+                type_str: if lkind == 2: "bool" else: "i64",
+                state: 1,
+                generation: 1,
+                has_scalar: true,
+                scalar_i64: session_dbg_local_val(li),
+                origin_submission_id: 0,
+                moved_submission_id: 0,
+                moved_line: 0,
+                storage_addr: 0,
+            })
+        li = li + 1
     snaps
 
 fn jup_dbg_clone_snaps(snaps: &List[JupSlotSnap]) -> List[JupSlotSnap]:

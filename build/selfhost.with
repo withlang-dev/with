@@ -11778,7 +11778,9 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
         let res = bs_run_cli_expect_success(ctx, compiler_path, gname, [gname])
         if res.rc != 0:
             return res.rc
-    // GATE-A-5: verify AOT vs in-process ORC JIT agreement on diverse behavior tests.
+    // GATE-A-5: verify AOT vs in-process ORC JIT agreement on diverse behavior tests,
+    // including native-capability cases (.wo bundles, C FFI/runtime, fibers, ambient env)
+    // excluded from the pure evaluator in test/foundations/agreement.tsv.
     let orc_res = bs_run_cli_expect_success(ctx, compiler_path, "orc-agreement",
         ["test", "--orc-agreement",
          "test/behavior/behav_arithmetic.with",
@@ -11800,7 +11802,12 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
          "test/behavior/behav_option_generic.with",
          "test/behavior/behav_hashmap.with",
          "test/behavior/behav_hashmap_remove_option.with",
-         "test/behavior/behav_async_spawn.with"])
+         "test/behavior/behav_async_spawn.with",
+         "test/behavior/async_basic.with",
+         "test/behavior/behav_1010_is_empty_len_family.with",
+         "test/behavior/behav_1025_callconv_reaches_calls.with",
+         "test/behavior/behav_1054_chacha20_poly1305_rfc8439.with",
+         "test/behavior/behav_1217_std_zip_writer.with"])
     if orc_res.rc != 0:
         return orc_res.rc
     0

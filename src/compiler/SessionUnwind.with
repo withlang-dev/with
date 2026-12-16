@@ -16,6 +16,7 @@
 use compiler.LlvmBridge.*
 use compiler.OrcSession.*
 use compiler.Runtime
+use FnAbi.fn_abi_module_link_prefix
 use TargetSpec
 use rt.rt_core
 use rt.platform
@@ -1096,6 +1097,49 @@ var g_sess_dbg_depth: i32 = 0
 var g_sess_dbg_stack_fns: [64]i32 = [0; 64]
 var g_sess_dbg_stack_lines: [64]i32 = [0; 64]
 
+// Active in-function local scalar/bool slots (DBG-006, DBG-007, GATE-D-5)
+var g_sess_dbg_local_count: i32 = 0
+var g_sess_dbg_local_depth: [64]i32 = [0; 64]
+var g_sess_dbg_local_name_buf: [2048]u8 = [0u8; 2048]
+var g_sess_dbg_local_name_len: [64]i32 = [0; 64]
+var g_sess_dbg_local_kind: [64]i32 = [0; 64]
+var g_sess_dbg_local_val: [64]i64 = [0; 64]
+
+fn session_rt_dbg_slot_name_eq(slot: i32, name: &str) -> bool:
+    let sl: i64 = g_sess_dbg_local_name_len[slot] as i64
+    let nl = if name.len() > 32: 32 else: name.len()
+    if sl != nl: return false
+    let base = slot * 32
+    var i: i64 = 0
+    while i < sl:
+        if g_sess_dbg_local_name_buf[base + (i as i32)] != name.byte_at(i): return false
+        i = i + 1
+    true
+
+fn session_rt_dbg_local_i64_cb(name: &str, kind: i32, val: i64):
+    if name.len() == 0: return
+    let d = g_sess_dbg_depth
+    var i: i32 = 0
+    while i < g_sess_dbg_local_count:
+        if g_sess_dbg_local_depth[i] == d and session_rt_dbg_slot_name_eq(i, name):
+            g_sess_dbg_local_kind[i] = kind
+            g_sess_dbg_local_val[i] = val
+            return
+        i = i + 1
+    if g_sess_dbg_local_count < 64:
+        let idx = g_sess_dbg_local_count
+        let nl = if name.len() > 32: 32 else: name.len()
+        let base = idx * 32
+        var bi: i64 = 0
+        while bi < nl:
+            g_sess_dbg_local_name_buf[base + (bi as i32)] = name.byte_at(bi) as u8
+            bi = bi + 1
+        g_sess_dbg_local_depth[idx] = d
+        g_sess_dbg_local_name_len[idx] = nl as i32
+        g_sess_dbg_local_kind[idx] = kind
+        g_sess_dbg_local_val[idx] = val
+        g_sess_dbg_local_count = idx + 1
+
 fn session_rt_dbg_enter_cb(fn_id: i32, line: i32):
     let d = g_sess_dbg_depth
     if d >= 0 and d < 64:
@@ -1104,8 +1148,47 @@ fn session_rt_dbg_enter_cb(fn_id: i32, line: i32):
     g_sess_dbg_depth = d + 1
 
 fn session_rt_dbg_leave_cb():
+    let d = g_sess_dbg_depth
+    var keep: i32 = 0
+    var i: i32 = 0
+    while i < g_sess_dbg_local_count:
+        if g_sess_dbg_local_depth[i] < d:
+            if keep != i:
+                g_sess_dbg_local_depth[keep] = g_sess_dbg_local_depth[i]
+                let nl = g_sess_dbg_local_name_len[i]
+                g_sess_dbg_local_name_len[keep] = nl
+                let sb = i * 32
+                let db = keep * 32
+                var bi: i32 = 0
+                while bi < nl:
+                    g_sess_dbg_local_name_buf[db + bi] = g_sess_dbg_local_name_buf[sb + bi]
+                    bi = bi + 1
+                g_sess_dbg_local_kind[keep] = g_sess_dbg_local_kind[i]
+                g_sess_dbg_local_val[keep] = g_sess_dbg_local_val[i]
+            keep = keep + 1
+        i = i + 1
+    g_sess_dbg_local_count = keep
     if g_sess_dbg_depth > 0:
         g_sess_dbg_depth = g_sess_dbg_depth - 1
+
+pub fn session_dbg_local_count() -> i32:
+    g_sess_dbg_local_count
+
+pub fn session_dbg_local_name(idx: i32) -> str:
+    if idx < 0 or idx >= g_sess_dbg_local_count: return ""
+    let nl = g_sess_dbg_local_name_len[idx]
+    if nl <= 0: return ""
+    let base = idx * 32
+    let p = (&raw const g_sess_dbg_local_name_buf[base]) as *const u8
+    with_str_from_bytes(p, nl as i64)
+
+pub fn session_dbg_local_kind(idx: i32) -> i32:
+    if idx < 0 or idx >= g_sess_dbg_local_count: return 0
+    g_sess_dbg_local_kind[idx]
+
+pub fn session_dbg_local_val(idx: i32) -> i64:
+    if idx < 0 or idx >= g_sess_dbg_local_count: return 0
+    g_sess_dbg_local_val[idx]
 
 fn session_rt_dbg_line_cb(line: i32):
     let d = g_sess_dbg_depth
@@ -1354,9 +1437,13 @@ fn session_stdio_capture_end() -> i32:
     g_su_cap_active = 0
     0
 
+fn session_orc_std_panic_cb(msg_ptr: i64, msg_len: i64, loc_ptr: i64, loc_len: i64):
+    session_orc_panic_ref_cb(msg_ptr, msg_len, loc_ptr, loc_len, 0)
+
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session_resolve_unwind_syms()
     let panic_cb: extern "C" fn(i64, i64, i64, i64, i32) -> Unit = session_orc_panic_ref_cb
+    let std_panic_cb: extern "C" fn(i64, i64, i64, i64) -> Unit = session_orc_std_panic_cb
     let poll_cb: extern "C" fn() -> Unit = session_orc_checkpoint_poll_cb
     let end_cb: extern "C" fn(i64) -> Unit = session_orc_suspending_end_cb
     let reenter_cb: extern "C" fn() -> Unit = session_orc_suspending_reenter_cb
@@ -1378,6 +1465,9 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let pers_cb: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = session_jit_personality_v0
     session = orc_session_register_approved_symbol(session, "with_panic_ref", panic_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_panic", panic_cb as u64)
+    let std_panic_sym = fn_abi_module_link_prefix("<embedded-std>/std/builtins.with") ++ "panic"
+    if std_panic_sym.len() > 5:
+        session = orc_session_register_approved_symbol(session, std_panic_sym, std_panic_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_session_checkpoint_poll", poll_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_session_suspending_end_eh", end_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_session_suspending_reenter_eh", reenter_cb as u64)
@@ -1490,6 +1580,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_vec_ret: extern "C" fn(*mut u8, i64) -> Unit = with_vec_retain
     let f_dbg_ent: extern "C" fn(i32, i32) -> Unit = session_rt_dbg_enter_cb
     let f_dbg_lv: extern "C" fn() -> Unit = session_rt_dbg_leave_cb
+    let f_dbg_loc: extern "C" fn(&str, i32, i64) -> Unit = session_rt_dbg_local_i64_cb
     let f_i64_str: extern "C" fn(i64) -> str = with_i64_to_str
     let f_hm_newk: extern "C" fn(i64, i64, i64, MapKeyHashFn, MapKeyEqFn) -> *mut u8 = with_hashmap_new_keyed
     let f_hm_getp: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_hashmap_get_ptr
@@ -1537,6 +1628,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_hashmap_slot_entry", f_hm_se as u64)
     session = orc_session_register_approved_symbol(session, "with_hashmap_remove_slot", f_hm_rs as u64)
     session = orc_session_register_approved_symbol(session, "with_hashmap_len", f_hm_len as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_i64", f_dbg_loc as u64)
     let rt_syms = [
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
@@ -1641,7 +1733,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 87)
+    let tbl_ty = wl_array_type(i64_ty, 88)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1747,6 +1839,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 84, "with_hashmap_slot_entry", i64_ty, [i8p, i64_ty], false)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 85, "with_hashmap_remove_slot", void_ty, [i8p, i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 86, "with_hashmap_len", i64_ty, [i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 87, "__with_sess_dbg_local_i64", void_ty, [i8p, i32_ty, i64_ty], true)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1857,6 +1950,7 @@ fn session_win_populate_imports(set_addr: u64):
     let f_vec_ret: extern "C" fn(*mut u8, i64) -> Unit = with_vec_retain
     let f_dbg_ent: extern "C" fn(i32, i32) -> Unit = session_rt_dbg_enter_cb
     let f_dbg_lv: extern "C" fn() -> Unit = session_rt_dbg_leave_cb
+    let f_dbg_loc: extern "C" fn(&str, i32, i64) -> Unit = session_rt_dbg_local_i64_cb
     let f_i64_str: extern "C" fn(i64) -> str = with_i64_to_str
     let f_hm_newk: extern "C" fn(i64, i64, i64, MapKeyHashFn, MapKeyEqFn) -> *mut u8 = with_hashmap_new_keyed
     let f_hm_getp: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_hashmap_get_ptr
@@ -1872,7 +1966,7 @@ fn session_win_populate_imports(set_addr: u64):
     let f_hm_se: extern "C" fn(*mut u8, i64) -> i64 = with_hashmap_slot_entry
     let f_hm_rs: extern "C" fn(*mut u8, i64) -> Unit = with_hashmap_remove_slot
     let f_hm_len: extern "C" fn(*mut u8) -> i64 = with_hashmap_len
-    let addrs: [87]i64 = [
+    let addrs: [88]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1897,12 +1991,12 @@ fn session_win_populate_imports(set_addr: u64):
         f_i64_str as i64, f_hm_newk as i64, f_hm_getp as i64, f_hm_occ as i64,
         f_hm_insne as i64, f_hm_cap as i64, f_hm_kp as i64, f_hm_vp as i64,
         f_hm_free as i64, f_hm_rel as i64, f_hm_fe as i64, f_hm_fs as i64,
-        f_hm_se as i64, f_hm_rs as i64, f_hm_len as i64,
+        f_hm_se as i64, f_hm_rs as i64, f_hm_len as i64, f_dbg_loc as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 87:
+        while i < 88:
             setter(i, addrs[i])
             i = i + 1
 
