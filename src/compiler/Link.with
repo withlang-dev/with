@@ -507,6 +507,16 @@ fn link_stage_linux_resolve_libs(host_dirs: &List[str], link_libs: &List[str], e
         for d in dirs:
             if d == dir: seen = true
         if not seen: dirs.push(dir)
+    if runtime_getenv("WITH_SESSION_UNWIND") == "1":
+        var has_u = false
+        for dir in explicit_dirs:
+            if link_stage_linux_dir_carries(dir, "unwind"): has_u = true
+        if has_u:
+            inputs.push("-lunwind")
+        else:
+            let gpath = host_library_path(host_dirs, "gcc_s", link_stage_linux_arch())
+            if gpath.len() > 0: inputs.push(gpath)
+            else: inputs.push("-lgcc_s")
     LinkStageLinuxLibs { dirs, inputs }
 
 /// The `<from>` of WITH_FILE_PREFIX_MAP=<from>=<to> (src/FnAbi.with), or "".

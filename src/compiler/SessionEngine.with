@@ -888,7 +888,7 @@ fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool
         let tp = p.trim()
         if tp.len() > 0:
             packed = packed ++ tp ++ "\0"
-    let rc = runtime_exec_argv_capture(packed, out_log, err_log, 60000)
+    let rc = runtime_exec_argv_capture(packed, out_log, err_log, 300000)
     let out = runtime_read_file(out_log) ++ runtime_read_file(err_log)
     (rc == 0, out)
 
@@ -2447,7 +2447,7 @@ fn session_engine_run_behavior_test_in_orc(src_path: &str) -> (bool, i32, str, s
     let _rm = runtime_remove_tree(work_dir)
     let _d = orc_session_dispose(session)
     if not mat.ok:
-        if mat.err.contains("Symbols not found") or mat.err.contains("Failed to materialize") or mat.err.contains("ORC materialize failed") or mat.err.contains("unresolved"):
+        if mat.err.contains("Symbols not found") or mat.err.contains("Failed to materialize") or mat.err.contains("ORC materialize failed") or mat.err.contains("undefined symbol") or mat.err.contains("unresolved"):
             return (false, 0, "", "", mat.err)
         return (true, 1, cap_out, cap_err, mat.err)
     (true, if mat.caught != 0: 134 else: 0, cap_out, cap_err, "")
