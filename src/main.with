@@ -308,7 +308,7 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
 // Every flag the driver reads, for any command (#2198). A flag is known by
 // its name, the part before any `=`.
 fn cli_known_flags() -> List[str]:
-    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
+    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--orc-agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
 // The first argument that looks like a flag and names none the driver
 // knows, or "". A flag's value (`-o out`, `--target x`) is skipped.
@@ -5642,13 +5642,16 @@ fn test_agreement(native: &TestRunResult, worker: &TestRunResult, target: &str, 
 
 fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet: bool, directives: &TestDirectives) -> i32:
     let result = run_test_process(bin_path, test_name, quiet)
-    if with_getenv_str("WITH_ORC_AGREEMENT").len() > 0:
-        let orc_r = session_run_behavior_test_in_orc(test_running_compiler_path(), target)
+    if cli_has_flag(with_arg_count(), "--orc-agreement") or with_getenv_str("WITH_ORC_AGREEMENT").len() > 0:
+        let orc_r = session_engine_run_behavior_test_in_orc(target)
         if orc_r.0:
+            let orc_res = TestRunResult { rc: orc_r.1, stdout: orc_r.2, stderr: orc_r.3 }
             let native_ok = validate_test_run(result, directives, target, test_name)
-            let orc_ok = (orc_r.1 == 0 and result.rc == 0) or (orc_r.1 != 0 and result.rc != 0)
-            if not native_ok or not orc_ok:
-                test_agreement_failure("orc-agreement (in-process ORC): status mismatch", result, target, test_name, directives, f"in-process ORC rc={orc_r.1} err={orc_r.2}")
+            let orc_ok = validate_test_run(orc_res, directives, target, test_name)
+            let kind = if test_has_panic(orc_res): "panic" else: "exit"
+            let diff = test_first_difference(result, orc_res, kind, native_ok, orc_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0)
+            if diff.len() > 0:
+                test_agreement_failure("orc-agreement (in-process ORC): " ++ diff, result, target, test_name, directives, f"in-process ORC {kind} status={orc_res.rc} stdout=[{orc_res.stdout}] stderr=[{orc_res.stderr}] err=[{orc_r.4}]")
                 return 1
             if quiet:
                 let selector = if test_name.len() > 0: test_name ++ "" else: "*"
@@ -6992,6 +6995,7 @@ fn run_repl_unit(source: &str, no_std: bool, alloc_mode: bool, runtime_available
 fn print_repl_help:
     with_write("Commands:\n")
     with_write("  :help     Show REPL commands\n")
+    with_write("  :reset    Reset session state\n")
     with_write("  :quit     Exit the REPL\n")
     with_write("  :exit     Exit the REPL\n")
     with_write("\n")
@@ -7001,11 +7005,16 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
     if no_std:
         with_eprint("error: repl requires the standard library")
         return 1
+    // ENG-007: `with repl` shares the persistent in-process ORC SessionEngine
+    // with `with kernel` (no full-session binary rebuild or prior-turn replay).
+    let cwd = runtime_getcwd()
+    let created = session_engine_create(test_running_compiler_path(), cwd, 1)
+    var eng = created.0
+    if created.1.len() > 0:
+        with_eprint("error: repl session init failed: " ++ created.1)
+        return 1
     with_write("With REPL\n")
     print_repl_help()
-    let session_imports: List[str] = []
-    let session_decls: List[str] = []
-    let session_stmts: List[str] = []
     var pending_line = ""
     while true:
         var line = ""
@@ -7017,17 +7026,24 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             line = with_read_line_stdin()
             if line.len() == 0:
                 with_write("\n")
+                let _d = session_engine_dispose(eng)
                 return 0
         let trimmed = line.trim()
         if trimmed.len() == 0:
             continue
         if trimmed == ":quit" or trimmed == ":exit":
+            let _d = session_engine_dispose(eng)
             return 0
         if trimmed == ":help":
             print_repl_help()
             continue
+        if trimmed == ":reset":
+            eng = session_engine_reset(eng)
+            with_write("session reset\n")
+            continue
         if trimmed.starts_with(":"):
             with_eprint("error: unknown repl command '" ++ trimmed ++ "'")
+            let _d = session_engine_dispose(eng)
             return 1
 
         var entry = line.trim_end()
@@ -7051,28 +7067,25 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                     break
                 entry = entry ++ "\n" ++ next_raw
 
-        let head = entry.trim()
-        if repl_line_is_import(head):
-            session_imports.push(head)
-            let check_src = repl_build_unit(session_imports, session_decls, session_stmts, "", true)
-            if not check_repl_unit(check_src, no_std, alloc_mode, runtime_available, prelude_mode):
-                session_imports.pop()
+        let submitted = session_engine_submit(eng, entry, true)
+        eng = submitted.0
+        let res = submitted.1
+        if res.stderr_output.len() > 0:
+            with_ewrite(res.stderr_output)
+        if res.output.len() > 0:
+            with_write(res.output)
+        if res.exec_result.len() > 0:
+            with_println_str(res.exec_result)
+        if not res.ok:
+            if res.error_message.len() > 0:
+                with_eprint(res.error_message)
+            if res.error_kind == SESS_ERR_POISONED:
+                let _d = session_engine_dispose(eng)
                 return 1
-            continue
-        if repl_line_is_decl(head):
-            session_decls.push(entry)
-            let check_src = repl_build_unit(session_imports, session_decls, session_stmts, "", true)
-            if not check_repl_unit(check_src, no_std, alloc_mode, runtime_available, prelude_mode):
-                session_decls.pop()
+            if not res.caught_unwind:
+                let _d = session_engine_dispose(eng)
                 return 1
-            continue
-
-        let run_src = repl_build_unit(session_imports, session_decls, session_stmts, entry, true)
-        let rc = run_repl_unit(run_src, no_std, alloc_mode, runtime_available, prelude_mode)
-        if rc != 0:
-            return rc
-        if not repl_line_is_transient_print(head):
-            session_stmts.push(entry)
+    let _d = session_engine_dispose(eng)
     0
 
 fn run_fmt_command(argc: i32) -> i32:
@@ -7238,6 +7251,7 @@ fn print_usage:
     with_write("  --validate-all   Run all MIR validators from 'check'\n")
     with_write("  --validate-only  With 'test': run all MIR validators over each test and run none\n")
     with_write("  --agreement      With 'test': compare native and restricted evaluator results\n")
+    with_write("  --orc-agreement  With 'test': compare native and in-process ORC JIT results\n")
     with_write("  --object-pairs   With 'test': compare independent repeat and mapped objects\n")
     with_write("  --no-std         Disable standard library support\n")
     with_write("  --no-runtime     Disable the fiber runtime; async constructs are errors\n")
