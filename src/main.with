@@ -7091,7 +7091,11 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         if res.output.len() > 0:
             with_write(res.output)
         if res.exec_result.len() > 0:
-            with_println_str(res.exec_result)
+            if res.exec_result.starts_with("\x1eMIME:"):
+                let mjson = res.exec_result.slice(6, res.exec_result.len())
+                with_println_str(jupyter_mime_plain_text(mjson))
+            else:
+                with_println_str(res.exec_result)
         if not res.ok:
             if res.error_message.len() > 0:
                 with_eprint(res.error_message)

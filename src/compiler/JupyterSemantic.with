@@ -731,3 +731,10 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         return (eng, true, cmd.name ++ ": no recorded checkpoints yet (enable debug recording for time-travel stops)", "", "")
 
     (eng, false, "", "UsageError", "unhandled command: " ++ cmd.name)
+
+fn jupyter_mime_plain_text(mjson: &str) -> str:
+    let obj = jup_parse_json_obj(mjson)
+    if obj.ok:
+        let (pok, ptxt) = jup_obj_get_str(&obj, "text/plain")
+        if pok: return ptxt
+    with_str_clone_ref(mjson)

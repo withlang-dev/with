@@ -11786,7 +11786,13 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
          "test/behavior/behav_defer.with",
          "test/behavior/behav_enum_ops.with",
          "test/behavior/behav_closure_capture.with",
-         "test/behavior/behav_3012_repl_persistent_decls.with"])
+         "test/behavior/behav_3012_repl_persistent_decls.with",
+         "test/behavior/behav_generic_struct_method.with",
+         "test/behavior/behav_generic_enum_multi_payload_match.with",
+         "test/behavior/behav_generic_fn_calls_itself.with",
+         "test/behavior/behav_generic_record_layout.with",
+         "test/behavior/behav_async_basic.with",
+         "test/behavior/behav_generic_drop_only_use.with"])
     if orc_res.rc != 0:
         return orc_res.rc
     0
