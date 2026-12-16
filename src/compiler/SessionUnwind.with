@@ -1368,6 +1368,11 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_fmt_f64: extern "C" fn(f64) -> str = with_fmt_f64
     let f_fmt_str: extern "C" fn(&str) -> str = with_fmt_str_ref
     let f_str_cat: extern "C" fn(&str, &str) -> str = with_str_concat_ref
+    let f_fmt_bnew: extern "C" fn() -> *mut u8 = with_fmt_buf_new
+    let f_fmt_bws: extern "C" fn(*mut u8, &str) -> Unit = with_fmt_buf_write_str_ref
+    let f_fmt_bwi: extern "C" fn(*mut u8, i64) -> Unit = with_fmt_buf_write_i64
+    let f_fmt_bfin: extern "C" fn(*mut u8) -> str = with_fmt_buf_finish
+    let f_str_catn: extern "C" fn(*const str, i64) -> str = with_str_concat_n
     session = orc_session_register_approved_symbol(session, "with_alloc", f_alloc as u64)
     session = orc_session_register_approved_symbol(session, "with_free", f_free as u64)
     session = orc_session_register_approved_symbol(session, "with_vec_new_out", f_vec_new as u64)
@@ -1400,6 +1405,11 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_fmt_f64", f_fmt_f64 as u64)
     session = orc_session_register_approved_symbol(session, "with_fmt_str_ref", f_fmt_str as u64)
     session = orc_session_register_approved_symbol(session, "with_str_concat_ref", f_str_cat as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_buf_new", f_fmt_bnew as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_buf_write_str_ref", f_fmt_bws as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_buf_write_i64", f_fmt_bwi as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_buf_finish", f_fmt_bfin as u64)
+    session = orc_session_register_approved_symbol(session, "with_str_concat_n", f_str_catn as u64)
     let rt_syms = [
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
@@ -1504,7 +1514,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 49)
+    let tbl_ty = wl_array_type(i64_ty, 54)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1572,6 +1582,11 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 46, "with_fmt_f64", void_ty, [i8p, f64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 47, "with_fmt_str_ref", void_ty, [i8p, i8p], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 48, "with_str_concat_ref", void_ty, [i8p, i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 49, "with_fmt_buf_new", i8p, [], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 50, "with_fmt_buf_write_str_ref", void_ty, [i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 51, "with_fmt_buf_write_i64", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 52, "with_fmt_buf_finish", void_ty, [i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 53, "with_str_concat_n", void_ty, [i8p, i8p, i64_ty], true)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1660,7 +1675,12 @@ fn session_win_populate_imports(set_addr: u64):
     let f_fmt_f64: extern "C" fn(f64) -> str = with_fmt_f64
     let f_fmt_str: extern "C" fn(&str) -> str = with_fmt_str_ref
     let f_str_cat: extern "C" fn(&str, &str) -> str = with_str_concat_ref
-    let addrs: [49]i64 = [
+    let f_fmt_bnew: extern "C" fn() -> *mut u8 = with_fmt_buf_new
+    let f_fmt_bws: extern "C" fn(*mut u8, &str) -> Unit = with_fmt_buf_write_str_ref
+    let f_fmt_bwi: extern "C" fn(*mut u8, i64) -> Unit = with_fmt_buf_write_i64
+    let f_fmt_bfin: extern "C" fn(*mut u8) -> str = with_fmt_buf_finish
+    let f_str_catn: extern "C" fn(*const str, i64) -> str = with_str_concat_n
+    let addrs: [54]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1675,11 +1695,13 @@ fn session_win_populate_imports(set_addr: u64):
         f_print_str as i64, f_eprint as i64, f_read_line as i64, f_read_line_b as i64,
         f_fmt_i32 as i64, f_fmt_i64 as i64, f_fmt_u32 as i64, f_fmt_u64 as i64,
         f_fmt_bool as i64, f_fmt_f64 as i64, f_fmt_str as i64, f_str_cat as i64,
+        f_fmt_bnew as i64, f_fmt_bws as i64, f_fmt_bwi as i64, f_fmt_bfin as i64,
+        f_str_catn as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 49:
+        while i < 54:
             setter(i, addrs[i])
             i = i + 1
 
