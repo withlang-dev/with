@@ -2421,12 +2421,12 @@ fn wl_orc_dylib_define(jd: i64, mu: i64) -> str:
     unsafe { wl_llvm_error_message(LLVMOrcJITDylibDefine(jd as *mut u8, mu as *mut u8) as i64) }
 
 pub fn wl_orc_dylib_add_dylib_generator(jd: i64, path: &str, global_prefix: u8) -> str:
-    if jd == 0 or path.len() == 0: return "empty jd or dylib path"
+    if jd == 0: return "empty jd"
     var dg: *mut u8 = 0 as *mut u8
     let err = unsafe { wl_llvm_error_message(LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(&raw mut dg, to_cstr(path), global_prefix as c_char, 0 as *const u8, 0 as *mut u8) as i64) }
-    if err.len() > 0: return err
-    unsafe { LLVMOrcJITDylibAddGenerator(jd as *mut u8, dg) }
-    ""
+    if dg as i64 != 0:
+        unsafe { LLVMOrcJITDylibAddGenerator(jd as *mut u8, dg) }
+    err
 
 fn wl_orc_absolute_symbols(syms: i64, num_pairs: i64) -> i64:
     unsafe { LLVMOrcAbsoluteSymbols(syms as *mut u8, num_pairs as u64) as i64 }
