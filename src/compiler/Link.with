@@ -191,6 +191,10 @@ fn link_stage_lib_args(lib: &str, is_darwin: i32) -> List[str]:
         out.push("-framework")
         out.push(fw)
         return out
+    if is_darwin != 0 and lib == "stdc++":
+        // C++ dependencies built by With use -stdlib=libc++; macOS SDK ships libc++, not libstdc++.
+        out.push("-lc++")
+        return out
     if is_darwin != 0 and lib.starts_with(":lib") and lib.ends_with(".a") and lib.len() > 6:
         out.push("-l" ++ lib.slice(4, lib.len() - 2))
         return out
@@ -471,6 +475,16 @@ fn link_stage_linux_resolve_libs(host_dirs: &List[str], link_libs: &List[str], e
         if link_stage_framework_name(name).len() > 0:
             with_eprint("error: link: \"" ++ name ++ "\" — Apple frameworks are only available on macOS targets\n")
             continue
+        if name == "stdc++":
+            // C++ dependencies built by With on Linux use -stdlib=libc++ against the embedded sysroot.
+            var has_libcxx = false
+            for dir in explicit_dirs:
+                if link_stage_linux_dir_carries(dir, "c++"): has_libcxx = true
+            if has_libcxx:
+                inputs.push("-lc++")
+                inputs.push("-lc++abi")
+                inputs.push("-lunwind")
+                continue
         var named = false
         for dir in explicit_dirs:
             if link_stage_linux_dir_carries(dir, name): named = true

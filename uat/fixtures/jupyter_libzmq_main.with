@@ -1,0 +1,255 @@
+use c_import("zmq.h")
+use std.crypto.hmac.hmac_sha256_frames_hex
+use std.fs
+use std.process
+use std.thread
+use std.time
+
+fn str_to_bytes(s: &str) -> List[u8]:
+    var out: List[u8] = []
+    var i: isize = 0
+    while i < s.len():
+        out.push(s.byte_at(i) as u8)
+        i += 1
+    out
+
+fn str_to_cstr(s: &str) -> List[u8]:
+    var out = str_to_bytes(s)
+    out.push(0)
+    out
+
+fn sign_jup(key: &str, h: &str, p: &str, m: &str, c: &str) -> str:
+    let kbytes = str_to_bytes(key)
+    let frames = [str_to_bytes(h), str_to_bytes(p), str_to_bytes(m), str_to_bytes(c)]
+    hmac_sha256_frames_hex(kbytes, &frames)
+
+fn zmq_send_frame(sock: *mut c_void, data: &str, more: bool) -> i32:
+    let flags: i32 = if more: 2 else: 0
+    let bytes = str_to_bytes(data)
+    let n = bytes.len()
+    var zero: u8 = 0
+    unsafe:
+        if n == 0:
+            zmq_send(sock, (&raw mut zero) as *const c_void, 0, flags)
+        else:
+            zmq_send(sock, bytes.as_ptr() as *const c_void, n as usize, flags)
+
+fn zmq_recv_all_frames(sock: *mut c_void) -> List[str]:
+    var frames: List[str] = []
+    var buf: [4096]u8 = [0; 4096]
+    while true:
+        var n: i32 = 0
+        var more: i32 = 0
+        var more_sz: usize = 4
+        unsafe:
+            n = zmq_recv(sock, (&raw mut buf[0]) as *mut c_void, 4096, 0)
+        if n < 0:
+            return frames
+        var fbytes: List[u8] = []
+        var i: i32 = 0
+        let lim = if n > 4096: 4096 else: n
+        while i < lim:
+            fbytes.push(buf[i as isize])
+            i += 1
+        match str.from_utf8(fbytes):
+            Ok(s) => frames.push(s)
+            Err(_) => frames.push("<binary>")
+        unsafe:
+            let _ = zmq_getsockopt(sock, 13, (&raw mut more) as *mut c_void, &raw mut more_sz)
+        if more == 0:
+            break
+    frames
+
+fn send_jup_msg(sock: *mut c_void, key: &str, msg_id: &str, msg_type: &str, content: &str):
+    let hdr = "{\"msg_id\":\"" ++ msg_id ++ "\",\"session\":\"libzmq_uat\",\"username\":\"uat\",\"date\":\"2026-12-16T00:00:00Z\",\"msg_type\":\"" ++ msg_type ++ "\",\"version\":\"5.5\"}"
+    let par = "{}"
+    let meta = "{}"
+    let sig = sign_jup(key, hdr, par, meta, content)
+    let _ = zmq_send_frame(sock, "<IDS|MSG>", true)
+    let _ = zmq_send_frame(sock, sig, true)
+    let _ = zmq_send_frame(sock, hdr, true)
+    let _ = zmq_send_frame(sock, par, true)
+    let _ = zmq_send_frame(sock, meta, true)
+    let _ = zmq_send_frame(sock, content, false)
+
+fn frames_join(frames: &List[str]) -> str:
+    var out = ""
+    for f in frames:
+        out = out ++ f ++ "\n"
+    out
+
+fn kernel_thread_worker() -> i32:
+    let b = process.env("WITH_ZMQ_UAT_BIN")
+    let c = process.env("WITH_ZMQ_UAT_CONN")
+    let o = process.env("WITH_ZMQ_UAT_OUT")
+    let e = process.env("WITH_ZMQ_UAT_ERR")
+    let res = process.run_to_files([b, "kernel", "-f", c], o, e, 30000)
+    res.code
+
+fn read_kernel_bin_from_spec(spec_path: &str) -> str:
+    match fs.read_file(spec_path):
+        Ok(txt) =>
+            let idx = txt.find("\"argv\"")
+            if idx >= 0:
+                let rest = txt.slice(idx + 6, txt.len())
+                let lb = rest.find("[")
+                if lb >= 0:
+                    let after_lb = rest.slice(lb + 1, rest.len())
+                    let q1 = after_lb.find("\"")
+                    if q1 >= 0:
+                        let after_q1 = after_lb.slice(q1 + 1, after_lb.len())
+                        let q2 = after_q1.find("\"")
+                        if q2 > 0:
+                            return after_q1.slice(0, q2)
+            ""
+        Err(_) => ""
+
+fn main():
+    let ctx = zmq_ctx_new()
+    if ctx == 0 as *mut c_void:
+        panic("zmq_ctx_new failed")
+    let spec_bin = read_kernel_bin_from_spec("kprefix/share/jupyter/kernels/with/kernel.json")
+    let env_bin = process.env("WITH_TEST_BIN")
+    let bin = if spec_bin.len() > 0: spec_bin else if env_bin.len() > 0: env_bin else: "with"
+    let p = process.pid()
+    let base_port = 42000 + (p % 10000)
+    let shell_p = base_port
+    let iopub_p = base_port + 1
+    let stdin_p = base_port + 2
+    let ctrl_p = base_port + 3
+    let hb_p = base_port + 4
+    let key = "0123456789abcdef0123456789abcdef"
+    let tbase = process.env("TMPDIR")
+    let tmp_root = if tbase.len() > 0: tbase else: "/tmp"
+    let tmp_dir = f"{tmp_root}/with_zmq_uat_{p}"
+    let _ = fs.mkdir_p(tmp_dir)
+    let conn_path = f"{tmp_dir}/conn.json"
+    let conn_json = "{\n" ++
+        "  \"transport\": \"tcp\",\n" ++
+        "  \"ip\": \"127.0.0.1\",\n" ++
+        f"  \"shell_port\": {shell_p},\n" ++
+        f"  \"iopub_port\": {iopub_p},\n" ++
+        f"  \"stdin_port\": {stdin_p},\n" ++
+        f"  \"control_port\": {ctrl_p},\n" ++
+        f"  \"hb_port\": {hb_p},\n" ++
+        "  \"signature_scheme\": \"hmac-sha256\",\n" ++
+        "  \"key\": \"" ++ key ++ "\"\n" ++
+        "}\n"
+    let _ = fs.write_file(conn_path, conn_json)
+    let kout = f"{tmp_dir}/kernel.out"
+    let kerr = f"{tmp_dir}/kernel.err"
+    let _ = process.set_env("WITH_ZMQ_UAT_BIN", bin)
+    let _ = process.set_env("WITH_ZMQ_UAT_CONN", conn_path)
+    let _ = process.set_env("WITH_ZMQ_UAT_OUT", kout)
+    let _ = process.set_env("WITH_ZMQ_UAT_ERR", kerr)
+    let kh = thread.spawn_os(kernel_thread_worker)
+    time.sleep(time.Duration.millis(500))
+
+    let shell = unsafe { zmq_socket(ctx, 5) }
+    let iopub = unsafe { zmq_socket(ctx, 2) }
+    let ctrl = unsafe { zmq_socket(ctx, 5) }
+    let hb = unsafe { zmq_socket(ctx, 3) }
+    var timeout_ms: i32 = 15000
+    var linger_ms: i32 = 0
+    var empty_sub: u8 = 0
+    let ep_shell = str_to_cstr(f"tcp://127.0.0.1:{shell_p}")
+    let ep_iopub = str_to_cstr(f"tcp://127.0.0.1:{iopub_p}")
+    let ep_ctrl = str_to_cstr(f"tcp://127.0.0.1:{ctrl_p}")
+    let ep_hb = str_to_cstr(f"tcp://127.0.0.1:{hb_p}")
+    unsafe:
+        let _ = zmq_setsockopt(shell, 27, (&raw mut timeout_ms) as *const c_void, 4)
+        let _ = zmq_setsockopt(iopub, 27, (&raw mut timeout_ms) as *const c_void, 4)
+        let _ = zmq_setsockopt(ctrl, 27, (&raw mut timeout_ms) as *const c_void, 4)
+        let _ = zmq_setsockopt(hb, 27, (&raw mut timeout_ms) as *const c_void, 4)
+        let _ = zmq_setsockopt(shell, 17, (&raw mut linger_ms) as *const c_void, 4)
+        let _ = zmq_setsockopt(iopub, 17, (&raw mut linger_ms) as *const c_void, 4)
+        let _ = zmq_setsockopt(ctrl, 17, (&raw mut linger_ms) as *const c_void, 4)
+        let _ = zmq_setsockopt(hb, 17, (&raw mut linger_ms) as *const c_void, 4)
+        let _ = zmq_setsockopt(iopub, 6, (&raw mut empty_sub) as *const c_void, 0)
+        let _ = zmq_connect(shell, ep_shell.as_ptr() as *const c_char)
+        let _ = zmq_connect(iopub, ep_iopub.as_ptr() as *const c_char)
+        let _ = zmq_connect(ctrl, ep_ctrl.as_ptr() as *const c_char)
+        let _ = zmq_connect(hb, ep_hb.as_ptr() as *const c_char)
+    time.sleep(time.Duration.millis(300))
+
+    // 1. Heartbeat ping-pong over real libzmq REQ <-> REP
+    let _ = zmq_send_frame(hb, "ping-libzmq", false)
+    let hb_rep = zmq_recv_all_frames(hb)
+    if hb_rep.len() == 0 or hb_rep[0] != "ping-libzmq":
+        panic("libzmq heartbeat failed: " ++ frames_join(&hb_rep))
+
+    // 2. Shell kernel_info_request over real libzmq DEALER <-> ROUTER
+    send_jup_msg(shell, key, "m1", "kernel_info_request", "{}")
+    let ki = zmq_recv_all_frames(shell)
+    let ki_s = frames_join(&ki)
+    if not ki_s.contains("\"protocol_version\":\"5.5\"") or not ki_s.contains("\"supported_features\":[\"debugger\"]"):
+        panic("libzmq kernel_info_reply mismatch: " ++ ki_s)
+
+    // 3. Cell 1: persistent binding + fn + stdout stream over IOPub SUB <-> XPUB
+    send_jup_msg(shell, key, "m2", "execute_request", "{\"code\":\"let x: i64 = 10\\nfn f(v: i64) -> i64: v + 1\\nprint(f\\\"x={x}\\\")\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}")
+    let e1 = zmq_recv_all_frames(shell)
+    let e1_s = frames_join(&e1)
+    if not e1_s.contains("\"status\":\"ok\""):
+        panic("libzmq cell 1 failed: " ++ e1_s)
+
+    // 4. Cell 2: same-ABI function redefinition + implicit execute_result
+    send_jup_msg(shell, key, "m3", "execute_request", "{\"code\":\"fn f(v: i64) -> i64: v + 100\\nf(x)\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}")
+    let e2 = zmq_recv_all_frames(shell)
+    let e2_s = frames_join(&e2)
+    if not e2_s.contains("\"status\":\"ok\""):
+        panic("libzmq cell 2 failed: " ++ e2_s)
+
+    // 5. Cell 3: panic unwind does not kill kernel
+    send_jup_msg(shell, key, "m4", "execute_request", "{\"code\":\"let xs = [1, 2]\\nlet _ = xs[99]\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}")
+    let e3 = zmq_recv_all_frames(shell)
+    let e3_s = frames_join(&e3)
+    if not e3_s.contains("\"status\":\"error\""):
+        panic("libzmq cell 3 expected error: " ++ e3_s)
+
+    // 6. Cell 4: session survived panic
+    send_jup_msg(shell, key, "m5", "execute_request", "{\"code\":\"f(x)\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}")
+    let e4 = zmq_recv_all_frames(shell)
+    let e4_s = frames_join(&e4)
+    if not e4_s.contains("\"status\":\"ok\""):
+        panic("libzmq cell 4 failed: " ++ e4_s)
+
+    // 7. Drain IOPub messages and verify stream ("x=10") and execute_result ("110")
+    var iopub_all = ""
+    var short_t: i32 = 500
+    unsafe:
+        let _ = zmq_setsockopt(iopub, 27, (&raw mut short_t) as *const c_void, 4)
+    var di: i32 = 0
+    while di < 30:
+        let f = zmq_recv_all_frames(iopub)
+        if f.len() == 0:
+            break
+        iopub_all = iopub_all ++ frames_join(&f)
+        di += 1
+    if not iopub_all.contains("x=10") or not iopub_all.contains("110"):
+        panic("libzmq IOPub missing expected stream/execute_result: " ++ iopub_all)
+
+    // 8. Control channel DAP debug_request + shutdown_request
+    send_jup_msg(ctrl, key, "m6", "debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"initialize\",\"arguments\":{}}")
+    let dr = zmq_recv_all_frames(ctrl)
+    let dr_s = frames_join(&dr)
+    if not dr_s.contains("\"success\":true"):
+        panic("libzmq control debug_request failed: " ++ dr_s)
+
+    send_jup_msg(ctrl, key, "m7", "shutdown_request", "{\"restart\":false}")
+    let sr = zmq_recv_all_frames(ctrl)
+    let sr_s = frames_join(&sr)
+    if not sr_s.contains("shutdown_reply"):
+        panic("libzmq shutdown_reply missing: " ++ sr_s)
+
+    unsafe:
+        let _ = zmq_close(shell)
+        let _ = zmq_close(iopub)
+        let _ = zmq_close(ctrl)
+        let _ = zmq_close(hb)
+        let _ = zmq_ctx_term(ctx)
+
+    let krc = thread.join(&kh)
+    let _ = fs.remove_tree(tmp_dir)
+    if krc != 0:
+        panic(f"kernel exited with code {krc}")
+    print("libzmq ZMTP 3.0 wire-interop + live Jupyter notebook UAT passed")
