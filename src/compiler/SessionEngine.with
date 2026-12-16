@@ -1152,9 +1152,24 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         cand_slot_rebinds.push(old_si)
         var inferred_ty = if pl.type_ann.len() > 0: with_str_clone_ref(pl.type_ann) else: sess_infer_simple_expr_type(pl.init_expr)
         if pl.type_ann.len() == 0 and pl.init_expr.contains("(") and not pl.is_view:
-            let sema_ty = sess_infer_slot_type_with_sema(eng, parsed, pl.init_expr)
-            if sema_ty.len() > 0:
-                inferred_ty = sema_ty
+            // Direct async fn call `async_fn(...)` yields `Task[RetType]` (ASY-001/002)
+            let alp = pl.init_expr.find("(")
+            var matched_async = false
+            if alp > 0:
+                let afn = pl.init_expr.slice(0, alp).trim()
+                for pf in &parsed.fns:
+                    if pf.is_async and pf.name == afn and pf.ret_type.len() > 0:
+                        inferred_ty = f"Task[{pf.ret_type}]"
+                        matched_async = true
+                if not matched_async:
+                    for ef in &eng.functions:
+                        if ef.active and ef.is_async and ef.name == afn and ef.ret_type.len() > 0:
+                            inferred_ty = f"Task[{ef.ret_type}]"
+                            matched_async = true
+            if not matched_async:
+                let sema_ty = sess_infer_slot_type_with_sema(eng, parsed, pl.init_expr)
+                if sema_ty.len() > 0:
+                    inferred_ty = sema_ty
         if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
             // Compatible rebind preserves logical slot_id (OWN-005, GATE-B-11)
             cand_slot_ids.push(eng.slots[old_si].slot_id)
@@ -1177,6 +1192,8 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     unit_src = unit_src ++ "extern fn __with_sess_c_sym_addr(sym_id: i64) -> u64\n"
     unit_src = unit_src ++ "extern fn __with_sess_dispatch_bind(dispatch_id: i64, addr: u64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_line(line: i32)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_dbg_enter(fn_id: i32, line: i32)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_dbg_leave()\n"
 
     // Include active imports (published + new)
     let extra_objs = List[str].new()
@@ -1271,7 +1288,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         else:
             unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
             // Emit the real exported implementation body for this version
-            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, fn_slots)
+            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, fn_slots, did as i32)
         fidx = fidx + 1
 
     // Emit cell entry `fn main()` containing ONLY this submission's statements (no replay!)
@@ -1289,7 +1306,14 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
                 moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: true,
             })
-    if parsed.has_top_await:
+    var need_async_main = parsed.has_top_await
+    if not need_async_main:
+        for st_chk in &parsed.stmts:
+            for pf in &parsed.fns:
+                if pf.is_async and st_chk.contains(pf.name ++ "("): need_async_main = true
+            for ef in &eng.functions:
+                if ef.active and ef.is_async and st_chk.contains(ef.name ++ "("): need_async_main = true
+    if need_async_main:
         unit_src = unit_src ++ "async fn main():\n"
     else:
         unit_src = unit_src ++ "fn main():\n"
@@ -1324,6 +1348,17 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             if is_last_stmt and sess_is_implicit_value_expr(st, eng.functions, parsed.fns):
                 let rw = sess_rewrite_stmt_line(st, cur_slots)
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(st, rw, eng, parsed, cur_slots)
+            else if st.starts_with("display(") and st.ends_with(")"):
+                let inner_raw = st.slice(8, st.len() - 1).trim()
+                let inner_expr = if inner_raw.starts_with("&"): inner_raw.slice(1, inner_raw.len()).trim() else: inner_raw
+                let dty = sess_infer_implicit_expr_type(inner_expr, eng, parsed, cur_slots)
+                let rw_inner = sess_rewrite_stmt_line(inner_raw, cur_slots)
+                if dty.len() > 0 and not sess_type_has_impl(eng, parsed, "Present", dty) and sess_type_has_impl(eng, parsed, "Display", dty):
+                    unit_src = unit_src ++ f"    display_from_display({rw_inner})\n"
+                else if dty.len() > 0 and not sess_type_has_impl(eng, parsed, "Present", dty) and sess_type_has_impl(eng, parsed, "Debug", dty):
+                    unit_src = unit_src ++ f"    display_from_debug({rw_inner})\n"
+                else:
+                    unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, cur_slots, parsed.lets, cand_slot_ids, cand_slot_types, sti)
             else:
                 unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, cur_slots, parsed.lets, cand_slot_ids, cand_slot_types, sti)
             if st.starts_with("let ") or st.starts_with("var "):
@@ -1526,6 +1561,16 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 eng.slots[si].moved_line = parsed.stmt_lines[mv_i]
                 session_rt_slot_set_state_cb(eng.slots[si].slot_id, SESS_SLOT_MOVED, parsed.stmt_lines[mv_i])
         mv_i = mv_i + 1
+    // Also sync any non-Copy slot moved at runtime via `__sess_take_<name>()` (e.g. `saved_task.await`)
+    var rtsi: isize = 0
+    while rtsi < eng.slots.len():
+        if eng.slots[rtsi].active and eng.slots[rtsi].state == SESS_SLOT_LIVE and not eng.slots[rtsi].is_copy:
+            if session_rt_slot_get_state_cb(eng.slots[rtsi].slot_id) == SESS_SLOT_MOVED:
+                eng.slots[rtsi].state = SESS_SLOT_MOVED
+                eng.slots[rtsi].moved_submission_id = sub_id
+                eng.slots[rtsi].moved_exec_count = exec_cnt
+                eng.slots[rtsi].moved_line = if parsed.stmt_lines.len() > 0: parsed.stmt_lines[0] else: 1
+        rtsi = rtsi + 1
 
     let raw_cap_out = runtime_read_file(eng.work_dir ++ "/" ++ cell_name ++ ".stdout.cap")
     let raw_cap_err = runtime_read_file(eng.work_dir ++ "/" ++ cell_name ++ ".stderr.cap")
@@ -1586,7 +1631,7 @@ fn sess_emit_dispatch_trampoline(name: &str, params_sig: &str, param_names: &Lis
     out = out ++ f"        __f({call_args})\n"
     out
 
-fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]) -> str:
+fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32) -> str:
     let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
     // D173 / §29.15: a function's parameters AND local bindings shadow session-frame locals!
     let body_lines = pf.body_source.split("\n")
@@ -1620,11 +1665,16 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
     // Rewrite body lines to read/write non-shadowed persistent session-frame slots
     var rewritten_body = ""
     var bi: isize = 0
+    var in_block_body = false
     for bl in &body_lines:
         if bi == 0:
             let tr = bl.trim()
             if tr == ":" or tr == "{":
+                in_block_body = tr == ":"
                 rewritten_body = rewritten_body ++ bl ++ "\n"
+                if in_block_body:
+                    rewritten_body = rewritten_body ++ f"    unsafe {{ __with_sess_dbg_enter({fn_did}, {pf.line}) }}\n"
+                    rewritten_body = rewritten_body ++ "    defer:\n        unsafe { __with_sess_dbg_leave() }\n"
             else if tr.starts_with(":"):
                 let inline_e = tr.slice(1, tr.len()).trim()
                 rewritten_body = rewritten_body ++ ": " ++ sess_rewrite_stmt_line(inline_e, visible_slots) ++ "\n"
@@ -1634,6 +1684,11 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             let indent_end = sess_leading_ws_len(bl)
             let indent = bl.slice(0, indent_end)
             let content = bl.slice(indent_end, bl.len())
+            let ctr = content.trim()
+            let can_dbg_line = in_block_body and ctr.len() > 0 and not ctr.starts_with("//") and not ctr.starts_with("else") and not ctr.starts_with("}") and not ctr.starts_with(")") and not ctr.starts_with("]") and not ctr.contains("=>")
+            if can_dbg_line:
+                let line_num = pf.line + (bi as i32)
+                rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_line({line_num}) }}\n"
             rewritten_body = rewritten_body ++ indent ++ sess_rewrite_stmt_line(content, visible_slots) ++ "\n"
         bi = bi + 1
     f"pub fn {impl_sym}({pf.params_sig}) -> {rt}" ++ rewritten_body
@@ -1732,10 +1787,15 @@ fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &Li
 
 // Counter of in-process cell compilations (ENG-001, #4012: zero subprocess spawn)
 var g_sess_inproc_compile_count: i64 = 0
+var g_sess_last_compile_ms: i64 = 0
+var g_sess_last_exec_ms: i64 = 0
 
 // Helper that compiles IN-PROCESS via Compilation.init(), materializes in ORC,
 // binds new dispatch_ids BEFORE executing main(), and keeps the OrcUnit live!
 fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], extra_obj_paths: &List[str], extra_c_exports: &List[str]) -> SessionMatResult:
+    let t_comp_start = with_clock_nanos()
+    g_sess_last_compile_ms = 0
+    g_sess_last_exec_ms = 0
     let src_path = work_dir ++ "/" ++ name ++ ".with"
     let obj_path = work_dir ++ "/" ++ name ++ ".o"
     let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
@@ -1826,10 +1886,14 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let cap_out_w = work_dir ++ "/" ++ name ++ ".stdout.cap"
         let cap_err_w = work_dir ++ "/" ++ name ++ ".stderr.cap"
         let cap_rc_w = session_stdio_capture_begin(cap_out_w, cap_err_w)
+        let t_exec_w0 = with_clock_nanos()
+        g_sess_last_compile_ms = if t_exec_w0 >= t_comp_start: (t_exec_w0 - t_comp_start) / 1000000 else: 0
         var caught: i32 = 0
         unsafe:
             let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
             caught = fn_ptr(g_active_session_ctx)
+        let t_exec_w1 = with_clock_nanos()
+        g_sess_last_exec_ms = if t_exec_w1 >= t_exec_w0: (t_exec_w1 - t_exec_w0) / 1000000 else: 0
         if cap_rc_w == 0:
             let _ce_w = session_stdio_capture_end()
         if caught != 0:
@@ -1921,10 +1985,14 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let cap_out_p = work_dir ++ "/" ++ name ++ ".stdout.cap"
     let cap_err_p = work_dir ++ "/" ++ name ++ ".stderr.cap"
     let cap_rc_p = session_stdio_capture_begin(cap_out_p, cap_err_p)
+    let t_exec_p0 = with_clock_nanos()
+    g_sess_last_compile_ms = if t_exec_p0 >= t_comp_start: (t_exec_p0 - t_comp_start) / 1000000 else: 0
     var caught: i32 = 0
     unsafe:
         let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
         caught = fn_ptr(g_active_session_ctx)
+    let t_exec_p1 = with_clock_nanos()
+    g_sess_last_exec_ms = if t_exec_p1 >= t_exec_p0: (t_exec_p1 - t_exec_p0) / 1000000 else: 0
     if cap_rc_p == 0:
         let _ce_p = session_stdio_capture_end()
     if caught != 0:

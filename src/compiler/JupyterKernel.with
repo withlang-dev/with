@@ -127,6 +127,7 @@ var g_jup_exec_parent: str = ""
 var g_jup_dbg_pause_req: i32 = 0
 var g_jup_dbg_parked: i32 = 0
 var g_jup_dbg_step_mode: i32 = 0
+var g_jup_dbg_step_target_depth: i32 = 0
 var g_jup_dbg_stop_line: i32 = 1
 var g_jup_dbg_last_tick: i64 = 0
 var g_jup_dbg_active_path: str = ""
@@ -184,11 +185,24 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                             g_jup_dbg_pause_req = 0
                             g_jup_dbg_parked = 0
                             dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"continue\",\"body\":{{\"allThreadsContinued\":true}}}"
-                        else if dcmd == "next" or dcmd == "stepIn" or dcmd == "stepOut":
+                        else if dcmd == "stepIn":
                             g_jup_dbg_step_mode = 1
+                            g_jup_dbg_step_target_depth = g_sess_dbg_depth + 1
                             g_jup_dbg_pause_req = 0
                             g_jup_dbg_parked = 0
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"body\":{}}"
+                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stepIn\",\"body\":{{}}}"
+                        else if dcmd == "next":
+                            g_jup_dbg_step_mode = 2
+                            g_jup_dbg_step_target_depth = g_sess_dbg_depth
+                            g_jup_dbg_pause_req = 0
+                            g_jup_dbg_parked = 0
+                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"next\",\"body\":{{}}}"
+                        else if dcmd == "stepOut":
+                            g_jup_dbg_step_mode = 3
+                            g_jup_dbg_step_target_depth = if g_sess_dbg_depth > 0: g_sess_dbg_depth - 1 else: 0
+                            g_jup_dbg_pause_req = 0
+                            g_jup_dbg_parked = 0
+                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stepOut\",\"body\":{{}}}"
                         else if dcmd == "disconnect":
                             g_jup_dbg_step_mode = 0
                             g_jup_dbg_pause_req = 0
@@ -205,11 +219,26 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                                 let vars = jupyter_dbg_variables_json((*kptr).dbg, (*kptr).engine)
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"variables\",\"body\":{{\"variables\":" ++ vars ++ "}}"
                             else if dcmd == "stackTrace":
-                                let ln = g_jup_dbg_stop_line
                                 let spath = if g_jup_dbg_active_path.len() > 0: with_str_clone_ref(g_jup_dbg_active_path) else: "<cell>"
-                                let fname = f"cell_main (line {ln})"
-                                let frames = f"[{{\"id\":1,\"name\":" ++ jup_json_quote(fname) ++ ",\"source\":{\"path\":" ++ jup_json_quote(spath) ++ f"}},\"line\":{ln},\"column\":1}}]"
-                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stackTrace\",\"body\":{{\"stackFrames\":" ++ frames ++ ",\"totalFrames\":1}}"
+                                var frames = "["
+                                var fcount: i32 = 0
+                                var fd = g_sess_dbg_depth - 1
+                                while fd >= 0 and fd < 64:
+                                    let did = g_sess_dbg_stack_fns[fd]
+                                    let fln = g_sess_dbg_stack_lines[fd]
+                                    var fn_label = f"fn#{did}"
+                                    for ef in &(*kptr).engine.functions:
+                                        if ef.active and (ef.dispatch_id as i32) == did:
+                                            fn_label = with_str_clone_ref(ef.name)
+                                    if fcount > 0: frames = frames ++ ","
+                                    fcount = fcount + 1
+                                    frames = frames ++ f"{{\"id\":{fcount},\"name\":" ++ jup_json_quote(fn_label) ++ ",\"source\":{\"path\":" ++ jup_json_quote(spath) ++ f"}},\"line\":{fln},\"column\":1}}"
+                                    fd = fd - 1
+                                if fcount > 0: frames = frames ++ ","
+                                fcount = fcount + 1
+                                let ln = g_jup_dbg_stop_line
+                                frames = frames ++ f"{{\"id\":{fcount},\"name\":\"cell_main\",\"source\":{{\"path\":" ++ jup_json_quote(spath) ++ f"}},\"line\":{ln},\"column\":1}}]"
+                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stackTrace\",\"body\":{{\"stackFrames\":" ++ frames ++ f",\"totalFrames\":{fcount}}}}}"
                             else if dcmd == "stepBack":
                                 let (dbg_b, bok, beid, berr) = jupyter_dbg_step_back((*kptr).dbg)
                                 (*kptr).dbg = dbg_b
@@ -269,9 +298,15 @@ fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
         unsafe:
             let kptr = ctx as *mut JupyterKernel
             hit_bp = jupyter_dbg_has_breakpoint((*kptr).dbg, g_jup_dbg_active_path, stmt_line)
+            // DBG-007 / GATE-D-5: automatically record every dynamic statement visit while debugger is active
+            if (*kptr).dbg.is_started:
+                let snaps = jupyter_dbg_snapshot_slots((*kptr).engine)
+                let (dbg_rec, _reid) = jupyter_dbg_record_event((*kptr).dbg, (*kptr).engine.next_submission_id, 0, (*kptr).engine.revision, g_jup_dbg_active_path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
+                (*kptr).dbg = dbg_rec
     else:
         g_jup_dbg_last_tick = line_or_tick
-    let should_stop = hit_bp or g_jup_dbg_pause_req != 0 or (is_stmt_line and g_jup_dbg_step_mode != 0)
+    let step_hit = is_stmt_line and (g_jup_dbg_step_mode == 1 or ((g_jup_dbg_step_mode == 2 or g_jup_dbg_step_mode == 3) and g_sess_dbg_depth <= g_jup_dbg_step_target_depth))
+    let should_stop = hit_bp or g_jup_dbg_pause_req != 0 or step_hit
     if not should_stop: return
     let reason = if hit_bp: "breakpoint" else if g_jup_dbg_pause_req != 0: "pause" else: "step"
     g_jup_dbg_pause_req = 0
@@ -602,8 +637,10 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 g_jup_dbg_pause_req = 0
                 g_jup_dbg_parked = 0
                 g_jup_dbg_step_mode = 0
+                g_jup_dbg_step_target_depth = 0
                 g_jup_dbg_stop_line = 1
                 g_jup_dbg_last_tick = 0
+                g_sess_dbg_depth = 0
                 let (dbg_d, dpath) = jupyter_dbg_dump_cell(k.dbg, code)
                 k.dbg = dbg_d
                 g_jup_dbg_active_path = with_str_clone_ref(dpath)

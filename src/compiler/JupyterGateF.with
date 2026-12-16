@@ -84,10 +84,10 @@ fn jupyter_gate_f_cli_main() -> bool:
         with_eprint("FAIL GATE-F-3: soak seed failed: " ++ res_s.error_message)
         return false
 
-    // Multi-round soak (15 rounds = 60 cells): same-ABI redefinitions + updates + compile errors + runtime panics
+    // Multi-round soak (25 rounds = 100 cells): same-ABI redefinitions + updates + compile errors + runtime panics
     let soak_t0 = with_clock_nanos()
     var round: i64 = 1
-    while round <= 15:
+    while round <= 25:
         // 1. Same-ABI function redefinition (superseded unpinned unit must be reclaimed)
         let (e1, r1) = session_engine_submit(eng, f"fn soak_step(v: i64) -> i64:\n    v + {round}", true)
         eng = e1
@@ -127,11 +127,11 @@ fn jupyter_gate_f_cli_main() -> bool:
         round = round + 1
 
     let soak_ms = (with_clock_nanos() - soak_t0) / 1000000
-    // Verify soak_n == 1+2+...+15 == 120, recording events bounded <= 16, and ORC metrics bounded
+    // Verify soak_n == 1+2+...+25 == 325, recording events bounded <= 16, and ORC metrics bounded
     let (ok_insp, plain_soak, _) = jupyter_inspect(eng, "soak_n", 3, 0)
-    if not ok_insp or not plain_soak.contains("soak_n: i64 = 120"):
+    if not ok_insp or not plain_soak.contains("soak_n: i64 = 325"):
         let _d = session_engine_dispose(eng)
-        with_eprint("FAIL GATE-F-3: soak_n final value mismatch (expected 120): " ++ plain_soak)
+        with_eprint("FAIL GATE-F-3: soak_n final value mismatch (expected 325): " ++ plain_soak)
         return false
     if dbg.events.len() > 16:
         let _d = session_engine_dispose(eng)

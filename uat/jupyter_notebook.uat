@@ -1,0 +1,20 @@
+# End-to-end `with notebook` + `%get c.sqlite3` + rich display + async + magic commands UAT
+scenario: with notebook multi-cell session with %get c.sqlite3, List[Record] table, Display fallback, cross-cell Task.await, and %time/%who/%timeline (ENG-007, GATE-F-1, GATE-F-2)
+requires: network
+platforms: darwin, linux-x86_64
+
+new directory
+run: with init .
+run: with kernel install --prefix ./kprefix
+run: with kernel install --check --prefix ./kprefix
+expect stdout contains: valid With kernelspec
+write nb.with from jupyter_notebook.with
+run: with notebook nb.with
+expect exit: 0
+expect stdout contains: manifest:
+expect stdout contains: 110
+expect stdout contains: name | score
+expect stdout contains: 7m
+expect stdout contains: 50
+expect stdout contains: compile:
+expect stdout contains: jupyter_notebook UAT passed

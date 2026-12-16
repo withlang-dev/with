@@ -249,3 +249,21 @@ pub fn display[T: Present](value: &T):
         panic(err)
     let j = mime_bundle_to_json(bundle)
     print("\x1eWITH_DISPLAY_DATA:" ++ j)
+
+/// Publish one `display_data` for a `Display` value when no explicit `Present` impl exists (DEC-11, DSP-001).
+pub fn display_from_display[T: Display](value: &T):
+    var bundle = present_from_display(value)
+    let (ok, err) = validate_mime_bundle(bundle, "")
+    if not ok:
+        panic(err)
+    let j = mime_bundle_to_json(bundle)
+    print("\x1eWITH_DISPLAY_DATA:" ++ j)
+
+/// Publish one `display_data` for a `Debug` value when neither `Present` nor `Display` exists (DEC-11, DSP-001).
+pub fn display_from_debug[T: Debug](value: &T):
+    var bundle = present_from_debug(value)
+    let (ok, err) = validate_mime_bundle(bundle, "")
+    if not ok:
+        panic(err)
+    let j = mime_bundle_to_json(bundle)
+    print("\x1eWITH_DISPLAY_DATA:" ++ j)

@@ -1,0 +1,38 @@
+%get c.sqlite3
+// %%
+let x: i64 = 10
+fn f(v: i64) -> i64: v + 1
+// %%
+fn f(v: i64) -> i64: v + 100
+f(x)
+// %%
+type Metric {
+    name: str,
+    score: i64,
+}
+[Metric { name: "alpha", score: 99 }]
+// %%
+type Meter {
+    val: i64,
+}
+impl Display for Meter:
+    fn to_str() -> str:
+        f"{self.val}m"
+Meter { val: 7 }
+// %%
+async fn async_dbl(n: i64) -> i64:
+    n * 2
+// %%
+let t = async_dbl(25)
+// %%
+t.await
+// %%
+%who
+// %%
+%type f(x)
+// %%
+%time f(x)
+// %%
+%timeline
+// %%
+print("jupyter_notebook UAT passed")

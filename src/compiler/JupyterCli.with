@@ -297,3 +297,87 @@ fn jupyter_kernel_cli_main(argc: i32) -> i32:
     all_args.push(sub)
     for r in &rest: all_args.push(with_str_clone_ref(r))
     jup_cli_cmd_serve(all_args)
+
+// ENG-007: `with notebook <file.with>` executes `// %%`-delimited cells sequentially
+// through the shared persistent SessionEngine (no prior-cell replay), supporting `%` commands.
+fn jupyter_notebook_split_cells(text: &str) -> List[str]:
+    let cells = List[str].new()
+    let lines = text.split("\n")
+    var cur = ""
+    for ln in &lines:
+        if ln.trim().starts_with("// %%"):
+            if cur.trim().len() > 0:
+                cells.push(with_str_clone_ref(cur))
+            cur = ""
+        else:
+            if cur.len() > 0: cur = cur ++ "\n"
+            cur = cur ++ ln
+    if cur.trim().len() > 0:
+        cells.push(cur)
+    cells
+
+fn jupyter_notebook_cli_main(argc: i32) -> i32:
+    if argc < 3:
+        with_eprint("usage: with notebook <file.with>")
+        return 2
+    let arg = with_arg_at(2)
+    if arg == "--help" or arg == "-h":
+        print("usage: with notebook <file.with>\nRuns `// %%`-delimited With cells sequentially in one persistent SessionEngine.")
+        return 0
+    if runtime_file_exists(arg) == 0:
+        with_eprint("error: notebook file not found: " ++ arg)
+        return 1
+    let src = runtime_read_file(arg)
+    let cells = jupyter_notebook_split_cells(src)
+    let cwd = runtime_getcwd()
+    let self_exe = with_arg_at(0)
+    let created = session_engine_create(self_exe, cwd, 1)
+    var eng = created.0
+    if created.1.len() > 0:
+        with_eprint("error: notebook session init failed: " ++ created.1)
+        return 1
+    var dbg = jupyter_dbg_new(eng.session_id, 1024)
+    var rc: i32 = 0
+    for cell in &cells:
+        let trimmed = cell.trim()
+        if trimmed.len() == 0: continue
+        if trimmed.starts_with("%"):
+            let cmd = jupyter_parse_command(trimmed)
+            if not cmd.ok:
+                with_eprint(cmd.err)
+                rc = 1
+                break
+            if cmd.name == "%timeline":
+                print(jupyter_dbg_timeline_text(dbg))
+                continue
+            let (eng_c, ok_c, pl_c, _ek_c, em_c) = jupyter_exec_command(eng, cmd)
+            eng = eng_c
+            if ok_c:
+                if pl_c.len() > 0: print(pl_c)
+            else:
+                if em_c.len() > 0: with_eprint(em_c)
+                rc = 1
+                break
+            continue
+        let (eng2, res) = session_engine_submit(eng, cell, true)
+        eng = eng2
+        if res.stderr_output.len() > 0:
+            with_ewrite(res.stderr_output)
+        if res.output.len() > 0:
+            with_write(res.output)
+        if res.exec_result.len() > 0:
+            if res.exec_result.starts_with("\x1eMIME:"):
+                print(jupyter_mime_plain_text(res.exec_result.slice(6, res.exec_result.len())))
+            else:
+                print(res.exec_result)
+        if res.ok:
+            var (dbg_r, mp) = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, 0, eng.revision, cell)
+            let (dbg_e, _eid) = jupyter_dbg_record_event(dbg_r, res.submission_id, 0, eng.revision, mp, 1, trimmed, 0, "", jupyter_dbg_snapshot_slots(eng))
+            dbg = dbg_e
+        else:
+            if res.error_message.len() > 0: with_eprint(res.error_message)
+            rc = 1
+            break
+    jupyter_dbg_close(dbg)
+    let _disp = session_engine_dispose(eng)
+    rc

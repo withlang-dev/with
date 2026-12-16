@@ -1199,6 +1199,8 @@ fn run_cli(full_argc: i32) -> i32:
         return (not jupyter_gate_d1_cli_main()) as i32
     if cli_command(argc) == "kernel":
         return jupyter_kernel_cli_main(argc)
+    if cli_command(argc) == "notebook":
+        return jupyter_notebook_cli_main(argc)
     if cli_command(argc) == "__jupyter-gate-d2":
         return (not jupyter_gate_d2_cli_main()) as i32
     if cli_command(argc) == "__jupyter-gate-f":
@@ -7013,6 +7015,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
     if created.1.len() > 0:
         with_eprint("error: repl session init failed: " ++ created.1)
         return 1
+    var dbg = jupyter_dbg_new(eng.session_id, 1024)
     with_write("With REPL\n")
     print_repl_help()
     var pending_line = ""
@@ -7026,12 +7029,14 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             line = with_read_line_stdin()
             if line.len() == 0:
                 with_write("\n")
+                jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
                 return 0
         let trimmed = line.trim()
         if trimmed.len() == 0:
             continue
         if trimmed == ":quit" or trimmed == ":exit":
+            jupyter_dbg_close(dbg)
             let _d = session_engine_dispose(eng)
             return 0
         if trimmed == ":help":
@@ -7039,6 +7044,8 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             continue
         if trimmed == ":reset":
             eng = session_engine_reset(eng)
+            jupyter_dbg_close(dbg)
+            dbg = jupyter_dbg_new(eng.session_id, 1024)
             with_write("session reset\n")
             continue
         if trimmed.starts_with(":"):
@@ -7073,6 +7080,45 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             if not cmd.ok:
                 with_eprint(cmd.err)
                 continue
+            if cmd.name == "%timeline":
+                with_write(jupyter_dbg_timeline_text(dbg))
+                continue
+            if cmd.name == "%back":
+                if cmd.has_event:
+                    let (dbg_s, sok, serr) = jupyter_dbg_select_event(dbg, cmd.event_id)
+                    dbg = dbg_s
+                    if sok: with_println_str(f"selected event #{cmd.event_id} (History)")
+                    else: with_eprint(serr)
+                else:
+                    let (dbg_b, bok, beid, berr) = jupyter_dbg_step_back(dbg)
+                    dbg = dbg_b
+                    if bok: with_println_str(f"stepped back to event #{beid} (History)")
+                    else: with_eprint(berr)
+                continue
+            if cmd.name == "%forward":
+                if cmd.has_event:
+                    let (dbg_s, sok, serr) = jupyter_dbg_select_event(dbg, cmd.event_id)
+                    dbg = dbg_s
+                    if sok: with_println_str(f"selected event #{cmd.event_id} (History)")
+                    else: with_eprint(serr)
+                else:
+                    let (dbg_f, fok, feid, ferr) = jupyter_dbg_step_forward(dbg)
+                    dbg = dbg_f
+                    if fok: with_println_str(f"stepped forward to event #{feid}")
+                    else: with_eprint(ferr)
+                continue
+            if cmd.name == "%live":
+                let (dbg_l, leid) = jupyter_dbg_go_live(dbg)
+                dbg = dbg_l
+                with_println_str(f"live at event #{leid}")
+                continue
+            if cmd.name == "%resume":
+                let (dbg_r, eng_r, rok, bid, rerr) = jupyter_dbg_resume_here(dbg, eng)
+                dbg = dbg_r
+                eng = eng_r
+                if rok: with_println_str(f"resumed live on branch #{bid}")
+                else: with_eprint(rerr)
+                continue
             let (eng_c, ok_c, pl_c, _ek_c, em_c) = jupyter_exec_command(eng, cmd)
             eng = eng_c
             if ok_c:
@@ -7086,6 +7132,10 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         let submitted = session_engine_submit(eng, entry, true)
         eng = submitted.0
         let res = submitted.1
+        if res.ok:
+            var (dbg_r, mp) = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, 0, eng.revision, entry)
+            let (dbg_e, _eid) = jupyter_dbg_record_event(dbg_r, res.submission_id, 0, eng.revision, mp, 1, entry.trim(), 0, "", jupyter_dbg_snapshot_slots(eng))
+            dbg = dbg_e
         if res.stderr_output.len() > 0:
             with_ewrite(res.stderr_output)
         if res.output.len() > 0:
@@ -7100,11 +7150,14 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             if res.error_message.len() > 0:
                 with_eprint(res.error_message)
             if res.error_kind == SESS_ERR_POISONED:
+                jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
                 return 1
             if not res.caught_unwind:
+                jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
                 return 1
+    jupyter_dbg_close(dbg)
     let _d = session_engine_dispose(eng)
     0
 

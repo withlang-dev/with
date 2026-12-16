@@ -386,6 +386,44 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL #4018 ASY-001 (-O{opt_level}): top-level .await failed (ok={res_t4.ok}, res={res_t4.exec_result}, err={res_t4.error_message})")
         return false
 
+    // ── #4023 ASY-001/002 GATE-B-9: Cross-cell persistent Task[i64] retention & await ─
+    let (eng_tk1, res_tk1) = session_engine_submit(k.engine, "let saved_task = async_dbl(25)", true)
+    k.engine = eng_tk1
+    if not res_tk1.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4023 ASY-001 (-O{opt_level}): cross-cell Task spawn failed: " ++ res_tk1.error_message)
+        return false
+    let (eng_tk2, res_tk2) = session_engine_submit(k.engine, "saved_task.await", true)
+    k.engine = eng_tk2
+    if not res_tk2.ok or res_tk2.exec_result != "50":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4023 ASY-002 (-O{opt_level}): cross-cell Task.await failed (ok={res_tk2.ok}, res={res_tk2.exec_result}, err={res_tk2.error_message})")
+        return false
+    let (eng_tk3, res_tk3) = session_engine_submit(k.engine, "saved_task.await", false)
+    k.engine = eng_tk3
+    if res_tk3.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4023 ASY-002 (-O{opt_level}): re-awaiting moved Task unexpectedly succeeded")
+        return false
+
+    // ── #4022 DBG-004/007 GATE-D-5: Automatic in-function loop statement recording (no manual inject!) ─
+    k.dbg.max_recording_events = 1024
+    k.dbg.breakpoints = []
+    let ev_before = k.dbg.events.len()
+    k.dbg.is_started = true
+    let _srec_fn = cli.send_multipart(jup_d2_make_req("sd2", "e_rec_fn", "execute_request", "{\"code\":\"fn acc_rec() -> i64:\\n    var acc: i64 = 0\\n    var i: i64 = 0\\n    while i < 3:\\n        acc = acc + i\\n        i = i + 1\\n    acc\\nacc_rec()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 2)
+    let (orfn, f_rfn, _) = cli.recv_multipart(2000)
+    let (_drfn, m_rfn, _) = jupyter_decode_wire(f_rfn, key)
+    let (_hsrfn, rfn_st) = jup_obj_get_str(m_rfn.content, "status")
+    var saw_depth1 = false
+    for ev in &k.dbg.events:
+        if ev.call_depth >= 1: saw_depth1 = true
+    if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4022 DBG-004/007 (-O{opt_level}): automatic in-function loop recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1})")
+        return false
+
     // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─
     let live_cell = "let bp_a: i64 = 10\nlet bp_b: i64 = 20\nbp_a + bp_b"
     let _sdl = ctl.send_multipart(jup_d2_make_req("sd2", "d12", "debug_request", "{\"seq\":12,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":" ++ jup_json_quote(live_cell) ++ "}}", key))

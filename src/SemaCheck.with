@@ -18727,6 +18727,8 @@ impl Sema:
         diags.emit(diag)
 
     mut fn check_task_statement_disposition(stmt: i32):
+        if ast.kind(stmt as NodeId) == NodeKind.NK_ASSIGN:
+            return
         if expr_is_task_value(stmt) == 0 or expr_is_scoped_task_value(stmt):
             return
         if task_statement_is_creation(stmt) == 0:

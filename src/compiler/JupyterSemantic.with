@@ -691,7 +691,7 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         let elapsed = if t1 >= t0: (t1 - t0) / 1000000 else: 0
         if not res.ok:
             return (eng2, false, "", with_str_clone_ref(res.error_kind), with_str_clone_ref(res.error_message))
-        var msg = f"wall: {elapsed} ms"
+        var msg = f"compile: {g_sess_last_compile_ms} ms, exec: {g_sess_last_exec_ms} ms, wall: {elapsed} ms"
         if res.output.len() > 0:
             msg = res.output ++ "\n" ++ msg
         return (eng2, true, msg, "", "")
