@@ -13,6 +13,8 @@
 //   - %get 1:1 passthrough to `with get` (DEC-10) & %reset (OWN-006)
 //   - TT-030 immutable submission ledger (GATE-E-1)
 
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
 use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
@@ -87,6 +89,7 @@ type SessionFnDecl {
     param_types: List[str],
     ret_type: str,
     body_source: str,
+    raw_text: str,
     impl_symbol: str,
     impl_addr: u64,
     unit_id: i64,
@@ -404,6 +407,13 @@ fn sess_parse_fn_header(raw: &str, line: i32) -> ParsedTopFn:
             ri = ri + 1
     else:
         body = rest
+        // Single-line expression body without explicit `-> T` (e.g. `fn add_box(b: Boxed, d: i32): b.v + d`)
+        // uses Sema return-type inference rather than forcing `-> Unit`.
+        let btr = body.trim()
+        if btr.starts_with(":") and not btr.contains("\n"):
+            let expr_part = btr.slice(1, btr.len()).trim()
+            if expr_part.len() > 0 and not expr_part.starts_with("let ") and not expr_part.starts_with("var ") and not expr_part.starts_with("print("):
+                ret_type = ""
     let sp = sess_split_top_params(params_sig)
     let abi = sess_normalize_abi_sig(sp.1, ret_type)
     ParsedTopFn {
@@ -729,19 +739,47 @@ fn sess_check_type_redef_blockers(eng: &SessionEngine, type_name: &str) -> str:
 // ── Rewrite helpers for session-frame slots & versioned dispatch ─────────────
 
 fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str:
-    // Replace bare references to live i64/bool/f64 session-frame locals with
-    // `__sess_get_<name>()` calls so every cell reads/writes the persistent slot!
+    // Replace bare references to live session-frame locals with
+    // `__sess_get_<name>()` / `__sess_take_<name>()` calls so every cell
+    // reads/writes the persistent slot (including inside f-string `{...}`!).
     var out = ""
     var i: i64 = 0
     var in_str = false
+    var in_fstr = false
+    var fstr_brace_depth: i32 = 0
     while i < expr.len():
         let ch = expr.byte_at(i) as i32
-        if ch == 34 and (i == 0 or expr.byte_at(i - 1) != 92):
-            in_str = not in_str
+        if in_str and in_fstr and fstr_brace_depth == 0 and ch == 123:
+            if i + 1 < expr.len() and expr.byte_at(i + 1) == 123:
+                out = out ++ "{{"
+                i = i + 2
+                continue
+            fstr_brace_depth = 1
+            out = out ++ "{"
+            i = i + 1
+            continue
+        if in_str and in_fstr and fstr_brace_depth > 0:
+            if ch == 123:
+                fstr_brace_depth = fstr_brace_depth + 1
+                out = out ++ "{"
+                i = i + 1
+                continue
+            if ch == 125:
+                fstr_brace_depth = fstr_brace_depth - 1
+                out = out ++ "}"
+                i = i + 1
+                continue
+        if ch == 34 and (i == 0 or expr.byte_at(i - 1) != 92) and fstr_brace_depth == 0:
+            if not in_str:
+                in_str = true
+                in_fstr = i > 0 and expr.byte_at(i - 1) == 102 and (i == 1 or not sess_is_ident_char(expr.byte_at(i - 2) as i32))
+            else:
+                in_str = false
+                in_fstr = false
             out = out ++ expr.slice(i, i + 1)
             i = i + 1
             continue
-        if not in_str and ((ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95):
+        if (not in_str or fstr_brace_depth > 0) and ((ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95):
             var j = i + 1
             while j < expr.len() and sess_is_ident_char(expr.byte_at(j) as i32):
                 j = j + 1
@@ -1105,7 +1143,11 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     for pl in &parsed.lets:
         let old_si = sess_find_active_slot(eng.slots, pl.name)
         cand_slot_rebinds.push(old_si)
-        let inferred_ty = if pl.type_ann.len() > 0: with_str_clone_ref(pl.type_ann) else: sess_infer_simple_expr_type(pl.init_expr)
+        var inferred_ty = if pl.type_ann.len() > 0: with_str_clone_ref(pl.type_ann) else: sess_infer_simple_expr_type(pl.init_expr)
+        if pl.type_ann.len() == 0 and pl.init_expr.contains("(") and not pl.is_view:
+            let sema_ty = sess_infer_slot_type_with_sema(eng, parsed, pl.init_expr)
+            if sema_ty.len() > 0:
+                inferred_ty = sema_ty
         if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
             // Compatible rebind preserves logical slot_id (OWN-005, GATE-B-11)
             cand_slot_ids.push(eng.slots[old_si].slot_id)
@@ -1207,15 +1249,21 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         for pf in &parsed.fns:
             if pf.name == f.name: being_replaced = true
         if not being_replaced:
-            unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
+            if f.ret_type.len() == 0:
+                unit_src = unit_src ++ f.raw_text ++ "\n"
+            else:
+                unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
 
     var fidx: isize = 0
     for pf in &parsed.fns:
         let did = cand_fn_dispatch_ids[fidx]
         let impl_sym = cand_fn_impl_syms[fidx]
-        unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
-        // Emit the real exported implementation body for this version
-        unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, fn_slots)
+        if pf.ret_type.len() == 0:
+            unit_src = unit_src ++ pf.raw_text ++ "\n"
+        else:
+            unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
+            // Emit the real exported implementation body for this version
+            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, fn_slots)
         fidx = fidx + 1
 
     // Emit cell entry `fn main()` containing ONLY this submission's statements (no replay!)
@@ -1238,6 +1286,9 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // BEFORE running any top-level statements (keeps impls live at -O1/-O2 on all OSes!)
     var bfi: isize = 0
     for pf in &parsed.fns:
+        if pf.ret_type.len() == 0:
+            bfi = bfi + 1
+            continue
         let did = cand_fn_dispatch_ids[bfi]
         let impl_sym = cand_fn_impl_syms[bfi]
         let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
@@ -1410,6 +1461,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             abi_sig: with_str_clone_ref(pf.abi_sig), params_sig: with_str_clone_ref(pf.params_sig),
             param_names: sess_copy_str_list(pf.param_names), param_types: sess_copy_str_list(pf.param_types),
             ret_type: with_str_clone_ref(pf.ret_type), body_source: with_str_clone_ref(pf.body_source),
+            raw_text: with_str_clone_ref(pf.raw_text),
             impl_symbol: with_str_clone_ref(impl_sym), impl_addr, unit_id: mat.cell_unit_id,
             submission_id: sub_id, exec_count: exec_cnt, decl_line: pf.line,
             active: true, stale: false, pinned_by_callback: false,
@@ -1875,3 +1927,91 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let rec = orc_reclaim_quiescent(session)
     session = rec.0
     SessionMatResult { session, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
+
+fn sess_infer_slot_type_with_sema(eng: &SessionEngine, parsed: &ParsedSubmission, init_expr: &str) -> str:
+    // Use real Sema type inference (D65: one owner per fact) for unannotated
+    // call-initialized session slots (e.g. `var n = parse("10")` -> `i32`).
+    var probe = ""
+    for imp in &eng.imports:
+        if imp.source.len() > 0:
+            probe = probe ++ imp.source ++ "\n"
+    for pi in &parsed.imports:
+        probe = probe ++ pi.raw_text ++ "\n"
+    for t in &eng.types:
+        if t.active:
+            probe = probe ++ t.source ++ "\n"
+    for pt in &parsed.types:
+        probe = probe ++ pt.raw_text ++ "\n"
+    for f in &eng.functions:
+        if f.active and f.ret_type.len() == 0:
+            probe = probe ++ f.raw_text ++ "\n"
+    for pf in &parsed.fns:
+        if pf.ret_type.len() == 0:
+            probe = probe ++ pf.raw_text ++ "\n"
+    for s in &eng.slots:
+        if s.active and s.state == SESS_SLOT_LIVE and not s.is_view:
+            probe = probe ++ f"extern fn __sess_get_{s.name}() -> {s.type_str}\n"
+    let rw = sess_rewrite_slot_reads_in_expr(init_expr, eng.slots)
+    probe = probe ++ f"fn main():\n    let __sess_infer_probe = ({rw})\n    let _ = __sess_infer_probe\n"
+    var comp = Compilation.init()
+    comp.configure(1, false, false, true)
+    comp.set_debug_info(false)
+    let cap_out = eng.work_dir ++ "/infer.out"
+    let cap_err = eng.work_dir ++ "/infer.err"
+    let cap_rc = session_stdio_capture_begin(cap_out, cap_err)
+    let pool = comp.compile_entry_source_text("<sess_infer>", probe)
+    let ok = comp.check_pool(pool, "<sess_infer>")
+    if cap_rc == 0:
+        let _ce = session_stdio_capture_end()
+    if not ok:
+        return ""
+    let intern = &comp.zcu.pool
+    let sema = &comp.zcu.last_sema
+    var nid: i32 = 1
+    let ncount = pool.node_count()
+    while nid < ncount:
+        let id = nid as NodeId
+        if pool.kind(id) == NodeKind.NK_PAT_IDENT:
+            let sym = pool.get_data0(id)
+            if sym != 0 and intern.resolve(sym as Symbol) == "__sess_infer_probe":
+                let tid = sema.typed_binding_types.get(nid) ?? 0
+                if tid > 0:
+                    let tname = sema.type_name(tid)
+                    if tname.len() > 0 and tname != "<error>" and tname != "<unknown>" and tname != "<alias>" and tname != "<generic>":
+                        return tname
+        nid = nid + 1
+    ""
+
+// ── GATE-A-5: In-process ORC behavior test runner with stdout/stderr capture ──
+// Compiles `src_path` in-process with WITH_SESSION_UNWIND=1, materializes it in
+// an OrcSession, executes under live FD 1/2 capture, and returns
+// (ran_in_orc, rc, stdout_cap, stderr_cap, err).
+fn session_engine_run_behavior_test_in_orc(src_path: &str) -> (bool, i32, str, str, str):
+    let src = runtime_read_file(src_path)
+    if src.len() == 0:
+        return (false, -1, "", "", "empty test source")
+    let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
+    var session = created.0
+    if created.1.len() > 0:
+        return (false, -1, "", "", created.1)
+    session = session_register_approved_rt_symbols(session)
+    let work_dir = runtime_temp_dir() ++ f"/d285_orc_agree_{runtime_getpid()}_{with_clock_nanos()}"
+    if runtime_mkdir_p(work_dir) != 0:
+        let _d = orc_session_dispose(session)
+        return (false, -1, "", "", "mkdir failed")
+    var exec_ctx = session_exec_context_new(99, 1, 1)
+    let mat = session_compile_materialize_and_run_keep_with_dispatch(
+        session, "", work_dir, "orc_agree", src, 1,
+        (&raw mut exec_ctx) as i64, exec_ctx.root_cookie,
+        [], [], [], []
+    )
+    session = mat.session
+    let cap_out = runtime_read_file(work_dir ++ "/orc_agree.stdout.cap")
+    let cap_err = runtime_read_file(work_dir ++ "/orc_agree.stderr.cap")
+    let _rm = runtime_remove_tree(work_dir)
+    let _d = orc_session_dispose(session)
+    if not mat.ok:
+        if mat.err.contains("Symbols not found") or mat.err.contains("Failed to materialize") or mat.err.contains("unresolved"):
+            return (false, 0, "", "", mat.err)
+        return (true, 1, cap_out, cap_err, mat.err)
+    (true, if mat.caught != 0: 134 else: 0, cap_out, cap_err, "")

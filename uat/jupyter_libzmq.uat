@@ -1,0 +1,17 @@
+# zeromq/4.3.5 depends on libsodium (autotools when built from source);
+# verified on darwin-aarch64 and linux-x86_64 where with get c.zeromq builds cleanly.
+scenario: real upstream libzmq 4.3.5 ZMTP 3.0 wire-interop and live Jupyter Protocol 5.5 notebook session without unsafe (ZMQ-004, GATE-C-1, GATE-F-1, GATE-F-2, OPS-004)
+requires: network
+platforms: darwin, linux-x86_64
+
+new directory
+run: with init .
+run: with get c.zeromq
+expect stderr contains: facade zeromq:
+run: with kernel install --prefix ./kprefix
+run: with kernel install --check --prefix ./kprefix
+expect stdout contains: valid With kernelspec
+write src/main.with from jupyter_libzmq_main.with
+run: with run
+expect exit: 0
+expect stdout contains: libzmq ZMTP 3.0 wire-interop + live Jupyter notebook UAT passed

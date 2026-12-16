@@ -3214,6 +3214,11 @@ fn conan_write_facade(name: &str, version: &str, dep_dir: &str, source_dir: &str
         conan_write_header_only_binary_contract(name, version, dep_dir)
         return
     let summary = migrate_c_facade_for_package(library.units, corpus.include_paths, corpus.defines, source_dir, name, version, registry.path, import_dirs, import_defines, link_lib, dep_dir ++ "/contract.with", report_path)
+    // C++ libraries that compile one internal .c helper (e.g. zeromq's sha1.c)
+    // yield 0 public functions from C units; fall back to the installed C headers + registry facts.
+    if summary.contains(": 0 functions,") and ci_get_migrate_facade_without_bodies() == 0:
+        conan_write_header_only_binary_contract(name, version, dep_dir)
+        return
     if library.note.len() > 0 and runtime_file_exists(report_path) != 0:
         let _noted = runtime_write_file(report_path, runtime_read_file(report_path) ++ "  " ++ library.note ++ "\n")
     if summary.len() == 0: return

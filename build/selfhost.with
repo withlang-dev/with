@@ -11778,4 +11778,9 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
         let res = bs_run_cli_expect_success(ctx, compiler_path, gname, [gname])
         if res.rc != 0:
             return res.rc
+    // GATE-A-5: verify AOT vs in-process ORC JIT agreement on real behavior tests.
+    let orc_res = bs_run_cli_expect_success(ctx, compiler_path, "orc-agreement",
+        ["test", "--orc-agreement", "test/behavior/behav_arithmetic.with", "test/behavior/behav_3012_repl_persistent_decls.with"])
+    if orc_res.rc != 0:
+        return orc_res.rc
     0

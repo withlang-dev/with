@@ -1,0 +1,27 @@
+// zeromq 4.3.5 (conan-center-index recipes/zeromq). Every citation is a line
+// of the package's installed header, include/zmq.h.
+facts zeromq:
+    text utf8    // zmq.h 4.3.5 line 454: endpoint addresses are UTF-8/ASCII transport strings
+    resource ZmqHandle wraps *mut c_void
+        from zmq_ctx_new    // zmq.h 4.3.5 line 198: creates a new 0MQ context handle destroyed by zmq_ctx_term
+        from zmq_socket    // zmq.h 4.3.5 line 447: creates a new 0MQ socket handle destroyed by zmq_close
+        independent    // zmq.h 4.3.5 lines 199, 447, 448: socket handles are closed independently via zmq_close before zmq_ctx_term
+        drop zmq_close    // zmq.h 4.3.5 line 448: closes a 0MQ socket handle
+        destroys zmq_ctx_term    // zmq.h 4.3.5 line 199: terminates and destroys a 0MQ context handle
+    fn zmq_socket
+        lend    // zmq.h 4.3.5 line 447: borrows context pointer without taking ownership
+    fn zmq_connect
+        lend    // zmq.h 4.3.5 line 454: borrows socket handle and connects to endpoint string
+    fn zmq_send
+        lend    // zmq.h 4.3.5 line 457: borrows socket handle
+        buffer param 1 len param 2    // zmq.h 4.3.5 line 457: reads len_ bytes from buf_
+    fn zmq_recv
+        lend    // zmq.h 4.3.5 line 460: borrows socket handle
+        buffer param 1 capacity param 2    // zmq.h 4.3.5 line 460: writes up to len_ bytes into buf_
+    fn zmq_setsockopt
+        lend    // zmq.h 4.3.5 line 450: borrows socket handle
+        buffer param 2 len param 3    // zmq.h 4.3.5 line 450: reads optvallen_ bytes from optval_
+    fn zmq_getsockopt
+        lend    // zmq.h 4.3.5 line 452: borrows socket handle
+        ok 0    // zmq.h 4.3.5 line 452: returns 0 if successful, otherwise -1
+        buffer param 2 capacity param 3 inout    // zmq.h 4.3.5 line 452: reads capacity from *optvallen_ and writes result length back
