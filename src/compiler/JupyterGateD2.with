@@ -11,6 +11,7 @@ use compiler.JupyterSemantic.*
 use compiler.JupyterDebugger.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
+use compiler.SessionUnwind.*
 use compiler.Runtime
 use rt.rt_core
 use rt.platform
@@ -33,6 +34,11 @@ fn jup_d2_step(mut k: JupyterKernel, n: i32) -> JupyterKernel:
         k = k2
         i = i + 1
     k
+
+var g_d2_loop_hits: i64 = 0
+
+fn jup_d2_loop_dbg_cb(_ctx: i64, _ticks: i64):
+    g_d2_loop_hits = g_d2_loop_hits + 1
 
 fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let self_exe = with_self_exe()
@@ -281,12 +287,24 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): boundary diagnostic missing: " ++ err_b2)
         return false
 
+    // ── #4012 DBG-004: Real compiler-emitted loop checkpoint inside compiled while loop ─
+    g_d2_loop_hits = 0
+    let lp_cb: extern "C" fn(i64, i64) -> Unit = jup_d2_loop_dbg_cb
+    session_set_dbg_poll_hook(lp_cb as i64, 0)
+    let (eng_lp, res_lp) = session_engine_submit(k.engine, "fn sum_loop() -> i64:\n    var acc: i64 = 0\n    var i: i64 = 0\n    while i < 5:\n        acc = acc + i\n        i = i + 1\n    acc\nsum_loop()", false)
+    session_set_dbg_poll_hook(0, 0)
+    k.engine = eng_lp
+    if not res_lp.ok or res_lp.exec_result != "10" or g_d2_loop_hits < 5 or g_sess_inproc_compile_count == 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4012 (-O{opt_level}): compiler-emitted loop checkpoints or in-process compile failed (ok={res_lp.ok}, res={res_lp.exec_result}, hits={g_d2_loop_hits}, inproc={g_sess_inproc_compile_count}, err={res_lp.error_message})")
+        return false
+
     cli.close()
     ctl.close()
     sub_io.close()
     let _disp = jupyter_kernel_close(k)
     let _rm = runtime_remove_tree(scratch)
-    print(f"PASS GATE-D-3/D-4/D-5 (-O{opt_level}): immutable source maps, Control DAP, truthful variables, stepBack, reverseContinue, Resume Here (2 writes), and expiration/boundary diagnostics verified")
+    print(f"PASS GATE-D-3/D-4/D-5 (-O{opt_level}): immutable source maps, Control DAP, truthful variables, stepBack, reverseContinue, Resume Here (2 writes), compiler-emitted loop checkpoints (hits={g_d2_loop_hits}), and expiration/boundary diagnostics verified")
     true
 
 fn jupyter_gate_d2_cli_main() -> bool:

@@ -16,6 +16,7 @@
 use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
+use compiler.Compilation.*
 use compiler.Runtime
 use Lexer
 use Parser
@@ -1665,8 +1666,11 @@ fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &Li
     let rw = sess_rewrite_stmt_line(st, slots)
     "    " ++ rw ++ "\n"
 
-// Helper that compiles, materializes, binds new dispatch_ids BEFORE executing main(),
-// and keeps the OrcUnit live for subsequent cells!
+// Counter of in-process cell compilations (ENG-001, #4012: zero subprocess spawn)
+var g_sess_inproc_compile_count: i64 = 0
+
+// Helper that compiles IN-PROCESS via Compilation.init(), materializes in ORC,
+// binds new dispatch_ids BEFORE executing main(), and keeps the OrcUnit live!
 fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], extra_obj_paths: &List[str], extra_c_exports: &List[str]) -> SessionMatResult:
     let src_path = work_dir ++ "/" ++ name ++ ".with"
     let obj_path = work_dir ++ "/" ++ name ++ ".o"
@@ -1676,13 +1680,19 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if runtime_write_file(src_path, src) != 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
     let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
-    let opt_flag = if opt_level >= 2: "-O2" else: "-O1"
-    var packed = self_exe ++ "\0build\0" ++ src_path ++ "\0--emit-obj\0--bundle-corpus\0" ++ corpus_arg ++ "\0--emit-bundle-manifest\0" ++ mf_path ++ "\0" ++ opt_flag ++ "\0-o\0" ++ obj_path ++ "\0"
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
     runtime_setenv("WITH_SESSION_UNWIND", "1")
-    let rc = runtime_exec_argv_capture(packed, out_log, err_log, 60000)
+    let cap_comp = session_stdio_capture_begin(out_log, err_log)
+    var comp = Compilation.init()
+    comp.configure(if opt_level >= 2: 2 else: 1, false, false, true)
+    comp.bundle_manifest_path = with_str_clone_ref(mf_path)
+    comp.set_bundle_fingerprint(corpus_arg, "")
+    let emitted = comp.emit_object_to_path(src_path, obj_path)
+    if cap_comp == 0:
+        let _ce_comp = session_stdio_capture_end()
     runtime_setenv("WITH_SESSION_UNWIND", prev_su)
-    if rc != 0:
+    g_sess_inproc_compile_count = g_sess_inproc_compile_count + 1
+    if emitted.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
     let mf_text = runtime_read_file(mf_path)
     if not mf_text.contains("session-proof-version 1") or (not mf_text.contains("\tcleanup\t") and not mf_text.contains("\tnounwind\t")):
