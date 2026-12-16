@@ -1061,10 +1061,21 @@ fn session_orc_panic_ref_cb(msg_ptr: i64, msg_len: i64, file_ptr: i64, file_len:
     session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
     session_jit_raise_panic(ctx_addr)
 
+// Compiler-emitted loop checkpoint debug hook (DBG-004, DBG-005, GATE-D-5)
+var g_sess_dbg_poll_fn: i64 = 0
+var g_sess_dbg_poll_ctx: i64 = 0
+
+fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
+    g_sess_dbg_poll_fn = fn_addr
+    g_sess_dbg_poll_ctx = ctx
+
 fn session_orc_checkpoint_poll_cb():
     let ctx_addr = g_active_session_ctx
     if ctx_addr == 0: return
     g_orc_cell_poll_ticks = g_orc_cell_poll_ticks + 1
+    if g_sess_dbg_poll_fn != 0:
+        let cb: extern "C" fn(i64, i64) -> Unit = unsafe *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
+        cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if g_orc_cell_interrupt_at > 0 and g_orc_cell_poll_ticks == g_orc_cell_interrupt_at:
