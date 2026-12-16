@@ -10,6 +10,7 @@ with test                                    # run the test suite
 with fmt                                     # format source
 with doc [--open]                            # generate documentation
 with repl                                    # interactive session
+with kernel <args>                           # Jupyter kernel host (-f <file>), install, and status
 with init                                    # create a new project
 with uat [<scenario>]                        # run the project's acceptance scenarios (uat/*.uat, §18.5d)
 with migrate <c-sources>                     # translate C to With (§13.5b, §16)

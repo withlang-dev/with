@@ -47,9 +47,11 @@ use compiler.JupyterProtocol
 use compiler.JupyterSemantic
 use compiler.JupyterDebugger
 use compiler.JupyterKernel
+use compiler.JupyterCli
 use compiler.JupyterProtocolGate
 use compiler.JupyterGateD1
 use compiler.JupyterGateD2
+use compiler.JupyterGateF
 use compiler.FrameworkStubs
 use compiler.WindowsImportLibs
 use compiler.DlltoolDriver
@@ -1195,8 +1197,12 @@ fn run_cli(full_argc: i32) -> i32:
         return (not jupyter_protocol_gate_cli_main()) as i32
     if cli_command(argc) == "__jupyter-gate-d1":
         return (not jupyter_gate_d1_cli_main()) as i32
+    if cli_command(argc) == "kernel":
+        return jupyter_kernel_cli_main(argc)
     if cli_command(argc) == "__jupyter-gate-d2":
         return (not jupyter_gate_d2_cli_main()) as i32
+    if cli_command(argc) == "__jupyter-gate-f":
+        return (not jupyter_gate_f_cli_main()) as i32
     if cli_command(argc) == "__d285-subproc":
         let mode = if argc >= 3: with_arg_at(2) else: ""
         return (not session_subproc_poison_test(mode)) as i32
