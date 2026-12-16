@@ -445,6 +445,8 @@ fn orc_win_pe_unload_unit(handle: i64, image_path: &str):
     if image_path.len() > 0:
         runtime_remove_file(image_path)
 
+var g_orc_pe_seq: i64 = 0
+
 fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
     let raw_size = wl_mem_buf_size(obj_buf)
     let raw_ptr = wl_mem_buf_start(obj_buf)
@@ -453,7 +455,8 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
         wl_mem_buf_dispose(obj_buf)
         return (session, cand, 0, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} mapped={mapped} limit={session.jit_bytes_limit}")
     let uid = session.next_unit_id
-    let work_dir = runtime_temp_dir() ++ f"/with_orc_{runtime_getpid()}_{cand.submission_id}_{uid}"
+    g_orc_pe_seq = g_orc_pe_seq + 1
+    let work_dir = runtime_temp_dir() ++ f"/with_orc_{runtime_getpid()}_{g_orc_pe_seq}_{cand.submission_id}_{uid}"
     if runtime_mkdir_p(work_dir) != 0:
         wl_mem_buf_dispose(obj_buf)
         return (session, cand, 0, "win-pe: failed to create private temp dir " ++ work_dir)
@@ -556,7 +559,8 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
 
 fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidate, obj_paths: &List[str], demanded_exports: &List[str], seh_export: &str) -> (OrcSession, OrcCandidate, i64, str):
     let uid = session.next_unit_id
-    let work_dir = runtime_temp_dir() ++ f"/with_orc_pe_{runtime_getpid()}_{uid}"
+    g_orc_pe_seq = g_orc_pe_seq + 1
+    let work_dir = runtime_temp_dir() ++ f"/with_orc_pe_{runtime_getpid()}_{g_orc_pe_seq}_{uid}"
     if runtime_mkdir_p(work_dir) != 0:
         return (session, cand, 0, "win-pe: failed to create private staging dir " ++ work_dir)
     let dll_path = work_dir ++ f"/unit_{uid}.dll"
