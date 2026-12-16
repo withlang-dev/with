@@ -117,18 +117,27 @@ fn jup_constant_time_eq_hex(a: &str, b: &str) -> bool:
 
 // ── Strict JSON parser preserving exact numeric text (JUP-016, GATE-C-7) ─────
 
+fn jup_utf8_char_step(lead: i32) -> isize:
+    if (lead & 0x80) == 0: return 1
+    if (lead & 0xE0) == 0xC0: return 2
+    if (lead & 0xF0) == 0xE0: return 3
+    if (lead & 0xF8) == 0xF0: return 4
+    1
+
 fn jup_json_quote(s: &str) -> str:
     var out = "\""
     var i: isize = 0
     while i < s.len():
         let b = s.byte_at(i)
+        let step = jup_utf8_char_step(b)
+        let end = if i + step <= s.len(): i + step else: s.len()
         if b == 34: out = out ++ "\\\""
         else if b == 92: out = out ++ "\\\\"
         else if b == 10: out = out ++ "\\n"
         else if b == 13: out = out ++ "\\r"
         else if b == 9: out = out ++ "\\t"
-        else: out = out ++ s.slice(i, i + 1)
-        i = i + 1
+        else: out = out ++ s.slice(i, end)
+        i = end
     out ++ "\""
 
 type JupJsonEntry {
@@ -163,17 +172,21 @@ fn jup_parse_json_string(s: &str, start: isize) -> (bool, str, isize):
             p = p + 1
             if p >= s.len(): return (false, "", p)
             let e = s.byte_at(p)
+            let estep = jup_utf8_char_step(e)
+            let eend = if p + estep <= s.len(): p + estep else: s.len()
             if e == 34: out = out ++ "\""
             else if e == 92: out = out ++ "\\"
             else if e == 110: out = out ++ "\n"
             else if e == 114: out = out ++ "\r"
             else if e == 116: out = out ++ "\t"
             else if e == 47: out = out ++ "/"
-            else: out = out ++ s.slice(p, p + 1)
-            p = p + 1
+            else: out = out ++ s.slice(p, eend)
+            p = eend
             continue
-        out = out ++ s.slice(p, p + 1)
-        p = p + 1
+        let step = jup_utf8_char_step(b)
+        let end = if p + step <= s.len(): p + step else: s.len()
+        out = out ++ s.slice(p, end)
+        p = end
     (false, "", p)
 
 fn jup_skip_json_value(s: &str, start: isize) -> (bool, i32, str, isize):

@@ -1956,6 +1956,7 @@ test/behavior/behav_no_alloc_str_view.with	*	evaluator
 test/behavior/behav_noalias_attr.with	*	evaluator
 test/behavior/behav_nonassoc_parenthesized.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_not_cond_typing.with	*	evaluator
+test/behavior/behav_notebook_present.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_null_none.with	*	evaluator
 test/behavior/behav_numeric_literal_suffix.with	*	evaluator
 test/behavior/behav_numeric_literal_suffixes.with	*	evaluator

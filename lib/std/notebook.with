@@ -1,0 +1,231 @@
+// std.notebook — Rich MIME presentation for Jupyter notebooks (DEC-11, DSP-001..DSP-005).
+//
+// Provides `MimeBundle`, the `Present` trait, `display[T: Present](value: &T)`,
+// automatic `text/plain` fallback from `Display` (and `Debug` otherwise),
+// safe HTML escaping, and bounded 100-row table presentation.
+
+use std.collections
+use std.json
+use std.traits
+use std.string.StringBuilder
+
+pub type MimeBundle = HashMap[str, Json]
+
+/// Rich MIME presentation trait (DSP-001, DEC-11).
+pub trait Present:
+    fn present(self: &Self) -> MimeBundle
+
+/// Maximum table rows rendered before truncation notice (DSP-004).
+pub const NOTEBOOK_TABLE_MAX_ROWS: isize = 100
+
+/// Maximum plain-text / HTML MIME payload budget per display call (8 MiB, RUN-010).
+pub const NOTEBOOK_MAX_MIME_BYTES: isize = 8388608
+
+fn nb_utf8_step(lead: i32) -> isize:
+    if (lead & 0x80) == 0: return 1
+    if (lead & 0xE0) == 0xC0: return 2
+    if (lead & 0xF0) == 0xE0: return 3
+    if (lead & 0xF8) == 0xF0: return 4
+    1
+
+/// Escape HTML special characters (`&`, `<`, `>`, `"`, `'`) per DSP-004 / DSP-005.
+pub fn html_escape(s: &str) -> str:
+    var sb = StringBuilder.with_capacity(s.len() + 16)
+    var i: isize = 0
+    while i < s.len():
+        let b = s.byte_at(i)
+        let step = nb_utf8_step(b)
+        let end = if i + step <= s.len(): i + step else: s.len()
+        if b == 38: sb.push_str("&amp;")
+        else if b == 60: sb.push_str("&lt;")
+        else if b == 62: sb.push_str("&gt;")
+        else if b == 34: sb.push_str("&quot;")
+        else if b == 39: sb.push_str("&#39;")
+        else: sb.push_str(s.slice(i, end))
+        i = end
+    sb.to_str()
+
+/// Construct a plain-text MimeBundle (DSP-001).
+pub fn mime_text(text: &str) -> MimeBundle:
+    var m = HashMap[str, Json].new()
+    m.insert("text/plain", Json.String(text ++ ""))
+    m
+
+/// Construct a Markdown MimeBundle with automatic text/plain fallback.
+pub fn mime_markdown(md: &str) -> MimeBundle:
+    var m = HashMap[str, Json].new()
+    m.insert("text/markdown", Json.String(md ++ ""))
+    m.insert("text/plain", Json.String(md ++ ""))
+    m
+
+/// Construct an HTML MimeBundle with an explicit plain-text fallback.
+pub fn mime_html(html: &str, plain_fallback: &str) -> MimeBundle:
+    var m = HashMap[str, Json].new()
+    m.insert("text/html", Json.String(html ++ ""))
+    m.insert("text/plain", Json.String(plain_fallback ++ ""))
+    m
+
+/// Construct an SVG MimeBundle.
+pub fn mime_svg(svg: &str, plain_fallback: &str) -> MimeBundle:
+    var m = HashMap[str, Json].new()
+    m.insert("image/svg+xml", Json.String(svg ++ ""))
+    m.insert("text/plain", Json.String(plain_fallback ++ ""))
+    m
+
+/// Construct a base64-encoded PNG MimeBundle (DSP-001, DSP-005).
+pub fn mime_png_base64(b64: &str, plain_fallback: &str) -> MimeBundle:
+    var m = HashMap[str, Json].new()
+    m.insert("image/png", Json.String(b64 ++ ""))
+    m.insert("text/plain", Json.String(plain_fallback ++ ""))
+    m
+
+/// Construct an application/json MimeBundle carrying a Json value directly (DSP-001).
+pub fn mime_json(val: Json, plain_fallback: &str) -> MimeBundle:
+    var m = HashMap[str, Json].new()
+    m.insert("application/json", val)
+    m.insert("text/plain", Json.String(plain_fallback ++ ""))
+    m
+
+/// Ensure a MimeBundle satisfies DSP-001 / DSP-005 invariants:
+/// - Must contain `text/plain` (filling from `fallback_plain` if provided and non-empty).
+/// - Rejects non-string values for text/* and image/* MIME types.
+/// - Enforces NOTEBOOK_MAX_MIME_BYTES payload ceiling.
+/// Returns (ok, err_msg), mutating `bundle` in place when inserting fallback `text/plain`.
+pub fn validate_mime_bundle(mut bundle: MimeBundle, fallback_plain: &str) -> (bool, str):
+    if not bundle.contains("text/plain"):
+        if fallback_plain.len() > 0:
+            bundle.insert("text/plain", Json.String(fallback_plain ++ ""))
+        else:
+            return (false, "DisplayError: MimeBundle missing required 'text/plain' entry and no Display/Debug fallback available")
+    var total_bytes: isize = 0
+    for k in bundle.keys():
+        let is_str_mime = k.starts_with("text/") or k.starts_with("image/")
+        match bundle.get(k):
+            Option.Some(v) =>
+                if is_str_mime:
+                    match v:
+                        Json.String(sv) =>
+                            total_bytes = total_bytes + sv.len()
+                        _ =>
+                            return (false, f"DisplayError: MIME type '{k}' requires Json.String value")
+                else:
+                    let js = to_json(v).unwrap_or("null")
+                    total_bytes = total_bytes + js.len()
+            Option.None => {}
+    if total_bytes > NOTEBOOK_MAX_MIME_BYTES:
+        return (false, f"DisplayError: ResourceLimit(output-bytes): {total_bytes} > {NOTEBOOK_MAX_MIME_BYTES}")
+    (true, "")
+
+/// Present a tabular dataset (columns + stringified rows) with HTML escaping,
+/// plain-text retention, and 100-row truncation + total-count notice (DSP-004).
+pub fn present_table(columns: &List[str], rows: &List[List[str]]) -> MimeBundle:
+    let total_rows = rows.len()
+    let shown = if total_rows > NOTEBOOK_TABLE_MAX_ROWS: NOTEBOOK_TABLE_MAX_ROWS else: total_rows
+
+    // Plain-text table
+    var plain = StringBuilder.with_capacity(256)
+    var ci: isize = 0
+    while ci < columns.len():
+        if ci > 0: plain.push_str(" | ")
+        plain.push_str(columns[ci])
+        ci = ci + 1
+    plain.push_str("\n")
+    var ri: isize = 0
+    while ri < shown:
+        let row = &rows[ri]
+        var j: isize = 0
+        while j < row.len():
+            if j > 0: plain.push_str(" | ")
+            plain.push_str(row[j])
+            j = j + 1
+        plain.push_str("\n")
+        ri = ri + 1
+    if total_rows > shown:
+        plain.push_str(f"... ({total_rows - shown} more rows; {total_rows} total rows)\n")
+
+    // Escaped HTML table
+    var html = StringBuilder.with_capacity(512)
+    html.push_str("<table><thead><tr>")
+    for col in columns:
+        html.push_str("<th>")
+        html.push_str(html_escape(col))
+        html.push_str("</th>")
+    html.push_str("</tr></thead><tbody>")
+    ri = 0
+    while ri < shown:
+        html.push_str("<tr>")
+        let row = &rows[ri]
+        for cell in row:
+            html.push_str("<td>")
+            html.push_str(html_escape(cell))
+            html.push_str("</td>")
+        html.push_str("</tr>")
+        ri = ri + 1
+    html.push_str("</tbody></table>")
+    if total_rows > shown:
+        html.push_str(f"<p><em>Showing first {shown} of {total_rows} rows (truncated).</em></p>")
+
+    mime_html(html.to_str(), plain.to_str())
+
+/// Built-in Present implementations for standard value types.
+impl Present for str:
+    fn present() -> MimeBundle:
+        mime_text(self)
+
+impl Present for i64:
+    fn present() -> MimeBundle:
+        mime_text(f"{self}")
+
+impl Present for i32:
+    fn present() -> MimeBundle:
+        mime_text(f"{self}")
+
+impl Present for f64:
+    fn present() -> MimeBundle:
+        mime_text(f"{self}")
+
+impl Present for bool:
+    fn present() -> MimeBundle:
+        mime_text(if self: "true" else: "false")
+
+impl Present for Json:
+    fn present() -> MimeBundle:
+        let s = to_json(self).unwrap_or("null")
+        mime_json(from_json[Json](s).unwrap_or(Json.Null), s)
+
+/// Automatic text/plain fallback from Display (DEC-11, DSP-001).
+pub fn present_from_display[T: Display](value: &T) -> MimeBundle:
+    mime_text(value.to_str())
+
+/// Automatic text/plain fallback from Debug when Display is unavailable (DEC-11, DSP-001).
+pub fn present_from_debug[T: Debug](value: &T) -> MimeBundle:
+    mime_text(value.debug_str())
+
+/// Format a MimeBundle as a JSON object string suitable for Jupyter `display_data` / `execute_result`.
+pub fn mime_bundle_to_json(bundle: &MimeBundle) -> str:
+    var sb = StringBuilder.with_capacity(128)
+    sb.push_str("{")
+    var first = true
+    for k in bundle.keys():
+        match bundle.get(k):
+            Option.Some(v) =>
+                if not first: sb.push_str(",")
+                first = false
+                sb.push_str(json_quote(k))
+                sb.push_str(":")
+                sb.push_str(to_json(v).unwrap_or("null"))
+            Option.None => {}
+    sb.push_str("}")
+    sb.to_str()
+
+/// Publish one `display_data` for `value` (DSP-001).
+/// Obtains the bundle exactly once, validates invariants, and emits a
+/// structured Jupyter display marker on stdout (routed by the kernel host
+/// into a `display_data` IOPub message).
+pub fn display[T: Present](value: &T):
+    var bundle = value.present()
+    let (ok, err) = validate_mime_bundle(bundle, "")
+    if not ok:
+        panic(err)
+    let j = mime_bundle_to_json(bundle)
+    print("\x1eWITH_DISPLAY_DATA:" ++ j)

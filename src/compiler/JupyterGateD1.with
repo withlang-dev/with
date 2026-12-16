@@ -1,0 +1,254 @@
+// compiler/JupyterGateD1.with — Executable conformance suite for 017-jupyter.md
+// Track 3 (#3999): GATE-D-1, GATE-D-2, GATE-D-6, GATE-D-7, DEC-11, RUN-010.
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterSemantic.*
+use compiler.JupyterKernel.*
+use compiler.SessionEngine.*
+use compiler.Runtime
+use rt.rt_core
+use rt.platform
+
+fn jup_d1_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, key: &str) -> List[List[u8]]:
+    let h = JupyterHeader {
+        msg_id: with_str_clone_ref(msg_id),
+        session: with_str_clone_ref(session),
+        username: "gate-d1",
+        date: "2026-12-15T00:00:00Z",
+        msg_type: with_str_clone_ref(msg_type),
+        version: "5.5",
+    }
+    jupyter_encode_wire([], jupyter_header_to_json_str(h), "{}", "{}", content_json, [], key)
+
+fn jup_d1_step(mut k: JupyterKernel, n: i32) -> JupyterKernel:
+    var i: i32 = 0
+    while i < n:
+        let (k2, _) = jupyter_kernel_poll_once(k, 10)
+        k = k2
+        i = i + 1
+    k
+
+fn jupyter_gate_d1_cli_main() -> bool:
+    // ── 1. GATE-D-6: RUN-010 defaults, overrides, zero, duplicate, unknown ───
+    let def_lim = jupyter_default_limits()
+    if def_lim.compiler_bytes != 2147483648 or def_lim.jit_bytes != 536870912 or def_lim.tasks != 1024 or def_lim.frame_bytes != 67108864 or def_lim.execution_ms != 0 or def_lim.shutdown_ms != 5000:
+        with_eprint("FAIL GATE-D-6: RUN-010 defaults mismatch")
+        return false
+    let (ok_ov, ov_lim, ov_err) = jupyter_parse_limits(["tasks=512", "execution-ms=0", "output-bytes=1048576"])
+    if not ok_ov or ov_lim.tasks != 512 or ov_lim.execution_ms != 0 or ov_lim.output_bytes != 1048576:
+        with_eprint("FAIL GATE-D-6: valid --limit overrides failed: " ++ ov_err)
+        return false
+    let (ok_dup, _, dup_err) = jupyter_parse_limits(["tasks=100", "tasks=200"])
+    if ok_dup or not dup_err.contains("duplicate"):
+        with_eprint("FAIL GATE-D-6: duplicate --limit not rejected")
+        return false
+    let (ok_zero, _, zero_err) = jupyter_parse_limits(["tasks=0"])
+    if ok_zero or not zero_err.contains("zero"):
+        with_eprint("FAIL GATE-D-6: zero non-execution-ms --limit not rejected")
+        return false
+    let (ok_unk, _, unk_err) = jupyter_parse_limits(["bogus-limit=10"])
+    if ok_unk or not unk_err.contains("unknown"):
+        with_eprint("FAIL GATE-D-6: unknown --limit not rejected")
+        return false
+
+    // ── 2. GATE-D-6: SEM-002 command grammar & last-expression classification ─
+    let c_get = jupyter_parse_command("  %get sqlite3 'foo bar' \"a\\\"b\"")
+    if not c_get.is_command or not c_get.ok or c_get.args.len() != 3 or c_get.args[1] != "foo bar":
+        with_eprint("FAIL GATE-D-6: %get quoted arguments parse failed")
+        return false
+    let c_badq = jupyter_parse_command("%get 'unterminated")
+    if not c_badq.is_command or c_badq.ok:
+        with_eprint("FAIL GATE-D-6: unterminated quote not rejected")
+        return false
+    let c_surplus = jupyter_parse_command("%who extra")
+    if not c_surplus.is_command or c_surplus.ok:
+        with_eprint("FAIL GATE-D-6: surplus operand on %who not rejected")
+        return false
+    let c_rem2 = jupyter_parse_command("%remove a b")
+    if not c_rem2.is_command or c_rem2.ok:
+        with_eprint("FAIL GATE-D-6: surplus operand on %remove not rejected")
+        return false
+    let c_unk = jupyter_parse_command("%nope")
+    if not c_unk.is_command or c_unk.ok:
+        with_eprint("FAIL GATE-D-6: unknown %command not rejected")
+        return false
+    let (le1, le1_txt) = jupyter_classify_last_expr("var x = 1\nx + 2\n// trailing comment\n")
+    let (le2, _) = jupyter_classify_last_expr("var x = 1\nx = 2\n")
+    let (le3, _) = jupyter_classify_last_expr("display(x)\n")
+    if not le1 or le1_txt != "x + 2" or le2 or le3:
+        with_eprint("FAIL GATE-D-6: last-expression classification mismatch")
+        return false
+    print("PASS GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified")
+
+    // ── 3. GATE-D-2: HTML table escaping & 100-row truncation ────────────────
+    let cols = ["k", "v"]
+    let rows = List[List[str]].new()
+    var ri: isize = 0
+    while ri < 120:
+        rows.push([f"<c{ri}>", f"val&{ri}"])
+        ri = ri + 1
+    let (tplain, thtml) = jup_present_table(cols, rows)
+    if not thtml.contains("&lt;c0&gt;") or not thtml.contains("val&amp;99") or thtml.contains("&lt;c100&gt;") or not thtml.contains("120") or not tplain.contains("120 total rows"):
+        with_eprint("FAIL GATE-D-2: HTML table escaping/truncation mismatch")
+        return false
+
+    // ── 4. Live 5-channel Jupyter kernel: GATE-D-1, GATE-D-2, GATE-D-7 ──────
+    let self_exe = with_self_exe()
+    let base_dir = runtime_temp_dir() ++ f"/with_gate_d1_{runtime_getpid()}"
+    let outer_dir = base_dir ++ "/outer"
+    let inner_dir = outer_dir ++ "/inner"
+    let noproj_dir = base_dir ++ "/noproj"
+    let _m1 = runtime_mkdir_p(inner_dir)
+    let _m2 = runtime_mkdir_p(noproj_dir)
+    let _w1 = runtime_write_file(outer_dir ++ "/with.toml", "[package]\nname = \"outer-proj\"\n")
+    let _w2 = runtime_write_file(inner_dir ++ "/with.toml", "[package]\nname = \"inner-proj\"\n")
+
+    let conn_json = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"gate-d1-secret-key-0123456789abcd\"}"
+    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json)
+    if not cok:
+        with_eprint("FAIL GATE-D-1: connection parse failed: " ++ cerr)
+        return false
+    let lim = jupyter_limits_to_zmtp(def_lim)
+    let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, inner_dir, 1, lim)
+    if not kok:
+        with_eprint("FAIL GATE-D-1: kernel start failed: " ++ kerr)
+        return false
+    var k = k0
+    let key = with_str_clone_ref(k.cfg.key)
+
+    var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d1-cli"), lim, 1000)
+    k = jupyter_kernel_accept_channel(k, "shell")
+    if ea.len() == 0: ea = cli.finish_handshake(1000)
+    var (sub0, eio) = jzmtp_begin_sub(k.cfg.iopub_port, lim, 1000)
+    k = jupyter_kernel_accept_channel(k, "iopub")
+    var (sub_io, eio2) = jzmtp_finish_sub(sub0, "kernel.", 1000)
+    if eio.len() == 0: eio = eio2
+    k = jup_d1_step(k, 2)
+    if ea.len() > 0 or eio.len() > 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-1: ZMTP connect failed")
+        return false
+
+    // Seed session with a mutable counter and an increment function
+    let _s1 = cli.send_multipart(jup_d1_make_req("sd1", "m1", "execute_request", "{\"code\":\"var counter: i64 = 10\\nfn inc() -> i64:\\n    counter = counter + 1\\n    counter\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d1_step(k, 4)
+    let (_ok1, _f1, _) = cli.recv_multipart(1000)
+
+    // GATE-D-1: is_complete_request (complete vs incomplete via real parser)
+    let _sic1 = cli.send_multipart(jup_d1_make_req("sd1", "m_ic1", "is_complete_request", "{\"code\":\"fn foo():\"}", key))
+    k = jup_d1_step(k, 3)
+    let (ok_ic1, f_ic1, _) = cli.recv_multipart(1000)
+    let (dic1, m_ic1, _) = jupyter_decode_wire(f_ic1, key)
+    if not ok_ic1 or not dic1 or not jzmtp_str_from_bytes(m_ic1.content_raw).contains("\"status\":\"incomplete\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-1: is_complete incomplete check failed")
+        return false
+
+    let _sic2 = cli.send_multipart(jup_d1_make_req("sd1", "m_ic2", "is_complete_request", "{\"code\":\"let a = 1\"}", key))
+    k = jup_d1_step(k, 3)
+    let (ok_ic2, f_ic2, _) = cli.recv_multipart(1000)
+    let (dic2, m_ic2, _) = jupyter_decode_wire(f_ic2, key)
+    if not ok_ic2 or not dic2 or not jzmtp_str_from_bytes(m_ic2.content_raw).contains("\"status\":\"complete\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-1: is_complete complete check failed")
+        return false
+
+    // GATE-D-1: Unicode code-point completion (multi-byte prefix "αβ😀 cou" -> cursor_pos=7 in code points!)
+    // "α" (1) + "β" (1) + "😀" (1) + " " (1) + "c" (1) + "o" (1) + "u" (1) = 7 code points (12 UTF-8 bytes)
+    let _scmp = cli.send_multipart(jup_d1_make_req("sd1", "m_cmp", "complete_request", "{\"code\":\"αβ😀 cou\",\"cursor_pos\":7}", key))
+    k = jup_d1_step(k, 3)
+    let (ok_cmp, f_cmp, _) = cli.recv_multipart(1000)
+    let (dcmp, m_cmp, _) = jupyter_decode_wire(f_cmp, key)
+    let cmp_raw = jzmtp_str_from_bytes(m_cmp.content_raw)
+    if not ok_cmp or not dcmp or not cmp_raw.contains("\"counter\"") or not cmp_raw.contains("\"cursor_start\":4") or not cmp_raw.contains("\"cursor_end\":7"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-1: Unicode complete_request failed: " ++ cmp_raw)
+        return false
+
+    // GATE-D-1 & GATE-D-6: inspect_request is strictly read-only (never executes inc() or mutates counter!)
+    let _sinsp = cli.send_multipart(jup_d1_make_req("sd1", "m_insp", "inspect_request", "{\"code\":\"αβ😀 counter\",\"cursor_pos\":8,\"detail_level\":1}", key))
+    k = jup_d1_step(k, 3)
+    let (ok_insp, f_insp, _) = cli.recv_multipart(1000)
+    let (dinsp, m_insp, _) = jupyter_decode_wire(f_insp, key)
+    let insp_raw = jzmtp_str_from_bytes(m_insp.content_raw)
+    if not ok_insp or not dinsp or not insp_raw.contains("\"found\":true") or not insp_raw.contains("counter: i64 = 10"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-1: inspect_request failed: " ++ insp_raw)
+        return false
+    print("PASS GATE-D-1: read-only complete/inspect/is_complete with Unicode code-point cursors verified")
+
+    // GATE-D-7: %type inc() inspects type WITHOUT incrementing counter; %time inc() runs ONCE!
+    let _styp = cli.send_multipart(jup_d1_make_req("sd1", "m_typ", "execute_request", "{\"code\":\"%type inc()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d1_step(k, 3)
+    let (ok_typ, f_typ, _) = cli.recv_multipart(1000)
+    let (dtyp, m_typ, _) = jupyter_decode_wire(f_typ, key)
+    if not ok_typ or not dtyp or not jzmtp_str_from_bytes(m_typ.content_raw).contains("\"status\":\"ok\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-7: %type inc() failed")
+        return false
+
+    // Verify counter is STILL 10 after %type inc()!
+    let (found_after_type, plain_after_type, _) = jupyter_inspect(k.engine, "counter", 3, 0)
+    if not found_after_type or not plain_after_type.contains("counter: i64 = 10"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-7: %type inc() mutated counter: " ++ plain_after_type)
+        return false
+
+    // Now %time inc() executes ONCE -> counter becomes 11
+    let _stim = cli.send_multipart(jup_d1_make_req("sd1", "m_tim", "execute_request", "{\"code\":\"%time inc()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d1_step(k, 4)
+    let (ok_tim, f_tim, _) = cli.recv_multipart(1000)
+    let (dtim, m_tim, _) = jupyter_decode_wire(f_tim, key)
+    if not ok_tim or not dtim or not jzmtp_str_from_bytes(m_tim.content_raw).contains("\"status\":\"ok\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-7: %time inc() failed")
+        return false
+
+    let (found_after_time, plain_after_time, _) = jupyter_inspect(k.engine, "counter", 3, 0)
+    if not found_after_time or not plain_after_time.contains("counter: i64 = 11"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-7: %time inc() did not increment counter exactly once: " ++ plain_after_time)
+        return false
+
+    // GATE-D-7: nested project nearest-manifest %deps targets inner/with.toml (not outer/with.toml)
+    let (eng_d, dok_d, dplain_d, _, _) = jupyter_exec_command(k.engine, jupyter_parse_command("%deps"))
+    k.engine = eng_d
+    if not dok_d or not dplain_d.contains("inner-proj") or dplain_d.contains("outer-proj"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-7: nested project did not target nearest manifest: " ++ dplain_d)
+        return false
+
+    // GATE-D-7: no-project %get returns with init diagnostic, zero writes, zero fetches
+    k.engine.project_root = noproj_dir
+    let (eng_np, np_ok, _, np_ekind, np_emsg) = jupyter_exec_command(k.engine, jupyter_parse_command("%get sqlite3"))
+    k.engine = eng_np
+    if np_ok or np_ekind != "NoProjectError" or not np_emsg.contains("with init") or runtime_file_exists(noproj_dir ++ "/with.toml") != 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-7: no-project %get failed: " ++ np_emsg)
+        return false
+
+    // GATE-D-2: user-authored renderer panic unwinds honestly as a cell error without poisoning the kernel
+    let _span = cli.send_multipart(jup_d1_make_req("sd1", "m_pan", "execute_request", "{\"code\":\"fn bad_present():\\n    panic(\\\"renderer exploded\\\")\\nbad_present()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d1_step(k, 4)
+    let (ok_pan, f_pan, _) = cli.recv_multipart(1000)
+    let (dpan, m_pan, _) = jupyter_decode_wire(f_pan, key)
+    let pan_raw = jzmtp_str_from_bytes(m_pan.content_raw)
+    if not ok_pan or not dpan or not pan_raw.contains("\"status\":\"error\"") or not pan_raw.contains("\"ename\":\"RuntimePanic\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-2: renderer panic did not unwind honestly as cell error: " ++ pan_raw)
+        return false
+
+    // Kernel remains healthy after renderer panic (counter still 11!)
+    let (found_post_pan, plain_post_pan, _) = jupyter_inspect(k.engine, "counter", 3, 0)
+    if not found_post_pan or not plain_post_pan.contains("counter: i64 = 11"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-2: kernel state corrupted after renderer panic")
+        return false
+
+    cli.close()
+    sub_io.close()
+    let _disp = jupyter_kernel_close(k)
+    let _rm = runtime_remove_tree(base_dir)
+    print("PASS GATE-D-2 & GATE-D-7: Present/table escaping, renderer panic unwind, %type/%time, nearest manifest, and no-project diagnostics verified")
+    true

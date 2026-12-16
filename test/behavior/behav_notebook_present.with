@@ -1,0 +1,88 @@
+//! expect-stdout: ok
+// Behavior test for std.notebook (DEC-11, DSP-001, DSP-004, DSP-005, GATE-D-2).
+
+use std.notebook.*
+use std.collections
+use std.json
+use std.traits
+
+type Badge {
+    label: str,
+}
+
+impl Display for Badge:
+    fn to_str() -> str:
+        "Badge(" ++ label ++ ")"
+
+type DebugOnly {
+    code: i64,
+}
+
+impl Debug for DebugOnly:
+    fn debug_str() -> str:
+        f"DebugOnly({code})"
+
+type RichCard {
+    title: str,
+}
+
+impl Present for RichCard:
+    fn present() -> MimeBundle:
+        var m = HashMap[str, Json].new()
+        m.insert("text/html", Json.String("<b>" ++ html_escape(title) ++ "</b>"))
+        m.insert("text/plain", Json.String(title ++ ""))
+        m
+
+fn main():
+    // 1. HTML escaping (DSP-004, DSP-005)
+    let esc = html_escape("<script>alert(\"x\" & 'y')</script>")
+    assert(esc == "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;")
+
+    // 2. Display and Debug automatic text/plain fallback (DEC-11)
+    let b = Badge { label: "gold" }
+    let bm = present_from_display(b)
+    assert(mime_bundle_to_json(bm).contains("Badge(gold)"))
+
+    let d = DebugOnly { code: 42 }
+    let dm = present_from_debug(d)
+    assert(mime_bundle_to_json(dm).contains("DebugOnly(42)"))
+
+    // 3. Explicit Present bundle missing text/plain receives fallback
+    var partial = HashMap[str, Json].new()
+    partial.insert("text/html", Json.String("<i>hi</i>"))
+    let (ok_fb, _) = validate_mime_bundle(partial, "hi")
+    assert(ok_fb and partial.contains("text/plain") and partial.contains("text/html"))
+
+    // 4. Missing text/plain with no fallback fails with DisplayError
+    var bad_missing = HashMap[str, Json].new()
+    bad_missing.insert("text/html", Json.String("<i>no plain</i>"))
+    let (ok_bad, err_bad) = validate_mime_bundle(bad_missing, "")
+    assert(not ok_bad and err_bad.contains("text/plain"))
+
+    // 5. Malformed MIME value (non-string for text/html) rejected
+    var bad_val = HashMap[str, Json].new()
+    bad_val.insert("text/plain", Json.String("ok"))
+    bad_val.insert("text/html", Json.Int(123))
+    let (ok_bv, err_bv) = validate_mime_bundle(bad_val, "")
+    assert(not ok_bv and err_bv.contains("Json.String"))
+
+    // 6. Table escaping & 100-row truncation (DSP-004)
+    let cols = ["name", "val"]
+    let rows = List[List[str]].new()
+    var i: isize = 0
+    while i < 125:
+        rows.push([f"<row-{i}>", f"{i}"])
+        i = i + 1
+    let tbl = present_table(cols, rows)
+    let tj = mime_bundle_to_json(tbl)
+    assert(tj.contains("&lt;row-0&gt;"))
+    assert(tj.contains("&lt;row-99&gt;"))
+    assert(not tj.contains("&lt;row-100&gt;"))
+    assert(tj.contains("125"))
+
+    // 7. Custom Present trait
+    let card = RichCard { title: "A < B" }
+    let cj = mime_bundle_to_json(card.present())
+    assert(cj.contains("&lt;") and cj.contains("text/html") and cj.contains("text/plain"))
+
+    print("ok")
