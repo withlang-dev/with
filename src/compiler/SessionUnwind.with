@@ -1061,13 +1061,35 @@ fn session_orc_panic_ref_cb(msg_ptr: i64, msg_len: i64, file_ptr: i64, file_len:
     session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
     session_jit_raise_panic(ctx_addr)
 
-// Compiler-emitted loop checkpoint debug hook (DBG-004, DBG-005, GATE-D-5)
+// Compiler-emitted loop checkpoint debug hook & async interrupt bridge (RUN-005, RUN-006, DBG-004, DBG-005)
 var g_sess_dbg_poll_fn: i64 = 0
 var g_sess_dbg_poll_ctx: i64 = 0
+var g_session_pending_interrupt: i32 = 0
 
 fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
     g_sess_dbg_poll_fn = fn_addr
     g_sess_dbg_poll_ctx = ctx
+
+fn session_request_active_interrupt():
+    g_session_pending_interrupt = 1
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr != 0:
+        unsafe:
+            let ctx = ctx_addr as *mut SessionExecContext
+            (*ctx).interrupt_requested_epoch = (*ctx).epoch
+            session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
+
+fn session_clear_pending_interrupt():
+    g_session_pending_interrupt = 0
+
+fn session_is_interrupt_pending() -> bool:
+    if g_session_pending_interrupt != 0: return true
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr != 0:
+        unsafe:
+            let ctx = ctx_addr as *mut SessionExecContext
+            return (*ctx).interrupt_requested_epoch == (*ctx).epoch and (*ctx).epoch > 0
+    false
 
 fn session_orc_checkpoint_poll_cb():
     let ctx_addr = g_active_session_ctx
@@ -1078,6 +1100,10 @@ fn session_orc_checkpoint_poll_cb():
         cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
+        if g_session_pending_interrupt != 0:
+            (*ctx).interrupt_requested_epoch = (*ctx).epoch
+            g_session_pending_interrupt = 0
+            session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
         if g_orc_cell_interrupt_at > 0 and g_orc_cell_poll_ticks == g_orc_cell_interrupt_at:
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
             session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
@@ -1421,7 +1447,9 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_fmt_buf_write_str_ref", f_fmt_bws as u64)
     session = orc_session_register_approved_symbol(session, "with_fmt_buf_write_i64", f_fmt_bwi as u64)
     session = orc_session_register_approved_symbol(session, "with_fmt_buf_finish", f_fmt_bfin as u64)
+    let f_str_catnm: extern "C" fn(*const str, i64) -> str = with_str_concat_n_move_first
     session = orc_session_register_approved_symbol(session, "with_str_concat_n", f_str_catn as u64)
+    session = orc_session_register_approved_symbol(session, "with_str_concat_n_move_first", f_str_catnm as u64)
     let rt_syms = [
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
@@ -1526,7 +1554,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 55)
+    let tbl_ty = wl_array_type(i64_ty, 57)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1600,6 +1628,8 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 52, "with_fmt_buf_finish", void_ty, [i8p, i8p], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 53, "with_str_concat_n", void_ty, [i8p, i8p, i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 54, "with_panic", void_ty, [i64_ty, i64_ty, i64_ty, i64_ty, i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 55, "with_str_concat_n_move_first", void_ty, [i8p, i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 56, "with_str_eq_ref", i32_ty, [i8p, i8p], false)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1693,7 +1723,9 @@ fn session_win_populate_imports(set_addr: u64):
     let f_fmt_bwi: extern "C" fn(*mut u8, i64) -> Unit = with_fmt_buf_write_i64
     let f_fmt_bfin: extern "C" fn(*mut u8) -> str = with_fmt_buf_finish
     let f_str_catn: extern "C" fn(*const str, i64) -> str = with_str_concat_n
-    let addrs: [55]i64 = [
+    let f_str_catnm: extern "C" fn(*const str, i64) -> str = with_str_concat_n_move_first
+    let f_str_eq: extern "C" fn(&str, &str) -> i32 = with_str_eq_ref
+    let addrs: [57]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1709,12 +1741,12 @@ fn session_win_populate_imports(set_addr: u64):
         f_fmt_i32 as i64, f_fmt_i64 as i64, f_fmt_u32 as i64, f_fmt_u64 as i64,
         f_fmt_bool as i64, f_fmt_f64 as i64, f_fmt_str as i64, f_str_cat as i64,
         f_fmt_bnew as i64, f_fmt_bws as i64, f_fmt_bwi as i64, f_fmt_bfin as i64,
-        f_str_catn as i64, panic_cb as i64,
+        f_str_catn as i64, panic_cb as i64, f_str_catnm as i64, f_str_eq as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 55:
+        while i < 57:
             setter(i, addrs[i])
             i = i + 1
 

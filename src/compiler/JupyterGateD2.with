@@ -159,14 +159,15 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): comment-line breakpoint was falsely verified")
         return false
 
-    let bp_ok_req = "{\"seq\":5,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(dump_path) ++ "},\"line\":2}}"
+    let bp_ok_req = "{\"seq\":5,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(dump_path) ++ "},\"breakpoints\":[{\"line\":1},{\"line\":2}]}}"
     let _sbp2 = ctl.send_multipart(jup_d2_make_req("sd2", "d5", "debug_request", bp_ok_req, key))
     k = jup_d2_step(k, 3)
     let (_obp2, f_bp2, _) = ctl.recv_multipart(1000)
     let (_dbp2, m_bp2, _) = jupyter_decode_wire(f_bp2, key)
-    if not jzmtp_str_from_bytes(m_bp2.content_raw).contains("\"verified\":true"):
+    let bp2_raw = jzmtp_str_from_bytes(m_bp2.content_raw)
+    if not bp2_raw.contains("\"verified\":false") or not bp2_raw.contains("\"verified\":true"):
         let _d = jupyter_kernel_close(k)
-        with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): executable-line breakpoint not verified")
+        with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): standard DAP setBreakpoints array failed: " ++ bp2_raw)
         return false
 
     // Pause and inspect moved + optimized-out variables truthfully (zero fabrication!)

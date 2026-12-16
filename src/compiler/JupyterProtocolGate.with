@@ -21,6 +21,39 @@ fn jup_gate_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: 
     let hdr = jupyter_header_to_json_str(h)
     jupyter_encode_wire([], hdr, "{}", meta_json, content_json, [], key)
 
+var g_jup_gate_hb_port: i32 = 0
+var g_jup_gate_ctl_port: i32 = 0
+var g_jup_gate_key: str = ""
+var g_jup_gate_async_hb_ok: i32 = 0
+var g_jup_gate_async_int_ok: i32 = 0
+
+unsafe fn jup_gate_async_interrupt_worker(_arg: *mut u8) -> i32:
+    with_nanosleep(400000000)
+    // 1. Prove Heartbeat echoes while main thread is spinning in an infinite With loop (RUN-001, JUP-006)
+    var (hb2, e_hb2) = jzmtp_begin_dealer(g_jup_gate_hb_port, jzmtp_bytes_from_str("hb-live"), jzmtp_default_limits(), 2000)
+    if e_hb2.len() == 0:
+        e_hb2 = hb2.finish_handshake(2000)
+    if e_hb2.len() == 0:
+        let _sh = hb2.send_multipart([jzmtp_bytes_from_str("hb-during-loop")])
+        let (hok, hframes, _) = hb2.recv_multipart(3000)
+        if hok and hframes.len() > 0 and jzmtp_str_from_bytes(hframes[0]) == "hb-during-loop":
+            g_jup_gate_async_hb_ok = 1
+        hb2.close()
+    // 2. Send async interrupt_request on Control to unwind the infinite loop (RUN-005, RUN-006)
+    var (ctl2, e_ctl2) = jzmtp_begin_dealer(g_jup_gate_ctl_port, jzmtp_bytes_from_str("ctl-live"), jzmtp_default_limits(), 2000)
+    if e_ctl2.len() == 0:
+        e_ctl2 = ctl2.finish_handshake(2000)
+    if e_ctl2.len() == 0:
+        let ireq = jup_gate_make_req("sLiveInt", "m_live_int", "interrupt_request", "{}", "{}", g_jup_gate_key)
+        let _si = ctl2.send_multipart(ireq)
+        let (iok, iframes, _) = ctl2.recv_multipart(3000)
+        if iok:
+            let (idok, imsg, _) = jupyter_decode_wire(iframes, g_jup_gate_key)
+            if idok and imsg.header.msg_type == "interrupt_reply":
+                g_jup_gate_async_int_ok = 1
+        ctl2.close()
+    0
+
 fn jup_gate_step_kernel(mut k: JupyterKernel, steps: i32) -> JupyterKernel:
     var i: i32 = 0
     while i < steps:
@@ -362,6 +395,37 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     if not saw_trunc:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL #4009 RUN-010: output_bytes truncation marker not observed")
+        return false
+
+    // #4016: Prove live background Heartbeat + Control interrupt_request unwind an infinite With loop!
+    g_jup_gate_hb_port = k.cfg.hb_port
+    g_jup_gate_ctl_port = k.cfg.control_port
+    g_jup_gate_key = with_str_clone_ref(key)
+    g_jup_gate_async_hb_ok = 0
+    g_jup_gate_async_int_ok = 0
+    let inf_req = jup_gate_make_req("sLive", "m_inf", "execute_request", "{\"code\":\"fn spin_forever() -> i64:\\n    var i: i64 = 0\\n    while true:\\n        if i < 1000000: i = i + 1 else: i = 0\\n    i\\nspin_forever()\",\"silent\":false,\"store_history\":false,\"allow_stdin\":false,\"stop_on_error\":true}", "{}", key)
+    let _sinf = cli_live.send_multipart(inf_req)
+    let int_th = with_thread_spawn(jup_gate_async_interrupt_worker as *mut u8, 0 as *mut u8)
+    k = jup_gate_step_kernel(k, 2)
+    if int_th >= 0:
+        let _jint = with_thread_join(int_th)
+    let (inf_ok, inf_f, _) = cli_live.recv_multipart(2000)
+    let (inf_dok, inf_msg, _) = jupyter_decode_wire(inf_f, key)
+    let (_istok, inf_st) = jup_obj_get_str(inf_msg.content, "status")
+    if not inf_ok or not inf_dok or inf_st != "error" or g_jup_gate_async_hb_ok != 1 or g_jup_gate_async_int_ok != 1:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4016: live async HB/interrupt failed (inf_st={inf_st}, hb_ok={g_jup_gate_async_hb_ok}, int_ok={g_jup_gate_async_int_ok})")
+        return false
+    // Verify kernel recovers cleanly and executes next cell after async interrupt!
+    let rec_req = jup_gate_make_req("sLive", "m_rec", "execute_request", "{\"code\":\"40 + 2\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", "{}", key)
+    let _srec = cli_live.send_multipart(rec_req)
+    k = jup_gate_step_kernel(k, 2)
+    let (rec_ok, rec_f, _) = cli_live.recv_multipart(2000)
+    let (rec_dok, rec_msg, _) = jupyter_decode_wire(rec_f, key)
+    let (_rstok, rec_st) = jup_obj_get_str(rec_msg.content, "status")
+    if not rec_ok or not rec_dok or rec_st != "ok":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4016: kernel did not recover after async interrupt (rec_st={rec_st})")
         return false
     cli_live.close()
 
