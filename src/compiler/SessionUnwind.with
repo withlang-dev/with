@@ -1126,6 +1126,170 @@ fn session_orc_value_is_zero_cb(ptr: *const u8, size: i64) -> i32:
         i = i + 1
     1
 
+// Interactive stdin hook for Jupyter kernels (JUP-013, GATE-C-5)
+var g_sess_stdin_hook_fn: i64 = 0
+var g_sess_stdin_hook_ctx: i64 = 0
+
+fn session_set_stdin_hook(fn_addr: i64, ctx: i64):
+    g_sess_stdin_hook_fn = fn_addr
+    g_sess_stdin_hook_ctx = ctx
+
+fn session_orc_read_line_stdin_cb() -> str:
+    if g_sess_stdin_hook_fn != 0:
+        var buf: [4096]u8 = [0 as u8; 4096]
+        let cb: extern "C" fn(i64, *mut u8, i64) -> i64 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8, i64) -> i64)
+        let n = cb(g_sess_stdin_hook_ctx, (&raw mut buf) as *mut [4096]u8 as *mut u8, 4095)
+        if n == -4 or n == -13:
+            session_orc_panic_ref_cb(0, 0, 0, 0, 0)
+            return ""
+        if n <= 0:
+            return ""
+        return with_str_from_bytes((&raw const buf) as *const [4096]u8 as *const u8, n)
+    with_read_line_stdin()
+
+fn session_orc_read_line_bytes_stdin_out_cb(out_vec: *mut u8) -> i32:
+    if g_sess_stdin_hook_fn != 0:
+        var buf: [4096]u8 = [0 as u8; 4096]
+        let cb: extern "C" fn(i64, *mut u8, i64) -> i64 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8, i64) -> i64)
+        let n = cb(g_sess_stdin_hook_ctx, (&raw mut buf) as *mut [4096]u8 as *mut u8, 4095)
+        if n == -4:
+            session_orc_panic_ref_cb(0, 0, 0, 0, 0)
+            return -4
+        if n == -13:
+            return -13
+        if n < 0:
+            return n as i32
+        let s = with_str_from_bytes((&raw const buf) as *const [4096]u8 as *const u8, n)
+        with_vec_append_bytes(out_vec, s)
+        return 0
+    with_read_line_bytes_stdin_out(out_vec)
+
+// Seed-compatible cross-platform stdio capture (RUN-008, GATE-C-5)
+var g_su_cap_active: i32 = 0
+var g_su_cap_saved_out: i64 = -1
+var g_su_cap_saved_err: i64 = -1
+var g_su_cap_win_out: i64 = 0
+var g_su_cap_win_err: i64 = 0
+
+fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
+    if g_su_cap_active != 0: return -1
+    if target_spec_resolved_name().starts_with("windows_"):
+        let p_get = wl_search_symbol("GetStdHandle")
+        let p_set = wl_search_symbol("SetStdHandle")
+        let p_create = wl_search_symbol("CreateFileA")
+        let p_close = wl_search_symbol("CloseHandle")
+        let p_fflush = wl_search_symbol("fflush")
+        if p_get == 0 or p_set == 0 or p_create == 0 or p_close == 0: return -1
+        unsafe:
+            if p_fflush != 0:
+                let f_fl: extern "C" fn(i64) -> i32 = *(&p_fflush as *const u64 as *const extern "C" fn(i64) -> i32)
+                let _fl = f_fl(0)
+            let f_get: extern "C" fn(i32) -> i64 = *(&p_get as *const u64 as *const extern "C" fn(i32) -> i64)
+            let f_set: extern "C" fn(i32, i64) -> i32 = *(&p_set as *const u64 as *const extern "C" fn(i32, i64) -> i32)
+            let f_cr: extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64 = *(&p_create as *const u64 as *const extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64)
+            let f_cl: extern "C" fn(i64) -> i32 = *(&p_close as *const u64 as *const extern "C" fn(i64) -> i32)
+            let op = str_copy_bytes(out_path)
+            let ep = str_copy_bytes(err_path)
+            let hout = f_cr(op, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
+            let herr = f_cr(ep, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
+            str_free_bytes(op)
+            str_free_bytes(ep)
+            if hout == 0 or hout == -1 or herr == 0 or herr == -1:
+                if hout != 0 and hout != -1: let _c1 = f_cl(hout)
+                if herr != 0 and herr != -1: let _c2 = f_cl(herr)
+                return -1
+            g_su_cap_saved_out = f_get(-11)
+            g_su_cap_saved_err = f_get(-12)
+            g_su_cap_win_out = hout
+            g_su_cap_win_err = herr
+            let _s1 = f_set(-11, hout)
+            let _s2 = f_set(-12, herr)
+            g_su_cap_active = 1
+        return 0
+    let p_dup = wl_search_symbol("dup")
+    let p_dup2 = wl_search_symbol("dup2")
+    let p_creat = wl_search_symbol("creat")
+    let p_close = wl_search_symbol("close")
+    let p_fflush = wl_search_symbol("fflush")
+    if p_dup == 0 or p_dup2 == 0 or p_creat == 0 or p_close == 0: return -1
+    unsafe:
+        if p_fflush != 0:
+            let f_fl: extern "C" fn(i64) -> i32 = *(&p_fflush as *const u64 as *const extern "C" fn(i64) -> i32)
+            let _fl = f_fl(0)
+        let f_dup: extern "C" fn(i32) -> i32 = *(&p_dup as *const u64 as *const extern "C" fn(i32) -> i32)
+        let f_dup2: extern "C" fn(i32, i32) -> i32 = *(&p_dup2 as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+        let f_creat: extern "C" fn(*const u8, i32) -> i32 = *(&p_creat as *const u64 as *const extern "C" fn(*const u8, i32) -> i32)
+        let f_close: extern "C" fn(i32) -> i32 = *(&p_close as *const u64 as *const extern "C" fn(i32) -> i32)
+        let sout = f_dup(1)
+        let serr = f_dup(2)
+        if sout < 0 or serr < 0:
+            if sout >= 0: let _c1 = f_close(sout)
+            if serr >= 0: let _c2 = f_close(serr)
+            return -1
+        let op = str_copy_bytes(out_path)
+        let ep = str_copy_bytes(err_path)
+        let fd_out = f_creat(op, 0o644)
+        let fd_err = f_creat(ep, 0o644)
+        str_free_bytes(op)
+        str_free_bytes(ep)
+        if fd_out < 0 or fd_err < 0:
+            if fd_out >= 0: let _c1 = f_close(fd_out)
+            if fd_err >= 0: let _c2 = f_close(fd_err)
+            let _c3 = f_close(sout)
+            let _c4 = f_close(serr)
+            return -1
+        let _d1 = f_dup2(fd_out, 1)
+        let _d2 = f_dup2(fd_err, 2)
+        let _c1 = f_close(fd_out)
+        let _c2 = f_close(fd_err)
+        g_su_cap_saved_out = sout as i64
+        g_su_cap_saved_err = serr as i64
+        g_su_cap_active = 1
+    0
+
+fn session_stdio_capture_end() -> i32:
+    if g_su_cap_active == 0: return -1
+    if target_spec_resolved_name().starts_with("windows_"):
+        let p_set = wl_search_symbol("SetStdHandle")
+        let p_close = wl_search_symbol("CloseHandle")
+        let p_fflush = wl_search_symbol("fflush")
+        unsafe:
+            if p_fflush != 0:
+                let f_fl: extern "C" fn(i64) -> i32 = *(&p_fflush as *const u64 as *const extern "C" fn(i64) -> i32)
+                let _fl = f_fl(0)
+            if p_set != 0:
+                let f_set: extern "C" fn(i32, i64) -> i32 = *(&p_set as *const u64 as *const extern "C" fn(i32, i64) -> i32)
+                let _s1 = f_set(-11, g_su_cap_saved_out)
+                let _s2 = f_set(-12, g_su_cap_saved_err)
+            if p_close != 0:
+                let f_cl: extern "C" fn(i64) -> i32 = *(&p_close as *const u64 as *const extern "C" fn(i64) -> i32)
+                if g_su_cap_win_out != 0 and g_su_cap_win_out != -1: let _c1 = f_cl(g_su_cap_win_out)
+                if g_su_cap_win_err != 0 and g_su_cap_win_err != -1: let _c2 = f_cl(g_su_cap_win_err)
+        g_su_cap_win_out = 0
+        g_su_cap_win_err = 0
+        g_su_cap_active = 0
+        return 0
+    let p_dup2 = wl_search_symbol("dup2")
+    let p_close = wl_search_symbol("close")
+    let p_fflush = wl_search_symbol("fflush")
+    unsafe:
+        if p_fflush != 0:
+            let f_fl: extern "C" fn(i64) -> i32 = *(&p_fflush as *const u64 as *const extern "C" fn(i64) -> i32)
+            let _fl = f_fl(0)
+        if p_dup2 != 0 and p_close != 0:
+            let f_dup2: extern "C" fn(i32, i32) -> i32 = *(&p_dup2 as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+            let f_close: extern "C" fn(i32) -> i32 = *(&p_close as *const u64 as *const extern "C" fn(i32) -> i32)
+            if g_su_cap_saved_out >= 0:
+                let _d1 = f_dup2(g_su_cap_saved_out as i32, 1)
+                let _c1 = f_close(g_su_cap_saved_out as i32)
+            if g_su_cap_saved_err >= 0:
+                let _d2 = f_dup2(g_su_cap_saved_err as i32, 2)
+                let _c2 = f_close(g_su_cap_saved_err as i32)
+    g_su_cap_saved_out = -1
+    g_su_cap_saved_err = -1
+    g_su_cap_active = 0
+    0
+
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session_resolve_unwind_syms()
     let panic_cb: extern "C" fn(i64, i64, i64, i64, i32) -> Unit = session_orc_panic_ref_cb
@@ -1192,6 +1356,23 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_fs_write: extern "C" fn(&str, &str) -> i32 = with_fs_write_file
     let f_vec_app_b: extern "C" fn(*mut u8, &str) -> Unit = with_vec_append_bytes
     let f_str_from_vec: extern "C" fn(*const u8) -> str = with_str_from_vec_u8
+    let f_print_str: extern "C" fn(&str) -> Unit = with_print_str
+    let f_eprint: extern "C" fn(&str) -> Unit = with_eprint
+    let f_read_line: extern "C" fn() -> str = session_orc_read_line_stdin_cb
+    let f_read_line_b: extern "C" fn(*mut u8) -> i32 = session_orc_read_line_bytes_stdin_out_cb
+    let f_fmt_i32: extern "C" fn(i32) -> str = with_fmt_i32
+    let f_fmt_i64: extern "C" fn(i64) -> str = with_fmt_i64
+    let f_fmt_u32: extern "C" fn(u32) -> str = with_fmt_u32
+    let f_fmt_u64: extern "C" fn(u64) -> str = with_fmt_u64
+    let f_fmt_bool: extern "C" fn(i32) -> str = with_fmt_bool
+    let f_fmt_f64: extern "C" fn(f64) -> str = with_fmt_f64
+    let f_fmt_str: extern "C" fn(&str) -> str = with_fmt_str_ref
+    let f_str_cat: extern "C" fn(&str, &str) -> str = with_str_concat_ref
+    let f_fmt_bnew: extern "C" fn() -> *mut u8 = with_fmt_buf_new
+    let f_fmt_bws: extern "C" fn(*mut u8, &str) -> Unit = with_fmt_buf_write_str_ref
+    let f_fmt_bwi: extern "C" fn(*mut u8, i64) -> Unit = with_fmt_buf_write_i64
+    let f_fmt_bfin: extern "C" fn(*mut u8) -> str = with_fmt_buf_finish
+    let f_str_catn: extern "C" fn(*const str, i64) -> str = with_str_concat_n
     session = orc_session_register_approved_symbol(session, "with_alloc", f_alloc as u64)
     session = orc_session_register_approved_symbol(session, "with_free", f_free as u64)
     session = orc_session_register_approved_symbol(session, "with_vec_new_out", f_vec_new as u64)
@@ -1212,6 +1393,23 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_fs_write_file", f_fs_write as u64)
     session = orc_session_register_approved_symbol(session, "with_vec_append_bytes", f_vec_app_b as u64)
     session = orc_session_register_approved_symbol(session, "with_str_from_vec_u8", f_str_from_vec as u64)
+    session = orc_session_register_approved_symbol(session, "with_print_str", f_print_str as u64)
+    session = orc_session_register_approved_symbol(session, "with_eprint", f_eprint as u64)
+    session = orc_session_register_approved_symbol(session, "with_read_line_stdin", f_read_line as u64)
+    session = orc_session_register_approved_symbol(session, "with_read_line_bytes_stdin_out", f_read_line_b as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_i32", f_fmt_i32 as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_i64", f_fmt_i64 as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_u32", f_fmt_u32 as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_u64", f_fmt_u64 as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_bool", f_fmt_bool as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_f64", f_fmt_f64 as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_str_ref", f_fmt_str as u64)
+    session = orc_session_register_approved_symbol(session, "with_str_concat_ref", f_str_cat as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_buf_new", f_fmt_bnew as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_buf_write_str_ref", f_fmt_bws as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_buf_write_i64", f_fmt_bwi as u64)
+    session = orc_session_register_approved_symbol(session, "with_fmt_buf_finish", f_fmt_bfin as u64)
+    session = orc_session_register_approved_symbol(session, "with_str_concat_n", f_str_catn as u64)
     let rt_syms = [
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
@@ -1316,7 +1514,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 37)
+    let tbl_ty = wl_array_type(i64_ty, 54)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1371,6 +1569,24 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 34, "with_fs_write_file", i32_ty, [i8p, i8p], false)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 35, "with_vec_append_bytes", void_ty, [i8p, i8p], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 36, "with_str_from_vec_u8", void_ty, [i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 37, "with_print_str", void_ty, [i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 38, "with_eprint", void_ty, [i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 39, "with_read_line_stdin", void_ty, [i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 40, "with_read_line_bytes_stdin_out", i32_ty, [i8p], false)
+    let f64_ty = wl_f64_type(ctx)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 41, "with_fmt_i32", void_ty, [i8p, i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 42, "with_fmt_i64", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 43, "with_fmt_u32", void_ty, [i8p, i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 44, "with_fmt_u64", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 45, "with_fmt_bool", void_ty, [i8p, i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 46, "with_fmt_f64", void_ty, [i8p, f64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 47, "with_fmt_str_ref", void_ty, [i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 48, "with_str_concat_ref", void_ty, [i8p, i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 49, "with_fmt_buf_new", i8p, [], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 50, "with_fmt_buf_write_str_ref", void_ty, [i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 51, "with_fmt_buf_write_i64", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 52, "with_fmt_buf_finish", void_ty, [i8p, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 53, "with_str_concat_n", void_ty, [i8p, i8p, i64_ty], true)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1447,7 +1663,24 @@ fn session_win_populate_imports(set_addr: u64):
     let f_fs_write: extern "C" fn(&str, &str) -> i32 = with_fs_write_file
     let f_vec_app_b: extern "C" fn(*mut u8, &str) -> Unit = with_vec_append_bytes
     let f_str_from_vec: extern "C" fn(*const u8) -> str = with_str_from_vec_u8
-    let addrs: [37]i64 = [
+    let f_print_str: extern "C" fn(&str) -> Unit = with_print_str
+    let f_eprint: extern "C" fn(&str) -> Unit = with_eprint
+    let f_read_line: extern "C" fn() -> str = session_orc_read_line_stdin_cb
+    let f_read_line_b: extern "C" fn(*mut u8) -> i32 = session_orc_read_line_bytes_stdin_out_cb
+    let f_fmt_i32: extern "C" fn(i32) -> str = with_fmt_i32
+    let f_fmt_i64: extern "C" fn(i64) -> str = with_fmt_i64
+    let f_fmt_u32: extern "C" fn(u32) -> str = with_fmt_u32
+    let f_fmt_u64: extern "C" fn(u64) -> str = with_fmt_u64
+    let f_fmt_bool: extern "C" fn(i32) -> str = with_fmt_bool
+    let f_fmt_f64: extern "C" fn(f64) -> str = with_fmt_f64
+    let f_fmt_str: extern "C" fn(&str) -> str = with_fmt_str_ref
+    let f_str_cat: extern "C" fn(&str, &str) -> str = with_str_concat_ref
+    let f_fmt_bnew: extern "C" fn() -> *mut u8 = with_fmt_buf_new
+    let f_fmt_bws: extern "C" fn(*mut u8, &str) -> Unit = with_fmt_buf_write_str_ref
+    let f_fmt_bwi: extern "C" fn(*mut u8, i64) -> Unit = with_fmt_buf_write_i64
+    let f_fmt_bfin: extern "C" fn(*mut u8) -> str = with_fmt_buf_finish
+    let f_str_catn: extern "C" fn(*const str, i64) -> str = with_str_concat_n
+    let addrs: [54]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1459,11 +1692,16 @@ fn session_win_populate_imports(set_addr: u64):
         s_slot_addr as i64, s_slot_set as i64, s_slot_get as i64, s_disp_load as i64,
         s_pin_enter as i64, s_pin_exit as i64, s_stale_trap as i64, s_csym_addr as i64,
         s_disp_bind as i64, f_fs_write as i64, f_vec_app_b as i64, f_str_from_vec as i64,
+        f_print_str as i64, f_eprint as i64, f_read_line as i64, f_read_line_b as i64,
+        f_fmt_i32 as i64, f_fmt_i64 as i64, f_fmt_u32 as i64, f_fmt_u64 as i64,
+        f_fmt_bool as i64, f_fmt_f64 as i64, f_fmt_str as i64, f_str_cat as i64,
+        f_fmt_bnew as i64, f_fmt_bws as i64, f_fmt_bwi as i64, f_fmt_bfin as i64,
+        f_str_catn as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 37:
+        while i < 54:
             setter(i, addrs[i])
             i = i + 1
 

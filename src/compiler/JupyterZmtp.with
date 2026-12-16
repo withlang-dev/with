@@ -7,6 +7,8 @@
 use std.net
 use std.crypto.sha256
 use std.collections
+use LlvmBridge
+use TargetSpec
 use rt.rt_core
 use rt.platform
 
@@ -609,13 +611,54 @@ fn JZmtpRouter.bind(port: i32, limits: JZmtpLimits) -> (JZmtpRouter, str):
     let _t = with_net_set_timeout(lfd, 5)
     (JZmtpRouter { listen_fd: lfd, port: actual, limits, peers: [], next_auto_id: 1 }, "")
 
+fn jzmtp_fd_readable(fd: i32, timeout_ms: i32) -> bool:
+    if fd < 0: return false
+    // Prefer our runtime's with_net_poll when present (stage2/stage3), falling
+    // back to OS poll / WSAPoll via wl_search_symbol under the v0.16.1 seed (stage1).
+    let p_wnp = wl_search_symbol("with_net_poll")
+    if p_wnp != 0:
+        var fds: [1]i32 = [fd]
+        var evs: [1]i32 = [1]
+        var revs: [1]i32 = [0]
+        unsafe:
+            let f_wnp: extern "C" fn(*const i32, *const i32, *mut i32, i32, i32) -> i32 = *(&p_wnp as *const u64 as *const extern "C" fn(*const i32, *const i32, *mut i32, i32, i32) -> i32)
+            let rc = f_wnp((&raw const fds) as *const i32, (&raw const evs) as *const i32, (&raw mut revs) as *mut i32, 1, timeout_ms)
+            return rc > 0 and (revs[0] & 1) != 0
+    if target_spec_resolved_name().starts_with("windows_"):
+        let p_wsa = wl_search_symbol("WSAPoll")
+        if p_wsa == 0: return false
+        var pbuf: [16]u8 = [0 as u8; 16]
+        unsafe:
+            let base = (&raw mut pbuf) as *mut [16]u8 as i64
+            *(base as *mut i64) = fd as i64
+            *((base + 8) as *mut i16) = 0x0100 as i16
+            *((base + 10) as *mut i16) = 0 as i16
+            let f_wsa: extern "C" fn(*mut u8, u32, i32) -> i32 = *(&p_wsa as *const u64 as *const extern "C" fn(*mut u8, u32, i32) -> i32)
+            let rc = f_wsa(base as *mut u8, 1 as u32, timeout_ms)
+            let rev = *((base + 10) as *const i16)
+            return rc > 0 and (rev & (0x0100 as i16)) != 0
+    let p_poll = wl_search_symbol("poll")
+    if p_poll == 0: return false
+    var pbuf: [8]u8 = [0 as u8; 8]
+    unsafe:
+        let base = (&raw mut pbuf) as *mut [8]u8 as i64
+        *(base as *mut i32) = fd
+        *((base + 4) as *mut i16) = 1 as i16
+        *((base + 6) as *mut i16) = 0 as i16
+        let f_poll: extern "C" fn(*mut u8, u64, i32) -> i32 = *(&p_poll as *const u64 as *const extern "C" fn(*mut u8, u64, i32) -> i32)
+        let rc = f_poll(base as *mut u8, 1 as u64, timeout_ms)
+        let rev = *((base + 6) as *const i16)
+        return rc > 0 and (rev & (1 as i16)) != 0
+
 impl JZmtpRouter:
     mut fn accept_one(timeout_ms: i32) -> bool:
-        let _t = with_net_set_timeout(listen_fd, if timeout_ms <= 0: 5 else: timeout_ms)
+        if listen_fd < 0: return false
+        let wait_ms = if timeout_ms <= 0: 5 else: timeout_ms
+        if not jzmtp_fd_readable(listen_fd, wait_ms): return false
         let cfd = tcp_accept(listen_fd)
         if cfd < 0: return false
         var conn = JZmtpConn.new(cfd, "ROUTER", [], limits)
-        let herr = conn.handshake(200)
+        let herr = conn.handshake(500)
         if herr.len() > 0:
             conn.close()
             return false
@@ -632,17 +675,42 @@ impl JZmtpRouter:
         peers.push(conn)
         true
 
+    mut fn try_accept_pending() -> i32:
+        var accepted: i32 = 0
+        while accepted < 16 and jzmtp_fd_readable(listen_fd, 0):
+            if not accept_one(200): break
+            accepted = accepted + 1
+        accepted
+
     mut fn recv_any(timeout_ms: i32) -> (bool, List[u8], List[List[u8]], str):
+        let _acc = try_accept_pending()
         var pi: isize = 0
         while pi < peers.len():
             if not peers[pi].closed:
-                let (ok, frames, err) = peers[pi].recv_multipart(if timeout_ms <= 0: 5 else: timeout_ms)
-                if ok:
-                    let ident = jzmtp_copy_bytes(peers[pi].peer_identity)
-                    return (true, ident, frames, "")
-                if err == "eof":
-                    peers[pi].close()
+                let has_buf = peers[pi].rx_pos < peers[pi].rx_buf.len()
+                if has_buf or jzmtp_fd_readable(peers[pi].fd, 0):
+                    let (ok, frames, err) = peers[pi].recv_multipart(if timeout_ms <= 0: 5 else: timeout_ms)
+                    if ok:
+                        let ident = jzmtp_copy_bytes(peers[pi].peer_identity)
+                        return (true, ident, frames, "")
+                    if err == "eof":
+                        peers[pi].close()
             pi = pi + 1
+        if timeout_ms > 0:
+            let wait_slice = if timeout_ms > 10: 10 else: timeout_ms
+            if jzmtp_fd_readable(listen_fd, wait_slice):
+                let _a2 = try_accept_pending()
+            pi = 0
+            while pi < peers.len():
+                if not peers[pi].closed:
+                    if peers[pi].rx_pos < peers[pi].rx_buf.len() or jzmtp_fd_readable(peers[pi].fd, wait_slice):
+                        let (ok, frames, err) = peers[pi].recv_multipart(timeout_ms)
+                        if ok:
+                            let ident = jzmtp_copy_bytes(peers[pi].peer_identity)
+                            return (true, ident, frames, "")
+                        if err == "eof":
+                            peers[pi].close()
+                pi = pi + 1
         (false, [], [], "timeout")
 
     mut fn send_to(target_id: &List[u8], frames: &List[List[u8]]) -> str:
@@ -684,41 +752,52 @@ fn JZmtpXpub.bind(port: i32, limits: JZmtpLimits) -> (JZmtpXpub, str):
 
 impl JZmtpXpub:
     mut fn accept_one(timeout_ms: i32) -> bool:
-        let _t = with_net_set_timeout(listen_fd, if timeout_ms <= 0: 5 else: timeout_ms)
+        if listen_fd < 0: return false
+        let wait_ms = if timeout_ms <= 0: 5 else: timeout_ms
+        if not jzmtp_fd_readable(listen_fd, wait_ms): return false
         let cfd = tcp_accept(listen_fd)
         if cfd < 0: return false
         var conn = JZmtpConn.new(cfd, "XPUB", [], limits)
-        let herr = conn.handshake(200)
+        let herr = conn.handshake(500)
         if herr.len() > 0:
             conn.close()
             return false
         peers.push(JZmtpXpubPeer { conn, subs: [] })
         true
 
+    mut fn try_accept_pending() -> i32:
+        var accepted: i32 = 0
+        while accepted < 16 and jzmtp_fd_readable(listen_fd, 0):
+            if not accept_one(200): break
+            accepted = accepted + 1
+        accepted
+
     mut fn poll_peers():
+        let _acc = try_accept_pending()
         var pi: isize = 0
         while pi < peers.len():
             if not peers[pi].conn.closed:
-                let (ok, frames, err) = peers[pi].conn.recv_multipart(5)
-                if ok:
-                    for f in &frames:
-                        if f.len() >= 1:
-                            let kind = f[0]
-                            let topic = List[u8].new()
-                            var ti: isize = 1
-                            while ti < f.len():
-                                topic.push(f[ti])
-                                ti = ti + 1
-                            if kind == 1:
-                                peers[pi].subs.push(topic)
-                            else if kind == 0:
-                                let kept = List[List[u8]].new()
-                                for s in &peers[pi].subs:
-                                    if not jzmtp_bytes_eq(s, topic):
-                                        kept.push(jzmtp_copy_bytes(s))
-                                peers[pi].subs = kept
-                else if err == "eof":
-                    peers[pi].conn.close()
+                if peers[pi].conn.rx_pos < peers[pi].conn.rx_buf.len() or jzmtp_fd_readable(peers[pi].conn.fd, 0):
+                    let (ok, frames, err) = peers[pi].conn.recv_multipart(5)
+                    if ok:
+                        for f in &frames:
+                            if f.len() >= 1:
+                                let kind = f[0]
+                                let topic = List[u8].new()
+                                var ti: isize = 1
+                                while ti < f.len():
+                                    topic.push(f[ti])
+                                    ti = ti + 1
+                                if kind == 1:
+                                    peers[pi].subs.push(topic)
+                                else if kind == 0:
+                                    let kept = List[List[u8]].new()
+                                    for s in &peers[pi].subs:
+                                        if not jzmtp_bytes_eq(s, topic):
+                                            kept.push(jzmtp_copy_bytes(s))
+                                    peers[pi].subs = kept
+                    else if err == "eof":
+                        peers[pi].conn.close()
             pi = pi + 1
 
     mut fn publish(frames: &List[List[u8]]):

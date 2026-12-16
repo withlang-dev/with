@@ -236,6 +236,135 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-C-5: interrupt_reply failed")
         return false
 
+    // 7. #4008 Live non-blocking accept WITHOUT manual jupyter_kernel_accept_channel (both ROUTER + XPUB!)
+    var (cli_live, lerr) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("fe-live"), jzmtp_default_limits(), 1000)
+    var (sub_live0, slerr) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 1000)
+    if lerr.len() > 0 or slerr.len() > 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL #4008: live client begin failed: " ++ lerr ++ " " ++ slerr)
+        return false
+    k = jup_gate_step_kernel(k, 2)
+    let lferr = cli_live.finish_handshake(1000)
+    var (sub_live, slferr) = jzmtp_finish_sub(sub_live0, "kernel.", 1000)
+    if lferr.len() > 0 or slferr.len() > 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL #4008: live client auto-accept handshake failed: " ++ lferr ++ " " ++ slferr)
+        return false
+    k = jup_gate_step_kernel(k, 2)
+
+    // 8. #4008 Live FD 1/2 capture (print + eprint) + implicit execute_result (DSP-002)
+    let io_exec_req = jup_gate_make_req("sLive", "m_io_expr", "execute_request", "{\"code\":\"print(\\\"cap-out\\\")\\neprint(\\\"cap-err\\\")\\n20 + 22\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false}", "{}", key)
+    let _sioe = cli_live.send_multipart(io_exec_req)
+    k = jup_gate_step_kernel(k, 3)
+    let (io_rok, io_rf, _) = cli_live.recv_multipart(1000)
+    let (dio_ok, io_rmsg, _) = jupyter_decode_wire(io_rf, key)
+    let (_iost_ok, io_st) = jup_obj_get_str(io_rmsg.content, "status")
+    if not io_rok or not dio_ok or io_st != "ok":
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL #4008: live FD capture + execute_result cell failed")
+        return false
+    var saw_stdout = false
+    var saw_stderr = false
+    var saw_exec_res = false
+    var drain_i: i32 = 0
+    while drain_i < 50:
+        let (sub_ok, sub_f, _) = sub_live.recv_multipart(50)
+        if not sub_ok: break
+        let (sdok, smsg, _) = jupyter_decode_wire(sub_f, key)
+        if sdok:
+            if smsg.header.msg_type == "stream":
+                let (_nok, sname) = jup_obj_get_str(smsg.content, "name")
+                let (_tok, stext) = jup_obj_get_str(smsg.content, "text")
+                if sname == "stdout" and stext.contains("cap-out"): saw_stdout = true
+                if sname == "stderr" and stext.contains("cap-err"): saw_stderr = true
+            else if smsg.header.msg_type == "execute_result":
+                let (_dok, draw) = jup_obj_get_raw_obj(smsg.content, "data")
+                if draw.contains("\"42\""): saw_exec_res = true
+        drain_i = drain_i + 1
+    if not saw_stdout or not saw_stderr or not saw_exec_res:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4008: missing IOPub output (stdout={saw_stdout}, stderr={saw_stderr}, exec_result={saw_exec_res})")
+        return false
+
+    // 8b. #4008 Semicolon-suppressed expression emits NO execute_result (DSP-002)
+    let semi_req = jup_gate_make_req("sLive", "m_semi", "execute_request", "{\"code\":\"20 + 22;\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false}", "{}", key)
+    let _ssemi = cli_live.send_multipart(semi_req)
+    k = jup_gate_step_kernel(k, 3)
+    let (_sr_ok, _sr_f, _) = cli_live.recv_multipart(1000)
+    var saw_semi_res = false
+    var sd_i: i32 = 0
+    while sd_i < 20:
+        let (sub_ok, sub_f, _) = sub_live.recv_multipart(20)
+        if not sub_ok: break
+        let (sdok, smsg, _) = jupyter_decode_wire(sub_f, key)
+        if sdok and smsg.header.msg_type == "execute_result":
+            saw_semi_res = true
+        sd_i = sd_i + 1
+    if saw_semi_res:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL #4008: semicolon-suppressed expression unexpectedly emitted execute_result")
+        return false
+    sub_live.close()
+
+    // 9. #4008 allow_stdin=false rejects live with_read_line_stdin cleanly (JUP-013)
+    let st_deny_req = jup_gate_make_req("sLive", "m_st_deny", "execute_request", "{\"code\":\"let _s = with_read_line_stdin()\",\"silent\":true,\"store_history\":false,\"allow_stdin\":false}", "{}", key)
+    let _ssd = cli_live.send_multipart(st_deny_req)
+    k = jup_gate_step_kernel(k, 3)
+    let (sd_rok, sd_rf, _) = cli_live.recv_multipart(1000)
+    let (dsd_ok, sd_rmsg, _) = jupyter_decode_wire(sd_rf, key)
+    let (_sdst_ok, sd_st) = jup_obj_get_str(sd_rmsg.content, "status")
+    if not sd_rok or not dsd_ok or sd_st != "error":
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL #4008: allow_stdin=false did not reject with_read_line_stdin()")
+        return false
+
+    // 10. #4009 GATE-C-4: stop_on_error aborts queued execute_request across concurrent frontends
+    g_orc_cell_trace = 0
+    let soe_fail = jup_gate_make_req("sA", "m_soe_fail", "execute_request", "{\"code\":\"let xs = [1]\\nlet _ = xs[99]\",\"silent\":true,\"store_history\":false,\"stop_on_error\":true}", "{}", key)
+    let soe_queued = jup_gate_make_req("sLive", "m_soe_q", "execute_request", "{\"code\":\"unsafe { __with_cell_trace(777) }\",\"silent\":true,\"store_history\":false,\"stop_on_error\":true}", "{}", key)
+    let _s1 = cli_a.send_multipart(soe_fail)
+    let _s2 = cli_live.send_multipart(soe_queued)
+    k = jup_gate_step_kernel(k, 3)
+    let (sf_ok, sf_f, _) = cli_a.recv_multipart(1000)
+    let (dsf_ok, sf_msg, _) = jupyter_decode_wire(sf_f, key)
+    let (_sfst_ok, sf_st) = jup_obj_get_str(sf_msg.content, "status")
+    let (sq_ok, sq_f, _) = cli_live.recv_multipart(1000)
+    let (dsq_ok, sq_msg, _) = jupyter_decode_wire(sq_f, key)
+    let (_sqst_ok, sq_st) = jup_obj_get_str(sq_msg.content, "status")
+    if not sf_ok or not dsf_ok or sf_st != "error" or not sq_ok or not dsq_ok or sq_st != "abort" or g_orc_cell_trace != 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4009 GATE-C-4: stop_on_error abort mismatch (sf={sf_st}, sq={sq_st}, trace={g_orc_cell_trace})")
+        return false
+
+    // 11. #4009 RUN-010: output_bytes ceiling truncates cleanly
+    let prev_out_lim = k.jlim.output_bytes
+    k.jlim.output_bytes = 12
+    var (sub_lim0, _sl0e) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 1000)
+    k = jup_gate_step_kernel(k, 2)
+    var (sub_lim, _sl1e) = jzmtp_finish_sub(sub_lim0, "kernel.", 1000)
+    k = jup_gate_step_kernel(k, 2)
+    let big_out_req = jup_gate_make_req("sLive", "m_big_out", "execute_request", "{\"code\":\"print(\\\"0123456789abcdefghijklmnopqrstuvwxyz\\\")\",\"silent\":false,\"store_history\":false}", "{}", key)
+    let _sbo = cli_live.send_multipart(big_out_req)
+    k = jup_gate_step_kernel(k, 3)
+    let (_bo_ok, _bo_f, _) = cli_live.recv_multipart(1000)
+    var saw_trunc = false
+    var ti: i32 = 0
+    while ti < 20:
+        let (tok, tf, _) = sub_lim.recv_multipart(30)
+        if not tok: break
+        let (dtok, tmsg, _) = jupyter_decode_wire(tf, key)
+        if dtok and tmsg.header.msg_type == "stream":
+            let (_txok, tx) = jup_obj_get_str(tmsg.content, "text")
+            if tx.contains("output truncated at 12 bytes"): saw_trunc = true
+        ti = ti + 1
+    sub_lim.close()
+    k.jlim.output_bytes = prev_out_lim
+    if not saw_trunc:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL #4009 RUN-010: output_bytes truncation marker not observed")
+        return false
+    cli_live.close()
+
     let shut_req = jup_gate_make_req("sCtl", "m_shut", "shutdown_request", "{\"restart\":false}", "{}", key)
     let _sshut = ctl.send_multipart(shut_req)
     k = jup_gate_step_kernel(k, 2)
