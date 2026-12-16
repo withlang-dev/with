@@ -1991,11 +1991,15 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         else:
             largs.push("-shared")
             largs.push("--allow-shlib-undefined")
+            largs.push("--as-needed")
             largs.push("-o")
             largs.push(with_str_clone_ref(dep_lib))
             let lsys = embedded_linux_sysroot_dir()
             if lsys.len() > 0:
                 largs.push("-L" ++ lsys ++ "/usr/lib")
+            for hdir in ["/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/lib64", "/usr/lib"]:
+                if runtime_is_dir(hdir) != 0:
+                    largs.push("-L" ++ hdir)
             for sp in &comp.zcu.project_config.link_search_paths:
                 largs.push("-L" ++ sp)
             let archives = List[str].new()
