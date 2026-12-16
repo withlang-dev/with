@@ -4,6 +4,7 @@
 
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
+use compiler.JupyterSemantic.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
 use std.collections
@@ -184,6 +185,47 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
                 k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "comm_info_reply", parent_str, "{}", "{\"status\":\"ok\",\"comms\":{}}")
+            else if msg.header.msg_type == "is_complete_request":
+                let (_okc, code) = jup_obj_get_str(msg.content, "code")
+                let (st, indent) = jupyter_is_complete(code)
+                let rc = if st == "incomplete": "{\"status\":\"incomplete\",\"indent\":" ++ jup_json_quote(indent) ++ "}" else: "{\"status\":" ++ jup_json_quote(st) ++ "}"
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "is_complete_reply", parent_str, "{}", rc)
+            else if msg.header.msg_type == "complete_request":
+                let (_okc, code) = jup_obj_get_str(msg.content, "code")
+                let (_okp, cpos) = jup_obj_get_i64(msg.content, "cursor_pos")
+                let (matches, cstart, cend) = jupyter_complete(k.engine, code, cpos as isize)
+                var marr = "["
+                var first_m = true
+                for m in &matches:
+                    if not first_m: marr = marr ++ ","
+                    first_m = false
+                    marr = marr ++ jup_json_quote(m)
+                marr = marr ++ "]"
+                let rc = "{\"status\":\"ok\",\"matches\":" ++ marr ++ f",\"cursor_start\":{cstart},\"cursor_end\":{cend},\"metadata\":{{}}}"
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "complete_reply", parent_str, "{}", rc)
+            else if msg.header.msg_type == "inspect_request":
+                let (_okc, code) = jup_obj_get_str(msg.content, "code")
+                let (_okp, cpos) = jup_obj_get_i64(msg.content, "cursor_pos")
+                let (_okd, dlvl) = jup_obj_get_i64(msg.content, "detail_level")
+                let (found, plain, html) = jupyter_inspect(k.engine, code, cpos as isize, dlvl as i32)
+                let rc = if found:
+                    "{\"status\":\"ok\",\"found\":true,\"data\":{\"text/plain\":" ++ jup_json_quote(plain) ++ ",\"text/html\":" ++ jup_json_quote(html) ++ "},\"metadata\":{}}"
+                else:
+                    "{\"status\":\"ok\",\"found\":false,\"data\":{},\"metadata\":{}}"
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "inspect_reply", parent_str, "{}", rc)
+            else if msg.header.msg_type == "history_request":
+                let (has_n, nval) = jup_obj_get_i64(msg.content, "n")
+                let inc_out = jup_obj_get_bool(msg.content, "output", false)
+                let rc = jupyter_history_json(k.engine, if has_n: nval else: 100, inc_out)
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "history_reply", parent_str, "{}", rc)
             else if msg.header.msg_type == "execute_request":
                 let (_okc, code) = jup_obj_get_str(msg.content, "code")
                 let silent = jup_obj_get_bool(msg.content, "silent", false)
@@ -192,6 +234,39 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 let allow_stdin = jup_obj_get_bool(msg.content, "allow_stdin", true)
                 k.active_stdin_identity = jzmtp_copy_bytes(sh_id)
                 k.stdin_expected = allow_stdin
+
+                // SEM-002 / SEM-003: interactive %command dispatch
+                let cmd = jupyter_parse_command(code)
+                if cmd.is_command:
+                    let next_cnt = if store_history: k.engine.execution_count + 1 else: k.engine.execution_count
+                    if store_history: k.engine.execution_count = next_cnt
+                    if not silent:
+                        let ei_topic = "kernel." ++ k.session_uuid ++ ".execute_input"
+                        let ei_content = "{\"code\":" ++ jup_json_quote(code) ++ f",\"execution_count\":{next_cnt}}"
+                        k = jup_pub_iopub(k, ei_topic, "execute_input", parent_str, ei_content)
+                    let (eng_c, cok, cplain, cekind, cemsg) = jupyter_exec_command(k.engine, cmd)
+                    k.engine = eng_c
+                    k.stdin_expected = false
+                    if cok:
+                        if not silent and cplain.len() > 0:
+                            let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
+                            let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(cplain) ++ "}"
+                            k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
+                        let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{next_cnt},\"user_expressions\":{{}},\"payload\":[]}"
+                        let seq = k.msg_seq
+                        k.msg_seq = k.msg_seq + 1
+                        k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                    else:
+                        if not silent:
+                            let er_topic = "kernel." ++ k.session_uuid ++ ".error"
+                            let er_content = "{\"ename\":" ++ jup_json_quote(cekind) ++ ",\"evalue\":" ++ jup_json_quote(cemsg) ++ ",\"traceback\":[" ++ jup_json_quote(cemsg) ++ "]}"
+                            k = jup_pub_iopub(k, er_topic, "error", parent_str, er_content)
+                        let reply_c = "{\"status\":\"error\"" ++ f",\"execution_count\":{next_cnt},\"ename\":" ++ jup_json_quote(cekind) ++ ",\"evalue\":" ++ jup_json_quote(cemsg) ++ ",\"traceback\":[" ++ jup_json_quote(cemsg) ++ "]}"
+                        let seq = k.msg_seq
+                        k.msg_seq = k.msg_seq + 1
+                        k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                    k = jup_pub_status(k, parent_str, "idle")
+                    return (k, handled)
 
                 let next_cnt = if store_history: k.engine.execution_count + 1 else: k.engine.execution_count
                 if not silent:
@@ -225,9 +300,27 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
 
                 if res.ok:
                     if not silent and res.output.len() > 0:
-                        let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
-                        let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(res.output) ++ "}"
-                        k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
+                        // Route \x1eWITH_DISPLAY_DATA: lines to IOPub display_data (DSP-001)
+                        let out_lines = res.output.split("\n")
+                        var plain_acc = ""
+                        for ol in &out_lines:
+                            if ol.starts_with("\x1eWITH_DISPLAY_DATA:"):
+                                if plain_acc.len() > 0:
+                                    let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
+                                    let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(plain_acc) ++ "}"
+                                    k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
+                                    plain_acc = ""
+                                let bundle_json = ol.slice(19, ol.len())
+                                let dd_topic = "kernel." ++ k.session_uuid ++ ".display_data"
+                                let dd_content = "{\"data\":" ++ bundle_json ++ ",\"metadata\":{}}"
+                                k = jup_pub_iopub(k, dd_topic, "display_data", parent_str, dd_content)
+                            else:
+                                if plain_acc.len() > 0: plain_acc = plain_acc ++ "\n"
+                                plain_acc = plain_acc ++ ol
+                        if plain_acc.len() > 0:
+                            let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
+                            let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(plain_acc) ++ "}"
+                            k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
                     let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{res.exec_count},\"user_expressions\":" ++ uexpr_json ++ ",\"payload\":[]}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
