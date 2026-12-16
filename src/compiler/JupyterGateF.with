@@ -149,6 +149,38 @@ fn jupyter_gate_f_cli_main() -> bool:
     if runtime_is_dir(dbg_mirror) != 0 or runtime_is_dir(work_dir) != 0:
         with_eprint("FAIL GATE-F-4: shutdown left debug mirror or session work_dir behind")
         return false
+
+    // ── 4. GATE-C-6: Two-kernel isolation & crash/replace independence ───────
+    let cfg1 = JupyterConnectionConfig {
+        ip: "127.0.0.1", transport: "tcp", signature_scheme: "hmac-sha256",
+        key: "iso-key-111111111111111111111111", empty_key_warning: false,
+        shell_port: 0, iopub_port: 0, stdin_port: 0, control_port: 0, hb_port: 0,
+    }
+    let cfg2 = JupyterConnectionConfig {
+        ip: "127.0.0.1", transport: "tcp", signature_scheme: "hmac-sha256",
+        key: "iso-key-222222222222222222222222", empty_key_warning: false,
+        shell_port: 0, iopub_port: 0, stdin_port: 0, control_port: 0, hb_port: 0,
+    }
+    let (k1_ok, k1_0, k1_err) = jupyter_kernel_start(cfg1, self_exe, "", 1, jzmtp_default_limits())
+    let (k2_ok, k2_0, k2_err) = jupyter_kernel_start(cfg2, self_exe, "", 1, jzmtp_default_limits())
+    if not k1_ok or not k2_ok:
+        with_eprint("FAIL GATE-C-6: two-kernel start failed: " ++ k1_err ++ " " ++ k2_err)
+        return false
+    var k1 = k1_0
+    var k2 = k2_0
+    let (e1a, r1a) = session_engine_submit(k1.engine, "var iso_v: i64 = 11", true)
+    k1.engine = e1a
+    let (e2a, r2a) = session_engine_submit(k2.engine, "var iso_v: i64 = 22", true)
+    k2.engine = e2a
+    // Destroy kernel 1 and verify kernel 2 remains unaffected and evaluates iso_v + 1 == 23
+    let _d1 = jupyter_kernel_close(k1)
+    let (e2b, r2b) = session_engine_submit(k2.engine, "iso_v + 1", true)
+    k2.engine = e2b
+    let _d2 = jupyter_kernel_close(k2)
+    if not r1a.ok or not r2a.ok or not r2b.ok or r2b.exec_result != "23":
+        with_eprint(f"FAIL GATE-C-6: two-kernel isolation failed (res={r2b.exec_result})")
+        return false
+
     let _rm = runtime_remove_tree(scratch)
-    print(f"PASS GATE-F-3 & GATE-F-4: hermetic soak (soak_n=36, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}) and clean shutdown verified")
+    print(f"PASS GATE-F-3, GATE-F-4 & GATE-C-6: hermetic soak (soak_n=36, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}), two-kernel isolation, and clean shutdown verified")
     true

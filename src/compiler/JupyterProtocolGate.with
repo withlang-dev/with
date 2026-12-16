@@ -317,6 +317,52 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL #4008: allow_stdin=false did not reject with_read_line_stdin()")
         return false
+
+    // 10. #4009 GATE-C-4: stop_on_error aborts queued execute_request across concurrent frontends
+    g_orc_cell_trace = 0
+    let soe_fail = jup_gate_make_req("sA", "m_soe_fail", "execute_request", "{\"code\":\"let xs = [1]\\nlet _ = xs[99]\",\"silent\":true,\"store_history\":false,\"stop_on_error\":true}", "{}", key)
+    let soe_queued = jup_gate_make_req("sLive", "m_soe_q", "execute_request", "{\"code\":\"unsafe { __with_cell_trace(777) }\",\"silent\":true,\"store_history\":false,\"stop_on_error\":true}", "{}", key)
+    let _s1 = cli_a.send_multipart(soe_fail)
+    let _s2 = cli_live.send_multipart(soe_queued)
+    k = jup_gate_step_kernel(k, 3)
+    let (sf_ok, sf_f, _) = cli_a.recv_multipart(1000)
+    let (dsf_ok, sf_msg, _) = jupyter_decode_wire(sf_f, key)
+    let (_sfst_ok, sf_st) = jup_obj_get_str(sf_msg.content, "status")
+    let (sq_ok, sq_f, _) = cli_live.recv_multipart(1000)
+    let (dsq_ok, sq_msg, _) = jupyter_decode_wire(sq_f, key)
+    let (_sqst_ok, sq_st) = jup_obj_get_str(sq_msg.content, "status")
+    if not sf_ok or not dsf_ok or sf_st != "error" or not sq_ok or not dsq_ok or sq_st != "abort" or g_orc_cell_trace != 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4009 GATE-C-4: stop_on_error abort mismatch (sf={sf_st}, sq={sq_st}, trace={g_orc_cell_trace})")
+        return false
+
+    // 11. #4009 RUN-010: output_bytes ceiling truncates cleanly
+    let prev_out_lim = k.jlim.output_bytes
+    k.jlim.output_bytes = 12
+    var (sub_lim0, _sl0e) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 1000)
+    k = jup_gate_step_kernel(k, 2)
+    var (sub_lim, _sl1e) = jzmtp_finish_sub(sub_lim0, "kernel.", 1000)
+    k = jup_gate_step_kernel(k, 2)
+    let big_out_req = jup_gate_make_req("sLive", "m_big_out", "execute_request", "{\"code\":\"print(\\\"0123456789abcdefghijklmnopqrstuvwxyz\\\")\",\"silent\":false,\"store_history\":false}", "{}", key)
+    let _sbo = cli_live.send_multipart(big_out_req)
+    k = jup_gate_step_kernel(k, 3)
+    let (_bo_ok, _bo_f, _) = cli_live.recv_multipart(1000)
+    var saw_trunc = false
+    var ti: i32 = 0
+    while ti < 20:
+        let (tok, tf, _) = sub_lim.recv_multipart(30)
+        if not tok: break
+        let (dtok, tmsg, _) = jupyter_decode_wire(tf, key)
+        if dtok and tmsg.header.msg_type == "stream":
+            let (_txok, tx) = jup_obj_get_str(tmsg.content, "text")
+            if tx.contains("output truncated at 12 bytes"): saw_trunc = true
+        ti = ti + 1
+    sub_lim.close()
+    k.jlim.output_bytes = prev_out_lim
+    if not saw_trunc:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL #4009 RUN-010: output_bytes truncation marker not observed")
+        return false
     cli_live.close()
 
     let shut_req = jup_gate_make_req("sCtl", "m_shut", "shutdown_request", "{\"restart\":false}", "{}", key)

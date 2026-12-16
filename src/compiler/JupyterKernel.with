@@ -14,6 +14,7 @@ use rt.rt_core
 type JupyterKernel {
     cfg: JupyterConnectionConfig,
     limits: JZmtpLimits,
+    jlim: JupyterLimits,
     session_uuid: str,
     msg_seq: i64,
     running: bool,
@@ -52,7 +53,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
         let _d = session_engine_dispose(dead_eng)
         let dummy_eng = session_engine_create(self_exe, project_root, opt_level)
         let k = JupyterKernel {
-            cfg, limits, session_uuid: "", msg_seq: 0, running: false, restart_requested: false,
+            cfg, limits, jlim: jupyter_default_limits(), session_uuid: "", msg_seq: 0, running: false, restart_requested: false,
             shell, iopub, stdin, control, hb, engine: dummy_eng.0,
             dbg: jupyter_dbg_new(0, 100000), debugger_enabled: false,
             stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
@@ -71,7 +72,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
     let suuid = f"with-sess-{eng.session_id}"
     let dbg_state = jupyter_dbg_new(eng.session_id, 100000)
     var k = JupyterKernel {
-        cfg: resolved_cfg, limits, session_uuid: suuid, msg_seq: 1,
+        cfg: resolved_cfg, limits, jlim: jupyter_default_limits(), session_uuid: suuid, msg_seq: 1,
         running: true, restart_requested: false,
         shell, iopub, stdin, control, hb, engine: eng,
         dbg: dbg_state, debugger_enabled: true,
@@ -301,6 +302,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 var store_history = jup_obj_get_bool(msg.content, "store_history", true)
                 if silent: store_history = false
                 let allow_stdin = jup_obj_get_bool(msg.content, "allow_stdin", true)
+                let stop_on_error = jup_obj_get_bool(msg.content, "stop_on_error", true)
                 k.active_stdin_identity = jzmtp_copy_bytes(sh_id)
                 k.stdin_expected = allow_stdin
 
@@ -398,6 +400,21 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     let ei_content = "{\"code\":" ++ jup_json_quote(code) ++ f",\"execution_count\":{next_cnt}}"
                     k = jup_pub_iopub(k, ei_topic, "execute_input", parent_str, ei_content)
 
+                // RUN-010: enforce jit_bytes ceiling before compiling new cell
+                let cur_m = session_engine_metrics(k.engine)
+                if k.jlim.jit_bytes > 0 and cur_m.live_bytes > k.jlim.jit_bytes:
+                    let emsg = f"JIT memory ceiling exceeded ({cur_m.live_bytes} > {k.jlim.jit_bytes} bytes, RUN-010)"
+                    if not silent:
+                        let er_topic = "kernel." ++ k.session_uuid ++ ".error"
+                        let er_content = "{\"ename\":\"ResourceLimitError\",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
+                        k = jup_pub_iopub(k, er_topic, "error", parent_str, er_content)
+                    let reply_c = "{\"status\":\"error\"" ++ f",\"execution_count\":{next_cnt},\"ename\":\"ResourceLimitError\",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
+                    let seq = k.msg_seq
+                    k.msg_seq = k.msg_seq + 1
+                    k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                    k = jup_pub_status(k, parent_str, "idle")
+                    return (k, handled)
+
                 g_jup_stdin_parent = with_str_clone_ref(parent_str)
                 g_jup_stdin_allow = allow_stdin
                 let stdin_cb: extern "C" fn(i64, *mut u8, i64) -> i64 = jup_stdin_hook_cb
@@ -444,6 +461,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     var out_decoded = ""
                     for oc in &out_chunks1: out_decoded = out_decoded ++ oc
                     for oc in &out_chunks2: out_decoded = out_decoded ++ oc
+                    if k.jlim.output_bytes > 0 and out_decoded.len() > k.jlim.output_bytes:
+                        out_decoded = out_decoded.slice(0, k.jlim.output_bytes) ++ f"\n[output truncated at {k.jlim.output_bytes} bytes (RUN-010)]"
                     // Route \x1eWITH_DISPLAY_DATA: lines to IOPub display_data (DSP-001)
                     let out_lines = out_decoded.split("\n")
                     var plain_acc = ""
@@ -473,6 +492,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     var err_decoded = ""
                     for ec in &err_chunks1: err_decoded = err_decoded ++ ec
                     for ec in &err_chunks2: err_decoded = err_decoded ++ ec
+                    if k.jlim.output_bytes > 0 and err_decoded.len() > k.jlim.output_bytes:
+                        err_decoded = err_decoded.slice(0, k.jlim.output_bytes) ++ f"\n[output truncated at {k.jlim.output_bytes} bytes (RUN-010)]"
                     if err_decoded.len() > 0:
                         let se_topic = "kernel." ++ k.session_uuid ++ ".stream"
                         let se_content = "{\"name\":\"stderr\",\"text\":" ++ jup_json_quote(err_decoded) ++ "}"
@@ -496,6 +517,31 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                    // GATE-C-4: stop_on_error drains and aborts queued execute_request messages
+                    if stop_on_error:
+                        var ab_i: i32 = 0
+                        while ab_i < 64:
+                            let (qok, qid, qframes, _) = k.shell.recv_any(0)
+                            if not qok: break
+                            let (qdok, qmsg, _) = jupyter_decode_wire(qframes, k.cfg.key)
+                            if qdok and qmsg.header.msg_type == "execute_request":
+                                let qparent = jzmtp_str_from_bytes(qmsg.header_raw)
+                                k = jup_pub_status(k, qparent, "busy")
+                                let aseq = k.msg_seq
+                                k.msg_seq = k.msg_seq + 1
+                                let areply = f"{{\"status\":\"abort\",\"execution_count\":{k.engine.execution_count}}}"
+                                k.shell = jup_send_router_reply(k.shell, qid, k.cfg.key, k.session_uuid, aseq, "execute_reply", qparent, "{}", areply)
+                                k = jup_pub_status(k, qparent, "idle")
+                            ab_i = ab_i + 1
+                // RUN-010: enforce history_bytes ceiling by trimming oldest submission source bodies
+                if k.jlim.history_bytes > 0:
+                    var htotal: i64 = 0
+                    var hi: isize = k.engine.submissions.len() - 1
+                    while hi >= 0:
+                        htotal = htotal + k.engine.submissions[hi].source.len()
+                        if htotal > k.jlim.history_bytes:
+                            k.engine.submissions[hi].source = ""
+                        hi = hi - 1
             k = jup_pub_status(k, parent_str, "idle")
 
     (k, handled)

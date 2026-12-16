@@ -563,9 +563,14 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
 
 // ── SessionEngine lifecycle ──────────────────────────────────────────────────
 
+var g_sess_engine_seq: i64 = 0
+
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> (SessionEngine, str):
     let opt = if opt_level >= 2: 2 else: 1 // DEC-13: never -O0
-    session_rt_reset_tables()
+    g_sess_engine_seq = g_sess_engine_seq + 1
+    if g_sess_engine_seq == 1:
+        session_rt_reset_tables()
+    let base_id = ((g_sess_engine_seq - 1) % 32) * 32 + 1
     let created = orc_session_create(opt, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var orc = created.0
     if created.1.len() > 0:
@@ -573,13 +578,13 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
             session_id: 0, self_exe: "", project_root: "", work_dir: "",
             opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
             next_submission_id: 1, execution_count: 0,
-            next_slot_id: 1, next_fn_id: 1, next_dispatch_id: 1, next_type_id: 1,
+            next_slot_id: base_id, next_fn_id: 1, next_dispatch_id: base_id, next_type_id: 1,
             orc, exec_ctx: session_exec_context_new(0, 1, 1),
             slots: [], functions: [], types: [], imports: [], submissions: [], pinned_callbacks: [],
         }
         return (empty, created.1)
     orc = session_register_approved_rt_symbols(orc)
-    let sid = (runtime_getpid() as i64) * 1000 + 1
+    let sid = (runtime_getpid() as i64) * 1000 + g_sess_engine_seq
     let wdir = runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
     let _mk = runtime_mkdir_p(wdir)
     let eng = SessionEngine {
@@ -592,9 +597,9 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         revision: 0,
         next_submission_id: 1,
         execution_count: 0,
-        next_slot_id: 1,
+        next_slot_id: base_id,
         next_fn_id: 1,
-        next_dispatch_id: 1,
+        next_dispatch_id: base_id,
         next_type_id: 1,
         orc,
         exec_ctx: session_exec_context_new(sid, 1, 1),
@@ -841,7 +846,14 @@ fn session_engine_reset(mut eng: SessionEngine) -> SessionEngine:
             eng.orc = orc_unit_retire(eng.orc, f.unit_id)
     let rec = orc_reclaim_quiescent(eng.orc)
     eng.orc = rec.0
-    session_rt_reset_tables()
+    for s in &eng.slots:
+        if s.slot_id >= 0 and s.slot_id < SESS_MAX_SLOTS:
+            session_rt_slot_set_state_cb(s.slot_id, 0, 0)
+            g_sess_slot_addrs[s.slot_id] = 0
+    for f in &eng.functions:
+        if f.dispatch_id >= 0 and f.dispatch_id < SESS_MAX_DISPATCH:
+            g_sess_dispatch_addrs[f.dispatch_id] = 0
+            g_sess_dispatch_stale[f.dispatch_id] = 0
     eng.slots = []
     eng.functions = []
     eng.types = []
