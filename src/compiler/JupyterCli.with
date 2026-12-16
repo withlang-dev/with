@@ -272,8 +272,9 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
     while k.running:
         let (k2, _) = jupyter_kernel_poll_once(k, 25)
         k = k2
+    let was_poisoned = k.poisoned
     let _disp = jupyter_kernel_close(k)
-    0
+    was_poisoned as i32
 
 fn jupyter_kernel_cli_main(argc: i32) -> i32:
     if argc < 3:
