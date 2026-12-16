@@ -1222,10 +1222,10 @@ fn session_rt_dbg_leave_cb():
     if g_sess_dbg_depth > 0:
         g_sess_dbg_depth = g_sess_dbg_depth - 1
 
-pub fn session_dbg_local_count() -> i32:
+fn session_dbg_local_count() -> i32:
     g_sess_dbg_local_count
 
-pub fn session_dbg_local_name(idx: i32) -> str:
+fn session_dbg_local_name(idx: i32) -> str:
     if idx < 0 or idx >= g_sess_dbg_local_count: return ""
     let nl = g_sess_dbg_local_name_len[idx]
     if nl <= 0: return ""
@@ -1233,15 +1233,15 @@ pub fn session_dbg_local_name(idx: i32) -> str:
     let p = (&raw const g_sess_dbg_local_name_buf[base]) as *const u8
     with_str_from_bytes(p, nl as i64)
 
-pub fn session_dbg_local_kind(idx: i32) -> i32:
+fn session_dbg_local_kind(idx: i32) -> i32:
     if idx < 0 or idx >= g_sess_dbg_local_count: return 0
     g_sess_dbg_local_kind[idx]
 
-pub fn session_dbg_local_val(idx: i32) -> i64:
+fn session_dbg_local_val(idx: i32) -> i64:
     if idx < 0 or idx >= g_sess_dbg_local_count: return 0
     g_sess_dbg_local_val[idx]
 
-pub fn session_dbg_local_str_val(idx: i32) -> str:
+fn session_dbg_local_str_val(idx: i32) -> str:
     if idx < 0 or idx >= g_sess_dbg_local_count: return ""
     let sl = g_sess_dbg_local_str_len[idx]
     if sl <= 0: return ""
