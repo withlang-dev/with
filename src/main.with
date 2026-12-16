@@ -7067,6 +7067,22 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                     break
                 entry = entry ++ "\n" ++ next_raw
 
+        // SEM-003: dispatch `%` magic commands identically to `with kernel`
+        if entry.trim().starts_with("%"):
+            let cmd = jupyter_parse_command(entry)
+            if not cmd.ok:
+                with_eprint(cmd.err)
+                continue
+            let (eng_c, ok_c, pl_c, _ek_c, em_c) = jupyter_exec_command(eng, cmd)
+            eng = eng_c
+            if ok_c:
+                if pl_c.len() > 0:
+                    with_write(pl_c)
+                    if not pl_c.ends_with("\n"): with_write("\n")
+            else:
+                if em_c.len() > 0: with_eprint(em_c)
+            continue
+
         let submitted = session_engine_submit(eng, entry, true)
         eng = submitted.0
         let res = submitted.1

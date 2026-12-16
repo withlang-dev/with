@@ -193,26 +193,38 @@ fn main():
     if not e3_s.contains("\"status\":\"error\""):
         panic("libzmq cell 3 expected error: " ++ e3_s)
 
-    // 6. Cell 4: session survived panic
+    // 6. Cell 4: session survived panic + %who / %type / %time magic commands
     send_jup_msg(&shell, key, "m5", "execute_request", "{\"code\":\"f(x)\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}")
     let e4 = zmq_recv_n_frames(&shell, 6)
     let e4_s = frames_join(&e4)
     if not e4_s.contains("\"status\":\"ok\""):
         panic("libzmq cell 4 failed: " ++ e4_s)
 
-    // 7. Drain IOPub frames and verify stream ("x=10") and execute_result ("110")
+    send_jup_msg(&shell, key, "m5b", "execute_request", "{\"code\":\"%who\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}")
+    let e5 = zmq_recv_n_frames(&shell, 6)
+    let e5_s = frames_join(&e5)
+    if not e5_s.contains("\"status\":\"ok\""):
+        panic("libzmq %who failed: " ++ e5_s)
+
+    send_jup_msg(&shell, key, "m5c", "execute_request", "{\"code\":\"%type f(x)\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}")
+    let e6 = zmq_recv_n_frames(&shell, 6)
+    let e6_s = frames_join(&e6)
+    if not e6_s.contains("\"status\":\"ok\""):
+        panic("libzmq %type failed: " ++ e6_s)
+
+    // 7. Drain IOPub frames and verify stream ("x=10"), execute_result ("110"), and %who ("i64")
     var iopub_all = ""
     let short_bytes = i32_to_le_bytes(500)
     let _ = iopub.zmq_setsockopt(27, short_bytes)
     var di: i32 = 0
-    while di < 80:
+    while di < 100:
         let f = zmq_recv_n_frames(&iopub, 1)
         if f.len() == 0:
             break
         iopub_all = iopub_all ++ frames_join(&f)
         di += 1
-    if not iopub_all.contains("x=10") or not iopub_all.contains("110"):
-        panic("libzmq IOPub missing expected stream/execute_result: " ++ iopub_all)
+    if not iopub_all.contains("x=10") or not iopub_all.contains("110") or not iopub_all.contains("i64"):
+        panic("libzmq IOPub missing expected stream/execute_result/%who: " ++ iopub_all)
 
     // 8. Control channel DAP debug_request + shutdown_request
     send_jup_msg(&ctrl, key, "m6", "debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"initialize\",\"arguments\":{}}")

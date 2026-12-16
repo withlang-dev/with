@@ -88,6 +88,7 @@ type SessionFnDecl {
     param_names: List[str],
     param_types: List[str],
     ret_type: str,
+    is_async: bool,
     body_source: str,
     raw_text: str,
     impl_symbol: str,
@@ -296,6 +297,7 @@ type ParsedTopFn {
     param_types: List[str],
     ret_type: str,
     abi_sig: str,
+    is_async: bool,
     body_source: str,
     raw_text: str,
     line: i32,
@@ -366,8 +368,11 @@ fn sess_normalize_abi_sig(param_types: &List[str], ret_type: &str) -> str:
 
 fn sess_parse_fn_header(raw: &str, line: i32) -> ParsedTopFn:
     var s = raw.trim()
+    var is_async = false
     if s.starts_with("pub "): s = s.slice(4, s.len()).trim()
-    if s.starts_with("async "): s = s.slice(6, s.len()).trim()
+    if s.starts_with("async "):
+        is_async = true
+        s = s.slice(6, s.len()).trim()
     if s.starts_with("fn "): s = s.slice(3, s.len()).trim()
     // Extract name up to '(' or ':' or '-' or '{'
     var ni: i64 = 0
@@ -423,6 +428,7 @@ fn sess_parse_fn_header(raw: &str, line: i32) -> ParsedTopFn:
         param_types: sp.1,
         ret_type: with_str_clone_ref(ret_type),
         abi_sig: abi,
+        is_async,
         body_source: with_str_clone_ref(body),
         raw_text: with_str_clone_ref(raw),
         line,
@@ -1249,7 +1255,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         for pf in &parsed.fns:
             if pf.name == f.name: being_replaced = true
         if not being_replaced:
-            if f.ret_type.len() == 0:
+            if f.ret_type.len() == 0 or f.is_async:
                 unit_src = unit_src ++ f.raw_text ++ "\n"
             else:
                 unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
@@ -1258,7 +1264,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     for pf in &parsed.fns:
         let did = cand_fn_dispatch_ids[fidx]
         let impl_sym = cand_fn_impl_syms[fidx]
-        if pf.ret_type.len() == 0:
+        if pf.ret_type.len() == 0 or pf.is_async:
             unit_src = unit_src ++ pf.raw_text ++ "\n"
         else:
             unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
@@ -1281,12 +1287,15 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
                 moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: true,
             })
-    unit_src = unit_src ++ "fn main():\n"
+    if parsed.has_top_await:
+        unit_src = unit_src ++ "async fn main():\n"
+    else:
+        unit_src = unit_src ++ "fn main():\n"
     // Bind newly declared/redefined function impl addresses into the dispatch table
     // BEFORE running any top-level statements (keeps impls live at -O1/-O2 on all OSes!)
     var bfi: isize = 0
     for pf in &parsed.fns:
-        if pf.ret_type.len() == 0:
+        if pf.ret_type.len() == 0 or pf.is_async:
             bfi = bfi + 1
             continue
         let did = cand_fn_dispatch_ids[bfi]
@@ -1460,7 +1469,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             fn_id: next_fid, dispatch_id: did, name: with_str_clone_ref(pf.name), version: ver,
             abi_sig: with_str_clone_ref(pf.abi_sig), params_sig: with_str_clone_ref(pf.params_sig),
             param_names: sess_copy_str_list(pf.param_names), param_types: sess_copy_str_list(pf.param_types),
-            ret_type: with_str_clone_ref(pf.ret_type), body_source: with_str_clone_ref(pf.body_source),
+            ret_type: with_str_clone_ref(pf.ret_type), is_async: pf.is_async, body_source: with_str_clone_ref(pf.body_source),
             raw_text: with_str_clone_ref(pf.raw_text),
             impl_symbol: with_str_clone_ref(impl_sym), impl_addr, unit_id: mat.cell_unit_id,
             submission_id: sub_id, exec_count: exec_cnt, decl_line: pf.line,
