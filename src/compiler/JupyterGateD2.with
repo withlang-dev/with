@@ -134,7 +134,10 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let dp1_body = jup_parse_json_obj(dp1_raw)
     let (_hb, body1_raw) = jup_obj_get_raw_obj(dp1_body, "body")
     let (_hp, dump_path) = jup_obj_get_str(jup_parse_json_obj(body1_raw), "sourcePath")
-    if dump_path.len() == 0 or not jzmtp_str_from_bytes(m_dp2.content_raw).contains(dump_path):
+    let dp2_body = jup_parse_json_obj(jzmtp_str_from_bytes(m_dp2.content_raw))
+    let (_hb2, body2_raw) = jup_obj_get_raw_obj(dp2_body, "body")
+    let (_hp2, dump_path2) = jup_obj_get_str(jup_parse_json_obj(body2_raw), "sourcePath")
+    if dump_path.len() == 0 or dump_path2 != dump_path:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): dumpCell not deterministic")
         return false

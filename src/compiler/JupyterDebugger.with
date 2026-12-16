@@ -96,7 +96,7 @@ fn jup_dbg_hash_str(s: &str) -> str:
     sha256_hex(&raw const digest[0] as *const u8)
 
 fn jupyter_dbg_new(session_id: i64, max_events: i64) -> JupyterDebugger:
-    let mdir = runtime_temp_dir() ++ f"/with_jup_dbg_{session_id}"
+    let mdir = runtime_temp_dir().replace("\\", "/") ++ f"/with_jup_dbg_{session_id}"
     let _mk = runtime_mkdir_p(mdir)
     JupyterDebugger {
         mirror_dir: mdir,
