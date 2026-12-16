@@ -9,7 +9,6 @@ use compiler.JupyterDebugger.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
 use std.collections
-use std.thread
 use rt.rt_core
 
 type JupyterKernel {
@@ -135,7 +134,7 @@ var g_jup_dbg_last_tick: i64 = 0
 // Control (interrupt_request, debug_request, kernel_info_request), execution_ms
 // deadline, and interrupt_grace_ms (UninterruptibleNativeCall) responsive (RUN-001,
 // RUN-005..007, JUP-006, GATE-C-5, DBG-005).
-fn jup_exec_io_watcher() -> i32:
+unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
     while g_jup_exec_active != 0:
         let kaddr = g_jup_exec_kernel_ptr
         if kaddr == 0:
@@ -567,7 +566,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 session_clear_pending_interrupt()
                 g_jup_exec_kernel_ptr = (&raw mut k) as i64
                 g_jup_exec_active = 1
-                let io_watcher = thread.spawn_os(jup_exec_io_watcher)
+                let io_watcher = with_thread_spawn(jup_exec_io_watcher as *mut u8, 0 as *mut u8)
                 let stdin_cb: extern "C" fn(i64, *mut u8, i64) -> i64 = jup_stdin_hook_cb
                 session_set_stdin_hook(stdin_cb as i64, (&raw mut k) as i64)
                 if k.dbg.is_started:
@@ -577,7 +576,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 session_set_dbg_poll_hook(0, 0)
                 session_set_stdin_hook(0, 0)
                 g_jup_exec_active = 0
-                let _jw = thread.join(&io_watcher)
+                if io_watcher >= 0:
+                    let _jw = with_thread_join(io_watcher)
                 g_jup_exec_kernel_ptr = 0
                 session_clear_pending_interrupt()
                 k.engine = eng2

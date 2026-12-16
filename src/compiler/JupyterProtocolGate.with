@@ -7,7 +7,6 @@ use compiler.JupyterProtocol.*
 use compiler.JupyterKernel.*
 use compiler.SessionUnwind.*
 use std.net
-use std.thread
 use rt.rt_core
 
 fn jup_gate_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, meta_json: &str, key: &str) -> List[List[u8]]:
@@ -28,7 +27,7 @@ var g_jup_gate_key: str = ""
 var g_jup_gate_async_hb_ok: i32 = 0
 var g_jup_gate_async_int_ok: i32 = 0
 
-fn jup_gate_async_interrupt_worker() -> i32:
+unsafe fn jup_gate_async_interrupt_worker(_arg: *mut u8) -> i32:
     with_nanosleep(400000000)
     // 1. Prove Heartbeat echoes while main thread is spinning in an infinite With loop (RUN-001, JUP-006)
     var (hb2, e_hb2) = jzmtp_begin_dealer(g_jup_gate_hb_port, jzmtp_bytes_from_str("hb-live"), jzmtp_default_limits(), 2000)
@@ -406,9 +405,10 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     g_jup_gate_async_int_ok = 0
     let inf_req = jup_gate_make_req("sLive", "m_inf", "execute_request", "{\"code\":\"fn spin_forever() -> i64:\\n    var i: i64 = 0\\n    while true:\\n        if i < 1000000: i = i + 1 else: i = 0\\n    i\\nspin_forever()\",\"silent\":false,\"store_history\":false,\"allow_stdin\":false,\"stop_on_error\":true}", "{}", key)
     let _sinf = cli_live.send_multipart(inf_req)
-    let int_th = thread.spawn_os(jup_gate_async_interrupt_worker)
+    let int_th = with_thread_spawn(jup_gate_async_interrupt_worker as *mut u8, 0 as *mut u8)
     k = jup_gate_step_kernel(k, 2)
-    let _jint = thread.join(&int_th)
+    if int_th >= 0:
+        let _jint = with_thread_join(int_th)
     let (inf_ok, inf_f, _) = cli_live.recv_multipart(2000)
     let (inf_dok, inf_msg, _) = jupyter_decode_wire(inf_f, key)
     let (_istok, inf_st) = jup_obj_get_str(inf_msg.content, "status")
