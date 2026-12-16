@@ -2005,10 +2005,12 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             let archives = List[str].new()
             let others = List[str].new()
             for da in &comp.zcu.project_config.dep_link_args:
-                if da.ends_with(".a"): archives.push(with_str_clone_ref(da))
+                if da.ends_with(".a"):
+                    if not archives.contains(da): archives.push(with_str_clone_ref(da))
                 else: others.push(with_str_clone_ref(da))
             for dl in &all_c_libs:
-                if dl.ends_with(".a"): archives.push(with_str_clone_ref(dl))
+                if dl.ends_with(".a"):
+                    if not archives.contains(dl): archives.push(with_str_clone_ref(dl))
                 else if dl.starts_with("-"): others.push(with_str_clone_ref(dl))
                 else:
                     var found_a = ""
@@ -2017,7 +2019,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                         if runtime_file_exists(cand_a) != 0:
                             found_a = cand_a
                             break
-                    if found_a.len() > 0: archives.push(found_a)
+                    if found_a.len() > 0:
+                        if not archives.contains(found_a): archives.push(found_a)
                     else: others.push("-l" ++ dl)
             if archives.len() > 0:
                 largs.push("--whole-archive")
