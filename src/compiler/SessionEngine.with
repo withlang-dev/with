@@ -19,6 +19,7 @@ use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
 use compiler.LldDriver.*
+use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use compiler.LlvmBridge.wl_orc_dylib_add_dylib_generator
 use compiler.Compilation.*
 use compiler.ProjectConfig.project_config_link_matched
@@ -1992,6 +1993,9 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             largs.push("--allow-shlib-undefined")
             largs.push("-o")
             largs.push(with_str_clone_ref(dep_lib))
+            let lsys = embedded_linux_sysroot_dir()
+            if lsys.len() > 0:
+                largs.push("-L" ++ lsys ++ "/usr/lib")
             for sp in &comp.zcu.project_config.link_search_paths:
                 largs.push("-L" ++ sp)
             let archives = List[str].new()

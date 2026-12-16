@@ -507,16 +507,6 @@ fn link_stage_linux_resolve_libs(host_dirs: &List[str], link_libs: &List[str], e
         for d in dirs:
             if d == dir: seen = true
         if not seen: dirs.push(dir)
-    if runtime_getenv("WITH_SESSION_UNWIND") == "1":
-        var has_u = false
-        for dir in explicit_dirs:
-            if link_stage_linux_dir_carries(dir, "unwind"): has_u = true
-        if has_u:
-            inputs.push("-lunwind")
-        else:
-            let gpath = host_library_path(host_dirs, "gcc_s", link_stage_linux_arch())
-            if gpath.len() > 0: inputs.push(gpath)
-            else: inputs.push("-lgcc_s")
     LinkStageLinuxLibs { dirs, inputs }
 
 /// The `<from>` of WITH_FILE_PREFIX_MAP=<from>=<to> (src/FnAbi.with), or "".
@@ -666,6 +656,16 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
     args.push("-lpthread")
     args.push("-ldl")
     args.push("-lc")
+    if runtime_getenv("WITH_SESSION_UNWIND") == "1":
+        if link_stage_file_exists(lib ++ "/libunwind.a"):
+            args.push(lib ++ "/libunwind.a")
+            inputs.push(lib ++ "/libunwind.a")
+        else:
+            let g1 = if link_stage_linux_arch() == "aarch64": "/lib/aarch64-linux-gnu/libgcc_s.so.1" else: "/lib/x86_64-linux-gnu/libgcc_s.so.1"
+            let g2 = "/usr/lib64/libgcc_s.so.1"
+            if link_stage_file_exists(g1): args.push(g1)
+            else if link_stage_file_exists(g2): args.push(g2)
+            else: args.push("-lgcc_s")
     for rt in ["libclang_rt.builtins.a", "clang_rt.crtend.o", "crtn.o"]:
         args.push(lib ++ "/" ++ rt)
         inputs.push(lib ++ "/" ++ rt)
