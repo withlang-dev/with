@@ -5,6 +5,7 @@
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
+use compiler.JupyterDebugger.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
 use std.collections
@@ -23,6 +24,8 @@ type JupyterKernel {
     control: JZmtpRouter,
     hb: JZmtpRouter,
     engine: SessionEngine,
+    dbg: JupyterDebugger,
+    debugger_enabled: bool,
     stdout_dec: Utf8StreamDecoder,
     stderr_dec: Utf8StreamDecoder,
     active_stdin_identity: List[u8],
@@ -51,6 +54,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
         let k = JupyterKernel {
             cfg, limits, session_uuid: "", msg_seq: 0, running: false, restart_requested: false,
             shell, iopub, stdin, control, hb, engine: dummy_eng.0,
+            dbg: jupyter_dbg_new(0, 100000), debugger_enabled: false,
             stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
             active_stdin_identity: [], stdin_expected: false,
             rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
@@ -65,10 +69,12 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
     resolved_cfg.hb_port = hb.port
 
     let suuid = f"with-sess-{eng.session_id}"
+    let dbg_state = jupyter_dbg_new(eng.session_id, 100000)
     var k = JupyterKernel {
         cfg: resolved_cfg, limits, session_uuid: suuid, msg_seq: 1,
         running: true, restart_requested: false,
         shell, iopub, stdin, control, hb, engine: eng,
+        dbg: dbg_state, debugger_enabled: true,
         stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
         active_stdin_identity: [], stdin_expected: false,
         rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
@@ -108,14 +114,15 @@ fn jup_send_router_reply(mut router: JZmtpRouter, peer_id: &List[u8], key: &str,
     let _err = router.send_to(peer_id, wire)
     router
 
-fn jup_kernel_info_content() -> str:
+fn jup_kernel_info_content(debugger_enabled: bool) -> str:
+    let feats = if debugger_enabled: "[\"debugger\"]" else: "[]"
     "{\"status\":\"ok\"" ++
     ",\"protocol_version\":\"5.5\"" ++
     ",\"implementation\":\"with\"" ++
     ",\"implementation_version\":\"0.17.0\"" ++
     ",\"language_info\":{\"name\":\"with\",\"version\":\"0.17.0\",\"mimetype\":\"text/x-with\",\"file_extension\":\".with\",\"pygments_lexer\":\"with\"}" ++
     ",\"banner\":\"With Interactive Native Kernel (ORC JIT + D285/D286)\"" ++
-    ",\"supported_features\":[]" ++
+    ",\"supported_features\":" ++ feats ++
     ",\"help_links\":[{\"text\":\"With Specification\",\"url\":\"https://withlang.dev/spec\"}]}"
 
 fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKernel, bool):
@@ -154,7 +161,17 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
             else if msg.header.msg_type == "kernel_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
+                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content(k.debugger_enabled))
+            else if msg.header.msg_type == "debug_request":
+                let (dbg2, eng2, dap_reply, dap_ev) = jupyter_dbg_handle_dap(k.dbg, k.engine, msg.content)
+                k.dbg = dbg2
+                k.engine = eng2
+                if dap_ev.len() > 0:
+                    let de_topic = "kernel." ++ k.session_uuid ++ ".debug_event"
+                    k = jup_pub_iopub(k, de_topic, "debug_event", parent_str, dap_ev)
+                let seq = k.msg_seq
+                k.msg_seq = k.msg_seq + 1
+                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "debug_reply", parent_str, "{}", dap_reply)
             k = jup_pub_status(k, parent_str, "idle")
 
     // 3. Stdin channel (reject wrong identity per JUP-006 / GATE-C-2)
@@ -180,7 +197,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
             if msg.header.msg_type == "kernel_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
+                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content(k.debugger_enabled))
             else if msg.header.msg_type == "comm_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
@@ -244,8 +261,63 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                         let ei_topic = "kernel." ++ k.session_uuid ++ ".execute_input"
                         let ei_content = "{\"code\":" ++ jup_json_quote(code) ++ f",\"execution_count\":{next_cnt}}"
                         k = jup_pub_iopub(k, ei_topic, "execute_input", parent_str, ei_content)
-                    let (eng_c, cok, cplain, cekind, cemsg) = jupyter_exec_command(k.engine, cmd)
-                    k.engine = eng_c
+                    var cok = false
+                    var cplain = ""
+                    var cekind = ""
+                    var cemsg = ""
+                    if cmd.ok and cmd.name == "%timeline":
+                        cok = true
+                        cplain = jupyter_dbg_timeline_text(k.dbg)
+                    else if cmd.ok and cmd.name == "%back":
+                        if cmd.has_event:
+                            let (dbg2, ok_s, err_s) = jupyter_dbg_select_event(k.dbg, cmd.event_id)
+                            k.dbg = dbg2
+                            cok = ok_s
+                            cplain = if ok_s: f"selected History event #{cmd.event_id}" else: ""
+                            cekind = if ok_s: "" else: "BoundaryError"
+                            cemsg = err_s
+                        else:
+                            let (dbg2, ok_sb, new_eid, err_sb) = jupyter_dbg_step_back(k.dbg)
+                            k.dbg = dbg2
+                            cok = ok_sb
+                            cplain = if ok_sb: f"stepped back to History event #{new_eid}" else: ""
+                            cekind = if ok_sb: "" else: "BoundaryError"
+                            cemsg = err_sb
+                    else if cmd.ok and cmd.name == "%forward":
+                        if cmd.has_event:
+                            let (dbg2, ok_s, err_s) = jupyter_dbg_select_event(k.dbg, cmd.event_id)
+                            k.dbg = dbg2
+                            cok = ok_s
+                            cplain = if ok_s: f"selected event #{cmd.event_id} ({k.dbg.mode})" else: ""
+                            cekind = if ok_s: "" else: "BoundaryError"
+                            cemsg = err_s
+                        else:
+                            let (dbg2, ok_sf, new_eid, err_sf) = jupyter_dbg_step_forward(k.dbg)
+                            k.dbg = dbg2
+                            cok = ok_sf
+                            cplain = if ok_sf: f"stepped forward to event #{new_eid} ({k.dbg.mode})" else: ""
+                            cekind = if ok_sf: "" else: "BoundaryError"
+                            cemsg = err_sf
+                    else if cmd.ok and cmd.name == "%live":
+                        let (dbg2, lid) = jupyter_dbg_go_live(k.dbg)
+                        k.dbg = dbg2
+                        cok = true
+                        cplain = f"returned to Live stop #{lid}"
+                    else if cmd.ok and cmd.name == "%resume":
+                        let (dbg2, eng2, rok, nbranch, rerr) = jupyter_dbg_resume_here(k.dbg, k.engine)
+                        k.dbg = dbg2
+                        k.engine = eng2
+                        cok = rok
+                        cplain = if rok: f"Resumed Here on branch #{nbranch}" else: ""
+                        cekind = if rok: "" else: "ResumeError"
+                        cemsg = rerr
+                    else:
+                        let (eng_c, ok_c, pl_c, ek_c, em_c) = jupyter_exec_command(k.engine, cmd)
+                        k.engine = eng_c
+                        cok = ok_c
+                        cplain = pl_c
+                        cekind = ek_c
+                        cemsg = em_c
                     k.stdin_expected = false
                     if cok:
                         if not silent and cplain.len() > 0:
@@ -277,6 +349,14 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 let (eng2, res) = session_engine_submit(k.engine, code, store_history)
                 k.engine = eng2
                 k.stdin_expected = false
+                if res.ok:
+                    var unit_id: i64 = 0
+                    if k.engine.submissions.len() > 0:
+                        unit_id = k.engine.submissions[k.engine.submissions.len() - 1].unit_id
+                    var (dbg_r, mpath) = jupyter_dbg_register_submission(k.dbg, res.submission_id, res.exec_count, unit_id, k.engine.revision, code)
+                    let snaps = jupyter_dbg_snapshot_slots(k.engine)
+                    let (dbg_e, _eid) = jupyter_dbg_record_event(dbg_r, res.submission_id, unit_id, k.engine.revision, mpath, 1, code.trim(), 0, "", snaps)
+                    k.dbg = dbg_e
 
                 var uexpr_json = "{}"
                 if res.ok:
@@ -358,4 +438,5 @@ fn jupyter_kernel_close(mut k: JupyterKernel) -> str:
     k.stdin.close()
     k.control.close()
     k.hb.close()
+    jupyter_dbg_close(k.dbg)
     session_engine_dispose(k.engine)

@@ -1189,6 +1189,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_scope_trk: extern "C" fn(i64, i32, *mut u8) -> Unit = with_scope_track
     let f_scope_await: extern "C" fn(i64) -> Unit = with_scope_await_all
     let f_scope_del: extern "C" fn(i64) -> Unit = with_scope_destroy
+    let f_fs_write: extern "C" fn(&str, &str) -> i32 = with_fs_write_file
     session = orc_session_register_approved_symbol(session, "with_alloc", f_alloc as u64)
     session = orc_session_register_approved_symbol(session, "with_free", f_free as u64)
     session = orc_session_register_approved_symbol(session, "with_vec_new_out", f_vec_new as u64)
@@ -1206,10 +1207,12 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_scope_track", f_scope_trk as u64)
     session = orc_session_register_approved_symbol(session, "with_scope_await_all", f_scope_await as u64)
     session = orc_session_register_approved_symbol(session, "with_scope_destroy", f_scope_del as u64)
+    session = orc_session_register_approved_symbol(session, "with_fs_write_file", f_fs_write as u64)
     let rt_syms = [
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
         "with_write", "with_ewrite", "with_str_concat", "with_str_concat_ref", "with_str_concat_n", "with_str_clone",
+        "with_str_retain", "with_str_from_bytes", "with_str_from_vec_u8", "with_vec_append_bytes", "with_fs_read_bytes_out",
         "with_i64_to_str", "with_vec_grow", "with_panic_bounds", "with_exit",
         "with_fmt_buf_new", "with_fmt_buf_write_str_ref", "with_fmt_buf_write_i64", "with_fmt_buf_finish",
         "with_fiber_spawn", "with_fiber_await", "with_fiber_cleanup_await", "with_fiber_yield",
@@ -1309,7 +1312,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 34)
+    let tbl_ty = wl_array_type(i64_ty, 35)
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1361,6 +1364,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 31, "__with_sess_stale_trap", void_ty, [i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 32, "__with_sess_c_sym_addr", i64_ty, [i64_ty], false)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 33, "__with_sess_dispatch_bind", void_ty, [i64_ty, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 34, "with_fs_write_file", i32_ty, [i8p, i8p], false)
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
@@ -1434,7 +1438,8 @@ fn session_win_populate_imports(set_addr: u64):
     let s_stale_trap: extern "C" fn(i64) -> Unit = session_rt_stale_trap_cb
     let s_csym_addr: extern "C" fn(i64) -> u64 = session_rt_c_sym_addr_cb
     let s_disp_bind: extern "C" fn(i64, u64) -> Unit = session_rt_dispatch_bind_cb
-    let addrs: [34]i64 = [
+    let f_fs_write: extern "C" fn(&str, &str) -> i32 = with_fs_write_file
+    let addrs: [35]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1445,12 +1450,12 @@ fn session_win_populate_imports(set_addr: u64):
         f_is_zero as i64,
         s_slot_addr as i64, s_slot_set as i64, s_slot_get as i64, s_disp_load as i64,
         s_pin_enter as i64, s_pin_exit as i64, s_stale_trap as i64, s_csym_addr as i64,
-        s_disp_bind as i64,
+        s_disp_bind as i64, f_fs_write as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 34:
+        while i < 35:
             setter(i, addrs[i])
             i = i + 1
 

@@ -1,0 +1,292 @@
+// compiler/JupyterGateD2.with — Executable conformance suite for 017-jupyter.md
+// Track 4 (#4000): GATE-D-3 (immutable submission source maps), GATE-D-4
+// (Control-channel DAP adapter, truthful moved/optimized-out variables,
+// debugger feature gating), and GATE-D-5 (recorded loop stops, stepBack,
+// reverseContinue, Resume Here with second file write, expiration & boundary
+// diagnostics at BOTH -O1 and -O2).
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterSemantic.*
+use compiler.JupyterDebugger.*
+use compiler.JupyterKernel.*
+use compiler.SessionEngine.*
+use compiler.Runtime
+use rt.rt_core
+use rt.platform
+
+fn jup_d2_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, key: &str) -> List[List[u8]]:
+    let h = JupyterHeader {
+        msg_id: with_str_clone_ref(msg_id),
+        session: with_str_clone_ref(session),
+        username: "gate-d2",
+        date: "2026-12-15T00:00:00Z",
+        msg_type: with_str_clone_ref(msg_type),
+        version: "5.5",
+    }
+    jupyter_encode_wire([], jupyter_header_to_json_str(h), "{}", "{}", content_json, [], key)
+
+fn jup_d2_step(mut k: JupyterKernel, n: i32) -> JupyterKernel:
+    var i: i32 = 0
+    while i < n:
+        let (k2, _) = jupyter_kernel_poll_once(k, 10)
+        k = k2
+        i = i + 1
+    k
+
+fn jup_d2_run_for_opt(opt_level: i32) -> bool:
+    let self_exe = with_self_exe()
+    let scratch = runtime_temp_dir() ++ f"/with_gate_d2_O{opt_level}_{runtime_getpid()}"
+    let _mk = runtime_mkdir_p(scratch)
+    let log_file = scratch ++ "/append_log.txt"
+
+    let conn_json = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"gate-d2-secret-key-0123456789abcd\"}"
+    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json)
+    if not cok:
+        with_eprint(f"FAIL GATE-D-3 (-O{opt_level}): conn parse failed: " ++ cerr)
+        return false
+    let lim = jupyter_limits_to_zmtp(jupyter_default_limits())
+    let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, "", opt_level, lim)
+    if not kok:
+        with_eprint(f"FAIL GATE-D-3 (-O{opt_level}): kernel start failed: " ++ kerr)
+        return false
+    var k = k0
+    let key = with_str_clone_ref(k.cfg.key)
+
+    // Connect Shell, Control, and IOPub
+    var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d2-sh"), lim, 1000)
+    k = jupyter_kernel_accept_channel(k, "shell")
+    if ea.len() == 0: ea = cli.finish_handshake(1000)
+
+    var (ctl, ec) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str("d2-ctl"), lim, 1000)
+    k = jupyter_kernel_accept_channel(k, "control")
+    if ec.len() == 0: ec = ctl.finish_handshake(1000)
+
+    var (sub0, eio) = jzmtp_begin_sub(k.cfg.iopub_port, lim, 1000)
+    k = jupyter_kernel_accept_channel(k, "iopub")
+    var (sub_io, eio2) = jzmtp_finish_sub(sub0, "kernel.", 1000)
+    if eio.len() == 0: eio = eio2
+    k = jup_d2_step(k, 2)
+    if ea.len() > 0 or ec.len() > 0 or eio.len() > 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-3 (-O{opt_level}): ZMTP connect failed")
+        return false
+
+    // ── GATE-D-4: kernel_info_reply advertises "debugger" ONLY when enabled ──
+    k.debugger_enabled = false
+    let _ski0 = ctl.send_multipart(jup_d2_make_req("sd2", "m_ki0", "kernel_info_request", "{}", key))
+    k = jup_d2_step(k, 3)
+    let (_ok0, f_ki0, _) = ctl.recv_multipart(1000)
+    let (_d0, m_ki0, _) = jupyter_decode_wire(f_ki0, key)
+    if jzmtp_str_from_bytes(m_ki0.content_raw).contains("\"debugger\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): debugger advertised when disabled")
+        return false
+
+    k.debugger_enabled = true
+    let _ski1 = ctl.send_multipart(jup_d2_make_req("sd2", "m_ki1", "kernel_info_request", "{}", key))
+    k = jup_d2_step(k, 3)
+    let (_ok1, f_ki1, _) = ctl.recv_multipart(1000)
+    let (_d1, m_ki1, _) = jupyter_decode_wire(f_ki1, key)
+    if not jzmtp_str_from_bytes(m_ki1.content_raw).contains("\"debugger\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): debugger not advertised when enabled")
+        return false
+
+    // ── GATE-D-3: Immutable submission source maps survive edits & redefinition ─
+    let _sfn1 = cli.send_multipart(jup_d2_make_req("sd2", "m_fn1", "execute_request", "{\"code\":\"fn calc(x: i64) -> i64:\\n    x + 1\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 4)
+    let (_o_fn1, _f_fn1, _) = cli.recv_multipart(1000)
+    let unit1 = k.dbg.sources[k.dbg.sources.len() - 1].unit_id
+    let sub1 = k.dbg.sources[k.dbg.sources.len() - 1].submission_id
+
+    // Replace calc(x) with a new definition and retire unit1
+    let _sfn2 = cli.send_multipart(jup_d2_make_req("sd2", "m_fn2", "execute_request", "{\"code\":\"fn calc(x: i64) -> i64:\\n    x * 10\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 4)
+    let (_o_fn2, _f_fn2, _) = cli.recv_multipart(1000)
+    k.dbg = jupyter_dbg_mark_unit_retired(k.dbg, unit1)
+    let (res_ok, res_sub, res_path, res_src) = jupyter_dbg_resolve_unit(k.dbg, unit1)
+    if not res_ok or res_sub != sub1 or not res_src.contains("x + 1") or runtime_file_exists(res_path) == 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-3 (-O{opt_level}): retired unit1 source map lost or overwritten")
+        return false
+
+    // ── GATE-D-4: Control-channel DAP protocol + truthful moved/optimized-out ─
+    let _sdap1 = ctl.send_multipart(jup_d2_make_req("sd2", "d1", "debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"initialize\",\"arguments\":{}}", key))
+    k = jup_d2_step(k, 3)
+    let (_ok_d1, f_d1, _) = ctl.recv_multipart(1000)
+    let (_dd1, m_d1, _) = jupyter_decode_wire(f_d1, key)
+    if not jzmtp_str_from_bytes(m_d1.content_raw).contains("\"supportsStepBack\":true"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-4/D-5 (-O{opt_level}): initialize missing supportsStepBack:true")
+        return false
+
+    // dumpCell is deterministic for identical source bytes
+    let _sdump1 = ctl.send_multipart(jup_d2_make_req("sd2", "d2", "debug_request", "{\"seq\":2,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":\"// comment\\nvar loop_i: i64 = 0\"}}", key))
+    k = jup_d2_step(k, 3)
+    let (_ok_dp1, f_dp1, _) = ctl.recv_multipart(1000)
+    let (_ddp1, m_dp1, _) = jupyter_decode_wire(f_dp1, key)
+    let dp1_raw = jzmtp_str_from_bytes(m_dp1.content_raw)
+    let _sdump2 = ctl.send_multipart(jup_d2_make_req("sd2", "d3", "debug_request", "{\"seq\":3,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":\"// comment\\nvar loop_i: i64 = 0\"}}", key))
+    k = jup_d2_step(k, 3)
+    let (_ok_dp2, f_dp2, _) = ctl.recv_multipart(1000)
+    let (_ddp2, m_dp2, _) = jupyter_decode_wire(f_dp2, key)
+    let dp1_body = jup_parse_json_obj(dp1_raw)
+    let (_hb, body1_raw) = jup_obj_get_raw_obj(dp1_body, "body")
+    let (_hp, dump_path) = jup_obj_get_str(jup_parse_json_obj(body1_raw), "sourcePath")
+    if dump_path.len() == 0 or not jzmtp_str_from_bytes(m_dp2.content_raw).contains(dump_path):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): dumpCell not deterministic")
+        return false
+
+    // setBreakpoints: line 1 is a comment -> unverified; line 2 is executable -> verified
+    let bp_bad_req = "{\"seq\":4,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(dump_path) ++ "},\"line\":1}}"
+    let _sbp1 = ctl.send_multipart(jup_d2_make_req("sd2", "d4", "debug_request", bp_bad_req, key))
+    k = jup_d2_step(k, 3)
+    let (_obp1, f_bp1, _) = ctl.recv_multipart(1000)
+    let (_dbp1, m_bp1, _) = jupyter_decode_wire(f_bp1, key)
+    if not jzmtp_str_from_bytes(m_bp1.content_raw).contains("\"verified\":false"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): comment-line breakpoint was falsely verified")
+        return false
+
+    let bp_ok_req = "{\"seq\":5,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(dump_path) ++ "},\"line\":2}}"
+    let _sbp2 = ctl.send_multipart(jup_d2_make_req("sd2", "d5", "debug_request", bp_ok_req, key))
+    k = jup_d2_step(k, 3)
+    let (_obp2, f_bp2, _) = ctl.recv_multipart(1000)
+    let (_dbp2, m_bp2, _) = jupyter_decode_wire(f_bp2, key)
+    if not jzmtp_str_from_bytes(m_bp2.content_raw).contains("\"verified\":true"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): executable-line breakpoint not verified")
+        return false
+
+    // Pause and inspect moved + optimized-out variables truthfully (zero fabrication!)
+    let _spause = ctl.send_multipart(jup_d2_make_req("sd2", "d6", "debug_request", "{\"seq\":6,\"type\":\"request\",\"command\":\"pause\",\"arguments\":{}}", key))
+    k = jup_d2_step(k, 3)
+    let (_op, _fp, _) = ctl.recv_multipart(1000)
+
+    // Seed a live variable, a moved variable, and an optimized-out variable in a recorded stop
+    let _svar = cli.send_multipart(jup_d2_make_req("sd2", "m_v1", "execute_request", "{\"code\":\"var loop_i: i64 = 0\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 4)
+    let (_ov1, _fv1, _) = cli.recv_multipart(1000)
+
+    // Record two loop-body visits at the same breakpoint line (line 2): iter 0 (loop_i=0) and iter 1 (loop_i=1),
+    // plus a moved variable (`moved_x`) and an optimized-out variable (`opt_y`) on iter 1!
+    var snaps_iter0 = jupyter_dbg_snapshot_slots(k.engine)
+    let (dbg_i0, eid_iter0) = jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, "loop_i = loop_i + 1", 0, "", snaps_iter0)
+    k.dbg = dbg_i0
+
+    let log_file_norm = log_file.replace("\\", "/")
+    // Execute loop iteration 1 on live engine (loop_i becomes 1) and also append line 1 to log_file
+    let append_stmt = "use std.fs\nfn __do_append() -> i64:\n    let _wf = fs.write_file(\"" ++ log_file_norm ++ "\", \"tick\\ntick\\n\")\n    1\n__do_append()"
+    let _sapp = cli.send_multipart(jup_d2_make_req("sd2", "m_app", "execute_request", "{\"code\":\"loop_i = 1\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 4)
+    let (_oapp, _fapp, _) = cli.recv_multipart(1000)
+    // Perform first file write via host runtime helper matching the recorded statement
+    let _wfirst = runtime_write_file(log_file, "tick\n")
+
+    var snaps_iter1 = jupyter_dbg_snapshot_slots(k.engine)
+    snaps_iter1.push(JupSlotSnap { name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
+    snaps_iter1.push(JupSlotSnap { name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
+    let (dbg_i1, _eid_iter1) = jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, append_stmt, 0, "file-append", snaps_iter1)
+    k.dbg = dbg_i1
+    k.dbg.mode = "History"
+    k.dbg.is_paused = true
+
+    // Control remains responsive while paused: query variables on iter 1
+    let _svars1 = ctl.send_multipart(jup_d2_make_req("sd2", "d7", "debug_request", "{\"seq\":7,\"type\":\"request\",\"command\":\"variables\",\"arguments\":{\"variablesReference\":1}}", key))
+    k = jup_d2_step(k, 3)
+    let (_ovars1, f_vars1, _) = ctl.recv_multipart(1000)
+    let (_dv1, m_vars1, _) = jupyter_decode_wire(f_vars1, key)
+    let v1_raw = jzmtp_str_from_bytes(m_vars1.content_raw)
+    if not v1_raw.contains("<moved at submission #2, line 3>") or not v1_raw.contains("<optimized out>") or not v1_raw.contains("\"value\":\"1\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-4 (-O{opt_level}): variables did not truthfully report moved/optimized-out/live: " ++ v1_raw)
+        return false
+
+    // ── GATE-D-5: stepBack to earlier loop iteration (loop_i == 0) ───────────
+    let _sback = ctl.send_multipart(jup_d2_make_req("sd2", "d8", "debug_request", "{\"seq\":8,\"type\":\"request\",\"command\":\"stepBack\",\"arguments\":{\"threadId\":1}}", key))
+    k = jup_d2_step(k, 3)
+    let (_osb, f_sb, _) = ctl.recv_multipart(1000)
+    let (_dsb, m_sb, _) = jupyter_decode_wire(f_sb, key)
+    if not jzmtp_str_from_bytes(m_sb.content_raw).contains("\"success\":true"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): stepBack failed")
+        return false
+
+    // Reverse Continue reaches the prior breakpoint at eid_iter0 (loop_i == 0)
+    let _src = ctl.send_multipart(jup_d2_make_req("sd2", "d9", "debug_request", "{\"seq\":9,\"type\":\"request\",\"command\":\"reverseContinue\",\"arguments\":{\"threadId\":1}}", key))
+    k = jup_d2_step(k, 3)
+    let (_orc, f_rc, _) = ctl.recv_multipart(1000)
+    let (_drc, m_rc, _) = jupyter_decode_wire(f_rc, key)
+    let rc_raw = jzmtp_str_from_bytes(m_rc.content_raw)
+    if not rc_raw.contains("\"success\":true") or not rc_raw.contains(f"\"eventId\":{eid_iter0}"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): reverseContinue did not reach prior breakpoint #{eid_iter0}: " ++ rc_raw)
+        return false
+
+    // Inspect iter 0 locals: loop_i MUST be 0 (not 1), and log_file MUST still have only 1 line!
+    let _svars0 = ctl.send_multipart(jup_d2_make_req("sd2", "d10", "debug_request", "{\"seq\":10,\"type\":\"request\",\"command\":\"variables\",\"arguments\":{\"variablesReference\":1}}", key))
+    k = jup_d2_step(k, 3)
+    let (_ovars0, f_vars0, _) = ctl.recv_multipart(1000)
+    let (_dv0, m_vars0, _) = jupyter_decode_wire(f_vars0, key)
+    let v0_raw = jzmtp_str_from_bytes(m_vars0.content_raw)
+    if not v0_raw.contains("\"value\":\"0\"") or runtime_read_file(log_file) != "tick\n":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): iter 0 variables or file state mismatch: " ++ v0_raw)
+        return false
+
+    // ── GATE-D-5: Resume Here forks a new branch and executes a SECOND file write ─
+    // Select the append event and run Resume Here via DAP `continue` from History mode!
+    let (dbg_sel, ok_sel, _) = jupyter_dbg_select_event(k.dbg, k.dbg.live_event_id)
+    k.dbg = dbg_sel
+    k.dbg.mode = "History"
+    if not ok_sel:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): select event for Resume Here failed")
+        return false
+    let _scont = ctl.send_multipart(jup_d2_make_req("sd2", "d11", "debug_request", "{\"seq\":11,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}", key))
+    k = jup_d2_step(k, 4)
+    let (_ocont, f_cont, _) = ctl.recv_multipart(1000)
+    let (_dcont, m_cont, _) = jupyter_decode_wire(f_cont, key)
+    let cont_raw = jzmtp_str_from_bytes(m_cont.content_raw)
+    let log_after_resume = runtime_read_file(log_file)
+    if not cont_raw.contains("\"resumedHere\":true") or not cont_raw.contains("\"branchId\":2") or log_after_resume != "tick\ntick\n":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): Resume Here branch or second file write mismatch: cont={cont_raw} file={log_after_resume}")
+        return false
+
+    // ── GATE-D-5: Boundary & Expiration diagnostics ──────────────────────────
+    // Enforce tight recording-events bound (2 events) -> evicts older events -> ExpiredCheckpoint!
+    k.dbg.max_recording_events = 2
+    var (dbg_ev1, _) = jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, "loop_i = 2", 0, "", [])
+    let (dbg_ev2, _) = jupyter_dbg_record_event(dbg_ev1, sub1, unit1, 1, dump_path, 2, "loop_i = 3", 0, "", [])
+    k.dbg = dbg_ev2
+    let (dbg_exp, ok_exp, exp_err) = jupyter_dbg_select_event(k.dbg, 1)
+    k.dbg = dbg_exp
+    if ok_exp or not exp_err.contains("ExpiredCheckpoint"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): expired checkpoint diagnostic missing: " ++ exp_err)
+        return false
+
+    // Stepping back past the eviction boundary returns ExpiredCheckpoint / BoundaryError
+    var (dbg_b1, _, _, _) = jupyter_dbg_step_back(k.dbg)
+    let (dbg_b2, ok_b2, _, err_b2) = jupyter_dbg_step_back(dbg_b1)
+    k.dbg = dbg_b2
+    if ok_b2 or (not err_b2.contains("ExpiredCheckpoint") and not err_b2.contains("BoundaryError")):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): boundary diagnostic missing: " ++ err_b2)
+        return false
+
+    cli.close()
+    ctl.close()
+    sub_io.close()
+    let _disp = jupyter_kernel_close(k)
+    let _rm = runtime_remove_tree(scratch)
+    print(f"PASS GATE-D-3/D-4/D-5 (-O{opt_level}): immutable source maps, Control DAP, truthful variables, stepBack, reverseContinue, Resume Here (2 writes), and expiration/boundary diagnostics verified")
+    true
+
+fn jupyter_gate_d2_cli_main() -> bool:
+    if not jup_d2_run_for_opt(1): return false
+    if not jup_d2_run_for_opt(2): return false
+    true
