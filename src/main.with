@@ -7044,7 +7044,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         if trimmed.starts_with(":"):
             with_eprint("error: unknown repl command '" ++ trimmed ++ "'")
             let _d = session_engine_dispose(eng)
-            return 1
+            return 2
 
         var entry = line.trim_end()
         while repl_unclosed_delims(entry) > 0:
