@@ -5858,7 +5858,15 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
         runtime_setenv("WITH_TEST_ORC_NATIVE", "")
         let start_dir = runtime_getcwd()
         let start_env = if paired and with_sysinfo_os() != "Windows": test_process_environment() else: List[str].new()
+        let win_pair = paired and with_sysinfo_os() == "Windows"
+        let block = if win_pair: test_windows_save_environment() else: 0
+        if win_pair and block == 0:
+            with_eprint("cannot save the Windows test environment")
+            return 1
         let run = session_engine_run_program(comp, target, synthetic_source, effective_opt_level, include_paths, defines, link_libs, argv0, dir, false)
+        if win_pair and not test_windows_restore_environment(block):
+            with_eprint("cannot restore the Windows test environment")
+            return 1
         if not run.0:
             emit_test_stage_error("ORC execution failed: " ++ run.4, target, "orc-agreement", filter)
             return 1
@@ -6186,6 +6194,27 @@ fn test_process_environment() -> List[str]:
             entries.push(with_str_from_cstr(item))
             cursor += 8
     entries
+
+// Unlike execve, the hosted PE entry shares the process environment.
+// Keep the whole UTF-16 block, including empty entries and drive state.
+// Replacing the block removes variables introduced by the ORC guest.
+fn test_windows_save_environment() -> i64:
+    if not wl_open_process_symbols(): return 0
+    let addr = wl_search_symbol("GetEnvironmentStringsW")
+    if addr == 0 or wl_search_symbol("SetEnvironmentStringsW") == 0 or wl_search_symbol("FreeEnvironmentStringsW") == 0: return 0
+    unsafe:
+        let save: extern "C" fn() -> i64 = *(&addr as *const u64 as *const extern "C" fn() -> i64)
+        save()
+
+fn test_windows_restore_environment(block: i64) -> bool:
+    let set_addr = wl_search_symbol("SetEnvironmentStringsW")
+    let free_addr = wl_search_symbol("FreeEnvironmentStringsW")
+    if block == 0 or set_addr == 0 or free_addr == 0: return false
+    unsafe:
+        let restore: extern "C" fn(i64) -> i32 = *(&set_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        let release: extern "C" fn(i64) -> i32 = *(&free_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        let ok = restore(block)
+        release(block) != 0 and ok != 0
 
 // Invoke the independently linked AOT image in this guest process. The
 // outer supervisor owns both streams and observes its actual exit status.

@@ -7,7 +7,6 @@ use BuildGraphModel
 use BuildGraphTests
 use std.fs
 use std.os.current_dir
-use std.os.os
 use std.process
 
 fn result(rc: i32, stdout: str, stderr: str) -> TestRunResult:
@@ -175,8 +174,7 @@ fn main:
     run_fixture(dir, "use std.process\nfn main:\n    let argv = args()\n    assert(argv.len() == 1)\n    print(argv[0])\n", "", 0, "", "--orc-agreement")
     run_fixture(dir, "//! expect-exit: 7\nfn main() -> i32: 7\n", "", 0, "", "--orc-agreement")
     // Process identity is a real input, including inside a diagnostic.
-    if os() != "Windows":
-        run_fixture(dir, "use std.process\nfn main:\n    print(pid())\n    eprint(f\"root-{pid()}\")\n    assert(env(\"WITH_PAIR_DIRTY\").len() == 0)\n    assert(set_env(\"WITH_PAIR_DIRTY\", \"1\") == 0)\n", "", 0, "", "--orc-agreement")
+    run_fixture(dir, "use std.process\nfn main:\n    print(pid())\n    eprint(f\"root-{pid()}\")\n    assert(env(\"WITH_PAIR_DIRTY\").len() == 0)\n    assert(set_env(\"WITH_PAIR_DIRTY\", \"1\") == 0)\n", "", 0, "", "--orc-agreement")
     // Header helpers and compiler-inserted drops share one runtime ABI.
     // A warm synthetic header must pass the same object contract checks.
     let imported_header = "//! expect-stdout: owned true\nuse c_import(\"char *getenv(const char *with_session_variable);\\n\")\nfn main:\n    let s = getenv(\"PATH\").map(v => v.to_owned())\n    print(f\"owned {s.is_some()}\")\n"
