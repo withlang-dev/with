@@ -687,6 +687,22 @@ fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
 
 // ── SEM-003: Command execution dispatcher ────────────────────────────────────
 
+impl JupCommand:
+    fn timed() -> bool:
+        is_command and ok and name == "%time"
+
+// A timed cell uses the frontend's ordinary submission and output paths.
+// Snapshot the attempt before evaluating user expressions can replace it.
+fn jupyter_submit_source(mut eng: SessionEngine, source: &str, store_history: bool, record: bool, timed: bool) -> (SessionEngine, SessionSubmitResult, str):
+    let t0 = if timed: rt_clock_ns() else: 0
+    let (next, res) = session_submit_cell(eng, source, store_history, record)
+    if not timed: return (next, res, "")
+    let t1 = rt_clock_ns()
+    let elapsed = if t1 >= t0: (t1 - t0) / 1000000 else: 0
+    let timing = &next.orc.attempt
+    let msg = f"compile: {timing.compile_ns / 1000000} ms, materialize: {timing.materialize_ns / 1000000} ms, exec: {timing.execute_ns / 1000000} ms, wall: {elapsed} ms\n"
+    (next, res, msg)
+
 fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEngine, bool, str, str, str):
     if not cmd.ok:
         return (eng, false, "", "UsageError", with_str_clone_ref(cmd.err))
@@ -718,19 +734,6 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         if not tok:
             return (eng, false, "", "TypeError", terr)
         return (eng, true, ty, "", "")
-
-    if cmd.name == "%time":
-        let t0 = rt_clock_ns()
-        let (eng2, res) = session_engine_submit(eng, cmd.source_operand, false)
-        let t1 = rt_clock_ns()
-        let elapsed = if t1 >= t0: (t1 - t0) / 1000000 else: 0
-        if not res.ok:
-            return (eng2, false, "", with_str_clone_ref(res.error_kind), with_str_clone_ref(res.error_message))
-        let timing = &eng2.orc.attempt
-        var msg = f"compile: {timing.compile_ns / 1000000} ms, materialize: {timing.materialize_ns / 1000000} ms, exec: {timing.execute_ns / 1000000} ms, wall: {elapsed} ms"
-        if res.output.len() > 0:
-            msg = res.output ++ "\n" ++ msg
-        return (eng2, true, msg, "", "")
 
     if cmd.name == "%get" or cmd.name == "%remove" or cmd.name == "%deps":
         let (has_m, mdir) = jupyter_find_nearest_manifest(eng.project_root)

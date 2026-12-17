@@ -489,8 +489,8 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
     for cell in &cells:
         let trimmed = cell.trim()
         if trimmed.len() == 0: continue
-        if trimmed.starts_with("%"):
-            let cmd = jupyter_parse_command(trimmed)
+        let cmd = jupyter_parse_command(cell)
+        if cmd.is_command and not cmd.timed():
             if not cmd.ok:
                 with_eprint(cmd.err)
                 rc = 1
@@ -508,16 +508,18 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
                 rc = 1
                 break
             continue
-        let (eng2, res) = session_submit_cell(eng, cell, true, true)
+        let program = if cmd.timed(): cmd.source_operand else: cell
+        let (eng2, res, timing) = jupyter_submit_source(eng, program, true, true, cmd.timed())
         eng = eng2
         jup_emit_terminal_output(res)
+        if timing.len() > 0: with_write(timing)
         if res.ok:
-            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, cell)
+            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, program)
             if mp.len() == 0:
                 with_eprint("cell executed but could not save private source mirror")
                 rc = 1
                 break
-            jupyter_dbg_record_event(dbg, res.submission_id, eng.last_unit_id, eng.revision, mp, 1, trimmed, 0, "completed", jupyter_dbg_snapshot_slots(eng), true)
+            jupyter_dbg_record_event(dbg, res.submission_id, eng.last_unit_id, eng.revision, mp, 1, program.trim(), 0, "completed", jupyter_dbg_snapshot_slots(eng), true)
             let expired = session_trim_recording(eng, dbg.source_refs)
             if expired.len() > 0:
                 with_eprint(expired)

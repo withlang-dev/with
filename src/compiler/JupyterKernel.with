@@ -706,7 +706,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
 
                 // SEM-002 / SEM-003: interactive %command dispatch
                 let cmd = jupyter_parse_command(code)
-                if cmd.is_command:
+                if cmd.is_command and not cmd.timed():
                     let next_cnt = if store_history: k.engine.execution_count + 1 else: k.engine.execution_count
                     if store_history: k.engine.execution_count = next_cnt
                     if not silent:
@@ -717,7 +717,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     var cplain = ""
                     var cekind = ""
                     var cemsg = ""
-                    let evaluates = cmd.ok and (cmd.name == "%time" or cmd.name == "%resume")
+                    let evaluates = cmd.ok and cmd.name == "%resume"
                     let command_watcher = if evaluates: jup_execution_begin(k, parent_str, allow_stdin, cmd.source_operand, false) else: -1
                     if evaluates and command_watcher < 0:
                         cekind = "KernelError"
@@ -836,7 +836,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     jup_pub_status(k, parent_str, "idle")
                     return handled
 
-                let io_watcher = jup_execution_begin(k, parent_str, allow_stdin, code, true)
+                let program = if cmd.timed(): cmd.source_operand else: code
+                let io_watcher = jup_execution_begin(k, parent_str, allow_stdin, program, true)
                 if io_watcher < 0:
                     if stop_on_error: k.shell.mark_backlog()
                     let seq = k.msg_seq
@@ -847,7 +848,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     jup_pub_status(k, parent_str, "idle")
                     return handled
                 let first_event = k.dbg.next_event_id
-                var (eng2, res) = session_submit_cell(k.engine, code, store_history, k.dbg.is_started)
+                var (eng2, res, timing) = jupyter_submit_source(k.engine, program, store_history, k.dbg.is_started, cmd.timed())
                 session_set_dbg_poll_hook(0, 0)
                 k.engine = eng2
                 if store_history:
@@ -858,7 +859,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 if k.engine.state != SESSION_STATE_POISONED:
                     let unit_id = if res.ok or res.caught_unwind: k.engine.last_unit_id else: 0
                     let outcome = if res.ok: "completed" else: res.error_kind ++ ": " ++ res.error_message
-                    var mpath = jupyter_dbg_register_submission(k.dbg, res.submission_id, res.exec_count, unit_id, k.engine.revision, code)
+                    var mpath = jupyter_dbg_register_submission(k.dbg, res.submission_id, res.exec_count, unit_id, k.engine.revision, program)
                     if mpath.len() == 0:
                         if res.ok:
                             res.ok = false
@@ -869,7 +870,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         mpath = with_str_clone_ref(g_jup_dbg_active_path)
                     jup_dbg_finish_submission(k.dbg, first_event, res.submission_id, unit_id, k.engine.revision, mpath)
                     let snaps = jupyter_dbg_snapshot_slots(k.engine)
-                    jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, code.trim(), 0, outcome, snaps, true)
+                    jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, program.trim(), 0, outcome, snaps, true)
                     let expired = session_trim_recording(k.engine, k.dbg.source_refs)
                     if expired.len() > 0:
                         res.ok = false
@@ -906,6 +907,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 if not silent:
                     var batch = jup_output_batch(k.jlim)
                     batch.capture(k, res)
+                    if timing.len() > 0: batch.stdout(timing)
                     jup_publish_batch(k, parent_str, batch, res.exec_count)
 
                 if res.ok:

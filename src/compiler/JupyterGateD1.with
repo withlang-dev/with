@@ -105,6 +105,48 @@ fn jup_gate_active_limits(mut k: JupyterKernel, mut cli: JZmtpConn, key: &str) -
 
 // A line that looks like a result or display still belongs to stdout.
 // Check the signed frames in order, including an empty expression result.
+fn jup_gate_timed_submission(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str):
+    let code = "%time print(\"before\")\ndisplay(\"during\")\n6 * 7"
+    let request = "{\"code\":" ++ jup_json_quote(code) ++ ",\"user_expressions\":{\"bonus\":\"6 * 9\"}}"
+    assert(cli.send_multipart(jup_d1_make_req("sd1", "timed", "execute_request", request, key)).len() == 0)
+    jup_d1_step(k, 3)
+    let (received, packets, _) = cli.recv_multipart(2000)
+    let (decoded, reply, _) = jupyter_decode_wire(packets, key)
+    let response = jzmtp_str_from_bytes(reply.content_raw)
+    assert(received and decoded and jup_obj_get_str(reply.content, "status").1 == "ok", response)
+    var seen: i32 = 0
+    var idle = false
+    for _ in 0..48:
+        let (available, frames, _) = sub_io.recv_multipart(2000)
+        assert(available)
+        let (valid, event, _) = jupyter_decode_wire(frames, key)
+        assert(valid)
+        if jup_obj_get_str(event.parent_header, "msg_id").1 != "timed": continue
+        let kind = event.header.msg_type
+        if kind == "execute_input": continue
+        if kind == "status":
+            if jup_obj_get_str(event.content, "execution_state").1 != "idle": continue
+            idle = true
+            break
+        let content = jzmtp_str_from_bytes(event.content_raw)
+        if seen == 0:
+            assert(kind == "stream" and jup_obj_get_str(event.content, "text").1 == "before\n", content)
+        else if seen == 1 or seen == 2:
+            let data = jup_parse_json_obj(jup_obj_get_raw_obj(event.content, "data").1)
+            let expected = if seen == 1: "during" else: "42"
+            assert(kind == (if seen == 1: "display_data" else: "execute_result"), content)
+            assert(data.ok and jup_obj_get_str(data, "text/plain").1 == expected, content)
+        else:
+            let timing = jup_obj_get_str(event.content, "text").1
+            assert(seen == 3 and kind == "stream" and timing.contains("compile: ") and timing.contains("exec: "), content)
+        seen += 1
+    assert(idle and seen == 4)
+    let exprs = jup_parse_json_obj(jup_obj_get_raw_obj(reply.content, "user_expressions").1)
+    let bonus = jup_parse_json_obj(jup_obj_get_raw_obj(exprs, "bonus").1)
+    let data = jup_parse_json_obj(jup_obj_get_raw_obj(bonus, "data").1)
+    assert(data.ok and jup_obj_get_str(data, "text/plain").1 == "54", response)
+    print("PASS SEM-003 %time preserves ordered stream, display, result and user expressions")
+
 fn jup_gate_presentations(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str):
     let ordinary = "\x1eWITH_EXEC_RESULT:42\n\x1eWITH_DISPLAY_DATA:{\"text/plain\":\"stdout\"}\n"
     for (index, text) in ["one\ntwo\nthree", "", "\x1eMIME:ordinary"].enumerate():
@@ -567,6 +609,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         return false
 
     jup_gate_presentations(k, cli, sub_io, key)
+    jup_gate_timed_submission(k, cli, sub_io, key)
     jup_gate_invalid_display(k, cli, sub_io, key)
 
     // GATE-D-2. Keep the explicit call and also panic inside an implicit
