@@ -3,6 +3,9 @@
 // executed at both -O1 and -O2 on macOS, Linux, and Windows.
 
 use compiler.SessionEngine.*
+use compiler.Compilation
+use SemaCheck
+use Archive
 use compiler.SessionUnwind.*
 use compiler.OrcSession.*
 use compiler.LlvmBridge.*
@@ -74,20 +77,49 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-E-3 (-O{opt_level}) retained scalar cells: live={after_scalar.live_units} retired={after_scalar.retired_units}")
 
-    // ── GATE-A-2: Session-scoped C archive object symbol + %get passthrough ──
+    // GATE-A-2. Generate the C declaration with the compiler's public header
+    // emitter. Only the indexed archive is available when the cell runs.
     let c_obj = eng.work_dir ++ "/gate_a2_clib.o"
     let cerr = sess_gate_emit_c_archive_obj(opt_level, c_obj)
     if cerr.len() > 0:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-A-2 (-O{opt_level}) {cerr}")
-    let reg_c = session_engine_register_c_archive(eng, c_obj, ["c_lib_add"], "extern fn c_lib_add(a: i64, b: i64) -> i64")
-    eng = reg_c.0
+    let archive = eng.work_dir.replace("\\", "/") ++ "/libarithmetic.a"
+    let header = eng.work_dir.replace("\\", "/") ++ "/arithmetic.h"
+    var producer = Compilation.init()
+    producer.configure(opt_level, false, false, true)
+    let decl = "@[c_export(\"c_lib_add\")]\nfn c_lib_add(a: i64, b: i64) -> i64:\n    a +% b +% 100\n"
+    let pool = producer.compile_entry_source_text("<arithmetic>", decl)
+    if pool.decl_count() == 0 or producer.has_errors():
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: invalid C export declaration")
+    let text = producer.zcu.last_sema.cheader_generate("WITH_ARITHMETIC_H")
+    if not text.contains("c_lib_add") or runtime_write_file(header, text) != 0 or create_static_archive(archive, [c_obj]) != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: header or archive creation failed")
+    runtime_remove_file(c_obj)
+    if runtime_file_exists(c_obj) != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: loose object remained")
+    let contract_src = "contract arithmetic:\n    fn c_lib_add\n        rename add_pair\n        param b fixed 30\n"
+    let previous = eng.revision
     g_orc_cell_trace = 0
-    let rc_call = session_engine_submit(eng, "let cr: i64 = unsafe { c_lib_add(12, 30) }\nunsafe { __with_cell_trace(cr) }", true)
+    let denied = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{archive}.missing.a\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(12)) }", true)
+    eng = denied.0
+    if denied.1.ok or not denied.1.error_message.contains("missing.a") or previous != eng.revision or g_orc_cell_trace != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: missing archive was not rejected before publication: " ++ denied.1.error_message)
+    let rc_call = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{archive}\")\n" ++ contract_src ++ "let cr = add_pair(12)\nunsafe { __with_cell_trace(cr) }", true)
     eng = rc_call.0
     if not rc_call.1.ok or g_orc_cell_trace != 142:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-A-2 (-O{opt_level}) C archive call failed: trace={g_orc_cell_trace} (want 142) err={rc_call.1.error_message}")
+    g_orc_cell_trace = 0
+    let again = session_engine_submit(eng, "unsafe { __with_cell_trace(add_pair(13)) }", true)
+    eng = again.0
+    if not again.1.ok or g_orc_cell_trace != 143:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: contract did not survive publication: " ++ again.1.error_message)
     // %get without with.toml -> clear init diagnostic, zero writes, zero fetches (DEC-10)
     let rget = session_engine_submit(eng, "%get c.sqlite3", true)
     eng = rget.0

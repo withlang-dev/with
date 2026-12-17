@@ -26,6 +26,9 @@ use compiler.AbiStamp.compiler_abi_sha
 use compiler.BundleInterfaces.bundle_text_sha256
 use compiler.LldDriver.*
 use compiler.Link.link_stage_lib_args
+use compiler.Link.LinkArchiveMember
+use compiler.Link.link_stage_scan_archive
+use compiler.Link.link_stage_undefined_symbols_for_object
 use compiler.Link.link_stage_bundle_import_drift
 use compiler.Link.link_stage_embedded_obj_slice
 use compiler.EmbeddedBundles.*
@@ -136,8 +139,6 @@ type SessionTypeDecl {
 type SessionImportDecl {
     source: str,
     is_c_import: bool,
-    c_obj_path: str,
-    c_exports: List[str],
     submission_id: i64,
 }
 
@@ -491,7 +492,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
     let tokens = lexer.tokenize()
     var parser = Parser.init(tokens, source, 0, intern, DiagnosticList.init())
     parser.enable_statement_main_mode()
-    let _pool = parser.parse_module()
+    let pool = parser.parse_module()
     let diags = parser.take_diags()
     if diags.has_errors():
         var err_msg = "parse error"
@@ -555,7 +556,13 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
         let tr = ch.trim()
         let ln = chunk_lines[ci]
         ci = ci + 1
-        if tr.starts_with("use "):
+        var contract_decl = false
+        for di in 0..pool.decl_count():
+            let decl = pool.get_decl(di)
+            if pool.kind(decl) == NodeKind.NK_CONTRACT and sess_line_of_offset(source, pool.get_start(decl)) == ln:
+                contract_decl = true
+                break
+        if contract_decl or tr.starts_with("use "):
             let is_c = sess_contains_c_import(tr)
             imports.push(ParsedTopImport { raw_text: with_str_clone_ref(ch), is_c_import: is_c, line: ln })
         else if tr.starts_with("type ") or tr.starts_with("pub type ") or tr.starts_with("enum ") or tr.starts_with("pub enum ") or tr.starts_with("trait ") or tr.starts_with("impl ") or tr.starts_with("const ") or tr.starts_with("pub const "):
@@ -873,17 +880,6 @@ fn session_engine_unpin_and_reclaim(mut eng: SessionEngine, unit_id: i64) -> (Se
     let rec = orc_reclaim_quiescent(eng.orc)
     eng.orc = rec.0
     (eng, rec.1)
-
-fn session_engine_register_c_archive(mut eng: SessionEngine, obj_path: &str, exports: &List[str], c_header_decl: &str) -> (SessionEngine, str):
-    let imp = SessionImportDecl {
-        source: with_str_clone_ref(c_header_decl),
-        is_c_import: true,
-        c_obj_path: with_str_clone_ref(obj_path),
-        c_exports: sess_copy_str_list(exports),
-        submission_id: eng.next_submission_id,
-    }
-    eng.imports.push(imp)
-    (eng, "")
 
 fn session_engine_register_callback_pin(mut eng: SessionEngine, desc: &str, fn_name: &str) -> SessionEngine:
     eng.pinned_callbacks.push(with_str_clone_ref(desc))
@@ -1228,15 +1224,9 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
 
     // Include active imports (published + new)
-    let extra_objs = List[str].new()
-    let extra_c_exps = List[str].new()
     for imp in &eng.imports:
         if imp.source.len() > 0:
             unit_src = unit_src ++ imp.source ++ "\n"
-        if imp.c_obj_path.len() > 0:
-            extra_objs.push(with_str_clone_ref(imp.c_obj_path))
-            for ce in &imp.c_exports:
-                extra_c_exps.push(with_str_clone_ref(ce))
     for pi in &parsed.imports:
         unit_src = unit_src ++ pi.raw_text ++ "\n"
 
@@ -1448,7 +1438,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         eng.orc, eng.self_exe, eng.work_dir, cell_name, unit_src,
         eng.opt_level, ctx_addr, cookie,
         cand_fn_impl_syms, cand_fn_dispatch_ids,
-        extra_objs, extra_c_exps, comp, "", [], [], [], 0, 0
+        comp, "", [], [], [], 0, 0
     )
     g_session_debug_engine = previous_engine
     eng.orc = mat.session
@@ -1480,7 +1470,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     for pi in &parsed.imports:
         eng.imports.push(SessionImportDecl {
             source: with_str_clone_ref(pi.raw_text),
-            is_c_import: pi.is_c_import, c_obj_path: "", c_exports: [], submission_id: sub_id,
+            is_c_import: pi.is_c_import, submission_id: sub_id,
         })
 
     // Publish types & mark older dependent functions stale when type redefined (DEF-006)
@@ -1620,7 +1610,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // retain code or read-only data. Keep those units until that edge ends.
     var escaped = sess_unit_has_live_refs(eng, mat.cell_unit_id) or eng.pinned_callbacks.len() > 0
     for imp in &eng.imports:
-        if imp.is_c_import or imp.c_obj_path.len() > 0: escaped = true
+        if imp.is_c_import: escaped = true
     for slot in &eng.slots:
         if slot.active and slot.state == SESS_SLOT_LIVE and not slot.is_copy: escaped = true
     if not escaped:
@@ -2210,6 +2200,50 @@ fn session_check_object_imports(manifest: &str, root: &str, target: &str) -> str
             if failure.len() > 0: return failure
     ""
 
+// Resolve explicit archives to a closed set of demanded members. No input
+// member is loaded until the whole selection has passed the collision checks.
+fn session_select_archive_members(paths: &List[str], object: &str, target: &str, runtime_names: &List[str]) -> (List[LinkArchiveMember], str):
+    if paths.len() == 0: return ([], "")
+    let all = List[LinkArchiveMember].new()
+    let selected = List[bool].new()
+    for path in paths:
+        let bytes = runtime_read_file(path)
+        let (status, members) = link_stage_scan_archive(bytes, true)
+        if status == "<not-archive>" or status == "<probe-failed>" or members.len() == 0:
+            return ([], f"{target}: missing or malformed static archive {path} required by {object}")
+        for member in members:
+            all.push(LinkArchiveMember { name: path ++ "(" ++ member.name ++ ")", data: member.data, definitions: member.definitions, imports: member.imports })
+            selected.push(false)
+    let imports = link_stage_undefined_symbols_for_object(object)
+    if imports == "<probe-failed>": return ([], "cannot read undefined symbols of " ++ object)
+    let needed = imports.split("\n")
+    var cursor: isize = 0
+    while cursor < needed.len():
+        let symbol = needed[cursor] ++ ""
+        cursor += 1
+        if symbol.len() == 0: continue
+        var provider: isize = -1
+        for (index, member) in all.enumerate():
+            if not member.definitions.contains(symbol): continue
+            if provider >= 0:
+                return ([], f"{object} -> {symbol} on {target}: ambiguous archive providers {all[provider].name} and {member.name}")
+            provider = index
+        if provider < 0 or selected[provider]: continue
+        let member = &all[provider]
+        for definition in &member.definitions:
+            let normalized = if target.starts_with("macos_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
+            if normalized.starts_with("__with_mod_") or normalized.starts_with("__with_sess_") or runtime_names.contains(normalized):
+                return ([], f"{object} -> {symbol} on {target}: {member.name} conflicts with reserved import {definition}")
+        selected[provider] = true
+        for dep in member.imports.split("\n"):
+            if dep.len() > 0 and not needed.contains(dep): needed.push(dep)
+    let out = List[LinkArchiveMember].new()
+    var index: isize = 0
+    for member in all:
+        if selected[index]: out.push(member)
+        index += 1
+    (out, "")
+
 // Counter of in-process cell compilations (ENG-001, #4012: zero subprocess spawn)
 var g_sess_inproc_compile_count: i64 = 0
 var g_sess_last_compile_ms: i64 = 0
@@ -2217,7 +2251,7 @@ var g_sess_last_exec_ms: i64 = 0
 
 // Helper that compiles IN-PROCESS via Compilation.init(), materializes in ORC,
 // binds new dispatch_ids BEFORE executing main(), and keeps the OrcUnit live!
-fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], extra_obj_paths: &List[str], extra_c_exports: &List[str], mut comp: Compilation, test_path: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv_addr: i64, status_addr: i64) -> SessionMatResult:
+fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], mut comp: Compilation, test_path: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv_addr: i64, status_addr: i64) -> SessionMatResult:
     let t_comp_start = with_clock_nanos()
     g_sess_last_compile_ms = 0
     g_sess_last_exec_ms = 0
@@ -2230,7 +2264,9 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if not is_orc_agree:
         if runtime_write_file(src_path, src) != 0:
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
-    let module_cell = not is_orc_agree and not sess_contains_c_import(src)
+    // C declarations do not change which module owns the cell's With
+    // definitions and carried prelude implementations.
+    let module_cell = not is_orc_agree
     let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
     runtime_setenv("WITH_SESSION_UNWIND", "1")
@@ -2278,13 +2314,27 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
     // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
     var dep_lib_to_load = ""
-    if not module_cell:
+    if is_orc_agree or sess_contains_c_import(src):
         comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
+    let libraries = List[str].new()
+    for l0 in &comp.zcu.last_link_lib_names: libraries.push(with_str_clone_ref(l0))
+    for l1 in &comp.zcu.project_config.link_libs: libraries.push(with_str_clone_ref(l1))
+    for l2 in &comp.zcu.project_config.dep_link_libs: libraries.push(with_str_clone_ref(l2))
+    let explicit_archives = List[str].new()
     let all_c_libs = List[str].new()
-    for l0 in &comp.zcu.last_link_lib_names: all_c_libs.push(with_str_clone_ref(l0))
-    for l1 in &comp.zcu.project_config.link_libs: all_c_libs.push(with_str_clone_ref(l1))
-    for l2 in &comp.zcu.project_config.dep_link_libs: all_c_libs.push(with_str_clone_ref(l2))
-    let has_c_deps = all_c_libs.len() > 0 or comp.zcu.project_config.dep_link_args.len() > 0
+    for lib in libraries:
+        if lib.ends_with(".a"):
+            if not explicit_archives.contains(lib): explicit_archives.push(lib)
+        else: all_c_libs.push(lib)
+    let dep_args = List[str].new()
+    for arg in &comp.zcu.project_config.dep_link_args:
+        if arg.ends_with(".a"):
+            if not explicit_archives.contains(arg): explicit_archives.push(arg ++ "")
+        else: dep_args.push(arg ++ "")
+    let (members, archive_error) = session_select_archive_members(explicit_archives, obj_path, target, session.approved_names)
+    if archive_error.len() > 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ archive_error }
+    let has_c_deps = all_c_libs.len() > 0 or dep_args.len() > 0
     if has_c_deps and not target_spec_resolved_name().starts_with("windows_"):
         let is_mac = target_spec_os() == "Macos"
         let dep_ext = if is_mac: ".dylib" else: ".so"
@@ -2308,12 +2358,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             largs.push(with_str_clone_ref(dep_lib))
             for sp in &comp.zcu.project_config.link_search_paths:
                 largs.push("-L" ++ sp)
-            for da in &comp.zcu.project_config.dep_link_args:
-                if da.ends_with(".a"):
-                    largs.push("-force_load")
-                    largs.push(with_str_clone_ref(da))
-                else:
-                    largs.push(with_str_clone_ref(da))
+            for da in &dep_args: largs.push(da ++ "")
             for dl in &all_c_libs:
                 if dl.ends_with(".a"):
                     largs.push("-force_load")
@@ -2350,10 +2395,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 largs.push("-L" ++ sp)
             let archives = List[str].new()
             let others = List[str].new()
-            for da in &comp.zcu.project_config.dep_link_args:
-                if da.ends_with(".a"):
-                    if not archives.contains(da): archives.push(with_str_clone_ref(da))
-                else: others.push(with_str_clone_ref(da))
+            for da in &dep_args: others.push(da ++ "")
             for dl in &all_c_libs:
                 if dl.ends_with(".a"):
                     if not archives.contains(dl): archives.push(with_str_clone_ref(dl))
@@ -2400,12 +2442,15 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win write root obj failed" }
         let win_objs = List[str].new()
         win_objs.push(with_str_clone_ref(obj_path))
-        for eo in extra_obj_paths: win_objs.push(with_str_clone_ref(eo))
+        for (index, member) in members.enumerate():
+            let path = work_dir ++ "/" ++ name ++ f"_member_{index}.obj"
+            if runtime_write_file(path, member.data) != 0:
+                return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "cannot stage " ++ member.name }
+            win_objs.push(path)
         win_objs.push(with_str_clone_ref(root_obj_path))
         let win_exps = List[str].new()
         win_exps.push("__with_orc_cell_root")
         win_exps.push("__with_orc_set_import")
-        for cex in extra_c_exports: win_exps.push(with_str_clone_ref(cex))
         let beg = orc_candidate_begin(session, obj_str.len() + rsz)
         session = beg.0
         var cand0 = beg.1
@@ -2472,17 +2517,11 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "root emit: " ++ root_em.1 }
     var total_bytes = wl_mem_buf_size(obj_buf) + wl_mem_buf_size(root_em.0)
     let extra_bufs = List[i64].new()
-    for eo in extra_obj_paths:
-        let eo_str = runtime_read_file(eo)
-        if eo_str.len() == 0:
-            wl_mem_buf_dispose(obj_buf)
-            wl_mem_buf_dispose(root_em.0)
-            for eb in &extra_bufs: wl_mem_buf_dispose(eb)
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "missing extra object: " ++ eo }
+    for member in &members:
         var eb: i64 = 0
         unsafe:
-            let rb = str_copy_bytes(eo_str)
-            eb = wl_mem_buf_copy_from_bytes(rb as i64, eo_str.len(), eo)
+            let rb = str_copy_bytes(member.data)
+            eb = wl_mem_buf_copy_from_bytes(rb as i64, member.data.len(), member.name)
             str_free_bytes(rb)
         total_bytes = total_bytes + wl_mem_buf_size(eb)
         extra_bufs.push(eb)
@@ -2504,18 +2543,16 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             for eb in &extra_bufs: wl_mem_buf_dispose(eb)
             let ab = orc_candidate_abort(session, cand)
             return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "JIT-005 load dep dylib: " ++ gerr }
-    var ei: isize = 0
-    for eb in &extra_bufs:
-        let c_exps = if ei == 0: extra_c_exports else: []
-        let ae = orc_candidate_add_object_buf(session, cand, eb, c_exps)
+    for (ei, eb) in extra_bufs.enumerate():
+        let ae = orc_candidate_add_object_buf(session, cand, eb, [])
         session = ae.0
         cand = ae.1
         if ae.3.len() > 0:
+            for i in (ei + 1)..extra_bufs.len(): wl_mem_buf_dispose(extra_bufs[i])
             wl_mem_buf_dispose(obj_buf)
             wl_mem_buf_dispose(root_em.0)
             let ab = orc_candidate_abort(session, cand)
             return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "add c obj: " ++ ae.3 }
-        ei = ei + 1
     let a1 = orc_candidate_add_object_buf(session, cand, obj_buf, cell_exports)
     session = a1.0
     cand = a1.1
@@ -2807,7 +2844,7 @@ fn session_engine_run_behavior_test_in_orc(mut comp: Compilation, src_path: &str
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         session, compiler, work_dir, "orc_agree", synthetic_source, opt_level,
         (&raw mut exec_ctx) as i64, exec_ctx.root_cookie,
-        [], [], [], [], comp, src_path, include_paths, defines, link_libs, argv_addr, (&raw mut status) as i64
+        [], [], comp, src_path, include_paths, defines, link_libs, argv_addr, (&raw mut status) as i64
     )
     g_guest_fault_fd = -1
     let closed = with_libc_close(fd)

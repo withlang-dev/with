@@ -1606,11 +1606,11 @@ impl Compilation:
         var interface_sha = ""
         var fingerprint = ""
 
-        // Whole-program entries (including the test harness and cells
-        // importing C) have no .wi. Derive the capability record from the
-        // lowered unit and its object, without changing how it is compiled.
-        if session_entry and bundle_corpus.len() == 0:
-            if not write_session_entry_manifest(obj_path, orc_guest, session_eh):
+        // A JIT cell uses a module prefix to carry its With dependencies,
+        // but never publishes a .wi. Its C declarations are legal in a cell
+        // and remain illegal in a distributable bundle interface.
+        if session_entry:
+            if not write_session_entry_manifest(source_path, obj_path, orc_guest, session_eh):
                 compilation_remove_file_best_effort(obj_path)
                 return ""
             return with_str_clone_ref(obj_path)
@@ -1734,9 +1734,6 @@ impl Compilation:
         let object_sha = if session_eh: bundle_text_sha256(runtime_read_file(obj_path)) else: ""
         let metadata_sha = if session_eh: bundle_text_sha256(text) else: ""
         text = text ++ bundle_session_proof_block(compiler_abi_sha(), target_spec_resolved_name(), link_stage_basename(obj_path), interface_sha, fingerprint, model, nounwind_exports, session_eh, object_sha, metadata_sha)
-        if session_entry:
-            session_object_digest = object_sha
-            session_manifest_digest = bundle_text_sha256(text)
         if runtime_write_file(bundle_manifest_path, text) != 0:
             with_eprint("error: could not write bundle manifest: " ++ bundle_manifest_path)
             return false
@@ -1781,7 +1778,7 @@ impl Compilation:
             bi = bi + 1
         out
 
-    mut fn write_session_entry_manifest(obj_path: &str, guest: bool, session_eh: bool) -> bool:
+    mut fn write_session_entry_manifest(source_path: &str, obj_path: &str, guest: bool, session_eh: bool) -> bool:
         if not session_eh or bundle_manifest_path.len() == 0:
             with_eprint("error: missing session entry proof destination or unwind plan")
             return false
@@ -1790,7 +1787,15 @@ impl Compilation:
         let obj = link_stage_basename(obj_path)
         let contracts = object_import_contract_rows(obj_path)
         if contracts == "<failed>": return false
-        let metadata = f"abi-sha {abi}\ntarget {target}\nobject {obj}\n" ++ contracts
+        var metadata = f"abi-sha {abi}\ntarget {target}\nobject {obj}\n"
+        if not guest:
+            let canonical = bundle_canonical_module_path(source_path)
+            let prefix = fn_abi_module_link_prefix(canonical)
+            if prefix.len() == 0 or not bundle_corpus_contains(bundle_corpus, canonical):
+                with_eprint("error: unresolved module identity for " ++ source_path)
+                return false
+            metadata = metadata ++ "prefix " ++ prefix ++ " " ++ canonical ++ "\n"
+        metadata = metadata ++ contracts
         let exports = List[str].new()
         exports.push(if guest: "__with_orc_guest" else: "main")
         for sym in &session_dispatch_exports:
@@ -1813,11 +1818,6 @@ impl Compilation:
         let exports = List[str].new()
         for exp in &model.exports:
             if exp.kind == BX_FN: exports.push(with_str_clone_ref(exp.name))
-        // Dispatch targets are private With functions. They still cross
-        // the JIT boundary and require the same entry proof as main.
-        if session_entry:
-            for symbol in &session_dispatch_exports:
-                if not exports.contains(symbol): exports.push(with_str_clone_ref(symbol))
         session_proof_for_exports(abi_sha, target, obj_name, interface_sha, fingerprint, exports, nounwind_exports, session_eh, object_sha, metadata_sha)
 
     fn session_proof_for_exports(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, exports: &List[str], nounwind_exports: &List[str], session_eh: bool, object_sha: &str, metadata_sha: &str) -> str:
