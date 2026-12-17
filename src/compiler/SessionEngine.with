@@ -2435,7 +2435,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let cap_out_w = work_dir ++ "/" ++ name ++ ".stdout.cap"
         let cap_err_w = work_dir ++ "/" ++ name ++ ".stderr.cap"
         let cap_rc_w = session_stdio_capture_begin(cap_out_w, cap_err_w)
-        if cap_rc_w != 0 and is_orc_agree:
+        if cap_rc_w != 0:
             g_active_session_ctx = prev_ctx
             g_session_root_cookie = prev_cookie
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: wuid, export_addrs: [], compile_error: false, err: "ORC stream capture failed" }
@@ -2444,8 +2444,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let caught = session_invoke_root(root_addr)
         let t_exec_w1 = with_clock_nanos()
         g_sess_last_exec_ms = if t_exec_w1 >= t_exec_w0: (t_exec_w1 - t_exec_w0) / 1000000 else: 0
-        if cap_rc_w == 0:
-            let _ce_w = session_stdio_capture_end()
+        let restored = session_stdio_capture_end()
         if caught != 0:
             session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
             unsafe:
@@ -2454,6 +2453,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 (*cptr).native_eh_depth = 0
         g_active_session_ctx = prev_ctx
         g_session_root_cookie = prev_cookie
+        if restored != 0:
+            return SessionMatResult { session, ok: false, caught, cell_unit_id: wuid, export_addrs: [], compile_error: false, err: "ORC stream flush or restore failed" }
         let resolved_addrs = List[u64].new()
         for did in fn_dispatch_ids:
             resolved_addrs.push(if did >= 0 and did < SESS_MAX_DISPATCH: g_sess_dispatch_addrs[did] else: 0)

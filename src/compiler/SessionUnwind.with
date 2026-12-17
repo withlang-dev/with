@@ -1533,43 +1533,98 @@ fn session_orc_read_line_bytes_stdin_out_cb(out_vec: *mut u8) -> i32:
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
 var g_su_cap_saved_err: i64 = -1
-var g_su_cap_win_out: i64 = 0
-var g_su_cap_win_err: i64 = 0
+// The PE image and the host share the SDK's UCRT. Resolve its descriptors
+// explicitly, since a different CRT loaded by a dependency has its own table.
+fn session_ucrt_symbol(name: &str) -> u64:
+    let mod_addr = wl_search_symbol("GetModuleHandleA")
+    let proc_addr = wl_search_symbol("GetProcAddress")
+    if mod_addr == 0 or proc_addr == 0: return 0
+    unsafe:
+        let module: extern "C" fn(*const u8) -> i64 = *(&mod_addr as *const u64 as *const extern "C" fn(*const u8) -> i64)
+        let proc: extern "C" fn(i64, *const u8) -> u64 = *(&proc_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
+        let dll = str_copy_bytes("ucrtbase.dll")
+        let handle = module(dll)
+        str_free_bytes(dll)
+        if handle == 0: return 0
+        let symbol = str_copy_bytes(name)
+        let addr = proc(handle, symbol)
+        str_free_bytes(symbol)
+        addr
+
+// _dup2 replaces the CRT descriptor and closes its previous OS handle.
+// Always publish the new handle to Win32, including during rollback.
+fn session_win_swap_fd(src: i32, dest: i32) -> bool:
+    let dup_addr = session_ucrt_symbol("_dup2")
+    let handle_addr = session_ucrt_symbol("_get_osfhandle")
+    let set_addr = wl_search_symbol("SetStdHandle")
+    if dup_addr == 0 or handle_addr == 0 or set_addr == 0: return false
+    unsafe:
+        let duplicate: extern "C" fn(i32, i32) -> i32 = *(&dup_addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+        let handle: extern "C" fn(i32) -> i64 = *(&handle_addr as *const u64 as *const extern "C" fn(i32) -> i64)
+        let publish: extern "C" fn(i32, i64) -> i32 = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> i32)
+        if duplicate(src, dest) != 0: return false
+        let h = handle(dest)
+        h != -1 and publish(-10 - dest, h) != 0
+
+fn session_win_flush() -> bool:
+    let addr = session_ucrt_symbol("fflush")
+    if addr == 0: return false
+    unsafe:
+        let flush: extern "C" fn(i64) -> i32 = *(&addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        flush(0) == 0
+
+fn session_win_redirect(path: &str, dest: i32) -> i32:
+    let create_addr = wl_search_symbol("CreateFileA")
+    let release_addr = wl_search_symbol("CloseHandle")
+    let open_addr = session_ucrt_symbol("_open_osfhandle")
+    let dup_addr = session_ucrt_symbol("_dup")
+    let close_addr = session_ucrt_symbol("_close")
+    if create_addr == 0 or release_addr == 0 or open_addr == 0 or dup_addr == 0 or close_addr == 0: return -1
+    unsafe:
+        let create: extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64 = *(&create_addr as *const u64 as *const extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64)
+        let release: extern "C" fn(i64) -> i32 = *(&release_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        let adopt: extern "C" fn(i64, i32) -> i32 = *(&open_addr as *const u64 as *const extern "C" fn(i64, i32) -> i32)
+        let duplicate: extern "C" fn(i32) -> i32 = *(&dup_addr as *const u64 as *const extern "C" fn(i32) -> i32)
+        let close_fd: extern "C" fn(i32) -> i32 = *(&close_addr as *const u64 as *const extern "C" fn(i32) -> i32)
+        let bytes = str_copy_bytes(path)
+        let h = create(bytes, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
+        str_free_bytes(bytes)
+        if h == 0 or h == -1: return -1
+        // _O_TEXT matches native printf's newline handling. Direct With
+        // writes still use the shared Win32 file handle byte for byte.
+        let fd = adopt(h, 0x4001)
+        if fd < 0:
+            let _release = release(h)
+            return -1
+        defer: let _close = close_fd(fd)
+        let saved = duplicate(dest)
+        if saved < 0: return -1
+        if not session_win_swap_fd(fd, dest):
+            let _restore = session_win_swap_fd(saved, dest)
+            let _drop = close_fd(saved)
+            return -1
+        saved
+
+fn session_win_restore_fd(saved: i64, dest: i32) -> bool:
+    let close_addr = session_ucrt_symbol("_close")
+    if saved < 0 or close_addr == 0: return false
+    let restored = session_win_swap_fd(saved as i32, dest)
+    unsafe:
+        let close_fd: extern "C" fn(i32) -> i32 = *(&close_addr as *const u64 as *const extern "C" fn(i32) -> i32)
+        close_fd(saved as i32) == 0 and restored
 
 fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
     if g_su_cap_active != 0: return -1
     if target_spec_resolved_name().starts_with("windows_"):
-        let p_get = wl_search_symbol("GetStdHandle")
-        let p_set = wl_search_symbol("SetStdHandle")
-        let p_create = wl_search_symbol("CreateFileA")
-        let p_close = wl_search_symbol("CloseHandle")
-        let p_fflush = wl_search_symbol("fflush")
-        if p_get == 0 or p_set == 0 or p_create == 0 or p_close == 0: return -1
-        unsafe:
-            if p_fflush != 0:
-                let f_fl: extern "C" fn(i64) -> i32 = *(&p_fflush as *const u64 as *const extern "C" fn(i64) -> i32)
-                let _fl = f_fl(0)
-            let f_get: extern "C" fn(i32) -> i64 = *(&p_get as *const u64 as *const extern "C" fn(i32) -> i64)
-            let f_set: extern "C" fn(i32, i64) -> i32 = *(&p_set as *const u64 as *const extern "C" fn(i32, i64) -> i32)
-            let f_cr: extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64 = *(&p_create as *const u64 as *const extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64)
-            let f_cl: extern "C" fn(i64) -> i32 = *(&p_close as *const u64 as *const extern "C" fn(i64) -> i32)
-            let op = str_copy_bytes(out_path)
-            let ep = str_copy_bytes(err_path)
-            let hout = f_cr(op, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
-            let herr = f_cr(ep, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
-            str_free_bytes(op)
-            str_free_bytes(ep)
-            if hout == 0 or hout == -1 or herr == 0 or herr == -1:
-                if hout != 0 and hout != -1: let _c1 = f_cl(hout)
-                if herr != 0 and herr != -1: let _c2 = f_cl(herr)
-                return -1
-            g_su_cap_saved_out = f_get(-11)
-            g_su_cap_saved_err = f_get(-12)
-            g_su_cap_win_out = hout
-            g_su_cap_win_err = herr
-            let _s1 = f_set(-11, hout)
-            let _s2 = f_set(-12, herr)
-            g_su_cap_active = 1
+        if not session_win_flush(): return -1
+        g_su_cap_saved_out = session_win_redirect(out_path, 1) as i64
+        if g_su_cap_saved_out < 0: return -1
+        g_su_cap_saved_err = session_win_redirect(err_path, 2) as i64
+        if g_su_cap_saved_err < 0:
+            let _rollback = session_win_restore_fd(g_su_cap_saved_out, 1)
+            g_su_cap_saved_out = -1
+            return -1
+        g_su_cap_active = 1
         return 0
     let p_dup = wl_search_symbol("dup")
     let p_dup2 = wl_search_symbol("dup2")
@@ -1615,24 +1670,13 @@ fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
 fn session_stdio_capture_end() -> i32:
     if g_su_cap_active == 0: return -1
     if target_spec_resolved_name().starts_with("windows_"):
-        let p_set = wl_search_symbol("SetStdHandle")
-        let p_close = wl_search_symbol("CloseHandle")
-        let p_fflush = wl_search_symbol("fflush")
-        unsafe:
-            if p_fflush != 0:
-                let f_fl: extern "C" fn(i64) -> i32 = *(&p_fflush as *const u64 as *const extern "C" fn(i64) -> i32)
-                let _fl = f_fl(0)
-            if p_set != 0:
-                let f_set: extern "C" fn(i32, i64) -> i32 = *(&p_set as *const u64 as *const extern "C" fn(i32, i64) -> i32)
-                let _s1 = f_set(-11, g_su_cap_saved_out)
-                let _s2 = f_set(-12, g_su_cap_saved_err)
-            if p_close != 0:
-                let f_cl: extern "C" fn(i64) -> i32 = *(&p_close as *const u64 as *const extern "C" fn(i64) -> i32)
-                if g_su_cap_win_out != 0 and g_su_cap_win_out != -1: let _c1 = f_cl(g_su_cap_win_out)
-                if g_su_cap_win_err != 0 and g_su_cap_win_err != -1: let _c2 = f_cl(g_su_cap_win_err)
-        g_su_cap_win_out = 0
-        g_su_cap_win_err = 0
+        let flushed = session_win_flush()
+        let out_ok = session_win_restore_fd(g_su_cap_saved_out, 1)
+        let err_ok = session_win_restore_fd(g_su_cap_saved_err, 2)
+        g_su_cap_saved_out = -1
+        g_su_cap_saved_err = -1
         g_su_cap_active = 0
+        if not flushed or not out_ok or not err_ok: return -1
         return 0
     let p_dup2 = wl_search_symbol("dup2")
     let p_close = wl_search_symbol("close")
@@ -2102,11 +2146,20 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_exec_argv", addr: import_with_exec_argv as i64, ret: i, params: [p] },
         SessionRuntimeBinding { name: "with_exec_argv_capture", addr: import_with_exec_argv_capture as i64, ret: i, params: [p, p, p, i] },
     ]
-    // Seed-bound until the pinned runtime includes the loopback-only listener.
+    // Seed-bound until the pinned runtime includes the network extensions.
     // An older runtime must leave this relocation unresolved, never bind null.
     let loopback = wl_search_symbol("with_net_tcp_listen_loopback")
     if loopback != 0:
         bindings.push(SessionRuntimeBinding { name: "with_net_tcp_listen_loopback", addr: loopback as i64, ret: i, params: [i, i] })
+    let nonblocking = wl_search_symbol("with_net_set_nonblocking")
+    if nonblocking != 0:
+        bindings.push(SessionRuntimeBinding { name: "with_net_set_nonblocking", addr: nonblocking as i64, ret: i, params: [i, i] })
+    let poll = wl_search_symbol("with_net_poll")
+    if poll != 0:
+        bindings.push(SessionRuntimeBinding { name: "with_net_poll", addr: poll as i64, ret: i, params: [p, p, p, i, i] })
+    let classify = wl_search_symbol("with_net_classify_error")
+    if classify != 0:
+        bindings.push(SessionRuntimeBinding { name: "with_net_classify_error", addr: classify as i64, ret: i, params: [n] })
     bindings
 
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
@@ -2309,8 +2362,6 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_i64", f_dbg_loc as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_str", f_dbg_locs as u64)
     let rt_syms = [
-        // Network exports added after the bootstrap runtime. Missing imports fail at materialization.
-        "with_net_set_nonblocking", "with_net_poll", "with_net_classify_error",
         "memcpy", "memmove", "memset", "memcmp", "bzero",
         "malloc", "calloc", "realloc", "free", "malloc_size", "memchr",
         "getcwd", "getenv", "environ", "localeconv", "atoi", "strtol",
