@@ -3236,6 +3236,17 @@ impl Sema:
         let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_TYPE_TUPLE:
             return resolve_type_expr_frozen(node) as i32
+        // Match resolve_type_level_arg_expr for a tuple in subscript
+        // position. Checking interned the tuple, so only look it up here.
+        if kind == NodeKind.NK_TUPLE:
+            let start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
+            let parts = []
+            for i in 0..count:
+                let part = resolve_type_level_arg_expr_frozen(ast.get_extra(start + i))
+                if part == 0: return 0
+                parts.push(part)
+            return find_tuple_type(parts, count) as i32
         if kind == NodeKind.NK_STRUCT_LIT and ast.get_data0(node as NodeId) == 0:
             return typed_expr_types.get(node) ?? 0
         if kind == NodeKind.NK_GROUPED:

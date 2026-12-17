@@ -3302,7 +3302,7 @@ impl Codegen:
             let opt = get_or_create_option_type(0, payload_ty)
             return opt
 
-        if kind == NodeKind.NK_TYPE_TUPLE:
+        if kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TUPLE:
             if pool.get_data2(type_node as NodeId) != 0:
                 return sema_type_to_llvm(type_expr_to_sema_type(type_node))
             let extra_start = pool.get_data0(type_node as NodeId)
@@ -3850,7 +3850,7 @@ impl Codegen:
             if elem == 0:
                 return 0
             return sema.find_exact_type(TypeKind.TY_ARRAY, elem, pool.get_data1(type_node as NodeId), pool.get_data2(type_node as NodeId)) as i32
-        if kind == NodeKind.NK_TYPE_TUPLE:
+        if kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TUPLE:
             let start = pool.get_data0(type_node as NodeId)
             let count = pool.get_data1(type_node as NodeId)
             let elems: List[i32] = []
