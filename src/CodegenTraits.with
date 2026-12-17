@@ -1393,6 +1393,7 @@ impl Codegen:
         saved
 
     mut fn emit_mir_body_blocks(function: i64, mir_body: &MirBody, label: &str, node: i32):
+        let outer_eh = mir_eh_enter_function()
         mir_bind_global_locals(mir_body)
         for bb in 0..mir_body.block_count():
             mir_bb_values.push(wl_append_bb(context, function, f"mir.bb{bb}"))
@@ -1401,11 +1402,12 @@ impl Codegen:
         else:
             mir_emit_failed("a body with no block", label, node, 0)
         // A failure is a reported BUG (#2006), never a `ret 0` / `ret null`.
-        for bb in 0..mir_body.block_count():
+        for bb in mir_emit_order(mir_body):
             if bb < 0 or bb >= mir_bb_values.len():
                 continue
             wl_position_at_end(builder, mir_bb_values[bb])
             mir_emit_block_or_report(mir_body, bb, label, node)
+        mir_eh_leave_function(outer_eh)
         mir_terminate_default_unreachable()
 
     mut fn emit_module_runtime_init_fn(name_sym: i32, value_node: i32, result_tid: i32) -> i64:
