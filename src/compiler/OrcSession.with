@@ -455,6 +455,21 @@ fn orc_win_pe_unload_unit(handle: i64, image_path: &str):
 
 var g_orc_pe_seq: i64 = 0
 
+// Both PE entry points use the target SDK import archives. An entryless
+// DLL uses the UCRT directly and must not acquire an executable startup
+// object or a linker search path inherited from the host.
+fn orc_win_pe_libraries(arm64: bool) -> (str, str):
+    let arch = if arm64: "aarch64" else: "x86_64"
+    let root = link_stage_windows_libc_root()
+    let sdk = link_stage_windows_sdk_dir()
+    if root.len() == 0 or sdk.len() == 0: return ("", "win-pe: missing pinned Windows SDK for " ++ arch)
+    let dir = root ++ "/" ++ arch ++ "-w64-mingw32/lib/"
+    var args = "/NODEFAULTLIB\0"
+    for path in [link_stage_windows_builtins(sdk, arch), dir ++ "mingwex.lib", dir ++ "ucrt.lib", dir ++ "kernel32.lib", dir ++ "ntdll.lib"]:
+        if not link_stage_file_exists(path): return ("", "win-pe: missing pinned " ++ arch ++ " library " ++ path)
+        args = args ++ path ++ "\0"
+    (args, "")
+
 fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
     let raw_size = wl_mem_buf_size(obj_buf)
     let raw_ptr = wl_mem_buf_start(obj_buf)
@@ -486,11 +501,11 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
     packed = packed ++ "/OUT:" ++ dll_path ++ "\0"
     for sym in demanded_exports:
         packed = packed ++ "/EXPORT:" ++ sym ++ "\0"
-    let libc_root = link_stage_windows_libc_root()
-    if libc_root.len() > 0:
-        let arch_dir = if is_arm64: "aarch64" else: "x86_64"
-        packed = packed ++ "/LIBPATH:" ++ libc_root ++ "/" ++ arch_dir ++ "-w64-mingw32/lib\0"
-    packed = packed ++ obj_path ++ "\0kernel32.lib\0ntdll.lib\0"
+    let (libraries, problem) = orc_win_pe_libraries(is_arm64)
+    if problem.len() > 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, problem)
+    packed = packed ++ obj_path ++ "\0" ++ libraries
     let out_log = work_dir ++ "/lld.stdout"
     let err_log = work_dir ++ "/lld.stderr"
     let link_rc = runtime_exec_argv_capture(packed, out_log, err_log, 120000)
@@ -582,21 +597,13 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
     packed = packed ++ "/OUT:" ++ dll_path ++ "\0"
     for sym in demanded_exports:
         packed = packed ++ "/EXPORT:" ++ sym ++ "\0"
-    let libc_root = link_stage_windows_libc_root()
-    let arch_dir = if is_arm64: "aarch64" else: "x86_64"
-    var builtins_lib = ""
-    if libc_root.len() > 0:
-        packed = packed ++ "/LIBPATH:" ++ libc_root ++ "/" ++ arch_dir ++ "-w64-mingw32/lib\0"
-    let sdk_dir = link_stage_windows_sdk_dir()
-    if sdk_dir.len() > 0:
-        let cand_builtins = link_stage_windows_builtins(sdk_dir, arch_dir)
-        if link_stage_file_exists(cand_builtins):
-            builtins_lib = cand_builtins
+    let (libraries, problem) = orc_win_pe_libraries(is_arm64)
+    if problem.len() > 0:
+        runtime_remove_tree(work_dir)
+        return (session, cand, 0, problem)
     for op in obj_paths:
         packed = packed ++ op ++ "\0"
-    if builtins_lib.len() > 0:
-        packed = packed ++ builtins_lib ++ "\0"
-    packed = packed ++ "kernel32.lib\0ntdll.lib\0"
+    packed = packed ++ libraries
     let out_log = work_dir ++ "/lld.stdout"
     let err_log = work_dir ++ "/lld.stderr"
     let link_rc = runtime_exec_argv_capture(packed, out_log, err_log, 120000)
