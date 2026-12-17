@@ -101,9 +101,28 @@ fn jup_dbg_hash_str(s: &str) -> str:
         sha256_hash(&raw const z[0] as *const u8, 0, &raw mut digest[0] as *mut u8)
     sha256_hex(&raw const digest[0] as *const u8)
 
+// A session number can recur after a process restart. Never adopt an
+// existing directory. Restrict the empty directory before adding any file.
+fn jup_dbg_directory(session_id: i64) -> str:
+    if session_id <= 0: return ""
+    let path = runtime_temp_dir().replace("\\", "/") ++ f"/with_jup_dbg_{session_id}_{with_clock_nanos()}"
+    if with_fs_mkdir(path) != 0: return ""
+    if with_fs_chmod(path, 0o700) == 0: return path
+    if runtime_remove_dir(path) != 0: with_eprint("cannot remove empty debugger directory " ++ path)
+    ""
+
+fn jup_dbg_write_source(dir: &str, file: &str, source: &str) -> str:
+    if dir.len() == 0: return ""
+    let path = dir ++ "/" ++ file
+    if runtime_file_exists(path) != 0:
+        if runtime_read_file(path) != source: return ""
+    else if runtime_write_file(path, source) != 0:
+        return ""
+    if with_fs_chmod(path, 0o600) != 0: return ""
+    path
+
 fn jupyter_dbg_new(session_id: i64, max_events: i64) -> JupyterDebugger:
-    let requested = runtime_temp_dir().replace("\\", "/") ++ f"/with_jup_dbg_{session_id}"
-    let mdir = if session_id > 0 and runtime_mkdir_p(requested) == 0: requested ++ "" else: ""
+    let mdir = jup_dbg_directory(session_id)
     JupyterDebugger {
         branch_result: "",
         mirror_dir: mdir,
@@ -127,7 +146,8 @@ fn jupyter_dbg_new(session_id: i64, max_events: i64) -> JupyterDebugger:
 
 fn jupyter_dbg_close(mut dbg: JupyterDebugger):
     if dbg.mirror_dir.len() == 0: return
-    let _rm = runtime_remove_tree(dbg.mirror_dir)
+    if runtime_remove_tree(dbg.mirror_dir) != 0:
+        with_eprint("failed to clean up debugger directory " ++ dbg.mirror_dir)
     dbg.is_started = false
     dbg.is_paused = false
 
@@ -137,8 +157,8 @@ fn jupyter_dbg_register_submission(mut dbg: JupyterDebugger, submission_id: i64,
     let h = jup_dbg_hash_str(source)
     let short_h = h.slice(0, 16)
     let vpath = f"with://cell/{submission_id}/v{code_version}/{short_h}.with"
-    let mpath = dbg.mirror_dir ++ f"/cell_{submission_id}_v{code_version}_{short_h}.with"
-    let _w = runtime_write_file(mpath, source)
+    let mpath = jup_dbg_write_source(dbg.mirror_dir, f"cell_{submission_id}_v{code_version}_{h}.with", source)
+    if mpath.len() == 0: return (dbg, "")
     let lines = source.split("\n")
     let entry = JupSourceEntry {
         submission_id,
@@ -176,11 +196,11 @@ fn jupyter_dbg_dump_cell(mut dbg: JupyterDebugger, code: &str) -> (JupyterDebugg
     var i: isize = 0
     while i < dbg.dumped_hashes.len():
         if dbg.dumped_hashes[i] == h:
-            return (dbg, with_str_clone_ref(dbg.dumped_paths[i]))
+            let path = jup_dbg_write_source(dbg.mirror_dir, f"dump_{h}.with", code)
+            return (dbg, path)
         i = i + 1
-    let short_h = h.slice(0, 16)
-    let path = dbg.mirror_dir ++ f"/dump_{short_h}.with"
-    let _w = runtime_write_file(path, code)
+    let path = jup_dbg_write_source(dbg.mirror_dir, f"dump_{h}.with", code)
+    if path.len() == 0: return (dbg, "")
     dbg.dumped_hashes.push(h)
     dbg.dumped_paths.push(with_str_clone_ref(path))
     (dbg, path)
@@ -635,6 +655,9 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
         let (_okc, code) = jup_obj_get_str(args, "code")
         let (dbg2, path) = jupyter_dbg_dump_cell(dbg, code)
         dbg = dbg2
+        if path.len() == 0:
+            let failed = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":false,\"command\":\"dumpCell\",\"message\":\"could not write private source mirror\"}}"
+            return (dbg, eng, failed, "")
         let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"dumpCell\",\"body\":{{\"sourcePath\":" ++ jup_json_quote(path) ++ "}}"
         return (dbg, eng, reply, "")
 

@@ -751,7 +751,33 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     print(f"PASS GATE-D-3/D-4/D-5 (-O{opt_level}): immutable source maps, Control DAP, truthful variables, stepBack, reverseContinue, Resume Here (2 writes), compiler-emitted loop checkpoints (hits={g_d2_loop_hits}), and expiration/boundary diagnostics verified")
     true
 
+fn jup_d2_private_sources:
+    let sid = runtime_getpid() as i64
+    var dbg = jupyter_dbg_new(sid, 8)
+    var other = jupyter_dbg_new(sid, 8)
+    let dir = with_str_clone_ref(dbg.mirror_dir)
+    let other_dir = with_str_clone_ref(other.mirror_dir)
+    let source = "let café = 42\n"
+    var (registered, mirror) = jupyter_dbg_register_submission(dbg, 1, 1, 1, 1, source)
+    let (dump, path) = jupyter_dbg_dump_cell(registered, source)
+    dbg = dump
+    let dm = with_fs_file_mode(dir)
+    let mm = with_fs_file_mode(mirror)
+    let pm = with_fs_file_mode(path)
+    assert(dir.len() > 0 and mirror.len() > 0 and path.len() > 0)
+    assert(runtime_read_file(mirror) == source and runtime_read_file(path) == source)
+    jupyter_dbg_close(other)
+    let independent = runtime_file_exists(mirror) != 0
+    if independent: assert(runtime_remove_tree(dir) == 0)
+    var (missing, failed) = jupyter_dbg_dump_cell(dbg, "missing")
+    jupyter_dbg_close(missing)
+    print(f"DBG-003: directory={dm & 0o777} mirror={mm & 0o777} dump={pm & 0o777} independent={independent} write_failure={failed.len() == 0}")
+    if runtime_sysinfo_os() != "Windows":
+        assert((dm & 0o777) == 0o700 and (mm & 0o777) == 0o600 and (pm & 0o777) == 0o600)
+    assert(dir != other_dir and independent and failed.len() == 0)
+
 fn jupyter_gate_d2_cli_main() -> bool:
+    jup_d2_private_sources()
     if not jup_d2_run_for_opt(1): return false
     if not jup_d2_run_for_opt(2): return false
     true

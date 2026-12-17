@@ -531,6 +531,10 @@ fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, co
     if debug_cell:
         let (dbg_d, dpath) = jupyter_dbg_dump_cell(k.dbg, code)
         k.dbg = dbg_d
+        if dpath.len() == 0:
+            k.stdin_expected = false
+            session_clock_reset(0)
+            return -2
         g_jup_dbg_active_path = with_str_clone_ref(dpath)
     session_clear_pending_interrupt()
     g_jup_exec_kernel_ptr = (&raw mut k) as i64
@@ -841,12 +845,13 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     if stop_on_error: k.shell.mark_backlog()
                     let seq = k.msg_seq
                     k.msg_seq += 1
-                    let failure = "{\"status\":\"error\",\"ename\":\"KernelError\",\"evalue\":\"could not start Control service\",\"traceback\":[]," ++ f"\"execution_count\":{k.engine.execution_count}}}"
+                    let why = if io_watcher == -2: "could not write private source mirror" else: "could not start Control service"
+                    let failure = "{\"status\":\"error\",\"ename\":\"KernelError\",\"evalue\":" ++ jup_json_quote(why) ++ f",\"traceback\":[],\"execution_count\":{k.engine.execution_count}}}"
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", failure)
                     k = jup_pub_status(k, parent_str, "idle")
                     return (k, handled)
                 let first_event = k.dbg.next_event_id
-                let (eng2, res) = session_engine_submit(k.engine, code, store_history)
+                var (eng2, res) = session_engine_submit(k.engine, code, store_history)
                 session_set_dbg_poll_hook(0, 0)
                 k.engine = eng2
                 if store_history:
@@ -857,6 +862,11 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 if res.ok:
                     let unit_id = k.engine.last_unit_id
                     var (dbg_r, mpath) = jupyter_dbg_register_submission(k.dbg, res.submission_id, res.exec_count, unit_id, k.engine.revision, code)
+                    if mpath.len() == 0:
+                        res.ok = false
+                        res.error_kind = "KernelError"
+                        res.error_message = "cell executed but could not save private source mirror"
+                        mpath = with_str_clone_ref(g_jup_dbg_active_path)
                     var event_index = dbg_r.events.len()
                     while event_index > 0:
                         event_index -= 1

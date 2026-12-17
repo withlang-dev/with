@@ -7299,6 +7299,11 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         with_eprint("error: repl session init failed: " ++ created.1)
         return 1
     var dbg = jupyter_dbg_new(eng.session_id, 1024)
+    if dbg.mirror_dir.len() == 0:
+        with_eprint("cannot create private REPL source directory")
+        let issue = session_engine_dispose(eng)
+        if issue.len() > 0: with_eprint(issue)
+        return 1
     with_write("With REPL\n")
     print_repl_help()
     var pending_line = ""
@@ -7421,6 +7426,12 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         let res = submitted.1
         if res.ok:
             var (dbg_r, mp) = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, 0, eng.revision, entry)
+            if mp.len() == 0:
+                with_eprint("entry executed but could not save private source mirror")
+                jupyter_dbg_close(dbg_r)
+                let issue = session_engine_dispose(eng)
+                if issue.len() > 0: with_eprint(issue)
+                return 1
             let (dbg_e, _eid) = jupyter_dbg_record_event(dbg_r, res.submission_id, 0, eng.revision, mp, 1, entry.trim(), 0, "", jupyter_dbg_snapshot_slots(eng))
             dbg = dbg_e
         if res.stderr_output.len() > 0:
