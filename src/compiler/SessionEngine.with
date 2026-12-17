@@ -2497,16 +2497,21 @@ fn sess_infer_slot_type_with_sema(eng: &SessionEngine, parsed: &ParsedSubmission
 // Compiles `src_path` in-process with WITH_SESSION_UNWIND=1, materializes it in
 // an OrcSession, executes under live FD 1/2 capture, and returns
 // (ran_in_orc, rc, stdout_cap, stderr_cap, err).
-fn session_engine_run_behavior_test_in_orc(mut comp: Compilation, src_path: &str, synthetic_source: &str, opt_level: i32, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv0: &str) -> (bool, i32, str, str, str, bool):
+fn session_engine_run_behavior_test_in_orc(mut comp: Compilation, src_path: &str, synthetic_source: &str, opt_level: i32, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv0: &str, work_dir: &str) -> (bool, i32, str, str, str, bool):
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0:
         return (false, -1, "", "", created.1, false)
     session = session_register_approved_rt_symbols(session)
-    let work_dir = runtime_temp_dir() ++ f"/d285_orc_agree_{runtime_getpid()}_{with_clock_nanos()}"
-    if runtime_mkdir_p(work_dir) != 0:
+    if wl_search_symbol("with_session_set_fault_fd") == 0:
         let _d = orc_session_dispose(session)
-        return (false, -1, "", "", "mkdir failed", false)
+        return (false, -1, "", "", "missing runtime guest termination channel", false)
+    let marker = with_str_to_cstr_ref(work_dir ++ "/terminal")
+    let fd = with_libc_open(marker as *const c_char, 1 | 0x200 | 0x400, 0o600)
+    with_free(marker as *mut c_void)
+    if fd < 0:
+        let _d = orc_session_dispose(session)
+        return (false, -1, "", "", "could not open guest termination channel", false)
     var exec_ctx = session_exec_context_new(99, 1, 1)
     let compiler = with_self_exe()
     exec_ctx.guest_argv0 = with_str_clone_ref(argv0)
@@ -2514,17 +2519,20 @@ fn session_engine_run_behavior_test_in_orc(mut comp: Compilation, src_path: &str
     var args: [2]i64 = [arg as i64, 0]
     let argv_addr = (&raw mut args) as i64
     var status: i32 = 0
+    g_guest_fault_fd = fd
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         session, compiler, work_dir, "orc_agree", synthetic_source, opt_level,
         (&raw mut exec_ctx) as i64, exec_ctx.root_cookie,
         [], [], [], [], comp, src_path, include_paths, defines, link_libs, argv_addr, (&raw mut status) as i64
     )
+    g_guest_fault_fd = -1
+    let closed = with_libc_close(fd)
     with_free(arg as *mut c_void)
     session = mat.session
     let cap_out = runtime_read_file(work_dir ++ "/orc_agree.stdout.cap")
     let cap_err = runtime_read_file(work_dir ++ "/orc_agree.stderr.cap")
-    let _rm = runtime_remove_tree(work_dir)
     let dispose_error = orc_session_dispose(session)
+    if closed != 0: return (false, -1, "", "", "guest termination channel close failed", false)
     if not mat.ok:
         return (false, -1, "", "", mat.err ++ dispose_error, false)
     if dispose_error.len() > 0:

@@ -5815,7 +5815,16 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
         build_action_clear_worker_env_for_children()
         build_test_clear_worker_env_for_children()
         let argv0 = cli_value_or_prefix(with_arg_count(), "--test-argv0", "--test-argv0=")
-        let run = session_engine_run_behavior_test_in_orc(comp, target, synthetic_source, effective_opt_level, include_paths, defines, link_libs, argv0)
+        let ticket = with_getenv_str("WITH_TEST_ORC_GUEST")
+        runtime_setenv("WITH_TEST_ORC_GUEST", "")
+        let parts = ticket.split("-")
+        let supervisor: i32 = parts[0].parse() ?? 0
+        let nonce: i64 = if parts.len() == 2: parts[1].parse() ?? 0 else: 0
+        if supervisor <= 0 or nonce <= 0 or ticket != f"{supervisor}-{nonce}":
+            with_eprint("invalid ORC guest capture ticket")
+            return 1
+        let dir = runtime_temp_dir() ++ "/with_orc_guest_" ++ ticket
+        let run = session_engine_run_behavior_test_in_orc(comp, target, synthetic_source, effective_opt_level, include_paths, defines, link_libs, argv0, dir)
         if not run.0:
             emit_test_stage_error("ORC execution failed: " ++ run.4, target, "orc-agreement", filter)
             return 1
@@ -6114,7 +6123,47 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
     test_pool_prewarm_caches(root, lane, compiler, eligible)
     build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
 
+// A guard-page fault terminates the guest process. Keep the verdict
+// writer alive in the supervising --orc-case worker, which owns the
+// capture files. Its child can only compile and run the selected JIT case.
+fn test_orc_case_supervisor(argc: i32) -> i32:
+    let ticket = f"{with_getpid()}-{with_clock_nanos()}"
+    let dir = runtime_temp_dir() ++ "/with_orc_guest_" ++ ticket
+    if with_fs_mkdir(dir) != 0:
+        with_eprint("could not reserve ORC guest capture directory")
+        return 1
+    defer: with_fs_remove_tree(dir)
+    var argv = build_graph_argv_append("", test_running_compiler_path())
+    for i in 1..argc:
+        argv = build_graph_argv_append(argv, with_arg_at(i))
+    runtime_setenv("WITH_TEST_ORC_GUEST", ticket)
+    let rc = with_exec_argv_capture(argv, dir ++ "/result", dir ++ "/errors", TEST_HANG_GUARD_MS)
+    runtime_setenv("WITH_TEST_ORC_GUEST", "")
+    let result = with_fs_read_file(dir ++ "/result")
+    let errors = with_fs_read_file(dir ++ "/errors")
+    if errors.len() > 0: with_ewrite(errors)
+    let marker = with_fs_read_file(dir ++ "/terminal")
+    if rc == 0:
+        if marker.len() != 0:
+            with_eprint("unexpected terminal record from completed ORC guest")
+            return 1
+        with_write(result)
+        return 0
+    let out_path = dir ++ "/orc_agree.stdout.cap"
+    let err_path = dir ++ "/orc_agree.stderr.cap"
+    if result.len() == 0 and with_fs_file_exists(out_path) != 0 and with_fs_file_exists(err_path) != 0:
+        let stderr = with_fs_read_file(err_path)
+        let kind = test_guest_terminal_kind(rc, marker, stderr)
+        if kind.len() > 0:
+            let stdout = with_fs_read_file(out_path)
+            with_write(f"WITH-CASE-1 {kind} {rc} {stdout.len()} {stderr.len()}\n" ++ stdout ++ stderr)
+            return 0
+    with_eprint(f"ORC guest process exited {rc} without a complete result")
+    if rc == 124: 124 else: 1
+
 fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool) -> i32:
+    if cli_has_flag(argc, "--orc-case") and with_getenv_str("WITH_TEST_ORC_GUEST").len() == 0:
+        return test_orc_case_supervisor(argc)
     let verbose = cli_test_verbose(argc)
     var quiet = cli_test_quiet(argc)
     if verbose:

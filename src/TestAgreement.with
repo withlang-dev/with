@@ -16,6 +16,15 @@ fn test_worker_failure(worker: &TestRunResult, engine: &str = "evaluator") -> st
 fn test_has_panic(result: &TestRunResult) -> bool:
     result.rc == 134 and (result.stderr.contains("panic at ") or result.stderr.contains("panic: "))
 
+// A signal, a crash, or a diagnostic without the corresponding runtime
+// event never certifies guest execution. The worker must still succeed.
+fn test_guest_terminal_kind(rc: i32, record: &str, stderr: &str) -> str:
+    if rc != 134: return ""
+    if record == "G" and stderr.ends_with("fatal: fiber stack overflow (pulled generator)\n"): return "exit"
+    if record == "F" and stderr.contains("fatal: fiber stack overflow (fiber #") and stderr.ends_with(")\n"): return "exit"
+    if record == "T" and (stderr.contains("panic at ") or stderr.contains("panic: ")): return "panic"
+    ""
+
 fn test_first_difference(native: &TestRunResult, observed: &TestRunResult, kind: &str, native_ok: bool, eval_ok: bool, variable_stdout: bool, variable_stderr: bool) -> str:
     if native.rc == 124: return "native timeout"
     if not native_ok or not eval_ok: return f"contract failed (native ok={native_ok}, evaluator ok={eval_ok})"

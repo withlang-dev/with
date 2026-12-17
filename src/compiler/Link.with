@@ -518,7 +518,7 @@ fn link_stage_file_prefix_map_root() -> str:
 // Late-bound runtime entries introduced after the bootstrap seed. Keep the
 // symbols alive in the compiler even when its only caller is a JIT object.
 fn link_session_runtime_exports() -> List[str]:
-    ["with_session_set_panic_hook", "with_session_set_root_cookie", "with_session_guest_trace", "with_net_poll", "with_net_classify_error", "with_net_set_nonblocking", "with_net_tcp_listen_loopback"]
+    ["with_session_set_panic_hook", "with_session_set_root_cookie", "with_session_guest_trace", "with_session_set_fault_fd", "with_net_poll", "with_net_classify_error", "with_net_set_nonblocking", "with_net_tcp_listen_loopback"]
 
 fn link_stage_make_darwin_llvm_link_command(llvm_ld: &str, obj_path: &str, bin_path: &str, extras: &List[str], link_libs: &List[str], link_args: &List[str]) -> LinkStageCommand:
     let args: List[str] = []

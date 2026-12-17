@@ -1073,20 +1073,40 @@ var g_orc_cell_interrupt_at: i32 = 0
 fn session_orc_trace_cb(digit: i64):
     g_orc_cell_trace = g_orc_cell_trace * 10 + digit
 
+fn session_panic_text(msg: &str, file: &str, line: i32) -> str:
+    if file.len() == 0: "panic: " ++ msg else if line > 0: f"panic at {file}:{line}: {msg}" else: f"panic at {file}: {msg}"
+
 fn session_store_panic(ctx_addr: i64, msg: &str, file: &str, line: i32):
-    let payload = if file.len() == 0: "panic: " ++ msg else if line > 0: f"panic at {file}:{line}: {msg}" else: f"panic at {file}: {msg}"
+    let payload = session_panic_text(msg, file, line)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         (*ctx).panic_payload = payload
     session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
 
+// Like a native executable, a standalone guest terminates on an uncaught
+// panic on an OS thread. Never raise into a different thread's root or
+// mutate its exception state. Fibers have their own join protocol.
+var g_guest_fault_fd: i32 = -1
+var g_guest_main_thread: i64 = 0
+
+fn session_guest_thread_panic(msg: &str, file: &str, line: i32):
+    if g_guest_fault_fd < 0 or g_guest_main_thread == 0 or g_active_session_ctx == 0: return
+    if rt_thread_id() == g_guest_main_thread or with_fiber_in_fiber() != 0: return
+    with_eprint(session_panic_text(msg, file, line))
+    let event: u8 = 'T'
+    let _written = with_libc_write(g_guest_fault_fd, &raw const event, 1)
+    session_os_exit(134)
+
 fn session_orc_panic_ref_cb(msg: &str, file: &str, line: i32):
+    session_guest_thread_panic(msg, file, line)
     let ctx_addr = g_active_session_ctx
     session_claim_panic(ctx_addr)
     session_store_panic(ctx_addr, msg, file, line)
     session_raise_claimed_panic(ctx_addr)
 
 fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, file_size: i64, line: i32, joined: i32):
+    if g_guest_fault_fd >= 0 and joined == 0 and rt_thread_id() != g_guest_main_thread:
+        session_guest_thread_panic(with_str_from_bytes(msg, size), with_str_from_bytes(file, file_size), line)
     let ctx_addr = g_active_session_ctx
     session_claim_panic(ctx_addr)
     if joined != 0:
@@ -1149,8 +1169,14 @@ fn session_invoke_root(root_addr: u64) -> i32:
         let prev_hook = if hook != 0: set_hook(cb as i64) else: 0 as i64
         let entry: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
         let guest_trace: extern "C" fn(i32) -> Unit = *(&trace as *const u64 as *const extern "C" fn(i32) -> Unit)
+        let setter = if session_guest_arg_count() != 0: wl_search_symbol("with_session_set_fault_fd") else: 0 as u64
+        let arm: extern "C" fn(i32) -> i32 = *(&setter as *const u64 as *const extern "C" fn(i32) -> i32)
+        let previous_fd = if setter != 0: arm(g_guest_fault_fd) else: -1
+        if g_guest_fault_fd >= 0: g_guest_main_thread = rt_thread_id()
         if trace != 0: guest_trace(1)
         let caught = entry(g_active_session_ctx)
+        if setter != 0: let _old = arm(previous_fd)
+        g_guest_main_thread = 0
         if trace != 0: guest_trace(0)
         if hook != 0: set_hook(prev_hook)
         if cookie != 0: set_cookie(prev_cookie)
