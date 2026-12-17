@@ -54,17 +54,11 @@ type JupSlotSnap {
     storage_addr: i64,
 }
 
-type JupFrameSite {
-    dispatch: i32,
-    unit: i64,
-    line: i32,
-}
-
 type JupRecordedEvent {
     completed: bool,
     recorded_ms: i64,
     retained_bytes: i64,
-    frames: List[JupFrameSite],
+    frames: List[SessionFrameSite],
     frame_unit: i64,
     caller_line: i32,
     event_id: i64,
@@ -317,8 +311,8 @@ fn jupyter_dbg_has_breakpoint(dbg: &JupyterDebugger, source_path: &str, line: i3
     false
 
 fn jupyter_dbg_frame_path(dbg: &JupyterDebugger, depth: i32, fallback: &str) -> str:
-    if depth > 0 and depth <= 64:
-        let uid = g_sess_dbg_stack_units[depth - 1]
+    if depth > 0 and depth <= g_sess_dbg_sites.len():
+        let uid = g_sess_dbg_sites[depth - 1].unit
         for source in &dbg.sources:
             if uid <= 0 or source.unit_id != uid: continue
             for (i, hash) in dbg.dumped_hashes.enumerate():
@@ -368,31 +362,24 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
             moved_line: if moving: g_sess_slot_lines[slot.slot_id] else: slot.moved_line,
             storage_addr: slot.storage_addr,
         })
-    // DBG-006 / DBG-007: include active in-function scalar/bool/str/opaque locals from current frame
-    let lcount = session_dbg_local_count()
-    var li: i32 = 0
-    while li < lcount:
-        let lname = session_dbg_local_name(li)
-        if lname.len() > 0:
-            let lkind = session_dbg_local_kind(li)
-            let is_sc = lkind == 1 or lkind == 2 or lkind == 5 or lkind == 6
-            let lsv = if lkind == 3 or lkind == 4: session_dbg_local_str_val(li) else: ""
-            let lty = if lkind == 2: "bool" else if lkind == 3: "str" else if lkind == 4: "local" else if lkind == 5: "i32" else if lkind == 6: "isize" else: "i64"
-            snaps.push(JupSlotSnap {
-                depth: g_sess_dbg_local_depth[li],
-                name: lname,
-                type_str: lty,
-                state: 1,
-                generation: 1,
-                has_scalar: is_sc,
-                scalar_i64: if is_sc: session_dbg_local_val(li) else: 0,
-                str_val: lsv,
-                origin_submission_id: 0,
-                moved_submission_id: 0,
-                moved_line: 0,
-                storage_addr: 0,
-            })
-        li = li + 1
+    for local in &g_sess_dbg_locals:
+        let kind = local.kind
+        let scalar = kind == 1 or kind == 2 or kind == 5 or kind == 6
+        let ty = if kind == 2: "bool" else if kind == 3: "str" else if kind == 4: "local" else if kind == 5: "i32" else if kind == 6: "isize" else: "i64"
+        snaps.push(JupSlotSnap {
+            depth: local.depth,
+            name: with_str_clone_ref(local.name),
+            type_str: ty,
+            state: 1,
+            generation: 1,
+            has_scalar: scalar,
+            scalar_i64: local.number,
+            str_val: with_str_clone_ref(local.text),
+            origin_submission_id: 0,
+            moved_submission_id: 0,
+            moved_line: 0,
+            storage_addr: 0,
+        })
     snaps
 
 fn jup_dbg_clone_snaps(snaps: &List[JupSlotSnap]) -> List[JupSlotSnap]:
@@ -426,17 +413,17 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     var charge = sizeof[JupRecordedEvent]() as i64 + path_bytes + stmt_text.len() + effect_summary.len()
     for sn in &slots:
         charge += sizeof[JupSlotSnap]() as i64 + sn.name.len() + sn.type_str.len() + sn.str_val.len()
-    let frames = List[JupFrameSite].new()
-    if call_depth > 0 and call_depth <= 64:
+    let frames = List[SessionFrameSite].new()
+    if call_depth > 0 and call_depth <= g_sess_dbg_sites.len():
         for d in 0..call_depth:
-            frames.push(JupFrameSite { dispatch: g_sess_dbg_stack_fns[d], unit: g_sess_dbg_stack_units[d], line: g_sess_dbg_stack_lines[d] })
-            charge += sizeof[JupFrameSite]() as i64
+            frames.push(g_sess_dbg_sites[d])
+            charge += sizeof[SessionFrameSite]() as i64
     let ev = JupRecordedEvent {
         completed,
         recorded_ms: now,
         retained_bytes: charge,
         frames,
-        frame_unit: if call_depth > 0 and call_depth <= 64: g_sess_dbg_stack_units[call_depth - 1] else: 0,
+        frame_unit: if call_depth > 0 and call_depth <= g_sess_dbg_sites.len(): g_sess_dbg_sites[call_depth - 1].unit else: 0,
         caller_line: if call_depth > 0: g_sess_dbg_caller_line else: 0,
         event_id: eid,
         parent_event_id: parent,
@@ -612,7 +599,6 @@ fn jup_dbg_restore_field(mut frame: SessionResumeFrame, depth: i32, slots: &List
     for sn in slots:
         if sn.depth != depth or sn.storage_addr != 0 or sn.name != path: continue
         if sn.state != 1 or sn.type_str != ty or (not sn.has_scalar and ty != "str"): return false
-        if ty == "str" and sn.str_val.len() >= 63: return false
         frame.names.push(with_str_clone_ref(sn.name))
         frame.numbers.push(sn.scalar_i64)
         frame.text.push(with_str_clone_ref(sn.str_val))
@@ -652,8 +638,8 @@ fn jup_dbg_resume_visit(ctx: i64, tick: i64):
         let live = g_session_debug_engine as *const SessionEngine
         let snaps = jupyter_dbg_snapshot_slots(*live)
         var path = (*trace).path ++ ""
-        if depth > 0 and depth <= 64:
-            let (found, _, mapped, _) = jupyter_dbg_resolve_unit(*dbg, g_sess_dbg_stack_units[depth - 1])
+        if depth > 0 and depth <= g_sess_dbg_sites.len():
+            let (found, _, mapped, _) = jupyter_dbg_resolve_unit(*dbg, g_sess_dbg_sites[depth - 1].unit)
             if found: path = mapped
         jupyter_dbg_record_event(*dbg, (*trace).submission, (*trace).unit, (*trace).version, path, line, f"line {line}", depth, "", snaps)
 
@@ -821,25 +807,87 @@ fn jup_dbg_snap_value_str(sn: &JupSlotSnap) -> str:
         return with_str_clone_ref(sn.str_val)
     f"<{sn.type_str} (opaque)>"
 
-fn jupyter_dbg_variables_json(dbg: &JupyterDebugger, eng: &SessionEngine) -> str:
+fn jupyter_dbg_variables_json(dbg: &JupyterDebugger, eng: &SessionEngine, depth: i32 = -1) -> str:
     var snaps = List[JupSlotSnap].new()
     if dbg.mode == "History" and dbg.selected_event_id > 0:
         let idx = jup_dbg_find_event_idx(dbg, dbg.selected_event_id)
         if idx >= 0:
             snaps = jup_dbg_clone_snaps(dbg.events[idx].slots)
         else:
-            snaps = jupyter_dbg_snapshot_slots(eng)
+            return "[]"
     else:
         snaps = jupyter_dbg_snapshot_slots(eng)
 
     var out = "["
     var first = true
     for sn in &snaps:
+        if depth >= 0 and sn.depth != depth: continue
         if not first: out = out ++ ","
         first = false
         let val_str = jup_dbg_snap_value_str(sn)
         out = out ++ "{\"name\":" ++ jup_json_quote(sn.name) ++ ",\"value\":" ++ jup_json_quote(val_str) ++ ",\"type\":" ++ jup_json_quote(sn.type_str) ++ ",\"variablesReference\":0}"
     out ++ "]"
+
+// Live and historical inspection use the same frame numbering. A
+// variables reference belongs to one activation, even when its parent
+// has a binding with exactly the same name.
+fn jup_dbg_inspection(dbg: &JupyterDebugger, eng: &SessionEngine, req: i64, command: &str, args: &JupJsonObj, parked: bool, active_path: &str) -> str:
+    let prefix = "{\"type\":\"response\"," ++ f"\"request_seq\":{req},\"command\":" ++ jup_json_quote(command)
+    let err = prefix ++ ",\"success\":false,\"message\":"
+    let ok = prefix ++ ",\"success\":true,\"body\":"
+    let history = dbg.mode == "History"
+    let idx = if history or not parked: jup_dbg_find_event_idx(dbg, dbg.selected_event_id) else: -1
+    if history and idx < 0:
+        return err ++ "\"ExpiredCheckpoint: selected event is unavailable\"}"
+    let recorded = idx >= 0
+    let depth = if recorded: dbg.events[idx].frames.len() else: g_sess_dbg_sites.len()
+    let total = depth + 1
+    if recorded and dbg.events[idx].call_depth != depth:
+        return err ++ "\"BoundaryError: incomplete stack at the selected event\"}"
+    if command == "variables" or command == "scopes":
+        let key = if command == "variables": "variablesReference" else: "frameId"
+        let (valid, id) = jup_obj_get_i64(args, key)
+        if not valid or id < 1 or id > total:
+            return err ++ jup_json_quote("unknown " ++ key) ++ "}"
+        if command == "variables":
+            let values = jupyter_dbg_variables_json(dbg, eng, (total - id) as i32)
+            return ok ++ "{\"variables\":" ++ values ++ "}}"
+        var scopes = f"{{\"name\":\"Locals\",\"variablesReference\":{id},\"expensive\":false}}"
+        if id < total: scopes ++= f",{{\"name\":\"Session\",\"variablesReference\":{total},\"expensive\":false}}"
+        return ok ++ "{\"scopes\":[" ++ scopes ++ "]}}"
+    var line = g_sess_dbg_caller_line
+    var path = active_path ++ ""
+    var name = "cell_main"
+    if recorded:
+        let ev = &dbg.events[idx]
+        line = if depth > 0: ev.caller_line else: ev.line
+        name = f"cell#{ev.submission_id} ({dbg.mode} #{ev.event_id})"
+        if ev.unit_id > 0:
+            let (found, _, original, _) = jupyter_dbg_resolve_unit(dbg, ev.unit_id)
+            if found: path = original
+        if path.len() == 0: path = ev.source_path ++ ""
+    let frames = List[str].new()
+    var cursor = depth
+    while cursor > 0:
+        cursor -= 1
+        let site = if recorded: dbg.events[idx].frames[cursor] else: g_sess_dbg_sites[cursor]
+        var label = f"fn#{site.dispatch}"
+        for f in &eng.functions:
+            if f.unit_id == site.unit and f.dispatch_id == site.dispatch:
+                label = f.name ++ ""
+                break
+        var location = path ++ ""
+        if recorded:
+            let (found, _, mapped, _) = jupyter_dbg_resolve_unit(dbg, site.unit)
+            if found: location = mapped
+        else:
+            location = jupyter_dbg_frame_path(dbg, (cursor + 1) as i32, active_path)
+        frames.push(jup_dbg_frame_json(depth - cursor, label, location, site.line))
+    frames.push(jup_dbg_frame_json(total, name, path, if line > 0: line else: 1))
+    return ok ++ "{\"stackFrames\":[" ++ frames.join(",") ++ f"],\"totalFrames\":{total}}}}}"
+
+fn jup_dbg_frame_json(id: i64, name: &str, path: &str, line: i32) -> str:
+    f"{{\"id\":{id},\"name\":" ++ jup_json_quote(name) ++ ",\"source\":{\"path\":" ++ jup_json_quote(path) ++ f"}},\"line\":{line},\"column\":1}}"
 
 fn jupyter_dbg_timeline_text(dbg: &JupyterDebugger) -> str:
     var out = f"mode: {dbg.mode}, branch: {dbg.active_branch_id}, selected: #{dbg.selected_event_id}, live: #{dbg.live_event_id}, retained: {dbg.events.len()}\n"
@@ -969,27 +1017,8 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
         let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"threads\",\"body\":{{\"threads\":[{{\"id\":1,\"name\":\"main\"}}]}}}"
         return (reply, "")
 
-    if command == "stackTrace":
-        var line: i32 = 1
-        var spath = ""
-        var frame_name = "session"
-        let idx = jup_dbg_find_event_idx(dbg, dbg.selected_event_id)
-        if idx >= 0:
-            line = dbg.events[idx].line
-            spath = with_str_clone_ref(dbg.events[idx].source_path)
-            frame_name = f"cell#{dbg.events[idx].submission_id} ({dbg.mode} #{dbg.events[idx].event_id})"
-        let frames = f"[{{\"id\":1,\"name\":" ++ jup_json_quote(frame_name) ++ ",\"source\":{\"path\":" ++ jup_json_quote(spath) ++ f"}},\"line\":{line},\"column\":1}}]"
-        let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"stackTrace\",\"body\":{{\"stackFrames\":" ++ frames ++ ",\"totalFrames\":1}}"
-        return (reply, "")
-
-    if command == "scopes":
-        let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"scopes\",\"body\":{{\"scopes\":[{{\"name\":\"Locals\",\"variablesReference\":1,\"expensive\":false}}]}}}"
-        return (reply, "")
-
-    if command == "variables":
-        let vars_json = jupyter_dbg_variables_json(dbg, eng)
-        let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"variables\",\"body\":{{\"variables\":" ++ vars_json ++ "}}"
-        return (reply, "")
+    if command == "stackTrace" or command == "scopes" or command == "variables":
+        return (jup_dbg_inspection(dbg, eng, req_seq, command, args, false, ""), "")
 
     if command == "stepBack":
         let (ok_sb, new_eid, err_sb) = jupyter_dbg_step_back(dbg)

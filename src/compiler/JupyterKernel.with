@@ -369,33 +369,10 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                             let live = g_session_debug_engine as *const SessionEngine
                             if dcmd == "threads":
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"threads\",\"body\":{{\"threads\":[{{\"id\":1,\"name\":\"main\"}}]}}}"
-                            else if dcmd == "scopes":
-                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"scopes\",\"body\":{{\"scopes\":[{{\"name\":\"Locals\",\"variablesReference\":1,\"expensive\":false}}]}}}"
-                            else if dcmd == "variables":
-                                let vars = jupyter_dbg_variables_json((*kptr).dbg, *live)
-                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"variables\",\"body\":{{\"variables\":" ++ vars ++ "}}"
-                            else if dcmd == "stackTrace":
-                                let spath = if g_jup_dbg_active_path.len() > 0: with_str_clone_ref(g_jup_dbg_active_path) else: "<cell>"
-                                var frames = "["
-                                var fcount: i32 = 0
-                                var fd = g_sess_dbg_depth - 1
-                                while fd >= 0 and fd < 64:
-                                    let did = g_sess_dbg_stack_fns[fd]
-                                    let fln = g_sess_dbg_stack_lines[fd]
-                                    let frame_path = jupyter_dbg_frame_path((*kptr).dbg, fd + 1, spath)
-                                    var fn_label = f"fn#{did}"
-                                    for ef in &(*live).functions:
-                                        if ef.active and (ef.dispatch_id as i32) == did:
-                                            fn_label = with_str_clone_ref(ef.name)
-                                    if fcount > 0: frames = frames ++ ","
-                                    fcount = fcount + 1
-                                    frames = frames ++ f"{{\"id\":{fcount},\"name\":" ++ jup_json_quote(fn_label) ++ ",\"source\":{\"path\":" ++ jup_json_quote(frame_path) ++ f"}},\"line\":{fln},\"column\":1}}"
-                                    fd = fd - 1
-                                if fcount > 0: frames = frames ++ ","
-                                fcount = fcount + 1
-                                let ln = g_jup_dbg_stop_line
-                                frames = frames ++ f"{{\"id\":{fcount},\"name\":\"cell_main\",\"source\":{{\"path\":" ++ jup_json_quote(spath) ++ f"}},\"line\":{ln},\"column\":1}}]"
-                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stackTrace\",\"body\":{{\"stackFrames\":" ++ frames ++ f",\"totalFrames\":{fcount}}}}}"
+                            else if dcmd == "stackTrace" or dcmd == "scopes" or dcmd == "variables":
+                                let (has_args, raw) = jup_obj_get_raw_obj(cmsg.content, "arguments")
+                                let args = if has_args: jup_parse_json_obj(raw) else: JupJsonObj { ok: true, entries: [], err: "" }
+                                dap_reply = jup_dbg_inspection((*kptr).dbg, *live, rseq, dcmd, args, true, g_jup_dbg_active_path)
                             else if dcmd == "stepBack":
                                 let (bok, beid, berr) = jupyter_dbg_step_back((*kptr).dbg)
                                 if bok:
@@ -536,7 +513,7 @@ fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, co
     g_jup_dbg_step_target_depth = 0
     g_jup_dbg_stop_line = 1
     g_jup_dbg_last_tick = 0
-    g_sess_dbg_depth = 0
+    session_clear_debug_frames()
     if debug_cell:
         let dpath = jupyter_dbg_dump_cell(k.dbg, code)
         if dpath.len() == 0:

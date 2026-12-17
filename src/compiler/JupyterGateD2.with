@@ -840,12 +840,60 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
                 if field.depth == 2 and field.scalar_i64 == 6: correct_inner = true
             if correct_outer and correct_inner: inner = event.event_id
     assert(inner > 0 and jupyter_dbg_select_event(k.dbg, inner).0)
+    let snapshots = List[str].new()
+    for (q, action) in [
+        "\"stackTrace\",\"arguments\":{\"threadId\":1}",
+        "\"scopes\",\"arguments\":{\"frameId\":2}",
+        "\"variables\",\"arguments\":{\"variablesReference\":1}",
+        "\"variables\",\"arguments\":{\"variablesReference\":2}",
+        "\"variables\",\"arguments\":{\"variablesReference\":3}",
+        "\"variables\",\"arguments\":{\"variablesReference\":4}",
+    ].enumerate():
+        let req = "{\"type\":\"request\",\"seq\":" ++ f"{q + 90}" ++ ",\"command\":" ++ action ++ "}"
+        ctl.send_multipart(jup_d2_make_req("sd2", f"nested_dap{q}", "debug_request", req, key))
+        jup_d2_step(k, 3)
+        let (got, frames, _) = ctl.recv_multipart(1500)
+        let (valid, inspection, _) = jupyter_decode_wire(frames, key)
+        assert(got and valid and inspection.header.msg_type == "debug_reply")
+        snapshots.push(jzmtp_str_from_bytes(inspection.content_raw))
+    assert(snapshots[0].contains("\"totalFrames\":3") and snapshots[0].contains("\"name\":\"bump\"") and snapshots[0].contains("\"name\":\"wrap\""), snapshots[0])
+    assert(snapshots[1].contains("\"variablesReference\":2") and snapshots[1].contains("\"variablesReference\":3"), snapshots[1])
+    assert(snapshots[2].contains("\"value\":\"6\"") and not snapshots[2].contains("\"value\":\"13\""), snapshots[2])
+    assert(snapshots[3].contains("\"value\":\"13\"") and not snapshots[3].contains("\"value\":\"6\""), snapshots[3])
+    assert(snapshots[4].contains("\"name\":\"total\"") and not snapshots[4].contains("\"name\":\"acc\""), snapshots[4])
+    assert(snapshots[5].contains("\"success\":false") and snapshots[5].contains("variablesReference"), snapshots[5])
+    print(f"PASS DBG-006 (-O{opt_level}): signed stackTrace and scopes, three distinct recorded frames and invalid reference rejection")
     let (resumed_inner, inner_branch, issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
     assert(resumed_inner and inner_branch > next_branch, issue)
     let (checked, check) = session_engine_submit(k.engine, "assert(total == 114)\nassert(bump(2) == 8)\nassert(charges == 1)", false)
     k.engine = checked
     assert(check.ok, check.error_message)
     print(f"PASS TT-011 (-O{opt_level}): distinct nested locals, return through two callers, original leaf and exactly one argument effect")
+
+    // Keep complete names and bytes, including distinct locals whose
+    // names have the same long prefix. The restored result reads them.
+    let payload = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    let long_call = "total = measure(\"" ++ payload ++ "\")"
+    let wide = "fn measure(text: str) -> i64:\n    let subtotal_before_adjustment_from_first = 7\n    let subtotal_before_adjustment_from_second = 9\n    var i: i64 = 0\n    while i < 3:\n        i += 1\n    subtotal_before_adjustment_from_first + subtotal_before_adjustment_from_second + i + text.len()"
+    var wide_stop: i64 = 0
+    for (n, code) in [wide, long_call, "total = 0"].enumerate():
+        let request = "{\"code\":" ++ jup_json_quote(code) ++ ",\"store_history\":true}"
+        cli.send_multipart(jup_d2_make_req("sd2", f"wide{n}", "execute_request", request, key))
+        jup_d2_step(k, 3)
+        let (got, packet, _) = cli.recv_multipart(1000)
+        let (valid, reply, _) = jupyter_decode_wire(packet, key)
+        assert(got and valid and jup_obj_get_str(reply.content, "status").1 == "ok", jzmtp_str_from_bytes(reply.content_raw))
+        if n != 1: continue
+        for event in &k.dbg.events:
+            if event.submission_id != k.engine.next_submission_id - 1 or event.call_depth != 1 or event.line != 6: continue
+            for field in &event.slots:
+                if field.name == "text" and field.str_val == payload: wide_stop = event.event_id
+    assert(wide_stop > 0 and jupyter_dbg_select_event(k.dbg, wide_stop).0)
+    let (wide_ok, wide_branch, wide_issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(wide_ok and wide_branch > inner_branch, wide_issue)
+    assert(jupyter_inspect(k.engine, "total", 2, 0).1.contains("total: i64 = 119"))
+    assert(g_sess_dbg_locals.len() == 0 and g_sess_dbg_sites.len() == 0)
+    print(f"PASS TT-010/011 (-O{opt_level}): complete text and long names, returned 119 and released the active frame")
 
     cli.close()
     ctl.close()

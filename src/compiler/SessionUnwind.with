@@ -1428,6 +1428,7 @@ fn session_clock_expired() -> bool:
     start > 0 and (with_clock_nanos() - start) / 1000000 >= g_session_execution_ms
 
 fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
+    if fn_addr == 0: session_clear_debug_frames()
     g_sess_dbg_poll_fn = fn_addr
     g_sess_dbg_poll_ctx = ctx
 
@@ -1492,172 +1493,81 @@ fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
 
 var g_sess_dbg_depth: i32 = 0
 var g_sess_dbg_caller_line: i32 = 0
-var g_sess_dbg_stack_fns: [64]i32 = [0; 64]
-var g_sess_dbg_stack_units: [64]i64 = [0; 64]
-var g_sess_dbg_stack_lines: [64]i32 = [0; 64]
+type SessionFrameSite {
+    dispatch: i32,
+    unit: i64,
+    line: i32,
+}
 
-// Active in-function local scalar/bool/str/opaque slots (DBG-006, DBG-007, GATE-D-5)
-var g_sess_dbg_local_count: i32 = 0
-var g_sess_dbg_local_depth: [64]i32 = [0; 64]
-var g_sess_dbg_local_name_buf: [2048]u8 = [0u8; 2048]
-var g_sess_dbg_local_name_len: [64]i32 = [0; 64]
-var g_sess_dbg_local_kind: [64]i32 = [0; 64]
-var g_sess_dbg_local_val: [64]i64 = [0; 64]
-var g_sess_dbg_local_str_buf: [4096]u8 = [0u8; 4096]
-var g_sess_dbg_local_str_len: [64]i32 = [0; 64]
+type SessionDebugLocal {
+    depth: i32,
+    name: str,
+    kind: i32,
+    number: i64,
+    text: str,
+}
 
-fn session_rt_dbg_slot_name_eq(slot: i32, name: &str) -> bool:
-    let sl: i64 = g_sess_dbg_local_name_len[slot] as i64
-    let nl = if name.len() > 32: 32 else: name.len()
-    if sl != nl: return false
-    let base = slot * 32
-    var i: i64 = 0
-    while i < sl:
-        if g_sess_dbg_local_name_buf[base + (i as i32)] != name.byte_at(i): return false
-        i = i + 1
-    true
+var g_sess_dbg_sites = List[SessionFrameSite].with_capacity(0)
+var g_sess_dbg_locals = List[SessionDebugLocal].with_capacity(0)
+var g_sess_dbg_collecting = false
+
+fn session_clear_debug_frames():
+    g_sess_dbg_depth = 0
+    g_sess_dbg_collecting = false
+    g_sess_dbg_sites = []
+    g_sess_dbg_locals = []
+
+// The generated hooks enumerate the live bindings before each statement.
+// Replace the entire current scope, including an empty one. Parent frames
+// stay intact until the corresponding return. Clone text while it is
+// valid and charge its actual bytes when it enters the recording.
+fn session_rt_dbg_clear_scope():
+    while g_sess_dbg_locals.len() > 0:
+        if g_sess_dbg_locals[g_sess_dbg_locals.len() - 1].depth < g_sess_dbg_depth: break
+        let _prior = g_sess_dbg_locals.pop()
+
+fn session_rt_dbg_local(name: &str, kind: i32, number: i64, text: &str):
+    if g_sess_dbg_poll_fn == 0 or name.len() == 0: return
+    if not g_sess_dbg_collecting:
+        session_rt_dbg_clear_scope()
+        g_sess_dbg_collecting = true
+    g_sess_dbg_locals.push(SessionDebugLocal {
+        depth: g_sess_dbg_depth, name: with_str_clone_ref(name), kind,
+        number, text: with_str_clone_ref(text),
+    })
 
 fn session_rt_dbg_local_i64_cb(name: &str, kind: i32, val: i64):
-    if name.len() == 0: return
-    let d = g_sess_dbg_depth
-    var i: i32 = 0
-    while i < g_sess_dbg_local_count:
-        if g_sess_dbg_local_depth[i] == d and session_rt_dbg_slot_name_eq(i, name):
-            g_sess_dbg_local_kind[i] = kind
-            g_sess_dbg_local_val[i] = val
-            return
-        i = i + 1
-    if g_sess_dbg_local_count < 64:
-        let idx = g_sess_dbg_local_count
-        let nl = if name.len() > 32: 32 else: name.len()
-        let base = idx * 32
-        var bi: i64 = 0
-        while bi < nl:
-            g_sess_dbg_local_name_buf[base + (bi as i32)] = name.byte_at(bi) as u8
-            bi = bi + 1
-        g_sess_dbg_local_depth[idx] = d
-        g_sess_dbg_local_name_len[idx] = nl as i32
-        g_sess_dbg_local_kind[idx] = kind
-        g_sess_dbg_local_val[idx] = val
-        g_sess_dbg_local_str_len[idx] = 0
-        g_sess_dbg_local_count = idx + 1
+    session_rt_dbg_local(name, kind, val, "")
 
 fn session_rt_dbg_local_str_cb(name: &str, kind: i32, val: &str):
-    if name.len() == 0: return
-    let d = g_sess_dbg_depth
-    let vl = if val.len() > 64: 64 else: val.len()
-    var i: i32 = 0
-    while i < g_sess_dbg_local_count:
-        if g_sess_dbg_local_depth[i] == d and session_rt_dbg_slot_name_eq(i, name):
-            g_sess_dbg_local_kind[i] = kind
-            g_sess_dbg_local_str_len[i] = vl as i32
-            let sbase = i * 64
-            var vi: i64 = 0
-            while vi < vl:
-                g_sess_dbg_local_str_buf[sbase + (vi as i32)] = val.byte_at(vi) as u8
-                vi = vi + 1
-            return
-        i = i + 1
-    if g_sess_dbg_local_count < 64:
-        let idx = g_sess_dbg_local_count
-        let nl = if name.len() > 32: 32 else: name.len()
-        let base = idx * 32
-        var bi: i64 = 0
-        while bi < nl:
-            g_sess_dbg_local_name_buf[base + (bi as i32)] = name.byte_at(bi) as u8
-            bi = bi + 1
-        let sbase = idx * 64
-        var vi: i64 = 0
-        while vi < vl:
-            g_sess_dbg_local_str_buf[sbase + (vi as i32)] = val.byte_at(vi) as u8
-            vi = vi + 1
-        g_sess_dbg_local_depth[idx] = d
-        g_sess_dbg_local_name_len[idx] = nl as i32
-        g_sess_dbg_local_kind[idx] = kind
-        g_sess_dbg_local_val[idx] = 0
-        g_sess_dbg_local_str_len[idx] = vl as i32
-        g_sess_dbg_local_count = idx + 1
+    session_rt_dbg_local(name, kind, 0, val)
 
 fn session_rt_dbg_enter_cb(fn_id: i32, line: i32):
-    let d = g_sess_dbg_depth
-    if d >= 0 and d < 64:
-        g_sess_dbg_stack_fns[d] = fn_id
-        g_sess_dbg_stack_units[d] = if fn_id >= 0 and (fn_id as i64) < SESS_MAX_DISPATCH: g_sess_dispatch_units[fn_id] else: 0
-        g_sess_dbg_stack_lines[d] = line
-    g_sess_dbg_depth = d + 1
+    if g_sess_dbg_poll_fn != 0:
+        let unit = if fn_id >= 0 and (fn_id as i64) < SESS_MAX_DISPATCH: g_sess_dispatch_units[fn_id] else: 0
+        g_sess_dbg_sites.push(SessionFrameSite { dispatch: fn_id, unit, line })
+    g_sess_dbg_depth += 1
 
 fn session_rt_dbg_leave_cb():
-    let d = g_sess_dbg_depth
-    var keep: i32 = 0
-    var i: i32 = 0
-    while i < g_sess_dbg_local_count:
-        if g_sess_dbg_local_depth[i] < d:
-            if keep != i:
-                g_sess_dbg_local_depth[keep] = g_sess_dbg_local_depth[i]
-                let nl = g_sess_dbg_local_name_len[i]
-                g_sess_dbg_local_name_len[keep] = nl
-                let sb = i * 32
-                let db = keep * 32
-                var bi: i32 = 0
-                while bi < nl:
-                    g_sess_dbg_local_name_buf[db + bi] = g_sess_dbg_local_name_buf[sb + bi]
-                    bi = bi + 1
-                g_sess_dbg_local_kind[keep] = g_sess_dbg_local_kind[i]
-                g_sess_dbg_local_val[keep] = g_sess_dbg_local_val[i]
-                let sl = g_sess_dbg_local_str_len[i]
-                g_sess_dbg_local_str_len[keep] = sl
-                let ssb = i * 64
-                let dsb = keep * 64
-                var vi: i32 = 0
-                while vi < sl:
-                    g_sess_dbg_local_str_buf[dsb + vi] = g_sess_dbg_local_str_buf[ssb + vi]
-                    vi = vi + 1
-            keep = keep + 1
-        i = i + 1
-    g_sess_dbg_local_count = keep
-    if g_sess_dbg_depth > 0:
-        g_sess_dbg_depth = g_sess_dbg_depth - 1
-
-fn session_dbg_local_count() -> i32:
-    g_sess_dbg_local_count
-
-fn session_dbg_local_name(idx: i32) -> str:
-    if idx < 0 or idx >= g_sess_dbg_local_count: return ""
-    let nl = g_sess_dbg_local_name_len[idx]
-    if nl <= 0: return ""
-    let base = idx * 32
-    let p = (&raw const g_sess_dbg_local_name_buf[base]) as *const u8
-    with_str_from_bytes(p, nl as i64)
-
-fn session_dbg_local_kind(idx: i32) -> i32:
-    if idx < 0 or idx >= g_sess_dbg_local_count: return 0
-    g_sess_dbg_local_kind[idx]
-
-fn session_dbg_local_val(idx: i32) -> i64:
-    if idx < 0 or idx >= g_sess_dbg_local_count: return 0
-    g_sess_dbg_local_val[idx]
-
-fn session_dbg_local_str_val(idx: i32) -> str:
-    if idx < 0 or idx >= g_sess_dbg_local_count: return ""
-    let sl = g_sess_dbg_local_str_len[idx]
-    if sl <= 0: return ""
-    let base = idx * 64
-    let p = (&raw const g_sess_dbg_local_str_buf[base]) as *const u8
-    with_str_from_bytes(p, sl as i64)
+    if g_sess_dbg_poll_fn != 0:
+        session_rt_dbg_clear_scope()
+        let _caller = g_sess_dbg_sites.pop()
+    if g_sess_dbg_depth > 0: g_sess_dbg_depth -= 1
 
 fn session_rt_dbg_line_cb(line: i32):
     let d = g_sess_dbg_depth
     if d == 0: g_sess_dbg_caller_line = line
-    if g_sess_resume_frame != 0 and d > 0 and d <= 64:
+    if g_sess_resume_frame != 0 and d > 0 and d <= g_sess_dbg_sites.len():
         unsafe:
             let stack = g_sess_resume_frame as *mut SessionResumeStack
             if d <= (*stack).frames.len():
                 let frame = &raw mut (*stack).frames[d - 1]
-                if (*frame).entered and (*frame).dispatch == g_sess_dbg_stack_fns[d - 1] and (*frame).line == line:
+                if (*frame).entered and (*frame).dispatch == g_sess_dbg_sites[d - 1].dispatch and (*frame).line == line:
                     (*frame).reached = true
-    if d > 0 and d <= 64:
-        g_sess_dbg_stack_lines[d - 1] = line
     if g_sess_dbg_poll_fn != 0:
+        if d > 0 and d <= g_sess_dbg_sites.len(): g_sess_dbg_sites[d - 1].line = line
+        if not g_sess_dbg_collecting: session_rt_dbg_clear_scope()
+        g_sess_dbg_collecting = false
         unsafe:
             let f: extern "C" fn(i64, i64) -> Unit = *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
             f(g_sess_dbg_poll_ctx, -(line as i64))

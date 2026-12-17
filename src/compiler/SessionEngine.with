@@ -2108,10 +2108,13 @@ type SessionResumePoint {
 
 fn sess_resume_block(pool: &AstPool, intern: &InternPool, block: NodeId, src: &str, base: i32, nested: bool) -> List[SessionResumePoint]:
     let out = List[SessionResumePoint].new()
-    if pool.kind(block) != NodeKind.NK_BLOCK: return []
-    let count = pool.get_data1(block)
-    let start = pool.get_data0(block)
-    let result = pool.get_data2(block)
+    // parse_indented_block returns the expression itself for a one-line
+    // body. Visit it as the result of a block with no preceding statements.
+    if block == 0: return []
+    let grouped = pool.kind(block) == NodeKind.NK_BLOCK
+    let count = if grouped: pool.get_data1(block) else: 0
+    let start = if grouped: pool.get_data0(block) else: 0
+    let result = if grouped: pool.get_data2(block) else: block as i32
     for index in 0..(count + 1):
         if index == count and result == 0: break
         let stmt = (if index == count: result else: pool.get_extra(start + index)) as NodeId
@@ -2195,7 +2198,6 @@ fn sess_resume_points(pf: &ParsedTopFn, prefix: &str, impl_sym: &str, slots: &Li
             break
     if body == 0 or ast.kind(body) != NodeKind.NK_BLOCK: return []
     let result = List[SessionResumePoint].new()
-    var total = pf.param_names.len()
     for point in points:
         if point.local.len() == 0:
             result.push(point)
@@ -2224,10 +2226,7 @@ fn sess_resume_points(pf: &ParsedTopFn, prefix: &str, impl_sym: &str, slots: &Li
                 let code = sess_resume_kind(field_ty)
                 if code == 0: return []
                 fields.push(SessionResumeField { name: name ++ "", path: point.local ++ "." ++ name, ty: field_ty, kind: code })
-        total += fields.len()
-        if fields.len() == 0 or total > 64: return []
-        for field in &fields:
-            if field.path.len() > 32: return []
+        if fields.len() == 0: return []
         result.push(SessionResumePoint { call: point.call, line: point.line, end_line: point.end_line, kind: point.kind, local: point.local, ty, fields, value_start: point.value_start, value_end: point.value_end, terminal: point.terminal })
     result
 
