@@ -1,0 +1,7 @@
+//! expect-stdout: 42
+
+// Calling a function stored in a script binding observes that binding.
+fn increment(x: i64) -> i64: x + 1
+let saved = increment
+fn apply(x: i64) -> i64: saved(x)
+print(apply(41))

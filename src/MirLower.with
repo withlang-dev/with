@@ -1271,6 +1271,12 @@ impl MirBuilder:
         if base_local < 0 or base_local >= body.local_type_ids.len():
             return false
         let base_ty = body.local_type_ids[base_local] as i32
+        // The generated pointer locates a session local. Reading that
+        // binding is a typed copy, including its normal D111/D120 hold.
+        // The projection itself and explicit raw reads still take bits.
+        if sema.bind_session_places:
+            for (index, binding) in body.let_binding_places.enumerate():
+                if binding == place and sema.session_place_bindings.contains(body.let_binding_nodes[index]): return false
         base_ty > 0 and sema.get_type_kind(sema.resolve_alias(base_ty as TypeId)) == TypeKind.TY_PTR
 
     mut fn retain_consumed_copy(operand_id: i32):
@@ -7641,6 +7647,15 @@ impl MirBuilder:
         let mutable = flags % 2
         let is_discard_binding = name_sym != 0 and sema.sym_is_discard(sema_symbol_for_ast_symbol(name_sym))
         let bind_ty = binding_type(node)
+        // The session owns this storage across calls and cells. The same
+        // place participates in reads, stores, method receivers and captures.
+        // It must never acquire a second local drop obligation.
+        let frame_projection = sema.session_place_bindings.get(node) ?? 0
+        if frame_projection != 0:
+            let frame_place = lower_expr_place(frame_projection)
+            bind_alias_place(name_sym, frame_place, bind_ty)
+            body.note_let_binding(node, frame_place)
+            return
         if mutable == 0:
             // §2.4: a drop-body self-field let CONSUMES — never the alias
             // path (an alias left the field glue skipping a field nobody

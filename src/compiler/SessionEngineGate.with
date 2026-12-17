@@ -436,7 +436,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-6 (-O{opt_level}) old caller did not observe same-ABI replacement: trace={g_orc_cell_trace} (want 51)")
     // Unpin v1 -> must automatically reclaim! (GATE-E-2 / GATE-E-3)
-    let forwarded = session_engine_submit(eng, "assert(saved_compute(41) == 51)", true)
+    let forwarded = session_engine_submit(eng, "fn call_saved(n: i64) -> i64: saved_compute(n)\nassert(saved_compute(41) == 51)\nassert(call_saved(41) == 51)", true)
     eng = forwarded.0
     if not forwarded.1.ok:
         let _d = session_engine_dispose(eng)
@@ -699,6 +699,24 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not cleared.1.ok or eng.orc.units.len() != 0:
         session_engine_dispose(eng)
         return (false, f"GATE-E-3 (-O{opt_level}) released callback still retains code")
+    // The receiver and assignment target are the actual frame place, even
+    // inside loops and captured helper bodies. Read the writes in later cells.
+    let mutations = [
+        ("let many = List[i64].new()\nfor i in 0..7: many.push(i)\nmany.len()", "7"),
+        ("for j in 7..13:\n    many.push(j)\nassert(many[12] == 12)", ""),
+        ("var total: i64 = 2\nfor value in many: total+=value\ntotal", "80"),
+        ("total*=3\ntotal", "240"),
+        ("fn update_total(n: i64):\n    for j in 0..n: total+=j\nupdate_total(4)\ntotal", "246"),
+        ("type Point { x: i64, y: i64 }\nvar p = Point { x: 1, y: 2 }\np.x += 9\np.x", "10"),
+        ("assert(p.x == 10)\nlet old = p\np.y = 40\nassert(old.y == 2)\np.y", "40"),
+        ("let msg = \"α😀\"\nf\"{msg}: {total}\"", "α😀: 246"),
+    ]
+    for (i, mutation) in mutations.enumerate():
+        let (changed, answer) = session_engine_submit(eng, mutation.0, true)
+        eng = changed
+        if not answer.ok or answer.exec_result != mutation.1:
+            session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) frame mutation {i}, result={answer.exec_result}, expected={mutation.1}: {answer.error_message}")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)

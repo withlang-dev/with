@@ -61,6 +61,7 @@ let SESSION_STATE_POISONED: i32 = 4
 
 // Standard AGT-002 error kinds
 let SESS_ERR_NONE: str = ""
+let SESS_RESUME_DECL: str = "extern fn __with_sess_resume_value(dispatch: i32, name: &str, kind: i32) -> i64\n"
 let SESS_ERR_COMPILE: str = "CompileError"
 let SESS_ERR_LINK: str = "LinkError"
 let SESS_ERR_OWNERSHIP: str = "OwnershipError"
@@ -782,72 +783,14 @@ fn sess_check_type_redef_blockers(eng: &SessionEngine, type_name: &str) -> str:
         msg = msg ++ b
     msg
 
-// ── Rewrite helpers for session-frame slots & versioned dispatch ─────────────
-
-fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str:
-    // Replace bare references to live session-frame locals with
-    // `__sess_get_<id>()` / `__sess_take_<id>()` calls so every cell
-    // reads/writes the persistent slot (including inside f-string `{...}`!).
-    var out = ""
-    // Only splice at token boundaries. A byte in an untouched literal
-    // can be in the middle of a UTF-8 scalar.
-    var copied: isize = 0
-    var i: i64 = 0
-    var in_str = false
-    var in_fstr = false
-    var fstr_brace_depth: i32 = 0
-    while i < expr.len():
-        let ch = expr.byte_at(i) as i32
-        if in_str and in_fstr and fstr_brace_depth == 0 and ch == 123:
-            if i + 1 < expr.len() and expr.byte_at(i + 1) == 123:
-                i = i + 2
-                continue
-            fstr_brace_depth = 1
-            i = i + 1
-            continue
-        if in_str and in_fstr and fstr_brace_depth > 0:
-            if ch == 123:
-                fstr_brace_depth = fstr_brace_depth + 1
-                i = i + 1
-                continue
-            if ch == 125:
-                fstr_brace_depth = fstr_brace_depth - 1
-                i = i + 1
-                continue
-        if ch == 34 and (i == 0 or expr.byte_at(i - 1) != 92) and fstr_brace_depth == 0:
-            if not in_str:
-                in_str = true
-                in_fstr = i > 0 and expr.byte_at(i - 1) == 102 and (i == 1 or not sess_is_ident_char(expr.byte_at(i - 2) as i32))
-            else:
-                in_str = false
-                in_fstr = false
-            i = i + 1
-            continue
-        if (not in_str or fstr_brace_depth > 0) and ((ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95):
-            var j = i + 1
-            while j < expr.len() and sess_is_ident_char(expr.byte_at(j) as i32):
-                j = j + 1
-            let word = expr.slice(i, j)
-            let prev_is_dot = i > 0 and expr.byte_at(i - 1) == 46
-            let next_is_paren = j < expr.len() and expr.byte_at(j) == 40
-            let next_is_colon = j < expr.len() and expr.byte_at(j) == 58
-            if not prev_is_dot and not next_is_colon:
-                let si = sess_find_active_slot(slots, word)
-                if si >= 0 and slots[si].state == SESS_SLOT_LIVE and not slots[si].is_view and (not next_is_paren or slots[si].callable):
-                    out = out ++ expr.slice(copied, i)
-                    copied = j
-                    if slots[si].is_copy:
-                        out = out ++ f"__sess_get_{slots[si].slot_id}()"
-                    else:
-                        // Only a Sema move site can emit a take. A helper
-                        // observes the frame-owned resource under D184.
-                        out = out ++ f"(unsafe {{ &*(__with_sess_slot_addr({slots[si].slot_id}) as *const {slots[si].type_str}) }})"
-                    i = j
-                    continue
-            i = j
-            continue
-        i = i + 1
-    out ++ expr.slice(copied, expr.len())
+// Attach the lexical name to the frame place selected by the checker.
+// Offsets are private to this generated compilation. No source spelling
+// opts a user binding into non-owning storage.
+fn sess_place_decl(slot: &SessionSlot, base: i32, mut sites: List[i32]) -> str:
+    let mode = if slot.is_mut: "var" else: "let"
+    let check = f"    if unsafe {{ __with_sess_slot_get_state({slot.slot_id}) }} != 1: panic(\"uninitialized slot {slot.name}\")\n"
+    sites.push(base + check.len32() + 4)
+    check ++ f"    {mode} {slot.name}: {slot.type_str} = unsafe *(__with_sess_slot_addr({slot.slot_id}) as *mut {slot.type_str})\n"
 
 // ── Pin-counted unit synchronization (DEC-08, GATE-E-2, GATE-E-3) ────────────
 
@@ -1339,7 +1282,8 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             dispatch.push(target)
         helper_uses[i].dispatch_ids = dispatch
 
-    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids)
+    var referenced = List[i64].new()
+    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, referenced)
     if access_error.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ access_error
         eng.submissions.push(SessionSubmission {
@@ -1370,7 +1314,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     unit_src = unit_src ++ "extern fn __with_sess_dispatch_bind(dispatch_id: i64, addr: u64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_line(line: i32)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_enter(fn_id: i32, line: i32)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_resume_value(dispatch: i32, name: &str, kind: i32) -> i64\n"
+    unit_src = unit_src ++ SESS_RESUME_DECL
     unit_src = unit_src ++ "extern fn __with_sess_dbg_leave()\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
@@ -1403,12 +1347,6 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 if en == s.slot_id: already = true
             if not already:
                 emitted_slot_helpers.push(s.slot_id)
-                if s.is_copy:
-                    // Returning a raw dereference transfers the bits. A
-                    // borrowed parameter gives Sema a normal Copy edge,
-                    // including retain glue for a shared List or string.
-                    unit_src = unit_src ++ f"fn __sess_copy_{s.slot_id}(value: &{s.type_str}) -> {s.type_str}:\n    value\n"
-                    unit_src = unit_src ++ f"fn __sess_get_{s.slot_id}() -> {s.type_str}:\n    unsafe:\n        if __with_sess_slot_get_state({s.slot_id}) != 1: panic(\"uninitialized slot\")\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        __sess_copy_{s.slot_id}(&*p)\n"
                 unit_src = unit_src ++ f"fn __sess_take_{s.slot_id}() -> {s.type_str}:\n    unsafe:\n        if __with_sess_slot_get_state({s.slot_id}) != 1: panic(\"slot already moved\")\n        __with_sess_slot_set_state({s.slot_id}, 2, 0)\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        *p\n"
                 let sid = s.slot_id
                 let ty = s.type_str
@@ -1436,6 +1374,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             else:
                 unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
 
+    var places = List[i32].new()
     let plans = List[List[SessionResumePoint]].new()
     var fidx: isize = 0
     for pf in &parsed.fns:
@@ -1453,25 +1392,11 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                         captured.push(s)
                         break
             let plan = sess_resume_points(pf, unit_src, impl_sym, captured, did as i32, eng.work_dir)
-            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, captured, did as i32, plan)
+            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, captured, did as i32, plan, unit_src.len32(), places)
             plans.push(plan)
         fidx = fidx + 1
 
     // Emit cell entry `fn main()` containing ONLY this submission's statements (no replay!)
-    // Build `cur_slots` incrementally so same-cell statements see newly bound slots AND
-    // consuming rebinds (`let c = 10; let c = c + 20`) read the previous generation cleanly!
-    let cur_slots = List[SessionSlot].new()
-    for s in &eng.slots:
-        if s.active and s.state == SESS_SLOT_LIVE:
-            cur_slots.push(SessionSlot {
-                slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
-                type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
-                is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
-                state: s.state, origin_submission_id: s.origin_submission_id,
-                origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
-                moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
-                moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: true,
-            })
     var need_async_main = parsed.has_top_await
     if not need_async_main:
         for st_chk in &parsed.stmts:
@@ -1502,7 +1427,11 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         unit_src = unit_src ++ f"    let __bind_{bfi}: extern \"C\" fn({ptypes}) -> {rt} = {impl_sym}\n"
         unit_src = unit_src ++ f"    unsafe {{ __with_sess_dispatch_bind({did}, __bind_{bfi} as u64) }}\n"
         bfi = bfi + 1
-    var receiver_bodies = ""
+    for old in &eng.slots:
+        if old.active and old.state == SESS_SLOT_LIVE and not old.is_view and referenced.contains(old.slot_id):
+            let alias = sess_place_decl(old, unit_src.len32(), places)
+            unit_src = unit_src ++ alias
+    let prior_end = unit_src.len32()
     var result_error = ""
     if parsed.stmts.len() == 0:
         unit_src = unit_src ++ "    let _ = 0\n"
@@ -1516,56 +1445,31 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             let is_last_stmt = sti + 1 == parsed.stmts.len()
             if not st.starts_with("else") and not st.starts_with("}") and not st.starts_with(")") and not st.starts_with("]") and not st.contains("=>"):
                 unit_src = unit_src ++ "    " ++ ind ++ f"unsafe {{ __with_sess_dbg_line({ln}) }}\n"
-            // A method receiver must be a place. Give Sema the typed
-            // mutable parameter so the method can update the slot itself.
-            // The only unsafe expression is the generated frame access.
-            let dot = st.find(".")
-            let receiver = if dot > 0 and st.ends_with(")") and not st.contains("\n"): sess_find_active_slot(cur_slots, st.slice(0, dot)) else: -1
-            if receiver >= 0 and cur_slots[receiver].is_mut and cur_slots[receiver].state == SESS_SLOT_LIVE:
-                let slot = &cur_slots[receiver]
-                let invoke = "__receiver" ++ sess_rewrite_slot_reads_in_expr(st.slice(dot, st.len()), cur_slots)
-                receiver_bodies = receiver_bodies ++ f"fn __sess_method_{sti}(mut __receiver: {slot.type_str}):\n"
-                if is_last_stmt and parsed.result_candidate:
-                    let ty = sess_result_type(eng, unit_src ++ receiver_bodies, invoke, "", result_error)
-                    receiver_bodies = receiver_bodies ++ sess_emit_implicit_exec_result(ty, invoke, eng, parsed)
-                else:
-                    receiver_bodies = receiver_bodies ++ "    " ++ invoke ++ "\n"
-                unit_src = unit_src ++ "    " ++ ind ++ f"unsafe {{ __sess_method_{sti}(*(__with_sess_slot_addr({slot.slot_id}) as *mut {slot.type_str})) }}\n"
-            else if ind_len > 0:
-                unit_src = unit_src ++ "    " ++ ind ++ sess_rewrite_stmt_line(st, cur_slots) ++ "\n"
-            else if is_last_stmt and parsed.result_candidate:
-                let rw = sess_rewrite_stmt_line(st, cur_slots)
-                let ty = sess_result_type(eng, unit_src, rw, receiver_bodies, result_error)
-                unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, rw, eng, parsed)
+            if is_last_stmt and parsed.result_candidate:
+                let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error)
+                unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st, eng, parsed)
             else if st.starts_with("display(") and st.ends_with(")"):
                 let inner_raw = st.slice(8, st.len() - 1).trim()
                 let inner_expr = if inner_raw.starts_with("&"): inner_raw.slice(1, inner_raw.len()).trim() else: inner_raw
-                let dty = sess_result_type(eng, unit_src, sess_rewrite_stmt_line(inner_expr, cur_slots), receiver_bodies, result_error)
-                let rw_inner = sess_rewrite_stmt_line(inner_raw, cur_slots)
+                let dty = sess_result_type(eng, unit_src, inner_expr, prior_end, places, result_error)
+                let rw_inner = inner_raw
                 if dty.len() > 0 and not sess_type_has_impl(eng, parsed, "Present", dty) and sess_type_has_impl(eng, parsed, "Display", dty):
                     unit_src = unit_src ++ f"    display_from_display({rw_inner})\n"
                 else if dty.len() > 0 and not sess_type_has_impl(eng, parsed, "Present", dty) and sess_type_has_impl(eng, parsed, "Debug", dty):
                     unit_src = unit_src ++ f"    display_from_debug({rw_inner})\n"
                 else:
-                    unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, cur_slots, parsed.lets, cand_slot_ids, cand_slot_types, sti)
+                    unit_src = unit_src ++ "    " ++ st.replace("\n", "\n    ") ++ "\n"
             else:
-                unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, cur_slots, parsed.lets, cand_slot_ids, cand_slot_types, sti)
-            if st.starts_with("let ") or st.starts_with("var "):
-                var pli: isize = 0
-                for pl in &parsed.lets:
-                    if pl.line == ln and pl.raw_text.trim() == st:
-                        let sty = cand_slot_types[pli]
-                        if not pl.is_view:
-                            cur_slots.push(SessionSlot {
-                                slot_id: cand_slot_ids[pli], name: with_str_clone_ref(pl.name), generation: 1,
-                                type_str: with_str_clone_ref(sty), type_version: 1,
-                                is_mut: pl.is_mut, is_copy: facts[pli].copy, callable: facts[pli].callable, retains_code: facts[pli].retains_code, needs_drop: facts[pli].needs_drop, is_view: false, is_task: sty.starts_with("Task["),
-                                state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
-                                origin_exec_count: exec_cnt, origin_line: pl.line,
-                                moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
-                                storage_addr: 0, byte_size: 0, active: true,
-                            })
-                    pli = pli + 1
+                unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, parsed.lets, cand_slot_ids, cand_slot_types, sti)
+                for (pli, pl) in parsed.lets.enumerate():
+                    if pl.line != ln or pl.is_view or pl.raw_text.trim() != st: continue
+                    let id = cand_slot_ids[pli]
+                    if not referenced.contains(id): continue
+                    for slot in &fn_slots:
+                        if slot.slot_id == id and slot.origin_submission_id == sub_id:
+                            let alias = sess_place_decl(slot, unit_src.len32(), places)
+                            unit_src = unit_src ++ alias
+                            break
             sti = sti + 1
 
     if result_error.len() > 0:
@@ -1581,7 +1485,6 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
         }
         return (eng, failure)
-    unit_src = unit_src ++ receiver_bodies
     // 7. Compile, verify D285 proof manifest, materialize in ORC, and execute under D285 unwind!
     eng.state = SESSION_STATE_EXECUTING
     let cell_name = f"cell_s{sub_id}_r{eng.revision}"
@@ -1597,6 +1500,9 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // their addresses in a two-step materialize-then-run when parsed.fns.len() > 0!
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
+    comp.zcu.session_prior_end = prior_end
+    comp.zcu.session_storage_sites = places
+    comp.zcu.bind_session_places = true
     let previous_engine = g_session_debug_engine
     g_sess_access_clock = 0
     for slot in &eng.slots:
@@ -1911,7 +1817,8 @@ fn sess_resume_points(pf: &ParsedTopFn, prefix: &str, impl_sym: &str, slots: &Li
     if points.len() == 0: return []
     // Check the ordinary body first. The resume path must never supply
     // an expected type to the original initializer or run it to infer one.
-    let probe = prefix ++ sess_emit_fn_impl(pf, impl_sym, slots, dispatch, []) ++ "\nfn main():\n    let _ = 0\n"
+    var probe_sites = List[i32].new()
+    let probe = prefix ++ sess_emit_fn_impl(pf, impl_sym, slots, dispatch, [], prefix.len32(), probe_sites) ++ "\nfn main():\n    let _ = 0\n"
     var comp = Compilation.init()
     comp.configure(1, false, false, true)
     comp.set_debug_info(false)
@@ -2026,37 +1933,11 @@ fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl) -> str:
         if found: tail = tail ++ statement ++ "\n"
     tail
 
-fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32, resume_points: &List[SessionResumePoint]) -> str:
+fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32, resume_points: &List[SessionResumePoint], offset: i32, mut sites: List[i32]) -> str:
     let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
-    // D173 / §29.15: a function's parameters AND local bindings shadow session-frame locals!
     let body_lines = pf.body_source.split("\n")
-    let shadowed_names = List[str].new()
-    for pn in &pf.param_names:
-        shadowed_names.push(with_str_clone_ref(pn))
-    for bl in &body_lines:
-        let btr = bl.trim()
-        if btr.starts_with("let ") or btr.starts_with("var "):
-            let after_kw = btr.slice(4, btr.len()).trim()
-            var ni: i64 = 0
-            while ni < after_kw.len() and sess_is_ident_char(after_kw.byte_at(ni) as i32):
-                ni = ni + 1
-            if ni > 0:
-                shadowed_names.push(with_str_clone_ref(after_kw.slice(0, ni)))
-    let visible_slots = List[SessionSlot].new()
-    for s in slots:
-        var shadowed = false
-        for sn in &shadowed_names:
-            if sn == s.name: shadowed = true
-        if not shadowed:
-            visible_slots.push(SessionSlot {
-                slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
-                type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
-                is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
-                state: s.state, origin_submission_id: s.origin_submission_id,
-                origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
-                moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
-                moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: s.active,
-            })
+    let signature = f"fn {impl_sym}({pf.params_sig}) -> {rt}"
+    let base = offset + signature.len32()
     // Track scalar/bool parameters and local bindings for DBG-006/DBG-007 inspection
     let dbg_loc_names = List[str].new()
     let dbg_loc_kinds = List[i32].new()
@@ -2085,7 +1966,8 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                     dbg_loc_names.push(with_str_clone_ref(pname))
                     dbg_loc_kinds.push(4)
                     dbg_loc_indents.push(0)
-    // Rewrite body lines to read/write non-shadowed persistent session-frame slots
+    // The script checker selected these captures. A parameter, local or
+    // field with the same spelling never needs to be guessed from text.
     var rewritten_body = ""
     var bi: isize = 0
     var in_block_body = false
@@ -2095,6 +1977,8 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             if tr == ":" or tr == "{":
                 in_block_body = tr == ":"
                 rewritten_body = rewritten_body ++ bl ++ "\n"
+                for slot in slots:
+                    rewritten_body = rewritten_body ++ sess_place_decl(slot, base + rewritten_body.len32(), sites)
                 if in_block_body:
                     rewritten_body = rewritten_body ++ f"    unsafe {{ __with_sess_dbg_enter({fn_did}, {pf.line}) }}\n"
                     rewritten_body = rewritten_body ++ "    defer:\n        unsafe { __with_sess_dbg_leave() }\n"
@@ -2102,7 +1986,10 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                         rewritten_body = rewritten_body ++ f"    var __with_pc = unsafe {{ __with_sess_resume_value({fn_did}, \"\", 0) }}\n"
             else if tr.starts_with(":"):
                 let inline_e = tr.slice(1, tr.len()).trim()
-                rewritten_body = rewritten_body ++ ": " ++ sess_rewrite_stmt_line(inline_e, visible_slots) ++ "\n"
+                rewritten_body = rewritten_body ++ ":\n"
+                for slot in slots:
+                    rewritten_body = rewritten_body ++ sess_place_decl(slot, base + rewritten_body.len32(), sites)
+                rewritten_body = rewritten_body ++ "    " ++ inline_e ++ "\n"
             else:
                 rewritten_body = rewritten_body ++ bl ++ "\n"
         else:
@@ -2141,18 +2028,18 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                 rewritten_body = rewritten_body ++ hook_indent ++ f"unsafe {{ __with_sess_dbg_line({stmt_line}) }}\n"
             if planned and resume_points[at].kind == NodeKind.NK_WHILE:
                 let point = &resume_points[at]
-                let condition = sess_rewrite_stmt_line(pf.raw_text.slice(point.value_start, point.value_end), visible_slots)
+                let condition = pf.raw_text.slice(point.value_start, point.value_end)
                 rewritten_body = rewritten_body ++ indent ++ f"while (__with_pc > {stmt_line} and __with_pc <= {point.end_line}) or (__with_pc == 0 and ({condition})):\n"
             else if planned and resume_points[at].local.len() > 0:
                 let point = &resume_points[at]
                 let eq = content.find("=")
-                let init = sess_rewrite_slot_reads_in_expr(pf.raw_text.slice(point.value_start, point.value_end), visible_slots)
+                let init = pf.raw_text.slice(point.value_start, point.value_end)
                 let lhs = content.slice(0, eq).trim()
                 let decl = if lhs.contains(":"): lhs ++ "" else: lhs ++ ": " ++ point.ty
                 rewritten_body = rewritten_body ++ indent ++ decl ++ " = if __with_pc == 0: " ++ init ++ " else: " ++ sess_resume_load(point, fn_did) ++ "\n"
             else:
                 let emit_indent = if planned and not resume_points[at].terminal: hook_indent else: indent
-                rewritten_body = rewritten_body ++ emit_indent ++ sess_rewrite_stmt_line(content, visible_slots) ++ "\n"
+                rewritten_body = rewritten_body ++ emit_indent ++ content ++ "\n"
             // Record newly introduced typed AND unannotated local bindings for subsequent statements
             if planned and resume_points[at].local.len() > 0:
                 for field in &resume_points[at].fields:
@@ -2200,33 +2087,13 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                         dbg_loc_kinds.push(1)
                         dbg_loc_indents.push(indent_end + 1)
         bi = bi + 1
-    f"fn {impl_sym}({pf.params_sig}) -> {rt}" ++ rewritten_body
+    signature ++ rewritten_body
 
 fn sess_leading_ws_len(s: &str) -> i64:
     var i: i64 = 0
     while i < s.len() and (s.byte_at(i) == 32 or s.byte_at(i) == 9):
         i = i + 1
     i
-
-fn sess_rewrite_stmt_line(line: &str, slots: &List[SessionSlot]) -> str:
-    let tr = line.trim()
-    if tr.len() == 0 or tr.starts_with("//"): return with_str_clone_ref(line)
-    // Check compound or direct assignment to a live Copy session-frame slot
-    for s in slots:
-        if not s.active or s.state != SESS_SLOT_LIVE or not s.is_copy or not s.is_mut: continue
-        if tr.starts_with(s.name ++ " += "):
-            let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 4, tr.len()), slots)
-            return f"__sess_set_{s.slot_id}(__sess_get_{s.slot_id}() + ({rhs}))"
-        if tr.starts_with(s.name ++ " -= "):
-            let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 4, tr.len()), slots)
-            return f"__sess_set_{s.slot_id}(__sess_get_{s.slot_id}() - ({rhs}))"
-        if tr.starts_with(s.name ++ " *= "):
-            let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 4, tr.len()), slots)
-            return f"__sess_set_{s.slot_id}(__sess_get_{s.slot_id}() * ({rhs}))"
-        if tr.starts_with(s.name ++ " = "):
-            let rhs = sess_rewrite_slot_reads_in_expr(tr.slice(s.name.len() + 3, tr.len()), slots)
-            return f"__sess_set_{s.slot_id}({rhs})"
-    sess_rewrite_slot_reads_in_expr(tr, slots)
 
 fn sess_split_exec_result(raw_out: &str) -> (str, str):
     if not raw_out.contains("\x1eWITH_EXEC_RESULT:"):
@@ -2246,33 +2113,12 @@ fn sess_split_exec_result(raw_out: &str) -> (str, str):
     if kept == "\n": kept = ""
     (kept, res_val)
 
-fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64) -> str:
-    // Check if this statement is a top-level `let`/`var` binding (excluding discard `let _ = ...`)
-    if st.starts_with("let ") or st.starts_with("var "):
-        var li: isize = 0
-        for pl in lets:
-            if pl.line == line and pl.raw_text.trim() == st:
-                let sty = cand_slot_types[li]
-                if pl.is_view:
-                    // Cell-lexical view (OWN-004): bind locally for the duration of this cell
-                    if pl.init_expr.starts_with("&"):
-                        let target_name = pl.init_expr.slice(1, pl.init_expr.len()).trim()
-                        let base_rw = sess_rewrite_slot_reads_in_expr(target_name, slots)
-                        return f"    let __vbase_{pl.name}_{stmt_idx} = {base_rw}\n    let {pl.name} = &__vbase_{pl.name}_{stmt_idx}\n"
-                    return f"    {st}\n"
-                let rhs_rw = sess_rewrite_slot_reads_in_expr(pl.init_expr, slots)
-                return f"    let __tmp_{pl.name}_{stmt_idx}: {sty} = {rhs_rw}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
-            li = li + 1
-    if st.contains("\n"):
-        var out = ""
-        for subl in &st.split("\n"):
-            let il = sess_leading_ws_len(subl)
-            let pre = subl.slice(0, il)
-            let body = subl.slice(il, subl.len())
-            out = out ++ "    " ++ pre ++ sess_rewrite_stmt_line(body, slots) ++ "\n"
-        return out
-    let rw = sess_rewrite_stmt_line(st, slots)
-    "    " ++ rw ++ "\n"
+fn sess_emit_cell_stmt(st: &str, line: i32, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64) -> str:
+    for (li, pl) in lets.enumerate():
+        if pl.line != line or pl.raw_text.trim() != st or pl.is_view: continue
+        let init = pl.init_expr.replace("\n", "\n    ")
+        return f"    let __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]} = {init}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
+    "    " ++ st.replace("\n", "\n    ") ++ "\n"
 
 // The cell can release a closed scalar-only archive with no outward
 // edges. An import declaration alone does not retain a code address.
@@ -2907,16 +2753,18 @@ fn sess_extract_record_fields(eng: &SessionEngine, parsed: &ParsedSubmission, ty
 
 // Ask Sema in the actual lexical environment of the expression. No
 // expression is evaluated until its display path has also been checked.
-fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, suffix: &str, mut issue: str) -> str:
+fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &List[i32], mut issue: str) -> str:
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
     let indented = expression.replace("\n", "\n    ")
-    let probe = prefix ++ f"    let __with_probe_result = {indented}\n" ++ suffix
+    let probe = prefix ++ f"    let __with_probe_result = {indented}\n"
     let path = eng.work_dir ++ "/result.with"
     let err = eng.work_dir ++ "/result.err"
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
     comp.set_debug_info(false)
+    comp.zcu.session_prior_end = prior_end
+    for site in sites: comp.zcu.session_storage_sites.push(site)
     if session_stdio_capture_begin(eng.work_dir ++ "/result.out", err) != 0:
         issue = "cannot capture result diagnostics"
         return ""
@@ -3019,6 +2867,7 @@ fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, 
 // in the emitted cell. This check never executes a previous initializer.
 fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpers: bool = false) -> (str, bool):
     var probe = "extern fn __with_cell_trace(d: i64)\nextern fn __with_sess_dispatch_load(id: i64) -> u64\nextern fn __with_sess_unit_pin_enter(id: i64) -> i64\nextern fn __with_sess_unit_pin_exit(id: i64)\nextern fn __with_sess_slot_addr(id: i64) -> i64\n"
+    if g_sess_resume_frame != 0: probe ++= SESS_RESUME_DECL
     for imp in &eng.imports:
         if imp.source.len() > 0: probe = probe ++ imp.source ++ "\n"
     for imp in &parsed.imports: probe = probe ++ imp.raw_text ++ "\n"
@@ -3200,18 +3049,9 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
 // Ask Sema about real local places. Only the binding initializers for the
 // preceding frame are synthetic. This probe is never executed. A move is
 // committed by the generated take at the use, including on a panic path.
-fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64]) -> str:
+fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], mut referenced: List[i64]) -> str:
     if parsed.stmts.len() == 0: return ""
-    var needed = false
-    for statement in &parsed.stmts:
-        if statement.contains("move"):
-            let lexer = Lexer.init(statement, 0)
-            if lexer.tokenize().tags.contains(TokenKind.TK_KW_MOVE): needed = true
-        for old in &eng.slots:
-            if old.active and not old.is_copy and old.state == SESS_SLOT_LIVE and sess_code_contains_ident(statement, old.name): needed = true
-    for fact in facts:
-        if not fact.copy: needed = true
-    if not needed: return ""
+    if eng.slots.len() == 0 and facts.len() == 0: return ""
     var locals = List[FrameLocal].new()
     var probe = sess_probe_frame(eng, parsed, locals)
     let split = probe.len()
@@ -3250,24 +3090,13 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         if last > probe.len() or first >= last or probe.slice(first, last) != name: continue
         let moved = sema.local_use_move.get(n) ?? 0
         for local in &locals:
-            if local.offset != ast.get_start(decl as NodeId) or (local.copy and moved == 0): continue
-            var start = first
-            var replacement = ""
-            if moved > 0:
-                let blocked = sess_check_capture_blockers(eng, name, "move", "", false)
-                if blocked.len() > 0: return blocked
-                start = ast.get_start(moved as NodeId)
-                replacement = f"__sess_take_{local.slot}()"
-            else:
-                // Include an explicit borrow in this replacement. The
-                // generated place supplies exactly one reference.
-                for parent in 1..ast.node_count():
-                    let p = parent as NodeId
-                    if ast.kind(p) == NodeKind.NK_UNARY and ast.get_data0(p) == UnaryOp.UOP_REF and ast.get_data1(p) == n:
-                        start = ast.get_start(p)
-                        break
-                replacement = f"(unsafe {{ &*(__with_sess_slot_addr({local.slot}) as *const {local.spelling}) }})"
-            edits.push(FrameEdit { start, end: last, replacement })
+            if local.offset != ast.get_start(decl as NodeId): continue
+            if moved == 0:
+                if not referenced.contains(local.slot): referenced.push(local.slot)
+                break
+            let blocked = sess_check_capture_blockers(eng, name, "move", "", false)
+            if blocked.len() > 0: return blocked
+            edits.push(FrameEdit { start: ast.get_start(moved as NodeId), end: last, replacement: f"__sess_take_{local.slot}()" })
             break
     for (index, offset) in offsets.enumerate():
         let limit = if index + 1 < offsets.len(): offsets[index + 1] - 5 else: probe.len() - 1

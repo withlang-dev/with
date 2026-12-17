@@ -1,0 +1,7 @@
+//! expect-error: `saved` is read before its statement has run
+
+fn increment(x: i64) -> i64: x + 1
+fn apply(x: i64) -> i64: saved(x)
+print(apply(41))
+let saved = increment
+print(saved(11))

@@ -14926,6 +14926,44 @@ impl Sema:
         ceremony_sites.insert(node, 6)
         ceremony_let_paths.insert(node, ceremony_node_path(node))
 
+    // Direct calls resolve their callee without checking a separate expression.
+    // Both routes must record the same local use and script capture (D184).
+    mut fn note_binding_read(sym: i32, node: i32, tid: i32, is_local: bool):
+        if tid < 0: return
+        if is_local:
+            if record_local_uses:
+                let decl = binding_decl_node(sym)
+                if decl != 0: local_use_decl.insert(node, decl)
+            return
+        if script_capture_indices.len() == 0: return
+        // D184 (§29.15): a helper's read of a script binding is a capture: it
+        // observes (never a second owner, Law 5), and a view captured makes
+        // the helper non-escaping.
+        let capture_idx = scope_name_map.get(sym) ?? -1
+        if capture_idx >= 0 and script_capture_indices.contains(capture_idx):
+            if not script_slot_types.contains(sym):
+                script_slot_types.insert(sym, tid)
+                script_slot_muts.insert(sym, bind_muts[capture_idx])
+                script_slot_syms.push(sym)
+            global_value_ident_nodes.insert(node, sym)
+            script_capture_records.push(global_effect_body())
+            script_capture_records.push(sym)
+            script_capture_records.push(node)
+            script_capture_records.push(local_file_id as i32)
+            if current_fn_sig_idx >= 0 and global_effect_body() != current_fn_sig_idx:
+                script_capture_records.push(current_fn_sig_idx)
+                script_capture_records.push(sym)
+                script_capture_records.push(node)
+                script_capture_records.push(local_file_id as i32)
+            if type_is_ephemeral_value(tid): script_nonescaping_helpers.insert(current_fn_decl_node, 1)
+            // D128 meets D184: the helper's read is a use of an integer-literal
+            // binding and settles its width when main has not; a later use in
+            // main that disagrees names both sites. A helper that only shadows
+            // the name settles nothing.
+            let binding = ast.script_binding_node(sym)
+            if binding != 0 and not int_local_decisions.contains(binding) and script_binding_is_int_literal(binding):
+                int_local_decisions.insert(binding, (tid as i64) * 4294967296 + current_fn_decl_node as i64)
+
     mut fn check_ident(ident_sym: i32, node: i32) -> i32:
         // D70 / #1757: `ns.T` names the import's type by identity, whatever
         // the short name resolves to here.
@@ -14958,33 +14996,7 @@ impl Sema:
         // a top-level `let ptr` broke every imported function with a `ptr`
         // parameter.
         let is_local = scope_binding_is_local(sym)
-        // D184 (§29.15): a helper's read of a script binding is a capture: it
-        // observes (never a second owner, Law 5), and a view captured makes
-        // the helper non-escaping.
-        let capture_idx = scope_name_map.get(sym) ?? -1
-        if tid >= 0 and not is_local and capture_idx >= 0 and script_capture_indices.contains(capture_idx):
-            if not script_slot_types.contains(sym):
-                script_slot_types.insert(sym, tid)
-                script_slot_muts.insert(sym, bind_muts[capture_idx])
-                script_slot_syms.push(sym)
-            global_value_ident_nodes.insert(node, sym)
-            script_capture_records.push(global_effect_body())
-            script_capture_records.push(sym)
-            script_capture_records.push(node)
-            script_capture_records.push(local_file_id as i32)
-            if current_fn_sig_idx >= 0 and global_effect_body() != current_fn_sig_idx:
-                script_capture_records.push(current_fn_sig_idx)
-                script_capture_records.push(sym)
-                script_capture_records.push(node)
-                script_capture_records.push(local_file_id as i32)
-            if type_is_ephemeral_value(tid): script_nonescaping_helpers.insert(current_fn_decl_node, 1)
-            // D128 meets D184: the helper's read is a use of an integer-literal
-            // binding and settles its width when main has not; a later use in
-            // main that disagrees names both sites. A helper that only shadows
-            // the name settles nothing.
-            let binding = ast.script_binding_node(sym)
-            if binding != 0 and not int_local_decisions.contains(binding) and script_binding_is_int_literal(binding):
-                int_local_decisions.insert(binding, (tid as i64) * 4294967296 + current_fn_decl_node as i64)
+        note_binding_read(sym, node, tid, is_local)
         // A global read by another's initializer is checked first, so it is
         // typed whatever the declaration order; its own initializer is refused.
         // A `const` too: it has no order (§9.1c), but an untyped one's slot is
@@ -14996,8 +15008,6 @@ impl Sema:
             tid = scope_lookup(sym)
         if tid >= 0:
             let binding_decl = binding_decl_node(sym)
-            if record_local_uses and is_local and binding_decl != 0:
-                local_use_decl.insert(node, binding_decl)
             if not is_local and binding_decl != 0 and decl_node_visible_from_current(binding_decl) == 0 and has_extern_var_decl(sym) == false:
                 emit_private_symbol_error(sym, node)
                 return 0
@@ -20385,6 +20395,17 @@ impl Sema:
         typed_binding_types.insert(node, bind_type as i32)
         typed_binding_names.insert(node, name)
         typed_binding_muts.insert(node, is_mut)
+        // Generated frame bindings have ordinary local types and lexical
+        // rules. Only the session emitter can supply these exact declaration
+        // offsets. Its analysis probes and ordinary programs own their lets.
+        if bind_session_places and session_storage_binding(node):
+            var place = value as NodeId
+            if ast.kind(place) == NodeKind.NK_UNSAFE_BLOCK: place = ast.get_data0(place) as NodeId
+            if ast.kind(place) == NodeKind.NK_BLOCK and ast.get_data1(place) == 0: place = ast.get_data2(place) as NodeId
+            if ast.kind(place) != NodeKind.NK_UNARY or ast.get_data0(place) != UnaryOp.UOP_DEREF:
+                emit_error("invalid session storage projection", node)
+            else:
+                session_place_bindings.insert(node, place as i32)
         if ann_type == 0 and had_binding == 0:
             register_pending_generic_binding(name, node, value, bind_type as i32)
         var is_task_val = expr_is_task_value(value)
@@ -20418,7 +20439,11 @@ impl Sema:
         else:
             binding_closure_nodes.remove(name)
         let bind_kind = get_type_kind(resolve_alias(bind_type))
-        if bind_kind == TypeKind.TY_REF or view_projection_exprs.contains(value) or view_projection_exprs.contains(value_core) or field_view_let != 0:
+        if session_place_bindings.contains(node):
+            // Storage belongs to the enclosing session, while access
+            // and mutability are those of an ordinary local binding.
+            view_bound_let_nodes.insert(node, 2)
+        else if bind_kind == TypeKind.TY_REF or view_projection_exprs.contains(value) or view_projection_exprs.contains(value_core) or field_view_let != 0:
             scope_set_is_view_bound(name)
             view_bound_let_nodes.insert(node, if bind_kind == TypeKind.TY_REF: 1 else: 2)
         else:
@@ -34757,6 +34782,8 @@ impl Sema:
                 local_tid = -1
             if local_tid >= 0:
                 callable_value_tid = callable_any_fn_type(local_tid as TypeId)
+                if callable_value_tid != 0:
+                    note_binding_read(fn_sym, direct_callee_ident, local_tid, scope_binding_is_local(fn_sym))
                 // D63: `fn(A) -> R` is not Copy — `let g = f` or passing `f`
                 // moved it; a later call is a use of the moved value. The
                 // callee ident is resolved here, not through check_expr, so
