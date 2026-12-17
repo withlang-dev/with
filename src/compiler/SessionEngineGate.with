@@ -722,8 +722,49 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         return (false, f"O{opt_level} dispose: " ++ derr)
     (true, f"PASS SessionEngine Gate A/B/E (-O{opt_level}): A1, A2, B1..B12, E1..E3")
 
+// Include rejected, compiled and unwound units. A flat RSS alone cannot
+// detect lost compiler work lists held inside the allocator's mapped pages.
+fn session_engine_allocation_probe():
+    var (eng, problem) = session_engine_create(with_self_exe(), "", 1)
+    assert(problem.len() == 0, problem)
+    for round in 0..2:
+        for item in [("unresolved_name", false), ("let words = [\"one\", \"two\"]", true), ("words.len()", true), ("panic(\"cell\")", false)]:
+            let (next, result) = session_engine_submit(eng, item.0, true)
+            eng = next
+            assert(result.ok == item.1, f"round {round} {item.0}: {result.error_message}")
+    let issue = session_engine_dispose(eng)
+    assert(issue.len() == 0, issue)
+
+fn session_engine_check_allocations(self_exe: &str) -> bool:
+    let dir = runtime_temp_dir() ++ f"/with_session_alloc_{runtime_getpid()}_{with_clock_nanos()}"
+    if with_fs_mkdir(dir) != 0:
+        with_eprint("cannot create session allocation probe directory")
+        return false
+    defer: runtime_remove_tree(dir)
+    let alloc = runtime_getenv("WITH_DEBUG_ALLOC")
+    let filter = runtime_getenv("WITH_DEBUG_ALLOC_FILTER")
+    let locals = runtime_getenv("WITH_ENABLE_MIR_VALUE_LOCALS")
+    defer: runtime_setenv("WITH_DEBUG_ALLOC", alloc)
+    defer: runtime_setenv("WITH_DEBUG_ALLOC_FILTER", filter)
+    defer: runtime_setenv("WITH_ENABLE_MIR_VALUE_LOCALS", locals)
+    if runtime_setenv("WITH_DEBUG_ALLOC", "1") != 0 or runtime_setenv("WITH_DEBUG_ALLOC_FILTER", "non-root") != 0:
+        with_eprint("cannot enable the debug allocator")
+        return false
+    for mode in ["0", "1"]:
+        if runtime_setenv("WITH_ENABLE_MIR_VALUE_LOCALS", mode) != 0:
+            with_eprint("cannot select MIR value-local mode " ++ mode)
+            return false
+        let rc = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-alloc-probe", dir ++ "/out", dir ++ "/err", 300000)
+        let report = runtime_read_file(dir ++ "/err")
+        if rc != 0 or not report.contains("debug-alloc: leak count=0 allocations=") or report.contains("debug-alloc: LEAK"):
+            with_eprint(f"FAIL session allocation probe (value locals={mode}, exit={rc}): " ++ report)
+            return false
+        print(f"PASS session disposal (value locals={mode}): zero unrooted allocations")
+    true
+
 fn session_engine_gate_cli_main() -> bool:
     let self_exe = with_self_exe()
+    if not session_engine_check_allocations(self_exe): return false
     let r1 = session_engine_gate_run_for_opt(self_exe, 1)
     if not r1.0:
         with_eprint("FAIL " ++ r1.1)

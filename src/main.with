@@ -1621,6 +1621,10 @@ fn main -> Unit:
     with_install_interrupt_handlers()
     comptime_workspace_native_register()
     let argc = with_arg_count()
+    // The allocation probe needs normal shutdown to run the leak walk.
+    if argc == 2 and cli_command(argc) == "__jupyter-alloc-probe":
+        session_engine_allocation_probe()
+        return
     if argc < 2:
         with_eprint("error: REPL not yet available")
         print_usage()

@@ -579,114 +579,25 @@ type MirEhState {
     funclet: i64,
 }
 
-// Worklist handle for the block-reachability walk: copies share state by
-// design (AstPool pattern, truthfully Copy) so the successor helpers can
-// push through plain parameters under spec §3.8.
-type MirBlockStackState {
-    xs: List[i32],
-}
-
-type MirBlockStack {
-    state: *mut MirBlockStackState,
-}
-impl Copy for MirBlockStack
-
-fn MirBlockStack.new -> MirBlockStack:
-    // One List header; allocate generously like the other handle states.
-    let ptr = with_alloc(64) as *mut MirBlockStackState
-    unsafe *ptr = MirBlockStackState { xs: [] }
-    MirBlockStack { state: ptr }
-
-impl MirBlockStack:
-    fn push(value: i32):
-        let st = state
-        unsafe { st.xs.push(value) }
-
-    fn len() -> i64:
-        let st = state
-        unsafe { st.xs.len() }
-
-    fn pop_top() -> i32:
-        let st = state
-        unsafe {
-            let top: i32 = st.xs[st.xs.len() - 1]
-            st.xs.pop()
-            top
-        }
-
-// Value-local scan state handle: copies share state by design (AstPool
-// pattern, truthfully Copy) so the scan helpers can mutate the per-local
-// tables through plain parameters under spec §3.8.
-type MirValueScanState {
+// Only a single read can stay in SSA. The work tables live for this scan.
+type MirValueScan {
     blockers: List[i32],
     read_counts: List[i32],
     first_read_bb: List[i32],
     first_read_order: List[i32],
-    second_read_bb: List[i32],
-    second_read_order: List[i32],
 }
-
-type MirValueScan {
-    state: *mut MirValueScanState,
-}
-impl Copy for MirValueScan
 
 fn MirValueScan.new(local_count: i32) -> MirValueScan:
-    // Six List headers; allocate generously like the other handle states
-    // (InternPool uses 256 for a 7-field state).
-    let ptr = with_alloc(256) as *mut MirValueScanState
-    unsafe *ptr = MirValueScanState {
+    MirValueScan {
         blockers: mir_scan_list_fill(local_count, 0),
         read_counts: mir_scan_list_fill(local_count, 0),
         first_read_bb: mir_scan_list_fill(local_count, -1),
         first_read_order: mir_scan_list_fill(local_count, -1),
-        second_read_bb: mir_scan_list_fill(local_count, -1),
-        second_read_order: mir_scan_list_fill(local_count, -1),
     }
-    MirValueScan { state: ptr }
 
 impl MirValueScan:
-    fn local_limit() -> i32:
-        let st = state
-        (unsafe { st.blockers.len() }) as i32
-
-    fn block_local(local_id: i32):
-        let st = state
-        unsafe { st.blockers[local_id] = 1 }
-
-    fn local_blocked(local_id: i32) -> i32:
-        let st = state
-        unsafe { st.blockers[local_id] }
-
-    fn read_count(local_id: i32) -> i32:
-        let st = state
-        unsafe { st.read_counts[local_id] }
-
-    fn set_read_count(local_id: i32, value: i32):
-        let st = state
-        unsafe { st.read_counts[local_id] = value }
-
-    fn set_first_read(local_id: i32, use_bb: i32, use_order: i32):
-        let st = state
-        unsafe {
-            st.first_read_bb[local_id] = use_bb
-            st.first_read_order[local_id] = use_order
-        }
-
-    fn set_second_read(local_id: i32, use_bb: i32, use_order: i32):
-        let st = state
-        unsafe {
-            st.second_read_bb[local_id] = use_bb
-            st.second_read_order[local_id] = use_order
-        }
-
-    fn first_read_bb_of(local_id: i32) -> i32:
-        let st = state
-        unsafe { st.first_read_bb[local_id] }
-
-    fn first_read_order_of(local_id: i32) -> i32:
-        let st = state
-        unsafe { st.first_read_order[local_id] }
+    mut fn block_local(local_id: i32):
+        blockers[local_id] = 1
 
 impl Codegen:
     fn mir_place_direct_local(body: &MirBody, place_id: i32) -> i32:
@@ -710,14 +621,14 @@ impl Codegen:
             return -1
         stmt_id - body.bb_stmt_starts[bb]
 
-    fn mir_add_successor(body: &MirBody, stack: MirBlockStack, visited: &List[i32], succ: i32):
+    fn mir_add_successor(body: &MirBody, mut stack: List[i32], visited: &List[i32], succ: i32):
         if succ < 0 or succ >= body.block_count():
             return
         if visited[succ] != 0:
             return
         stack.push(succ)
 
-    fn mir_push_successors(body: &MirBody, bb: i32, stack: MirBlockStack, visited: &List[i32]):
+    fn mir_push_successors(body: &MirBody, bb: i32, mut stack: List[i32], visited: &List[i32]):
         if bb < 0 or bb >= body.block_count():
             return
         let kind = body.term_kind(bb)
@@ -747,11 +658,11 @@ impl Codegen:
 
     fn mir_reachable_blocks(body: &MirBody) -> List[i32]:
         let visited = mir_i32_list_fill(body.block_count(), 0)
-        let stack = MirBlockStack.new()
+        var stack = List[i32].new()
         if body.block_count() > 0:
             stack.push(0)
         while stack.len() > 0:
-            let cur = stack.pop_top()
+            let cur = stack.pop().unwrap()
             if cur < 0 or cur >= body.block_count():
                 continue
             if visited[cur] != 0:
@@ -825,10 +736,10 @@ impl Codegen:
         if avoid_bb == 0:
             return false
         let visited = mir_i32_list_fill(body.block_count(), 0)
-        let stack = MirBlockStack.new()
+        var stack = List[i32].new()
         stack.push(0)
         while stack.len() > 0:
-            let cur = stack.pop_top()
+            let cur = stack.pop().unwrap()
             if cur < 0 or cur >= body.block_count():
                 continue
             if cur == avoid_bb:
@@ -850,17 +761,16 @@ impl Codegen:
             return def_order >= 0 and def_order < use_order
         not mir_reaches_block_avoiding(body, use_bb, def_bb)
 
-    fn mir_record_value_local_read(body: &MirBody, local_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
-        if local_id < 0 or local_id >= scan.local_limit():
+    fn mir_record_value_local_read(body: &MirBody, local_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
+        if local_id < 0 or local_id >= scan.blockers.len32():
             return
-        let count = scan.read_count(local_id)
+        let count = scan.read_counts[local_id]
         if count == 0:
-            scan.set_first_read(local_id, use_bb, use_order)
-        else if count == 1:
-            scan.set_second_read(local_id, use_bb, use_order)
-        scan.set_read_count(local_id, count + 1)
+            scan.first_read_bb[local_id] = use_bb
+            scan.first_read_order[local_id] = use_order
+        scan.read_counts[local_id] = count + 1
 
-    fn mir_scan_operand_for_value_local(body: &MirBody, operand_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
+    fn mir_scan_operand_for_value_local(body: &MirBody, operand_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
         if operand_id < 0 or operand_id >= body.operand_kinds.len():
             return
         let kind = body.operand_kinds[operand_id]
@@ -871,12 +781,12 @@ impl Codegen:
             return
         let local_id = body.place_locals[place_id]
         if body.place_proj_counts[place_id] != 0:
-            if local_id >= 0 and local_id < scan.local_limit():
+            if local_id >= 0 and local_id < scan.blockers.len32():
                 scan.block_local(local_id)
             return
         mir_record_value_local_read(body, local_id, use_bb, use_order, scan)
 
-    fn mir_scan_call_args_for_value_local(body: &MirBody, args_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
+    fn mir_scan_call_args_for_value_local(body: &MirBody, args_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
         if args_id < 0 or args_id >= body.call_arg_starts.len():
             return
         let start = body.call_arg_starts[args_id]
@@ -910,7 +820,7 @@ impl Codegen:
         let param_start = pool.fn_meta_param_start(meta)
         fn_param_is_ref_self(pool.fn_param_flags(param_start, 0)) != 0
 
-    mut fn mir_mark_generic_ref_self_receiver_memory(body: &MirBody, callee_operand: i32, args_id: i32, scan: MirValueScan):
+    mut fn mir_mark_generic_ref_self_receiver_memory(body: &MirBody, callee_operand: i32, args_id: i32, mut scan: MirValueScan):
         if not mir_call_has_generic_ref_self_param0(body, callee_operand, args_id):
             return
         let start = body.call_arg_starts[args_id]
@@ -924,10 +834,10 @@ impl Codegen:
         mir_mark_memory_local_for_place(body, recv_place)
         if recv_place >= 0 and recv_place < body.place_locals.len():
             let recv_local = body.place_locals[recv_place]
-            if recv_local >= 0 and recv_local < scan.local_limit():
+            if recv_local >= 0 and recv_local < scan.blockers.len32():
                 scan.block_local(recv_local)
 
-    fn mir_scan_aggregate_for_value_local(body: &MirBody, field_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
+    fn mir_scan_aggregate_for_value_local(body: &MirBody, field_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
         if field_id < 0 or field_id >= body.agg_field_starts.len():
             return
         let start = body.agg_field_starts[field_id]
@@ -935,7 +845,7 @@ impl Codegen:
         for fi in 0..count:
             mir_scan_operand_for_value_local(body, body.agg_field_operands[(start + fi)], use_bb, use_order, scan)
 
-    mut fn mir_scan_rvalue_for_value_local(body: &MirBody, rval_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
+    mut fn mir_scan_rvalue_for_value_local(body: &MirBody, rval_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
         if rval_id < 0 or rval_id >= body.rval_kinds.len():
             return
         let kind = body.rval_kinds[rval_id]
@@ -964,7 +874,7 @@ impl Codegen:
                             mir_mark_memory_local_for_place(body, cast_place)
                             if cast_place >= 0 and cast_place < body.place_locals.len():
                                 let cast_local = body.place_locals[cast_place]
-                                if cast_local >= 0 and cast_local < scan.local_limit():
+                                if cast_local >= 0 and cast_local < scan.blockers.len32():
                                     scan.block_local(cast_local)
                             return
             mir_scan_operand_for_value_local(body, d0, use_bb, use_order, scan)
@@ -981,7 +891,7 @@ impl Codegen:
         if kind == RvalueKind.RK_REF or kind == RvalueKind.RK_ADDR_OF or kind == RvalueKind.RK_DISCRIMINANT or kind == RvalueKind.RK_LEN:
             mir_mark_memory_local_for_place(body, d0)
             let local_id = if d0 >= 0 and d0 < body.place_locals.len(): body.place_locals[d0] else: -1
-            if local_id >= 0 and local_id < scan.local_limit():
+            if local_id >= 0 and local_id < scan.blockers.len32():
                 scan.block_local(local_id)
 
     mut fn mir_scan_memory_locals(body: &MirBody):
@@ -991,7 +901,7 @@ impl Codegen:
             for all_li in 0..local_count:
                 mir_memory_locals.insert(all_li, 1)
             return
-        let scan = MirValueScan.new(local_count)
+        var scan = MirValueScan.new(local_count)
         let def_counts = mir_i32_list_fill(local_count, 0)
         let def_stmts = mir_i32_list_fill(local_count, -1)
 
@@ -1067,7 +977,7 @@ impl Codegen:
                         scan.block_local(drop_local)
 
         for li in 0..local_count:
-            var force_memory = scan.local_blocked(li) != 0
+            var force_memory = scan.blockers[li] != 0
             let sema_ty = body.local_type_ids[li]
             if not mir_sema_type_can_live_in_value(sema_ty):
                 force_memory = true
@@ -1081,14 +991,14 @@ impl Codegen:
                 force_memory = true
             if not force_memory:
                 let def_stmt = def_stmts[li]
-                let reads = scan.read_count(li)
+                let reads = scan.read_counts[li]
                 let def_bb = mir_stmt_block(body, def_stmt)
                 let def_order = mir_stmt_order_in_block(body, def_stmt)
                 if reads != 1:
                     force_memory = true
-                else if def_bb != scan.first_read_bb_of(li):
+                else if def_bb != scan.first_read_bb[li]:
                     force_memory = true
-                else if def_order < 0 or def_order >= scan.first_read_order_of(li):
+                else if def_order < 0 or def_order >= scan.first_read_order[li]:
                     force_memory = true
             if force_memory:
                 mir_memory_locals.insert(li, 1)

@@ -13053,7 +13053,7 @@ impl Sema:
         if pointee == 0 or get_type_kind(pointee as TypeId) != TypeKind.TY_STRUCT:
             return false
         let state_name = pool_resolve(get_type_d0(pointee as TypeId))
-        if state_name == "AstPoolState" or state_name == "InternPoolState" or state_name == "DepOrderAccumState":
+        if state_name == "AstPoolState" or state_name == "InternPoolState":
             return true
         if state_name == "CiGotoCfgContextState" or state_name == "CiGotoSwitchCaseState":
             return true

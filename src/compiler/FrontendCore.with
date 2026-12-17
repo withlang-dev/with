@@ -2418,21 +2418,10 @@ impl Zcu:
                 return mod.module_id
         -1
 
-type DepOrderAccumState {
+type DepOrderAccum {
     order: List[str],
     seen: HashMap[str, i32],
 }
-
-type DepOrderAccum {
-    state: *mut DepOrderAccumState,
-}
-impl Copy for DepOrderAccum
-
-fn DepOrderAccum.new() -> DepOrderAccum:
-    let ptr = with_alloc(64) as *mut DepOrderAccumState
-    unsafe:
-        *ptr = DepOrderAccumState { order: [], seen: [:] }
-    DepOrderAccum { state: ptr }
 
 type ReorderedTier {
     decls: List[i32],
@@ -2463,12 +2452,12 @@ impl ReorderedTier:
         taken
 
 impl Zcu:
-    fn collect_module_dependency_order_frontend(path: &str, wanted_paths: &HashMap[str, i32], accum: DepOrderAccum):
+    fn collect_module_dependency_order_frontend(path: &str, wanted_paths: &HashMap[str, i32], mut accum: DepOrderAccum):
         if path.len() == 0:
             return
-        if accum.state.seen.contains(path):
+        if accum.seen.contains(path):
             return
-        accum.state.seen.insert(frontend_owned_text(path), 1)
+        accum.seen.insert(frontend_owned_text(path), 1)
         let module_id = find_module_id_by_path_frontend(path)
         if module_id >= 0:
             let mod = last_resolved.modules[module_id]
@@ -2479,7 +2468,7 @@ impl Zcu:
                 let dep = last_resolved.modules[imp.target_module]
                 if wanted_paths.contains(with_str_clone_ref(dep.path)):
                     collect_module_dependency_order_frontend(dep.path, wanted_paths, accum)
-        accum.state.order.push(frontend_owned_text(path))
+        accum.order.push(frontend_owned_text(path))
 
     fn reorder_import_tier_frontend(decls: &List[i32], paths: &List[str], file_ids: &List[FileId], ci_flags: &List[i32]) -> ReorderedTier:
         let wanted_paths: HashMap[str, i32] = [:]
@@ -2492,16 +2481,15 @@ impl Zcu:
             wanted_paths.insert(frontend_owned_text(path), 1)
             first_seen_paths.push(frontend_owned_text(path))
 
-        let accum = DepOrderAccum.new()
+        var accum = DepOrderAccum { order: [], seen: [:] }
         for first_seen_path in first_seen_paths:
             collect_module_dependency_order_frontend(first_seen_path, wanted_paths, accum)
 
-        let module_order = accum.state.order
         let out_decls = []
         let out_paths = frontend_new_list_str()
         let out_file_ids = []
         let out_c_import = []
-        for module_order_item in module_order:
+        for module_order_item in accum.order:
             let module_path = module_order_item
             var di: isize = 0
             while di < decls.len():
