@@ -484,6 +484,10 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
                     with_vec_append_bytes(out_vec, smsg.request.value)
                     return 0
 
+// JUP-001. Ship the published links with the executable, including
+// standalone kernels launched outside a source checkout.
+const JUPYTER_HELP_LINKS: str = embed_file("jupyter_help.json")
+
 fn jup_kernel_info_content(debugger_enabled: bool) -> str:
     let feats = if debugger_enabled: "[\"debugger\"]" else: "[]"
     let version = jup_json_quote(jup_compiler_version())
@@ -494,8 +498,7 @@ fn jup_kernel_info_content(debugger_enabled: bool) -> str:
     ",\"language_info\":{\"name\":\"with\",\"version\":" ++ version ++ ",\"mimetype\":\"text/x-with\",\"file_extension\":\".with\",\"pygments_lexer\":\"with\"}" ++
     ",\"banner\":" ++ jup_json_quote("With " ++ jup_compiler_version() ++ " interactive kernel") ++
     ",\"supported_features\":" ++ feats ++
-    ",\"help_links\":[{\"text\":\"With Specification\",\"url\":\"https://github.com/withlang-dev/with/blob/main/docs/spec/README.md\"}," ++
-    "{\"text\":\"With Guide\",\"url\":\"https://github.com/withlang-dev/with/blob/main/docs/guide/with-idiomatic-guide.md\"}]}"
+    ",\"help_links\":" ++ JUPYTER_HELP_LINKS.trim() ++ "}"
 
 fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, code: &str, debug_cell: bool) -> i64:
     g_jup_stdin_parent = parent.to_owned()

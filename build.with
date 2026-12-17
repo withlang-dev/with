@@ -199,6 +199,8 @@ fn add_compiler_layer_targets(out0: Build, ctx: &BuildCtx, stage_name: &str, com
             t = t.dep("compat-runtime-source").dep("embedded-clang-resource-source")
         for mod_rel in layer.modules:
             t = t.input(layer.root ++ "/" ++ mod_rel)
+            if mod_rel == "compiler/JupyterKernel.with":
+                t = t.input(layer.root ++ "/compiler/jupyter_help.json")
         for dep_name in layer.deps:
             let dep_idx = compiler_layer_find(&layers, dep_name)
             if dep_idx >= 0:
@@ -1102,7 +1104,7 @@ fn target_with_compiler_c_export_audit_inputs(target: Target, ctx: &BuildCtx) ->
     out
 
 fn target_with_compiler_source_inputs(target: Target, ctx: &BuildCtx) -> Target:
-    var out = target
+    var out = target.input("src/compiler/jupyter_help.json")
     // #679/#1665: only compiler self-compiles inherit this regression budget.
     // Use the wire spelling until the pinned seed includes Target.rss_limit.
     // 2 GiB (2026-10-14): the 1 GiB budget went unenforced from #702 on (a
@@ -5403,6 +5405,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     jupyter_gates = jupyter_gates.allow_parallel()
     jupyter_gates.action = run_jupyter_gates_action
     jupyter_gates = jupyter_gates.input(release_compiler_bin("with"))
+    jupyter_gates = jupyter_gates.input("docs/spec").input("docs/guide")
     jupyter_gates = jupyter_gates.input("test/behavior")
     jupyter_gates = jupyter_gates.input("test/foundations/agreement.tsv")
     jupyter_gates = jupyter_gates.dep("build")

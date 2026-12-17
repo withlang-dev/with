@@ -6,10 +6,43 @@ use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterKernel.*
 use compiler.JupyterSemantic.*
+use compiler.Runtime.runtime_read_file
 use compiler.SessionUnwind.*
 use std.net
 use std.time.DateTime
 use rt.rt_core
+
+// Check the two actual entries, including their labels and full targets.
+// A URL mentioned in the banner or returned under the wrong label fails.
+fn jup_gate_help_links(info: &JupJsonObj) -> bool:
+    for entry in &info.entries:
+        if entry.key != "help_links": continue
+        if entry.kind != 6 or entry.raw != JUPYTER_HELP_LINKS.trim(): return false
+        let links = &entry.raw
+        var pos = jup_skip_ws(links, 1)
+        for (index, label) in ["With Specification", "With Guide"].enumerate():
+            let (valid, kind, raw, after) = jup_skip_json_value(links, pos, 1)
+            if not valid or kind != 5: return false
+            let item = jup_parse_json_obj(raw)
+            if not item.ok or jup_obj_get_str(item, "text").1 != label: return false
+            let url = jup_obj_get_str(item, "url").1
+            let base = "https://github.com/withlang-dev/with/blob/main/"
+            if not url.starts_with(base) or url.contains(".."): return false
+            let destination = url.slice(base.len(), url.len())
+            let filename = if index == 0: "README.md" else: "with-idiomatic-guide.md"
+            if not destination.ends_with("/" ++ filename): return false
+            let checkout = if with_arg_count() == 3: with_arg_at(2) else: "."
+            let document = runtime_read_file(checkout ++ "/" ++ destination)
+            let heading = if index == 0: "# The With Programming Language — Specification" else: "# Idiomatic With"
+            if not document.starts_with(heading):
+                with_eprint("FAIL JUP-001: missing or incorrect help destination for " ++ label ++ " at " ++ url)
+                return false
+            pos = jup_skip_ws(links, after)
+            if index == 0:
+                if pos >= links.len() or links.byte_at(pos) != 44: return false
+                pos = jup_skip_ws(links, pos + 1)
+        return pos + 1 == links.len() and links.byte_at(pos) == 93
+    false
 
 fn jup_gate_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, meta_json: &str, key: &str) -> List[List[u8]]:
     let h = JupyterHeader {
@@ -352,8 +385,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     let info = kir_msg.content
     let lang = jup_parse_json_obj(jup_obj_get_raw_obj(info, "language_info").1)
     let ver = jup_obj_get_str(info, "implementation_version").1
-    let help = jzmtp_str_from_bytes(kir_msg.content_raw)
-    if ver.len() == 0 or ver != jup_compiler_version() or ver != jup_obj_get_str(lang, "version").1 or jup_obj_get_str(info, "implementation").1 != "with" or jup_obj_get_str(lang, "name").1 != "with" or jup_obj_get_str(lang, "mimetype").1 != "text/x-with" or jup_obj_get_str(lang, "file_extension").1 != ".with" or jup_obj_get_str(lang, "pygments_lexer").1 != "with" or not help.contains("/docs/spec/README.md") or not help.contains("/docs/guide/with-idiomatic-guide.md"):
+    if ver.len() == 0 or ver != jup_compiler_version() or ver != jup_obj_get_str(lang, "version").1 or jup_obj_get_str(info, "implementation").1 != "with" or jup_obj_get_str(lang, "name").1 != "with" or jup_obj_get_str(lang, "mimetype").1 != "text/x-with" or jup_obj_get_str(lang, "file_extension").1 != ".with" or jup_obj_get_str(lang, "pygments_lexer").1 != "with" or not jup_gate_help_links(info):
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-A-3: missing version, language contract, or documentation")
         return false
