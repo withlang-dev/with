@@ -1,0 +1,14 @@
+# Requires uv, curl, Chrome or Chromium and a matching ChromeDriver.
+# CHROMEDRIVER can select a specific WebDriver binary.
+scenario: JupyterLab runs two cells in a single Lab-managed With kernel in a browser
+requires: network
+platforms: linux-x86_64
+
+new directory
+run: with kernel install --prefix jp
+expect exit: 0
+write state.ipynb from jupyter_lab_browser.ipynb
+write browser.with from jupyter_lab_browser.with
+run: with run browser.with
+expect exit: 0
+expect stdout contains: JupyterLab executed both cells in one With kernel
