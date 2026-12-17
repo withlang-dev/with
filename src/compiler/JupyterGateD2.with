@@ -245,13 +245,23 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     k.dbg = dbg_i0
 
     let log_file_norm = log_file.replace("\\", "/")
-    // Execute loop iteration 1 on live engine (loop_i becomes 1) and also append line 1 to log_file
-    let append_stmt = "use std.fs\nfn __do_append() -> i64:\n    let _wf = fs.write_file(\"" ++ log_file_norm ++ "\", \"tick\\ntick\\n\")\n    1\n__do_append()"
-    let _sapp = cli.send_multipart(jup_d2_make_req("sd2", "m_app", "execute_request", "{\"code\":\"loop_i = 1\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    // Each invocation must preserve the previous contents and append exactly
+    // one line. Both effects come from the same compiled user function.
+    if runtime_write_file(log_file, "") != 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-5: cannot initialize effect log")
+        return false
+    let path_literal = jup_json_quote(log_file_norm)
+    let append_stmt = "__do_append()"
+    let first = "use std.fs\nfn __do_append() -> i64:\n    let previous = fs.read_file(" ++ path_literal ++ ").unwrap()\n    fs.write_file(" ++ path_literal ++ ", previous ++ \"tick\\n\").unwrap()\n    1\nloop_i = 1\n" ++ append_stmt
+    let _sapp = cli.send_multipart(jup_d2_make_req("sd2", "m_app", "execute_request", "{\"code\":" ++ jup_json_quote(first) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     k = jup_d2_step(k, 4)
-    let (_oapp, _fapp, _) = cli.recv_multipart(1000)
-    // Perform first file write via host runtime helper matching the recorded statement
-    let _wfirst = runtime_write_file(log_file, "tick\n")
+    let (oapp, fapp, _) = cli.recv_multipart(1000)
+    let (decoded, app_reply, _) = jupyter_decode_wire(fapp, key)
+    if not oapp or not decoded or not jzmtp_str_from_bytes(app_reply.content_raw).contains("\"status\":\"ok\"") or runtime_read_file(log_file) != "tick\n":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): original cell did not write exactly one line")
+        return false
 
     var snaps_iter1 = jupyter_dbg_snapshot_slots(k.engine)
     snaps_iter1.push(JupSlotSnap { name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
