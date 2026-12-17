@@ -77,6 +77,20 @@ type LoopFrame { user_label: i32, product: i32, break_used: bool, continue_used:
 // One `PATTERN in EXPR` of a `for` header.
 type ForClause { binding: i32, is_pat: bool, index: i32, iterable: i32 }
 
+// Byte ranges are relative to the same immutable source as the AST.
+// Preserve the node even for a statement terminated with a semicolon.
+type ModuleItem {
+    start: i32,
+    end: i32,
+    node: NodeId,
+    statement: bool,
+    terminated: bool,
+    awaits: bool,
+    params_start: i32,
+    params_end: i32,
+    body_start: i32,
+}
+
 type Parser ephemeral {
     tokens: TokenList,
     pos: i32,
@@ -158,6 +172,7 @@ type Parser ephemeral {
     implicit_main_has_exec_stmt: bool,
     top_level_stmts: List[i32],
     explicit_main_decl: i32,
+    last_fn_ranges: (i32, i32, i32),
     // §18.5b (D74): the imported module this parse is of, "" for an entry
     // source. A module file holds declarations; a statement at its top
     // level is refused by name.
@@ -279,6 +294,7 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: FileId, inter
         implicit_main_has_exec_stmt: false,
         top_level_stmts: [],
         explicit_main_decl: 0,
+        last_fn_ranges: (0, 0, 0),
         module_label: "",
         interface_mode: 0,
         block_indent: 0,
@@ -1050,13 +1066,11 @@ impl Parser:
     // ── Module parsing ───────────────────────────────────────────────
 
     mut fn parse_module() -> AstPool:
-        var items = List[(i32, i32, i32)].new()
+        var items = List[ModuleItem].new()
         parse_module_items(items, false)
 
-    // Preserve source order before synthesizing main. Each entry is the
-    // byte range of one item and its potential result node (zero for a
-    // declaration or a statement explicitly terminated by a semicolon).
-    mut fn parse_module_items(mut items: List[(i32, i32, i32)], collect: bool) -> AstPool:
+    // Collect source-order records before synthesizing main.
+    mut fn parse_module_items(mut items: List[ModuleItem], collect: bool) -> AstPool:
         skip_separators()
         top_level_stmts = []
         explicit_main_decl = 0
@@ -1098,6 +1112,8 @@ impl Parser:
             if peek() == TokenKind.TK_EOF:
                 break
             let before = top_level_stmts.len()
+            let first_decl = pool.decl_count()
+            let first_node = pool.node_count()
             parse_top_level_item()
             if collect:
                 var end_idx = pos
@@ -1105,9 +1121,29 @@ impl Parser:
                     let tag = tokens.get_tag(end_idx - 1)
                     if tag != TokenKind.TK_NEWLINE and tag != TokenKind.TK_DEDENT and tag != TokenKind.TK_COMMENT and tag != TokenKind.TK_SEMICOLON: break
                     end_idx = end_idx - 1
-                let stmt = if before < top_level_stmts.len() and peek() != TokenKind.TK_SEMICOLON: top_level_stmts[before] else: 0
-                if end_idx > 0 and tokens.get_end(end_idx - 1) > item_start:
-                    items.push((item_start, tokens.get_end(end_idx - 1), stmt))
+                let statement = before < top_level_stmts.len()
+                var node = 0 as NodeId
+                var awaits = false
+                if statement:
+                    node = top_level_stmts[before] as NodeId
+                    for n in first_node..pool.node_count():
+                        if pool.kind(n as NodeId) == NodeKind.NK_AWAIT:
+                            awaits = true
+                            break
+                else if first_decl < pool.decl_count():
+                    node = pool.get_decl(first_decl)
+                    // An impl's methods precede the enclosing declaration.
+                    for d in first_decl..pool.decl_count():
+                        let decl = pool.get_decl(d)
+                        if pool.kind(decl) == NodeKind.NK_IMPL_DECL or pool.kind(decl) == NodeKind.NK_TRAIT_DECL:
+                            node = decl
+                            break
+                if node != 0 and end_idx > 0 and tokens.get_end(end_idx - 1) > item_start:
+                    items.push(ModuleItem {
+                        start: item_start, end: tokens.get_end(end_idx - 1), node, statement,
+                        terminated: peek() == TokenKind.TK_SEMICOLON, awaits,
+                        params_start: last_fn_ranges.0, params_end: last_fn_ranges.1, body_start: last_fn_ranges.2,
+                    })
             skip_separators()
 
         synthesize_implicit_main()
@@ -1808,8 +1844,11 @@ impl Parser:
         last_param_pattern_start = pool.fn_param_patterns_len()
         last_param_pattern_count = 0
         let pending_capability_param_count = pending_comptime_with_names.len()
+        var params_from = current_start()
+        var params_to = params_from
         if peek() == TokenKind.TK_L_PAREN:
             advance()
+            params_from = prev_end()
             free_fn_params = pending_receiver_mode == 0
             param_count = parse_param_list()
             required_param_count = last_param_required_count
@@ -1819,6 +1858,7 @@ impl Parser:
             if peek() == TokenKind.TK_DOT_DOT_DOT:
                 is_variadic = 1
                 advance()
+            params_to = current_start()
             if expect(TokenKind.TK_R_PAREN) == 0:
                 return poisoned_expr()
         else if pending_capability_param_count > 0:
@@ -1850,6 +1890,7 @@ impl Parser:
         // Body (D39: an interface declaration's slot holds NK_INTERFACE_BODY)
         if interface_mode == 0 and brace_starts_record():
             emit_error("this brace opens the function's body; use a colon before the record or put the record inside the body braces")
+        let body_from = current_start()
         let body = if interface_mode != 0: parse_interface_body(tp_count, is_async, is_gen, is_comptime) else: parse_body()
         if body == 0:
             return poisoned_expr()
@@ -1899,6 +1940,7 @@ impl Parser:
         if pending_compiler_hook_phase != 0:
             pool.mark_compiler_hook_fn(fn_node, pending_compiler_hook_phase)
             pending_compiler_hook_phase = 0
+        last_fn_ranges = (params_from, params_to, body_from)
         fn_node
 
     // ── extern fn ────────────────────────────────────────────────────

@@ -535,6 +535,9 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         return (false, f"GATE-B-11 (-O{opt_level}) owner after caller replacement: {end_reader.1.error_message} {released.1.error_message} trace={g_orc_cell_trace}")
     let rb11_1 = session_engine_submit(eng, "var cap_n: i64 = 0\nfn bump_cap():\n    cap_n = cap_n + 1", true)
     eng = rb11_1.0
+    if not rb11_1.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) declaring captured counter: {rb11_1.1.error_message}")
     g_orc_cell_trace = 0
     let rb11_2 = session_engine_submit(eng, "bump_cap()\nunsafe { __with_cell_trace(cap_n) }", true)
     eng = rb11_2.0
@@ -717,6 +720,29 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         if not answer.ok or answer.exec_result != mutation.1:
             session_engine_dispose(eng)
             return (false, f"GATE-B-1 (-O{opt_level}) frame mutation {i}, result={answer.exec_result}, expected={mutation.1}: {answer.error_message}")
+    // Preserve parsed item boundaries and checked binding semantics
+    // through publication. A spelling alone never decides a result.
+    let items = [
+        ("fn display(n: i64) -> i64: n + 1\ndisplay(6)", "7"),
+        ("fn defaults(x: i64 = 8, label: str = \"a,b\") -> i64: x + label.len()\ndefaults()", "11"),
+        ("fn\tspaced(x: i64) -> i64: x * 2\nspaced(4)", "8"),
+        ("let\tstore = 50\nstore", "50"),
+        ("store + 1", "51"),
+        ("let root_value = 2\nlet grouped_alias = (&root_value)\n*grouped_alias", "2"),
+        ("let marker = \"x.await\"\nmarker", "x.await"),
+    ]
+    for (source, expected) in items:
+        let parsed = sess_parse_submission(source)
+        let (next, answer) = session_engine_submit(eng, source, true)
+        eng = next
+        if parsed.has_top_await or not answer.ok or answer.exec_result != expected:
+            session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) parsed item {source}: result={answer.exec_result}, expected={expected}: {answer.error_message}")
+    let (after_alias, expired) = session_engine_submit(eng, "*grouped_alias", true)
+    eng = after_alias
+    if expired.ok or not expired.error_message.contains("view 'grouped_alias' ended with cell"):
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-1 (-O{opt_level}) grouped view survived its cell: {expired.error_message}")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)

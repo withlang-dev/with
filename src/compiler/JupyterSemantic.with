@@ -659,6 +659,13 @@ impl JupHistory:
 fn jupyter_classify_last_expr(source: &str) -> (bool, str):
     let parsed = sess_parse_submission(source)
     if not parsed.ok or not parsed.result_candidate: return (false, "")
+    // Syntax-only preview assumes the standard display unless shadowed.
+    // Execution always uses the checked return type.
+    if parsed.last_call == "display":
+        var shadowed = false
+        for f in &parsed.fns:
+            if f.name == parsed.last_call: shadowed = true
+        if not shadowed: return (false, "")
     (true, with_str_clone_ref(parsed.stmts[parsed.stmts.len() - 1]))
 
 // ── Read-only static type inference for %type <expr> (GATE-D-7) ──────────────

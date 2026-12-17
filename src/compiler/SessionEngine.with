@@ -251,6 +251,8 @@ fn sess_native_scalar(ty: &str) -> bool:
 type SessionBindingFact {
     spelling: str,
     copy: bool,
+    view: bool,
+    task: bool,
     callable: bool,
     retains_code: bool,
     needs_drop: bool,
@@ -307,6 +309,7 @@ fn sess_find_ident_line(src: &str, ident: &str) -> i32:
 
 type ParsedTopLet {
     name: str,
+    stmt_index: isize,
     is_mut: bool,
     type_ann: str,
     init_expr: str,
@@ -351,36 +354,9 @@ type ParsedSubmission {
     stmts: List[str],
     stmt_lines: List[i32],
     result_candidate: bool,
+    last_call: str,
     has_top_await: bool,
 }
-
-fn sess_split_top_params(params_sig: &str) -> (List[str], List[str]):
-    let names = List[str].new()
-    let types = List[str].new()
-    let trimmed = params_sig.trim()
-    if trimmed.len() == 0: return (names, types)
-    var depth: i32 = 0
-    var start: i64 = 0
-    var i: i64 = 0
-    while i <= trimmed.len():
-        let ch: i32 = if i < trimmed.len(): trimmed.byte_at(i) as i32 else: 44
-        if ch == 91 or ch == 40: depth = depth + 1
-        else if ch == 93 or ch == 41:
-            if depth > 0: depth = depth - 1
-        else if ch == 44 and depth == 0:
-            let seg = trimmed.slice(start, i).trim()
-            if seg.len() > 0:
-                let colon = seg.find(":")
-                if colon > 0:
-                    var pn = seg.slice(0, colon).trim()
-                    if pn.starts_with("mut "): pn = pn.slice(4, pn.len()).trim()
-                    else if pn.starts_with("move "): pn = pn.slice(5, pn.len()).trim()
-                    let pt = seg.slice(colon + 1, seg.len()).trim()
-                    names.push(with_str_clone_ref(pn))
-                    types.push(with_str_clone_ref(pt))
-            start = i + 1
-        i = i + 1
-    (names, types)
 
 fn sess_normalize_abi_sig(param_types: &List[str], ret_type: &str) -> str:
     var out = "("
@@ -392,103 +368,53 @@ fn sess_normalize_abi_sig(param_types: &List[str], ret_type: &str) -> str:
     let rt = if ret_type.trim().len() == 0: "Unit" else: ret_type.trim()
     out ++ ")->" ++ rt
 
-fn sess_parse_fn_header(raw: &str, line: i32) -> ParsedTopFn:
-    var s = raw.trim()
-    var is_async = false
-    if s.starts_with("pub "): s = s.slice(4, s.len()).trim()
-    if s.starts_with("async "):
-        is_async = true
-        s = s.slice(6, s.len()).trim()
-    if s.starts_with("fn "): s = s.slice(3, s.len()).trim()
-    // Extract name up to '(' or ':' or '-' or '{'
-    var ni: i64 = 0
-    while ni < s.len() and sess_is_ident_char(s.byte_at(ni) as i32):
-        ni = ni + 1
-    let name = s.slice(0, ni)
-    var rest = s.slice(ni, s.len()).trim()
-    var params_sig = ""
-    if rest.starts_with("("):
-        var depth: i32 = 0
-        var pi: i64 = 0
-        while pi < rest.len():
-            let ch = rest.byte_at(pi) as i32
-            if ch == 40: depth = depth + 1
-            else if ch == 41:
-                depth = depth - 1
-                if depth == 0:
-                    params_sig = rest.slice(1, pi)
-                    rest = rest.slice(pi + 1, rest.len()).trim()
-                    break
-            pi = pi + 1
-    var ret_type = "Unit"
-    var body = ""
-    if rest.starts_with("->"):
-        let after_arrow = rest.slice(2, rest.len()).trim()
-        var ri: i64 = 0
-        var bdepth: i32 = 0
-        while ri < after_arrow.len():
-            let ch = after_arrow.byte_at(ri) as i32
-            if ch == 91 or ch == 40: bdepth = bdepth + 1
-            else if ch == 93 or ch == 41:
-                if bdepth > 0: bdepth = bdepth - 1
-            else if bdepth == 0 and (ch == 58 or ch == 123):
-                ret_type = after_arrow.slice(0, ri).trim()
-                body = after_arrow.slice(ri, after_arrow.len())
-                break
-            ri = ri + 1
-    else:
-        body = rest
-        // Single-line expression body without explicit `-> T` (e.g. `fn add_box(b: Boxed, d: i32): b.v + d`)
-        // uses Sema return-type inference rather than forcing `-> Unit`.
-        let btr = body.trim()
-        if btr.starts_with(":") and not btr.contains("\n"):
-            let expr_part = btr.slice(1, btr.len()).trim()
-            if expr_part.len() > 0 and not expr_part.starts_with("let ") and not expr_part.starts_with("var ") and not expr_part.starts_with("print("):
-                ret_type = ""
-    let sp = sess_split_top_params(params_sig)
-    let abi = sess_normalize_abi_sig(sp.1, ret_type)
+// The parser owns declarator boundaries (including string literals in
+// defaults), modes, flags and binding symbols. Keep original text only
+// for compiling the same header and body in a later submission.
+fn sess_parse_fn_header(source: &str, item: &ModuleItem, pool: &AstPool, intern: &InternPool, line: i32) -> ParsedTopFn:
+    let decl = item.node
+    let name = intern.resolve(pool.get_data0(decl) as Symbol)
+    let meta = pool.find_fn_meta(decl)
+    let params = source.slice(item.params_start, item.params_end).trim()
+    let names = List[str].new()
+    let types = List[str].new()
+    var result = ""
+    if meta >= 0:
+        let start = pool.fn_meta_param_start(meta)
+        for pi in 0..pool.fn_meta_param_count(meta):
+            let sym = pool.fn_param_name(start, pi)
+            names.push(with_str_clone_ref(intern.resolve(sym as Symbol)))
+            let pt = pool.fn_param_type(start, pi) as NodeId
+            let mode = if fn_param_is_mut_self(pool.fn_param_flags(start, pi)) != 0: "mut " else: ""
+            let text = if pt != 0: source.slice(pool.get_start(pt), pool.get_end(pt)) else: ""
+            types.push(mode ++ text)
+        let ret = pool.fn_meta_ret(meta) as NodeId
+        if ret != 0: result = source.slice(pool.get_start(ret), pool.get_end(ret))
     ParsedTopFn {
-        name: with_str_clone_ref(name),
-        params_sig: with_str_clone_ref(params_sig),
-        param_names: sp.0,
-        param_types: sp.1,
-        ret_type: with_str_clone_ref(ret_type),
-        abi_sig: abi,
-        is_async,
-        body_source: with_str_clone_ref(body),
-        raw_text: with_str_clone_ref(raw),
-        line,
+        name: with_str_clone_ref(name), params_sig: with_str_clone_ref(params),
+        param_names: names, param_types: types, ret_type: result, abi_sig: "",
+        is_async: (pool.get_data2(decl) & FnFlags.ASYNC) != 0,
+        body_source: source.slice(item.body_start, item.end),
+        raw_text: source.slice(item.start, item.end), line,
     }
 
-fn sess_parse_top_let(raw: &str, line: i32) -> ParsedTopLet:
-    let s = raw.trim()
-    let is_mut = s.starts_with("var ")
-    let after_kw = s.slice(4, s.len()).trim()
-    let eq = after_kw.find("=")
-    var lhs = after_kw
-    var rhs = ""
-    if eq > 0:
-        lhs = after_kw.slice(0, eq).trim()
-        rhs = after_kw.slice(eq + 1, after_kw.len()).trim()
-    var name = lhs
-    var ty_ann = ""
-    let colon = lhs.find(":")
-    if colon > 0:
-        name = lhs.slice(0, colon).trim()
-        ty_ann = lhs.slice(colon + 1, lhs.len()).trim()
-    let is_view = ty_ann.starts_with("&") or rhs.starts_with("&")
+fn sess_parse_top_let(source: &str, item: &ModuleItem, pool: &AstPool, intern: &InternPool, line: i32, stmt_index: isize) -> ParsedTopLet:
+    let decl = item.node
+    let flags = pool.get_data2(decl)
+    let value = pool.get_data1(decl) as NodeId
+    var annotation = ""
+    if flags / 2 > 0:
+        let ty = pool.get_extra(flags / 2 - 1) as NodeId
+        annotation = source.slice(pool.get_start(ty), pool.get_end(ty))
     ParsedTopLet {
-        name: with_str_clone_ref(name),
-        is_mut,
-        type_ann: with_str_clone_ref(ty_ann),
-        init_expr: with_str_clone_ref(rhs),
-        is_view,
-        line,
-        raw_text: with_str_clone_ref(raw),
+        stmt_index,
+        name: with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol)),
+        is_mut: flags % 2 != 0,
+        type_ann: annotation,
+        init_expr: if value != 0: source.slice(pool.get_start(value), item.end) else: "",
+        is_view: false, line, raw_text: source.slice(item.start, item.end),
     }
 
-// Split a submission into top-level logical chunks (respecting indented blocks
-// and braces) and validate syntax with the real With Lexer + Parser!
 fn sess_contains_c_import(source: &str) -> bool:
     let lexer = Lexer.init(source, 0)
     let tokens = lexer.tokenize()
@@ -496,14 +422,11 @@ fn sess_contains_c_import(source: &str) -> bool:
 
 // DSP-002. Syntax decides whether to ask Sema for a result type.
 // Only Sema can decide whether the expression actually yields a value.
-fn sess_result_candidate(pool: &AstPool, intern: &InternPool, stmt: NodeId) -> bool:
+fn sess_result_candidate(pool: &AstPool, stmt: NodeId) -> bool:
     let k = pool.kind(stmt)
     if k == NodeKind.NK_LET_BINDING or k == NodeKind.NK_LET_ELSE or k == NodeKind.NK_TUPLE_DESTRUCTURE or k == NodeKind.NK_LET_PATTERN or k == NodeKind.NK_ASSIGN: return false
     if k == NodeKind.NK_WHILE or k == NodeKind.NK_LOOP or k == NodeKind.NK_FOR or k == NodeKind.NK_RETURN or k == NodeKind.NK_BREAK or k == NodeKind.NK_CONTINUE: return false
     if k == NodeKind.NK_DEFER or k == NodeKind.NK_ERRDEFER or k == NodeKind.NK_LABEL or k == NodeKind.NK_GOTO: return false
-    if k == NodeKind.NK_CALL:
-        let callee = pool.get_data0(stmt) as NodeId
-        if pool.kind(callee) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee) as Symbol) == "display": return false
     true
 
 fn sess_parse_submission(source: &str) -> ParsedSubmission:
@@ -512,7 +435,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
     let tokens = lexer.tokenize()
     var parser = Parser.init(tokens, source, 0, intern, DiagnosticList.init())
     parser.enable_statement_main_mode()
-    var items = List[(i32, i32, i32)].new()
+    var items = List[ModuleItem].new()
     let pool = parser.parse_module_items(items, true)
     let diags = parser.take_diags()
     if diags.has_errors():
@@ -522,7 +445,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
             let ln = sess_line_of_offset(source, d0.primary.start as isize)
             err_msg = f"line {ln}: " ++ d0.message
         return ParsedSubmission {
-            ok: false, parse_error: err_msg, result_candidate: false,
+            ok: false, parse_error: err_msg, result_candidate: false, last_call: "",
             imports: [], types: [], fns: [], lets: [], stmts: [], stmt_lines: [], has_top_await: false,
         }
 
@@ -535,20 +458,28 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
     var has_await = false
 
     var result_candidate = false
+    var last_call = ""
     for item in &items:
-        let ch = source.slice(item.0, item.1)
-        let tr = ch.trim()
-        let ln = sess_line_of_offset(source, item.0)
-        result_candidate = item.2 != 0 and sess_result_candidate(pool, intern, item.2 as NodeId)
-        var contract_decl = false
-        var impl_key = ""
-        for di in 0..pool.decl_count():
-            let decl = pool.get_decl(di)
-            if pool.kind(decl) != NodeKind.NK_CONTRACT and pool.kind(decl) != NodeKind.NK_IMPL_DECL: continue
-            if sess_line_of_offset(source, pool.get_start(decl)) != ln: continue
-            if pool.kind(decl) == NodeKind.NK_CONTRACT:
-                contract_decl = true
-                break
+        let ch = source.slice(item.start, item.end)
+        let ln = sess_line_of_offset(source, item.start)
+        let decl = item.node
+        let kind = pool.kind(decl)
+        result_candidate = item.statement and not item.terminated and sess_result_candidate(pool, decl)
+        last_call = ""
+        if item.statement:
+            if item.awaits: has_await = true
+            if kind == NodeKind.NK_LET_BINDING:
+                let pl = sess_parse_top_let(source, item, pool, intern, ln, stmts.len())
+                if pl.name != "_": lets.push(pl)
+            if result_candidate and kind == NodeKind.NK_CALL:
+                let callee = pool.get_data0(decl) as NodeId
+                if pool.kind(callee) == NodeKind.NK_IDENT:
+                    last_call = with_str_clone_ref(intern.resolve(pool.get_data0(callee) as Symbol))
+            stmts.push(ch)
+            stmt_lines.push(ln)
+        else if kind == NodeKind.NK_FN_DECL:
+            fns.push(sess_parse_fn_header(source, item, pool, intern, ln))
+        else if kind == NodeKind.NK_IMPL_DECL:
             // The trait alone does not identify an implementation.
             // Include the target and every explicit trait argument.
             let target = pool.find_impl_target_type_node(decl)
@@ -562,55 +493,20 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
                     let arg = pool.get_extra(pool.impl_trait_type_args_start(meta) + ai) as NodeId
                     args.push(source.slice(pool.get_start(arg), pool.get_end(arg)))
                 trait_name = trait_name ++ "[" ++ args.join(",") ++ "]"
-            impl_key = trait_name ++ " for " ++ owner
-            break
-        if contract_decl or tr.starts_with("use "):
-            let is_c = sess_contains_c_import(tr)
-            imports.push(ParsedTopImport { raw_text: with_str_clone_ref(ch), is_c_import: is_c, line: ln })
-        else if tr.starts_with("type ") or tr.starts_with("pub type ") or tr.starts_with("enum ") or tr.starts_with("pub enum ") or tr.starts_with("trait ") or tr.starts_with("impl ") or tr.starts_with("const ") or tr.starts_with("pub const "):
-            var rest = tr
-            if rest.starts_with("pub "): rest = rest.slice(4, rest.len()).trim()
-            var kind = "type"
-            if rest.starts_with("enum "):
-                kind = "enum"
-                rest = rest.slice(5, rest.len()).trim()
-            else if rest.starts_with("trait "):
-                kind = "trait"
-                rest = rest.slice(6, rest.len()).trim()
-            else if rest.starts_with("impl "):
-                kind = "impl"
-                rest = rest.slice(5, rest.len()).trim()
-            else if rest.starts_with("const "):
-                kind = "const"
-                rest = rest.slice(6, rest.len()).trim()
-            else if rest.starts_with("type "):
-                kind = "type"
-                rest = rest.slice(5, rest.len()).trim()
-            var ni: i64 = 0
-            while ni < rest.len() and sess_is_ident_char(rest.byte_at(ni) as i32):
-                ni = ni + 1
-            if kind == "impl" and impl_key.len() == 0:
-                return ParsedSubmission {
-                    ok: false, parse_error: f"line {ln}: missing implementation target", result_candidate: false,
-                    imports: [], types: [], fns: [], lets: [], stmts: [], stmt_lines: [], has_top_await: false,
-                }
-            let tname = if kind == "impl": impl_key ++ "" else: rest.slice(0, ni)
-            types.push(ParsedTopType { name: with_str_clone_ref(tname), kind: with_str_clone_ref(kind), raw_text: with_str_clone_ref(ch), line: ln })
-        else if tr.starts_with("fn ") or tr.starts_with("pub fn ") or tr.starts_with("async fn "):
-            fns.push(sess_parse_fn_header(ch, ln))
-        else if tr.starts_with("let ") or tr.starts_with("var "):
-            if tr.contains(".await"): has_await = true
-            let pl = sess_parse_top_let(ch, ln)
-            if pl.name != "_":
-                lets.push(pl)
-            stmts.push(with_str_clone_ref(ch))
-            stmt_lines.push(ln)
+            types.push(ParsedTopType {
+                name: trait_name ++ " for " ++ owner, kind: "impl", raw_text: ch, line: ln,
+            })
+        else if kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_TRAIT_DECL or kind == NodeKind.NK_LET_DECL:
+            let name = intern.resolve(pool.get_data0(decl) as Symbol)
+            let label = if kind == NodeKind.NK_TRAIT_DECL: "trait" else if kind == NodeKind.NK_LET_DECL: "const" else if type_decl_is_enum(type_decl_sub_kind(pool.get_data2(decl))): "enum" else: "type"
+            types.push(ParsedTopType { name: with_str_clone_ref(name), kind: label, raw_text: ch, line: ln })
         else:
-            if tr.contains(".await"): has_await = true
-            stmts.push(with_str_clone_ref(ch))
-            stmt_lines.push(ln)
+            // Keep the complete original use, foreign declaration or
+            // contract so it goes through normal checking on publication.
+            imports.push(ParsedTopImport { raw_text: ch, is_c_import: kind == NodeKind.NK_C_IMPORT, line: ln })
 
     ParsedSubmission {
+        last_call,
         ok: true, parse_error: "",
         imports, types, fns, lets, stmts, stmt_lines, result_candidate, has_top_await: has_await,
     }
@@ -1273,6 +1169,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, failure)
 
+    for (index, fact) in facts.enumerate():
+        parsed.lets[index].is_view = fact.view
+
     // 4. Static capture-dependency blocking on rebinds & moves (OWN-005, GATE-B-11)
     for (index, pl) in parsed.lets.enumerate():
         let existing_i = sess_find_active_slot(eng.slots, pl.name)
@@ -1809,7 +1708,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             gen = eng.slots[old_si].generation + 1
         let final_state = if pl.is_view: SESS_SLOT_VIEW_ENDED else: SESS_SLOT_LIVE
         let is_cp = facts[psli - 1].copy
-        let is_tsk = sty.starts_with("Task[") or sty == "Task"
+        let is_tsk = facts[psli - 1].task
         eng.slots.push(SessionSlot {
             slot_id: sid, name: with_str_clone_ref(pl.name), generation: gen,
             type_str: with_str_clone_ref(sty), type_version: 1,
@@ -3177,16 +3076,18 @@ type FrameLocal {
 
 type FrameEdit { start: isize, end: isize, replacement: str }
 
-fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: List[FrameLocal]) -> str:
-    let prefix = sess_probe_declarations(eng, parsed)
+fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: List[FrameLocal], script: bool = false) -> str:
+    let prefix = sess_probe_declarations(eng, parsed, script)
     var probe = prefix.0
-    if prefix.1: probe = probe ++ "async "
-    probe = probe ++ "fn main():\n"
+    let indent = if script: "" else: "    "
+    if not script:
+        if prefix.1: probe = probe ++ "async "
+        probe = probe ++ "fn main():\n"
     for old in &eng.slots:
         if not old.active or old.state != SESS_SLOT_LIVE or old.is_view: continue
         let mode = if old.is_mut: "var" else: "let"
-        locals.push(FrameLocal { offset: probe.len() + 4, slot: old.slot_id, spelling: old.type_str ++ "", copy: old.is_copy })
-        probe = probe ++ f"    {mode} {old.name}: {old.type_str} = unsafe {{ *(__with_sess_slot_addr({old.slot_id}) as *const {old.type_str}) }}\n"
+        locals.push(FrameLocal { offset: probe.len() + indent.len(), slot: old.slot_id, spelling: old.type_str ++ "", copy: old.is_copy })
+        probe = probe ++ f"{indent}{mode} {old.name}: {old.type_str} = unsafe {{ *(__with_sess_slot_addr({old.slot_id}) as *const {old.type_str}) }}\n"
     probe
 
 // A departed binding supplies provenance only for an unresolved use. The
@@ -3301,29 +3202,34 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         if cursor == offset: continue
         let rendered = (text ++ probe.slice(cursor, limit)).replace("\n    ", "\n")
         parsed.stmts[index] = rendered
-        let line = parsed.stmt_lines[index]
-        var li: isize = 0
-        while li < parsed.lets.len():
-            if parsed.lets[li].line == line:
-                let was_view = parsed.lets[li].is_view
-                parsed.lets[li] = sess_parse_top_let(parsed.stmts[index], line)
-                parsed.lets[li].is_view = was_view
-            li += 1
+        for (li, binding) in parsed.lets.enumerate():
+            if binding.stmt_index != index: continue
+            let rewritten = sess_parse_submission(parsed.stmts[index])
+            if not rewritten.ok or rewritten.lets.len() != 1 or rewritten.lets[0].name != binding.name:
+                return "inconsistent rewritten binding for " ++ binding.name
+            parsed.lets[li].raw_text = with_str_clone_ref(rewritten.lets[0].raw_text)
+            parsed.lets[li].init_expr = with_str_clone_ref(rewritten.lets[0].init_expr)
+            break
     ""
 
 fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (List[SessionBindingFact], str):
     if parsed.lets.len() == 0: return ([], "")
     var locals = List[FrameLocal].new()
-    var probe = sess_probe_frame(eng, parsed, locals)
+    // D184 resolves captures and inferred results together. A separate
+    // explicit main would hide same-cell bindings from the helper bodies.
+    var probe = sess_probe_frame(eng, parsed, locals, true)
     let first_binding = probe.len()
     let storage = List[i32].new()
     for local in &locals: storage.push(local.offset as i32)
     for pl in &parsed.lets:
-        if not pl.is_view: storage.push((probe.len() + 4) as i32)
-        probe = probe ++ "    " ++ pl.raw_text.replace("\n", "\n    ") ++ "\n"
+        if not pl.is_view: storage.push(probe.len32())
+        probe = probe ++ pl.raw_text ++ "\n"
+    for f in &parsed.fns:
+        probe = probe ++ f.raw_text ++ "\n"
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
     comp.set_debug_info(false)
+    comp.set_statements_entry(true)
     comp.zcu.session_prior_end = first_binding as i32
     comp.zcu.session_storage_sites = storage
     let path = eng.work_dir ++ "/bindings.with"
@@ -3363,7 +3269,9 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
             let kind = sema.get_type_kind(sema.resolve_alias(tid as TypeId))
             let callable = kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN
             let immediate = kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL or kind == TypeKind.TY_VOID or kind == TypeKind.TY_STR
-            facts.push(SessionBindingFact { spelling, copy: can_copy, callable, needs_drop, retains_code: not immediate })
+            let view = sema.view_bound_let_nodes.contains(n) or kind == TypeKind.TY_REF
+            let task = sema.type_is_awaitable_task(tid)
+            facts.push(SessionBindingFact { spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
         break
     if facts.len() != parsed.lets.len(): return ([], "incomplete binding information")
     (facts, "")
