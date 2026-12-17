@@ -1068,6 +1068,9 @@ type Sema {
     // binding at the type decided (literal_decisions; its layout is
     // literal_decisions_from_demands's).
     literal_demands: List[i32],
+    // A concrete body's local demands have no meaning in a second
+    // specialization of that syntax. Each body consumes its own suffix.
+    instance_literal_demands: List[i32],
     // The latest literal binding of each name in each function, keyed
     // function signature * 2^32 + name: a return is judged after the body's
     // scopes have closed, and a generic callee's body is checked in the
@@ -1086,10 +1089,10 @@ type Sema {
     implicit_ok_tail_sigs: HashMap[i32, i32, Minted],
     literal_decisions: List[i32],
     // #3099: a literal binding's type decided within its own body's settle
-    // loop (let node → type id), consulted before literal_decisions. A
+    // loop ((specialization, let node) → type id), consulted before literal_decisions. A
     // body-local `let xs = []` whose first push names the element type is
     // decided by re-checking that body, not by a second Sema over the module.
-    literal_body_decisions: HashMap[i32, i32, Minted],
+    literal_body_decisions: HashMap[i64, i32, Minted],
     // literal_decisions by `let`: the offset of each binding's entry, built
     // at the first lookup (one walk, not one per binding).
     literal_decision_at: HashMap[i32, i32, Minted],
@@ -4213,6 +4216,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         field_demand_uses: [],
         field_decisions: [],
         literal_demands: [],
+        instance_literal_demands: [],
         fn_literal_lets: [:],
         module_literal_lets: [:],
         fn_int_literal_lets: [:],

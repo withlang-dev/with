@@ -1,0 +1,13 @@
+//! expect-stdout: 22
+//! expect-stdout: ok
+//! expect-stdout: 44
+// D93. A generic body shares syntax across instances, never its element type.
+fn collect_one[T](element: T) -> List[T]:
+    let values = []
+    values.push(element)
+    values
+
+fn main:
+    print(collect_one(22i64)[0])
+    print(collect_one("ok")[0])
+    print(collect_one(44i64)[0])

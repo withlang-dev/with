@@ -6918,7 +6918,7 @@ impl Sema:
             let bound: i32 = typed_binding_types.get(let_node) ?? 0
             if bound != 0 and resolve_alias(want as TypeId) == resolve_alias(bound as TypeId): continue
             let weak = use_node < 0
-            let prior = literal_body_decisions.get(let_node)
+            let prior = literal_body_decisions.get(let_node as i64)
             if prior.is_some():
                 if resolve_alias(prior.unwrap() as TypeId) == resolve_alias(want as TypeId): continue
                 // Two typed demands that disagree: the module round's error.
@@ -6939,7 +6939,7 @@ impl Sema:
                 j = j + 3
             if typed_elsewhere: continue
             if contradicted: return false
-            literal_body_decisions.insert(let_node, want)
+            literal_body_decisions.insert(let_node as i64, want)
             decided_any = true
         if decided_any:
             while literal_demands.len() > start: literal_demands.pop()
@@ -6952,6 +6952,7 @@ impl Sema:
         var passes = 0
         // #3099: the literal demands this body records are settled here too.
         let literal_start = literal_demands.len()
+        let instance_start = instance_literal_demands.len()
         // The `it` moves are this body's: a generic instance checked inside
         // it (`map`'s std body) settles its own and leaves these alone.
         let outer_it_moves = move self.it_closure_moves
@@ -6965,6 +6966,7 @@ impl Sema:
             // is checked again over the moved tree, its suppressed pass dropped.
             if it_closure_moves.len() > 0 and passes < 64:
                 apply_it_closure_moves()
+                while instance_literal_demands.len() > instance_start: instance_literal_demands.pop()
                 while int_local_demands.len() > demands_start: int_local_demands.pop()
                 while diags.items.len() > diags_start: diags.items.pop()
                 passes += 1
@@ -6978,7 +6980,11 @@ impl Sema:
             // `xs.push(x)`) is decided now and the body checked again, instead
             // of the module in a second Sema. The pass's errors go with its
             // diagnostics: the call on the untyped binding is one of them.
-            if literal_demands.len() > literal_start and passes < 64 and settle_literal_demands_in_body(literal_start):
+            let instance_changed = instance_literal_demands.len() > instance_start and settle_instance_literals(instance_start)
+            if instance_changed and passes >= 64:
+                emit_error("BUG: the literal types of this generic instance did not settle in 64 checks (§4.3c)", node)
+                break
+            if instance_changed or (literal_demands.len() > literal_start and passes < 64 and settle_literal_demands_in_body(literal_start)):
                 while int_local_demands.len() > demands_start: int_local_demands.pop()
                 while diags.items.len() > diags_start: diags.items.pop()
                 passes += 1
@@ -7006,6 +7012,7 @@ impl Sema:
             if passes == 0: int_local_recheck_names.push(pool_resolve(ast.get_data0(node as NodeId)))
             passes += 1
             int_local_rechecking += 1
+        while instance_literal_demands.len() > instance_start: instance_literal_demands.pop()
         while passes > 0:
             int_local_rechecking -= 1
             passes -= 1
@@ -19714,9 +19721,7 @@ impl Sema:
             decided = ensure_generic_inst_type(syms.list, elem_args, 1) as i32
         else if kind != TypeKind.TY_ARRAY:
             return
-        literal_demands.push(let_node)
-        literal_demands.push(decided)
-        literal_demands.push(if kind == TypeKind.TY_SLICE: -use_node else: use_node)
+        record_literal_demand(let_node, decided, if kind == TypeKind.TY_SLICE: -use_node else: use_node)
 
     // A method called on `recv_expr` that exactly one of the collections a
     // literal builds has (`push` demands a `List`). The element type is the
@@ -19750,8 +19755,21 @@ impl Sema:
                 count = count + 1
         if count != 1:
             return
+        record_literal_demand(let_node, found, use_node)
+
+    mut fn record_literal_demand(let_node: i32, want: i32, use_node: i32):
+        // A use of a module binding still constrains the whole module,
+        // even inside a generic. Only a local belongs to this instance.
+        if current_specialization_sym != 0:
+            let name = ast.get_data0(let_node as NodeId)
+            let key = sema_pair_key(current_fn_sig_idx, name)
+            if (fn_literal_lets.get(key) ?? 0) == let_node:
+                instance_literal_demands.push(let_node)
+                instance_literal_demands.push(want)
+                instance_literal_demands.push(use_node)
+                return
         literal_demands.push(let_node)
-        literal_demands.push(found)
+        literal_demands.push(want)
         literal_demands.push(use_node)
 
     // A type in a form the second check can read. The two checks are two
@@ -19903,18 +19921,18 @@ impl Sema:
     // demand, so a view of one and the value itself are one demand.
     fn literal_demand_is_value(tid: i32) -> bool: tid == ty_str as i32 or tid == ty_bool as i32 or is_plain_numeric_type(tid)
 
-    fn literal_decisions_from_demands() -> List[i32]:
+    fn group_literal_demands(demands: &List[i32], start: isize) -> (List[i32], List[isize], List[i32]):
         // (let, type, second type or 0, use, second use), in this check's ids.
         let found: List[i32] = []
         let found_at: HashMap[i32, isize, Minted] = [:]
         // Every strong demand that differs from the first: (entry, type).
         let other_at = []
         let other_want = []
-        var i = 0
-        while i + 2 < literal_demands.len():
-            let let_node: i32 = literal_demands[i]
-            let want: i32 = literal_demands[i + 1]
-            let use_node: i32 = literal_demands[i + 2]
+        var i = start
+        while i + 2 < demands.len():
+            let let_node: i32 = demands[i]
+            let want: i32 = demands[i + 1]
+            let use_node: i32 = demands[i + 2]
             i = i + 3
             let at = found_at.get(let_node) ?? -1
             // A negative use is a weak demand (a literal pushed: `xs.push(1)`,
@@ -19936,16 +19954,49 @@ impl Sema:
                 if found[at + 2] != 0: continue
                 found[at + 2] = want
                 found[at + 4] = use_node
+        (found, other_at, other_want)
+
+    fn joined_literal_demand(found: &List[i32], f: isize, other_at: &List[isize], other_want: &List[i32]) -> List[i32]:
+        let wants = [found[f + 1]]
+        for (o, at) in other_at.enumerate():
+            if at == f: wants.push(other_want[o])
+        literal_join_demands(wants)
+
+    // Use the same weak/strong rule and value/view join as a module
+    // round. Instance types already belong to this Sema and can be used
+    // directly, including types created after the module watermark.
+    mut fn settle_instance_literals(start: isize) -> bool:
+        let (found, other_at, other_want) = group_literal_demands(instance_literal_demands, start)
+        while instance_literal_demands.len() > start: instance_literal_demands.pop()
+        var changed = false
+        var f = 0
+        while f + 4 < found.len():
+            let binding = found[f]
+            var want = found[f + 1]
+            if found[f + 2] != 0:
+                let joined = joined_literal_demand(found, f, other_at, other_want)
+                if joined.len() == 0:
+                    report_literal_conflict(want, found[f + 2], found[f + 3], found[f + 4])
+                    return false
+                else:
+                    want = (literal_type_decode(joined, 0) / 4294967296) as i32
+            let key = sema_pair_key(current_specialization_sym, binding)
+            let prior = literal_body_decisions.get(key) ?? typed_binding_types.get(binding) ?? 0
+            if want != 0 and (prior == 0 or resolve_alias(want as TypeId) != resolve_alias(prior as TypeId)):
+                literal_body_decisions.insert(key, want)
+                changed = true
+            f += 5
+        changed
+
+    fn literal_decisions_from_demands() -> List[i32]:
+        let (found, other_at, other_want) = group_literal_demands(literal_demands, 0)
         let out: List[i32] = []
         var f = 0
         while f + 4 < found.len():
             var first = literal_type_encode(found[f + 1])
             // #3340: demands that are one demand are no conflict.
             if found[f + 2] != 0:
-                let wants = [found[f + 1]]
-                for (o, at) in other_at.enumerate():
-                    if at == f: wants.push(other_want[o])
-                let joined = literal_join_demands(wants)
+                let joined = joined_literal_demand(found, f, other_at, other_want)
                 if joined.len() > 0:
                     first = joined
                     found[f + 2] = 0
@@ -19966,7 +20017,7 @@ impl Sema:
     // Two demanded types are an error at the second use (§4.3c).
     mut fn literal_decision(let_node: i32) -> i32:
         // #3099: decided within this body's own settle loop.
-        let in_body = literal_body_decisions.get(let_node)
+        let in_body = literal_body_decisions.get(sema_pair_key(current_specialization_sym, let_node))
         if in_body.is_some(): return in_body.unwrap()
         if literal_decision_at.len() == 0:
             var walk: i32 = 0
@@ -19989,8 +20040,11 @@ impl Sema:
             let other = (literal_type_decode(codes, k + 5 + first_len) / 4294967296) as i32
             // Both sites: the uses may sit in two functions of the module (#3194).
             let first_use: i32 = literal_decisions[k + 1]
-            emit_error_with_help(f"this use demands `{type_name(other)}` of a binding another use demands `{type_name(decided)}` of (§4.3c); the other use is at {node_module_path_view(first_use)}:{node_line(first_use)}", literal_decisions[k + 2], "write the binding's type")
+            report_literal_conflict(decided, other, first_use, literal_decisions[k + 2])
         decided
+
+    mut fn report_literal_conflict(decided: i32, other: i32, first_use: i32, second_use: i32):
+        emit_error_with_help(f"this use demands `{type_name(other)}` of a binding another use demands `{type_name(decided)}` of (§4.3c); the other use is at {node_module_path_view(first_use)}:{node_line(first_use)}", second_use, "write the binding's type")
 
     // The generic type a bare name in an annotation names (`List`, `Option`,
     // a user `Pair`), or 0: a name with arguments, a non-generic type, or
