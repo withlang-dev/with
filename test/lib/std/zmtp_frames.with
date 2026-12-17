@@ -1,0 +1,56 @@
+//! expect-stdout: ok
+// NET-003 and RUN-010. Receive on real sockets so the deadlines exercise
+// the same path as a late fragment from another process.
+use std.net
+use std.internal.zmtp
+
+fn pair(limits: ZmtpLimits) -> (i32, ZmtpConn):
+    let listener = tcp_listen_loopback(0)
+    assert(listener >= 0)
+    defer: let _ = socket_close(listener)
+    let sender = tcp_connect("127.0.0.1", sock_port(listener))
+    assert(sender >= 0)
+    let receiver = tcp_accept(listener)
+    assert(receiver >= 0)
+    assert(set_nonblocking(receiver, true) == 0)
+    var conn = ZmtpConn.new(receiver, "ROUTER", [], limits)
+    conn.handshake_done = true
+    (sender, conn)
+
+fn transmit(fd: i32, bytes: []u8):
+    match send_all(fd, bytes):
+        NetOutcome.Ok(n) => assert(n == bytes.len())
+        _ => panic("frame send failed")
+
+fn refuse(limits: ZmtpLimits, bytes: List[u8], reason: &str):
+    var (sender, conn) = pair(limits)
+    defer: let _ = socket_close(sender)
+    transmit(sender, bytes)
+    let (ok, frames, issue) = conn.recv_multipart(100)
+    assert(not ok and frames.len() == 0 and conn.closed and issue.contains(reason), issue)
+
+fn split_at(bytes: &List[u8], at: isize):
+    let limits = ZmtpLimits { max_frame_bytes: 3, max_message_bytes: 5, max_frames: 2 }
+    var (sender, conn) = pair(limits)
+    defer: let _ = socket_close(sender)
+    transmit(sender, bytes[0..at])
+    let first = conn.recv_multipart(5)
+    assert(not first.0 and first.1.len() == 0 and first.2 == "timeout" and not conn.closed)
+    transmit(sender, bytes[at..bytes.len()])
+    let (ok, frames, issue) = conn.recv_multipart(100)
+    assert(ok and frames.len() == 2, issue)
+    assert(zmtp_bytes_eq(frames[0], [97, 0, 98]))
+    assert(zmtp_bytes_eq(frames[1], [0, 255]))
+    conn.close()
+
+fn main:
+    let limits = ZmtpLimits { max_frame_bytes: 4, max_message_bytes: 5, max_frames: 2 }
+    // No payload follows the over-budget length. Reject at the header.
+    refuse(limits, [1, 3, 97, 98, 99, 0, 3], "message-bytes")
+    refuse(limits, [0, 5], "frame-bytes")
+    refuse(limits, [1, 0, 1, 0, 0, 3], "frames")
+    refuse(limits, [2, 128, 0, 0, 0, 0, 0, 0, 0], "overflow")
+    refuse(limits, [8], "flags")
+    let bytes = [1u8, 3u8, 97u8, 0u8, 98u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 2u8, 0u8, 255u8]
+    for at in 1..bytes.len(): split_at(bytes, at)
+    print("ok")

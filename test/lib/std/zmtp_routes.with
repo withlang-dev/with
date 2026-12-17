@@ -1,0 +1,38 @@
+//! expect-stdout: ok
+// A timed out fragment still belongs to this peer. Another client cannot
+// take its identity, receive its reply or inherit its unfinished message.
+use std.net
+use std.internal.zmtp
+
+fn transmit(fd: i32, bytes: []u8):
+    match send_all(fd, bytes):
+        NetOutcome.Ok(n) => assert(n == bytes.len())
+        _ => panic("socket send failed")
+
+fn main:
+    let limits = zmtp_default_limits()
+    var (router, bind_error) = ZmtpRouter.bind(0, limits)
+    assert(bind_error == "", bind_error)
+    var (client, issue) = zmtp_begin_dealer(router.port, [43, 42], limits, 500)
+    assert(issue == "" and router.accept_pending(500) == 1, issue)
+    assert(client.finish_handshake(500) == "")
+    transmit(client.fd, [1u8, 2u8, 12u8])
+    assert(not router.recv_any(10).0)
+    assert(router.peers.len() == 1 and not router.peers[0].closed, "timeout discarded the original peer")
+    var (duplicate, dup_issue) = zmtp_begin_dealer(router.port, [43, 42], limits, 500)
+    assert(dup_issue == "" and router.accept_pending(500) == 0, "duplicate route accepted")
+    duplicate.close()
+    transmit(client.fd, [13u8, 0u8, 0u8, 0u8, 1u8, 4u8])
+    let (ok, route, frames, problem) = router.recv_any(500)
+    assert(ok and zmtp_bytes_eq(route, [43, 42]), problem)
+    assert(frames.len() == 2 and zmtp_bytes_eq(frames[0], [12, 13]) and frames[1].len() == 0)
+    let second = router.recv_any(50)
+    assert(second.0 and second.2.len() == 1 and zmtp_bytes_eq(second.2[0], [4]), "buffered frame not delivered")
+    assert(router.send_to(route, frames) == "")
+    let result = client.recv_multipart(500)
+    assert(result.0 and result.1.len() == 2 and zmtp_bytes_eq(result.1[0], [12, 13]))
+    client.close()
+    assert(not router.recv_any(50).0)
+    assert(router.accept_pending(50) == 0 and router.peers.len() == 0, "closed route retained")
+    router.close()
+    print("ok")

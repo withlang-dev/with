@@ -5365,6 +5365,11 @@ pub fn build(ctx: BuildCtx) -> Build:
     internals_tests = internals_tests.dep("build")
     out = out.add_target(links_compiler_bundle(internals_tests))
 
+    // §18.3. Tests of modules internal to std are members of its test tree.
+    var std_internal_tests = test_lane(.Test, "std-internal-tests", "test/lib/std/*.with")
+    std_internal_tests = std_internal_tests.arg("compiler=" ++ release_compiler_bin("with"))
+    out = out.add_target(std_internal_tests.dep("build"))
+
     // The tests that reach deep into the compiler. Each once compiled all of
     // the compiler (#3231: 106 s alone, past the per-file guard on a 3-core
     // runner) and so ran last, one at a time; linking the bundle, the lane
@@ -5747,6 +5752,7 @@ pub fn build(ctx: BuildCtx) -> Build:
         tests = tests.dep("object-pairs-full")
     tests = tests.dep("native-compile-error-tests")
     tests = tests.dep("internals-tests")
+    tests = tests.dep("std-internal-tests")
     tests = tests.dep("runtime-tests")
     tests = tests.dep(if test_full: "d-acceptance-tests-full" else: "d-acceptance-tests")
     tests = tests.dep("native-codegen-tests")
