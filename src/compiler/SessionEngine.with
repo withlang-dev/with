@@ -38,7 +38,7 @@ use compiler.Link.link_stage_embedded_obj_slice
 use compiler.EmbeddedBundles.*
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use compiler.Compilation.*
-use compiler.ProjectConfig.project_config_link_matched
+use compiler.ProjectConfig.{project_config_link_matched, project_config_find_root, project_config_absolutize_path}
 use FnAbi.fn_abi_module_link_prefix
 use TargetSpec.*
 use compiler.Runtime
@@ -611,6 +611,10 @@ fn session_engine_closed(opt: i32) -> SessionEngine:
         presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
     }
 
+fn session_project_root(start: &str) -> str:
+    if start.len() == 0: return ""
+    project_config_find_root(project_config_absolutize_path(start))
+
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> (SessionEngine, str):
     let opt = if opt_level >= 2: 2 else: 1 // DEC-13: never -O0
     let issue = session_unwind_capability()
@@ -624,8 +628,9 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         return (session_engine_closed(opt), created.1)
     orc = session_register_approved_rt_symbols(orc)
     let sid = (runtime_getpid() as i64) * 1000 + g_sess_engine_seq
-    let wdir = if project_root.len() > 0 and runtime_file_exists(project_root ++ "/with.toml") != 0:
-        project_root ++ f"/.with/sess_{sid}_O{opt}"
+    let root = session_project_root(project_root)
+    let wdir = if root.len() > 0:
+        root ++ f"/.with/sess_{sid}_O{opt}"
     else:
         runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
     if runtime_mkdir_p(wdir) != 0:
@@ -639,7 +644,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
     let eng = SessionEngine {
         session_id: sid, meter,
         self_exe: with_str_clone_ref(self_exe),
-        project_root: with_str_clone_ref(project_root),
+        project_root: root,
         work_dir: wdir,
         opt_level: opt,
         state: SESSION_STATE_READY,
@@ -999,20 +1004,67 @@ fn session_engine_release_callback_pin(mut eng: SessionEngine, id: i64) -> (Sess
 
 // ── %get 1:1 passthrough to `with get` (DEC-10) & %reset (OWN-006) ───────────
 
-fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool, str):
-    if eng.project_root.len() == 0 or with_fs_file_exists(eng.project_root ++ "/with.toml") == 0:
+// The notebook frontend and direct SessionEngine callers use the same
+// argument grammar. Slice only at ASCII delimiters so quoted UTF-8 spans
+// and an escaped character stay intact, including an empty quoted word.
+fn session_package_words(s: &str) -> (bool, List[str], str):
+    if s.contains("\0"): return (false, [], "NUL in package argument")
+    let words = List[str].new()
+    var i: isize = 0
+    while i < s.len():
+        let b = s.byte_at(i)
+        if b == 32 or b == 9:
+            i += 1
+            continue
+        var quote: i32 = 0
+        var text = ""
+        var start = i
+        while i < s.len():
+            let c = s.byte_at(i)
+            if quote == 0 and (c == 32 or c == 9): break
+            if quote == 0 and (c == 10 or c == 13): return (false, [], "unexpected newline in package command")
+            if (quote == 0 and (c == 39 or c == 34)) or c == quote:
+                text ++= s.slice(start, i)
+                quote = if quote == 0: c else: 0
+                i += 1
+                start = i
+            else if c == 92 and quote != 39:
+                text ++= s.slice(start, i)
+                i += 1
+                if i == s.len(): return (false, [], "trailing backslash in command arguments")
+                start = i
+                i += 1
+            else:
+                i += 1
+        if quote == 39: return (false, [], "unterminated single quote in command arguments")
+        if quote == 34: return (false, [], "unterminated double quote in command arguments")
+        words.push(text ++ s.slice(start, i))
+    (true, words, "")
+
+fn session_package_argv(exe: &str, command: &str, words: &List[str]) -> str:
+    var packed = exe ++ "\0" ++ command ++ "\0"
+    for word in words: packed ++= word ++ "\0"
+    packed
+
+fn session_package_exec(eng: &SessionEngine, root: &str, command: &str, words: &List[str]) -> (bool, str):
+    if root.len() == 0 or runtime_file_exists(root ++ "/with.toml") == 0:
         return (false, "error: no with.toml found in project root; run 'with init' first (zero writes, zero fetches)")
-    let out_log = eng.work_dir ++ "/pct_get.out"
-    let err_log = eng.work_dir ++ "/pct_get.err"
-    var packed = eng.self_exe ++ "\0get\0"
-    let parts = args_str.trim().split(" ")
-    for p in &parts:
-        let tp = p.trim()
-        if tp.len() > 0:
-            packed = packed ++ tp ++ "\0"
-    let rc = runtime_exec_argv_capture(packed, out_log, err_log, 300000)
+    if command != "get" and command != "remove": return (false, "unknown package command")
+    if words.len() == 0: return (false, "missing package argument")
+    for word in words:
+        if word.contains("\0"): return (false, "NUL in package argument")
+    let out_log = eng.work_dir ++ "/pct_package.out"
+    let err_log = eng.work_dir ++ "/pct_package.err"
+    let packed = session_package_argv(eng.self_exe, command, words)
+    let rc = runtime_exec_argv_capture_cwd(packed, out_log, err_log, 300000, root)
     let out = runtime_read_file(out_log) ++ runtime_read_file(err_log)
+    if rc != 0 and out.len() == 0: return (false, f"with {command} failed (status {rc})")
     (rc == 0, out)
+
+fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool, str):
+    let (ok, words, why) = session_package_words(args_str)
+    if not ok: return (false, why)
+    session_package_exec(eng, eng.project_root, "get", words)
 
 // A branch can call another function after it resumes. Keep the installed
 // versions as well as the cell and any earlier versions actually entered.
@@ -1300,7 +1352,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: "", stale_callers: [], caught_unwind: false, output: "session reset", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
-    if trimmed.starts_with("%get"):
+    if trimmed == "%get" or trimmed.starts_with("%get ") or trimmed.starts_with("%get\t"):
         let arg = if trimmed.len() > 4: trimmed.slice(4, trimmed.len()).trim() else: ""
         let gr = session_engine_exec_percent_get(eng, arg)
         let ek = if gr.0: SESS_ERR_NONE else: SESS_ERR_COMPILE

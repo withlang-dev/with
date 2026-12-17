@@ -4,6 +4,7 @@
 // (DEC-11, GATE-D-1, GATE-D-2, GATE-D-6, GATE-D-7).
 
 use compiler.SessionEngine.*
+use compiler.ProjectConfig.project_config_read_manifest
 use compiler.SessionUnwind.{SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS}
 use compiler.JupyterZmtp.*
 use compiler.Runtime
@@ -226,71 +227,6 @@ type JupCommand {
     err: str,
 }
 
-fn jup_parse_quoted_words(s: &str) -> (bool, List[str], str):
-    let words = List[str].new()
-    var i: isize = 0
-    let n = s.len()
-    while i < n:
-        while i < n and (s.byte_at(i) == 32 or s.byte_at(i) == 9):
-            i = i + 1
-        if i >= n: break
-        var word = ""
-        while i < n:
-            let b = s.byte_at(i)
-            if b == 32 or b == 9: break
-            if b == 39:
-                // Single-quoted literal span (no backslash escapes inside)
-                i = i + 1
-                var closed = false
-                while i < n:
-                    let c = s.byte_at(i)
-                    if c == 39:
-                        closed = true
-                        i = i + 1
-                        break
-                    let step = jup_utf8_seq_len(c)
-                    let end = if i + step <= n: i + step else: n
-                    word = word ++ s.slice(i, end)
-                    i = end
-                if not closed: return (false, [], "unterminated single quote in command arguments")
-            else if b == 34:
-                // Double-quoted span (backslash quotes next char)
-                i = i + 1
-                var closed = false
-                while i < n:
-                    let c = s.byte_at(i)
-                    if c == 34:
-                        closed = true
-                        i = i + 1
-                        break
-                    if c == 92:
-                        i = i + 1
-                        if i >= n: return (false, [], "trailing backslash in double-quoted argument")
-                        let step = jup_utf8_seq_len(s.byte_at(i))
-                        let end = if i + step <= n: i + step else: n
-                        word = word ++ s.slice(i, end)
-                        i = end
-                    else:
-                        let step = jup_utf8_seq_len(c)
-                        let end = if i + step <= n: i + step else: n
-                        word = word ++ s.slice(i, end)
-                        i = end
-                if not closed: return (false, [], "unterminated double quote in command arguments")
-            else if b == 92:
-                i = i + 1
-                if i >= n: return (false, [], "trailing backslash in command arguments")
-                let step = jup_utf8_seq_len(s.byte_at(i))
-                let end = if i + step <= n: i + step else: n
-                word = word ++ s.slice(i, end)
-                i = end
-            else:
-                let step = jup_utf8_seq_len(b)
-                let end = if i + step <= n: i + step else: n
-                word = word ++ s.slice(i, end)
-                i = end
-        words.push(word)
-    (true, words, "")
-
 fn jupyter_parse_command(code: &str) -> JupCommand:
     let empty = JupCommand {
         is_command: false, ok: false, name: "", args: [], source_operand: "",
@@ -332,7 +268,7 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     if name == "%get":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %get requires at least one package argument" }
-        let (wok, words, werr) = jup_parse_quoted_words(rest_trim)
+        let (wok, words, werr) = session_package_words(rest_trim)
         if not wok or words.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: " ++ werr }
         return JupCommand { is_command: true, ok: true, name, args: words, source_operand: rest_trim, has_event: false, event_id: 0, err: "" }
@@ -341,7 +277,7 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     if name == "%remove":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %remove requires exactly one package name" }
-        let (wok, words, werr) = jup_parse_quoted_words(rest_trim)
+        let (wok, words, werr) = session_package_words(rest_trim)
         if not wok:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: " ++ werr }
         if words.len() != 1:
@@ -390,35 +326,6 @@ fn jupyter_help_text() -> str:
     "  %live               Select the current live stop\n" ++
     "  %resume             Resume live execution from the selected stop on a new branch\n" ++
     "  %help               Display this command reference"
-
-// ── RUN-004 / GATE-D-7: Nearest with.toml manifest discovery ─────────────────
-
-fn jup_parent_dir(path: &str) -> str:
-    var end = path.len()
-    while end > 1 and (path.byte_at(end - 1) == 47 or path.byte_at(end - 1) == 92):
-        end = end - 1
-    var i = end - 1
-    while i >= 0:
-        let b = path.byte_at(i)
-        if b == 47 or b == 92:
-            if i == 0: return "/"
-            return path.slice(0, i)
-        i = i - 1
-    ""
-
-fn jupyter_find_nearest_manifest(start_dir: &str) -> (bool, str):
-    if start_dir.len() == 0: return (false, "")
-    var cur = with_str_clone_ref(start_dir)
-    var depth: i32 = 0
-    while cur.len() > 0 and depth < 64:
-        let cand = cur ++ "/with.toml"
-        if runtime_file_exists(cand) != 0:
-            return (true, cur)
-        let parent = jup_parent_dir(cur)
-        if parent.len() == 0 or parent == cur: break
-        cur = parent
-        depth = depth + 1
-    (false, "")
 
 // ── Read-only semantic queries (JUP-011, SEM-001, DSP-003, GATE-D-1) ─────────
 
@@ -736,28 +643,24 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         return (eng, true, ty, "", "")
 
     if cmd.name == "%get" or cmd.name == "%remove" or cmd.name == "%deps":
-        let (has_m, mdir) = jupyter_find_nearest_manifest(eng.project_root)
-        if not has_m:
+        let root = session_project_root(eng.project_root)
+        if root.len() == 0:
             return (eng, false, "", "NoProjectError", "no with.toml found in project hierarchy; run `with init` before " ++ cmd.name)
+        let path = root ++ "/with.toml"
         if cmd.name == "%deps":
-            let content = runtime_read_file(mdir ++ "/with.toml")
-            return (eng, true, f"manifest: {mdir}/with.toml\n{content}", "", "")
-        if cmd.name == "%get":
-            var sub_eng = eng
-            let prev_root = with_str_clone_ref(sub_eng.project_root)
-            sub_eng.project_root = mdir
-            let (gok, gout) = session_engine_exec_percent_get(sub_eng, cmd.source_operand)
-            sub_eng.project_root = prev_root
-            if not gok:
-                return (sub_eng, false, "", "PackageError", gout)
-            return (sub_eng, true, f"manifest: {mdir}/with.toml\n{gout}", "", "")
-        // %remove <package>
-        let pkg = cmd.args[0]
-        let mpath = mdir ++ "/with.toml"
-        let content = runtime_read_file(mpath)
-        if not content.contains(pkg):
-            return (eng, false, "", "PackageError", f"package '{pkg}' not found in {mpath}")
-        return (eng, true, f"checked {mpath}: '{pkg}' marked for removal (pinned native code remains loaded)", "", "")
+            let config = project_config_read_manifest(root, false)
+            if config.manifest_error.len() > 0: return (eng, false, "", "PackageError", config.manifest_error)
+            var report = f"manifest: {path}\npackage: {config.package_name}\n"
+            for (i, dep) in config.dep_names.enumerate():
+                report ++= dep ++ " = " ++ config.dep_constraints[i] ++ "\n"
+            for manual in &config.manual_c_dep_names: report ++= "c." ++ manual ++ " (manual)\n"
+            return (eng, true, report, "", "")
+        // Both commands use the ordinary package driver in the saved
+        // project. Removing a dependency cannot unpin published units.
+        let operation = if cmd.name == "%get": "get" else: "remove"
+        let (ok, message) = session_package_exec(eng, root, operation, cmd.args)
+        if not ok: return (eng, false, "", "PackageError", message)
+        return (eng, true, f"manifest: {path}\n{message}", "", "")
 
     if cmd.name == "%timeline":
         var out = f"submissions: {eng.submissions.len()}, revision: {eng.revision}\n"

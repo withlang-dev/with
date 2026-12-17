@@ -10,6 +10,7 @@ use compiler.SessionUnwind.g_session_compiler_size
 use compiler.SessionUnwind.g_session_runtime_size
 use compiler.SessionUnwind.g_session_heap_size
 use compiler.Runtime
+use compiler.ProjectConfig.project_config_load_for_source
 use rt.rt_core
 use rt.platform
 
@@ -331,7 +332,9 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-1: connection parse failed: " ++ cerr)
         return false
     let lim = jupyter_limits_to_zmtp(def_lim)
-    let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, inner_dir, 1, lim)
+    let nested = inner_dir ++ "/notebooks"
+    assert(runtime_mkdir_p(nested) == 0)
+    let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, nested, 1, lim)
     if not kok:
         with_eprint("FAIL GATE-D-1: kernel start failed: " ++ kerr)
         return false
@@ -574,10 +577,51 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-7: nested project did not target nearest manifest: " ++ dplain_d)
         return false
 
+    // The package tool receives the parsed words and the resolved working
+    // directory, even when that directory is not the kernel's current one.
+    let quoted = jupyter_parse_command("%get 'two words' \"a\\\"b\" step\\ three 'α β' café")
+    assert(quoted.ok and session_package_argv("with", "get", quoted.args) == "with\0get\0two words\0a\"b\0step three\0α β\0café\0")
+    for invalid in ["%get a\0b", "%remove c.one\0c.two", "%get a\nb", "%get a\\"]:
+        assert(not jupyter_parse_command(invalid).ok)
+    let before = runtime_read_file(outer_dir ++ "/with.toml")
+    let selected = inner_dir ++ "/with.toml"
+    let fixture = "[package]\nname = \"inner-proj\"\n[deps]\nc.one = \"1.0.0\"\nc.onex = \"2.0.0\"\n"
+    assert(runtime_write_file(selected, fixture) == 0)
+    let checked = project_config_load_for_source(selected)
+    assert(checked.manifest_error.contains("missing metadata for dependency c.one"), checked.manifest_error)
+    let (listed, valid, report, _, _) = jupyter_exec_command(k.engine, jupyter_parse_command("%deps"))
+    k.engine = listed
+    assert(valid and report.contains("c.one = 1.0.0") and report.contains("c.onex = 2.0.0"), report)
+    let remove = jupyter_parse_command("%remove c.one")
+    let (removed, good, _, _, why) = jupyter_exec_command(k.engine, remove)
+    k.engine = removed
+    assert(good, why)
+    let after = runtime_read_file(selected)
+    assert(not after.contains("c.one =") and after.contains("c.onex = \"2.0.0\""), after)
+    let (again, twice, _, problem, _) = jupyter_exec_command(k.engine, remove)
+    k.engine = again
+    assert(not twice and problem == "PackageError")
+    assert(runtime_read_file(selected) == after and runtime_read_file(outer_dir ++ "/with.toml") == before)
+    // The remaining declaration still requires real metadata at compile
+    // time. Its removal must also take effect in this same kernel.
+    let before_rejection = k.engine.revision
+    let (rejected, unavailable) = session_engine_submit(k.engine, "let needs_package = 42", false)
+    k.engine = rejected
+    assert(not unavailable.ok and unavailable.error_message.contains("missing metadata for dependency c.onex"), unavailable.error_message)
+    assert(k.engine.revision == before_rejection)
+    let (cleaned, last_ok, _, _, last_reason) = jupyter_exec_command(k.engine, jupyter_parse_command("%remove c.onex"))
+    k.engine = cleaned
+    assert(last_ok and not runtime_read_file(selected).contains("c.onex"), last_reason)
+    let (recovered, usable) = session_engine_submit(k.engine, "let needs_package = 42", false)
+    k.engine = recovered
+    assert(usable.ok, usable.error_message)
+    print("PASS RUN-004/SEM-003: quoted argv and dependency removal in the nearest project only")
+
     // GATE-D-7: no-project %get returns with init diagnostic, zero writes, zero fetches
     k.engine.project_root = noproj_dir
     let (eng_np, np_ok, _, np_ekind, np_emsg) = jupyter_exec_command(k.engine, jupyter_parse_command("%get sqlite3"))
     k.engine = eng_np
+    k.engine.project_root = inner_dir ++ ""
     if np_ok or np_ekind != "NoProjectError" or not np_emsg.contains("with init") or runtime_file_exists(noproj_dir ++ "/with.toml") != 0:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-D-7: no-project %get failed: " ++ np_emsg)
