@@ -1,0 +1,23 @@
+//! expect-stdout: ok
+// A temporary receive buffer must be freed without losing the socket error.
+use std.net.*
+
+fn main:
+    let listener = tcp_listen_loopback(0)
+    assert(listener >= 0)
+    defer: let _ = socket_close(listener)
+    let client = tcp_connect("127.0.0.1", sock_port(listener))
+    assert(client >= 0)
+    defer: let _ = socket_close(client)
+    let peer = tcp_accept(listener)
+    assert(peer >= 0)
+    defer: let _ = socket_close(peer)
+    assert(set_nonblocking(peer, true) == 0)
+    for size in [64, 65536]:
+        let result = recv_checked(peer, size)
+        assert(result.bytes.len() == 0)
+        let blocked = match result.outcome:
+            NetOutcome.WouldBlock => true
+            _ => false
+        assert(blocked)
+    print("ok")

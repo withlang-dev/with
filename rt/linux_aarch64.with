@@ -1127,8 +1127,9 @@ pub fn with_net_recv_bytes_out(sock: i32, max_len: i64, out_vec: *mut u8) -> i64
         if r >= 0 or get_errno() != 4:
             break
     if r < 0:
+        let failure = get_errno()
         with_free(buf)
-        return -(get_errno() as i64)
+        return -(failure as i64)
     if r == 0:
         with_free(buf)
         return 0

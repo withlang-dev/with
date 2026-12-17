@@ -2617,8 +2617,9 @@ pub fn with_net_recv_bytes_out(sock: i32, max_len: i64, out_vec: *mut u8) -> i64
         return 0
     let r = rt_libc_recv(sock as i64, buf, max_len as i32, 0)
     if r < 0:
+        let failure = rt_net_failed()
         with_free(buf)
-        return rt_net_failed() as i64
+        return failure as i64
     if r == 0:
         with_free(buf)
         return 0
