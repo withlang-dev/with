@@ -1357,7 +1357,11 @@ fn session_invoke_root(root_addr: u64) -> i32:
         if hook != 0: set_hook(prev_hook)
         if cookie != 0: set_cookie(prev_cookie)
         let ctx = g_active_session_ctx as *mut SessionExecContext
-        if caught != 0 and (*ctx).panic_payload.len() > 0:
+        // A rejected bundle travels through the normal cleanup path,
+        // including the fiber join diagnostic. The adapter reports it
+        // once as DisplayError. Leave all preceding guest stderr intact.
+        let rejected = g_session_presentation != 0 and (*(g_session_presentation as *const SessionPresentation)).rejected
+        if caught != 0 and not rejected and (*ctx).panic_payload.len() > 0:
             with_eprint((*ctx).panic_payload)
         (*ctx).panic_payload = ""
         return caught
@@ -1745,12 +1749,13 @@ type SessionPresentation {
     kind: i32,
     value: str,
     issue: str,
+    rejected: bool,
     available: i64,
     truncated: bool,
 }
 
 fn session_presentation(bytes: i64 = 0) -> SessionPresentation:
-    SessionPresentation { displays: [], kind: 0, value: "", issue: "", available: bytes, truncated: false }
+    SessionPresentation { displays: [], kind: 0, value: "", issue: "", rejected: false, available: bytes, truncated: false }
 
 var g_session_presentation: i64 = 0
 var g_session_present_lock: Atomic[i32]
@@ -1758,7 +1763,12 @@ var g_session_present_lock: Atomic[i32]
 fn session_rt_display(json: &str, valid: i32):
     if valid == 0:
         if g_session_presentation != 0:
-            unsafe { (*(g_session_presentation as *mut SessionPresentation)).issue = with_str_clone_ref(json) }
+            while g_session_present_lock.swap(1, .Acquire) != 0: {}
+            unsafe:
+                let p = g_session_presentation as *mut SessionPresentation
+                (*p).issue = with_str_clone_ref(json)
+                (*p).rejected = true
+            g_session_present_lock.store(0, .Release)
         session_orc_panic_ref_cb(json, "", 0)
         return
     if g_session_presentation == 0:

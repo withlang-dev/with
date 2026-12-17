@@ -144,6 +144,53 @@ fn jup_gate_presentations(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: 
         assert(idle and pos == order.len())
     print("PASS DSP-002/DSP-006: ordered displays, literal stdout and multiline, empty and prefix-like results")
 
+fn jup_gate_invalid_display(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str):
+    let invalid = "type BrokenImage { label: str }\nimpl Present for BrokenImage:\n    fn present() -> MimeBundle:\n        mime_png_base64(\"AA==\", label)\nBrokenImage { label: \"invalid\" }"
+    let explicit = "eprint(\"before display\")\ndisplay(BrokenImage { label: \"invalid\" })\nprint(\"unreachable\")"
+    for (i, code) in [invalid, explicit, "21 * 2"].enumerate():
+        let id = f"mime-{i}"
+        let request = "{\"code\":" ++ jup_json_quote(code) ++ "}"
+        cli.send_multipart(jup_d1_make_req("sd1", id, "execute_request", request, key))
+        jup_d1_step(k, 3)
+        let (got, packets, _) = cli.recv_multipart(2000)
+        let (decoded, reply, _) = jupyter_decode_wire(packets, key)
+        let status = jup_obj_get_str(reply.content, "status").1
+        let raw = jzmtp_str_from_bytes(reply.content_raw)
+        assert(got and decoded, raw)
+        if i < 2:
+            assert(status == "error" and jup_obj_get_str(reply.content, "ename").1 == "DisplayError" and jup_obj_get_str(reply.content, "evalue").1.contains("image/png"), raw)
+        else:
+            assert(status == "ok", raw)
+        var idle = false
+        var seen = false
+        var diagnostic = false
+        for _ in 0..48:
+            let (available, frames, _) = sub_io.recv_multipart(2000)
+            assert(available)
+            let (valid, event, _) = jupyter_decode_wire(frames, key)
+            assert(valid)
+            if jup_obj_get_str(event.parent_header, "msg_id").1 != id: continue
+            let kind = event.header.msg_type
+            if kind == "execute_input": continue
+            if kind == "status":
+                if jup_obj_get_str(event.content, "execution_state").1 != "idle": continue
+                idle = true
+                break
+            let payload = jzmtp_str_from_bytes(event.content_raw)
+            assert(not seen, payload)
+            if i == 1 and kind == "stream":
+                assert(not diagnostic and jup_obj_get_str(event.content, "name").1 == "stderr" and jup_obj_get_str(event.content, "text").1 == "before display\n", payload)
+                diagnostic = true
+                continue
+            if i < 2:
+                assert(kind == "error" and jup_obj_get_str(event.content, "ename").1 == "DisplayError", payload)
+            else:
+                let data = jup_parse_json_obj(jup_obj_get_raw_obj(event.content, "data").1)
+                assert(kind == "execute_result" and data.ok and jup_obj_get_str(data, "text/plain").1 == "42", payload)
+            seen = true
+        assert(seen and idle and diagnostic == (i == 1))
+    print("PASS DSP-005: invalid image rejected before display and next result was 42")
+
 fn jupyter_gate_d1_cli_main() -> bool:
     // ── 1. GATE-D-6: RUN-010 defaults, overrides, zero, duplicate, unknown ───
     let def_lim = jupyter_default_limits()
@@ -519,6 +566,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         return false
 
     jup_gate_presentations(k, cli, sub_io, key)
+    jup_gate_invalid_display(k, cli, sub_io, key)
 
     // GATE-D-2. Keep the explicit call and also panic inside an implicit
     // result renderer selected by Sema.
