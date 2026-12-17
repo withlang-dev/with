@@ -5739,9 +5739,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("behavior-tests")
     tests = tests.dep("object-pairs")
     tests = tests.dep("evaluator-agreement")
+    tests = tests.dep("orc-agreement-full")
     if test_full:
         tests = tests.dep("object-pairs-full")
-        tests = tests.dep("orc-agreement-full")
     tests = tests.dep("native-compile-error-tests")
     tests = tests.dep("internals-tests")
     tests = tests.dep("runtime-tests")

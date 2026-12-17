@@ -6,11 +6,11 @@ type TestRunResult {
     stderr: str,
 }
 
-fn test_worker_failure(worker: &TestRunResult) -> str:
-    if worker.rc == 124: return "evaluator timeout"
-    if worker.rc != 0: return f"evaluator worker failed ({worker.rc})"
+fn test_worker_failure(worker: &TestRunResult, engine: &str = "evaluator") -> str:
+    if worker.rc == 124: return engine ++ " timeout"
+    if worker.rc != 0: return f"{engine} worker failed ({worker.rc})"
     if not worker.stdout.starts_with("WITH-CASE-1 ") or not worker.stdout.contains("\n"):
-        return "missing evaluator result"
+        return "missing " ++ engine ++ " result"
     ""
 
 fn test_has_panic(result: &TestRunResult) -> bool:

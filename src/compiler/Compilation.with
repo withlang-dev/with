@@ -378,6 +378,7 @@ type Compilation {
     // #1816: the entry source is statements by construction (a CLI
     // one-liner or a REPL line): its top-level `let`/`var`s are main's locals.
     statements_entry: bool,
+    session_entry: bool,
     link_objects: List[str],
     link_search_paths: List[str],
     link_rpaths: List[str],
@@ -428,6 +429,7 @@ fn Compilation.init -> Compilation:
         last_link_command: link_stage_empty_command(),
         last_link_rc: 0,
         statements_entry: false,
+        session_entry: false,
         link_objects: [],
         link_search_paths: [],
         link_rpaths: [],
@@ -711,7 +713,11 @@ impl Compilation:
         if config.no_std or config.alloc_mode or not config.runtime_available:
             return true
         package_bundles_loaded = true
-        let plan = pkg_bundle_discover_and_build(entry_path, entry_text_override, config.overflow_mode, config.tool_mode_entry_path.len() > 0, link_bundles)
+        // An ordinary package cache entry was built without session cleanup
+        // edges. Check its source hashes and lower those modules in this
+        // compilation. Explicit bundles and embedded corpora stay registered.
+        let from_source = session_entry or config.tool_mode_entry_path.len() > 0
+        let plan = pkg_bundle_discover_and_build(entry_path, entry_text_override, config.overflow_mode, from_source, link_bundles)
         if not plan.ok:
             runtime_eprint("error: " ++ plan.error_msg)
             return false
@@ -1565,6 +1571,9 @@ impl Compilation:
         // The file is an entry source: its top-level statements are its
         // implicit main (§18.5b), as `build` and `check` compile it (#2118).
         let pool = compile_entry_file(source_path)
+        finish_entry_object(pool, source_path, obj_path, false)
+
+    mut fn finish_entry_object(pool: &AstPool, source_path: &str, obj_path: &str, orc_guest: bool) -> str:
         if pool.decl_count() == 0:
             return ""
         let prepared_pool = prepare_pool_after_typecheck_hooks(pool, source_path)
@@ -1576,7 +1585,7 @@ impl Compilation:
         let active_pool = prepared_pool
         let opt_level = config.opt_level
         let nounwind_exports = collect_proved_nounwind_exports()
-        let backend_rc = zcu.compile_to_object_backend(active_pool, opt_level, obj_path, config.debug_info, config.release, true)
+        let backend_rc = zcu.compile_to_object_backend(active_pool, opt_level, obj_path, config.debug_info, config.release, not orc_guest, orc_guest)
         if backend_rc != 0:
             compilation_remove_file_best_effort(obj_path)
             return ""
@@ -1954,14 +1963,7 @@ impl Compilation:
             return ""
         compilation_remove_dsym_best_effort(bin_path)
 
-        let cfg = project_config_for_source(source_path)
-        for include_path in include_paths:
-            cfg.c_import_include_paths.push(with_str_clone_ref(include_path))
-        for define in defines:
-            cfg.c_import_defines.push(with_str_clone_ref(define))
-        for link_lib in link_libs:
-            cfg.link_libs.push(with_str_clone_ref(link_lib))
-        let pool = compile_entry_file_with_config(source_path, cfg)
+        let pool = compile_test_entry(source_path, "", include_paths, defines, link_libs)
         finish_binary_from_pool(pool, source_path, obj_path, bin_path)
 
     mut fn build_binary_to_path_with_link_libs(source_path: &str, bin_path: &str, link_libs: &List[str]) -> str:
@@ -1990,6 +1992,12 @@ impl Compilation:
             return ""
         compilation_remove_dsym_best_effort(bin_path)
 
+        let pool = compile_test_entry(source_path, source_text, include_paths, defines, link_libs)
+        finish_binary_from_pool(pool, source_path, obj_path, bin_path)
+
+    // Preserve the original module path even when the test harness supplies
+    // a generated main. Both execution paths must use the same project inputs.
+    mut fn compile_test_entry(source_path: &str, source_text: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str]) -> AstPool:
         let cfg = project_config_for_source(source_path)
         for include_path in include_paths:
             cfg.c_import_include_paths.push(with_str_clone_ref(include_path))
@@ -1997,8 +2005,9 @@ impl Compilation:
             cfg.c_import_defines.push(with_str_clone_ref(define))
         for link_lib in link_libs:
             cfg.link_libs.push(with_str_clone_ref(link_lib))
-        let pool = compile_source_text_with_config(source_path, source_text, cfg)
-        finish_binary_from_pool(pool, source_path, obj_path, bin_path)
+        if source_text.len() > 0:
+            return compile_source_text_with_config(source_path, source_text, cfg)
+        compile_entry_file_with_config(source_path, cfg)
 
     mut fn build_entry_binary_from_source_to_path(source_path: &str, source_text: &str, bin_path: &str) -> str:
         let source_paths: List[str] = []

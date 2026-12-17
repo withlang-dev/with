@@ -217,6 +217,7 @@ fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_hea
     8
 
 type SessionExecContext {
+    guest_argv0: str,
     root_cookie: u64,
     session_id: i64,
     submission_id: i64,
@@ -250,6 +251,7 @@ fn session_record_event(ctx_addr: i64, kind: i32, code: i32):
 
 fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
     SessionExecContext {
+        guest_argv0: "",
         root_cookie: 0x5749544800000001 ^ (session_id as u64),
         session_id: session_id,
         submission_id: submission_id,
@@ -1499,7 +1501,64 @@ fn session_stdio_capture_end() -> i32:
 fn session_orc_std_panic_cb(msg: &str, loc: &str):
     session_orc_panic_ref_cb(msg, loc, 0)
 
+extern fn with_runtime_run() -> Unit
+
+// Never change the compiler process's argv. It resolves its own SDK and
+// runtime from argv[0], and Windows takes argv from the OS command line.
+fn session_guest_arg_count() -> i32:
+    if g_active_session_ctx == 0: return 0
+    let ctx = g_active_session_ctx as *const SessionExecContext
+    unsafe { ((*ctx).guest_argv0.len() > 0) as i32 }
+
+fn session_guest_arg_bytes_out(idx: isize, out: *mut u8) -> i32:
+    if idx != 0 or session_guest_arg_count() == 0: return 0
+    let ctx = g_active_session_ctx as *const SessionExecContext
+    unsafe { with_vec_append_bytes(out, (*ctx).guest_argv0) }
+    1
+
+// Keep a direct reference to each implementation. Symbols reached only by
+// JIT code can be dead-stripped or absent from the process export table.
+// The PE thunks and the bare JITDylib consume the same address list.
+type SessionRuntimeBinding {
+    name: str,
+    addr: i64,
+    ret: i64,
+    params: List[i64],
+}
+
+fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64) -> List[SessionRuntimeBinding]:
+    let aligned: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_aligned
+    let release: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_free_drop_origin
+    let lend: extern "C" fn(&str) -> *mut u8 = with_cstr_lend
+    let unlend: extern "C" fn(*mut u8) -> Unit = with_cstr_release
+    let insert: extern "C" fn(*mut u8, *const u8, *const u8, i64) -> Unit = with_hashmap_insert
+    let contains: extern "C" fn(*mut u8, *const u8, i64) -> i32 = with_hashmap_contains
+    let getenv: extern "C" fn(&str, *mut u8) -> i32 = with_getenv_bytes_out
+    let argc: extern "C" fn() -> i32 = session_guest_arg_count
+    let arg: extern "C" fn(isize, *mut u8) -> i32 = session_guest_arg_bytes_out
+    let ends: extern "C" fn(&str, &str) -> i32 = with_str_ends_with_ref
+    let split: extern "C" fn(*mut u8, &str, &str) -> Unit = with_str_split_vec_ref
+    let chmod: extern "C" fn(&str, i32) -> i32 = with_fs_chmod
+    [
+        SessionRuntimeBinding { name: "with_alloc_aligned", addr: aligned as i64, ret: p, params: [n, n] },
+        SessionRuntimeBinding { name: "with_free_drop_origin", addr: release as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_cstr_lend", addr: lend as i64, ret: p, params: [p] },
+        SessionRuntimeBinding { name: "with_cstr_release", addr: unlend as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_hashmap_insert", addr: insert as i64, ret: v, params: [p, p, p, n] },
+        SessionRuntimeBinding { name: "with_hashmap_contains", addr: contains as i64, ret: i, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_getenv_bytes_out", addr: getenv as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_arg_count", addr: argc as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_arg_bytes_out", addr: arg as i64, ret: i, params: [n, p] },
+        SessionRuntimeBinding { name: "with_str_ends_with_ref", addr: ends as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_split_vec_ref", addr: split as i64, ret: v, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_fs_chmod", addr: chmod as i64, ret: i, params: [p, i] },
+    ]
+
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
+    for binding in session_runtime_bindings(0, 0, 0, 0):
+        session = orc_session_register_approved_symbol(session, binding.name, binding.addr as u64)
+    let drain: extern "C" fn() -> Unit = with_runtime_run
+    session = orc_session_register_approved_symbol(session, "with_runtime_run", drain as u64)
     session_resolve_unwind_syms()
     let panic_cb: extern "C" fn(&str, &str, i32) -> Unit = session_orc_panic_ref_cb
     let std_panic_cb: extern "C" fn(&str, &str) -> Unit = session_orc_std_panic_cb
@@ -1691,7 +1750,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_i64", f_dbg_loc as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_str", f_dbg_locs as u64)
     let rt_syms = [
-        "with_alloc_zeroed", "with_alloc_aligned", "with_alloc_origin", "with_realloc",
+        "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
         "memcpy", "memmove", "memset", "memcmp", "bzero",
         "with_write", "with_ewrite",
@@ -1704,7 +1763,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
         "with_i64_to_str", "with_panic_bounds", "with_exit",
         "with_fmt_buf_new", "with_fmt_buf_write_str_ref", "with_fmt_buf_write_str_spec_ref",
         "with_fmt_buf_write_i64", "with_fmt_buf_finish", "with_fmt_str_debug_ref",
-        "with_clock_nanos", "with_nanosleep", "with_getpid", "with_getenv_bytes_out", "with_setenv_str", "with_sysinfo_os",
+        "with_clock_nanos", "with_nanosleep", "with_getpid", "with_setenv_str", "with_sysinfo_os",
         "with_exec_wait", "with_exec_try_wait", "with_exec_child_maxrss", "with_exec_argv_capture_spawn", "with_exec_argv_capture_cwd",
         "with_net_tcp_listen", "with_net_send_bytes", "with_net_close",
         "with_slotmap_new", "with_slotmap_free", "with_slotmap_len", "with_slotmap_insert_out", "with_slotmap_value_ptr_at",
@@ -1721,7 +1780,26 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
             session = orc_session_register_approved_symbol(session, s, addr)
     session
 
-fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str) -> (i64, str):
+// A cell has a void entry. A standalone program instead uses the compiler's
+// argc/argv wrapper and returns its exit status independently of a caught
+// exception. The worker keeps both addresses live until the session closes.
+fn session_emit_root_invoke(ctx: i64, m: i64, b: i64, cell_entry: &str, ok: i64, unwind: i64, argv_addr: i64, status_addr: i64):
+    if argv_addr == 0:
+        let ty = wl_function_type(wl_void_type(ctx), 0, 0, 0)
+        wl_build_invoke(b, ty, wl_add_function(m, cell_entry, ty), 0, 0, ok, unwind)
+        wl_position_at_end(b, ok)
+        return
+    let int_ty = wl_i32_type(ctx)
+    let ptr_ty = wl_ptr_type(ctx)
+    var params: [2]i64 = [int_ty, ptr_ty]
+    let ty = wl_function_type(int_ty, (&raw mut params) as i64, 2, 0)
+    let argv = wl_const_int_to_ptr(wl_const_int(wl_i64_type(ctx), argv_addr, 0), ptr_ty)
+    var args: [2]i64 = [wl_const_int(int_ty, 1, 0), argv]
+    let status = wl_build_invoke(b, ty, wl_add_function(m, cell_entry, ty), (&raw mut args) as i64, 2, ok, unwind)
+    wl_position_at_end(b, ok)
+    wl_build_store(b, status, wl_const_int_to_ptr(wl_const_int(wl_i64_type(ctx), status_addr, 0), ptr_ty))
+
+fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str, argv_addr: i64 = 0, status_addr: i64 = 0) -> (i64, str):
     let ctx = wl_context_create()
     let m = wl_module_create("d285_cell_root", ctx)
     let tm = wl_init_jit_target_machine(m, opt_level)
@@ -1731,8 +1809,6 @@ fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str) -> (i64, str):
     let void_ty = wl_void_type(ctx)
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
     let pers = wl_add_function(m, "with_session_personality_v0", pers_ty)
-    let entry_ty = wl_function_type(void_ty, 0, 0, 0)
-    let entry_decl = wl_add_function(m, cell_entry, entry_ty)
     var del_p: [2]i64 = [i64_ty, i64_ty]
     let del_ty = wl_function_type(void_ty, (&raw mut del_p) as i64, 2, 0)
     let del_decl = wl_add_function(m, "__with_session_delete_exn", del_ty)
@@ -1745,8 +1821,7 @@ fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str) -> (i64, str):
     let bb_ok = wl_append_bb(ctx, root_fn, "ok")
     let bb_catch = wl_append_bb(ctx, root_fn, "catch")
     wl_position_at_end(b, bb_entry)
-    wl_build_invoke(b, entry_ty, entry_decl, 0, 0, bb_ok, bb_catch)
-    wl_position_at_end(b, bb_ok)
+    session_emit_root_invoke(ctx, m, b, cell_entry, bb_ok, bb_catch, argv_addr, status_addr)
     wl_build_ret(b, wl_const_int(i32_ty, 0, 0))
     wl_position_at_end(b, bb_catch)
     var lp_f: [2]i64 = [i8p, i32_ty]
@@ -1799,7 +1874,7 @@ fn session_win_emit_thunk(ctx: i64, m: i64, tbl: i64, tbl_ty: i64, idx: i32, nam
 
 // D285 §4.2 step 3: Windows entryless-PE typed local thunks + non-executable
 // import table populated from the checked link plan + SEH __C_specific_handler root.
-fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) -> (i64, str):
+fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str, argv_addr: i64 = 0, status_addr: i64 = 0) -> (i64, str):
     let ctx = wl_context_create()
     let m = wl_module_create("d285_win_cell_root", ctx)
     let tm = wl_init_jit_target_machine(m, opt_level)
@@ -1808,7 +1883,8 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 89)
+    let bindings = session_runtime_bindings(i8p, i32_ty, i64_ty, void_ty)
+    let tbl_ty = wl_array_type(i64_ty, 90 + bindings.len())
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1916,12 +1992,15 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 86, "with_hashmap_len", i64_ty, [i8p], false)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 87, "__with_sess_dbg_local_i64", void_ty, [i8p, i32_ty, i64_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 88, "__with_sess_dbg_local_str", void_ty, [i8p, i32_ty, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 89, "with_runtime_run", void_ty, [], true)
+    var next: i32 = 90
+    for binding in &bindings:
+        session_win_emit_thunk(ctx, m, tbl, tbl_ty, next, binding.name, binding.ret, binding.params, binding.ret == void_ty)
+        next += 1
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
     let pers = wl_add_function(m, "__C_specific_handler", pers_ty)
-    let entry_ty = wl_function_type(void_ty, 0, 0, 0)
-    let entry_decl = wl_add_function(m, cell_entry, entry_ty)
     var root_p: [1]i64 = [i64_ty]
     let root_ty = wl_function_type(i32_ty, (&raw mut root_p) as i64, 1, 0)
     let root_fn = wl_add_function(m, "__with_orc_cell_root", root_ty)
@@ -1933,8 +2012,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let bb_cp = wl_append_bb(ctx, root_fn, "cpad")
     let bb_caught = wl_append_bb(ctx, root_fn, "caught")
     wl_position_at_end(b, bb_entry)
-    wl_build_invoke(b, entry_ty, entry_decl, 0, 0, bb_ok, bb_sw)
-    wl_position_at_end(b, bb_ok)
+    session_emit_root_invoke(ctx, m, b, cell_entry, bb_ok, bb_sw, argv_addr, status_addr)
     wl_build_ret(b, wl_const_int(i32_ty, 0, 0))
     wl_position_at_end(b, bb_sw)
     let csw = wl_build_catch_switch(b, wl_const_null(tok_ty), 0, 1)
@@ -2043,7 +2121,8 @@ fn session_win_populate_imports(set_addr: u64):
     let f_hm_se: extern "C" fn(*mut u8, i64) -> i64 = with_hashmap_slot_entry
     let f_hm_rs: extern "C" fn(*mut u8, i64) -> Unit = with_hashmap_remove_slot
     let f_hm_len: extern "C" fn(*mut u8) -> i64 = with_hashmap_len
-    let addrs: [89]i64 = [
+    let drain: extern "C" fn() -> Unit = with_runtime_run
+    let addrs: [90]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -2069,13 +2148,17 @@ fn session_win_populate_imports(set_addr: u64):
         f_hm_insne as i64, f_hm_cap as i64, f_hm_kp as i64, f_hm_vp as i64,
         f_hm_free as i64, f_hm_rel as i64, f_hm_fe as i64, f_hm_fs as i64,
         f_hm_se as i64, f_hm_rs as i64, f_hm_len as i64, f_dbg_loc as i64, f_dbg_locs as i64,
+        drain as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 89:
+        while i < addrs.len():
             setter(i, addrs[i])
             i = i + 1
+        for binding in session_runtime_bindings(0, 0, 0, 0):
+            setter(i, binding.addr)
+            i += 1
 
 fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64) -> (OrcSession, i32, str):
     let src_path = work_dir ++ "/" ++ name ++ ".with"
@@ -2409,32 +2492,6 @@ fn session_inventory_format(records: &List[SessionVerdictRecord]) -> str:
         let next_s = if r.next_cell_ok: "true" else: "false"
         out = out ++ r.case_id ++ "\t" ++ r.variant ++ "\t" ++ r.target ++ "\t" ++ r.opt_level ++ "\t" ++ r.signing_profile ++ "\t" ++ r.provider ++ "\t" ++ r.expected ++ "\t" ++ r.observed ++ "\t" ++ f"{r.failure_id}\t{r.native_raises}\t{r.pin_balance}\t" ++ r.pe_audit ++ "\t" ++ r.exit_reason ++ "\t" ++ next_s ++ "\n"
     out
-
-// ── GATE-A-5: In-process ORC behavior test runner for WITH_ORC_AGREEMENT=1 ──
-// Returns (ran_in_orc, rc, err). If the test imports external corpus symbols
-// not in the bare session allowlist, ran_in_orc=false so the caller falls back
-// to session-unwind AOT parity without silently skipping agreement.
-fn session_run_behavior_test_in_orc(self_exe: &str, src_path: &str) -> (bool, i32, str):
-    let src = runtime_read_file(src_path)
-    if src.len() == 0: return (false, -1, "empty test source")
-    let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
-    var session = created.0
-    if created.1.len() > 0: return (false, -1, created.1)
-    session = session_register_approved_rt_symbols(session)
-    let work_dir = runtime_temp_dir() ++ f"/d285_orc_agree_{runtime_getpid()}"
-    if runtime_mkdir_p(work_dir) != 0:
-        orc_session_dispose(session)
-        return (false, -1, "mkdir failed")
-    var exec_ctx = session_exec_context_new(99, 1, 1)
-    let r = session_compile_and_run_cell(session, self_exe, work_dir, "orc_test", src, 1, (&raw mut exec_ctx) as i64, exec_ctx.root_cookie)
-    session = r.0
-    runtime_remove_tree(work_dir)
-    orc_session_dispose(session)
-    if r.2.len() > 0:
-        if r.2.contains("Symbols not found") or r.2.contains("Failed to materialize"):
-            return (false, 0, r.2)
-        return (true, 1, r.2)
-    (true, if r.1 != 0: 134 else: 0, "")
 
 // ── Persistent Session Runtime Bridge (D286 / 017-jupyter.md) ────────────────
 // Single-writer process-wide tables owned by the active SessionEngine (SES-008).

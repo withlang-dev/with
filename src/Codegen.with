@@ -388,6 +388,7 @@ type Codegen ephemeral {
     decl_source_paths: List[str],
     current_decl_source_file: str,
     module_object_mode: i32,
+    orc_guest: bool,
     // D38: module link-name prefixes provided by embedded .wo bundles. A
     // function from such a module is declared under its module link name,
     // never defined, in this unit (wo_bundles.md "Declarations only").
@@ -1247,6 +1248,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         decl_source_paths: [],
         current_decl_source_file: "<unknown>",
         module_object_mode: 0,
+        orc_guest: false,
         bundle_prefixes: embedded_bundle_prefixes(),
         bundle_corpus: "",
         bundle_unlowered_globals: [],
@@ -8301,34 +8303,39 @@ impl Codegen:
             wrapper_params.push(i32_ty)
             wrapper_params.push(ptr_ty)
             let wrapper_ft = wl_function_type(i32_ty, list_data_i64(wrapper_params), 2, 0)
-            wrapper = wl_add_function(llmod, "main", wrapper_ft)
+            let wrapper_name = if orc_guest: "__with_orc_guest" else: "main"
+            wrapper = wl_add_function(llmod, wrapper_name, wrapper_ft)
             let bb = wl_append_bb(context, wrapper, "entry")
             wl_position_at_end(builder, bb)
-            debug_enter_entry_wrapper(wrapper, "main")
+            debug_enter_entry_wrapper(wrapper, wrapper_name)
             argc_val = wl_get_param(wrapper, 0)
             argv_val = wl_get_param(wrapper, 1)
 
-        var set_argv_fn = wl_get_named_function(llmod, "with_runtime_set_argv")
-        if set_argv_fn == 0:
-            let set_argv_params: List[i64] = []
-            set_argv_params.push(i32_ty)
-            set_argv_params.push(ptr_ty)
-            let set_argv_ft = wl_function_type(wl_void_type(context), list_data_i64(set_argv_params), 2, 0)
-            set_argv_fn = wl_add_function(llmod, "with_runtime_set_argv", set_argv_ft)
-        let set_argv_ft = wl_global_get_value_type(set_argv_fn)
-        let set_argv_args: List[i64] = []
-        set_argv_args.push(argc_val)
-        set_argv_args.push(argv_val)
-        wl_build_call(builder, set_argv_ft, set_argv_fn, list_data_i64(set_argv_args), 2)
+        // The worker owns the live runtime and installs guest argv around
+        // the invocation. Module initialization, fiber drain, global drops
+        // and exit conversion still belong to the program in both modes.
+        if not orc_guest:
+            var set_argv_fn = wl_get_named_function(llmod, "with_runtime_set_argv")
+            if set_argv_fn == 0:
+                let set_argv_params: List[i64] = []
+                set_argv_params.push(i32_ty)
+                set_argv_params.push(ptr_ty)
+                let set_argv_ft = wl_function_type(wl_void_type(context), list_data_i64(set_argv_params), 2, 0)
+                set_argv_fn = wl_add_function(llmod, "with_runtime_set_argv", set_argv_ft)
+            let set_argv_ft = wl_global_get_value_type(set_argv_fn)
+            let set_argv_args: List[i64] = []
+            set_argv_args.push(argc_val)
+            set_argv_args.push(argv_val)
+            wl_build_call(builder, set_argv_ft, set_argv_fn, list_data_i64(set_argv_args), 2)
 
-        emit_runtime_fiber_config(wrapper)
+            emit_runtime_fiber_config(wrapper)
 
-        var runtime_init_fn = wl_get_named_function(llmod, "with_runtime_init")
-        if runtime_init_fn == 0:
-            let runtime_init_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
-            runtime_init_fn = wl_add_function(llmod, "with_runtime_init", runtime_init_ft_new)
-        let runtime_init_ft = wl_global_get_value_type(runtime_init_fn)
-        wl_build_call(builder, runtime_init_ft, runtime_init_fn, 0, 0)
+            var runtime_init_fn = wl_get_named_function(llmod, "with_runtime_init")
+            if runtime_init_fn == 0:
+                let runtime_init_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
+                runtime_init_fn = wl_add_function(llmod, "with_runtime_init", runtime_init_ft_new)
+            let runtime_init_ft = wl_global_get_value_type(runtime_init_fn)
+            wl_build_call(builder, runtime_init_ft, runtime_init_fn, 0, 0)
 
         // #3351: the tree bundles this program links initialize their
         // globals first; the program's own initializers may read them.
@@ -8389,12 +8396,13 @@ impl Codegen:
             if free_literals_fn != 0:
                 wl_build_call(builder, wl_global_get_value_type(free_literals_fn), free_literals_fn, 0, 0)
 
-        var runtime_shutdown_fn = wl_get_named_function(llmod, "with_runtime_shutdown")
-        if runtime_shutdown_fn == 0:
-            let runtime_shutdown_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
-            runtime_shutdown_fn = wl_add_function(llmod, "with_runtime_shutdown", runtime_shutdown_ft_new)
-        let runtime_shutdown_ft = wl_global_get_value_type(runtime_shutdown_fn)
-        wl_build_call(builder, runtime_shutdown_ft, runtime_shutdown_fn, 0, 0)
+        if not orc_guest:
+            var runtime_shutdown_fn = wl_get_named_function(llmod, "with_runtime_shutdown")
+            if runtime_shutdown_fn == 0:
+                let runtime_shutdown_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
+                runtime_shutdown_fn = wl_add_function(llmod, "with_runtime_shutdown", runtime_shutdown_ft_new)
+            let runtime_shutdown_ft = wl_global_get_value_type(runtime_shutdown_fn)
+            wl_build_call(builder, runtime_shutdown_ft, runtime_shutdown_fn, 0, 0)
 
         // For void or async main, return 0.
         // Async main's spawn wrapper returns fiber_id (i32), not a meaningful exit code.

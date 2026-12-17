@@ -29,6 +29,8 @@ fn observations:
     assert(test_worker_failure(result(124, "", "")).contains("timeout"))
     assert(test_worker_failure(result(1, "", "forbidden")).contains("failed"))
     assert(test_worker_failure(result(0, "", "")).contains("missing"))
+    assert(test_worker_failure(result(139, "WITH-CASE-1 exit 0 0 0\n", ""), "ORC") == "ORC worker failed (139)")
+    assert(test_worker_failure(result(0, "pass *\n", ""), "ORC") == "missing ORC result")
     assert(build_graph_agreement_failures("a\nb", "pass a\npass b\n") == 0)
     assert(build_graph_agreement_failures("a\nb", "pass a\n") == 1)
     assert(build_graph_agreement_failures("a\nb", "pass a\npass c\n") == 1)
@@ -41,10 +43,10 @@ fn objects:
     assert(test_object_first_difference("mapped", "mapped!") == 6)
     assert(test_object_first_difference("/a/project", "/b/project") == 1)
 
-fn run_fixture(dir: &str, source: &str, selected: &str, expected: i32, diagnostic: &str):
+fn run_fixture(dir: &str, source: &str, selected: &str, expected: i32, diagnostic: &str, mode: &str = "--agreement"):
     let path = dir ++ "/fixture.with"
     write_file(path, source).unwrap()
-    let command = [env("WITH_TEST_COMPILER"), "test", "--agreement", "--quiet", "--filter=" ++ selected, path]
+    let command = [env("WITH_TEST_COMPILER"), "test", mode ++ "", "--quiet", "--filter=" ++ selected, path]
     let run = run_to_files(command, dir ++ "/fixture.out", dir ++ "/err", 120000)
     let message = read_file(dir ++ "/err").unwrap()
     assert(run.code == expected, message)
@@ -150,6 +152,13 @@ fn main:
     let named = "fn test_good:\n    print(\"one\")\nfn test_bad:\n    panic(\"bad\")\n"
     run_fixture(dir, named, "test_good", 0, "")
     run_fixture(dir, named, "test_bad", 1, "test_bad")
+    run_fixture(dir, named, "test_good", 0, "", "--orc-agreement")
+    assert(read_file(dir ++ "/fixture.out").unwrap() == "pass test_good\n")
+    run_fixture(dir, named, "test_bad", 1, "test_bad", "--orc-agreement")
+    assert(read_file(dir ++ "/fixture.out").unwrap() == "fail test_bad\n")
+    // A guest sees its binary's name, never the worker's compiler command.
+    run_fixture(dir, "use std.process\nfn main:\n    let argv = args()\n    assert(argv.len() == 1)\n    print(argv[0])\n", "", 0, "", "--orc-agreement")
+    run_fixture(dir, "//! expect-exit: 7\nfn main() -> i32: 7\n", "", 0, "", "--orc-agreement")
     run_fixture(dir, "//! evaluator-exclusion: \nfn main: print(1)\n", "", 1, "capability: reason")
     run_fixture(dir, "//! evaluator-exclusion: fibers: needs scheduler\nfn main: print(1)\n", "", 1, "inventory review")
     run_fixture(dir, "use std.process\nfn main:\n    print(env(\"HOME\"))\n", "", 1, "undeclared environment")

@@ -308,7 +308,7 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
 // Every flag the driver reads, for any command (#2198). A flag is known by
 // its name, the part before any `=`.
 fn cli_known_flags() -> List[str]:
-    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--orc-agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
+    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--orc-agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--orc-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
 // The first argument that looks like a flag and names none the driver
 // knows, or "". A flag's value (`-o out`, `--target x`) is skipped.
@@ -5417,7 +5417,7 @@ fn run_test_process(bin_path: &str, test_name: &str, quiet: bool) -> TestRunResu
     let _remove_old_stderr = build_graph_rt_remove_file(err_path)
     let old_filter = build_graph_rt_getenv("WITH_TEST_FILTER") ++ ""
     let old_short = build_graph_rt_getenv("WITH_TEST_SHORT") ++ ""
-    let controlled = cli_has_flag(with_arg_count(), "--agreement")
+    let controlled = cli_has_flag(with_arg_count(), "--agreement") or test_orc_requested()
     if test_name.len() > 0 or controlled:
         let _set_filter = build_graph_rt_setenv("WITH_TEST_FILTER", test_name)
     if quiet or controlled:
@@ -5571,19 +5571,33 @@ fn validate_test_run(result: &TestRunResult, directives: &TestDirectives, target
         return false
     true
 
-fn test_eval_worker(target: &str, selected: &str, quiet: bool, bin_path: &str) -> TestRunResult:
-    let dir = test_capture_dir(target, "evaluator")
+fn test_orc_requested() -> bool:
+    cli_has_flag(with_arg_count(), "--orc-agreement") or (with_getenv_str("WITH_ORC_AGREEMENT").len() > 0 and not cli_has_flag(with_arg_count(), "--agreement"))
+
+fn test_agreement_worker(target: &str, selected: &str, quiet: bool, bin_path: &str, orc: bool) -> TestRunResult:
+    let dir = test_capture_dir(target, if orc: "orc" else: "evaluator")
     let _mkdir = with_fs_mkdir_p(dir)
     var argv = build_graph_argv_append("", test_running_compiler_path())
     argv = build_graph_argv_append(argv, "test")
-    argv = build_graph_argv_append(argv, "--eval-case")
+    argv = build_graph_argv_append(argv, if orc: "--orc-case" else: "--eval-case")
     argv = build_graph_argv_append(argv, "--test-argv0=" ++ bin_path)
     argv = build_graph_argv_append(argv, "--filter=" ++ selected)
     if quiet: argv = build_graph_argv_append(argv, "--quiet")
+    var skip_value = false
     for arg in test_command_pass_through_args(with_arg_count()):
-        if arg != "--agreement" and arg != "--quiet": argv = build_graph_argv_append(argv, arg)
+        if skip_value:
+            skip_value = false
+            continue
+        if arg == "--filter":
+            skip_value = true
+            continue
+        if arg == "--agreement" or arg == "--orc-agreement" or arg == "--quiet" or arg.starts_with("--filter="): continue
+        argv = build_graph_argv_append(argv, arg)
     argv = build_graph_argv_append(argv, target)
-    let rc = with_exec_argv_capture(argv, dir ++ "/out", dir ++ "/err", TEST_HANG_GUARD_MS)
+    if with_fs_write_file(dir ++ "/stdin", "") != 0:
+        return TestRunResult { rc: -1, stdout: "", stderr: "failed to create agreement stdin" }
+    let rc = with_exec_argv_capture_input(argv, dir ++ "/out", dir ++ "/err", TEST_HANG_GUARD_MS, dir ++ "/stdin")
+    with_fs_remove_file(dir ++ "/stdin")
     let output = with_fs_read_file(dir ++ "/out")
     let errors = with_fs_read_file(dir ++ "/err")
     let _out = with_fs_remove_file(dir ++ "/out")
@@ -5602,7 +5616,7 @@ fn test_agreement_failure(reason: &str, native: &TestRunResult, target: &str, se
     let panicked = test_has_panic(native)
     with_eprint(f"native status={native.rc} panic={panicked} stdout=[{native.stdout}] stderr=[{native.stderr}]")
     with_eprint(other)
-    var replay = test_running_compiler_path() ++ " test --agreement " ++ target
+    var replay = test_running_compiler_path() ++ (if test_orc_requested(): " test --orc-agreement " else: " test --agreement ") ++ target
     if selected.len() > 0: replay = replay ++ " --filter=" ++ selected
     var skip_value = false
     for arg in test_command_pass_through_args(with_arg_count()):
@@ -5612,26 +5626,27 @@ fn test_agreement_failure(reason: &str, native: &TestRunResult, target: &str, se
         if arg == "--filter":
             skip_value = true
             continue
-        if arg != "--agreement" and not arg.starts_with("--filter="): replay = replay ++ " " ++ arg
+        if arg != "--agreement" and arg != "--orc-agreement" and not arg.starts_with("--filter="): replay = replay ++ " " ++ arg
     with_eprint("reproduce: " ++ replay)
     false
 
 fn test_agreement(native: &TestRunResult, worker: &TestRunResult, target: &str, selected: &str, directives: &TestDirectives) -> bool:
     let native_ok = validate_test_run(native, directives, target, selected)
     let line = worker.stdout.find("\n")
-    let failure = test_worker_failure(worker)
+    let engine = if test_orc_requested(): "ORC" else: "evaluator"
+    let failure = test_worker_failure(worker, engine)
     if failure.len() > 0:
         return test_agreement_failure(failure, native, target, selected, directives, worker.stderr)
     let header = worker.stdout.slice(0, line).split(" ")
     if header.len() != 5 or header[0] != "WITH-CASE-1" or (header[1] != "exit" and header[1] != "panic"):
-        return test_agreement_failure("invalid evaluator response", native, target, selected, directives, worker.stdout)
+        return test_agreement_failure("invalid " ++ engine ++ " response", native, target, selected, directives, worker.stdout)
     let kind = header[1]
     let rc = test_parse_i32(header[2])
     let n = test_parse_i32(header[3])
     let m = test_parse_i32(header[4])
     let body = worker.stdout.slice(line + 1, worker.stdout.len())
     if n < 0 or m < 0 or n as i64 + m as i64 != body.len() or worker.stdout.slice(0, line) != f"WITH-CASE-1 {kind} {rc} {n} {m}":
-        return test_agreement_failure("invalid evaluator result lengths", native, target, selected, directives, worker.stdout)
+        return test_agreement_failure("invalid " ++ engine ++ " result lengths", native, target, selected, directives, worker.stdout)
     let observed = TestRunResult { rc, stdout: body.slice(0, n), stderr: body.slice(n, body.len()) }
     let eval_ok = validate_test_run(observed, directives, target, selected)
     let panicked = test_has_panic(native)
@@ -5640,63 +5655,17 @@ fn test_agreement(native: &TestRunResult, worker: &TestRunResult, target: &str, 
         if native.stdout != observed.stdout or native.stderr != observed.stderr:
             with_eprint(f"agreement {target} {selected}: checked {directives.expect_stdout_contains.len()} stdout and {directives.expect_stderr.len()} stderr fragments, panic={panicked}")
         return true
-    test_agreement_failure(difference, native, target, selected, directives, f"evaluator {kind} status={rc} stdout=[{observed.stdout}] stderr=[{observed.stderr}]")
+    test_agreement_failure(difference, native, target, selected, directives, f"{engine} {kind} status={rc} stdout=[{observed.stdout}] stderr=[{observed.stderr}]")
 
 fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet: bool, directives: &TestDirectives) -> i32:
     let result = run_test_process(bin_path, test_name, quiet)
-    if cli_has_flag(with_arg_count(), "--orc-agreement") or with_getenv_str("WITH_ORC_AGREEMENT").len() > 0:
-        let orc_r = session_engine_run_behavior_test_in_orc(target)
-        if orc_r.0:
-            let orc_res = TestRunResult { rc: orc_r.1, stdout: orc_r.2, stderr: orc_r.3 }
-            let native_ok = validate_test_run(result, directives, target, test_name)
-            let orc_ok = validate_test_run(orc_res, directives, target, test_name)
-            let kind = if test_has_panic(orc_res): "panic" else: "exit"
-            let diff = test_first_difference(result, orc_res, kind, native_ok, orc_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0)
-            if diff.len() > 0:
-                test_agreement_failure("orc-agreement (in-process ORC): " ++ diff, result, target, test_name, directives, f"in-process ORC {kind} status={orc_res.rc} stdout=[{orc_res.stdout}] stderr=[{orc_res.stderr}] err=[{orc_r.4}]")
-                return 1
-            if quiet:
-                let selector = if test_name.len() > 0: test_name ++ "" else: "*"
-                with_println_str("pass " ++ selector)
-            return 0
-        let sess_dir = test_capture_dir(target, "orc-session")
-        let _mk = with_fs_mkdir_p(sess_dir)
-        let sess_bin = sess_dir ++ "/sess_test"
-        var b_argv = build_graph_argv_append("", test_running_compiler_path())
-        b_argv = build_graph_argv_append(b_argv, "build")
-        b_argv = build_graph_argv_append(b_argv, target)
-        b_argv = build_graph_argv_append(b_argv, "-O1")
-        b_argv = build_graph_argv_append(b_argv, "-o")
-        b_argv = build_graph_argv_append(b_argv, sess_bin)
-        let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
-        runtime_setenv("WITH_SESSION_UNWIND", "1")
-        let b_rc = with_exec_argv_capture(b_argv, sess_dir ++ "/b.out", sess_dir ++ "/b.err", TEST_HANG_GUARD_MS)
-        runtime_setenv("WITH_SESSION_UNWIND", prev_su)
-        if b_rc != 0:
-            emit_test_stage_error("orc-session build failed: " ++ with_fs_read_file(sess_dir ++ "/b.err"), target, "orc-agreement", test_name)
-            return 1
-        let sess_res = run_test_process(sess_bin, test_name, quiet)
-        let _rm_bin = with_fs_remove_file(sess_bin)
-        let _rm_bo = with_fs_remove_file(sess_dir ++ "/b.out")
-        let _rm_be = with_fs_remove_file(sess_dir ++ "/b.err")
-        let _rm_dir = with_fs_remove_dir(sess_dir)
-        let native_ok = validate_test_run(result, directives, target, test_name)
-        let sess_ok = validate_test_run(sess_res, directives, target, test_name)
-        let kind = if test_has_panic(sess_res): "panic" else: "exit"
-        let diff = test_first_difference(result, sess_res, kind, native_ok, sess_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0)
-        if diff.len() > 0:
-            test_agreement_failure("orc-agreement: " ++ diff, result, target, test_name, directives, f"session {kind} status={sess_res.rc} stdout=[{sess_res.stdout}] stderr=[{sess_res.stderr}]")
-            return 1
-        if quiet:
-            let selector = if test_name.len() > 0: test_name ++ "" else: "*"
-            with_println_str("pass " ++ selector)
-        return 0
-    if cli_has_flag(with_arg_count(), "--agreement"):
+    let orc = test_orc_requested()
+    if orc or cli_has_flag(with_arg_count(), "--agreement"):
         let header = parse_test_directives_for_target(target)
-        if header.evaluator_exclusion.len() > 0:
+        if not orc and header.evaluator_exclusion.len() > 0:
             emit_test_stage_error("exclusion requires inventory review: " ++ header.evaluator_exclusion, target, "agreement", test_name)
             return 1
-        let worker = test_eval_worker(target, test_name, quiet, bin_path)
+        let worker = test_agreement_worker(target, test_name, quiet, bin_path, orc)
         let verdict = test_agreement(result, worker, target, test_name, directives)
         if quiet:
             let selector = if test_name.len() > 0: test_name ++ "" else: "*"
@@ -5727,7 +5696,7 @@ fn run_test_file_with_build_settings(target: &str, opt_level: i32, no_std: bool,
     if directives.skip or directives.directive_error.len() > 0:
         return run_test_directive_command(target, directives, quiet)
     let known_issue = move directives.known_issue
-    if cli_has_flag(with_arg_count(), "--agreement") or cli_has_flag(with_arg_count(), "--eval-case"):
+    if test_orc_requested() or cli_has_flag(with_arg_count(), "--orc-case") or cli_has_flag(with_arg_count(), "--agreement") or cli_has_flag(with_arg_count(), "--eval-case"):
         return run_test_file_with_build_settings_inner(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter, include_paths, defines, link_libs, link_search_paths, link_rpaths)
     if known_issue.len() == 0:
         return run_test_file_with_build_settings_inner(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter, include_paths, defines, link_libs, link_search_paths, link_rpaths)
@@ -5837,6 +5806,20 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
     comp.set_link_bundles(driver_link_bundle_args(with_arg_count()))
     let synthetic_source = maybe_synthesize_test_source(target)
     comp.set_link_paths(link_search_paths, link_rpaths)
+    if cli_has_flag(with_arg_count(), "--orc-case"):
+        runtime_setenv("WITH_TEST_FILTER", filter)
+        runtime_setenv("WITH_TEST_SHORT", if quiet: "1" else: "")
+        runtime_setenv("WITH_TEST_COMPILER", test_running_compiler_path())
+        build_action_clear_worker_env_for_children()
+        build_test_clear_worker_env_for_children()
+        let argv0 = cli_value_or_prefix(with_arg_count(), "--test-argv0", "--test-argv0=")
+        let run = session_engine_run_behavior_test_in_orc(comp, target, synthetic_source, effective_opt_level, include_paths, defines, link_libs, argv0)
+        if not run.0:
+            emit_test_stage_error("ORC execution failed: " ++ run.4, target, "orc-agreement", filter)
+            return 1
+        let kind = if run.5: "panic" else: "exit"
+        with_write(f"WITH-CASE-1 {kind} {run.1} {run.2.len()} {run.3.len()}\n" ++ run.2 ++ run.3)
+        return 0
     if cli_has_flag(with_arg_count(), "--eval-case"):
         let source = if synthetic_source.len() > 0: synthetic_source ++ "" else: with_fs_read_file(target)
         let tree = comp.compile_entry_source_text(target, source)
@@ -6124,7 +6107,7 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
     if eligible.len() == 0: return 1
     let lane = empty_build_graph_target()
     lane.name = "orc-agreement"
-    lane.args = ["--orc-agreement"]
+    lane.args = test_command_pass_through_args(with_arg_count())
     let compiler = test_running_compiler_path()
     test_pool_prewarm_caches(root, lane, compiler, eligible)
     build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
@@ -6139,10 +6122,11 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
     let targets = test_command_collect_targets(argc)
     let inventory = cli_has_flag(argc, "--agreement-inventory")
     let agreement = cli_has_flag(argc, "--agreement")
-    let worker = cli_has_flag(argc, "--eval-case")
+    let orc = cli_has_flag(argc, "--orc-agreement")
+    let worker = cli_has_flag(argc, "--eval-case") or cli_has_flag(argc, "--orc-case")
     let objects = cli_has_flag(argc, "--object-pairs")
-    if agreement or worker or objects or inventory:
-        if targets.len() == 0 or (worker and (targets.len() != 1 or test_target_is_directory(targets[0]))) or cli_has_flag(argc, "--validate-only") or (agreement as i32 + worker as i32 + objects as i32 + inventory as i32) != 1:
+    if agreement or orc or worker or objects or inventory:
+        if targets.len() == 0 or (worker and (targets.len() != 1 or test_target_is_directory(targets[0]))) or cli_has_flag(argc, "--validate-only") or (agreement as i32 + orc as i32 + worker as i32 + objects as i32 + inventory as i32) != 1 or (cli_has_flag(argc, "--eval-case") and cli_has_flag(argc, "--orc-case")):
             with_eprint("expected test files and one execution mode")
             return 1
     if inventory or (cli_has_flag(argc, "--agreement") and targets.len() == 1 and test_target_is_directory(targets[0])):

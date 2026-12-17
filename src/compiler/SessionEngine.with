@@ -19,6 +19,7 @@ use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
 use compiler.LldDriver.*
+use compiler.Link.link_stage_lib_args
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use compiler.LlvmBridge.wl_orc_dylib_add_dylib_generator
 use compiler.Compilation.*
@@ -1416,11 +1417,13 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // We handle that by emitting a direct call or binding dispatch on publish;
     // to support calling same-cell functions through the trampoline, we publish
     // their addresses in a two-step materialize-then-run when parsed.fns.len() > 0!
+    var comp = Compilation.init()
+    comp.configure(eng.opt_level, false, false, true)
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         eng.orc, eng.self_exe, eng.work_dir, cell_name, unit_src,
         eng.opt_level, ctx_addr, cookie,
         cand_fn_impl_syms, cand_fn_dispatch_ids,
-        extra_objs, extra_c_exps
+        extra_objs, extra_c_exps, comp, "", [], [], [], 0, 0
     )
     eng.orc = mat.session
     eng.state = SESSION_STATE_READY
@@ -1903,12 +1906,12 @@ var g_sess_last_obj_has_debug: bool = false
 
 // Helper that compiles IN-PROCESS via Compilation.init(), materializes in ORC,
 // binds new dispatch_ids BEFORE executing main(), and keeps the OrcUnit live!
-fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], extra_obj_paths: &List[str], extra_c_exports: &List[str]) -> SessionMatResult:
+fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], extra_obj_paths: &List[str], extra_c_exports: &List[str], mut comp: Compilation, test_path: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv_addr: i64, status_addr: i64) -> SessionMatResult:
     let t_comp_start = with_clock_nanos()
     g_sess_last_compile_ms = 0
     g_sess_last_exec_ms = 0
-    let is_orc_agree = name == "orc_agree" and extra_c_exports.len() == 1
-    let src_path = if is_orc_agree: with_str_clone_ref(extra_c_exports[0]) else: work_dir ++ "/" ++ name ++ ".with"
+    let is_orc_agree = test_path.len() > 0
+    let src_path = if is_orc_agree: with_str_clone_ref(test_path) else: work_dir ++ "/" ++ name ++ ".with"
     let obj_path = work_dir ++ "/" ++ name ++ ".o"
     let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
     let out_log = work_dir ++ "/" ++ name ++ ".out"
@@ -1921,12 +1924,15 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
     runtime_setenv("WITH_SESSION_UNWIND", "1")
     let cap_comp = session_stdio_capture_begin(out_log, err_log)
-    var comp = Compilation.init()
-    comp.configure(if opt_level >= 2: 2 else: 1, false, false, true)
+    comp.session_entry = true
     if not is_cimport_cell:
         comp.bundle_manifest_path = with_str_clone_ref(mf_path)
         comp.set_bundle_fingerprint(corpus_arg, "")
-    let emitted = comp.emit_object_to_path(src_path, obj_path)
+    let emitted = if is_orc_agree:
+        let pool = comp.compile_test_entry(src_path, src, include_paths, defines, link_libs)
+        comp.finish_entry_object(pool, src_path, obj_path, true)
+    else:
+        comp.emit_object_to_path(src_path, obj_path)
     if cap_comp == 0:
         let _ce_comp = session_stdio_capture_end()
     runtime_setenv("WITH_SESSION_UNWIND", prev_su)
@@ -1952,7 +1958,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
     if is_cimport_cell:
         sym_prefix = fn_abi_module_link_prefix(src_path)
-        main_sym = if is_orc_agree: "__with_main" else: sym_prefix ++ "main"
+        main_sym = if is_orc_agree: "__with_orc_guest" else: sym_prefix ++ "main"
     // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
     // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
     var dep_lib_to_load = ""
@@ -2009,7 +2015,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                         largs.push("-force_load")
                         largs.push(found_a)
                     else:
-                        largs.push("-l" ++ dl)
+                        for arg in link_stage_lib_args(dl, 1): largs.push(arg)
             if sdk_root.len() > 0:
                 largs.push("-lSystem")
         else:
@@ -2069,7 +2075,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     cell_exports.push(with_str_clone_ref(main_sym))
 
     if session.provider == "win-pe":
-        let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, main_sym)
+        let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, main_sym, argv_addr, status_addr)
         if wroot_em.1.len() > 0 or wroot_em.0 == 0:
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win root emit: " ++ wroot_em.1 }
         let root_obj_path = work_dir ++ "/" ++ name ++ "_root.o"
@@ -2086,8 +2092,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let win_exps = List[str].new()
         win_exps.push("__with_orc_cell_root")
         win_exps.push("__with_orc_set_import")
-        if not is_orc_agree:
-            for cex in extra_c_exports: win_exps.push(with_str_clone_ref(cex))
+        for cex in extra_c_exports: win_exps.push(with_str_clone_ref(cex))
         let beg = orc_candidate_begin(session, obj_str.len() + rsz)
         session = beg.0
         var cand0 = beg.1
@@ -2117,6 +2122,10 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let cap_out_w = work_dir ++ "/" ++ name ++ ".stdout.cap"
         let cap_err_w = work_dir ++ "/" ++ name ++ ".stderr.cap"
         let cap_rc_w = session_stdio_capture_begin(cap_out_w, cap_err_w)
+        if cap_rc_w != 0 and is_orc_agree:
+            g_active_session_ctx = prev_ctx
+            g_session_root_cookie = prev_cookie
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: wuid, export_addrs: [], compile_error: false, err: "ORC stream capture failed" }
         let t_exec_w0 = with_clock_nanos()
         g_sess_last_compile_ms = if t_exec_w0 >= t_comp_start: (t_exec_w0 - t_comp_start) / 1000000 else: 0
         var caught: i32 = 0
@@ -2146,7 +2155,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let raw_bytes = str_copy_bytes(obj_str)
         obj_buf = wl_mem_buf_copy_from_bytes(raw_bytes as i64, obj_str.len(), name)
         str_free_bytes(raw_bytes)
-    let root_em = session_build_cell_root_obj(opt_level, main_sym)
+    let root_em = session_build_cell_root_obj(opt_level, main_sym, argv_addr, status_addr)
     if root_em.1.len() > 0 or root_em.0 == 0:
         wl_mem_buf_dispose(obj_buf)
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "root emit: " ++ root_em.1 }
@@ -2224,6 +2233,10 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let cap_out_p = work_dir ++ "/" ++ name ++ ".stdout.cap"
     let cap_err_p = work_dir ++ "/" ++ name ++ ".stderr.cap"
     let cap_rc_p = session_stdio_capture_begin(cap_out_p, cap_err_p)
+    if cap_rc_p != 0 and is_orc_agree:
+        g_active_session_ctx = prev_ctx
+        g_session_root_cookie = prev_cookie
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: uid1, export_addrs: [], compile_error: false, err: "ORC stream capture failed" }
     let t_exec_p0 = with_clock_nanos()
     g_sess_last_compile_ms = if t_exec_p0 >= t_comp_start: (t_exec_p0 - t_comp_start) / 1000000 else: 0
     var caught: i32 = 0
@@ -2456,34 +2469,36 @@ fn sess_infer_slot_type_with_sema(eng: &SessionEngine, parsed: &ParsedSubmission
 // Compiles `src_path` in-process with WITH_SESSION_UNWIND=1, materializes it in
 // an OrcSession, executes under live FD 1/2 capture, and returns
 // (ran_in_orc, rc, stdout_cap, stderr_cap, err).
-fn session_engine_run_behavior_test_in_orc(src_path: &str) -> (bool, i32, str, str, str):
-    let src = runtime_read_file(src_path)
-    if src.len() == 0:
-        return (false, -1, "", "", "empty test source")
-    if not src.contains("fn main(") and src.contains("test \""):
-        return (false, 0, "", "", "test-block fixture")
-    let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
+fn session_engine_run_behavior_test_in_orc(mut comp: Compilation, src_path: &str, synthetic_source: &str, opt_level: i32, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv0: &str) -> (bool, i32, str, str, str, bool):
+    let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0:
-        return (false, -1, "", "", created.1)
+        return (false, -1, "", "", created.1, false)
     session = session_register_approved_rt_symbols(session)
     let work_dir = runtime_temp_dir() ++ f"/d285_orc_agree_{runtime_getpid()}_{with_clock_nanos()}"
     if runtime_mkdir_p(work_dir) != 0:
         let _d = orc_session_dispose(session)
-        return (false, -1, "", "", "mkdir failed")
+        return (false, -1, "", "", "mkdir failed", false)
     var exec_ctx = session_exec_context_new(99, 1, 1)
+    let compiler = with_self_exe()
+    exec_ctx.guest_argv0 = with_str_clone_ref(argv0)
+    let arg = with_str_to_cstr_ref(argv0)
+    var args: [2]i64 = [arg as i64, 0]
+    let argv_addr = (&raw mut args) as i64
+    var status: i32 = 0
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
-        session, "", work_dir, "orc_agree", src, 1,
+        session, compiler, work_dir, "orc_agree", synthetic_source, opt_level,
         (&raw mut exec_ctx) as i64, exec_ctx.root_cookie,
-        [], [], [], [with_str_clone_ref(src_path)]
+        [], [], [], [], comp, src_path, include_paths, defines, link_libs, argv_addr, (&raw mut status) as i64
     )
+    with_free(arg as *mut c_void)
     session = mat.session
     let cap_out = runtime_read_file(work_dir ++ "/orc_agree.stdout.cap")
     let cap_err = runtime_read_file(work_dir ++ "/orc_agree.stderr.cap")
     let _rm = runtime_remove_tree(work_dir)
-    let _d = orc_session_dispose(session)
+    let dispose_error = orc_session_dispose(session)
     if not mat.ok:
-        if mat.err.contains("Symbols not found") or mat.err.contains("Failed to materialize") or mat.err.contains("ORC materialize failed") or mat.err.contains("undefined symbol") or mat.err.contains("unresolved"):
-            return (false, 0, "", "", mat.err)
-        return (true, 1, cap_out, cap_err, mat.err)
-    (true, if mat.caught != 0: 134 else: 0, cap_out, cap_err, "")
+        return (false, -1, "", "", mat.err ++ dispose_error, false)
+    if dispose_error.len() > 0:
+        return (false, -1, "", "", dispose_error, false)
+    (true, if mat.caught != 0: 134 else: status, cap_out, cap_err, "", mat.caught != 0)
