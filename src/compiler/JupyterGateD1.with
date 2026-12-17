@@ -6,6 +6,9 @@ use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
+use compiler.SessionUnwind.g_session_compiler_size
+use compiler.SessionUnwind.g_session_runtime_size
+use compiler.SessionUnwind.g_session_heap_size
 use compiler.Runtime
 use rt.rt_core
 use rt.platform
@@ -61,6 +64,42 @@ fn jup_gate_limit_matrix() -> bool:
     let combined = jup_gate_limit_values(all_specs.1)
     for (i, value) in combined.enumerate():
         if value != i + 100: return false
+    true
+
+fn jup_gate_active_limits(mut k: JupyterKernel, mut cli: JZmtpConn, key: &str) -> bool:
+    // Allow startup and normal traffic. Only compilation of a real
+    // candidate or work inside the guest should cross these limits.
+    for name in ["compiler-bytes", "heap-bytes", "runtime-bytes", "tasks"]:
+        let compiler = name == "compiler-bytes"
+        let tasks = name == "tasks"
+        let baseline = if compiler: g_session_compiler_size else if name == "heap-bytes": g_session_heap_size else: g_session_runtime_size
+        let bound: i64 = if tasks: 1 else: baseline + 1048576
+        let (ok, limits, _) = jupyter_parse_limits([f"{name}={bound}"])
+        if not ok: return false
+        let code = if compiler: "let unpublished = inc()"
+            else if tasks: "async fn job(n: i64) -> i64: n + 1\nasync fn both() -> i64:\n    let first = job(1)\n    let next = job(2)\n    first.await + next.await\nboth().await"
+            else: "fn consume_space() -> isize:\n    let data = List[i64].new()\n    for i in 0..200000: data.push(i)\n    data.len()\nconsume_space()"
+        let rev = k.engine.revision
+        jupyter_kernel_set_limits(k, limits)
+        let err = cli.send_multipart(jup_d1_make_req("sd1", name, "execute_request", "{\"code\":" ++ jup_json_quote(code) ++ "}", key))
+        jup_d1_step(k, 2)
+        let (received, frames, _) = cli.recv_multipart(2000)
+        let (valid, reply, _) = jupyter_decode_wire(frames, key)
+        let detail = jup_obj_get_str(reply.content, "evalue").1
+        jupyter_kernel_set_limits(k, jupyter_default_limits())
+        if err.len() != 0 or not received or not valid or jup_obj_get_str(reply.content, "status").1 != "error" or
+            jup_obj_get_str(reply.content, "ename").1 != SESS_ERR_RESOURCE_LIMIT or
+            not detail.contains(f"ResourceLimit({name}): current=") or not detail.contains("requested=") or
+            detail.contains("requested=0,") or not detail.contains(f"bound={bound}") or
+            (compiler and (rev != k.engine.revision or sess_find_active_slot(k.engine.slots, "unpublished") >= 0)):
+            with_eprint(f"FAIL GATE-D-6: {name} during active work: {err} {detail}")
+            return false
+        let (after, retry) = session_engine_submit(k.engine, "assert(counter == 12)", false)
+        k.engine = after
+        if not retry.ok:
+            with_eprint(f"FAIL GATE-D-6: recovery from {name}: {retry.error_message}")
+            return false
+        print(f"PASS GATE-D-6: recovered from {detail}")
     true
 
 fn jupyter_gate_d1_cli_main() -> bool:
@@ -492,6 +531,9 @@ fn jupyter_gate_d1_cli_main() -> bool:
     if not retried.ok:
         jupyter_kernel_close(k)
         with_eprint("FAIL GATE-D-6: code unusable after JIT budget rejection: " ++ retried.error_message)
+        return false
+    if not jup_gate_active_limits(k, cli, key):
+        jupyter_kernel_close(k)
         return false
 
     cli.close()

@@ -1253,6 +1253,82 @@ fn session_ffi_return():
         (*ctx).ffi_pending = false
     session_raise_claimed_panic(g_active_session_ctx)
 
+// One kernel owns the execution thread. The transport thread is outside
+// guest accounting. Charges follow the allocation across cell boundaries.
+// Allocation callbacks run inside the allocator lock: never format a
+// diagnostic, allocate, or initiate unwinding in this callback.
+let SESSION_ALLOC_COMPILER: i64 = 1
+let SESSION_ALLOC_RUNTIME: i64 = 2
+let SESSION_ALLOC_HEAP: i64 = 3
+let SESSION_TASK_LIMIT: i64 = 4
+var g_session_task_limit: i64 = 0
+var g_session_meter_thread: i64 = 0
+var g_session_meter_execution = false
+var g_session_compiler_limit: i64 = 0
+var g_session_runtime_limit: i64 = 0
+var g_session_heap_limit: i64 = 0
+var g_session_compiler_size: i64 = 0
+var g_session_runtime_size: i64 = 0
+var g_session_heap_size: i64 = 0
+var g_session_denied: i64 = 0
+var g_session_denied_current: i64 = 0
+var g_session_denied_request: i64 = 0
+var g_session_denied_limit: i64 = 0
+
+fn session_budget_denied(kind: i64, current: i64, requested: i64, limit: i64):
+    if g_session_denied != 0: return
+    g_session_denied = kind
+    g_session_denied_current = current
+    g_session_denied_request = requested
+    g_session_denied_limit = limit
+
+fn session_check_task_limit():
+    if g_session_meter_thread == 0 or g_session_task_limit == 0: return
+    let current = with_fiber_live_fibers() as i64
+    if current >= g_session_task_limit:
+        session_budget_denied(SESSION_TASK_LIMIT, current, 1, g_session_task_limit)
+        session_orc_panic_ref_cb("session task limit", "", 0)
+
+fn session_adjust_allocation(delta: i64, original: i64, infrastructure: i64) -> i64:
+    if original == 0 and rt_thread_id() != g_session_meter_thread: return 0
+    // Guest data counts against the enclosing runtime budget as well.
+    let account = if original != 0: original else if not g_session_meter_execution: SESSION_ALLOC_COMPILER
+        else if infrastructure != 0: SESSION_ALLOC_RUNTIME else: SESSION_ALLOC_HEAP
+    if account == SESSION_ALLOC_COMPILER:
+        if delta > 0 and delta > g_session_compiler_limit - g_session_compiler_size:
+            session_budget_denied(account, g_session_compiler_size, delta, g_session_compiler_limit)
+        g_session_compiler_size += delta
+        return account
+    if delta > 0 and g_session_denied == 0 and g_session_meter_execution:
+        if account == SESSION_ALLOC_HEAP and delta > g_session_heap_limit - g_session_heap_size:
+            session_budget_denied(account, g_session_heap_size, delta, g_session_heap_limit)
+            return -1
+        if delta > g_session_runtime_limit - g_session_runtime_size:
+            session_budget_denied(SESSION_ALLOC_RUNTIME, g_session_runtime_size, delta, g_session_runtime_limit)
+            return -1
+    if account == SESSION_ALLOC_HEAP: g_session_heap_size += delta
+    g_session_runtime_size += delta
+    account
+
+fn session_meter_start(compiler: i64, runtime: i64, heap: i64, tasks: i64) -> str:
+    let addr = wl_search_symbol("with_session_set_meter")
+    if addr == 0: return "session allocator accounting missing from runtime"
+    let install: extern "C" fn(i64) -> i64 = unsafe *(&addr as *const u64 as *const extern "C" fn(i64) -> i64)
+    let meter: extern "C" fn(i64, i64, i64) -> i64 = session_adjust_allocation
+    g_session_meter_thread = rt_thread_id()
+    g_session_compiler_limit = compiler
+    g_session_runtime_limit = runtime
+    g_session_heap_limit = heap
+    g_session_task_limit = tasks
+    g_session_denied = 0
+    install(meter as i64)
+    ""
+
+fn session_meter_issue() -> str:
+    if g_session_denied == 0: return ""
+    let name = if g_session_denied == SESSION_ALLOC_COMPILER: "compiler-bytes" else if g_session_denied == SESSION_ALLOC_RUNTIME: "runtime-bytes" else if g_session_denied == SESSION_TASK_LIMIT: "tasks" else: "heap-bytes"
+    f"ResourceLimit({name}): current={g_session_denied_current}, requested={g_session_denied_request}, bound={g_session_denied_limit}"
+
 fn session_invoke_root(root_addr: u64) -> i32:
     let hook = wl_search_symbol("with_session_set_panic_hook")
     let cookie = wl_search_symbol("with_session_set_root_cookie")
@@ -1270,9 +1346,11 @@ fn session_invoke_root(root_addr: u64) -> i32:
         let previous_fd = if setter != 0: arm(g_guest_fault_fd) else: -1
         if g_guest_fault_fd >= 0: g_guest_main_thread = rt_thread_id()
         if trace != 0: guest_trace(1)
+        g_session_meter_execution = true
         session_clock_resume()
         let caught = entry(g_active_session_ctx)
         session_clock_pause()
+        g_session_meter_execution = false
         if setter != 0: let _old = arm(previous_fd)
         g_guest_main_thread = 0
         if trace != 0: guest_trace(0)
@@ -1870,6 +1948,7 @@ type SessionRuntimeBinding {
 }
 
 fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 = 0) -> List[SessionRuntimeBinding]:
+    let admit: extern "C" fn() -> Unit = session_check_task_limit
     let aligned: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_aligned
     let release: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_free_drop_origin
     let lend: extern "C" fn(&str) -> *mut u8 = with_cstr_lend
@@ -2093,6 +2172,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "__with_sess_slot_storage", addr: storage as i64, ret: n, params: [n, n, n, n] },
         SessionRuntimeBinding { name: "__with_sess_store_text", addr: put_text as i64, ret: v, params: [n, p] },
         SessionRuntimeBinding { name: "__with_sess_resume_value", addr: restore as i64, ret: n, params: [i, p, i] },
+        SessionRuntimeBinding { name: "__with_sess_admit_task", addr: admit as i64, ret: v, params: [] },
         SessionRuntimeBinding { name: "with_alloc_zeroed", addr: import_with_alloc_zeroed as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_alloc_origin", addr: import_with_alloc_origin as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_realloc", addr: import_with_realloc as i64, ret: p, params: [p, n, n] },

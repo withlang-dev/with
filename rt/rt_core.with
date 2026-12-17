@@ -916,7 +916,30 @@ fn alloc_header_ptr(ptr: *const u8) -> *mut u8:
     (ptr as i64 - RT_ALLOC_HEADER_SIZE) as *mut u8
 
 fn alloc_payload_size(ptr: *const u8) -> i64:
-    unsafe *(alloc_header_ptr(ptr) as *const i64)
+    (unsafe *(alloc_header_ptr(ptr) as *const i64)) & (-16)
+
+// RUN-010. Sizes are multiples of 16. Store the allocation's account
+// in the size word's low bits so that later frees (including drops from
+// a different cell) credit its original owner. Leave the holder count
+// untouched. The optional observer is non-allocating under this lock.
+var rt_session_meter: i64 = 0
+
+pub fn with_session_set_meter(hook: i64) -> i64:
+    rt_allocator_lock()
+    let previous = rt_session_meter
+    rt_session_meter = hook
+    rt_allocator_unlock()
+    previous
+
+fn rt_session_adjust(delta: i64, account: i64, origin: i64) -> i64:
+    if rt_session_meter == 0: return 0
+    let cb: extern "C" fn(i64, i64, i64) -> i64 = unsafe *(&rt_session_meter as *const i64 as *const extern "C" fn(i64, i64, i64) -> i64)
+    cb(delta, account, origin)
+
+fn rt_session_denied() -> Never:
+    // Panic entry itself can allocate and may unwind this frame.
+    rt_allocator_unlock()
+    with_panic_ref("session allocation limit", "", 0)
 
 // The header's second word is a str buffer's holder count (D111, see
 // with_str_retain); a recycled block's count starts over at zero.
@@ -2238,7 +2261,16 @@ fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
 
 fn rt_alloc_with_origin(size_arg: i64, origin: i64):
     rt_allocator_lock()
+    var account: i64 = 0
+    if rt_session_meter != 0:
+        let aligned = alloc_align_size(size_arg)
+        let charge = if aligned <= RT_LARGE_THRESHOLD and alloc_system_on() == 0: size_class_size(size_class_index(aligned)) else: aligned
+        account = rt_session_adjust(charge, 0, (origin == DBG_ORIGIN_FIBER) as i64)
+        if account < 0: rt_session_denied()
     let ptr = rt_alloc_unlocked(size_arg)
+    if account != 0:
+        let header = alloc_header_ptr(ptr) as *mut i64
+        unsafe { *header = *header | account }
     if dbg_trace_on(): dbg_trace_allocation(size_arg, ptr as i64, origin)
     if dbg_on() != 0 and ptr != 0:
         dbg_record_alloc(ptr as i64, alloc_payload_size(ptr), origin)
@@ -2342,7 +2374,11 @@ fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, dro
         dbg_invalid_free_forensics(ptr as i64)
         with_panic_core("invalid free: pointer is not an allocated payload start", "", 0)
     let block = alloc_header_ptr(ptr as *const u8) as i64
-    let size = unsafe *(block as *const i64)
+    let word = unsafe *(block as *const i64)
+    let size = word & (-16)
+    if word != size:
+        rt_session_adjust(-size, word & 15, 0)
+        unsafe *(block as *mut i64) = size
     if alloc_system_on() != 0:
         rt_alloc_release_mmap_bytes(size + RT_ALLOC_HEADER_SIZE)
         rt_libc_free(block as *mut u8)
@@ -2461,9 +2497,15 @@ fn rt_realloc(ptr: *mut u8, old_size: i64, new_size: i64) -> *mut u8:
     if stored_old_size > RT_LARGE_THRESHOLD and new_aligned > RT_LARGE_THRESHOLD and alloc_system_on() == 0 and dbg_on() == 0:
         let old_map = large_map_size(stored_old_size + RT_ALLOC_HEADER_SIZE)
         if old_map <= RT_LARGE_CACHE_MAX and large_map_size(new_aligned + RT_ALLOC_HEADER_SIZE) == old_map:
+            let header = alloc_header_ptr(ptr as *const u8) as *mut i64
+            let account = (unsafe *header) & 15
+            if account != 0:
+                rt_allocator_lock()
+                if rt_session_adjust(new_aligned - stored_old_size, account, 0) < 0: rt_session_denied()
+                rt_allocator_unlock()
             if new_aligned > stored_old_size:
                 rt_zero_aligned(ptr as i64 + stored_old_size, new_aligned - stored_old_size)
-            unsafe *(alloc_header_ptr(ptr as *const u8) as *mut i64) = new_aligned
+            unsafe *header = new_aligned | account
             return ptr
 
     let new_ptr = rt_alloc(new_size)

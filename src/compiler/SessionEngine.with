@@ -1092,6 +1092,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     session_submit_cell(eng, source, store_history, false)
 
 fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool, record: bool) -> (SessionEngine, SessionSubmitResult):
+    g_session_denied = 0
     if eng.state == SESSION_STATE_POISONED:
         let res = SessionSubmitResult {
             ok: false, submission_id: 0, exec_count: eng.execution_count,
@@ -1633,7 +1634,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     // Compile/link failure -> zero user-visible publication! (EXE-002, GATE-B-3)
     if not mat.ok:
-        let ek = if eng.orc.jit_bytes_denied > 0: SESS_ERR_RESOURCE_LIMIT else if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
+        let ek = if eng.orc.jit_bytes_denied > 0 or g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
         let msg = f"cell [{exec_cnt}]: " ++ mat.err
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
@@ -1787,10 +1788,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     // Classify runtime outcome
     if mat.caught != 0:
-        let ek = if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
+        let ek = if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
+                 else if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
                  else if eng.exec_ctx.interrupt_requested_epoch == eng.exec_ctx.epoch: SESS_ERR_INTERRUPTED
                  else: SESS_ERR_PANIC
-        let msg = if ek == SESS_ERR_STALE_VERSION: f"cell [{exec_cnt}]: stale compiled function invoked after type redefinition (DEF-006)"
+        let msg = if ek == SESS_ERR_RESOURCE_LIMIT: f"cell [{exec_cnt}]: " ++ session_meter_issue()
+                  else if ek == SESS_ERR_STALE_VERSION: f"cell [{exec_cnt}]: stale compiled function invoked after type redefinition (DEF-006)"
                   else if ek == SESS_ERR_INTERRUPTED: f"cell [{exec_cnt}]: interrupted via cooperative checkpoint"
                   else: f"cell [{exec_cnt}]: runtime panic unwound cleanly; session ready"
         session_note_submission(eng, SessionSubmission {
@@ -2661,6 +2664,9 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         if mat.3.len() > 0:
             let ab = orc_candidate_abort(session, cand1)
             return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"win pe {name}: " ++ mat.3 }
+        if g_session_denied != 0:
+            let ab = orc_candidate_abort(session, cand1)
+            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: session_meter_issue() }
         let pub_r = orc_candidate_publish(session, cand1)
         session = pub_r.0
         if pub_r.2.len() > 0:
@@ -2779,6 +2785,9 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if a2.3.len() > 0:
         let ab = orc_candidate_abort(session, cand)
         return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add root {name}: " ++ a2.3 }
+    if g_session_denied != 0:
+        let ab = orc_candidate_abort(session, cand)
+        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: session_meter_issue() }
     let pub_r = orc_candidate_publish(session, cand)
     session = pub_r.0
     if pub_r.2.len() > 0:

@@ -16656,7 +16656,17 @@ impl Codegen:
 
     // ── Async function spawn codegen ──────────────────────────────────
 
+    // All spawn forms share the session's live-task limit. Check on
+    // the executor before allocating an environment or a result buffer.
+    mut fn session_admit_task():
+        if not session_entry: return
+        let ft = wl_function_type(wl_void_type(context), 0, 0, 0)
+        var admit = wl_get_named_function(llmod, "__with_sess_admit_task")
+        if admit == 0: admit = wl_add_function(llmod, "__with_sess_admit_task", ft)
+        wl_build_call(builder, ft, admit, 0, 0)
+
     mut fn emit_async_fn_spawn_task_value(fn_sym: i32, callee: i64, call_ft: i64, args: &List[i64], task_ty: i64) -> i64:
+        session_admit_task()
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let i32_ty = wl_i32_type(ctx)
@@ -16733,6 +16743,7 @@ impl Codegen:
         task_value
 
     mut fn emit_async_fn_spawn(fn_sym: i32, callee: i64, call_ft: i64, args: &List[i64], dest_place: i32, body: &MirBody, next_bb: i32) -> bool:
+        session_admit_task()
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let i32_ty = wl_i32_type(ctx)
@@ -16971,6 +16982,7 @@ impl Codegen:
     // ── Async block codegen ──────────────────────────────────────────
 
     mut fn gen_async_block(node: i32, parent: &MirBody, body_sym: i32 = 0) -> i64:
+        session_admit_task()
         let ab_body = prepared_anonymous_body(parent, node, ConstKind.CK_ASYNC_BLOCK, body_sym)
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
