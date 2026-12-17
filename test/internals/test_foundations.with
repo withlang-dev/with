@@ -173,6 +173,11 @@ fn main:
     // A guest sees its binary's name, never the worker's compiler command.
     run_fixture(dir, "use std.process\nfn main:\n    let argv = args()\n    assert(argv.len() == 1)\n    print(argv[0])\n", "", 0, "", "--orc-agreement")
     run_fixture(dir, "//! expect-exit: 7\nfn main() -> i32: 7\n", "", 0, "", "--orc-agreement")
+    // Header helpers and compiler-inserted drops share one runtime ABI.
+    // A warm synthetic header must pass the same object contract checks.
+    let imported_header = "//! expect-stdout: owned true\nuse c_import(\"char *getenv(const char *with_session_variable);\\n\")\nfn main:\n    let s = getenv(\"PATH\").map(v => v.to_owned())\n    print(f\"owned {s.is_some()}\")\n"
+    run_fixture(dir, imported_header, "", 0, "", "--orc-agreement")
+    run_fixture(dir, imported_header, "", 0, "", "--orc-agreement")
     run_fixture(dir, "//! evaluator-exclusion: \nfn main: print(1)\n", "", 1, "capability: reason")
     run_fixture(dir, "//! evaluator-exclusion: fibers: needs scheduler\nfn main: print(1)\n", "", 1, "inventory review")
     run_fixture(dir, "use std.process\nfn main:\n    print(env(\"HOME\"))\n", "", 1, "undeclared environment")

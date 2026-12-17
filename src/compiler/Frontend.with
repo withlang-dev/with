@@ -795,7 +795,8 @@ impl Zcu:
         // bare integer-suffix macro (`L`) is no longer an empty literal; v16
         // evaluated macro constants annotate by value range (#775); v15
         // suffixed >i64::MAX literals.
-        var key = header_spec ++ "\n#format:cimport-v20\n#links:"
+        // v21 records the runtime's exact with_free(*mut c_void) contract.
+        var key = header_spec ++ "\n#format:cimport-v21\n#links:"
         // Preserve existing C cache keys; only C++ adds a language discriminator.
         if c_import_is_cxx_frontend(pool, decl): key = key ++ "\n#lang:c++\n"
         let link_start = pool.get_data1(decl as NodeId)
