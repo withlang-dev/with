@@ -3481,6 +3481,70 @@ impl Sema:
     // read by its callers, and checking every unannotated function first put
     // `bad` ahead of std.thread.spawn_os and lost "escaping closure cannot
     // capture ephemeral references".
+    // §15.9 gives a record permission to use JSON. Importing std.json
+    // alone is no use of every record in every imported interface. In
+    // particular it must not cause a D114 width warning in a field of a
+    // record no code serializes. Keep the signatures for trait selection.
+    // Explicit derives and generic templates keep their usual checks.
+    fn automatic_json_methods() -> HashMap[i32, i32, Minted]:
+        let automatic = sema_new_map_i32_i32()
+        for node in ast.state.generated_json_nodes:
+            if ast.kind(node as NodeId) != NodeKind.NK_FN_DECL: continue
+            let di = find_decl_index(node)
+            if di < 0: continue
+            let impl_node = method_decl_impl_nodes.get(di) ?? 0
+            if impl_node == 0: continue
+            let tid = impl_decl_target_types.get(impl_node) ?? 0
+            if tid == 0 or get_type_kind(tid as TypeId) != TypeKind.TY_STRUCT: continue
+            let owner = type_decl_node_of(tid)
+            if owner == 0 or not ast.state.implicit_json_records.contains(owner): continue
+            if type_tid_decl_tp_count(tid) != 0: continue
+            automatic.insert(di, impl_node)
+        automatic
+
+    mut fn check_automatic_json_methods(automatic: &HashMap[i32, i32, Minted]):
+        if automatic.len() == 0: return
+        // The resolved edge list includes function values and every
+        // specialization of a generic call site. Checking a writer may
+        // in turn demand field writers. The bound and the method call
+        // carry distinct evidence (a caller may select the bound alone).
+        let calls = sema_new_map_i32_i32()
+        let bounds: HashMap[i64, i32, Minted] = [:]
+        let dynamic = sema_new_map_i32_i32()
+        var edge: isize = 0
+        var bound: isize = 0
+        var ty: isize = 0
+        loop:
+            while edge < race_edges.len():
+                calls.insert(race_edges[edge].to, 1)
+                edge += 1
+            while bound < obligation_type_syms.len():
+                bounds.insert(sema_pair_key(obligation_type_syms[bound], obligation_trait_syms[bound]), 1)
+                bound += 1
+            while ty < type_kinds.len():
+                if type_kinds[ty] == TypeKind.TY_TRAIT_OBJ:
+                    dynamic.insert(trait_object_identity_symbol(ty as i32), 1)
+                ty += 1
+            var progressed = false
+            // Check in declaration order, independent of hash iteration.
+            for node in ast.state.generated_json_nodes:
+                let di = find_decl_index(node)
+                if di < 0 or body_order_state[di] != 0: continue
+                let impl_node = automatic.get(di) ?? 0
+                if impl_node == 0: continue
+                let sym = fn_decl_semantic_symbol_at(node, ast.get_data0(node as NodeId), di)
+                let tid = impl_decl_target_types.get(impl_node).unwrap()
+                let key = sema_pair_key(type_symbol_for_bounds(tid), ast.get_data2(impl_node as NodeId))
+                let idx = trait_idx_for_impl(impl_node)
+                if calls.contains(sym) or bounds.contains(key) or (idx >= 0 and dynamic.contains(trait_identity_symbol(idx))):
+                    check_decl_body_in_order(di)
+                    progressed = true
+            if not progressed: break
+        for (di, impl_node) in automatic:
+            if body_order_state[di] != 0: continue
+            unused_json_decls.insert(di, 1)
+            unused_json_decls.insert(find_decl_index(impl_node), 1)
+
     mut fn check_bodies():
         let count = ast.decl_count()
         // Prepared before the global initializers (check_module), whose
@@ -3500,8 +3564,11 @@ impl Sema:
                 let decl = ast.get_decl(di)
                 if ast.kind(decl) == NodeKind.NK_FN_DECL and ast.get_data0(decl) == main_sym and not decl_is_lazy_skipped(di):
                     check_decl_body_in_order(di)
+        let automatic = automatic_json_methods()
         for di in 0..count:
-            check_decl_body_in_order(if reverse: count - 1 - di else: di)
+            let index = if reverse: count - 1 - di else: di
+            if not automatic.contains(index): check_decl_body_in_order(index)
+        check_automatic_json_methods(automatic)
         resolve_allocating_callees()
         // A call typed before its callee's body was: wrong only if that body
         // turned out to produce a value.

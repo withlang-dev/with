@@ -2915,6 +2915,11 @@ type Sema {
     // their body decides (#1473), declaration index by name symbol, with
     // same-name declarations chained through body_typed_next.
     body_order_state: List[i32],
+    // Automatic JSON methods have complete signatures. Materialize their
+    // bodies like specializations, only for uses the checker has resolved.
+    // This records unused declaration indices (method and synthetic impl)
+    // after checking all of the transitive dependencies.
+    unused_json_decls: HashMap[i32, i32, Minted],
     body_order_lower: List[i32],
     // §9.5 (#1930): the struct or union declaration whose fields are in scope
     // by bare name in the body being checked (AstPool.receiver_field_owner),
@@ -5119,6 +5124,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         callable_field_may_suspend: [:],
         discarded_stmt_node: 0,
         body_order_state: [],
+        unused_json_decls: [:],
         body_order_lower: [],
         receiver_field_owner: 0,
         self_name_cache_path: "",

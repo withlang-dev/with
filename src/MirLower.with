@@ -23340,7 +23340,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirL
             continue
         // D39: an interface declaration has no body to lower; the bundle's
         // object defines it.
-        if ast_pool.fn_decl_body_is_interface(decl):
+        if ast_pool.fn_decl_body_is_interface(decl) or sema.unused_json_decls.contains(di):
             continue
 
         let fn_sym = sema.fn_decl_semantic_symbol_at(decl as i32, ast_pool.get_data0(decl), di)
