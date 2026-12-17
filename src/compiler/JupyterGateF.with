@@ -407,6 +407,8 @@ type JupGateProcess {
     key: str,
     shell: JZmtpConn,
     control: JZmtpConn,
+    input: JZmtpConn,
+    other_input: JZmtpConn,
     events: JZmtpConn,
     session: str,
     pid_text: str,
@@ -419,6 +421,8 @@ fn jup_gate_process() -> JupGateProcess:
         child: -1, key: "", session: "", pid_text: "", seq: 0,
         shell: JZmtpConn.new(-1, "DEALER", [], lim),
         control: JZmtpConn.new(-1, "DEALER", [], lim),
+        input: JZmtpConn.new(-1, "DEALER", [], lim),
+        other_input: JZmtpConn.new(-1, "DEALER", [], lim),
         events: JZmtpConn.new(-1, "SUB", [], lim),
     }
 
@@ -430,6 +434,8 @@ impl JupGateProcess:
             child = -1
         shell.close()
         control.close()
+        input.close()
+        other_input.close()
         events.close()
         rc
 
@@ -462,6 +468,12 @@ impl JupGateProcess:
             let (ct, ce) = jzmtp_connect_dealer(ports[1], jzmtp_bytes_from_str("manager"), lim, 3000)
             if ce.len() > 0: return false
             control = ct
+            let (front, fe) = jzmtp_connect_dealer(ports[3], jzmtp_bytes_from_str("frontend"), lim, 3000)
+            if fe.len() > 0: return false
+            input = front
+            let (other, oe) = jzmtp_connect_dealer(ports[3], jzmtp_bytes_from_str("other"), lim, 3000)
+            if oe.len() > 0: return false
+            other_input = other
             let (sub, se) = jzmtp_connect_sub(ports[2], "", lim, 3000)
             if se.len() > 0: return false
             events = sub
@@ -477,18 +489,35 @@ impl JupGateProcess:
             return target_spec_os() == "Windows" or pid_text == f"{child}"
         false
 
-    mut fn request_control(op: &str) -> bool:
+    mut fn request_control(op: &str, restart: bool = false) -> bool:
         seq += 1
         let hdr = jup_next_header("manager", seq, op ++ "_request")
-        let body = if op == "shutdown": "{\"restart\":false}" else: "{}"
+        let body = if op != "shutdown": "{}" else if restart: "{\"restart\":true}" else: "{\"restart\":false}"
         if control.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", body, [], key)).len() != 0: return false
         let (ok, frames, _) = control.recv_multipart(5000)
         if not ok: return false
         let (valid, reply, _) = jupyter_decode_wire(frames, key)
         if not valid or reply.header.msg_type != op ++ "_reply" or jup_obj_get_str(reply.parent_header, "msg_id").1 != f"manager-msg-{seq}": return false
         if op == "interrupt" and jup_obj_get_str(reply.content, "status").1 != "ok": return false
+        if op == "shutdown" and jup_obj_get_bool(reply.content, "restart", not restart) != restart: return false
         if session.len() == 0: session = reply.header.session ++ ""
         session.len() > 0 and session == reply.header.session
+
+    mut fn wait_for_input(code: &str, expressions: &str = "{}") -> bool:
+        seq += 1
+        let hdr = jup_next_header("frontend", seq, "execute_request")
+        let content = "{\"code\":" ++ jup_json_quote(code) ++ ",\"allow_stdin\":true,\"user_expressions\":" ++ expressions ++ "}"
+        if shell.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", content, [], key)).len() != 0: return false
+        let (got, frames, _) = input.recv_multipart(30000)
+        if not got: return false
+        let (ok, msg, _) = jupyter_decode_wire(frames, key)
+        if not ok or msg.header.msg_type != "input_request" or msg.header.session != session: return false
+        if jup_obj_get_str(msg.parent_header, "msg_id").1 != f"frontend-msg-{seq}": return false
+        if jzmtp_fd_readable(other_input.fd, 5) or other_input.available() > 0: return false
+        let parent = jzmtp_str_from_bytes(msg.header_raw)
+        let wrong = jup_next_header("other", seq, "input_reply")
+        if other_input.send_multipart(jupyter_encode_wire([], wrong, parent, "{}", "{\"value\":\"wrong\"}", [], key)).len() != 0: return false
+        not jzmtp_fd_readable(shell.fd, 100) and shell.available() == 0
 
     mut fn send_code(code: &str) -> bool:
         seq += 1
@@ -595,6 +624,30 @@ impl JupIsolation:
         if not a.request_control("interrupt") or not a.native_timeout(wait_request): return "native wait interrupt and grace timeout"
         if a.stop(100) != 124: return "manager termination"
         if not b.expect_output("print(iso_v + 4)", "26"): return "peer after forced termination"
+        if not b.wait_for_input("use std.io\nprint(io.read_line().unwrap())"): return "stdin routing"
+        let input_request = b.seq
+        if not b.request_control("interrupt"): return "interrupt during input"
+        let (input_ok, input_detail) = b.collect(input_request, "error", "Interrupted")
+        if not input_ok: return "blocked input outcome: " ++ input_detail
+        if not b.expect_output("print(iso_v)", "22"): return "state after blocked input"
+        if not b.wait_for_input("print(io.read_line().unwrap())"): return "repeat input routing"
+        let answer = jup_next_header("frontend", b.seq, "input_reply")
+        var value = "xx"
+        for _ in 0..11: value = value ++ value
+        value = value.slice(0, 4094) ++ "🌊"
+        let reply = "{\"value\":" ++ jup_json_quote(value) ++ "}"
+        if b.input.send_multipart(jupyter_encode_wire([], answer, "{}", "{}", reply, [], b.key)).len() != 0: return "reply to input"
+        let (read_ok, read_text) = b.collect(b.seq, "ok")
+        if not read_ok or read_text.trim() != value: return "wrong or truncated input"
+        if not b.wait_for_input("iso_v", "{\"prompt\":\"io.read_line().unwrap()\"}"): return "user expression input routing"
+        let old_session = b.session ++ ""
+        let old_pid = b.pid_text ++ ""
+        if not b.request_control("shutdown", true): return "restart during blocked input"
+        if b.stop(10000) != 0: return "blocked input prevented shutdown"
+        if not b.start(exe, dir ++ "/restart"): return "restart handshake"
+        if old_session == b.session or old_pid == b.pid_text: return "restart reused identity"
+        if not b.send_code("print(iso_v)"): return "restart lookup"
+        if not b.collect(b.seq, "error", "CompileError").0: return "restart retained old binding"
         if not b.request_control("shutdown") or b.stop(10000) != 0: return "clean peer shutdown"
         ""
 
@@ -609,5 +662,5 @@ fn jupyter_gate_c6_cli_main() -> bool:
         with_eprint("FAIL GATE-C-6: " ++ problem ++ " (child logs in " ++ dir ++ ")")
         return false
     let _rm = runtime_remove_tree(dir)
-    print("PASS GATE-C-6: independent processes, interrupt, crash, replacement, no replay and forced termination")
+    print("PASS GATE-C-6: independent processes, interrupt, crash, replacement, no replay, forced termination, stdin routing and restart during input")
     true

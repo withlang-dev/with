@@ -1257,26 +1257,22 @@ fn session_invoke_root(root_addr: u64) -> i32:
 // Compiler-emitted loop checkpoint debug hook & async interrupt bridge (RUN-005, RUN-006, DBG-004, DBG-005)
 var g_sess_dbg_poll_fn: i64 = 0
 var g_sess_dbg_poll_ctx: i64 = 0
-var g_session_pending_interrupt: i32 = 0
+var g_session_pending_interrupt: Atomic[i32]
 
 fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
     g_sess_dbg_poll_fn = fn_addr
     g_sess_dbg_poll_ctx = ctx
 
 fn session_request_active_interrupt():
-    g_session_pending_interrupt = 1
-    let ctx_addr = g_active_session_ctx
-    if ctx_addr != 0:
-        unsafe:
-            let ctx = ctx_addr as *mut SessionExecContext
-            (*ctx).interrupt_requested_epoch = (*ctx).epoch
-            session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
+    // The Control thread has no borrow of the executor's current
+    // context. Its epoch and event log belong to the executor.
+    g_session_pending_interrupt.store(1, .Release)
 
 fn session_clear_pending_interrupt():
-    g_session_pending_interrupt = 0
+    g_session_pending_interrupt.store(0, .Release)
 
 fn session_is_interrupt_pending() -> bool:
-    if g_session_pending_interrupt != 0: return true
+    if g_session_pending_interrupt.load(.Acquire) != 0: return true
     let ctx_addr = g_active_session_ctx
     if ctx_addr != 0:
         unsafe:
@@ -1486,7 +1482,7 @@ fn session_rt_dbg_line_cb(line: i32):
         unsafe:
             let f: extern "C" fn(i64, i64) -> Unit = *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
             f(g_sess_dbg_poll_ctx, -(line as i64))
-    if g_session_pending_interrupt != 0:
+    if g_session_pending_interrupt.load(.Acquire) != 0:
         session_orc_checkpoint_poll_cb()
 
 fn session_orc_checkpoint_poll_cb():
@@ -1498,9 +1494,8 @@ fn session_orc_checkpoint_poll_cb():
         cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
-        if g_session_pending_interrupt != 0:
+        if g_session_pending_interrupt.load(.Acquire) != 0 and g_session_pending_interrupt.swap(0) != 0:
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
-            g_session_pending_interrupt = 0
             session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
         if g_orc_cell_interrupt_at > 0 and g_orc_cell_poll_ticks == g_orc_cell_interrupt_at:
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
@@ -1571,32 +1566,23 @@ fn session_set_stdin_hook(fn_addr: i64, ctx: i64):
 
 fn session_orc_read_line_stdin_cb() -> str:
     if g_sess_stdin_hook_fn != 0:
-        var buf: [4096]u8 = [0 as u8; 4096]
-        let cb: extern "C" fn(i64, *mut u8, i64) -> i64 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8, i64) -> i64)
-        let n = cb(g_sess_stdin_hook_ctx, (&raw mut buf) as *mut [4096]u8 as *mut u8, 4095)
-        if n == -4 or n == -13:
-            session_orc_panic_ref_cb("", "", 0)
+        var bytes = List[u8].new()
+        let status = session_orc_read_line_bytes_stdin_out_cb(&raw mut bytes as *mut u8)
+        if status == -4: return ""
+        if status < 0:
+            let issue = if status == -13: "stdin disabled by allow_stdin=false" else: "frontend input unavailable"
+            session_orc_panic_ref_cb(issue, "", 0)
             return ""
-        if n <= 0:
-            return ""
-        return with_str_from_bytes((&raw const buf) as *const [4096]u8 as *const u8, n)
+        if bytes.len() == 0: return ""
+        return with_str_from_bytes(bytes.as_ptr(), bytes.len())
     with_read_line_stdin()
 
 fn session_orc_read_line_bytes_stdin_out_cb(out_vec: *mut u8) -> i32:
     if g_sess_stdin_hook_fn != 0:
-        var buf: [4096]u8 = [0 as u8; 4096]
-        let cb: extern "C" fn(i64, *mut u8, i64) -> i64 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8, i64) -> i64)
-        let n = cb(g_sess_stdin_hook_ctx, (&raw mut buf) as *mut [4096]u8 as *mut u8, 4095)
-        if n == -4:
-            session_orc_panic_ref_cb("", "", 0)
-            return -4
-        if n == -13:
-            return -13
-        if n < 0:
-            return n as i32
-        let s = with_str_from_bytes((&raw const buf) as *const [4096]u8 as *const u8, n)
-        with_vec_append_bytes(out_vec, s)
-        return 0
+        let cb: extern "C" fn(i64, *mut u8) -> i32 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8) -> i32)
+        let status = cb(g_sess_stdin_hook_ctx, out_vec)
+        if status == -4: session_orc_checkpoint_poll_cb()
+        return status
     with_read_line_bytes_stdin_out(out_vec)
 
 // A kernel's standard input belongs to the transport. Only whole

@@ -80,10 +80,10 @@ var g_d2_live_dap_ok: i32 = 0
 unsafe fn jup_d2_live_dap_worker(_arg: *mut u8) -> i32:
     // Wait up to 30s for main thread to park at breakpoint line 2 (wakes on first 10ms poll)
     var wait_ms: i32 = 0
-    while g_jup_dbg_parked == 0 and wait_ms < 30000:
+    while g_jup_dbg_parked.load(.Acquire) == 0 and wait_ms < 30000:
         with_nanosleep(10000000)
         wait_ms = wait_ms + 10
-    if g_jup_dbg_parked == 0:
+    if g_jup_dbg_parked.load(.Acquire) == 0:
         return 1
     var (ctl2, e2) = jzmtp_begin_dealer(g_d2_live_ctl_port, jzmtp_bytes_from_str("d2-live-ctl"), jzmtp_default_limits(), 2000)
     if e2.len() == 0:
@@ -112,10 +112,10 @@ unsafe fn jup_d2_live_dap_worker(_arg: *mut u8) -> i32:
     let _s3 = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dl3", "debug_request", "{\"seq\":103,\"type\":\"request\",\"command\":\"next\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
     let (_ok3, _f3, _) = ctl2.recv_multipart(2000)
     var w2: i32 = 0
-    while (g_jup_dbg_parked == 0 or g_jup_dbg_stop_line != 3) and w2 < 3000:
+    while (g_jup_dbg_parked.load(.Acquire) == 0 or g_jup_dbg_stop_line != 3) and w2 < 3000:
         with_nanosleep(10000000)
         w2 = w2 + 10
-    if g_jup_dbg_parked == 0 or g_jup_dbg_stop_line != 3:
+    if g_jup_dbg_parked.load(.Acquire) == 0 or g_jup_dbg_stop_line != 3:
         let _sc = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dlc3", "debug_request", "{\"seq\":199,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
         ctl2.close()
         return 5
