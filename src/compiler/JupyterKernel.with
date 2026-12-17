@@ -694,6 +694,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 let stop_on_error = msg.request.stop_on_error
                 k.active_stdin_identity = jzmtp_copy_bytes(sh_id)
                 k.stdin_expected = allow_stdin
+                k.engine.submission_limit = k.jlim.history_entries
+                k.engine.submission_bytes_limit = k.jlim.history_bytes
 
                 // SEM-002 / SEM-003: interactive %command dispatch
                 let cmd = jupyter_parse_command(code)
@@ -853,9 +855,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                         else: res.exec_result
                     k.history.append(res.exec_count, code, answer, k.jlim)
                 if res.ok:
-                    var unit_id: i64 = 0
-                    if k.engine.submissions.len() > 0:
-                        unit_id = k.engine.submissions[k.engine.submissions.len() - 1].unit_id
+                    let unit_id = k.engine.last_unit_id
                     var (dbg_r, mpath) = jupyter_dbg_register_submission(k.dbg, res.submission_id, res.exec_count, unit_id, k.engine.revision, code)
                     var event_index = dbg_r.events.len()
                     while event_index > 0:
@@ -930,17 +930,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
-                // Evict whole records. A submission's source and diagnostic
-                // stay immutable for as long as its identity is retained.
-                var keep = k.engine.submissions.len()
-                var room = k.jlim.history_bytes
-                while keep > 0 and k.engine.submissions.len() - keep < k.jlim.history_entries:
-                    let entry = &k.engine.submissions[keep - 1]
-                    let cost = entry.source.len() + entry.error_message.len()
-                    if cost > room: break
-                    room -= cost
-                    keep -= 1
-                for _ in 0..keep: k.engine.submissions.remove(0)
             k = jup_pub_status(k, parent_str, "idle")
 
     (k, handled)

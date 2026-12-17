@@ -25,7 +25,7 @@ fn jup_d2_native_frame(eng: &SessionEngine) -> bool:
     if eng.submissions.len() == 0: return false
     let sub = &eng.submissions[eng.submissions.len() - 1]
     if not sub.ok or sub.published_revision != eng.revision: return false
-    let base = eng.work_dir ++ f"/cell_s{sub.submission_id}_r{eng.revision - 1}"
+    let base = session_product_dir(eng) ++ f"/cell_s{sub.submission_id}_r{eng.revision - 1}"
     let coff = runtime_sysinfo_os() == "Windows"
     let ld = link_stage_llvm_ld_path()
     let sdk = if with_arg_count() == 3: with_arg_at(2) else if ld.len() > 0: link_stage_sdk_dir_of(ld) else: ""

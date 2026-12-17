@@ -11,6 +11,7 @@ use compiler.JupyterSemantic.*
 use compiler.JupyterDebugger.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
+use std.fs.list_dir_bytes
 use compiler.Runtime
 use compiler.LlvmBridge.wl_search_symbol
 use compiler.OrcSession.ORC_DEFAULT_JIT_BYTES_LIMIT
@@ -243,6 +244,7 @@ fn jupyter_gate_f_cli_main() -> bool:
     let soak_t0 = with_clock_nanos()
     var round: i64 = 1
     var total_subs: i64 = 1
+    var peak_files: isize = 0
     var async_runs: i64 = 0
     while round <= soak_rounds:
         // 1. Same-ABI function redefinition (superseded unpinned unit must be reclaimed)
@@ -309,6 +311,23 @@ fn jupyter_gate_f_cli_main() -> bool:
             let _d = session_engine_dispose(eng)
             return false
         if round % 50 == 0:
+            let root_files = match list_dir_bytes(eng.work_dir):
+                Ok(names) => names.len()
+                Err(_) => -1
+            let products = match list_dir_bytes(session_product_dir(eng)):
+                Ok(names) => names.len()
+                Err(_) => -1
+            let files = root_files + products
+            if files > peak_files: peak_files = files
+            // One seed helper and its original unit plus the current
+            // redefinition. Neither failed cells nor old definitions
+            // should consume growing catalog or temporary storage.
+            if root_files < 0 or products <= 0 or files > 32 or eng.functions.len() > 3 or eng.slots.len() != 1 or
+                eng.submissions.len() > eng.submission_limit or eng.submission_bytes > eng.submission_bytes_limit or
+                eng.submissions.len() == 0 or eng.submissions[eng.submissions.len() - 1].submission_id != total_subs:
+                with_eprint(f"FAIL GATE-F-3 round={round} files={root_files}+{products} functions={eng.functions.len()} slots={eng.slots.len()} ledger={eng.submissions.len()} bytes={eng.submission_bytes}")
+                session_engine_dispose(eng)
+                return false
             let handles = jup_soak_descriptors()
             let rss = with_self_maxrss()
             let sample = session_engine_metrics(eng)
@@ -333,6 +352,7 @@ fn jupyter_gate_f_cli_main() -> bool:
 
     let soak_ms = (with_clock_nanos() - soak_t0) / 1000000
     print(f"soak peak descriptors={peak_handles} rss={peak_rss} redefinition_compile_ms={peak_compile_ms}")
+    print(f"soak peak files={peak_files} functions={eng.functions.len()} slots={eng.slots.len()} ledger={eng.submissions.len()} bytes={eng.submission_bytes}")
     let (ok_insp, plain_soak, _) = jupyter_inspect(eng, "soak_n", 3, 0)
     if not ok_insp or not plain_soak.contains(f"soak_n: i64 = {soak_expected}"):
         let _d = session_engine_dispose(eng)
