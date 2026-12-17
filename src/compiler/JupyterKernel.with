@@ -226,13 +226,14 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                                 while fd >= 0 and fd < 64:
                                     let did = g_sess_dbg_stack_fns[fd]
                                     let fln = g_sess_dbg_stack_lines[fd]
+                                    let frame_path = jupyter_dbg_frame_path((*kptr).dbg, fd + 1, spath)
                                     var fn_label = f"fn#{did}"
                                     for ef in &(*kptr).engine.functions:
                                         if ef.active and (ef.dispatch_id as i32) == did:
                                             fn_label = with_str_clone_ref(ef.name)
                                     if fcount > 0: frames = frames ++ ","
                                     fcount = fcount + 1
-                                    frames = frames ++ f"{{\"id\":{fcount},\"name\":" ++ jup_json_quote(fn_label) ++ ",\"source\":{\"path\":" ++ jup_json_quote(spath) ++ f"}},\"line\":{fln},\"column\":1}}"
+                                    frames = frames ++ f"{{\"id\":{fcount},\"name\":" ++ jup_json_quote(fn_label) ++ ",\"source\":{\"path\":" ++ jup_json_quote(frame_path) ++ f"}},\"line\":{fln},\"column\":1}}"
                                     fd = fd - 1
                                 if fcount > 0: frames = frames ++ ","
                                 fcount = fcount + 1
@@ -297,11 +298,12 @@ fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
         g_jup_dbg_stop_line = stmt_line
         unsafe:
             let kptr = ctx as *mut JupyterKernel
-            hit_bp = jupyter_dbg_has_breakpoint((*kptr).dbg, g_jup_dbg_active_path, stmt_line)
+            let path = jupyter_dbg_frame_path((*kptr).dbg, g_sess_dbg_depth, g_jup_dbg_active_path)
+            hit_bp = jupyter_dbg_has_breakpoint((*kptr).dbg, path, stmt_line)
             // DBG-007 / GATE-D-5: automatically record every dynamic statement visit while debugger is active
             if (*kptr).dbg.is_started:
                 let snaps = if g_session_debug_engine != 0: jupyter_dbg_snapshot_slots(*(g_session_debug_engine as *const SessionEngine)) else: jupyter_dbg_snapshot_slots((*kptr).engine)
-                let (dbg_rec, _reid) = jupyter_dbg_record_event((*kptr).dbg, (*kptr).engine.next_submission_id, 0, (*kptr).engine.revision, g_jup_dbg_active_path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
+                let (dbg_rec, _reid) = jupyter_dbg_record_event((*kptr).dbg, (*kptr).engine.next_submission_id, 0, (*kptr).engine.revision, path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
                 (*kptr).dbg = dbg_rec
     else:
         g_jup_dbg_last_tick = line_or_tick
@@ -683,7 +685,12 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                         dbg_r.events[event_index].submission_id = res.submission_id
                         dbg_r.events[event_index].unit_id = unit_id
                         dbg_r.events[event_index].code_version = k.engine.revision
-                        dbg_r.events[event_index].source_path = with_str_clone_ref(mpath)
+                        let frame_id = dbg_r.events[event_index].frame_unit
+                        if frame_id == 0 or frame_id == unit_id:
+                            dbg_r.events[event_index].source_path = with_str_clone_ref(mpath)
+                        else:
+                            let (known, _, frame_path, _) = jupyter_dbg_resolve_unit(dbg_r, frame_id)
+                            if known: dbg_r.events[event_index].source_path = frame_path
                     let snaps = jupyter_dbg_snapshot_slots(k.engine)
                     let (dbg_e, _eid) = jupyter_dbg_record_event(dbg_r, res.submission_id, unit_id, k.engine.revision, mpath, 1, code.trim(), 0, "", snaps)
                     k.dbg = dbg_e

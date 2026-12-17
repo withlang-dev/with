@@ -589,6 +589,41 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         return false
     with_println_str(f"DBG-007 (-O{opt_level}): saved record fields and inferred locals, {sum}, {calls}")
 
+    // The caller has a separate submission and a different unit from
+    // typed_loop. Restore a stop from this call, then finish its suffix.
+    let cross = "branch_total = typed_loop() + 71\nbranch_total += 4"
+    let first_cross = k.dbg.next_event_id
+    let _cross = cli.send_multipart(jup_d2_make_req("sd2", "e_cross", "execute_request", "{\"code\":" ++ jup_json_quote(cross) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 2)
+    let (got_cross, cross_frames, _) = cli.recv_multipart(2000)
+    let (_, cross_reply, _) = jupyter_decode_wire(cross_frames, key)
+    let (_, cross_status) = jup_obj_get_str(cross_reply.content, "status")
+    var cross_stop: i64 = 0
+    for event in &k.dbg.events:
+        if event.event_id < first_cross or event.call_depth != 1 or event.line != 10: continue
+        let (mapped, _, defined_at, defining_source) = jupyter_dbg_resolve_unit(k.dbg, event.frame_unit)
+        if event.unit_id == event.frame_unit or not mapped or event.source_path != defined_at or defining_source != typed_cell: continue
+        for local in &event.slots:
+            if local.name == "turn" and local.has_scalar and local.scalar_i64 == 2: cross_stop = event.event_id
+    let (_, initial, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    if not got_cross or cross_status != "ok" or cross_stop == 0 or not initial.contains("branch_total: i64 = 110"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): no second caller checkpoint {cross_stop}, {initial}")
+        return false
+    let (dirty, changed) = session_engine_submit(k.engine, "branch_total = -9", false)
+    k.engine = dirty
+    var (chosen, selected_cross, _) = jupyter_dbg_select_event(k.dbg, cross_stop)
+    let (cross_debug, cross_engine, resumed_cross, branch_cross, why_cross) = jupyter_dbg_resume_here(chosen, k.engine)
+    k.dbg = cross_debug
+    k.engine = cross_engine
+    let (_, result_cross, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    let (_, init_cross, _) = jupyter_inspect(k.engine, "branch_starts", 5, 0)
+    if not changed.ok or not selected_cross or not resumed_cross or branch_cross <= typed_branch or not result_cross.contains("branch_total: i64 = 110") or not init_cross.contains("branch_starts: i64 = 3"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): different caller unit, {result_cross}, {init_cross}, {why_cross}")
+        return false
+    with_println_str(f"DBG-007 (-O{opt_level}): resumed earlier definition into later caller, {result_cross}, {init_cross}")
+
     // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─
     let live_cell = "let bp_a: i64 = 10\nlet bp_b: i64 = 20\nbp_a + bp_b"
     let _sdl = ctl.send_multipart(jup_d2_make_req("sd2", "d12", "debug_request", "{\"seq\":12,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":" ++ jup_json_quote(live_cell) ++ "}}", key))

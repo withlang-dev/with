@@ -53,6 +53,7 @@ type JupSlotSnap {
 
 type JupRecordedEvent {
     dispatch: i32,
+    frame_unit: i64,
     caller_line: i32,
     event_id: i64,
     parent_event_id: i64,
@@ -200,6 +201,16 @@ fn jupyter_dbg_has_breakpoint(dbg: &JupyterDebugger, source_path: &str, line: i3
                 return true
     false
 
+fn jupyter_dbg_frame_path(dbg: &JupyterDebugger, depth: i32, fallback: &str) -> str:
+    if depth > 0 and depth <= 64:
+        let uid = g_sess_dbg_stack_units[depth - 1]
+        for source in &dbg.sources:
+            if uid <= 0 or source.unit_id != uid: continue
+            for (i, hash) in dbg.dumped_hashes.enumerate():
+                if hash == source.source_hash: return with_str_clone_ref(dbg.dumped_paths[i])
+            return with_str_clone_ref(source.mirror_path)
+    with_str_clone_ref(fallback)
+
 // ── Inert Slot Snapshot & Event Recording (TT-013, DBG-006, DBG-007) ────────
 
 fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
@@ -283,6 +294,7 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     let bp_hit = jupyter_dbg_has_breakpoint(dbg, source_path, line)
     let ev = JupRecordedEvent {
         dispatch: if call_depth == 1: g_sess_dbg_stack_fns[0] else: -1,
+        frame_unit: if call_depth > 0 and call_depth <= 64: g_sess_dbg_stack_units[call_depth - 1] else: 0,
         caller_line: if call_depth == 1: g_sess_dbg_caller_line else: 0,
         event_id: eid,
         parent_event_id: parent,
@@ -315,6 +327,7 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
                 let e = &dbg.events[ki]
                 kept.push(JupRecordedEvent {
                     dispatch: e.dispatch,
+                    frame_unit: e.frame_unit,
                     caller_line: e.caller_line,
                     event_id: e.event_id,
                     parent_event_id: e.parent_event_id,
@@ -435,6 +448,7 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     let resume_stmt = with_str_clone_ref(dbg.events[idx].stmt_text)
     let resume_sub = dbg.events[idx].submission_id
     let resume_unit = dbg.events[idx].unit_id
+    let frame_unit = dbg.events[idx].frame_unit
     let resume_ver = dbg.events[idx].code_version
     let resume_path = with_str_clone_ref(dbg.events[idx].source_path)
     let resume_line = dbg.events[idx].line
@@ -449,7 +463,7 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
             return (dbg, eng, false, 0, "BoundaryError: missing caller continuation")
         var found = false
         for f in &eng.functions:
-            if not f.active or f.dispatch_id != dispatch or f.unit_id != resume_unit: continue
+            if not f.active or f.dispatch_id != dispatch or f.unit_id != frame_unit: continue
             for point in &f.resume_points:
                 if point.line == resume_line: found = true
                 if point.local.len() == 0 or point.line >= resume_line: continue
@@ -473,7 +487,7 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
                     break
             break
         if not found or exec_src.len() == 0:
-            return (dbg, eng, false, 0, f"BoundaryError: no retained continuation for unit {resume_unit}, dispatch {dispatch}, line {resume_line}")
+            return (dbg, eng, false, 0, f"BoundaryError: no retained continuation for unit {frame_unit}, dispatch {dispatch}, line {resume_line}, caller {resume_unit}")
     if exec_src.trim().len() == 0 or exec_src.starts_with("line "):
         return (dbg, eng, false, 0, "BoundaryError: checkpoint has no executable continuation")
     for sn in &snap_slots:

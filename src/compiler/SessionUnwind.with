@@ -1320,6 +1320,7 @@ fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
 var g_sess_dbg_depth: i32 = 0
 var g_sess_dbg_caller_line: i32 = 0
 var g_sess_dbg_stack_fns: [64]i32 = [0; 64]
+var g_sess_dbg_stack_units: [64]i64 = [0; 64]
 var g_sess_dbg_stack_lines: [64]i32 = [0; 64]
 
 // Active in-function local scalar/bool/str/opaque slots (DBG-006, DBG-007, GATE-D-5)
@@ -1408,6 +1409,7 @@ fn session_rt_dbg_enter_cb(fn_id: i32, line: i32):
     let d = g_sess_dbg_depth
     if d >= 0 and d < 64:
         g_sess_dbg_stack_fns[d] = fn_id
+        g_sess_dbg_stack_units[d] = if fn_id >= 0 and (fn_id as i64) < SESS_MAX_DISPATCH: g_sess_dispatch_units[fn_id] else: 0
         g_sess_dbg_stack_lines[d] = line
     g_sess_dbg_depth = d + 1
 
