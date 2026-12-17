@@ -49,10 +49,7 @@ type JupyterKernel {
 
 fn jupyter_kernel_set_limits(mut k: JupyterKernel, lim: JupyterLimits):
     k.engine.orc.jit_bytes_limit = lim.jit_bytes
-    g_session_compiler_limit = lim.compiler_bytes
-    g_session_runtime_limit = lim.runtime_bytes
-    g_session_heap_limit = lim.heap_bytes
-    g_session_task_limit = lim.tasks
+    session_meter_limits(k.engine.meter, lim.compiler_bytes, lim.runtime_bytes, lim.heap_bytes, lim.tasks)
     k.dbg.max_recording_events = lim.recording_events
     k.dbg.max_recording_bytes = lim.recording_bytes
     k.dbg.max_recording_ms = lim.recording_ms
@@ -66,17 +63,13 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
     var (hb, e5) = if e4.len() == 0: JZmtpRouter.bind(cfg.hb_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e4)
     var (eng, e6) = if e5.len() == 0: session_engine_create(self_exe, project_root, opt_level) else: (session_engine_closed(opt_level), e5 ++ "")
     let dbg_state = jupyter_dbg_new(eng.session_id, 100000)
-    let defaults = jupyter_default_limits()
-    let meter_issue = if e6.len() == 0 and dbg_state.mirror_dir.len() > 0:
-        session_meter_start(defaults.compiler_bytes, defaults.runtime_bytes, defaults.heap_bytes, defaults.tasks)
-    else: ""
-    if e6.len() > 0 or dbg_state.mirror_dir.len() == 0 or meter_issue.len() > 0:
+    if e6.len() > 0 or dbg_state.mirror_dir.len() == 0:
         shell.close()
         iopub.close()
         stdin.close()
         control.close()
         hb.close()
-        let err = if e6.len() > 0: e6 else if meter_issue.len() > 0: meter_issue else: "cannot create debugger source directory under " ++ runtime_temp_dir()
+        let err = if e6.len() > 0: e6 else: "cannot create debugger source directory under " ++ runtime_temp_dir()
         if dbg_state.mirror_dir.len() > 0 and runtime_remove_tree(dbg_state.mirror_dir) != 0:
             with_eprint("cannot clean up failed debugger startup")
         let close_err = session_engine_dispose(eng)
@@ -601,6 +594,7 @@ fn jup_poison_exit(mut k: JupyterKernel) -> bool:
     true
 
 fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
+    session_meter_select(k.engine.meter)
     if jup_poison_exit(k): return true
     var handled = false
     k.iopub.poll_peers()
@@ -839,12 +833,12 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 var limit_err = ""
                 if k.jlim.jit_bytes > 0 and cur_m.live_bytes > k.jlim.jit_bytes:
                     limit_err = jupyter_format_resource_limit("jit-bytes", cur_m.live_bytes, 0, k.jlim.jit_bytes)
-                else if g_session_heap_size > k.jlim.heap_bytes:
-                    limit_err = jupyter_format_resource_limit("heap-bytes", g_session_heap_size, 0, k.jlim.heap_bytes)
-                else if g_session_runtime_size > k.jlim.runtime_bytes:
-                    limit_err = jupyter_format_resource_limit("runtime-bytes", g_session_runtime_size, 0, k.jlim.runtime_bytes)
-                else if g_session_compiler_size > k.jlim.compiler_bytes:
-                    limit_err = jupyter_format_resource_limit("compiler-bytes", g_session_compiler_size, 0, k.jlim.compiler_bytes)
+                else if cur_m.heap_bytes > k.jlim.heap_bytes:
+                    limit_err = jupyter_format_resource_limit("heap-bytes", cur_m.heap_bytes, 0, k.jlim.heap_bytes)
+                else if cur_m.runtime_bytes > k.jlim.runtime_bytes:
+                    limit_err = jupyter_format_resource_limit("runtime-bytes", cur_m.runtime_bytes, 0, k.jlim.runtime_bytes)
+                else if cur_m.compiler_bytes > k.jlim.compiler_bytes:
+                    limit_err = jupyter_format_resource_limit("compiler-bytes", cur_m.compiler_bytes, 0, k.jlim.compiler_bytes)
                 else if k.jlim.tasks > 0 and cur_tasks > k.jlim.tasks:
                     limit_err = jupyter_format_resource_limit("tasks", cur_tasks, 0, k.jlim.tasks)
                 if limit_err.len() > 0:
@@ -972,6 +966,7 @@ fn jupyter_kernel_accept_channel(mut k: JupyterKernel, channel: &str):
         let _a = k.hb.accept_one(200)
 
 fn jupyter_kernel_close(mut k: JupyterKernel) -> str:
+    session_meter_select(k.engine.meter)
     k.running = false
     k.shell.close()
     k.iopub.close()
@@ -979,8 +974,4 @@ fn jupyter_kernel_close(mut k: JupyterKernel) -> str:
     k.control.close()
     k.hb.close()
     jupyter_dbg_close(k.dbg)
-    let issue = session_engine_dispose(k.engine)
-    g_session_meter_thread = 0
-    g_session_task_limit = 0
-    g_session_denied = 0
-    issue
+    session_engine_dispose(k.engine)

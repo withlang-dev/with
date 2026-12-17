@@ -91,10 +91,42 @@ type OrcFunctionVersion {
     active: bool,
 }
 
+// The most recent submission, including a candidate rejected before
+// publication. Each stage consumes its start time once. Early returns
+// close the current stage when recording the failed submission.
+type OrcAttempt {
+    compiling_since: i64,
+    materializing_since: i64,
+    compile_ns: i64,
+    materialize_ns: i64,
+    execute_ns: i64,
+    unresolved_imports: List[str],
+}
+
+fn orc_attempt(start: i64) -> OrcAttempt:
+    OrcAttempt { compiling_since: start, materializing_since: 0, compile_ns: 0, materialize_ns: 0, execute_ns: 0, unresolved_imports: [] }
+
+fn orc_finish_phase(mut attempt: OrcAttempt, now: i64):
+    if attempt.compiling_since != 0:
+        if now >= attempt.compiling_since: attempt.compile_ns = now - attempt.compiling_since
+        attempt.compiling_since = 0
+    if attempt.materializing_since != 0:
+        if now >= attempt.materializing_since: attempt.materialize_ns = now - attempt.materializing_since
+        attempt.materializing_since = 0
+
 type OrcMetrics {
     pins: List[OrcPinInfo],
     versions: List[OrcFunctionVersion],
     callback_count: isize,
+    callback_reasons: List[str],
+    unresolved_imports: List[str],
+    compile_ns: i64,
+    materialize_ns: i64,
+    execute_ns: i64,
+    frame_bytes: i64,
+    heap_bytes: i64,
+    runtime_bytes: i64,
+    compiler_bytes: i64,
     live_bytes: i64,
     pinned_bytes: i64,
     retired_bytes: i64,
@@ -111,6 +143,7 @@ type OrcNativeLibrary {
 }
 
 type OrcSession {
+    attempt: OrcAttempt,
     lljit: i64,
     es: i64,
     triple: str,
@@ -378,6 +411,7 @@ fn orc_session_empty(opt_level: i32, jit_bytes_limit: i64) -> OrcSession:
     let provider = orc_provider_for_target(target_name)
     let eh_conv = orc_eh_convention_for_target(target_name)
     OrcSession {
+        attempt: orc_attempt(0),
         lljit: 0,
         es: 0,
         triple: "",
@@ -775,6 +809,7 @@ fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidat
         let (addr, lerr) = orc_lookup_in_dylib(session.es, cand.dylib_handle, mangled)
         wl_orc_release_sym(mangled)
         if lerr.len() > 0 or addr == 0:
+            session.attempt.unresolved_imports.push(name ++ ": " ++ lerr)
             wl_orc_rt_remove(rt)
             wl_orc_release_rt(rt)
             return (session, cand, 0, "ORC lookup failed for '" ++ name ++ "': " ++ lerr)
@@ -1023,7 +1058,10 @@ fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
 
 fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
     var m = OrcMetrics {
-        pins: [], versions: [], callback_count: 0,
+        pins: [], versions: [], callback_count: 0, callback_reasons: [],
+        unresolved_imports: [], compile_ns: session.attempt.compile_ns,
+        materialize_ns: session.attempt.materialize_ns, execute_ns: session.attempt.execute_ns,
+        frame_bytes: 0, heap_bytes: 0, runtime_bytes: 0, compiler_bytes: 0,
         live_bytes: 0,
         pinned_bytes: 0,
         retired_bytes: 0,
@@ -1032,6 +1070,7 @@ fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
         retired_units: 0,
         reclaimed_units: session.reclaimed_count,
     }
+    for issue in &session.attempt.unresolved_imports: m.unresolved_imports.push(issue ++ "")
     for u in &session.units:
         assert(u.pin_count == u.pin_reasons.len(), "pin counts disagree with owners")
         for reason in &u.pin_reasons:

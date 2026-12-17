@@ -154,11 +154,18 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     g_orc_cell_trace = 0
     let denied = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{archive}.missing.a\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(12)) }", true)
     eng = denied.0
-    if denied.1.ok or not denied.1.error_message.contains("missing.a") or previous != eng.revision or g_orc_cell_trace != 0:
+    let failed_link = session_engine_metrics(eng)
+    if denied.1.ok or not denied.1.error_message.contains("missing.a") or previous != eng.revision or g_orc_cell_trace != 0 or
+        failed_link.unresolved_imports.len() != 1 or not failed_link.unresolved_imports[0].contains("missing.a") or
+        failed_link.compile_ns <= 0 or failed_link.materialize_ns <= 0 or failed_link.execute_ns != 0:
         let _d = session_engine_dispose(eng)
-        return (false, "GATE-A-2: missing archive was not rejected before publication: " ++ denied.1.error_message)
+        return (false, f"GATE-A-2: missing archive before publication, unresolved={failed_link.unresolved_imports.len()} compile={failed_link.compile_ns} materialize={failed_link.materialize_ns} execute={failed_link.execute_ns}: {denied.1.error_message}")
     let rc_call = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{archive}\")\n" ++ contract_src ++ "let cr = add_pair(12)\nunsafe { __with_cell_trace(cr) }", true)
     eng = rc_call.0
+    let linked = session_engine_metrics(eng)
+    if linked.unresolved_imports.len() != 0 or linked.compile_ns <= 0 or linked.materialize_ns <= 0 or linked.execute_ns <= 0 or linked.frame_bytes < 8 or linked.compiler_bytes <= 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3: unresolved={linked.unresolved_imports.len()} compile={linked.compile_ns} materialize={linked.materialize_ns} execute={linked.execute_ns} frame={linked.frame_bytes} compiler={linked.compiler_bytes}: {rc_call.1.error_message}")
     if not rc_call.1.ok or g_orc_cell_trace != 142:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-A-2 (-O{opt_level}) C archive call failed: trace={g_orc_cell_trace} (want 142) err={rc_call.1.error_message}")
@@ -194,6 +201,9 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     let container = session_engine_submit(eng, "let names = [\"Alpha\", \"Beta\"]", true)
     eng = container.0
     let baseline = session_engine_metrics(eng)
+    if baseline.heap_bytes <= 0 or baseline.runtime_bytes < baseline.heap_bytes or baseline.frame_bytes <= 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3: heap={baseline.heap_bytes} runtime={baseline.runtime_bytes} frame={baseline.frame_bytes}")
     if not container.1.ok or baseline.pinned_units != 1 or eng.orc.units.len() != 1:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-E-3 (-O{opt_level}) missing List pin: {container.1.error_message}")
@@ -691,6 +701,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     let last = session_engine_release_callback_pin(eng, another.1)
     eng = last.0
     if register.2.len() > 0 or another.2.len() > 0 or both.pinned_units != 1 or both.callback_count != 2 or both.pins.len() != 2 or both.pinned_bytes <= 0 or
+        both.callback_reasons.len() != 2 or not both.callback_reasons.contains("first reader") or not both.callback_reasons.contains("second reader") or
+        remaining.callback_reasons.len() != 1 or remaining.callback_reasons[0] != "second reader" or
         both.versions.len() != 1 or both.versions[0].unit_id != uid_high or both.versions[0].name != "read_version" or
         denied_reset.1.ok or denied_rebind.1.ok or not denied_reset.1.error_message.contains("first reader") or not denied_rebind.1.error_message.contains("first reader") or not unchanged or not original.1.ok or
         released_first.2.len() > 0 or remaining.callback_count != 1 or remaining.pins.len() != 1 or not remaining.pins[0].reason.contains("second reader") or

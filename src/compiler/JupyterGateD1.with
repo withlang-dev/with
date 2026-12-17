@@ -72,7 +72,8 @@ fn jup_gate_active_limits(mut k: JupyterKernel, mut cli: JZmtpConn, key: &str) -
     for name in ["compiler-bytes", "heap-bytes", "runtime-bytes", "tasks"]:
         let compiler = name == "compiler-bytes"
         let tasks = name == "tasks"
-        let baseline = if compiler: g_session_compiler_size else if name == "heap-bytes": g_session_heap_size else: g_session_runtime_size
+        let usage = session_engine_metrics(k.engine)
+        let baseline = if compiler: usage.compiler_bytes else if name == "heap-bytes": usage.heap_bytes else: usage.runtime_bytes
         let bound: i64 = if tasks: 1 else: baseline + 1048576
         let (ok, limits, _) = jupyter_parse_limits([f"{name}={bound}"])
         if not ok: return false

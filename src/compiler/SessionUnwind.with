@@ -1261,15 +1261,25 @@ let SESSION_ALLOC_COMPILER: i64 = 1
 let SESSION_ALLOC_RUNTIME: i64 = 2
 let SESSION_ALLOC_HEAP: i64 = 3
 let SESSION_TASK_LIMIT: i64 = 4
-var g_session_task_limit: i64 = 0
+// Account zero is unmetered. The four header bits in rt_core hold
+// three origins per meter. ENG-003 needs one in production. Tests also
+// interleave engines, and their allocations may outlive their engine.
+// A tag cannot be reused until the last original owner has freed it.
+let SESSION_DEFAULT_COMPILER_BYTES: i64 = 2147483648
+let SESSION_DEFAULT_RUNTIME_BYTES: i64 = 2147483648
+let SESSION_DEFAULT_HEAP_BYTES: i64 = 1073741824
+let SESSION_DEFAULT_TASKS: i64 = 1024
 var g_session_meter_thread: i64 = 0
 var g_session_meter_execution = false
-var g_session_compiler_limit: i64 = 0
-var g_session_runtime_limit: i64 = 0
-var g_session_heap_limit: i64 = 0
-var g_session_compiler_size: i64 = 0
-var g_session_runtime_size: i64 = 0
-var g_session_heap_size: i64 = 0
+var g_session_current_meter: i64 = 0
+var g_session_meter_owner: [6]i64 = [0; 6]
+var g_session_task_limit: [6]i64 = [0; 6]
+var g_session_compiler_limit: [6]i64 = [0; 6]
+var g_session_runtime_limit: [6]i64 = [0; 6]
+var g_session_heap_limit: [6]i64 = [0; 6]
+var g_session_compiler_size: [6]i64 = [0; 6]
+var g_session_runtime_size: [6]i64 = [0; 6]
+var g_session_heap_size: [6]i64 = [0; 6]
 var g_session_denied: i64 = 0
 var g_session_denied_current: i64 = 0
 var g_session_denied_request: i64 = 0
@@ -1283,46 +1293,65 @@ fn session_budget_denied(kind: i64, current: i64, requested: i64, limit: i64):
     g_session_denied_limit = limit
 
 fn session_check_task_limit():
-    if g_session_meter_thread == 0 or g_session_task_limit == 0: return
+    let limit = g_session_task_limit[g_session_current_meter]
+    if g_session_meter_thread == 0 or limit == 0: return
     let current = with_fiber_live_fibers() as i64
-    if current >= g_session_task_limit:
-        session_budget_denied(SESSION_TASK_LIMIT, current, 1, g_session_task_limit)
+    if current >= limit:
+        session_budget_denied(SESSION_TASK_LIMIT, current, 1, limit)
         session_orc_panic_ref_cb("session task limit", "", 0)
 
 fn session_adjust_allocation(delta: i64, original: i64, infrastructure: i64) -> i64:
-    if original == 0 and rt_thread_id() != g_session_meter_thread: return 0
-    // Guest data counts against the enclosing runtime budget as well.
-    let account = if original != 0: original else if not g_session_meter_execution: SESSION_ALLOC_COMPILER
+    if original == 0 and (g_session_current_meter == 0 or rt_thread_id() != g_session_meter_thread): return 0
+    let owner = if original == 0: g_session_current_meter else: (original + 2) / 3
+    let account = if original != 0: original - (owner - 1) * 3 else if not g_session_meter_execution: SESSION_ALLOC_COMPILER
         else if infrastructure != 0: SESSION_ALLOC_RUNTIME else: SESSION_ALLOC_HEAP
+    let tag = (owner - 1) * 3 + account
     if account == SESSION_ALLOC_COMPILER:
-        if delta > 0 and delta > g_session_compiler_limit - g_session_compiler_size:
-            session_budget_denied(account, g_session_compiler_size, delta, g_session_compiler_limit)
-        g_session_compiler_size += delta
-        return account
+        if delta > 0 and owner == g_session_current_meter and delta > g_session_compiler_limit[owner] - g_session_compiler_size[owner]:
+            session_budget_denied(account, g_session_compiler_size[owner], delta, g_session_compiler_limit[owner])
+        g_session_compiler_size[owner] += delta
+        return tag
+    // Guest data counts against the enclosing runtime budget as well.
     if delta > 0 and g_session_denied == 0 and g_session_meter_execution:
-        if account == SESSION_ALLOC_HEAP and delta > g_session_heap_limit - g_session_heap_size:
-            session_budget_denied(account, g_session_heap_size, delta, g_session_heap_limit)
+        if account == SESSION_ALLOC_HEAP and delta > g_session_heap_limit[owner] - g_session_heap_size[owner]:
+            session_budget_denied(account, g_session_heap_size[owner], delta, g_session_heap_limit[owner])
             return -1
-        if delta > g_session_runtime_limit - g_session_runtime_size:
-            session_budget_denied(SESSION_ALLOC_RUNTIME, g_session_runtime_size, delta, g_session_runtime_limit)
+        if delta > g_session_runtime_limit[owner] - g_session_runtime_size[owner]:
+            session_budget_denied(SESSION_ALLOC_RUNTIME, g_session_runtime_size[owner], delta, g_session_runtime_limit[owner])
             return -1
-    if account == SESSION_ALLOC_HEAP: g_session_heap_size += delta
-    g_session_runtime_size += delta
-    account
+    if account == SESSION_ALLOC_HEAP: g_session_heap_size[owner] += delta
+    g_session_runtime_size[owner] += delta
+    tag
 
-fn session_meter_start(compiler: i64, runtime: i64, heap: i64, tasks: i64) -> str:
+fn session_meter_limits(index: i64, compiler: i64, runtime: i64, heap: i64, tasks: i64):
+    g_session_compiler_limit[index] = compiler
+    g_session_runtime_limit[index] = runtime
+    g_session_heap_limit[index] = heap
+    g_session_task_limit[index] = tasks
+
+fn session_meter_select(index: i64):
+    if index == g_session_current_meter: return
+    g_session_current_meter = index
+    g_session_meter_thread = if index == 0: 0 else: rt_thread_id()
+    g_session_denied = 0
+
+fn session_meter_start(session_id: i64) -> (i64, str):
     let addr = wl_search_symbol("with_session_set_meter")
-    if addr == 0: return "session allocator accounting missing from runtime"
+    if addr == 0: return (0, "session allocator accounting missing from runtime")
     let install: extern "C" fn(i64) -> i64 = unsafe *(&addr as *const u64 as *const extern "C" fn(i64) -> i64)
     let meter: extern "C" fn(i64, i64, i64) -> i64 = session_adjust_allocation
-    g_session_meter_thread = rt_thread_id()
-    g_session_compiler_limit = compiler
-    g_session_runtime_limit = runtime
-    g_session_heap_limit = heap
-    g_session_task_limit = tasks
-    g_session_denied = 0
-    install(meter as i64)
-    ""
+    for index in 1..6:
+        if g_session_meter_owner[index] != 0 or g_session_compiler_size[index] != 0 or g_session_runtime_size[index] != 0 or g_session_heap_size[index] != 0: continue
+        g_session_meter_owner[index] = session_id
+        session_meter_limits(index, SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS)
+        session_meter_select(index)
+        install(meter as i64)
+        return (index, "")
+    (0, "ResourceLimit(session meters): all allocator tags still have live owners")
+
+fn session_meter_close(index: i64):
+    g_session_meter_owner[index] = 0
+    if g_session_current_meter == index: session_meter_select(0)
 
 fn session_meter_issue() -> str:
     if g_session_denied == 0: return ""

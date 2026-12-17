@@ -249,8 +249,9 @@ fn jupyter_gate_f_cli_main() -> bool:
     while round <= soak_rounds:
         // 1. Same-ABI function redefinition (superseded unpinned unit must be reclaimed)
         let (e1, r1) = session_engine_submit(eng, f"fn soak_step(v: i64) -> i64:\n    v + {round}", true)
-        if g_sess_last_compile_ms > peak_compile_ms: peak_compile_ms = g_sess_last_compile_ms
-        window_compile_ms += g_sess_last_compile_ms
+        let compile_ms = (e1.orc.attempt.compile_ns + e1.orc.attempt.materialize_ns) / 1000000
+        if compile_ms > peak_compile_ms: peak_compile_ms = compile_ms
+        window_compile_ms += compile_ms
         eng = e1
         total_subs = total_subs + 1
         if not r1.ok:
@@ -411,11 +412,28 @@ fn jupyter_gate_f_cli_main() -> bool:
     k1.engine = e1a
     let (e2a, r2a) = session_engine_submit(k2.engine, "var iso_v: i64 = 22", true)
     k2.engine = e2a
+    let idle = session_engine_metrics(k2.engine)
+    let (a1, first) = session_engine_submit(k1.engine, "let saved = [1, 2, 3]", true)
+    k1.engine = a1
+    let unchanged = session_engine_metrics(k2.engine)
+    let (b1, second) = session_engine_submit(k2.engine, "let saved = [4, 5, 6]", true)
+    k2.engine = b1
+    let stored = session_engine_metrics(k2.engine)
     // Destroy kernel 1 and verify kernel 2 remains unaffected and evaluates iso_v + 1 == 23
     let _d1 = jupyter_kernel_close(k1)
+    let alone = session_engine_metrics(k2.engine)
+    let (b2, added) = session_engine_submit(k2.engine, "let more = [7, 8, 9]\nsaved[0] + more[0]", true)
+    k2.engine = b2
+    let grown = session_engine_metrics(k2.engine)
     let (e2b, r2b) = session_engine_submit(k2.engine, "iso_v + 1", true)
     k2.engine = e2b
     let _d2 = jupyter_kernel_close(k2)
+    if _d1.len() > 0 or _d2.len() > 0 or not first.ok or not second.ok or not added.ok or added.exec_result != "11" or
+        idle.heap_bytes != unchanged.heap_bytes or idle.frame_bytes != unchanged.frame_bytes or
+        stored.heap_bytes <= idle.heap_bytes or stored.frame_bytes <= idle.frame_bytes or
+        alone.heap_bytes != stored.heap_bytes or grown.heap_bytes <= alone.heap_bytes or grown.frame_bytes <= alone.frame_bytes:
+        with_eprint(f"FAIL GATE-F-4: heap {idle.heap_bytes}/{unchanged.heap_bytes}/{stored.heap_bytes}/{alone.heap_bytes}/{grown.heap_bytes}, frame {idle.frame_bytes}/{stored.frame_bytes}/{grown.frame_bytes}: {_d1}{_d2} {first.error_message} {second.error_message} {added.error_message}")
+        return false
     if not r1a.ok or not r2a.ok or not r2b.ok or r2b.exec_result != "23":
         with_eprint(f"FAIL GATE-F-4: sibling state lost (res={r2b.exec_result})")
         return false

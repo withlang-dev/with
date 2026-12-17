@@ -209,6 +209,7 @@ type SessionRecordingPin {
 
 type SessionEngine {
     session_id: i64,
+    meter: i64,
     self_exe: str,
     project_root: str,
     work_dir: str,
@@ -587,7 +588,7 @@ var g_sess_engine_seq: i64 = 0
 
 fn session_engine_closed(opt: i32) -> SessionEngine:
     SessionEngine {
-        session_id: 0, self_exe: "", project_root: "", work_dir: "",
+        session_id: 0, meter: 0, self_exe: "", project_root: "", work_dir: "",
         opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
         next_submission_id: 1, execution_count: 0,
         next_fn_id: 1, next_type_id: 1,
@@ -616,8 +617,13 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
     if runtime_mkdir_p(wdir) != 0:
         let close_err = orc_session_dispose(orc)
         return (session_engine_closed(opt), "cannot create session work directory " ++ wdir ++ " " ++ close_err)
+    let (meter, problem) = session_meter_start(sid)
+    if problem.len() > 0:
+        let closed = orc_session_dispose(orc)
+        let _rm = runtime_remove_tree(wdir)
+        return (session_engine_closed(opt), problem ++ closed)
     let eng = SessionEngine {
-        session_id: sid,
+        session_id: sid, meter,
         self_exe: with_str_clone_ref(self_exe),
         project_root: with_str_clone_ref(project_root),
         work_dir: wdir,
@@ -668,6 +674,12 @@ fn session_engine_snapshot(eng: &SessionEngine) -> SessionCatalogSnapshot:
 fn session_engine_metrics(eng: &SessionEngine) -> OrcMetrics:
     var report = orc_session_metrics(eng.orc)
     report.callback_count = eng.pinned_callbacks.len()
+    for cb in &eng.pinned_callbacks: report.callback_reasons.push(cb.description ++ "")
+    for slot in &eng.slots:
+        if slot.active: report.frame_bytes += slot.byte_size
+    report.compiler_bytes = g_session_compiler_size[eng.meter]
+    report.runtime_bytes = g_session_runtime_size[eng.meter]
+    report.heap_bytes = g_session_heap_size[eng.meter]
     for unit in &eng.orc.units:
         var charged = unit.pin_count > 0
         for f in &eng.functions:
@@ -1002,6 +1014,7 @@ fn session_reset_blocker(eng: &SessionEngine) -> str:
     ""
 
 fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
+    session_meter_select(eng.meter)
     let blocked = session_reset_blocker(eng)
     if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
     // OWN-006 / JIT-011: retire all definitions, clear locals and history,
@@ -1054,6 +1067,7 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
     eng.state = SESSION_STATE_CLOSED
     let derr = orc_session_dispose(eng.orc)
     let _rm = runtime_remove_tree(eng.work_dir)
+    session_meter_close(eng.meter)
     derr
 
 // ── Main submission entry point (EXE-001..006) ───────────────────────────────
@@ -1080,6 +1094,7 @@ fn sess_reject_change(mut eng: SessionEngine, sub: i64, source: &str, kind: &str
 // a bounded ledger. History and a debugger may retain the same immutable
 // source independently. Evict a complete record, never a fragment of it.
 fn session_note_submission(mut eng: SessionEngine, entry: SessionSubmission):
+    orc_finish_phase(eng.orc.attempt, with_clock_nanos())
     eng.last_unit_id = entry.unit_id
     let charge = entry.source.len() + entry.error_message.len()
     while eng.submissions.len() > 0 and (eng.submissions.len() >= eng.submission_limit or charge > eng.submission_bytes_limit - eng.submission_bytes):
@@ -1126,6 +1141,8 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     session_submit_cell(eng, source, store_history, false)
 
 fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool, record: bool) -> (SessionEngine, SessionSubmitResult):
+    session_meter_select(eng.meter)
+    eng.orc.attempt = orc_attempt(with_clock_nanos())
     g_session_denied = 0
     if eng.state == SESSION_STATE_POISONED:
         let res = SessionSubmitResult {
@@ -2458,16 +2475,12 @@ fn session_select_archive_members(paths: &List[str], object: &str, target: &str,
 
 // Counter of in-process cell compilations (ENG-001, #4012: zero subprocess spawn)
 var g_sess_inproc_compile_count: i64 = 0
-var g_sess_last_compile_ms: i64 = 0
-var g_sess_last_exec_ms: i64 = 0
 
 // Helper that compiles IN-PROCESS via Compilation.init(), materializes in ORC,
 // binds new dispatch_ids BEFORE executing main(), and keeps the OrcUnit live!
 fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, library_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], mut comp: Compilation, test_path: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv_addr: i64, status_addr: i64, live_stdio: bool = false) -> SessionMatResult:
-    let t_comp_start = with_clock_nanos()
-    g_sess_last_compile_ms = 0
-    g_sess_last_exec_ms = 0
     let is_orc_agree = test_path.len() > 0
+    if is_orc_agree: session.attempt = orc_attempt(with_clock_nanos())
     let src_path = if is_orc_agree: with_str_clone_ref(test_path) else: work_dir ++ "/" ++ name ++ ".with"
     let obj_path = work_dir ++ "/" ++ name ++ ".o"
     let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
@@ -2504,6 +2517,9 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if emitted.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
     if live_stdio: comp.print_warnings()
+    let materializing = with_clock_nanos()
+    orc_finish_phase(session.attempt, materializing)
+    session.attempt.materializing_since = materializing
     let obj_str = runtime_read_file(obj_path)
     if obj_str.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
@@ -2520,6 +2536,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ checked }
     let (providers, dependency_error) = session_check_object_imports(mf_text, root_symbol, target, comp.zcu.session_guarded_functions, comp.zcu.session_imported_data)
     if dependency_error.len() > 0:
+        session.attempt.unresolved_imports.push(dependency_error ++ "")
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ dependency_error }
     var main_sym = if is_orc_agree: "__with_orc_guest" else: fn_abi_module_link_prefix(src_path) ++ "main"
     if module_cell:
@@ -2554,6 +2571,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         else: dep_args.push(arg ++ "")
     let (members, archive_error) = session_select_archive_members(explicit_archives, obj_path, target, session.approved_names)
     if archive_error.len() > 0:
+        session.attempt.unresolved_imports.push(archive_error ++ "")
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ archive_error }
     let archive_escapes = session_archive_may_escape(members, mf_text, target)
     for owner in providers:
@@ -2657,6 +2675,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let lrc = runtime_exec_argv_capture(packed_lld, lld_out, lld_err, 60000)
         if lrc != 0 or runtime_file_exists(dep_lib) == 0:
             let ldiag = runtime_read_file(lld_err)
+            session.attempt.unresolved_imports.push(f"native link ({lrc}): " ++ ldiag)
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"JIT-005 embedded lld failed linking native deps (rc={lrc}): " ++ ldiag }
         dynamic_paths.push(dep_lib)
     let cell_exports = List[str].new()
@@ -2721,10 +2740,10 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             g_session_root_cookie = prev_cookie
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: wuid, export_addrs: [], compile_error: false, err: "ORC stream capture failed" }
         let t_exec_w0 = with_clock_nanos()
-        g_sess_last_compile_ms = if t_exec_w0 >= t_comp_start: (t_exec_w0 - t_comp_start) / 1000000 else: 0
+        orc_finish_phase(session.attempt, t_exec_w0)
         let caught = session_invoke_root(root_addr)
         let t_exec_w1 = with_clock_nanos()
-        g_sess_last_exec_ms = if t_exec_w1 >= t_exec_w0: (t_exec_w1 - t_exec_w0) / 1000000 else: 0
+        if t_exec_w1 >= t_exec_w0: session.attempt.execute_ns = t_exec_w1 - t_exec_w0
         let restored = if live_stdio: 0 else: session_stdio_capture_end()
         if caught != 0:
             session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
@@ -2772,6 +2791,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if providers.len() > 0:
         let failure = session_install_engine_imports(session, cand, providers)
         if failure.len() > 0:
+            session.attempt.unresolved_imports.push(failure ++ "")
             wl_mem_buf_dispose(obj_buf)
             wl_mem_buf_dispose(root_em.0)
             for eb in &extra_bufs: wl_mem_buf_dispose(eb)
@@ -2797,6 +2817,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         session = bindings.0
         let gerr = bindings.1
         if gerr.len() > 0:
+            session.attempt.unresolved_imports.push(gerr ++ "")
             wl_mem_buf_dispose(obj_buf)
             wl_mem_buf_dispose(root_em.0)
             for eb in &extra_bufs: wl_mem_buf_dispose(eb)
@@ -2840,10 +2861,10 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         g_session_root_cookie = prev_cookie
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: uid1, export_addrs: [], compile_error: false, err: "ORC stream capture failed" }
     let t_exec_p0 = with_clock_nanos()
-    g_sess_last_compile_ms = if t_exec_p0 >= t_comp_start: (t_exec_p0 - t_comp_start) / 1000000 else: 0
+    orc_finish_phase(session.attempt, t_exec_p0)
     let caught = session_invoke_root(root_addr)
     let t_exec_p1 = with_clock_nanos()
-    g_sess_last_exec_ms = if t_exec_p1 >= t_exec_p0: (t_exec_p1 - t_exec_p0) / 1000000 else: 0
+    if t_exec_p1 >= t_exec_p0: session.attempt.execute_ns = t_exec_p1 - t_exec_p0
     let restored = if live_stdio: 0 else: session_stdio_capture_end()
     if caught != 0:
         session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
