@@ -413,7 +413,7 @@ impl Zcu:
         for mod in last_resolved.modules:
             if mod.path == path:
                 return mod.module_id
-        let mid: i32 = last_resolved.modules.len()
+        let mid = last_resolved.modules.len32()
         let import_start = last_resolved.imports.len()
         last_resolved.modules.push(ResolvedModule {
             module_id: mid,

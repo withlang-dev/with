@@ -3562,7 +3562,7 @@ fn validate_mir_body(body: &MirBody) -> str:
         if owned >= 0 and owned < local_count and body.local_is_caller_place[owned] != 0:
             return f"local _{owned} is the caller's place and has a value drop scheduled in this body"
 
-    let bb_count = body.bb_stmt_starts.len()
+    let bb_count = body.bb_stmt_starts.len32()
     if bb_count <= 0:
         return "missing basic blocks"
     if bb_count != body.bb_stmt_counts.len():
