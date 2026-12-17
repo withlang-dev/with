@@ -1,0 +1,21 @@
+//! expect-stdout: ok
+// An assignment in a discarded comptime arm doesn't read the field
+// back as the Unit result of a one-sided runtime conditional.
+type Selection { value: Option[str], n: Option[i64] }
+type Request { selection: Selection }
+
+fn make[T](s: &T, present: bool) -> Request:
+    var req = Request { selection: Selection { value: None, n: None } }
+    comptime if T.name() == "str":
+        if present: req.selection.value = Some("field")
+        if present: req.selection.n = Some(33i64)
+    else:
+        req.selection.n = Some(44i64)
+    req
+
+fn main:
+    assert(make("branch", true).selection.value.unwrap() == "field")
+    assert(make("branch", true).selection.n.unwrap() == 33)
+    assert(make("branch", false).selection.n.is_none())
+    assert(make(1, true).selection.n.unwrap() == 44)
+    print("ok")

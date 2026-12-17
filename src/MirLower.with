@@ -7963,6 +7963,11 @@ impl MirBuilder:
             lower_match(ast.get_data0(node as NodeId), ast.get_data1(node as NodeId), ast.get_data2(node as NodeId), node, 0)
         else if kind == NodeKind.NK_FOR and sema.for_carrier_matches.contains(node):
             lower_for_carrier(node, 0)
+        else if kind == NodeKind.NK_COMPTIME:
+            // Generic comptime branches are selected by Sema after the
+            // AST transform. A statement stays discarded through that
+            // wrapper, including a one-sided if at the end of its arm.
+            lower_expr_discard(sema.comptime_selected_branches.get(node) ?? ast.get_data0(node as NodeId))
         else if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_UNSAFE_BLOCK:
             lower_expr_discard(ast.get_data0(node as NodeId))
         else if kind == NodeKind.NK_NO_SUSPEND:
