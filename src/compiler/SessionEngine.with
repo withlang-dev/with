@@ -3551,6 +3551,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
     let write_ranges = List[(i64, i32, i32)].new()
     let direct_writes = List[i64].new()
     for site in &sema.local_write_sites:
+        if ast.file(site.0 as NodeId) as i32 != 0 or ast.file(site.2 as NodeId) as i32 != 0: continue
         let decl_offset = ast.get_start(site.0 as NodeId)
         for local in &locals:
             if local.offset != decl_offset or local.name != sema.pool_resolve(site.1): continue
@@ -3584,6 +3585,9 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         let decl = sema.local_use_decl.get(n) ?? 0
         if decl <= 0: continue
         let node = n as NodeId
+        // Sema also checked imported files. Only offsets in the probe
+        // refer to our source or even name UTF-8 boundaries in it.
+        if ast.file(node) as i32 != 0 or ast.file(decl as NodeId) as i32 != 0: continue
         if ast.kind(node) != NodeKind.NK_IDENT or ast.get_start(node) < offsets[0]: continue
         let name = sema.pool_resolve(ast.get_data0(node))
         let first = ast.get_start(node) as isize

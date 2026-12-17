@@ -235,6 +235,24 @@ fn jup_gate_invalid_display(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io
         assert(seen and idle and diagnostic == (i == 1))
     print("PASS DSP-005: invalid image rejected before display and next result was 42")
 
+fn jup_gate_frame_text(self_exe: &str):
+    // Imported declarations have offsets in their own file. Several
+    // land in the middle of a code point in this submission.
+    var text = "<&>😺"
+    for _ in 0..10: text = text ++ text
+    var (eng, err) = session_engine_create(self_exe, "", 1)
+    assert(err.len() == 0, err)
+    let code = "let yes = false\nlet value: u8 = 200\nvar label = \"" ++ text ++ "\"\nlet short = \"δ猫&<>\""
+    let (next, first) = session_engine_submit(eng, code, true)
+    eng = next
+    assert(first.ok, first.error_message)
+    let (read, again) = session_engine_submit(eng, "print(label)\nprint(short)", true)
+    eng = read
+    assert(again.ok and again.output == text ++ "\nδ猫&<>\n", again.error_message)
+    let closed = session_engine_dispose(eng)
+    assert(closed.len() == 0, closed)
+    print("PASS OWN-001: imported source positions stay outside the Unicode cell frame")
+
 fn jupyter_gate_d1_cli_main() -> bool:
     // ── 1. GATE-D-6: RUN-010 defaults, overrides, zero, duplicate, unknown ───
     let def_lim = jupyter_default_limits()
@@ -738,5 +756,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
     sub_io.close()
     let _disp = jupyter_kernel_close(k)
     let _rm = runtime_remove_tree(base_dir)
+    jup_gate_frame_text(self_exe)
     print("PASS GATE-D-2 & GATE-D-7: Present/table escaping, renderer panic unwind, %type/%time, nearest manifest, and no-project diagnostics verified")
     true
