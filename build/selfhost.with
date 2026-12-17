@@ -11757,9 +11757,9 @@ fn bs_check_lsp_memory_flat(ctx: &ActionCtx, compiler_path: &str) -> i32:
         return bs_fail(ctx, "lsp-memory-flat: the server's committed bytes grew " ++ f"{after - before}" ++ " over 50 edits (" ++ f"{before} -> {after}" ++ "); a reparse leaks")
     0
 
-/// Run all five Jupyter kernel gate suites against the built release compiler
-/// (AGT-004, #4009): SessionEngine (A/B/E), Protocol (A-3/C-1..C-7),
-/// Semantic (D-1/D-2/D-6/D-7), Debugger (D-3..D-5), and CLI/Soak (F-1..F-4).
+/// Run the session, unwind, protocol, isolation, semantic, debugger,
+/// native agreement and soak gates against the built compiler (#4009).
+/// External clients and native package integrations run in UAT.
 pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()
     if inputs.len() == 0:
@@ -11776,40 +11776,25 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
     if not fs.exists(compiler_input):
         return bs_fail(ctx, "missing compiler: " ++ compiler_input)
     let compiler_path = bs_abs(ctx.project_info().project_root(), compiler_input)
-    for gname in ["__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-c6", "__jupyter-gate-d1", "__jupyter-gate-d2", "__jupyter-gate-f"]:
-        let res = bs_run_cli_expect_success(ctx, compiler_path, gname, [gname])
-        if res.rc != 0:
-            return res.rc
-    // GATE-A-5: verify AOT vs in-process ORC JIT agreement on diverse behavior tests,
-    // including native-capability cases (.wo bundles, C FFI/runtime, fibers, ambient env)
-    // excluded from the pure evaluator in test/foundations/agreement.tsv.
-    let orc_res = bs_run_cli_expect_success(ctx, compiler_path, "orc-agreement",
-        ["test", "--orc-agreement",
-         "test/behavior/behav_arithmetic.with",
-         "test/behavior/behav_for_loop.with",
-         "test/behavior/behav_defer.with",
-         "test/behavior/behav_enum_ops.with",
-         "test/behavior/behav_closure_capture.with",
-         "test/behavior/behav_3012_repl_persistent_decls.with",
-         "test/behavior/behav_generic_struct_method.with",
-         "test/behavior/behav_generic_enum_multi_payload_match.with",
-         "test/behavior/behav_generic_fn_calls_itself.with",
-         "test/behavior/behav_generic_record_layout.with",
-         "test/behavior/behav_async_basic.with",
-         "test/behavior/behav_generic_drop_only_use.with",
-         "test/behavior/behav_match.with",
-         "test/behavior/behav_match_expr.with",
-         "test/behavior/behav_match_guards.with",
-         "test/behavior/behav_option.with",
-         "test/behavior/behav_option_generic.with",
-         "test/behavior/behav_hashmap.with",
-         "test/behavior/behav_hashmap_remove_option.with",
-         "test/behavior/behav_async_spawn.with",
-         "test/behavior/async_basic.with",
-         "test/behavior/behav_1010_is_empty_len_family.with",
-         "test/behavior/behav_1025_callconv_reaches_calls.with",
-         "test/behavior/behav_1054_chacha20_poly1305_rfc8439.with",
-         "test/behavior/behav_1217_std_zip_writer.with"])
-    if orc_res.rc != 0:
-        return orc_res.rc
-    0
+    // Preserve each independent observation even after another gate fails.
+    // The directory form enumerates every applicable selector, including
+    // the native capabilities excluded by the pure evaluator inventory.
+    var failed = false
+    for label in ["__d285-gate-a4", "__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-c6", "__jupyter-gate-d1", "__jupyter-gate-d2", "orc-agreement", "__jupyter-watch-f"]:
+        let soak = label == "__jupyter-watch-f"
+        let argv = [selfhost_owned_text(compiler_path)]
+        if label == "orc-agreement":
+            argv.push("test")
+            argv.push("--orc-agreement")
+            argv.push("test/behavior")
+        else:
+            argv.push(label)
+            if soak: argv.push(f"{BS_HANG_GUARD_MS}")
+            if label == "__jupyter-gate-d2": argv.push(comp_llvm_prefix_for_root(ctx.project_info().project_root()))
+        let path = bs_abs(ctx.project_info().project_root(), bs_join(output_dir, label))
+        let ceiling = if soak: 8 * BS_HANG_GUARD_MS else: BS_HANG_GUARD_MS
+        let result = ctx.process_runner().run_capture(argv, path ++ ".stdout", path ++ ".stderr", ceiling)
+        if result.rc != 0:
+            failed = true
+            ctx.diagnostics().error(f"{label} exited {result.rc}, see {path}.stdout and {path}.stderr")
+    failed as i32

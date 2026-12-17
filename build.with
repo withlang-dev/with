@@ -5393,10 +5393,13 @@ pub fn build(ctx: BuildCtx) -> Build:
     cli_selfhost_smoke_tests = cli_selfhost_smoke_tests.dep("build")
     out = out.add_target(cli_selfhost_smoke_tests)
 
-    var jupyter_gates = test_lane(.Action, "jupyter-gates", "").output("out/test-graph/jupyter-gates")
+    // The soak has its own progress watchdog. Bound the combined action as well.
+    var jupyter_gates = test_lane(.Action, "jupyter-gates", "").output("out/test-graph/jupyter-gates").timeout(18000000)
     jupyter_gates = jupyter_gates.allow_parallel()
     jupyter_gates.action = run_jupyter_gates_action
     jupyter_gates = jupyter_gates.input(release_compiler_bin("with"))
+    jupyter_gates = jupyter_gates.input("test/behavior")
+    jupyter_gates = jupyter_gates.input("test/foundations/agreement.tsv")
     jupyter_gates = jupyter_gates.dep("build")
     out = out.add_target(jupyter_gates)
 

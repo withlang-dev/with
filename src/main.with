@@ -1209,6 +1209,10 @@ fn run_cli(full_argc: i32) -> i32:
         return (not jupyter_gate_c6_cli_main()) as i32
     if cli_command(argc) == "__jupyter-gate-f":
         return (not jupyter_gate_f_cli_main()) as i32
+    if cli_command(argc) == "__jupyter-watch-f":
+        let guard: i32 = if argc == 3: with_arg_at(2).parse() ?? 0 else: 0
+        if guard <= 0: return 2
+        return jupyter_watch_gate_f(guard)
     if cli_command(argc) == "__d285-subproc":
         let mode = if argc >= 3: with_arg_at(2) else: ""
         return (not session_subproc_poison_test(mode)) as i32

@@ -37,7 +37,52 @@ fn jup_soak_descriptors() -> i64:
         if entry.len() > 0: count += 1
     count
 
+const JUP_SOAK_ROUNDS: i64 = 2000
+
+// The hang guard applies between successful, measured windows. Neither
+// compiler output nor a failed round advances the deadline.
+fn jupyter_watch_gate_f(guard_ms: i32) -> i32:
+    let dir = runtime_temp_dir() ++ f"/with_watch_f_{runtime_getpid()}_{with_clock_nanos()}"
+    if with_fs_mkdir(dir) != 0:
+        with_eprint("GATE-F: cannot create private capture directory")
+        return 1
+    defer: runtime_remove_tree(dir)
+    let progress = dir ++ "/progress"
+    let out = dir ++ "/out"
+    let err = dir ++ "/err"
+    let old = runtime_getenv("WITH_JUPYTER_SOAK_PROGRESS")
+    if runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", progress) != 0: return 1
+    let child = with_exec_argv_capture_spawn(with_self_exe() ++ "\0__jupyter-gate-f", out, err)
+    runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", old)
+    if child <= 0:
+        with_eprint("GATE-F: could not start soak")
+        return 1
+    var last = with_clock_nanos()
+    var observed: i64 = 0
+    while true:
+        let rc = with_exec_try_wait(child)
+        let completed: i64 = runtime_read_file(progress).trim().parse() ?? 0
+        if completed > observed and completed <= JUP_SOAK_ROUNDS and completed % 50 == 0:
+            observed = completed
+            last = with_clock_nanos()
+        if rc != -2:
+            with_write(runtime_read_file(out))
+            with_ewrite(runtime_read_file(err))
+            if rc != 0: return rc
+            if observed == JUP_SOAK_ROUNDS: return 0
+            with_eprint(f"GATE-F: incomplete soak at round {observed}")
+            return 1
+        if with_clock_nanos() - last >= guard_ms as i64 * 1000000:
+            let _reaped = with_exec_wait(child, 1)
+            with_ewrite(runtime_read_file(err))
+            with_eprint(f"GATE-F: no verified progress beyond round {observed} in {guard_ms} ms")
+            return 124
+        with_usleep(100000)
+    1
+
 fn jupyter_gate_f_cli_main() -> bool:
+    let progress = runtime_getenv("WITH_JUPYTER_SOAK_PROGRESS")
+    runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", "")
     let self_exe = with_self_exe()
     let scratch = runtime_temp_dir().replace("\\", "/") ++ f"/with_gate_f_{runtime_getpid()}"
     let _mk = runtime_mkdir_p(scratch)
@@ -108,7 +153,7 @@ fn jupyter_gate_f_cli_main() -> bool:
 
     // 10,001 submissions including the seed. Each round exercises all five
     // paths so a task leak cannot hide behind occasional async execution.
-    let soak_rounds: i64 = 2000
+    let soak_rounds = JUP_SOAK_ROUNDS
     let start_handles = jup_soak_descriptors()
     let start_rss = with_self_maxrss()
     var peak_handles = start_handles
@@ -200,6 +245,10 @@ fn jupyter_gate_f_cli_main() -> bool:
             let retained = sample.live_bytes + sample.retired_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT or sample.pinned_units > 16 or sample.reclaimed_units < round
             if slow or leaked or retained:
                 with_eprint(f"FAIL GATE-F-3 round={round} descriptors={handles}/{start_handles} rss={rss}/{start_rss} compile_ms={window_compile_ms}/{first_window_ms} peak_ms={peak_compile_ms} live={sample.live_bytes} retired={sample.retired_bytes} pinned={sample.pinned_units} reclaimed={sample.reclaimed_units}")
+                let _d = session_engine_dispose(eng)
+                return false
+            if progress.len() > 0 and runtime_write_file(progress, f"{round}") != 0:
+                with_eprint(f"GATE-F: could not record verified progress through {round}")
                 let _d = session_engine_dispose(eng)
                 return false
             window_compile_ms = 0
