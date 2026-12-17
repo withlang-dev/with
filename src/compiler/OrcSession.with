@@ -88,6 +88,12 @@ type OrcMetrics {
     reclaimed_units: i32,
 }
 
+type OrcNativeLibrary {
+    owner: i64,
+    handle: i64,
+    path: str,
+}
+
 type OrcSession {
     lljit: i64,
     es: i64,
@@ -105,7 +111,7 @@ type OrcSession {
     units: List[OrcUnit],
     reclaimed_count: i32,
     idle_dylibs: List[i64],
-    generator_dylibs: List[i64],
+    native_libraries: List[OrcNativeLibrary],
     approved_names: List[str],
     approved_addrs: List[u64],
 }
@@ -371,7 +377,7 @@ fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str)
         units: [],
         reclaimed_count: 0,
         idle_dylibs: [],
-        generator_dylibs: [],
+        native_libraries: [],
         approved_names: [],
         approved_addrs: [],
     }
@@ -775,6 +781,71 @@ fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (Or
     cand.committed = true
     (session, cand, "")
 
+// A search generator keeps a permanent handle in LLVM and survives
+// JITDylibClear. Bind only the imports selected from this candidate.
+// Resolving the three loader operations never authorizes a process-wide
+// lookup of a guest symbol.
+fn orc_bind_native_libraries(mut session: OrcSession, jd: i64, paths: &List[str], imports: &List[str], definitions: &List[str], artifact: &str) -> (OrcSession, str):
+    let open_addr = wl_search_symbol("dlopen")
+    let lookup_addr = wl_search_symbol("dlsym")
+    if open_addr == 0 or lookup_addr == 0 or wl_search_symbol("dlclose") == 0:
+        return (session, artifact ++ ": missing native loader for " ++ paths.join(", "))
+    let open: extern "C" fn(*const u8, i32) -> i64 = unsafe { *(&open_addr as *const u64 as *const extern "C" fn(*const u8, i32) -> i64) }
+    let lookup: extern "C" fn(i64, *const u8) -> u64 = unsafe { *(&lookup_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64) }
+    // RTLD_NOW | RTLD_LOCAL. The local flag is zero on ELF.
+    let flags: i32 = if target_spec_os() == "Macos": 6 else: 2
+    for path in paths:
+        if path.len() == 0 or path.len() >= 4096 or path.contains("\0"):
+            return (session, artifact ++ ": invalid library path " ++ path)
+        let handle = open(to_cstr(path), flags)
+        if handle == 0:
+            return (session, artifact ++ ": cannot load " ++ path ++ " for imports " ++ imports.join(", "))
+        session.native_libraries.push(OrcNativeLibrary { owner: jd, handle, path: path ++ "" })
+    let names = List[str].new()
+    let addresses = List[u64].new()
+    for symbol in imports:
+        if symbol.len() == 0 or symbol.len() >= 4096 or symbol.contains("\0"):
+            return (session, artifact ++ ": invalid import name")
+        if session.approved_names.contains(symbol) or names.contains(symbol): continue
+        if symbol.starts_with("__with_mod_") or symbol.starts_with("__with_sess_"):
+            return (session, artifact ++ ": reserved native import " ++ symbol)
+        var provider = ""
+        var address: u64 = 0
+        for lib in &session.native_libraries:
+            if lib.owner != jd: continue
+            let found = lookup(lib.handle, to_cstr(symbol))
+            if found == 0: continue
+            if definitions.contains(symbol):
+                return (session, artifact ++ " -> " ++ symbol ++ ": ambiguous archive and " ++ lib.path)
+            if address != 0 and found != address:
+                return (session, artifact ++ " -> " ++ symbol ++ ": ambiguous providers " ++ provider ++ " and " ++ lib.path)
+            address = found
+            provider = lib.path ++ ""
+        if address == 0:
+            if definitions.contains(symbol): continue
+            return (session, artifact ++ " -> " ++ symbol ++ ": missing in " ++ paths.join(", "))
+        names.push(symbol ++ "")
+        addresses.push(address)
+    if names.len() == 0: return (session, "")
+    let error = orc_define_absolute_symbols(session.lljit, jd, names, addresses)
+    (session, error)
+
+fn orc_close_native_libraries(mut session: OrcSession, jd: i64) -> (OrcSession, str):
+    if session.native_libraries.len() == 0: return (session, "")
+    let close_addr = wl_search_symbol("dlclose")
+    if close_addr == 0: return (session, "ORC: lost native library closer")
+    let close: extern "C" fn(i64) -> i32 = unsafe { *(&close_addr as *const u64 as *const extern "C" fn(i64) -> i32) }
+    var i = session.native_libraries.len()
+    var error = ""
+    while i > 0:
+        i -= 1
+        if jd != 0 and session.native_libraries[i].owner != jd: continue
+        if close(session.native_libraries[i].handle) != 0:
+            if error.len() == 0: error = "ORC: cannot unload " ++ session.native_libraries[i].path
+            continue
+        let _closed = session.native_libraries.remove(i)
+    (session, error)
+
 fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):
     if cand.committed: return (session, cand, "ORC: cannot abort committed candidate")
     var first_err = ""
@@ -800,7 +871,11 @@ fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcS
     if cand.dylib_handle != 0:
         let cerr = wl_orc_dylib_clear(cand.dylib_handle)
         if first_err.len() == 0 and cerr.len() > 0: first_err = cerr
-        if first_err.len() == 0 and not session.generator_dylibs.contains(cand.dylib_handle):
+        if first_err.len() == 0:
+            let closed = orc_close_native_libraries(session, cand.dylib_handle)
+            session = closed.0
+            first_err = closed.1
+        if first_err.len() == 0:
             session.idle_dylibs.push(cand.dylib_handle)
     cand.aborted = true
     (session, cand, first_err)
@@ -890,8 +965,12 @@ fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
         if err.len() > 0:
             if first_err.len() == 0: first_err = err
             continue
-        // Clearing definitions cannot clear a native search generator.
-        if not session.generator_dylibs.contains(jd): session.idle_dylibs.push(jd)
+        let closed = orc_close_native_libraries(session, jd)
+        session = closed.0
+        if closed.1.len() > 0:
+            if first_err.len() == 0: first_err = closed.1
+            continue
+        session.idle_dylibs.push(jd)
     (session, reclaimed, first_err)
 
 fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
@@ -941,6 +1020,8 @@ fn orc_session_dispose(mut session: OrcSession) -> str:
         if first_err.len() == 0 and derr.len() > 0: first_err = derr
         session.lljit = 0
         session.es = 0
+    let closed = orc_close_native_libraries(session, 0)
+    if first_err.len() == 0: first_err = closed.1
     first_err
 
 // ── Platform capability probe (with kernel status / GATE-A-4) ───

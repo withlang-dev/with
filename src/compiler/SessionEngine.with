@@ -37,7 +37,6 @@ use compiler.Link.link_stage_bundle_import_drift
 use compiler.Link.link_stage_embedded_obj_slice
 use compiler.EmbeddedBundles.*
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
-use compiler.LlvmBridge.wl_orc_dylib_add_dylib_generator
 use compiler.Compilation.*
 use compiler.ProjectConfig.project_config_link_matched
 use FnAbi.fn_abi_module_link_prefix
@@ -2295,6 +2294,10 @@ fn session_install_engine_imports(session: &OrcSession, candidate: &OrcCandidate
     if names.len() == 0: return ""
     orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
 
+fn session_is_library_path(lib: &str) -> bool:
+    if lib.starts_with("-") or not lib.contains("/"): return false
+    lib.ends_with(".so") or lib.contains(".so.") or lib.ends_with(".dylib")
+
 // Resolve explicit archives to a closed set of demanded members. No input
 // member is loaded until the whole selection has passed the collision checks.
 fn session_select_archive_members(paths: &List[str], object: &str, target: &str, runtime_names: &List[str]) -> (List[LinkArchiveMember], str):
@@ -2326,7 +2329,7 @@ fn session_select_archive_members(paths: &List[str], object: &str, target: &str,
         if provider < 0 or selected[provider]: continue
         let member = &all[provider]
         for definition in &member.definitions:
-            let normalized = if target.starts_with("macos_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
+            let normalized = if target.starts_with("darwin_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
             if normalized.starts_with("__with_mod_") or normalized.starts_with("__with_sess_") or runtime_names.contains(normalized):
                 return ([], f"{object} -> {symbol} on {target}: {member.name} conflicts with reserved import {definition}")
         selected[provider] = true
@@ -2412,7 +2415,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         main_sym = prefixes[0] ++ "main"
     // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
     // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
-    var dep_lib_to_load = ""
+    let dynamic_paths = List[str].new()
+    let posix_loader = not target.starts_with("windows_")
     if is_orc_agree or sess_contains_c_import(src):
         comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
     let libraries = List[str].new()
@@ -2424,11 +2428,15 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     for lib in libraries:
         if lib.ends_with(".a"):
             if not explicit_archives.contains(lib): explicit_archives.push(lib)
+        else if posix_loader and session_is_library_path(lib):
+            if not dynamic_paths.contains(lib): dynamic_paths.push(lib ++ "")
         else: all_c_libs.push(lib)
     let dep_args = List[str].new()
     for arg in &comp.zcu.project_config.dep_link_args:
         if arg.ends_with(".a"):
             if not explicit_archives.contains(arg): explicit_archives.push(arg ++ "")
+        else if posix_loader and session_is_library_path(arg):
+            if not dynamic_paths.contains(arg): dynamic_paths.push(arg ++ "")
         else: dep_args.push(arg ++ "")
     let (members, archive_error) = session_select_archive_members(explicit_archives, obj_path, target, session.approved_names)
     if archive_error.len() > 0:
@@ -2446,8 +2454,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         else:
             members.push(LinkArchiveMember { name: source_name, data, definitions: [], imports: "" })
     let has_c_deps = all_c_libs.len() > 0 or dep_args.len() > 0
-    let native_may_escape = archive_escapes or (has_c_deps and sess_contains_c_import(src))
-    if has_c_deps and not target_spec_resolved_name().starts_with("windows_"):
+    let native_may_escape = archive_escapes or ((has_c_deps or dynamic_paths.len() > 0) and sess_contains_c_import(src))
+    if has_c_deps and posix_loader:
         let is_mac = target_spec_os() == "Macos"
         let dep_ext = if is_mac: ".dylib" else: ".so"
         let dep_lib = work_dir ++ "/dep_" ++ name ++ dep_ext
@@ -2460,8 +2468,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             largs.push("macos")
             largs.push("14.0")
             largs.push("14.0")
-            largs.push("-undefined")
-            largs.push("dynamic_lookup")
             let sdk_root = with_getenv_str("SDKROOT")
             if sdk_root.len() > 0:
                 largs.push("-syslibroot")
@@ -2493,8 +2499,9 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 largs.push("-lSystem")
         else:
             largs.push("-shared")
-            largs.push("--allow-shlib-undefined")
-            largs.push("--as-needed")
+            // The requesting object is in JITLink. The dependency library
+            // has no reference from which to infer DT_NEEDED.
+            largs.push("--no-as-needed")
             largs.push("-o")
             largs.push(with_str_clone_ref(dep_lib))
             let lsys = embedded_linux_sysroot_dir()
@@ -2537,7 +2544,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         if lrc != 0 or runtime_file_exists(dep_lib) == 0:
             let ldiag = runtime_read_file(lld_err)
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"JIT-005 embedded lld failed linking native deps (rc={lrc}): " ++ ldiag }
-        dep_lib_to_load = dep_lib
+        dynamic_paths.push(dep_lib)
     let cell_exports = List[str].new()
     cell_exports.push(with_str_clone_ref(main_sym))
 
@@ -2653,16 +2660,31 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             for eb in &extra_bufs: wl_mem_buf_dispose(eb)
             let ab = orc_candidate_abort(session, cand)
             return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ failure }
-    if dep_lib_to_load.len() > 0:
-        // A generator remains attached even after JITDylibClear.
-        session.generator_dylibs.push(cand.dylib_handle)
-        let gerr = wl_orc_dylib_add_dylib_generator(cand.dylib_handle, dep_lib_to_load, session.global_prefix)
+    if dynamic_paths.len() > 0:
+        let imports = List[str].new()
+        let definitions = List[str].new()
+        for row in mf_text.split("\n"):
+            if not row.starts_with("import\t"): continue
+            let fields = session_split_tabs(row)
+            if fields.len() == 4 and fields[2] == "foreign" and not session.approved_names.contains(fields[1]):
+                imports.push(fields[1] ++ "")
+        for member in &members:
+            for raw in &member.definitions:
+                let symbol = if target.starts_with("darwin_") and raw.starts_with("_"): raw.slice(1, raw.len()) else: raw
+                definitions.push(symbol ++ "")
+            for raw in member.imports.split("\n"):
+                if raw.len() == 0: continue
+                let symbol = if target.starts_with("darwin_") and raw.starts_with("_"): raw.slice(1, raw.len()) else: raw
+                if not imports.contains(symbol): imports.push(symbol ++ "")
+        let bindings = orc_bind_native_libraries(session, cand.dylib_handle, dynamic_paths, imports, definitions, artifact)
+        session = bindings.0
+        let gerr = bindings.1
         if gerr.len() > 0:
             wl_mem_buf_dispose(obj_buf)
             wl_mem_buf_dispose(root_em.0)
             for eb in &extra_bufs: wl_mem_buf_dispose(eb)
             let ab = orc_candidate_abort(session, cand)
-            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "JIT-005 load dep dylib: " ++ gerr }
+            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "JIT-005 load dependency: " ++ gerr ++ ab.2 }
     let a1 = orc_candidate_add_object_group(session, cand, obj_buf, cell_exports, extra_bufs)
     session = a1.0
     cand = a1.1

@@ -10,6 +10,7 @@ use compiler.SessionUnwind.*
 use compiler.OrcSession.*
 use compiler.LlvmBridge.*
 use compiler.Runtime
+use TargetSpec
 use rt.rt_core
 
 // Emit a real native C-ABI object file exporting `c_lib_add(i64, i64) -> i64`
@@ -42,6 +43,48 @@ fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str) -> str:
     wl_mem_buf_dispose(em.0)
     if wrc != 0: return "write c obj failed"
     ""
+
+fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &str, contract_src: &str) -> str:
+    let mac = target_spec_os() == "Macos"
+    let suffix = if mac: ".dylib" else: ".so"
+    let first = object ++ suffix
+    let other = object ++ ".other" ++ suffix
+    let flags = if mac: "darwin\0-dylib\0-arch\0arm64\0-platform_version\0macos\014.0\014.0\0" else: "gnu\0-shared\0"
+    for path in [first, other]:
+        let cmd = self_exe ++ "\0__ld\0-flavor\0" ++ flags ++ object ++ "\0-o\0" ++ path ++ "\0"
+        if runtime_exec_argv_capture(cmd, path ++ ".out", path ++ ".err", 60000) != 0:
+            return "shared fixture: " ++ runtime_read_file(path ++ ".err")
+    let created = session_engine_create(self_exe, "", level)
+    if created.1.len() > 0: return created.1
+    var eng = created.0
+    var prepared = orc_candidate_begin(eng.orc, 4096)
+    eng.orc = prepared.0
+    if prepared.2.len() > 0:
+        let _closed = session_engine_dispose(eng)
+        return prepared.2
+    var collision = orc_bind_native_libraries(eng.orc, prepared.1.dylib_handle, [first, other], ["c_lib_add"], [], "GATE-A-2")
+    let aborted = orc_candidate_abort(collision.0, prepared.1)
+    eng.orc = aborted.0
+    if not collision.1.contains("ambiguous") or not collision.1.contains(first) or not collision.1.contains(other) or aborted.2.len() > 0 or eng.orc.native_libraries.len() != 0:
+        let _closed = session_engine_dispose(eng)
+        return "shared provider collision or handle release: " ++ collision.1 ++ aborted.2
+    g_orc_cell_trace = 0
+    let bad = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{first}.missing{suffix}\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(1)) }", true)
+    eng = bad.0
+    if bad.1.ok or not bad.1.error_message.contains("missing") or eng.revision != 0 or g_orc_cell_trace != 0:
+        let _closed = session_engine_dispose(eng)
+        return "bad shared import escaped preparation: " ++ bad.1.error_message
+    let first_call = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{first}\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(12)) }", true)
+    eng = first_call.0
+    if not first_call.1.ok or g_orc_cell_trace != 142:
+        let _closed = session_engine_dispose(eng)
+        return "explicit shared library: " ++ first_call.1.error_message
+    g_orc_cell_trace = 0
+    var second_call = session_engine_submit(eng, "unsafe { __with_cell_trace(add_pair(13)) }", true)
+    let closed = session_engine_dispose(second_call.0)
+    if not second_call.1.ok or g_orc_cell_trace != 143:
+        return "shared library binding lost: " ++ second_call.1.error_message
+    closed
 
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
     let created = session_engine_create(self_exe, "", opt_level)
@@ -97,11 +140,16 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not text.contains("c_lib_add") or runtime_write_file(header, text) != 0 or create_static_archive(archive, [c_obj]) != 0:
         let _d = session_engine_dispose(eng)
         return (false, "GATE-A-2: header or archive creation failed")
+    let contract_src = "contract arithmetic:\n    fn c_lib_add\n        rename add_pair\n        param b fixed 30\n"
+    if eng.orc.provider == "jitlink":
+        let issue = sess_gate_shared_import(self_exe, opt_level, c_obj, header, contract_src)
+        if issue.len() > 0:
+            let _closed = session_engine_dispose(eng)
+            return (false, "GATE-A-2: " ++ issue)
     runtime_remove_file(c_obj)
     if runtime_file_exists(c_obj) != 0:
         let _d = session_engine_dispose(eng)
         return (false, "GATE-A-2: loose object remained")
-    let contract_src = "contract arithmetic:\n    fn c_lib_add\n        rename add_pair\n        param b fixed 30\n"
     let previous = eng.revision
     g_orc_cell_trace = 0
     let denied = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{archive}.missing.a\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(12)) }", true)
