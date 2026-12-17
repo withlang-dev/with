@@ -22008,7 +22008,7 @@ fn mir_temp_list_elem_ty(sema: &Sema, tid: i32) -> i32:
     sema.get_generic_inst_arg(res, 0)
 
 fn mir_is_pure_list_iter_ctor(sema: &Sema, body: &MirBody) -> bool:
-    if body.n_params != 1 or body.block_count() != 1:
+    if body.n_params != 1 or body.block_count() == 0:
         return false
     if sema.std_generic_of(body.local_type_ids[0]) != StdGeneric.ListIter:
         return false
@@ -22017,8 +22017,15 @@ fn mir_is_pure_list_iter_ctor(sema: &Sema, body: &MirBody) -> bool:
         return false
     if sema.std_generic_of(sema.get_type_d0(p1_res)) != StdGeneric.List:
         return false
-    if body.term_kind(0) != TermKind.TK_RETURN:
-        return false
+    // finish_stmt_temp_frame can split the final return away from the
+    // aggregate. Only an empty, unconditional return is equivalent here.
+    if body.block_count() == 1:
+        if body.term_kind(0) != TermKind.TK_RETURN: return false
+    else:
+        if body.block_count() != 2 or body.term_kind(0) != TermKind.TK_GOTO or body.term_data0(0) != 1:
+            return false
+        if body.bb_is_cleanup[1] != 0 or body.bb_stmt_counts[1] != 0 or body.term_kind(1) != TermKind.TK_RETURN:
+            return false
     var agg_local: i32 = -1
     var ret_ok = false
     let s0 = body.bb_stmt_starts[0]
@@ -22198,46 +22205,56 @@ fn mir_detect_from_gen_identity_drain(sema: &Sema, mir_mod: &MirModule, body: &M
     if not mir_call_is_list_new(sema, body, new_cid):
         return 0
     let new_tmp = suspend_direct_place_local(body, body.term_data2(0))
-    let bb1 = body.term_data3(0)
+    var bb1 = body.term_data3(0)
     if new_tmp <= 1 or bb1 <= 0 or bb1 >= body.block_count():
         return 0
+    // Session lowering splits at statement boundaries. Follow only a
+    // straight-line normal path and validate every intervening statement.
     // bb1 moves new_tmp into out_local, binds closure_local = const closure(child),
     // and calls each(_1, closure_local).
     var out_local: i32 = new_tmp
     var closure_local: i32 = -1
     var child_sym: i32 = 0
-    let s1 = body.bb_stmt_starts[bb1]
-    let c1 = body.bb_stmt_counts[bb1]
-    for si in 0..c1:
-        let st = s1 + si
-        let sk = body.stmt_kind(st)
-        if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
-            continue
-        if sk != StmtKind.Assign:
+    var visited = 0
+    while true:
+        if visited >= body.block_count() or body.bb_is_cleanup[bb1] != 0 or preds[bb1].len() != 1:
             return 0
-        let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
-        let rv = body.stmt_data1(st)
-        if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
-            return 0
-        let op = body.rval_d0[rv]
-        let ok = body.operand_kinds[op]
-        if ok == OperandKind.OK_MOVE or ok == OperandKind.OK_COPY:
-            let src = suspend_direct_place_local(body, body.operand_d0[op])
-            if src == out_local:
-                out_local = lhs
+        visited += 1
+        let s1 = body.bb_stmt_starts[bb1]
+        let c1 = body.bb_stmt_counts[bb1]
+        for si in 0..c1:
+            let st = s1 + si
+            let sk = body.stmt_kind(st)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
                 continue
+            if sk != StmtKind.Assign:
+                return 0
+            let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+            let rv = body.stmt_data1(st)
+            if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+                return 0
+            let op = body.rval_d0[rv]
+            let ok = body.operand_kinds[op]
+            if ok == OperandKind.OK_MOVE or ok == OperandKind.OK_COPY:
+                let src = suspend_direct_place_local(body, body.operand_d0[op])
+                if src == out_local:
+                    out_local = lhs
+                    continue
+                return 0
+            if ok == OperandKind.OK_CONSTANT:
+                let cid = body.operand_d0[op]
+                if cid >= 0 and cid < body.const_kinds.len():
+                    let ck = body.const_kinds[cid]
+                    if ck == ConstKind.CK_ZERO_SIZED or ck == ConstKind.CK_INT or ck == ConstKind.CK_INT_EXACT:
+                        continue
+                    if ck == ConstKind.CK_CLOSURE:
+                        closure_local = lhs
+                        child_sym = body.const_d1[cid]
+                        continue
             return 0
-        if ok == OperandKind.OK_CONSTANT:
-            let cid = body.operand_d0[op]
-            if cid >= 0 and cid < body.const_kinds.len():
-                let ck = body.const_kinds[cid]
-                if ck == ConstKind.CK_ZERO_SIZED or ck == ConstKind.CK_INT or ck == ConstKind.CK_INT_EXACT:
-                    continue
-                if ck == ConstKind.CK_CLOSURE:
-                    closure_local = lhs
-                    child_sym = body.const_d1[cid]
-                    continue
-        return 0
+        if body.term_kind(bb1) != TermKind.TK_GOTO: break
+        bb1 = body.term_data0(bb1)
+        if bb1 <= 0 or bb1 >= body.block_count(): return 0
     if closure_local < 0 or child_sym == 0:
         return 0
     if body.term_kind(bb1) != TermKind.TK_CALL:
@@ -22443,7 +22460,7 @@ fn mir_detect_direct_loop_drain(sema: &Sema, body: &MirBody) -> TempLoopMatch:
     if body.term_kind(0) != TermKind.TK_CALL or not mir_call_is_list_new(sema, body, body.term_data1(0)):
         return no
     let new_tmp = suspend_direct_place_local(body, body.term_data2(0))
-    let bb1 = body.term_data3(0)
+    var bb1 = body.term_data3(0)
     if new_tmp <= body.n_params or bb1 <= 0 or bb1 >= body.block_count() or body.term_kind(bb1) != TermKind.TK_GOTO:
         return no
     let out_elem = mir_temp_list_elem_ty(sema, body.local_type_ids[new_tmp])
@@ -22452,35 +22469,48 @@ fn mir_detect_direct_loop_drain(sema: &Sema, body: &MirBody) -> TempLoopMatch:
     var out_local = new_tmp
     var iter_param: i32 = 0
     var iter_local: i32 = -1
-    let s1 = body.bb_stmt_starts[bb1]
-    let c1 = body.bb_stmt_counts[bb1]
-    for si in 0..c1:
-        let st = s1 + si
-        let sk = body.stmt_kind(st)
-        if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
-            continue
-        if sk != StmtKind.Assign:
+    // A statement boundary may separate the empty output from the
+    // iterator binding. Prove the same prefix across single-entry blocks.
+    var visited = 0
+    while iter_param == 0:
+        if bb1 <= 0 or bb1 >= body.block_count() or visited >= body.block_count():
             return no
-        let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
-        let rv = body.stmt_data1(st)
-        if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+        if body.bb_is_cleanup[bb1] != 0 or preds[bb1].len() != 1 or body.term_kind(bb1) != TermKind.TK_GOTO:
             return no
-        let op = body.rval_d0[rv]
-        let ok = body.operand_kinds[op]
-        if ok == OperandKind.OK_CONSTANT:
-            let cid = body.operand_d0[op]
-            if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED:
+        visited += 1
+        let s1 = body.bb_stmt_starts[bb1]
+        let c1 = body.bb_stmt_counts[bb1]
+        for si in 0..c1:
+            let st = s1 + si
+            let sk = body.stmt_kind(st)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
+                continue
+            if sk != StmtKind.Assign:
+                return no
+            let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+            let rv = body.stmt_data1(st)
+            if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+                return no
+            let op = body.rval_d0[rv]
+            let ok = body.operand_kinds[op]
+            if ok == OperandKind.OK_CONSTANT:
+                let cid = body.operand_d0[op]
+                if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED:
+                    continue
+                return no
+            if ok != OperandKind.OK_COPY and ok != OperandKind.OK_MOVE:
+                return no
+            let src = suspend_direct_place_local(body, body.operand_d0[op])
+            if src == out_local:
+                out_local = lhs
+                continue
+            if src >= 1 and src <= body.n_params and iter_param == 0:
+                iter_param = src
+                iter_local = lhs
                 continue
             return no
-        let src = suspend_direct_place_local(body, body.operand_d0[op])
-        if src == out_local:
-            out_local = lhs
-            continue
-        if src >= 1 and src <= body.n_params and iter_param == 0:
-            iter_param = src
-            iter_local = lhs
-            continue
-        return no
+        if iter_param == 0:
+            bb1 = body.term_data0(bb1)
     if iter_param <= 0 or iter_local <= 0:
         return no
     let unwrap = mir_unwrap_temp_iter_type(sema, body.local_type_ids[iter_param])
