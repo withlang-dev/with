@@ -196,25 +196,24 @@ fn jup_cli_cmd_install(args: &List[str]) -> i32:
 
 // LLJIT construction alone does not prove executable memory, unwind
 // registration, cleanup or cross-submission dispatch on this target.
-fn jup_cli_probe_session(mut k: JupyterKernel) -> (JupyterKernel, str):
+fn jup_cli_probe_session(mut k: JupyterKernel) -> str:
     let source = "fn status_probe(x: i64) -> i64:\n    defer: print(\"probe cleanup\")\n    if x == 0: panic(\"probe\")\n    x + 1\nstatus_probe(0)"
     let (probed, raised) = session_engine_submit(k.engine, source, false)
     k.engine = probed
     if raised.ok or raised.error_kind != SESS_ERR_PANIC or not raised.caught_unwind or raised.output.trim() != "probe cleanup" or k.engine.state != SESSION_STATE_READY:
-        return (k, "ORC execution or unwind probe failed: " ++ raised.error_message)
+        return "ORC execution or unwind probe failed: " ++ raised.error_message
     if k.engine.submissions.len() != 1 or k.engine.submissions[0].unit_id <= 0:
-        return (k, "missing compiled submission identity")
+        return "missing compiled submission identity"
     let unit = k.engine.submissions[0].unit_id
-    let (registered, path) = jupyter_dbg_register_submission(k.dbg, raised.submission_id, raised.exec_count, unit, raised.published_revision, source)
-    k.dbg = registered
+    let path = jupyter_dbg_register_submission(k.dbg, raised.submission_id, raised.exec_count, unit, raised.published_revision, source)
     let (found, id, mirror, text) = jupyter_dbg_resolve_unit(k.dbg, unit)
     if not found or id != raised.submission_id or mirror != path or text != source or runtime_read_file(path) != source:
-        return (k, "debug source registration failed at " ++ path)
+        return "debug source registration failed at " ++ path
     let (recovered, called) = session_engine_submit(k.engine, "status_probe(41)", false)
     k.engine = recovered
     if not called.ok or called.exec_result != "42" or called.output.trim() != "probe cleanup":
-        return (k, "call after structured unwind failed: " ++ called.error_message)
-    (k, "")
+        return "call after structured unwind failed: " ++ called.error_message
+    ""
 
 fn jup_cli_cmd_status(args: &List[str]) -> i32:
     if args.len() > 0:
@@ -281,7 +280,7 @@ fn jup_cli_kernel_probe() -> bool:
         return false
     var k = k0
     var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("status-probe"), lim, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     if ea.len() == 0: ea = cli.finish_handshake(1000)
     if ea.len() > 0:
         let _d = jupyter_kernel_close(k)
@@ -295,8 +294,7 @@ fn jup_cli_kernel_probe() -> bool:
     let _s = cli.send_multipart(wire)
     var step: i32 = 0
     while step < 3:
-        let (k2, _) = jupyter_kernel_poll_once(k, 10)
-        k = k2
+        jupyter_kernel_poll_once(k, 10)
         step = step + 1
     let (rok, rframes, rerr) = cli.recv_multipart(1000)
     cli.close()
@@ -311,8 +309,8 @@ fn jup_cli_kernel_probe() -> bool:
         return false
     print("  authenticated_handshake: ok (Protocol 5.5)")
     print("  native runtime: " ++ k.engine.orc.target_name ++ " " ++ k.engine.orc.provider ++ " " ++ k.engine.orc.eh_convention)
-    var (checked, issue) = jup_cli_probe_session(k)
-    let shutdown_report = jupyter_kernel_close(checked)
+    let issue = jup_cli_probe_session(k)
+    let shutdown_report = jupyter_kernel_close(k)
     if issue.len() > 0: with_eprint("  capability_probe: FAIL " ++ issue)
     if shutdown_report.len() > 0: with_eprint("  shutdown: FAIL " ++ shutdown_report)
     if issue.len() > 0 or shutdown_report.len() > 0: return false
@@ -394,8 +392,7 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
     var k = k0
     jupyter_kernel_set_limits(k, jlim)
     while k.running:
-        let (k2, _) = jupyter_kernel_poll_once(k, 25)
-        k = k2
+        jupyter_kernel_poll_once(k, 25)
     let was_poisoned = k.poisoned
     let shutdown_issue = jupyter_kernel_close(k)
     if shutdown_issue.len() > 0:
@@ -503,14 +500,12 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
             else:
                 print(res.exec_result)
         if res.ok:
-            var (dbg_r, mp) = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, 0, eng.revision, cell)
+            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, 0, eng.revision, cell)
             if mp.len() == 0:
                 with_eprint("cell executed but could not save private source mirror")
-                dbg = dbg_r
                 rc = 1
                 break
-            let (dbg_e, _eid) = jupyter_dbg_record_event(dbg_r, res.submission_id, 0, eng.revision, mp, 1, trimmed, 0, "", jupyter_dbg_snapshot_slots(eng))
-            dbg = dbg_e
+            jupyter_dbg_record_event(dbg, res.submission_id, 0, eng.revision, mp, 1, trimmed, 0, "", jupyter_dbg_snapshot_slots(eng))
         else:
             if res.error_message.len() > 0: with_eprint(res.error_message)
             rc = 1

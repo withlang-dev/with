@@ -7377,37 +7377,30 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                 continue
             if cmd.name == "%back":
                 if cmd.has_event:
-                    let (dbg_s, sok, serr) = jupyter_dbg_select_event(dbg, cmd.event_id)
-                    dbg = dbg_s
+                    let (sok, serr) = jupyter_dbg_select_event(dbg, cmd.event_id)
                     if sok: with_println_str(f"selected event #{cmd.event_id} (History)")
                     else: with_eprint(serr)
                 else:
-                    let (dbg_b, bok, beid, berr) = jupyter_dbg_step_back(dbg)
-                    dbg = dbg_b
+                    let (bok, beid, berr) = jupyter_dbg_step_back(dbg)
                     if bok: with_println_str(f"stepped back to event #{beid} (History)")
                     else: with_eprint(berr)
                 continue
             if cmd.name == "%forward":
                 if cmd.has_event:
-                    let (dbg_s, sok, serr) = jupyter_dbg_select_event(dbg, cmd.event_id)
-                    dbg = dbg_s
+                    let (sok, serr) = jupyter_dbg_select_event(dbg, cmd.event_id)
                     if sok: with_println_str(f"selected event #{cmd.event_id} (History)")
                     else: with_eprint(serr)
                 else:
-                    let (dbg_f, fok, feid, ferr) = jupyter_dbg_step_forward(dbg)
-                    dbg = dbg_f
+                    let (fok, feid, ferr) = jupyter_dbg_step_forward(dbg)
                     if fok: with_println_str(f"stepped forward to event #{feid}")
                     else: with_eprint(ferr)
                 continue
             if cmd.name == "%live":
-                let (dbg_l, leid) = jupyter_dbg_go_live(dbg)
-                dbg = dbg_l
+                let leid = jupyter_dbg_go_live(dbg)
                 with_println_str(f"live at event #{leid}")
                 continue
             if cmd.name == "%resume":
-                let (dbg_r, eng_r, rok, bid, rerr) = jupyter_dbg_resume_here(dbg, eng)
-                dbg = dbg_r
-                eng = eng_r
+                let (rok, bid, rerr) = jupyter_dbg_resume_here(dbg, eng)
                 if rok: with_println_str(f"resumed live on branch #{bid}")
                 else: with_eprint(rerr)
                 continue
@@ -7425,15 +7418,14 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         eng = submitted.0
         let res = submitted.1
         if res.ok:
-            var (dbg_r, mp) = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, 0, eng.revision, entry)
+            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, 0, eng.revision, entry)
             if mp.len() == 0:
                 with_eprint("entry executed but could not save private source mirror")
-                jupyter_dbg_close(dbg_r)
+                jupyter_dbg_close(dbg)
                 let issue = session_engine_dispose(eng)
                 if issue.len() > 0: with_eprint(issue)
                 return 1
-            let (dbg_e, _eid) = jupyter_dbg_record_event(dbg_r, res.submission_id, 0, eng.revision, mp, 1, entry.trim(), 0, "", jupyter_dbg_snapshot_slots(eng))
-            dbg = dbg_e
+            jupyter_dbg_record_event(dbg, res.submission_id, 0, eng.revision, mp, 1, entry.trim(), 0, "", jupyter_dbg_snapshot_slots(eng))
         if res.stderr_output.len() > 0:
             with_ewrite(res.stderr_output)
         if res.output.len() > 0:

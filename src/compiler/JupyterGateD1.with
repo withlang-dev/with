@@ -21,13 +21,11 @@ fn jup_d1_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &s
     }
     jupyter_encode_wire([], jupyter_header_to_json_str(h), "{}", "{}", content_json, [], key)
 
-fn jup_d1_step(mut k: JupyterKernel, n: i32) -> JupyterKernel:
+fn jup_d1_step(mut k: JupyterKernel, n: i32):
     var i: i32 = 0
     while i < n:
-        let (k2, _) = jupyter_kernel_poll_once(k, 10)
-        k = k2
+        jupyter_kernel_poll_once(k, 10)
         i = i + 1
-    k
 
 fn jup_gate_limit_values(l: &JupyterLimits) -> List[i64]:
     [l.compiler_bytes, l.runtime_bytes, l.jit_bytes, l.heap_bytes, l.tasks,
@@ -170,13 +168,13 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let key = with_str_clone_ref(k.cfg.key)
 
     var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d1-cli"), lim, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     if ea.len() == 0: ea = cli.finish_handshake(1000)
     var (sub0, eio) = jzmtp_begin_sub(k.cfg.iopub_port, lim, 1000)
-    k = jupyter_kernel_accept_channel(k, "iopub")
+    jupyter_kernel_accept_channel(k, "iopub")
     var (sub_io, eio2) = jzmtp_finish_sub(sub0, "kernel.", 1000)
     if eio.len() == 0: eio = eio2
-    k = jup_d1_step(k, 2)
+    jup_d1_step(k, 2)
     if ea.len() > 0 or eio.len() > 0:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-D-1: ZMTP connect failed")
@@ -184,12 +182,12 @@ fn jupyter_gate_d1_cli_main() -> bool:
 
     // Seed session with a mutable counter and an increment function
     let _s1 = cli.send_multipart(jup_d1_make_req("sd1", "m1", "execute_request", "{\"code\":\"var counter: i64 = 10\\nfn inc() -> i64:\\n    counter = counter + 1\\n    counter\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d1_step(k, 4)
+    jup_d1_step(k, 4)
     let (_ok1, _f1, _) = cli.recv_multipart(1000)
 
     // GATE-D-1: is_complete_request (complete vs incomplete via real parser)
     let _sic1 = cli.send_multipart(jup_d1_make_req("sd1", "m_ic1", "is_complete_request", "{\"code\":\"fn foo():\"}", key))
-    k = jup_d1_step(k, 3)
+    jup_d1_step(k, 3)
     let (ok_ic1, f_ic1, _) = cli.recv_multipart(1000)
     let (dic1, m_ic1, _) = jupyter_decode_wire(f_ic1, key)
     if not ok_ic1 or not dic1 or not jzmtp_str_from_bytes(m_ic1.content_raw).contains("\"status\":\"incomplete\""):
@@ -198,7 +196,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         return false
 
     let _sic2 = cli.send_multipart(jup_d1_make_req("sd1", "m_ic2", "is_complete_request", "{\"code\":\"let a = 1\"}", key))
-    k = jup_d1_step(k, 3)
+    jup_d1_step(k, 3)
     let (ok_ic2, f_ic2, _) = cli.recv_multipart(1000)
     let (dic2, m_ic2, _) = jupyter_decode_wire(f_ic2, key)
     if not ok_ic2 or not dic2 or not jzmtp_str_from_bytes(m_ic2.content_raw).contains("\"status\":\"complete\""):
@@ -209,7 +207,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     // GATE-D-1: Unicode code-point completion (multi-byte prefix "αβ😀 cou" -> cursor_pos=7 in code points!)
     // "α" (1) + "β" (1) + "😀" (1) + " " (1) + "c" (1) + "o" (1) + "u" (1) = 7 code points (12 UTF-8 bytes)
     let _scmp = cli.send_multipart(jup_d1_make_req("sd1", "m_cmp", "complete_request", "{\"code\":\"αβ😀 cou\",\"cursor_pos\":7}", key))
-    k = jup_d1_step(k, 3)
+    jup_d1_step(k, 3)
     let (ok_cmp, f_cmp, _) = cli.recv_multipart(1000)
     let (dcmp, m_cmp, _) = jupyter_decode_wire(f_cmp, key)
     let cmp_raw = jzmtp_str_from_bytes(m_cmp.content_raw)
@@ -220,7 +218,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
 
     // GATE-D-1 & GATE-D-6: inspect_request is strictly read-only (never executes inc() or mutates counter!)
     let _sinsp = cli.send_multipart(jup_d1_make_req("sd1", "m_insp", "inspect_request", "{\"code\":\"αβ😀 counter\",\"cursor_pos\":8,\"detail_level\":1}", key))
-    k = jup_d1_step(k, 3)
+    jup_d1_step(k, 3)
     let (ok_insp, f_insp, _) = cli.recv_multipart(1000)
     let (dinsp, m_insp, _) = jupyter_decode_wire(f_insp, key)
     let insp_raw = jzmtp_str_from_bytes(m_insp.content_raw)
@@ -232,7 +230,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
 
     // GATE-D-7: %type inc() inspects type WITHOUT incrementing counter; %time inc() runs ONCE!
     let _styp = cli.send_multipart(jup_d1_make_req("sd1", "m_typ", "execute_request", "{\"code\":\"%type inc()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d1_step(k, 3)
+    jup_d1_step(k, 3)
     let (ok_typ, f_typ, _) = cli.recv_multipart(1000)
     let (dtyp, m_typ, _) = jupyter_decode_wire(f_typ, key)
     if not ok_typ or not dtyp or not jzmtp_str_from_bytes(m_typ.content_raw).contains("\"status\":\"ok\""):
@@ -258,7 +256,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
 
     // Now %time inc() executes ONCE -> counter becomes 11
     let _stim = cli.send_multipart(jup_d1_make_req("sd1", "m_tim", "execute_request", "{\"code\":\"%time inc()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d1_step(k, 4)
+    jup_d1_step(k, 4)
     let (ok_tim, f_tim, _) = cli.recv_multipart(1000)
     let (dtim, m_tim, _) = jupyter_decode_wire(f_tim, key)
     if not ok_tim or not dtim or not jzmtp_str_from_bytes(m_tim.content_raw).contains("\"status\":\"ok\""):
@@ -286,7 +284,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         let id = f"dsp_{idx}"
         let msg = "{\"code\":" ++ jup_json_quote(pair.0) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}"
         let _sent = cli.send_multipart(jup_d1_make_req("sd1", id, "execute_request", msg, key))
-        k = jup_d1_step(k, 4)
+        jup_d1_step(k, 4)
         let (received, frames, _) = cli.recv_multipart(1000)
         let (decoded, reply, _) = jupyter_decode_wire(frames, key)
         let (_, status) = jup_obj_get_str(reply.content, "status")
@@ -324,7 +322,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         let request = "{\"code\":" ++ jup_json_quote(cell) ++ "}"
         let id = f"clock_{k.msg_seq}"
         cli.send_multipart(jup_d1_make_req("sd1", id, "execute_request", request, key))
-        k = jup_d1_step(k, 3)
+        jup_d1_step(k, 3)
         let (got_reply, parts, _) = cli.recv_multipart(2000)
         let (valid, reply, _) = jupyter_decode_wire(parts, key)
         let status = jup_obj_get_str(reply.content, "status").1
@@ -374,7 +372,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         let source = "print(\"🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊\")\neprint(\"end\")\n42"
         let request = "{\"code\":" ++ jup_json_quote(source) ++ "}"
         cli.send_multipart(jup_d1_make_req("sd1", option, "execute_request", request, key))
-        k = jup_d1_step(k, 3)
+        jup_d1_step(k, 3)
         let (got_reply, parts, _) = cli.recv_multipart(2000)
         let (valid, reply, _) = jupyter_decode_wire(parts, key)
         var ended = false
@@ -440,7 +438,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     // GATE-D-2. Keep the explicit call and also panic inside an implicit
     // result renderer selected by Sema.
     let _span = cli.send_multipart(jup_d1_make_req("sd1", "m_pan", "execute_request", "{\"code\":\"fn bad_present():\\n    panic(\\\"renderer exploded\\\")\\nbad_present()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d1_step(k, 4)
+    jup_d1_step(k, 4)
     let (ok_pan, f_pan, _) = cli.recv_multipart(1000)
     let (dpan, m_pan, _) = jupyter_decode_wire(f_pan, key)
     let pan_raw = jzmtp_str_from_bytes(m_pan.content_raw)
@@ -451,7 +449,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
 
     let crash = "type Explodes { code: i64 }\nimpl Present for Explodes:\n    fn present() -> MimeBundle:\n        panic(\"renderer exploded\")\nExplodes { code: 1 }"
     let _show = cli.send_multipart(jup_d1_make_req("sd1", "m_render", "execute_request", "{\"code\":" ++ jup_json_quote(crash) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d1_step(k, 4)
+    jup_d1_step(k, 4)
     let (ok_show, f_show, _) = cli.recv_multipart(1000)
     let (dshow, m_show, _) = jupyter_decode_wire(f_show, key)
     let show_raw = jzmtp_str_from_bytes(m_show.content_raw)
@@ -476,7 +474,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let constrained = jupyter_parse_limits([f"jit-bytes={ceiling}"])
     jupyter_kernel_set_limits(k, constrained.1)
     cli.send_multipart(jup_d1_make_req("sd1", "jit_small", "execute_request", "{\"code\":\"var unpublished = inc()\"}", key))
-    k = jup_d1_step(k, 2)
+    jup_d1_step(k, 2)
     let (got_limit, limit_frames, _) = cli.recv_multipart(2000)
     let (valid_limit, limit_reply, _) = jupyter_decode_wire(limit_frames, key)
     let diagnostic = jup_obj_get_str(limit_reply.content, "evalue").1

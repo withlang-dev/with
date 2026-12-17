@@ -56,13 +56,11 @@ unsafe fn jup_gate_async_interrupt_worker(_arg: *mut u8) -> i32:
         ctl2.close()
     0
 
-fn jup_gate_step_kernel(mut k: JupyterKernel, steps: i32) -> JupyterKernel:
+fn jup_gate_step_kernel(mut k: JupyterKernel, steps: i32):
     var i: i32 = 0
     while i < steps:
-        let (k2, _h) = jupyter_kernel_poll_once(k, 10)
-        k = k2
+        jupyter_kernel_poll_once(k, 10)
         i = i + 1
-    k
 
 // Make an independent incoming envelope, including intentionally invalid
 // frames that the production writer must refuse to send.
@@ -244,29 +242,29 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     let key = with_str_clone_ref(k.cfg.key)
 
     var (cli_a, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("client-A"), tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     if ea.len() == 0: ea = cli_a.finish_handshake(1000)
 
     var (cli_b, eb) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("client-B"), tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     if eb.len() == 0: eb = cli_b.finish_handshake(1000)
 
     var (sub_io0, eio) = jzmtp_begin_sub(k.cfg.iopub_port, tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "iopub")
+    jupyter_kernel_accept_channel(k, "iopub")
     var (sub_io, eio2) = jzmtp_finish_sub(sub_io0, "kernel.", 1000)
     if eio.len() == 0: eio = eio2
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
 
     var (ctl, ect) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str("ctrl-1"), tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "control")
+    jupyter_kernel_accept_channel(k, "control")
     if ect.len() == 0: ect = ctl.finish_handshake(1000)
 
     var (stn_bad, est) = jzmtp_begin_dealer(k.cfg.stdin_port, jzmtp_bytes_from_str("wrong-stdin"), tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "stdin")
+    jupyter_kernel_accept_channel(k, "stdin")
     if est.len() == 0: est = stn_bad.finish_handshake(1000)
 
     var (hb_cli, ehb) = jzmtp_begin_dealer(k.cfg.hb_port, jzmtp_bytes_from_str("hb-1"), tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "hb")
+    jupyter_kernel_accept_channel(k, "hb")
     if ehb.len() == 0: ehb = hb_cli.finish_handshake(1000)
 
     if ea.len() > 0 or eb.len() > 0 or eio.len() > 0 or ect.len() > 0 or est.len() > 0 or ehb.len() > 0:
@@ -281,7 +279,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-C-2: malformed greeting client did not connect")
         return false
     let sent = send(bad_fd, "NOT-A-ZMTP-GREETING-01234567890123456789012345678901234567890123")
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     let _cl = socket_close(bad_fd)
     if sent != 64 or k.shell.peers.len() != 2:
         let _d = jupyter_kernel_close(k)
@@ -291,7 +289,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     // A second client cannot claim A's live route. Its arrival must not
     // displace A, whose next request and reply are checked below.
     var (dup, dup_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("client-A"), tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     dup.close()
     if dup_err.len() > 0 or k.shell.peers.len() != 2:
         let _d = jupyter_kernel_close(k)
@@ -300,11 +298,11 @@ fn jupyter_protocol_gate_cli_main() -> bool:
 
     // GATE-C-2 adversarial: invalid HMAC signature rejected without executing code
     var (sig_cli, sig_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("invalid-signature"), tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     let bad_sig_req = jup_gate_make_req("sA", "m_bad_sig", "execute_request", "{\"code\":\"var rejected_submission: i64 = 1\"}", "{}", "wrong-signing-key-00000000000000")
     if sig_err.len() == 0: sig_err = sig_cli.finish_handshake(1000)
     if sig_err.len() == 0: sig_err = sig_cli.send_multipart(bad_sig_req)
-    k = jup_gate_step_kernel(k, 3)
+    jup_gate_step_kernel(k, 3)
     let closed_sig = sig_cli.recv_multipart(1000)
     sig_cli.close()
     if sig_err.len() > 0 or closed_sig.2 != "eof" or k.rejected_invalid_count != 1 or k.shell.peers.len() != 2 or k.engine.execution_count != 0:
@@ -314,12 +312,12 @@ fn jupyter_protocol_gate_cli_main() -> bool:
 
     // GATE-C-2 adversarial: malformed JSON with valid HMAC rejected without executing code
     var (json_cli, json_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("invalid-json"), tight_limits, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     let empty_obj = jzmtp_bytes_from_str("{}")
     let bad_json_req = jup_gate_raw_parts(jzmtp_bytes_from_str(jup_next_header("sA", 0, "execute_request")), empty_obj, empty_obj, jzmtp_bytes_from_str("{not valid json"), key)
     if json_err.len() == 0: json_err = json_cli.finish_handshake(1000)
     if json_err.len() == 0: json_err = json_cli.send_multipart(bad_json_req)
-    k = jup_gate_step_kernel(k, 3)
+    jup_gate_step_kernel(k, 3)
     let closed_json = json_cli.recv_multipart(1000)
     json_cli.close()
     if json_err.len() > 0 or closed_json.2 != "eof" or k.rejected_invalid_count != 2 or k.shell.peers.len() != 2 or k.engine.execution_count != 0:
@@ -330,7 +328,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     // GATE-C-2 adversarial: wrong-identity Stdin reply rejected
     let wrong_stdin_req = jup_gate_make_req("sX", "m_stdin", "input_reply", "{\"value\":\"spoof\"}", "{}", key)
     let _ss = stn_bad.send_multipart(wrong_stdin_req)
-    k = jup_gate_step_kernel(k, 3)
+    jup_gate_step_kernel(k, 3)
     if k.rejected_wrong_stdin_count != 1:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-C-2: wrong-identity Stdin reply not rejected")
@@ -340,7 +338,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     let requested_at = with_time_now()
     let ki_req = jup_gate_make_req("sA", "m_ki", "kernel_info_request", "{}", "{}", key)
     let _ski = cli_a.send_multipart(ki_req)
-    k = jup_gate_step_kernel(k, 3)
+    jup_gate_step_kernel(k, 3)
     let (ok_kir, kir_frames, kir_err) = cli_a.recv_multipart(1000)
     if not ok_kir:
         let _d = jupyter_kernel_close(k)
@@ -371,7 +369,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     // GATE-A-3 & GATE-C-3: execute_request -> busy -> execute_input -> execute_reply -> idle
     let ex1_req = jup_gate_make_req("sA", "m_ex1", "execute_request", "{\"code\":\"var k_val: i64 = 40\",\"silent\":false,\"store_history\":true,\"allow_stdin\":true,\"stop_on_error\":true}", "{}", key)
     let _sex1 = cli_a.send_multipart(ex1_req)
-    k = jup_gate_step_kernel(k, 4)
+    jup_gate_step_kernel(k, 4)
     let (ok_er1, er1_frames, _er1e) = cli_a.recv_multipart(1000)
     let (der1, er1_msg, _der1e) = jupyter_decode_wire(er1_frames, key)
     if not ok_er1 or not der1 or er1_msg.header.msg_type != "execute_reply" or not jzmtp_str_from_bytes(er1_msg.content_raw).contains("\"status\":\"ok\"") or not jzmtp_str_from_bytes(er1_msg.content_raw).contains("\"execution_count\":1"):
@@ -397,7 +395,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     g_orc_cell_trace = 0
     let ex2_req = jup_gate_make_req("sB", "m_ex2", "execute_request", "{\"code\":\"k_val += 2\\nunsafe { __with_cell_trace(k_val) }\",\"silent\":true,\"store_history\":true,\"user_expressions\":{\"chk\":\"k_val += 0\"}}", "{}", key)
     let _sex2 = cli_b.send_multipart(ex2_req)
-    k = jup_gate_step_kernel(k, 4)
+    jup_gate_step_kernel(k, 4)
     let (ok_er2, er2_frames, _er2e) = cli_b.recv_multipart(1000)
     let (der2, er2_msg, _der2e) = jupyter_decode_wire(er2_frames, key)
     if not ok_er2 or not der2 or g_orc_cell_trace != 42 or not jzmtp_str_from_bytes(er2_msg.content_raw).contains("\"execution_count\":1") or not jzmtp_str_from_bytes(er2_msg.content_raw).contains("\"chk\":{\"status\":\"ok\""):
@@ -414,7 +412,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     // public history. Non-storing requests can still have effects.
     let no_store = jup_gate_make_req("sB", "m_transient", "execute_request", "{\"code\":\"k_val += 1\",\"store_history\":false,\"user_expressions\":{\"a\":\"k_val + 1\",\"b\":\"no_such_binding\"}}", "{}", key)
     let sent_transient = cli_b.send_multipart(no_store)
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     let transient = cli_b.recv_multipart(1000)
     let transient_msg = jupyter_decode_wire(transient.1, key)
     let expressions = jup_parse_json_obj(jup_obj_get_raw_obj(transient_msg.1.content, "user_expressions").1)
@@ -428,7 +426,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     for n in [0, 100]:
         let query = jup_gate_make_req("sA", "m_history", "history_request", f"{{\"hist_access_type\":\"tail\",\"n\":{n}}}", "{}", key)
         let sent_query = cli_a.send_multipart(query)
-        k = jup_gate_step_kernel(k, 2)
+        jup_gate_step_kernel(k, 2)
         let hist = cli_a.recv_multipart(1000)
         let decoded = jupyter_decode_wire(hist.1, key)
         let expected = if n == 0: "[]" else: f"[[{k.engine.session_id},1,\"var k_val: i64 = 40\"]]"
@@ -441,12 +439,12 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     // GATE-C-1: XPUB unsubscribe
     let (sub_io2, _ue) = jzmtp_sub_unsubscribe(sub_io, "kernel.")
     sub_io = sub_io2
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
 
     // GATE-C-5: Heartbeat echo + Control interrupt_request + shutdown_request
     let hb_ping = jzmtp_bytes_from_str("hb-ping-55")
     let _shb = hb_cli.send_multipart([hb_ping])
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     let (hb_rok, hb_rf, _) = hb_cli.recv_multipart(500)
     if not hb_rok or hb_rf.len() != 1 or jzmtp_str_from_bytes(hb_rf[0]) != "hb-ping-55":
         let _d = jupyter_kernel_close(k)
@@ -455,7 +453,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
 
     let intr_req = jup_gate_make_req("sCtl", "m_intr", "interrupt_request", "{}", "{}", key)
     let _sintr = ctl.send_multipart(intr_req)
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     let (irok, irf, _) = ctl.recv_multipart(500)
     let (dirok, ir_msg, _) = jupyter_decode_wire(irf, key)
     if not irok or not dirok or ir_msg.header.msg_type != "interrupt_reply":
@@ -470,19 +468,19 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL #4008: live client begin failed: " ++ lerr ++ " " ++ slerr)
         return false
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     let lferr = cli_live.finish_handshake(1000)
     var (sub_live, slferr) = jzmtp_finish_sub(sub_live0, "kernel.", 1000)
     if lferr.len() > 0 or slferr.len() > 0:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL #4008: live client auto-accept handshake failed: " ++ lferr ++ " " ++ slferr)
         return false
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
 
     // 8. #4008 Live FD 1/2 capture (print + eprint) + implicit execute_result (DSP-002)
     let io_exec_req = jup_gate_make_req("sLive", "m_io_expr", "execute_request", "{\"code\":\"print(\\\"cap-out\\\")\\neprint(\\\"cap-err\\\")\\n20 + 22\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false}", "{}", key)
     let _sioe = cli_live.send_multipart(io_exec_req)
-    k = jup_gate_step_kernel(k, 3)
+    jup_gate_step_kernel(k, 3)
     let (io_rok, io_rf, _) = cli_live.recv_multipart(1000)
     let (dio_ok, io_rmsg, _) = jupyter_decode_wire(io_rf, key)
     let (_iost_ok, io_st) = jup_obj_get_str(io_rmsg.content, "status")
@@ -516,7 +514,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     // 8b. #4008 Semicolon-suppressed expression emits NO execute_result (DSP-002)
     let semi_req = jup_gate_make_req("sLive", "m_semi", "execute_request", "{\"code\":\"20 + 22;\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false}", "{}", key)
     let _ssemi = cli_live.send_multipart(semi_req)
-    k = jup_gate_step_kernel(k, 3)
+    jup_gate_step_kernel(k, 3)
     let (_sr_ok, _sr_f, _) = cli_live.recv_multipart(1000)
     var saw_semi_res = false
     var sd_i: i32 = 0
@@ -536,7 +534,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     // 9. #4008 allow_stdin=false rejects live with_read_line_stdin cleanly (JUP-013)
     let st_deny_req = jup_gate_make_req("sLive", "m_st_deny", "execute_request", "{\"code\":\"let _s = with_read_line_stdin()\",\"silent\":true,\"store_history\":false,\"allow_stdin\":false}", "{}", key)
     let _ssd = cli_live.send_multipart(st_deny_req)
-    k = jup_gate_step_kernel(k, 3)
+    jup_gate_step_kernel(k, 3)
     let (sd_rok, sd_rf, _) = cli_live.recv_multipart(1000)
     let (dsd_ok, sd_rmsg, _) = jupyter_decode_wire(sd_rf, key)
     let (_sdst_ok, sd_st) = jup_obj_get_str(sd_rmsg.content, "status")
@@ -555,7 +553,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     cli_live.send_multipart(before)
     let _s2 = cli_live.send_multipart(soe_queued)
     cli_live.send_multipart(after)
-    k = jup_gate_step_kernel(k, 4)
+    jup_gate_step_kernel(k, 4)
     let (sf_ok, sf_f, _) = cli_a.recv_multipart(1000)
     let (dsf_ok, sf_msg, _) = jupyter_decode_wire(sf_f, key)
     let (_sfst_ok, sf_st) = jup_obj_get_str(sf_msg.content, "status")
@@ -581,12 +579,12 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     let prev_out_lim = k.jlim.output_bytes
     k.jlim.output_bytes = 12
     var (sub_lim0, _sl0e) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 1000)
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     var (sub_lim, _sl1e) = jzmtp_finish_sub(sub_lim0, "kernel.", 1000)
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     let big_out_req = jup_gate_make_req("sLive", "m_big_out", "execute_request", "{\"code\":\"print(\\\"0123456789abcdefghijklmnopqrstuvwxyz\\\")\",\"silent\":false,\"store_history\":false}", "{}", key)
     let _sbo = cli_live.send_multipart(big_out_req)
-    k = jup_gate_step_kernel(k, 3)
+    jup_gate_step_kernel(k, 3)
     let (_bo_ok, _bo_f, _) = cli_live.recv_multipart(1000)
     var saw_trunc = false
     var ti: i32 = 0
@@ -614,7 +612,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     let inf_req = jup_gate_make_req("sLive", "m_inf", "execute_request", "{\"code\":\"fn spin_forever() -> i64:\\n    var i: i64 = 0\\n    while true:\\n        if i < 1000000: i = i + 1 else: i = 0\\n    i\\nspin_forever()\",\"silent\":false,\"store_history\":false,\"allow_stdin\":false,\"stop_on_error\":true}", "{}", key)
     let _sinf = cli_live.send_multipart(inf_req)
     let int_th = with_thread_spawn(jup_gate_async_interrupt_worker as *mut u8, 0 as *mut u8)
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     if int_th >= 0:
         let _jint = with_thread_join(int_th)
     let (inf_ok, inf_f, _) = cli_live.recv_multipart(2000)
@@ -627,7 +625,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     // Verify kernel recovers cleanly and executes next cell after async interrupt!
     let rec_req = jup_gate_make_req("sLive", "m_rec", "execute_request", "{\"code\":\"40 + 2\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", "{}", key)
     let _srec = cli_live.send_multipart(rec_req)
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     let (rec_ok, rec_f, _) = cli_live.recv_multipart(2000)
     let (rec_dok, rec_msg, _) = jupyter_decode_wire(rec_f, key)
     let (_rstok, rec_st) = jup_obj_get_str(rec_msg.content, "status")
@@ -639,7 +637,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
 
     let shut_req = jup_gate_make_req("sCtl", "m_shut", "shutdown_request", "{\"restart\":false}", "{}", key)
     let _sshut = ctl.send_multipart(shut_req)
-    k = jup_gate_step_kernel(k, 2)
+    jup_gate_step_kernel(k, 2)
     let (shok, shf, _) = ctl.recv_multipart(500)
     let (dshok, sh_msg, _) = jupyter_decode_wire(shf, key)
     if not shok or not dshok or sh_msg.header.msg_type != "shutdown_reply" or k.running:

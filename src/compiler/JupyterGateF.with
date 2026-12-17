@@ -257,9 +257,8 @@ fn jupyter_gate_f_cli_main() -> bool:
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} redef failed: " ++ r1.error_message)
             return false
-        var (dbg1, mp) = jupyter_dbg_register_submission(dbg, r1.submission_id, r1.exec_count, 0, eng.revision, f"redef {round}")
-        let (dbg2, _) = jupyter_dbg_record_event(dbg1, r1.submission_id, 0, eng.revision, mp, 1, f"redef {round}", 0, "", jupyter_dbg_snapshot_slots(eng))
-        dbg = dbg2
+        let mp = jupyter_dbg_register_submission(dbg, r1.submission_id, r1.exec_count, 0, eng.revision, f"redef {round}")
+        jupyter_dbg_record_event(dbg, r1.submission_id, 0, eng.revision, mp, 1, f"redef {round}", 0, "", jupyter_dbg_snapshot_slots(eng))
 
         // 2. Compile error (must publish nothing and leave soak_n untouched)
         let before_error = eng.revision
@@ -288,8 +287,7 @@ fn jupyter_gate_f_cli_main() -> bool:
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} mutation failed: " ++ r4.error_message)
             return false
-        let (dbg3, _) = jupyter_dbg_record_event(dbg, r4.submission_id, 0, eng.revision, mp, 1, "soak_n = soak_step(soak_n)", 0, "", jupyter_dbg_snapshot_slots(eng))
-        dbg = dbg3
+        jupyter_dbg_record_event(dbg, r4.submission_id, 0, eng.revision, mp, 1, "soak_n = soak_step(soak_n)", 0, "", jupyter_dbg_snapshot_slots(eng))
 
         // 5. The task result also observes the mutation and redefinition.
         let (e5, r5) = session_engine_submit(eng, "soak_async(soak_n).await", true)
@@ -357,6 +355,12 @@ fn jupyter_gate_f_cli_main() -> bool:
     if not ok_insp or not plain_soak.contains(f"soak_n: i64 = {soak_expected}"):
         let _d = session_engine_dispose(eng)
         with_eprint(f"FAIL GATE-F-3: soak_n final value mismatch (expected {soak_expected}): " ++ plain_soak)
+        return false
+    let mirrors = list_dir_bytes(dbg.mirror_dir).unwrap().len()
+    if mirrors > 16 or dbg.sources.len() > 16 or dbg.recording_bytes > dbg.max_recording_bytes:
+        with_eprint(f"FAIL GATE-F-3: {mirrors} mirrors, {dbg.sources.len()} sources, {dbg.recording_bytes} bytes")
+        jupyter_dbg_close(dbg)
+        session_engine_dispose(eng)
         return false
     if dbg.events.len() > 16:
         let _d = session_engine_dispose(eng)
