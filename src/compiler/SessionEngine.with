@@ -18,6 +18,8 @@ use compiler.foundation.Ids.Symbol
 use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
+use compiler.AbiStamp.compiler_abi_sha
+use compiler.BundleInterfaces.bundle_text_sha256
 use compiler.LldDriver.*
 use compiler.Link.link_stage_lib_args
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
@@ -1150,7 +1152,9 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                                 stale_callers.push(f"{ef.name} (cell [{ef.exec_count}]) still calls {pf.name}{eng.functions[old_i].abi_sig}")
         let ver = next_fid
         next_fid = next_fid + 1
-        cand_fn_impl_syms.push(f"__with_sess_fn_impl_{pf.name}_v{ver}")
+        // Direct declarations keep their own export. Only dispatch trampolines
+        // introduce a separate versioned implementation for admission.
+        cand_fn_impl_syms.push(if pf.ret_type.len() == 0 or pf.is_async: pf.name ++ "" else: f"__with_sess_fn_impl_{pf.name}_v{ver}")
 
     // Plan candidate slot allocations (do NOT mutate eng.slots until compile succeeds!)
     let cand_slot_ids = List[i64].new()
@@ -1941,10 +1945,18 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
     var sym_prefix = ""
     var main_sym = if is_cimport_cell: "main" else: "__with_main"
+    let obj_str = runtime_read_file(obj_path)
     if not is_cimport_cell:
         let mf_text = runtime_read_file(mf_path)
-        if not mf_text.contains("session-proof-version 1") or (not mf_text.contains("\tcleanup\t") and not mf_text.contains("\tnounwind\t")):
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"manifest for {name} missing session-proof rows" }
+        let target = target_spec_resolved_name()
+        let digest = bundle_text_sha256(obj_str)
+        let artifact = f"{name}.o ({digest}, {target})"
+        if digest != comp.session_object_digest or bundle_text_sha256(mf_text) != comp.session_manifest_digest:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": producer digest mismatch" }
+        let proof = session_parse_proof_manifest(mf_text)
+        let checked = session_check_fresh_cell(proof, target, compiler_abi_sha(), name ++ ".o", fn_impl_syms)
+        if checked.len() > 0:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ checked }
         let mf_lines = mf_text.split("\n")
         for ml in &mf_lines:
             if ml.starts_with("prefix "):
@@ -1953,7 +1965,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 if sp > 0:
                     sym_prefix = rest.slice(0, sp)
                     main_sym = sym_prefix ++ "main"
-    let obj_str = runtime_read_file(obj_path)
     if obj_str.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
     if is_cimport_cell:

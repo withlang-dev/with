@@ -270,3 +270,19 @@ fn session_verify_proof_sha(manifest: &SessionProofManifest, target: &str, abi_s
     sha256_hash_str(hash_in, &raw mut digest[0])
     let expected = sha256_hex(&digest[0] as *const u8)
     expected == manifest.proof_sha
+
+// The caller has compared both byte digests to the in-process producer.
+// A fresh cell emits a manifest only, with no separate .wi or fingerprint.
+fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, object: &str, dispatch: &List[str]) -> str:
+    if not m.valid: return m.error ++ ""
+    if m.target != target or m.abi_sha != abi or m.object_name != object:
+        return "cell manifest target, ABI or object identity mismatch"
+    if m.interface_sha.len() != 0 or m.fingerprint.len() != 0 or not session_verify_proof_sha(m, target, abi, object, "", ""):
+        return "cell session-proof-sha mismatch"
+    let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
+    let main = session_admit_bundle_entry(object, m, "main", convention, false, false)
+    if not main.admitted: return "main: " ++ main.reason
+    for symbol in dispatch:
+        let verdict = session_admit_bundle_entry(object, m, symbol, convention, false, false)
+        if not verdict.admitted: return symbol ++ ": " ++ verdict.reason
+    ""

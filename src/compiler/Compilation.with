@@ -379,6 +379,10 @@ type Compilation {
     // one-liner or a REPL line): its top-level `let`/`var`s are main's locals.
     statements_entry: bool,
     session_entry: bool,
+    // Kept only by the live producer. A manifest read from the filesystem
+    // cannot attest to its own provenance or to a replacement object.
+    session_manifest_digest: str,
+    session_object_digest: str,
     link_objects: List[str],
     link_search_paths: List[str],
     link_rpaths: List[str],
@@ -430,6 +434,8 @@ fn Compilation.init -> Compilation:
         last_link_rc: 0,
         statements_entry: false,
         session_entry: false,
+        session_manifest_digest: "",
+        session_object_digest: "",
         link_objects: [],
         link_search_paths: [],
         link_rpaths: [],
@@ -1636,7 +1642,7 @@ impl Compilation:
     // interface check; never a prelude or std module the object happens to
     // contain). build.with adds the bundle name, the key, and the corpus hash
     // it computed.
-    fn write_bundle_manifest(obj_path: &str, fingerprint: &str, interface_sha: &str, model: &BundleInterfaceModel, nounwind_exports: &List[str]) -> bool:
+    mut fn write_bundle_manifest(obj_path: &str, fingerprint: &str, interface_sha: &str, model: &BundleInterfaceModel, nounwind_exports: &List[str]) -> bool:
         if not compiler_abi_sha_is_stamped():
             with_eprint("error: --emit-bundle-manifest: this compiler carries no ABI stamp (unstamped binary); a bundle key needs one")
             return false
@@ -1711,6 +1717,9 @@ impl Compilation:
             return false
         text = text ++ contracts
         text = text ++ bundle_session_proof_block(compiler_abi_sha(), target_spec_resolved_name(), link_stage_basename(obj_path), interface_sha, fingerprint, model, nounwind_exports)
+        if session_entry:
+            session_object_digest = bundle_text_sha256(runtime_read_file(obj_path))
+            session_manifest_digest = bundle_text_sha256(text)
         if runtime_write_file(bundle_manifest_path, text) != 0:
             with_eprint("error: could not write bundle manifest: " ++ bundle_manifest_path)
             return false
