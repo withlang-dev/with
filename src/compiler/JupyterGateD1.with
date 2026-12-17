@@ -29,9 +29,48 @@ fn jup_d1_step(mut k: JupyterKernel, n: i32) -> JupyterKernel:
         i = i + 1
     k
 
+fn jup_gate_limit_values(l: &JupyterLimits) -> List[i64]:
+    [l.compiler_bytes, l.runtime_bytes, l.jit_bytes, l.heap_bytes, l.tasks,
+        l.frame_bytes, l.message_bytes, l.frames, l.output_bytes, l.queue_bytes,
+        l.history_entries, l.history_bytes, l.recording_bytes, l.recording_events,
+        l.recording_ms, l.checkpoint_events, l.execution_ms, l.interrupt_grace_ms, l.shutdown_ms]
+
+fn jup_gate_limit_matrix() -> bool:
+    let names = ["compiler-bytes", "runtime-bytes", "jit-bytes", "heap-bytes", "tasks",
+        "frame-bytes", "message-bytes", "frames", "output-bytes", "queue-bytes",
+        "history-entries", "history-bytes", "recording-bytes", "recording-events",
+        "recording-ms", "checkpoint-events", "execution-ms", "interrupt-grace-ms", "shutdown-ms"]
+    let defaults: List[i64] = [2147483648, 2147483648, 536870912, 1073741824, 1024,
+        67108864, 134217728, 256, 8388608, 16777216, 1000, 67108864, 268435456,
+        100000, 1800000, 1024, 0, 2000, 5000]
+    let actual = jup_gate_limit_values(jupyter_default_limits())
+    let together = List[str].new()
+    for (i, name) in names.enumerate():
+        if actual[i] != defaults[i]: return false
+        let spec = f"{name}={i + 100}"
+        together.push(spec)
+        let single = jupyter_parse_limits([spec])
+        if not single.0: return false
+        let values = jup_gate_limit_values(single.1)
+        for (j, default_value) in defaults.enumerate():
+            let expected = if i == j: i + 100 else: default_value
+            if values[j] != expected: return false
+        let repeated = jupyter_parse_limits([spec, f"{name}=1"])
+        if repeated.0 or not repeated.2.contains("duplicate"): return false
+        if jupyter_parse_limits([f"{name}=0"]).0 != (name == "execution-ms"): return false
+    let all_specs = jupyter_parse_limits(together)
+    if not all_specs.0: return false
+    let combined = jup_gate_limit_values(all_specs.1)
+    for (i, value) in combined.enumerate():
+        if value != i + 100: return false
+    true
+
 fn jupyter_gate_d1_cli_main() -> bool:
     // ── 1. GATE-D-6: RUN-010 defaults, overrides, zero, duplicate, unknown ───
     let def_lim = jupyter_default_limits()
+    if not jup_gate_limit_matrix():
+        with_eprint("FAIL GATE-D-6: limit defaults, distinct overrides, duplicates or zero")
+        return false
     if def_lim.compiler_bytes != 2147483648 or def_lim.jit_bytes != 536870912 or def_lim.tasks != 1024 or def_lim.frame_bytes != 67108864 or def_lim.execution_ms != 0 or def_lim.shutdown_ms != 5000:
         with_eprint("FAIL GATE-D-6: RUN-010 defaults mismatch")
         return false
@@ -344,6 +383,35 @@ fn jupyter_gate_d1_cli_main() -> bool:
     if not found_post_pan or not plain_post_pan.contains("counter: i64 = 11"):
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-D-2: kernel state corrupted after renderer panic")
+        return false
+
+    // A candidate larger than the remaining budget must fail before it
+    // can mutate the session. The very next cell can use the old code.
+    let used = k.engine.orc.jit_bytes_resident
+    let before_limit = k.engine.revision
+    let versions = k.engine.orc.units.len()
+    let ceiling = used + 1
+    let constrained = jupyter_parse_limits([f"jit-bytes={ceiling}"])
+    jupyter_kernel_set_limits(k, constrained.1)
+    cli.send_multipart(jup_d1_make_req("sd1", "jit_small", "execute_request", "{\"code\":\"var unpublished = inc()\"}", key))
+    k = jup_d1_step(k, 2)
+    let (got_limit, limit_frames, _) = cli.recv_multipart(2000)
+    let (valid_limit, limit_reply, _) = jupyter_decode_wire(limit_frames, key)
+    let diagnostic = jup_obj_get_str(limit_reply.content, "evalue").1
+    if not constrained.0 or not got_limit or not valid_limit or jup_obj_get_str(limit_reply.content, "status").1 != "error" or
+        jup_obj_get_str(limit_reply.content, "ename").1 != SESS_ERR_RESOURCE_LIMIT or
+        not diagnostic.contains(f"ResourceLimit(jit-bytes): current={used}, requested=") or not diagnostic.contains(f"bound={ceiling}") or
+        k.engine.revision != before_limit or k.engine.orc.units.len() != versions or k.engine.orc.jit_bytes_resident != used or
+        sess_find_active_slot(k.engine.slots, "unpublished") >= 0:
+        jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-6: candidate exceeded JIT budget or changed the session: " ++ diagnostic)
+        return false
+    jupyter_kernel_set_limits(k, def_lim)
+    let (retry, retried) = session_engine_submit(k.engine, "assert(counter == 11)\nassert(inc() == 12)", false)
+    k.engine = retry
+    if not retried.ok:
+        jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-6: code unusable after JIT budget rejection: " ++ retried.error_message)
         return false
 
     cli.close()

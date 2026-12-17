@@ -46,6 +46,11 @@ type JupyterKernel {
     rejected_wrong_stdin_count: i32,
 }
 
+fn jupyter_kernel_set_limits(mut k: JupyterKernel, lim: JupyterLimits):
+    k.engine.orc.jit_bytes_limit = lim.jit_bytes
+    k.dbg.max_recording_events = lim.recording_events
+    k.jlim = lim
+
 fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_root: &str, opt_level: i32, limits: JZmtpLimits) -> (bool, JupyterKernel, str):
     var (shell, e1) = JZmtpRouter.bind(cfg.shell_port, limits)
     var (iopub, e2) = if e1.len() == 0: JZmtpXpub.bind(cfg.iopub_port, limits) else: (JZmtpXpub { listen_fd: -1, port: 0, limits, peers: [] }, e1)

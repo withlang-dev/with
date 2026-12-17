@@ -124,6 +124,7 @@ type OrcSession {
     catalog_revision: i64,
     jit_bytes_limit: i64,
     jit_bytes_resident: i64,
+    jit_bytes_denied: i64,
     units: List[OrcUnit],
     reclaimed_count: i32,
     idle_dylibs: List[i64],
@@ -390,6 +391,7 @@ fn orc_session_empty(opt_level: i32, jit_bytes_limit: i64) -> OrcSession:
         catalog_revision: 0,
         jit_bytes_limit: limit,
         jit_bytes_resident: 0,
+        jit_bytes_denied: 0,
         units: [],
         reclaimed_count: 0,
         idle_dylibs: [],
@@ -425,7 +427,13 @@ fn orc_session_register_approved_symbol(mut session: OrcSession, name: &str, add
     session.approved_addrs.push(addr)
     session
 
+fn orc_check_jit_space(mut session: OrcSession, requested: i64) -> str:
+    if requested <= session.jit_bytes_limit - session.jit_bytes_resident: return ""
+    session.jit_bytes_denied = requested
+    f"ResourceLimit(jit-bytes): current={session.jit_bytes_resident}, requested={requested}, bound={session.jit_bytes_limit}"
+
 fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSession, OrcCandidate, str):
+    session.jit_bytes_denied = 0
     let reserved = orc_page_round(estimated_bytes)
     let sub_id = session.next_submission_id
     var cand = OrcCandidate {
@@ -439,8 +447,8 @@ fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSes
         committed: false,
         aborted: false,
     }
-    if session.jit_bytes_resident + reserved > session.jit_bytes_limit:
-        return (session, cand, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} requested={reserved} limit={session.jit_bytes_limit}")
+    let space = orc_check_jit_space(session, reserved)
+    if space.len() > 0: return (session, cand, space)
     // LLJIT keeps each JITDylib until session disposal. A cleared, bare
     // dylib can serve a later candidate without retaining its predecessor.
     let jd = if session.idle_dylibs.len() > 0: session.idle_dylibs.pop().unwrap() else: wl_orc_es_create_bare_dylib(session.es, cand.dylib_name)
@@ -504,9 +512,10 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
     let raw_size = wl_mem_buf_size(obj_buf)
     let raw_ptr = wl_mem_buf_start(obj_buf)
     let mapped = orc_page_round(raw_size)
-    if session.jit_bytes_resident + mapped > session.jit_bytes_limit:
+    let space = orc_check_jit_space(session, mapped)
+    if space.len() > 0:
         wl_mem_buf_dispose(obj_buf)
-        return (session, cand, 0, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} mapped={mapped} limit={session.jit_bytes_limit}")
+        return (session, cand, 0, space)
     let uid = session.next_unit_id
     g_orc_pe_seq = g_orc_pe_seq + 1
     let work_dir = runtime_temp_dir() ++ f"/with_orc_{runtime_getpid()}_{g_orc_pe_seq}_{cand.submission_id}_{uid}"
@@ -645,9 +654,10 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
     runtime_remove_file(err_log)
     let dll_str = runtime_read_file(dll_path)
     let mapped = orc_page_round(dll_str.len())
-    if session.jit_bytes_resident + mapped > session.jit_bytes_limit:
+    let space = orc_check_jit_space(session, mapped)
+    if space.len() > 0:
         runtime_remove_tree(work_dir)
-        return (session, cand, 0, f"ResourceLimit(jit-bytes): win-pe unit would exceed limit")
+        return (session, cand, 0, space)
     let dll_bytes = List[u8].new()
     var bi: i64 = 0
     while bi < dll_str.len():
@@ -720,10 +730,11 @@ fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandidate,
 fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str], members: &List[i64]) -> (OrcSession, OrcCandidate, i64, str):
     var mapped = orc_page_round(wl_mem_buf_size(obj_buf))
     for buf in members: mapped += orc_page_round(wl_mem_buf_size(buf))
-    if session.jit_bytes_resident + mapped > session.jit_bytes_limit:
+    let space = orc_check_jit_space(session, mapped)
+    if space.len() > 0:
         for buf in members: wl_mem_buf_dispose(buf)
         wl_mem_buf_dispose(obj_buf)
-        return (session, cand, 0, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} mapped={mapped} limit={session.jit_bytes_limit}")
+        return (session, cand, 0, space)
     let rt = wl_orc_dylib_create_rt(cand.dylib_handle)
     if rt == 0:
         for buf in members: wl_mem_buf_dispose(buf)

@@ -392,8 +392,7 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
         with_eprint("error: failed to start kernel: " ++ kerr)
         return 1
     var k = k0
-    k.jlim = jlim
-    k.dbg.max_recording_events = jlim.recording_events
+    jupyter_kernel_set_limits(k, jlim)
     while k.running:
         let (k2, _) = jupyter_kernel_poll_once(k, 25)
         k = k2

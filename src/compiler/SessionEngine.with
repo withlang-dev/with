@@ -1607,6 +1607,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     for f in &eng.functions: g_sess_dispatch_called[f.dispatch_id] = 0
     for did in &cand_fn_dispatch_ids: g_sess_dispatch_called[did] = 0
     g_session_debug_engine = (&raw mut eng) as i64
+    eng.orc.jit_bytes_denied = 0
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         eng.orc, eng.self_exe, eng.work_dir, cell_name, unit_src,
         eng.opt_level, ctx_addr, cookie,
@@ -1619,7 +1620,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
 
     // Compile/link failure -> zero user-visible publication! (EXE-002, GATE-B-3)
     if not mat.ok:
-        let ek = if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
+        let ek = if eng.orc.jit_bytes_denied > 0: SESS_ERR_RESOURCE_LIMIT else if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
         let msg = f"cell [{exec_cnt}]: " ++ mat.err
         eng.submissions.push(SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
