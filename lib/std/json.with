@@ -21,7 +21,7 @@ pub enum JsonError:
 pub type ExactNumber { text: str }
 
 impl Key for ExactNumber:
-    fn key(): json_decimal_key(self.text)
+    fn key(): json_decimal_key(text)
 
 pub enum Json:
     Null
@@ -258,30 +258,30 @@ impl JsonWriter:
         JsonWriter { text: move owned.text, needs_comma: owned.needs_comma, after_key: owned.after_key }
 
     pub move fn begin_object():
-        let prefixed = self.prefix_value()
+        let prefixed = prefix_value()
         JsonWriter { text: prefixed.text ++ "{", needs_comma: false, after_key: false }
 
-    pub move fn end_object(): JsonWriter { text: self.text ++ "}", needs_comma: true, after_key: false }
+    pub move fn end_object(): JsonWriter { text: text ++ "}", needs_comma: true, after_key: false }
 
     pub move fn key(key: &str):
-        let prefix = if self.needs_comma: "," else: ""
-        JsonWriter { text: self.text ++ prefix ++ json_quote(key) ++ ":", needs_comma: false, after_key: true }
+        let prefix = if needs_comma: "," else: ""
+        JsonWriter { text: text ++ prefix ++ json_quote(key) ++ ":", needs_comma: false, after_key: true }
 
     pub move fn value_raw(raw: str):
-        let prefixed = self.prefix_value()
+        let prefixed = prefix_value()
         JsonWriter { text: prefixed.text ++ raw, needs_comma: true, after_key: false }
 
     pub move fn value_str(value: &str) -> JsonWriter:
-        self.value_raw(json_quote(value))
+        value_raw(json_quote(value))
 
     pub move fn value_i32(value: i32) -> JsonWriter:
-        self.value_raw(with_i32_to_str(value))
+        value_raw(with_i32_to_str(value))
 
     pub move fn value_i64(value: i64) -> JsonWriter:
-        self.value_raw(with_i64_to_str(value))
+        value_raw(with_i64_to_str(value))
 
     pub move fn value_bool(value: bool) -> JsonWriter:
-        self.value_raw(if value: "true" else: "false")
+        value_raw(if value: "true" else: "false")
 
 impl JsonError:
     /// Attach the path from the containing writer to the nested failure.
@@ -300,11 +300,11 @@ impl JsonWriter:
             Err(error) => Err(error.under(key))
 
     move fn begin_array() -> JsonWriter:
-        let prefixed = self.prefix_value()
+        let prefixed = prefix_value()
         JsonWriter { text: prefixed.text ++ "[", needs_comma: false, after_key: false }
 
     move fn end_array() -> JsonWriter:
-        JsonWriter { text: self.text ++ "]", needs_comma: true, after_key: false }
+        JsonWriter { text: text ++ "]", needs_comma: true, after_key: false }
 
 pub fn to_json[T: Serialize](value: &T) -> Result[str, JsonError]:
     let out = value.serialize(JsonWriter.new())?
@@ -737,7 +737,7 @@ pub fn JsonDocument.parse(js: str) -> Result[JsonDocument, JsonError]:
 
 impl JsonDocument:
     pub fn root() -> JsonView:
-        JsonView { source: self.source, tokens: self.tokens.as_ptr(), index: 0, strict: false }
+        JsonView { source, tokens: tokens.as_ptr(), index: 0, strict: false }
 
 fn json_pointer_part(key: &str) -> str: key.replace("~", "~0").replace("/", "~1")
 
@@ -747,136 +747,136 @@ impl JsonView:
         T.deserialize(*self)
 
     fn token_type() -> i32:
-        if self.index < 0: return JSON_PRIMITIVE
-        unsafe (*(self.tokens + self.index as u64)).tok_type
+        if index < 0: return JSON_PRIMITIVE
+        unsafe (*(tokens + index as u64)).tok_type
 
-    fn token_size() -> i32: unsafe (*(self.tokens + self.index as u64)).size
+    fn token_size() -> i32: unsafe (*(tokens + index as u64)).size
 
     pub fn raw() -> str:
-        if self.index < 0: return "null"
-        json_str(self.source, self.tokens, self.index)
+        if index < 0: return "null"
+        json_str(source, tokens, index)
 
     fn child(idx: i32) -> JsonView:
-        JsonView { source: self.source, tokens: self.tokens, index: idx, strict: self.strict }
+        JsonView { source, tokens, index: idx, strict }
 
     // Compute a path only on the error path. The view remains a Copy token.
     fn path() -> str:
         var out = ""
-        var idx = self.index
+        var idx = index
         while idx > 0:
-            let parent = unsafe (*(self.tokens + idx as u64)).parent
-            if unsafe (*(self.tokens + parent as u64)).tok_type == JSON_OBJECT:
-                let key = json_unescape_string(json_str(self.source, self.tokens, idx - 1))
+            let parent = unsafe (*(tokens + idx as u64)).parent
+            if unsafe (*(tokens + parent as u64)).tok_type == JSON_OBJECT:
+                let key = json_unescape_string(json_str(source, tokens, idx - 1))
                 out = "/" ++ json_pointer_part(key) ++ out
             else:
                 var ordinal = 0
                 var at = parent + 1
                 while at < idx:
                     ordinal += 1
-                    at = unsafe { json_skip(self.tokens, at) }
+                    at = unsafe { json_skip(tokens, at) }
                 out = f"/{ordinal}" ++ out
             idx = parent
         out
 
     fn kind_name() -> str:
-        let kind = self.token_type()
+        let kind = token_type()
         if kind == JSON_OBJECT: return "object"
         if kind == JSON_ARRAY: return "array"
         if kind == JSON_STRING: return "string"
-        let raw = self.raw()
+        let raw = raw()
         if raw == "null": return "null"
         if raw == "true" or raw == "false": return "boolean"
         "number"
 
     fn mismatch(expected: str) -> JsonError:
-        JsonError.TypeMismatch(expected, self.kind_name(), self.path())
+        JsonError.TypeMismatch(expected, kind_name(), path())
 
     /// Check the declared wire keys before constructing a record.
     pub fn check_fields(names: &List[str]) -> Result[Unit, JsonError]:
-        if self.token_type() != JSON_OBJECT: return Err(self.mismatch("object"))
-        if self.strict:
-            for key in self.keys()?:
+        if token_type() != JSON_OBJECT: return Err(mismatch("object"))
+        if strict:
+            for key in keys()?:
                 if not names.contains(key):
-                    return Err(JsonError.InvalidValue("unknown field", self.path() ++ "/" ++ json_pointer_part(key)))
+                    return Err(JsonError.InvalidValue("unknown field", path() ++ "/" ++ json_pointer_part(key)))
         Ok(())
 
     pub fn field(key: &str) -> Result[JsonView, JsonError]:
-        if self.token_type() != JSON_OBJECT: return Err(self.mismatch("object"))
+        if token_type() != JSON_OBJECT: return Err(mismatch("object"))
         var found: i32 = -1
-        var idx = self.index + 1
-        for _ in 0..self.token_size():
-            if json_unescape_string(json_str(self.source, self.tokens, idx)) == key: found = idx + 1
-            idx = unsafe { json_skip(self.tokens, idx + 1) }
-        Ok(self.child(found))
+        var idx = index + 1
+        for _ in 0..token_size():
+            if json_unescape_string(json_str(source, tokens, idx)) == key: found = idx + 1
+            idx = unsafe { json_skip(tokens, idx + 1) }
+        Ok(child(found))
 
     /// A required key can explicitly contain null. Only absence is missing.
     pub fn required_field(key: &str) -> Result[JsonView, JsonError]:
-        let item = self.field(key)?
-        if item.index < 0: return Err(JsonError.MissingField(key, self.path() ++ "/" ++ json_pointer_part(key)))
+        let item = field(key)?
+        if item.index < 0: return Err(JsonError.MissingField(key, path() ++ "/" ++ json_pointer_part(key)))
         Ok(item)
 
     pub fn len() -> Result[isize, JsonError]:
-        let ty = self.token_type()
-        if ty != JSON_ARRAY and ty != JSON_OBJECT: return Err(self.mismatch("array or object"))
-        Ok(self.token_size() as isize)
+        let ty = token_type()
+        if ty != JSON_ARRAY and ty != JSON_OBJECT: return Err(mismatch("array or object"))
+        Ok(token_size() as isize)
 
     pub fn at(i: isize) -> Result[JsonView, JsonError]:
-        if self.token_type() != JSON_ARRAY: return Err(self.mismatch("array"))
-        if i < 0 or i >= self.token_size():
-            return Err(JsonError.InvalidValue("array index out of range", self.path() ++ f"/{i}"))
-        var idx = self.index + 1
-        for _ in 0..i: idx = unsafe { json_skip(self.tokens, idx) }
-        Ok(self.child(idx))
+        if token_type() != JSON_ARRAY: return Err(mismatch("array"))
+        if i < 0 or i >= token_size():
+            return Err(JsonError.InvalidValue("array index out of range", path() ++ f"/{i}"))
+        var idx = index + 1
+        for _ in 0..i: idx = unsafe { json_skip(tokens, idx) }
+        Ok(child(idx))
 
     pub fn items() -> Result[JsonItems, JsonError]:
-        if self.token_type() != JSON_ARRAY: return Err(self.mismatch("array"))
-        Ok(JsonItems { source: self.source, tokens: self.tokens, next_index: self.index + 1, remaining: self.token_size(), strict: self.strict })
+        if token_type() != JSON_ARRAY: return Err(mismatch("array"))
+        Ok(JsonItems { source, tokens, next_index: index + 1, remaining: token_size(), strict })
 
     pub fn keys() -> Result[List[str], JsonError]:
-        if self.token_type() != JSON_OBJECT: return Err(self.mismatch("object"))
+        if token_type() != JSON_OBJECT: return Err(mismatch("object"))
         let out = []
-        var idx = self.index + 1
-        for _ in 0..self.token_size():
-            out.push(json_unescape_string(json_str(self.source, self.tokens, idx)))
-            idx = unsafe { json_skip(self.tokens, idx + 1) }
+        var idx = index + 1
+        for _ in 0..token_size():
+            out.push(json_unescape_string(json_str(source, tokens, idx)))
+            idx = unsafe { json_skip(tokens, idx + 1) }
         Ok(out)
 
-    pub fn is_null() -> bool: self.token_type() == JSON_PRIMITIVE and self.raw() == "null"
+    pub fn is_null() -> bool: token_type() == JSON_PRIMITIVE and raw() == "null"
 
     pub fn as_str() -> Result[str, JsonError]:
-        if self.token_type() != JSON_STRING: return Err(self.mismatch("string"))
-        Ok(json_unescape_string(self.raw()))
+        if token_type() != JSON_STRING: return Err(mismatch("string"))
+        Ok(json_unescape_string(raw()))
 
     pub fn as_i64() -> Result[i64, JsonError]:
-        if self.kind_name() != "number": return Err(self.mismatch("integer"))
-        let parsed: Option[i64] = self.raw().parse()
+        if kind_name() != "number": return Err(mismatch("integer"))
+        let parsed: Option[i64] = raw().parse()
         match parsed:
             Some(n) => Ok(n)
-            None => Err(JsonError.InvalidValue("expected an integer in range", self.path()))
+            None => Err(JsonError.InvalidValue("expected an integer in range", path()))
 
     pub fn as_bool() -> Result[bool, JsonError]:
-        if self.token_type() == JSON_PRIMITIVE:
-            let raw = self.raw()
+        if token_type() == JSON_PRIMITIVE:
+            let raw = raw()
             if raw == "true": return Ok(true)
             if raw == "false": return Ok(false)
-        Err(self.mismatch("boolean"))
+        Err(mismatch("boolean"))
 
     pub fn as_f64() -> Result[f64, JsonError]:
-        if self.kind_name() != "number": return Err(self.mismatch("number"))
-        let raw = self.raw()
+        if kind_name() != "number": return Err(mismatch("number"))
+        let raw = raw()
         let parsed: Option[f64] = raw.parse()
         if let Some(x) = parsed:
             if json_float_accepts(raw, x, false): return Ok(x)
-            return Err(JsonError.InvalidValue("integer is not exactly representable as f64", self.path()))
-        Err(JsonError.InvalidValue("number overflows f64", self.path()))
+            return Err(JsonError.InvalidValue("integer is not exactly representable as f64", path()))
+        Err(JsonError.InvalidValue("number overflows f64", path()))
 
     pub fn compact() -> str:
-        if self.index < 0: return "null"
-        json_render(self.source, self.tokens, self.index, -1, 0).text
+        if index < 0: return "null"
+        json_render(source, tokens, index, -1, 0).text
 
     pub fn pretty() -> str:
-        if self.index < 0: return "null"
-        json_render(self.source, self.tokens, self.index, 2, 0).text
+        if index < 0: return "null"
+        json_render(source, tokens, index, 2, 0).text
 
 fn json_owned(v: JsonView) -> Result[Json, JsonError]:
     let kind = v.token_type()
@@ -904,11 +904,11 @@ pub type JsonItems ephemeral { source: &str, tokens: *const JsonToken, next_inde
 
 impl Iter[JsonView] for JsonItems:
     mut fn next():
-        if self.remaining <= 0:
+        if remaining <= 0:
             return None
-        let v = JsonView { source: self.source, tokens: self.tokens, index: self.next_index, strict: self.strict }
-        self.next_index = unsafe { json_skip(self.tokens, self.next_index) }
-        self.remaining -= 1
+        let v = JsonView { source, tokens, index: next_index, strict }
+        next_index = unsafe { json_skip(tokens, next_index) }
+        remaining -= 1
         v
 
 type JsonRendered { text: str, next: i32 }
