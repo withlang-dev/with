@@ -1813,6 +1813,11 @@ impl Compilation:
         let exports = List[str].new()
         for exp in &model.exports:
             if exp.kind == BX_FN: exports.push(with_str_clone_ref(exp.name))
+        // Dispatch targets are private With functions. They still cross
+        // the JIT boundary and require the same entry proof as main.
+        if session_entry:
+            for symbol in &session_dispatch_exports:
+                if not exports.contains(symbol): exports.push(with_str_clone_ref(symbol))
         session_proof_for_exports(abi_sha, target, obj_name, interface_sha, fingerprint, exports, nounwind_exports, session_eh, object_sha, metadata_sha)
 
     fn session_proof_for_exports(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, exports: &List[str], nounwind_exports: &List[str], session_eh: bool, object_sha: &str, metadata_sha: &str) -> str:

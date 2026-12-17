@@ -239,9 +239,9 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
         let lname = session_dbg_local_name(li)
         if lname.len() > 0:
             let lkind = session_dbg_local_kind(li)
-            let is_sc = lkind == 1 or lkind == 2
+            let is_sc = lkind == 1 or lkind == 2 or lkind == 5 or lkind == 6
             let lsv = if lkind == 3 or lkind == 4: session_dbg_local_str_val(li) else: ""
-            let lty = if lkind == 2: "bool" else if lkind == 3: "str" else if lkind == 4: "local" else: "i64"
+            let lty = if lkind == 2: "bool" else if lkind == 3: "str" else if lkind == 4: "local" else if lkind == 5: "i32" else if lkind == 6: "isize" else: "i64"
             snaps.push(JupSlotSnap {
                 name: lname,
                 type_str: lty,
@@ -450,23 +450,22 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
         var found = false
         for f in &eng.functions:
             if not f.active or f.dispatch_id != dispatch or f.unit_id != resume_unit: continue
-            let pf = sess_parse_fn_header(f.raw_text, f.decl_line)
-            let points = sess_resume_points(pf)
-            for point in &points:
+            for point in &f.resume_points:
                 if point.line == resume_line: found = true
                 if point.local.len() == 0 or point.line >= resume_line: continue
-                var captured = false
-                for sn in &snap_slots:
-                    if sn.storage_addr != 0 or sn.name != point.local: continue
-                    if sn.state != 1 or (not sn.has_scalar and sn.type_str != "str"): break
-                    if sn.type_str == "str" and sn.str_val.len() >= 63: break
-                    frame.names.push(with_str_clone_ref(sn.name))
-                    frame.numbers.push(sn.scalar_i64)
-                    frame.text.push(with_str_clone_ref(sn.str_val))
-                    captured = true
-                    break
-                if not captured:
-                    return (dbg, eng, false, 0, "BoundaryError: missing local " ++ point.local)
+                for field in &point.fields:
+                    var captured = false
+                    for sn in &snap_slots:
+                        if sn.storage_addr != 0 or sn.name != field.path: continue
+                        if sn.state != 1 or sn.type_str != field.ty or (not sn.has_scalar and sn.type_str != "str"): break
+                        if sn.type_str == "str" and sn.str_val.len() >= 63: break
+                        frame.names.push(with_str_clone_ref(sn.name))
+                        frame.numbers.push(sn.scalar_i64)
+                        frame.text.push(with_str_clone_ref(sn.str_val))
+                        captured = true
+                        break
+                    if not captured:
+                        return (dbg, eng, false, 0, "BoundaryError: missing local " ++ field.path)
             exec_src = ""
             for s in &eng.submissions:
                 if s.submission_id == resume_sub and s.unit_id == resume_unit and s.published_revision == resume_ver:

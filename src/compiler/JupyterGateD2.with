@@ -544,6 +544,51 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL DBG-007 (-O{opt_level}): continuation state: {total_after}, {starts_after}, {why}")
         return false
 
+    // Both locals are inferred. The record-valued call has an observable
+    // side effect, so repeating the initializer cannot pass this check.
+    let typed_cell = "type LoopDelta { stride: i64, offset: i64 }\nfn make_delta() -> LoopDelta:\n    branch_starts = branch_starts + 1\n    LoopDelta { stride: 2, offset: 4 }\nfn typed_loop() -> i64:\n    let delta = make_delta()\n    var subtotal = delta.offset + 3\n    var turn = 0\n    while turn < 4:\n        subtotal = subtotal + turn * delta.stride + delta.offset\n        turn = turn + 1\n    subtotal\nbranch_total = typed_loop() + 10"
+    let _typed = cli.send_multipart(jup_d2_make_req("sd2", "e_typed", "execute_request", "{\"code\":" ++ jup_json_quote(typed_cell) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 2)
+    let (got_typed, typed_frames, _) = cli.recv_multipart(2000)
+    let (_, typed_reply, _) = jupyter_decode_wire(typed_frames, key)
+    let (_, typed_status) = jup_obj_get_str(typed_reply.content, "status")
+    var typed_stop: i64 = 0
+    var fields_ok = false
+    for ev in &k.dbg.events:
+        if ev.call_depth != 1 or ev.line != 10: continue
+        var at_turn = false
+        var subtotal = false
+        var stride = false
+        var offset = false
+        for sn in &ev.slots:
+            if sn.storage_addr != 0 or not sn.has_scalar: continue
+            if sn.name == "turn" and sn.type_str == "isize" and sn.scalar_i64 == 1: at_turn = true
+            if sn.type_str != "i64": continue
+            if sn.name == "subtotal" and sn.scalar_i64 == 11: subtotal = true
+            if sn.name == "delta.stride" and sn.scalar_i64 == 2: stride = true
+            if sn.name == "delta.offset" and sn.scalar_i64 == 4: offset = true
+        if at_turn:
+            typed_stop = ev.event_id
+            fields_ok = subtotal and stride and offset
+    let (_, expected, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    if not got_typed or typed_status != "ok" or not fields_ok or typed_stop == 0 or not expected.contains("branch_total: i64 = 45"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): inferred locals, stop={typed_stop}, fields={fields_ok}, {expected}, " ++ jzmtp_str_from_bytes(typed_reply.content_raw))
+        return false
+    let (cleared, cleared_result) = session_engine_submit(k.engine, "branch_total = -1", false)
+    k.engine = cleared
+    var (typed_dbg, picked, _) = jupyter_dbg_select_event(k.dbg, typed_stop)
+    let (after_dbg, after_engine, continued, typed_branch, reason) = jupyter_dbg_resume_here(typed_dbg, k.engine)
+    k.engine = after_engine
+    k.dbg = after_dbg
+    let (_, sum, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    let (_, calls, _) = jupyter_inspect(k.engine, "branch_starts", 5, 0)
+    if not cleared_result.ok or not picked or not continued or typed_branch <= new_id or not sum.contains("branch_total: i64 = 45") or not calls.contains("branch_starts: i64 = 2"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): record continuation, {sum}, {calls}, {reason}")
+        return false
+    with_println_str(f"DBG-007 (-O{opt_level}): saved record fields and inferred locals, {sum}, {calls}")
+
     // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─
     let live_cell = "let bp_a: i64 = 10\nlet bp_b: i64 = 20\nbp_a + bp_b"
     let _sdl = ctl.send_multipart(jup_d2_make_req("sd2", "d12", "debug_request", "{\"seq\":12,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":" ++ jup_json_quote(live_cell) ++ "}}", key))
