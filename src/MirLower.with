@@ -18079,6 +18079,11 @@ impl MirBuilder:
                     sema_ty = pipeline_iter_source_type
                 else if node == copy_out_arm_node:
                     sema_ty = contextual_copy_adjustment(copy_out_adjustment_node).exact_source_type
+                // An inner if/match is itself the result of the enclosing
+                // adjustment. Its leaves have already copied out of the
+                // views before their statement temporaries were dropped.
+                else if node == copy_out_join_node:
+                    sema_ty = contextual_copy_adjustment(copy_out_adjustment_node).target_type
                 // A field arm of a join Sema made a view (`f(if c: t.a
                 // else: t.b)` into a `&T` parameter) is lowered at the view
                 // type Sema recorded for it; the audit read the field's own
