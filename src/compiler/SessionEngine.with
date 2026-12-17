@@ -194,6 +194,10 @@ type SessionSlotPin {
     unit: i64,
 }
 
+type SessionHandle { slot: i64, dispatch: i64 }
+type SessionDispatchPin { unit: i64, reason: str }
+type SessionAccess { writes: List[i64], handles: List[SessionHandle] }
+
 type SessionCallbackPin {
     id: i64,
     function_id: i64,
@@ -235,6 +239,9 @@ type SessionEngine {
     next_callback_id: i64,
     pinned_callbacks: List[SessionCallbackPin],
     slot_pins: List[SessionSlotPin],
+    handles: List[SessionHandle],
+    dispatch_pins: List[SessionDispatchPin],
+    native_units: List[i64],
     recording_pins: List[SessionRecordingPin],
 }
 
@@ -594,6 +601,7 @@ fn session_engine_closed(opt: i32) -> SessionEngine:
         next_fn_id: 1, next_type_id: 1,
         orc: orc_session_empty(opt, ORC_DEFAULT_JIT_BYTES_LIMIT), exec_ctx: session_exec_context_new(0, 1, 1),
         slots: [], functions: [], types: [], imports: [], submissions: [], next_callback_id: 1, pinned_callbacks: [], slot_pins: [], recording_pins: [],
+        handles: [], dispatch_pins: [], native_units: [],
         presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
     }
 
@@ -644,6 +652,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
         next_callback_id: 1, pinned_callbacks: [],
         slot_pins: [],
+        handles: [], dispatch_pins: [], native_units: [],
         recording_pins: [],
     }
     (eng, "")
@@ -722,31 +731,66 @@ fn sess_find_active_type(types: &List[SessionTypeDecl], name: &str, kind: &str) 
 
 // ── Static dependency & blocker checks (OWN-004, OWN-005, DEF-005..007) ──────
 
+// Roots own implementation identities. Edges name dispatch entries, so
+// a same-ABI replacement follows the new body while an incompatible
+// change keeps the old target. Record the predecessor for diagnostics.
+type SessionPath {
+    function: isize,
+    parent: isize,
+    slot: i64,
+}
+
+fn sess_follow_dispatch(eng: &SessionEngine, mut paths: List[SessionPath], did: i64, parent: isize, slot: i64):
+    if did <= 0 or did >= SESS_MAX_DISPATCH: return
+    let target = g_sess_dispatch_units[did]
+    for (fi, f) in eng.functions.enumerate():
+        if f.dispatch_id != did or f.unit_id != target: continue
+        for path in &paths:
+            if path.function == fi: return
+        paths.push(SessionPath { function: fi, parent, slot })
+        return
+
+fn sess_function_paths(eng: &SessionEngine) -> List[SessionPath]:
+    var paths = List[SessionPath].new()
+    for (fi, f) in eng.functions.enumerate():
+        if f.active or sess_callback_owner(eng, f.fn_id).len() > 0 or session_rt_frame_active(f.dispatch_id, f.unit_id):
+            paths.push(SessionPath { function: fi, parent: -1, slot: 0 })
+    for edge in &eng.handles:
+        sess_follow_dispatch(eng, paths, edge.dispatch, -1, edge.slot)
+    var cursor: isize = 0
+    while cursor < paths.len():
+        let fi = paths[cursor].function
+        for did in &eng.functions[fi].called_dispatch_ids:
+            sess_follow_dispatch(eng, paths, did, cursor, 0)
+        cursor += 1
+    paths
+
+fn sess_path_description(eng: &SessionEngine, paths: &List[SessionPath], index: isize, line: i32) -> str:
+    var msg = ""
+    var cursor = index
+    while cursor >= 0:
+        let step = &paths[cursor]
+        let f = &eng.functions[step.function]
+        let at = if cursor == index: line else: f.decl_line
+        if msg.len() > 0: msg = " -> " ++ msg
+        msg = f"{f.name} (cell [{f.exec_count}], line {at})" ++ msg
+        if step.slot > 0:
+            for s in &eng.slots:
+                if s.active and s.slot_id == step.slot:
+                    msg = f"binding '{s.name}' (cell [{s.origin_exec_count}], line {s.origin_line}) -> " ++ msg
+                    break
+        cursor = step.parent
+    msg
+
 fn sess_check_capture_blockers(eng: &SessionEngine, slot_name: &str, op_kind: &str, new_type: &str, new_is_mut: bool) -> str:
-    // Check all live functions AND any retained non-active versions still callable
-    // via pinned callers, stored handles, or callbacks (OWN-005, GATE-B-11).
     let blockers = List[str].new()
-    for f in &eng.functions:
-        let still_reachable = f.active or sess_callback_owner(eng, f.fn_id).len() > 0 or session_rt_frame_active(f.dispatch_id, f.unit_id)
-        // Also check if any active function calls this function's dispatch_id
-        var called_by_live = false
-        var caller_chain = ""
-        for cf in &eng.functions:
-            if cf.active:
-                for cd in &cf.called_dispatch_ids:
-                    if cd == f.dispatch_id:
-                        called_by_live = true
-                        caller_chain = cf.name ++ f" (cell [{cf.exec_count}], line {cf.decl_line}) -> "
-        if not still_reachable and not called_by_live:
-            continue
+    let paths = sess_function_paths(eng)
+    for (index, path) in paths.enumerate():
+        let f = &eng.functions[path.function]
         for cap in &f.captures:
-            if cap.slot_name == slot_name:
-                var blocked = false
-                if op_kind == "move": blocked = true
-                else if op_kind == "retype": blocked = true
-                else if op_kind == "downgrade_mut" and cap.requires_mut and not new_is_mut: blocked = true
-                if blocked:
-                    blockers.push(caller_chain ++ f.name ++ f" (cell [{f.exec_count}], line {cap.decl_line})")
+            if cap.slot_name != slot_name: continue
+            if op_kind == "move" or op_kind == "retype" or (op_kind == "downgrade_mut" and cap.requires_mut and not new_is_mut):
+                blockers.push(sess_path_description(eng, paths, index, cap.decl_line))
     if blockers.len() == 0: return ""
     var msg = f"cannot {op_kind} session binding '{slot_name}': captured by "
     var first_b = true
@@ -794,23 +838,43 @@ fn sess_place_decl(slot: &SessionSlot, base: i32, mut sites: List[i32]) -> str:
 
 // ── Pin-counted unit synchronization (DEC-08, GATE-E-2, GATE-E-3) ────────────
 
-fn sess_unit_has_live_refs(eng: &SessionEngine, uid: i64) -> bool:
-    if uid <= 0: return false
-    for f in &eng.functions:
-        if f.unit_id == uid and (f.active or sess_callback_owner(eng, f.fn_id).len() > 0 or session_rt_frame_active(f.dispatch_id, uid)):
-            return true
-    for f in &eng.functions:
+// Recompute from the complete post-publication catalog. Marking just the
+// function replaced in this submission misses chains that lose their
+// last caller later, and makes cycles immortal.
+fn sess_refresh_dispatches(mut eng: SessionEngine):
+    for pin in &eng.dispatch_pins:
+        eng.orc = orc_unit_unpin(eng.orc, pin.unit, pin.reason)
+    eng.dispatch_pins = []
+    let paths = sess_function_paths(eng)
+    let published = List[i64].new()
+    for (index, path) in paths.enumerate():
+        let f = &eng.functions[path.function]
         if f.active:
-            for cd in &f.called_dispatch_ids:
-                if cd >= 0 and cd < SESS_MAX_DISPATCH and g_sess_dispatch_units[cd] == uid:
-                    return true
-    false
+            if not published.contains(f.unit_id): published.push(f.unit_id)
+        else if path.parent >= 0 or path.slot > 0:
+            let reason = "dispatch:" ++ sess_path_description(eng, paths, index, f.decl_line)
+            eng.orc = orc_unit_pin(eng.orc, f.unit_id, reason)
+            eng.dispatch_pins.push(SessionDispatchPin { unit: f.unit_id, reason })
+    let retiring = List[i64].new()
+    for unit in &eng.orc.units:
+        if unit.state == ORC_UNIT_PUBLISHED and not published.contains(unit.unit_id):
+            retiring.push(unit.unit_id)
+    for uid in &retiring: eng.orc = orc_unit_retire(eng.orc, uid)
 
 // A cell that reads an older owner can store its data in another slot.
 // Collect those pins before releasing overwritten or moved generations.
 // The slot's own drop glue lives in the cell which installed it.
-fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64) -> SessionEngine:
+fn sess_note_handle(mut edges: List[SessionHandle], slot: i64, dispatch: i64):
+    for edge in &edges:
+        if edge.slot == slot and edge.dispatch == dispatch: return
+    edges.push(SessionHandle { slot, dispatch })
+
+fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64, access_plan: &SessionAccess) -> SessionEngine:
     let next = List[SessionSlotPin].new()
+    var handles = List[SessionHandle].new()
+    for edge in &eng.handles:
+        if g_sess_slot_states[edge.slot] == SESS_SLOT_LIVE and g_sess_slot_written[edge.slot] != uid:
+            handles.push(edge)
     for pin in &eng.slot_pins:
         if g_sess_slot_states[pin.slot] == SESS_SLOT_LIVE and g_sess_slot_written[pin.slot] != uid:
             next.push(pin)
@@ -820,10 +884,21 @@ fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64) -> SessionEngine:
         if not slot.active or slot.state != SESS_SLOT_LIVE or slot.is_view or slot.type_str == "str": continue
         if not slot.retains_code: continue
         let id = slot.slot_id
-        if g_sess_slot_written[id] != uid and (not slot.is_mut or g_sess_slot_accessed[id] == 0): continue
+        var modified = access_plan.writes.contains(id)
+        if slot.is_mut and not modified and g_sess_slot_accessed[id] != 0:
+            for f in &eng.functions:
+                if g_sess_dispatch_called[f.dispatch_id] == 0 or g_sess_dispatch_units[f.dispatch_id] != f.unit_id: continue
+                for capture in &f.captures:
+                    if capture.slot_id == id and capture.requires_mut: modified = true
+        if g_sess_slot_written[id] != uid and (not modified or g_sess_slot_accessed[id] == 0): continue
         // A saved trampoline does not own the implementation invoked by
         // a subsequent call. Only earlier inputs can enter the value.
-        let limit = if slot.is_mut and g_sess_slot_accessed[id] != 0: g_sess_access_clock + 1 else: g_sess_slot_installed[id]
+        let limit = if modified: g_sess_access_clock + 1 else: g_sess_slot_installed[id]
+        for direct in &access_plan.handles:
+            if direct.slot == id: sess_note_handle(handles, id, direct.dispatch)
+        for source in &eng.handles:
+            let observed = g_sess_slot_accessed[source.slot]
+            if observed > 0 and observed < limit: sess_note_handle(handles, id, source.dispatch)
         let inputs = List[i64].new()
         inputs.push(uid)
         for pin in &eng.slot_pins:
@@ -841,6 +916,7 @@ fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64) -> SessionEngine:
             next.push(SessionSlotPin { slot: id, unit: dependency })
             eng.orc = orc_unit_pin(eng.orc, dependency, f"slot:{id}")
     eng.slot_pins = next
+    eng.handles = handles
     eng
 
 fn session_engine_pin_unit(mut eng: SessionEngine, unit_id: i64, reason: &str) -> SessionEngine:
@@ -903,8 +979,10 @@ fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool
 fn session_pin_recording(mut eng: SessionEngine, submission: i64, unit: i64):
     let required = List[i64].new()
     required.push(unit)
+    for path in &sess_function_paths(eng):
+        let uid = eng.functions[path.function].unit_id
+        if not required.contains(uid): required.push(uid)
     for f in &eng.functions:
-        if f.active and not required.contains(f.unit_id): required.push(f.unit_id)
         let did = f.dispatch_id
         if did < 0 or did >= SESS_MAX_DISPATCH or g_sess_dispatch_called[did] == 0: continue
         if f.unit_id != g_sess_dispatch_units[did] or required.contains(f.unit_id): continue
@@ -966,9 +1044,7 @@ fn session_commit_dispatch(mut eng: SessionEngine, prior: &List[i64], selected: 
     for f in &eng.functions:
         if not f.active or not selected.contains(f.fn_id) or prior.contains(f.fn_id): continue
         orc_reactivate_recorded_unit(eng.orc, f.unit_id)
-    for f in &eng.functions:
-        if not f.active and prior.contains(f.fn_id) and not sess_unit_has_live_refs(eng, f.unit_id):
-            eng.orc = orc_unit_retire(eng.orc, f.unit_id)
+    sess_refresh_dispatches(eng)
 
 fn session_trim_recording(mut eng: SessionEngine, refs: &HashMap[i64, i64]) -> str:
     let count = eng.recording_pins.len()
@@ -1001,6 +1077,9 @@ fn session_reset_blocker(eng: &SessionEngine) -> str:
     for u in &eng.orc.units:
         for reason in &u.pin_reasons:
             var local = false
+            for dispatch in &eng.dispatch_pins:
+                if dispatch.unit == u.unit_id and reason == dispatch.reason: local = true
+            if reason == "native dependency" and eng.native_units.contains(u.unit_id): local = true
             for pin in &eng.slot_pins:
                 if pin.unit == u.unit_id and reason == f"slot:{pin.slot}":
                     local = true
@@ -1029,6 +1108,12 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     // Teardown has just dropped the last such owner.
     for pin in &eng.slot_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
     eng.slot_pins = []
+    eng.handles = []
+    for pin in &eng.dispatch_pins:
+        eng.orc = orc_unit_unpin(eng.orc, pin.unit, pin.reason)
+    eng.dispatch_pins = []
+    for uid in &eng.native_units: eng.orc = orc_unit_unpin(eng.orc, uid, "native dependency")
+    eng.native_units = []
     for pin in &eng.recording_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"recording:{pin.submission}")
     eng.recording_pins = []
     let dropping = List[i64].new()
@@ -1367,7 +1452,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             parsed.fns[i].ret_type = checked.return_type ++ ""
     let cand_fn_dispatch_ids = List[i64].new()
     let cand_fn_impl_syms = List[str].new()
-    let cand_fn_is_same_abi = List[bool].new()
     let cand_fn_old_idx = List[i64].new()
     let stale_callers = List[str].new()
     // Planning is read-only. The serialized publication below claims
@@ -1385,7 +1469,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if old_i >= 0 and eng.functions[old_i].abi_sig == pf.abi_sig:
             // Same-ABI replacement (DEC-04, DEF-001): reuse dispatch_id!
             cand_fn_dispatch_ids.push(eng.functions[old_i].dispatch_id)
-            cand_fn_is_same_abi.push(true)
         else:
             // New function or changed-signature redefinition (DEF-003): new dispatch_id!
             while next_did < SESS_MAX_DISPATCH and g_sess_dispatch_units[next_did] != 0: next_did += 1
@@ -1393,7 +1476,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             let did = next_did
             next_did = next_did + 1
             cand_fn_dispatch_ids.push(did)
-            cand_fn_is_same_abi.push(false)
             if old_i >= 0:
                 // DEF-003 / GATE-B-7: report earlier functions still calling the old signature
                 let old_did = eng.functions[old_i].dispatch_id
@@ -1420,7 +1502,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         helper_uses[i].dispatch_ids = dispatch
 
     var referenced = List[i64].new()
-    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, referenced)
+    var access_plan = SessionAccess { writes: [], handles: [] }
+    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, referenced, access_plan)
     if access_error.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ access_error
         session_note_submission(eng, SessionSubmission {
@@ -1735,11 +1818,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if old_i >= 0:
             eng.functions[old_i].active = false
             ver = eng.functions[old_i].version + 1
-            if cand_fn_is_same_abi[pfi] and eng.functions[old_i].unit_id > 0:
-                // DEC-08: only retire superseded unit when NO other active function or
-                // pinned caller still lives in or references that OrcUnit!
-                if not sess_unit_has_live_refs(eng, eng.functions[old_i].unit_id):
-                    eng.orc = orc_unit_retire(eng.orc, eng.functions[old_i].unit_id)
         let usage = helper_uses.remove(0)
         eng.functions.push(SessionFnDecl {
             resume_points: plans.remove(0),
@@ -1801,11 +1879,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // point once its root has returned. A panic is also a completed root.
     // A task, closure, borrowed literal, foreign library or callback may
     // retain code or read-only data. Keep those units until that edge ends.
-    eng = sess_publish_slot_pins(eng, mat.cell_unit_id)
+    eng = sess_publish_slot_pins(eng, mat.cell_unit_id, access_plan)
     if record: session_pin_recording(eng, sub_id, mat.cell_unit_id)
-    let escaped = sess_unit_has_live_refs(eng, mat.cell_unit_id) or mat.native_may_escape
-    if not escaped:
-        eng.orc = orc_unit_retire(eng.orc, mat.cell_unit_id)
+    if mat.native_may_escape:
+        eng.orc = orc_unit_pin(eng.orc, mat.cell_unit_id, "native dependency")
+        eng.native_units.push(mat.cell_unit_id)
+    sess_refresh_dispatches(eng)
     let rec = orc_reclaim_quiescent(eng.orc)
     eng.orc = rec.0
     if rec.2.len() != 0:
@@ -3149,8 +3228,11 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
                 })
                 break
         let names = List[str].new()
+        for value in &sema.script_function_values(starts[index], starts[index] + helper.raw_text.len()):
+            let name = sess_dispatch_name(eng, parsed, sema, value.1)
+            if name.len() > 0 and name != helper.name and not names.contains(name): names.push(name)
         for proposed in &parsed.fns:
-            if proposed.name != helper.name and sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(proposed.name))):
+            if proposed.name != helper.name and not names.contains(proposed.name) and sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(proposed.name))):
                 names.push(proposed.name ++ "")
         for old in &eng.functions:
             if not old.active or old.name == helper.name or names.contains(old.name): continue
@@ -3232,7 +3314,14 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
 // Ask Sema about real local places. Only the binding initializers for the
 // preceding frame are synthetic. This probe is never executed. A move is
 // committed by the generated take at the use, including on a panic path.
-fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], mut referenced: List[i64]) -> str:
+fn sess_dispatch_name(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sema, signature: i32) -> str:
+    for proposed in &parsed.fns:
+        if sema.get_sig(sema.pool_lookup_symbol(proposed.name)) == signature: return proposed.name ++ ""
+    for live in &eng.functions:
+        if live.active and sema.get_sig(sema.pool_lookup_symbol(live.name)) == signature: return live.name ++ ""
+    ""
+
+fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], mut referenced: List[i64], mut plan: SessionAccess) -> str:
     if parsed.stmts.len() == 0: return ""
     if eng.slots.len() == 0 and facts.len() == 0: return ""
     var locals = List[FrameLocal].new()
@@ -3262,6 +3351,28 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
     if not checked: return "ownership check failed: " ++ runtime_read_file(errors)
     let sema = comp.zcu.take_last_sema()
     let edits = List[FrameEdit].new()
+    let write_ranges = List[(i64, i32, i32)].new()
+    for site in &sema.local_write_sites:
+        let decl_offset = ast.get_start(site.0 as NodeId)
+        for local in &locals:
+            if local.offset != decl_offset or local.name != sema.pool_resolve(site.1): continue
+            if not plan.writes.contains(local.slot): plan.writes.push(local.slot)
+            write_ranges.push((local.slot, ast.get_start(site.2 as NodeId), ast.get_end(site.2 as NodeId)))
+    for value in &sema.script_function_values(split, probe.len()):
+        let target = sess_dispatch_name(eng, parsed, sema, value.1)
+        if target.len() == 0: continue
+        let prior = sess_find_active_fn(eng.functions, target)
+        var did = if prior < 0: -1 else: eng.functions[prior].dispatch_id
+        for (j, proposed) in parsed.fns.enumerate():
+            if proposed.name == target: did = dispatches[j]
+        if did < 0: return "missing function value target " ++ target
+        let at = ast.get_start(value.0 as NodeId)
+        for (i, binding) in parsed.lets.enumerate():
+            let index = binding.stmt_index
+            if at < offsets[index] or (index + 1 < offsets.len() and at >= offsets[index + 1]): continue
+            sess_note_handle(plan.handles, ids[i], did)
+        for write in &write_ranges:
+            if at >= write.1 and at < write.2: sess_note_handle(plan.handles, write.0, did)
     for n in 1..ast.node_count():
         let decl = sema.local_use_decl.get(n) ?? 0
         if decl <= 0: continue

@@ -86,6 +86,57 @@ fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &st
         return "shared library binding lost: " ++ second_call.1.error_message
     closed
 
+fn sess_gate_dispatch_paths(mut eng: SessionEngine) -> (SessionEngine, str):
+    let reset = session_engine_reset(eng)
+    eng = reset.0
+    if reset.1.len() != 0: return (eng, reset.1)
+    for source in [
+        "var tally: i64 = 2",
+        "fn leaf(n: i64) -> i64: tally + n",
+        "fn middle(n: i64) -> i64: leaf(n)",
+        "fn outer() -> i64: middle(40)",
+        "let kept = [leaf]",
+        "fn middle(s: str) -> str: s",
+        "fn leaf(s: str) -> str: s",
+        "assert(outer() == 42)\nassert(kept[0](40) == 42)",
+    ]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, f"{source}: {result.error_message}")
+    for reason in ["kept", "outer"]:
+        let revision = eng.revision
+        g_orc_cell_trace = 0
+        let (after, refused) = session_engine_submit(eng, "unsafe { __with_cell_trace(99) }\nlet tally = \"new\"", true)
+        eng = after
+        if refused.ok or refused.error_kind != SESS_ERR_OWNERSHIP or not refused.error_message.contains(reason) or
+            not refused.error_message.contains("leaf") or (reason == "outer" and not refused.error_message.contains("middle")) or
+            eng.revision != revision or g_orc_cell_trace != 0:
+            return (eng, f"missing capture path via {reason}: {refused.error_message}")
+        let release = if reason == "kept": "let kept = 0\nassert(outer() == 42)" else: "fn outer() -> i64: 99"
+        let (released, result) = session_engine_submit(eng, release, true)
+        eng = released
+        if not result.ok: return (eng, result.error_message)
+    let (free, replacement) = session_engine_submit(eng, "let tally = \"new\"\nassert(outer() == 99)", true)
+    eng = free
+    if not replacement.ok or eng.functions.len() != 3 or eng.orc.units.len() != 3:
+        return (eng, f"after release: versions={eng.functions.len()} units={eng.orc.units.len()} {replacement.error_message}")
+    let (loaded, initial) = session_engine_submit(eng, "var words = [\"one\", \"two\"]", true)
+    eng = loaded
+    if not initial.ok: return (eng, initial.error_message)
+    let before = session_engine_metrics(eng)
+    for _ in 0..4:
+        let (next, read) = session_engine_submit(eng, "words.len()", true)
+        eng = next
+        let after = session_engine_metrics(eng)
+        if not read.ok or read.exec_result != "2" or after.pinned_units != before.pinned_units or after.pinned_bytes != before.pinned_bytes:
+            return (eng, f"mutable read retained code: {after.pinned_units} vs {before.pinned_units}, {read.error_message}")
+    for source in ["words.push(\"three\")", "assert(words[2] == \"three\")", "let words = 0"]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, result.error_message)
+    if eng.orc.units.len() != 3: return (eng, "retained released container")
+    (eng, "")
+
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
     let created = session_engine_create(self_exe, "", opt_level)
     var eng = created.0
@@ -819,6 +870,12 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
             session_engine_dispose(eng)
             return (false, f"GATE-B-1 (-O{opt_level}) pattern {source}: result={answer.exec_result}, expected={expected}: {answer.error_message}")
     print(f"PASS OWN-001/002 (-O{opt_level}): pattern and zeroed bindings, one evaluation and cross-cell mutation")
+    let (walked, walk_error) = sess_gate_dispatch_paths(eng)
+    eng = walked
+    if walk_error.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) {walk_error}")
+    print(f"PASS OWN-005/JIT-003 (-O{opt_level}): retained handles, transitive callers and reclamation after final release")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)

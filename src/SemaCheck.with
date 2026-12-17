@@ -4426,6 +4426,9 @@ impl Sema:
         let root = place_root_sym(place_node)
         if root == 0:
             return
+        if record_local_uses and local_file_id as i32 == 0:
+            let binding = binding_decl_node(root)
+            if binding > 0: local_write_sites.push((binding, root, report_node))
         // D184 captures are mutable places in main's frame. The
         // module-global race check below deliberately excludes them.
         if script_capture_indices.len() > 0:
@@ -6904,6 +6907,28 @@ impl Sema:
         for write in &script_capture_writes:
             if write.0 == body and write.1 == sym: return true
         false
+
+    // A named function value can be invoked after the initializer has
+    // returned. Calls inside a closure are deferred in the same way.
+    // Keep source nodes and settled signatures, including the distinction
+    // between a module function and a local callable of the same name.
+    fn script_function_values(first: isize, end: isize) -> List[(i32, i32)]:
+        let uses = List[(i32, i32)].new()
+        for n in 1..ast.node_count():
+            let node = n as NodeId
+            if ast.file(node) as i32 != 0 or ast.get_start(node) < first or ast.get_start(node) >= end: continue
+            let sig = fn_value_ident_sigs.get(n) ?? -1
+            if sig >= 0: uses.push((n, sig))
+        for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
+            let base = ci * GLOBAL_CALL_STRIDE
+            if global_calls[base] >= -1: continue
+            let call = global_calls[base + 1] as NodeId
+            if call == 0 or ast.file(call) as i32 != 0 or ast.get_start(call) < first or ast.get_start(call) >= end: continue
+            let start = global_calls[base + 3]
+            for ti in start..(start + global_calls[base + 4]):
+                let target = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
+                if target >= 0 and target < sig_names.len(): uses.push((call as i32, target))
+        uses
 
     fn script_helper_calls(body: i32, target: i32) -> bool:
         if body < 0 or target < 0: return false

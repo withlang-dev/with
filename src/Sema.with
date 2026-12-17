@@ -2515,6 +2515,9 @@ type Sema {
     session_place_bindings: HashMap[i32, i32, Minted],
     local_use_decl: HashMap[i32, i32, Minted],
     local_use_move: HashMap[i32, i32, Minted],
+    // Declaration, binding symbol and write site. A pattern may introduce
+    // several places at the same declaration.
+    local_write_sites: List[(i32, i32, i32)],
     unresolved_local_uses: List[i32],
     typed_binding_muts: HashMap[i32, i32, Minted],
     ephemeral_task_binding_nodes: HashMap[i32, i32, Minted],
@@ -4947,6 +4950,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_place_bindings: sema_new_map_i32_i32(),
         local_use_decl: sema_new_map_i32_i32(),
         local_use_move: sema_new_map_i32_i32(),
+        local_write_sites: [],
         unresolved_local_uses: [],
         typed_binding_muts,
         ephemeral_task_binding_nodes,
