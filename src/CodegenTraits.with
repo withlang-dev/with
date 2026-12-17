@@ -1117,7 +1117,7 @@ impl Codegen:
         if data == 0:
             return false
         let data_ty = wl_type_of(data)
-        let elems_gv = wl_add_global(llmod, data_ty, current_decl_module_link_name(intern.resolve(name_sym as Symbol)) ++ ".elems")
+        let elems_gv = wl_add_global(llmod, data_ty, module_binding_link_name(name_sym) ++ ".elems")
         wl_set_initializer(elems_gv, data)
         if data_ty != wl_array_type(elem_llvm, count):
             apply_min_type_alignment(elems_gv, elem_llvm)
@@ -1145,8 +1145,19 @@ impl Codegen:
             return
         wl_set_linkage(gv, 0)
 
+    fn module_binding_link_name(name_sym: i32) -> str:
+        let name = intern.resolve(name_sym as Symbol)
+        // Each c_import owns its constants (§18.2, displace_colliding_globals).
+        // FnAbi strips $in$ from module-qualified names. Qualify the owner
+        // first so a local declaration and two headers keep distinct storage.
+        if current_decl_index >= 0 and current_decl_index < sema.decl_is_c_import.len():
+            let origin = sema.decl_is_c_import[current_decl_index]
+            if origin != 0 and path_uses_module_link_names(current_decl_source_file):
+                return current_decl_module_link_name(f"__c_import_{origin}__" ++ name)
+        current_decl_module_link_name(name)
+
     mut fn declare_module_binding_global(name_sym: i32, global_ty: i64, is_mut: i32) -> i64:
-        let name_str = current_decl_module_link_name(intern.resolve(name_sym as Symbol))
+        let name_str = module_binding_link_name(name_sym)
         let existing = wl_get_named_global(llmod, name_str)
         let gv =
             if existing != 0:
@@ -1160,7 +1171,7 @@ impl Codegen:
         gv
 
     mut fn define_module_binding_global(name_sym: i32, global_ty: i64, init: i64, is_mut: i32) -> i64:
-        let name_str = current_decl_module_link_name(intern.resolve(name_sym as Symbol))
+        let name_str = module_binding_link_name(name_sym)
         let existing = wl_get_named_global(llmod, name_str)
         let init_ty = if init != 0: wl_type_of(init) else: global_ty
         let gv =
