@@ -2639,7 +2639,12 @@ impl Sema:
         if decl != 0 and type_decl_has_derive(decl, trait_sym): return true
         if select_trait_impl_for_type(t, trait_sym) != 0: return true
         if kind != TypeKind.TY_STRUCT or type_is_resource_tid(t) or type_has_drop_impl(t) or type_is_ephemeral_decl_tid(t): return false
-        if decl == 0 and not type_is_shape(t): return false
+        // Use the same declaration rule for a field as for the outer
+        // record. A distinct type has a synthetic storage field in Sema,
+        // but does not declare a record or grant an automatic codec.
+        if not type_is_shape(t):
+            if decl == 0 or ast.kind(decl as NodeId) != NodeKind.NK_TYPE_DECL: return false
+            if type_decl_sub_kind(ast.get_data2(decl as NodeId)) != TypeDeclKind.Struct: return false
         if visiting.contains(t): return false
         let children = sema_clone_i32_list(visiting)
         children.push(t)
@@ -3035,7 +3040,9 @@ impl Sema:
                 buf.push_generated(ct_generate_builder_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, soa_trait_sym):
                 buf.push_generated(ct_generate_soa_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            var automatic = json and decl_ci == 0 and not sema_tier_path_is_std_implementation(decl_path)
+            // §15.9 permissions depend on the declaration, including
+            // public records reached through a standard-library import.
+            var automatic = json and decl_ci == 0
             let tid = if automatic: type_decl_tids.get(decl as i32) ?? 0 else: 0
             if automatic and type_is_shape(tid):
                 let shape = resolve_alias(tid as TypeId) as i32
