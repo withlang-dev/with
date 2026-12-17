@@ -461,9 +461,53 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let (dbg_mid_res, eng_mid_res, ok_mid_res, mid_br, mid_err) = jupyter_dbg_resume_here(k.dbg, k.engine)
     k.dbg = dbg_mid_res
     k.engine = eng_mid_res
-    if not ok_mid_res or mid_br < 3:
+    if not ok_mid_res or mid_br < 3 or k.dbg.branch_result != "3":
+        let actual = k.dbg.branch_result ++ ""
         let _d = jupyter_kernel_close(k)
-        with_eprint(f"FAIL DBG-007 (-O{opt_level}): mid-function Resume Here failed (ok={ok_mid_res}, branch={mid_br}, err={mid_err})")
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): mid-function Resume Here failed (ok={ok_mid_res}, result={actual}, branch={mid_br}, err={mid_err})")
+        return false
+
+    // A branch ID alone does not prove that the remaining iterations and
+    // caller ran. Stop after the first iteration, change the caller's result
+    // slot and require the original loop and its caller to finish again.
+    let (eng_seed, state_seed) = session_engine_submit(k.engine, "var branch_starts: i64 = 0\nvar branch_total: i64 = 0", false)
+    k.engine = eng_seed
+    if not state_seed.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL DBG-007: branch state setup: " ++ state_seed.error_message)
+        return false
+    let code_branch = "fn branch_sum() -> i64:\n    branch_starts = branch_starts + 1\n    var total = 0\n    var j = 0\n    while j < 4:\n        total = total + j\n        j = j + 1\n    total\nbranch_total = branch_sum() + 10"
+    let _branch_sent = cli.send_multipart(jup_d2_make_req("sd2", "e_branch", "execute_request", "{\"code\":" ++ jup_json_quote(code_branch) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 2)
+    let (received, response, _) = cli.recv_multipart(2000)
+    let (_, branch_reply, _) = jupyter_decode_wire(response, key)
+    let (_, branch_status) = jup_obj_get_str(branch_reply.content, "status")
+    var stop_id: i64 = 0
+    for ev in &k.dbg.events:
+        if ev.call_depth == 1 and ev.line == 6:
+            for sn in &ev.slots:
+                if sn.name == "j" and sn.has_scalar and sn.scalar_i64 == 1: stop_id = ev.event_id
+    let (_, total_before, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    if not received or branch_status != "ok" or stop_id == 0 or not total_before.contains("branch_total: i64 = 16"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007: no live checkpoint, status={branch_status}, stop={stop_id}, value={total_before}, received={received}")
+        return false
+    let (reset_engine, reset_result) = session_engine_submit(k.engine, "branch_total = -1", false)
+    k.engine = reset_engine
+    if not reset_result.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL DBG-007: could not invalidate the previous result")
+        return false
+    let (dbg_branch, selected_branch, _) = jupyter_dbg_select_event(k.dbg, stop_id)
+    k.dbg = dbg_branch
+    let (dbg_restored, eng_restored, resumed, new_id, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    k.dbg = dbg_restored
+    k.engine = eng_restored
+    let (_, total_after, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    let (_, starts_after, _) = jupyter_inspect(k.engine, "branch_starts", 5, 0)
+    if not selected_branch or not resumed or new_id <= mid_br or not total_after.contains("branch_total: i64 = 16") or not starts_after.contains("branch_starts: i64 = 1"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): continuation state: {total_after}, {starts_after}, {why}")
         return false
 
     // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─

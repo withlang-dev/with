@@ -52,6 +52,8 @@ type JupSlotSnap {
 }
 
 type JupRecordedEvent {
+    dispatch: i32,
+    caller_line: i32,
     event_id: i64,
     parent_event_id: i64,
     branch_id: i64,
@@ -68,6 +70,7 @@ type JupRecordedEvent {
 }
 
 type JupyterDebugger {
+    branch_result: str,
     mirror_dir: str,
     is_started: bool,
     is_paused: bool,
@@ -101,6 +104,7 @@ fn jupyter_dbg_new(session_id: i64, max_events: i64) -> JupyterDebugger:
     let mdir = runtime_temp_dir().replace("\\", "/") ++ f"/with_jup_dbg_{session_id}"
     let _mk = runtime_mkdir_p(mdir)
     JupyterDebugger {
+        branch_result: "",
         mirror_dir: mdir,
         is_started: false,
         is_paused: false,
@@ -206,7 +210,10 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
         var sc_val: i64 = 0
         if slot.state == 1 and slot.storage_addr != 0:
             let ty = slot.type_str.trim()
-            if ty == "i64" or ty == "isize" or ty == "bool":
+            if ty == "bool":
+                has_sc = true
+                sc_val = unsafe { *(slot.storage_addr as *const u8) as i64 }
+            else if ty == "i64" or ty == "isize":
                 has_sc = true
                 sc_val = unsafe { *(slot.storage_addr as *const i64) }
             else if ty == "i32":
@@ -275,6 +282,8 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     let parent = dbg.live_event_id
     let bp_hit = jupyter_dbg_has_breakpoint(dbg, source_path, line)
     let ev = JupRecordedEvent {
+        dispatch: if call_depth == 1: g_sess_dbg_stack_fns[0] else: -1,
+        caller_line: if call_depth == 1: g_sess_dbg_caller_line else: 0,
         event_id: eid,
         parent_event_id: parent,
         branch_id: dbg.active_branch_id,
@@ -305,6 +314,8 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
             while ki < dbg.events.len():
                 let e = &dbg.events[ki]
                 kept.push(JupRecordedEvent {
+                    dispatch: e.dispatch,
+                    caller_line: e.caller_line,
                     event_id: e.event_id,
                     parent_event_id: e.parent_event_id,
                     branch_id: e.branch_id,
@@ -413,9 +424,8 @@ fn jupyter_dbg_go_live(mut dbg: JupyterDebugger) -> (JupyterDebugger, i64):
     (dbg, dbg.live_event_id)
 
 fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> (JupyterDebugger, SessionEngine, bool, i64, str):
-    // TT-013 / GATE-D-5: Resume Here forks a new live branch from selected_event_id,
-    // restores scalar session-frame slot values from the inert snapshot, and
-    // re-executes the selected statement on the new branch (allowing repeated effects!).
+    // Validate the frame, code identity and return position before changing
+    // the live branch. An unavailable checkpoint must stay inert.
     if dbg.selected_event_id <= 0:
         return (dbg, eng, false, 0, "BoundaryError: no selected stop to resume from")
     let idx = jup_dbg_find_event_idx(dbg, dbg.selected_event_id)
@@ -431,15 +441,59 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     let resume_depth = dbg.events[idx].call_depth
     let resume_eff = with_str_clone_ref(dbg.events[idx].effect_summary)
     let fork_parent = dbg.selected_event_id
+    let dispatch = dbg.events[idx].dispatch
+    var frame = SessionResumeFrame { dispatch, line: resume_line, names: [], numbers: [], text: [], entered: false, reached: false }
+    var exec_src = with_str_clone_ref(resume_stmt)
+    if resume_depth > 0:
+        if resume_depth != 1 or dispatch < 0:
+            return (dbg, eng, false, 0, "BoundaryError: missing caller continuation")
+        var found = false
+        for f in &eng.functions:
+            if not f.active or f.dispatch_id != dispatch or f.unit_id != resume_unit: continue
+            let pf = sess_parse_fn_header(f.raw_text, f.decl_line)
+            let points = sess_resume_points(pf)
+            for point in &points:
+                if point.line == resume_line: found = true
+                if point.local.len() == 0 or point.line >= resume_line: continue
+                var captured = false
+                for sn in &snap_slots:
+                    if sn.storage_addr != 0 or sn.name != point.local: continue
+                    if sn.state != 1 or (not sn.has_scalar and sn.type_str != "str"): break
+                    if sn.type_str == "str" and sn.str_val.len() >= 63: break
+                    frame.names.push(with_str_clone_ref(sn.name))
+                    frame.numbers.push(sn.scalar_i64)
+                    frame.text.push(with_str_clone_ref(sn.str_val))
+                    captured = true
+                    break
+                if not captured:
+                    return (dbg, eng, false, 0, "BoundaryError: missing local " ++ point.local)
+            exec_src = ""
+            for s in &eng.submissions:
+                if s.submission_id == resume_sub and s.unit_id == resume_unit and s.published_revision == resume_ver:
+                    exec_src = sess_resume_caller(s.source, dbg.events[idx].caller_line, f.name)
+                    break
+            break
+        if not found or exec_src.len() == 0:
+            return (dbg, eng, false, 0, f"BoundaryError: no retained continuation for unit {resume_unit}, dispatch {dispatch}, line {resume_line}")
+    if exec_src.trim().len() == 0 or exec_src.starts_with("line "):
+        return (dbg, eng, false, 0, "BoundaryError: checkpoint has no executable continuation")
+    for sn in &snap_slots:
+        if sn.storage_addr == 0: continue
+        let current = sess_find_active_slot(eng.slots, sn.name)
+        if current < 0 or eng.slots[current].generation != sn.generation or eng.slots[current].storage_addr != sn.storage_addr:
+            return (dbg, eng, false, 0, "ExpiredCheckpoint: unavailable slot generation for " ++ sn.name)
 
     // Restore scalar slot state into live SessionEngine storage (inert restore: zero user code!)
     for sn in &snap_slots:
         if sn.has_scalar and sn.storage_addr != 0:
             let ty = sn.type_str.trim()
-            if ty == "i64" or ty == "isize" or ty == "bool":
+            if ty == "bool":
+                unsafe { *(sn.storage_addr as *mut u8) = sn.scalar_i64 as u8 }
+            else if ty == "i64" or ty == "isize":
                 unsafe { *(sn.storage_addr as *mut i64) = sn.scalar_i64 }
             else if ty == "i32":
                 unsafe { *(sn.storage_addr as *mut i32) = sn.scalar_i64 as i32 }
+        if sn.storage_addr == 0 or not sn.has_scalar: continue
         var si: isize = 0
         while si < eng.slots.len():
             if eng.slots[si].active and eng.slots[si].name == sn.name:
@@ -454,38 +508,16 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     dbg.mode = "Live"
     dbg.is_paused = false
 
-    // Execute forward from the selected statement on the new branch!
-    // For mid-function stops (call_depth >= 1), synthesize a continuation block
-    // restoring the captured in-function locals and executing forward from the stop line.
-    var exec_src = with_str_clone_ref(resume_stmt)
-    if resume_depth >= 1 and (exec_src.trim().len() == 0 or exec_src.starts_with("line ")):
-        var cont_src = ""
-        for sn in &snap_slots:
-            if sn.storage_addr == 0 and sn.state == 1:
-                if sn.has_scalar and sn.type_str == "bool":
-                    let bv = if sn.scalar_i64 != 0: "true" else: "false"
-                    cont_src = cont_src ++ f"var {sn.name}: bool = {bv}\n"
-                else if sn.has_scalar:
-                    cont_src = cont_src ++ f"var {sn.name}: i64 = {sn.scalar_i64}\n"
-                else if sn.type_str == "str":
-                    cont_src = cont_src ++ f"var {sn.name}: str = " ++ jup_json_quote(sn.str_val) ++ "\n"
-        var src_line_stmt = ""
-        for se in &dbg.sources:
-            if se.mirror_path == resume_path or se.virtual_path == resume_path:
-                let slines = se.source_text.split("\n")
-                if resume_line >= 1 and (resume_line as isize) <= slines.len():
-                    src_line_stmt = slines[(resume_line - 1) as isize].trim()
-                break
-        if src_line_stmt.len() > 0 and not src_line_stmt.starts_with("while ") and not src_line_stmt.starts_with("for ") and not src_line_stmt.starts_with("fn "):
-            cont_src = cont_src ++ src_line_stmt ++ "\n"
-        else:
-            cont_src = cont_src ++ "let _ = 0\n"
-        exec_src = cont_src
     if exec_src.trim().len() > 0:
+        if resume_depth > 0: g_sess_resume_frame = (&raw mut frame) as i64
         let (eng2, res) = session_engine_submit(eng, exec_src, false)
+        g_sess_resume_frame = 0
         eng = eng2
         if not res.ok:
             return (dbg, eng, false, new_branch, res.error_message)
+        if resume_depth > 0 and not frame.reached:
+            return (dbg, eng, false, new_branch, "BoundaryError: compiled frame missed the requested instruction")
+        dbg.branch_result = with_str_clone_ref(res.exec_result)
         let post_snaps = jupyter_dbg_snapshot_slots(eng)
         let (dbg2, _neid) = jupyter_dbg_record_event(dbg, resume_sub, resume_unit, resume_ver, resume_path, resume_line, resume_stmt, resume_depth, resume_eff, post_snaps)
         dbg = dbg2

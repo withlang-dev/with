@@ -300,7 +300,7 @@ fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
             hit_bp = jupyter_dbg_has_breakpoint((*kptr).dbg, g_jup_dbg_active_path, stmt_line)
             // DBG-007 / GATE-D-5: automatically record every dynamic statement visit while debugger is active
             if (*kptr).dbg.is_started:
-                let snaps = jupyter_dbg_snapshot_slots((*kptr).engine)
+                let snaps = if g_session_debug_engine != 0: jupyter_dbg_snapshot_slots(*(g_session_debug_engine as *const SessionEngine)) else: jupyter_dbg_snapshot_slots((*kptr).engine)
                 let (dbg_rec, _reid) = jupyter_dbg_record_event((*kptr).dbg, (*kptr).engine.next_submission_id, 0, (*kptr).engine.revision, g_jup_dbg_active_path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
                 (*kptr).dbg = dbg_rec
     else:
@@ -653,6 +653,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                 if k.dbg.is_started:
                     let dbg_cb: extern "C" fn(i64, i64) -> Unit = jup_dbg_live_poll_cb
                     session_set_dbg_poll_hook(dbg_cb as i64, (&raw mut k) as i64)
+                let first_event = k.dbg.next_event_id
                 let (eng2, res) = session_engine_submit(k.engine, code, store_history)
                 session_set_dbg_poll_hook(0, 0)
                 session_set_stdin_hook(0, 0)
@@ -675,6 +676,14 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     if k.engine.submissions.len() > 0:
                         unit_id = k.engine.submissions[k.engine.submissions.len() - 1].unit_id
                     var (dbg_r, mpath) = jupyter_dbg_register_submission(k.dbg, res.submission_id, res.exec_count, unit_id, k.engine.revision, code)
+                    var event_index = dbg_r.events.len()
+                    while event_index > 0:
+                        event_index -= 1
+                        if dbg_r.events[event_index].event_id < first_event: break
+                        dbg_r.events[event_index].submission_id = res.submission_id
+                        dbg_r.events[event_index].unit_id = unit_id
+                        dbg_r.events[event_index].code_version = k.engine.revision
+                        dbg_r.events[event_index].source_path = with_str_clone_ref(mpath)
                     let snaps = jupyter_dbg_snapshot_slots(k.engine)
                     let (dbg_e, _eid) = jupyter_dbg_record_event(dbg_r, res.submission_id, unit_id, k.engine.revision, mpath, 1, code.trim(), 0, "", snaps)
                     k.dbg = dbg_e

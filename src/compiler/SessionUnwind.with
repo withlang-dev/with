@@ -1217,7 +1217,40 @@ fn session_is_interrupt_pending() -> bool:
     false
 
 // Live call-stack tracker for in-function statement checkpoints & stepIn/next/stepOut (DBG-004..006)
+// A frame image is owned by the debugger for a single synchronous transfer.
+// Generated functions read it only on the way to their recorded instruction.
+type SessionResumeFrame {
+    dispatch: i32,
+    line: i32,
+    names: List[str],
+    numbers: List[i64],
+    text: List[str],
+    entered: bool,
+    reached: bool,
+}
+
+var g_sess_resume_frame: i64 = 0
+
+fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
+    if g_sess_resume_frame == 0: return 0
+    unsafe:
+        let frame = g_sess_resume_frame as *mut SessionResumeFrame
+        if (*frame).dispatch != dispatch or (*frame).reached: return 0
+        if kind == 0:
+            if (*frame).entered: return 0
+            (*frame).entered = true
+            return (*frame).line as i64
+        var index: isize = 0
+        for saved_name in &(*frame).names:
+            if saved_name == name:
+                if kind == 3: return (&raw const (*frame).text[index]) as i64
+                return (*frame).numbers[index]
+            index += 1
+    session_orc_panic_ref_cb("missing checkpoint local", "<debugger>", 0)
+    0
+
 var g_sess_dbg_depth: i32 = 0
+var g_sess_dbg_caller_line: i32 = 0
 var g_sess_dbg_stack_fns: [64]i32 = [0; 64]
 var g_sess_dbg_stack_lines: [64]i32 = [0; 64]
 
@@ -1371,6 +1404,12 @@ fn session_dbg_local_str_val(idx: i32) -> str:
 
 fn session_rt_dbg_line_cb(line: i32):
     let d = g_sess_dbg_depth
+    if d == 0: g_sess_dbg_caller_line = line
+    if g_sess_resume_frame != 0 and d == 1:
+        unsafe:
+            let frame = g_sess_resume_frame as *mut SessionResumeFrame
+            if (*frame).entered and (*frame).dispatch == g_sess_dbg_stack_fns[0] and (*frame).line == line:
+                (*frame).reached = true
     if d > 0 and d <= 64:
         g_sess_dbg_stack_lines[d - 1] = line
     if g_sess_dbg_poll_fn != 0:
@@ -1860,7 +1899,9 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_fiber_wait_cancelled: extern "C" fn() -> i32 = with_fiber_wait_cancelled
     let import_with_fiber_live_fibers: extern "C" fn() -> i32 = with_fiber_live_fibers
     let import_with_vec_is_unique: extern "C" fn(*mut u8, i64) -> i64 = with_vec_is_unique
+    let restore: extern "C" fn(i32, &str, i32) -> i64 = session_rt_resume_value
     let bindings = [
+        SessionRuntimeBinding { name: "__with_sess_resume_value", addr: restore as i64, ret: n, params: [i, p, i] },
         SessionRuntimeBinding { name: "with_alloc_zeroed", addr: import_with_alloc_zeroed as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_alloc_origin", addr: import_with_alloc_origin as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_realloc", addr: import_with_realloc as i64, ret: p, params: [p, n, n] },

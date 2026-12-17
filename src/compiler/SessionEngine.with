@@ -1217,6 +1217,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     unit_src = unit_src ++ "extern fn __with_sess_dispatch_bind(dispatch_id: i64, addr: u64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_line(line: i32)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_enter(fn_id: i32, line: i32)\n"
+    unit_src = unit_src ++ "extern fn __with_sess_resume_value(dispatch: i32, name: &str, kind: i32) -> i64\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_leave()\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
@@ -1433,12 +1434,15 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // their addresses in a two-step materialize-then-run when parsed.fns.len() > 0!
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
+    let previous_engine = g_session_debug_engine
+    g_session_debug_engine = (&raw mut eng) as i64
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         eng.orc, eng.self_exe, eng.work_dir, cell_name, unit_src,
         eng.opt_level, ctx_addr, cookie,
         cand_fn_impl_syms, cand_fn_dispatch_ids,
         extra_objs, extra_c_exps, comp, "", [], [], [], 0, 0
     )
+    g_session_debug_engine = previous_engine
     eng.orc = mat.session
     eng.state = SESSION_STATE_READY
 
@@ -1681,6 +1685,113 @@ fn sess_emit_dispatch_trampoline(name: &str, params_sig: &str, param_names: &Lis
     out = out ++ f"        __f({call_args})\n"
     out
 
+// Compile a second entry path into the same function. A stop addresses a
+// statement in the parsed block. On transfer we restore the bindings in
+// scope and take the enclosing loop's body edge once, before testing its
+// condition again. Unsupported control flow has no continuation.
+var g_session_debug_engine: i64 = 0
+
+type SessionResumePoint {
+    line: i32,
+    end_line: i32,
+    kind: i32,
+    local: str,
+    value_start: isize,
+    value_end: isize,
+    terminal: bool,
+}
+
+fn sess_resume_block(pool: &AstPool, block: NodeId, src: &str, base: i32, nested: bool) -> List[SessionResumePoint]:
+    let out = List[SessionResumePoint].new()
+    if pool.kind(block) != NodeKind.NK_BLOCK: return []
+    let count = pool.get_data1(block)
+    let start = pool.get_data0(block)
+    let result = pool.get_data2(block)
+    for index in 0..(count + 1):
+        if index == count and result == 0: break
+        let stmt = (if index == count: result else: pool.get_extra(start + index)) as NodeId
+        let pos = pool.get_start(stmt)
+        let line = base + sess_line_of_offset(src, pos) - 1
+        if out.len() > 0 and out[out.len() - 1].line >= line: return []
+        let k = pool.kind(stmt)
+        let terminal = not nested and index == count
+        if k == NodeKind.NK_WHILE:
+            let body = sess_resume_block(pool, pool.get_data1(stmt) as NodeId, src, base, true)
+            if body.len() == 0: return []
+            let end_line = body[body.len() - 1].end_line
+            let cond = pool.get_data0(stmt) as NodeId
+            out.push(SessionResumePoint { line, end_line, kind: k, local: "", value_start: pool.get_start(cond), value_end: pool.get_end(cond), terminal })
+            for child in body: out.push(child)
+            continue
+        if k == NodeKind.NK_LET_BINDING:
+            if nested or pool.get_data1(stmt) == 0: return []
+            let value = pool.get_data1(stmt) as NodeId
+            let vk = pool.kind(value)
+            if vk != NodeKind.NK_INT_LIT and vk != NodeKind.NK_BOOL_LIT and vk != NodeKind.NK_STRING_LIT: return []
+            let decl = src.slice(pos, pool.get_start(value))
+            let rest = decl.slice(4, decl.len()).trim()
+            let eq = rest.find("=")
+            if eq <= 0: return []
+            let name = rest.slice(0, eq).trim()
+            if name == "_" or name.contains(":"): return []
+            for prior in &out:
+                if prior.local == name: return []
+            out.push(SessionResumePoint { line, end_line: line, kind: vk, local: name.to_owned(), value_start: pool.get_start(value), value_end: pool.get_end(value), terminal })
+            continue
+        if k != NodeKind.NK_ASSIGN and k != NodeKind.NK_CALL and k != NodeKind.NK_IDENT and k != NodeKind.NK_BINARY and k != NodeKind.NK_RETURN: return []
+        if sess_line_of_offset(src, pool.get_end(stmt)) + base - 1 != line: return []
+        out.push(SessionResumePoint { line, end_line: line, kind: k, local: "", value_start: 0, value_end: 0, terminal })
+    out
+
+fn sess_resume_points(pf: &ParsedTopFn) -> List[SessionResumePoint]:
+    if pf.is_async or pf.param_names.len() != 0 or pf.ret_type.len() == 0: return []
+    let intern = InternPool.init()
+    let lexer = Lexer.init(pf.raw_text, 0)
+    let tokens = lexer.tokenize()
+    if not tokens.tags.contains(TokenKind.TK_KW_WHILE): return []
+    var parser = Parser.init(tokens, pf.raw_text, 0, intern, DiagnosticList.init())
+    let pool = parser.parse_module()
+    let diagnostics = parser.take_diags()
+    if diagnostics.has_errors() or pool.decl_count() != 1: return []
+    let decl = pool.get_decl(0)
+    if pool.kind(decl) != NodeKind.NK_FN_DECL: return []
+    sess_resume_block(pool, pool.get_data1(decl) as NodeId, pf.raw_text, pf.line, false)
+
+// A direct zero-argument call in the leftmost operand has no already
+// evaluated arguments or surrounding effects to replay. Keep the caller's
+// return expression, assignment and subsequent statements intact.
+fn sess_resume_caller(source: &str, line: i32, name: &str) -> str:
+    let parsed = sess_parse_submission(source)
+    if not parsed.ok: return ""
+    var found = false
+    var tail = ""
+    for (index, statement) in parsed.stmts.enumerate():
+        if parsed.stmt_lines[index] == line:
+            let lexer = Lexer.init(statement, 0)
+            let tokens = lexer.tokenize()
+            let intern = InternPool.init()
+            var parser = Parser.init(tokens, statement, 0, intern, DiagnosticList.init())
+            parser.enable_statement_main_mode()
+            let pool = parser.parse_module()
+            if pool.decl_count() != 1: return ""
+            let decl = pool.get_decl(0)
+            if pool.kind(decl) != NodeKind.NK_FN_DECL: return ""
+            let block = pool.get_data1(decl) as NodeId
+            if pool.kind(block) != NodeKind.NK_BLOCK: return ""
+            var node = pool.get_data2(block) as NodeId
+            if pool.get_data1(block) > 0: node = pool.get_extra(pool.get_data0(block)) as NodeId
+            if pool.kind(node) == NodeKind.NK_ASSIGN:
+                if pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return ""
+                node = pool.get_data1(node) as NodeId
+            while pool.kind(node) == NodeKind.NK_BINARY: node = pool.get_data1(node) as NodeId
+            if pool.kind(node) != NodeKind.NK_CALL or pool.get_data2(node) != 0: return ""
+            let callee = pool.get_data0(node) as NodeId
+            if pool.kind(callee) != NodeKind.NK_IDENT: return ""
+            if statement.slice(pool.get_start(callee), pool.get_end(callee)) != name: return ""
+            found = true
+        if found: tail = tail ++ statement ++ "\n"
+    tail
+
 fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32) -> str:
     let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
     // D173 / §29.15: a function's parameters AND local bindings shadow session-frame locals!
@@ -1741,6 +1852,7 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                     dbg_loc_kinds.push(4)
                     dbg_loc_indents.push(0)
     // Rewrite body lines to read/write non-shadowed persistent session-frame slots
+    let resume_points = sess_resume_points(pf)
     var rewritten_body = ""
     var bi: isize = 0
     var in_block_body = false
@@ -1753,6 +1865,8 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                 if in_block_body:
                     rewritten_body = rewritten_body ++ f"    unsafe {{ __with_sess_dbg_enter({fn_did}, {pf.line}) }}\n"
                     rewritten_body = rewritten_body ++ "    defer:\n        unsafe { __with_sess_dbg_leave() }\n"
+                    if resume_points.len() > 0:
+                        rewritten_body = rewritten_body ++ f"    var __with_pc = unsafe {{ __with_sess_resume_value({fn_did}, \"\", 0) }}\n"
             else if tr.starts_with(":"):
                 let inline_e = tr.slice(1, tr.len()).trim()
                 rewritten_body = rewritten_body ++ ": " ++ sess_rewrite_stmt_line(inline_e, visible_slots) ++ "\n"
@@ -1770,21 +1884,45 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                     let _pk = dbg_loc_kinds.pop()
                     let _pi = dbg_loc_indents.pop()
             let can_dbg_line = in_block_body and ctr.len() > 0 and not ctr.starts_with("//") and not ctr.starts_with("else") and not ctr.starts_with("}") and not ctr.starts_with(")") and not ctr.starts_with("]") and not ctr.contains("=>")
+            let stmt_line = pf.line + (bi as i32)
+            var at: isize = 0
+            while at < resume_points.len() and resume_points[at].line != stmt_line: at += 1
+            let planned = at < resume_points.len()
+            var hook_indent = indent ++ ""
+            if planned:
+                rewritten_body = rewritten_body ++ indent ++ f"if __with_pc == {stmt_line}: __with_pc = 0\n"
+                rewritten_body = rewritten_body ++ indent ++ "if __with_pc == 0:\n"
+                hook_indent = hook_indent ++ "    "
             if can_dbg_line:
                 var dli: isize = 0
                 for dln in &dbg_loc_names:
                     let dlk = dbg_loc_kinds[dli]
                     if dlk == 1 or dlk == 2:
                         let dval_expr = if dlk == 2: f"if {dln}: 1 else: 0" else: f"({dln}) as i64"
-                        rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_local_i64(\"{dln}\", {dlk}, {dval_expr}) }}\n"
+                        rewritten_body = rewritten_body ++ hook_indent ++ f"unsafe {{ __with_sess_dbg_local_i64(\"{dln}\", {dlk}, {dval_expr}) }}\n"
                     else if dlk == 3:
-                        rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_local_str(\"{dln}\", 3, {dln}) }}\n"
+                        rewritten_body = rewritten_body ++ hook_indent ++ f"unsafe {{ __with_sess_dbg_local_str(\"{dln}\", 3, {dln}) }}\n"
                     else if dlk == 4:
-                        rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_local_str(\"{dln}\", 4, \"<local (opaque)>\") }}\n"
+                        rewritten_body = rewritten_body ++ hook_indent ++ f"unsafe {{ __with_sess_dbg_local_str(\"{dln}\", 4, \"<local (opaque)>\") }}\n"
                     dli = dli + 1
-                let line_num = pf.line + (bi as i32)
-                rewritten_body = rewritten_body ++ indent ++ f"unsafe {{ __with_sess_dbg_line({line_num}) }}\n"
-            rewritten_body = rewritten_body ++ indent ++ sess_rewrite_stmt_line(content, visible_slots) ++ "\n"
+                rewritten_body = rewritten_body ++ hook_indent ++ f"unsafe {{ __with_sess_dbg_line({stmt_line}) }}\n"
+            if planned and resume_points[at].kind == NodeKind.NK_WHILE:
+                let point = &resume_points[at]
+                let condition = sess_rewrite_stmt_line(pf.raw_text.slice(point.value_start, point.value_end), visible_slots)
+                rewritten_body = rewritten_body ++ indent ++ f"while (__with_pc > {stmt_line} and __with_pc <= {point.end_line}) or (__with_pc == 0 and ({condition})):\n"
+            else if planned and resume_points[at].local.len() > 0:
+                let point = &resume_points[at]
+                let name = point.local
+                let eq = content.find("=")
+                let init = content.slice(eq + 1, content.len()).trim()
+                let read = f"__with_sess_resume_value({fn_did}, \"{name}\", "
+                let load = if point.kind == NodeKind.NK_STRING_LIT: "unsafe { *(" ++ read ++ "3) as *const str) ++ \"\" }"
+                    else if point.kind == NodeKind.NK_BOOL_LIT: "unsafe { " ++ read ++ "2) != 0 }"
+                    else: "unsafe { " ++ read ++ "1) }"
+                rewritten_body = rewritten_body ++ indent ++ content.slice(0, eq + 1) ++ " if __with_pc == 0: " ++ init ++ " else: " ++ load ++ "\n"
+            else:
+                let emit_indent = if planned and not resume_points[at].terminal: hook_indent else: indent
+                rewritten_body = rewritten_body ++ emit_indent ++ sess_rewrite_stmt_line(content, visible_slots) ++ "\n"
             // Record newly introduced typed AND unannotated local bindings for subsequent statements
             if in_block_body and (ctr.starts_with("let ") or ctr.starts_with("var ")):
                 let rest_v = ctr.slice(4, ctr.len()).trim()
