@@ -352,13 +352,13 @@ fn session_check_entry_bindings(m: &SessionProofManifest, manifest_text: &str, o
         if entry.proof_digest != expected: return "object digest mismatch for " ++ entry.entry_hex
     ""
 
-// The caller has compared both byte digests to the in-process producer.
-// A fresh cell emits a manifest only, with no separate .wi or fingerprint.
-fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, object: &str, dispatch: &List[str], root: &str, manifest_text: &str, object_sha: &str) -> str:
+// The caller supplies the identities of the live producer's outputs.
+// Ordinary cells do not publish a separate interface or fingerprint.
+fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, object: &str, dispatch: &List[str], root: &str, manifest_text: &str, object_sha: &str, interface_sha: &str = "", fingerprint: &str = "") -> str:
     if not m.valid: return m.error ++ ""
     if m.target != target or m.abi_sha != abi or m.object_name != object:
         return "cell manifest target, ABI or object identity mismatch"
-    if m.interface_sha.len() != 0 or m.fingerprint.len() != 0 or not session_verify_proof_sha(m, target, abi, object, "", ""):
+    if m.interface_sha != interface_sha or m.fingerprint != fingerprint or not session_verify_proof_sha(m, target, abi, object, interface_sha, fingerprint):
         return "cell session-proof-sha mismatch"
     let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
     let binding_error = session_check_entry_bindings(m, manifest_text, object_sha)
