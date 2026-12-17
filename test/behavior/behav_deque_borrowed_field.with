@@ -1,0 +1,32 @@
+//! expect-stdout: ok
+
+// Taking the address of an IndexGet view must preserve its fields.
+// Follow links in a bounded loop so a lost parent fails immediately.
+use std.collections.deque.Deque
+
+type Event {
+    id: i64,
+    parent: i64,
+    message: str,
+}
+
+type History {
+    events: Deque[Event],
+}
+
+fn previous(history: &History, selected: i64) -> i64:
+    var scan = selected
+    for hop in 0..3:
+        let event = &history.events[(scan - 1) as isize]
+        assert(event.id == scan)
+        if event.message == "stop": return event.id
+        scan = event.parent
+    0
+
+fn main:
+    var history = History { events: Deque[Event].new() }
+    history.events.push_back(Event { id: 1, parent: 0, message: "stop" })
+    history.events.push_back(Event { id: 2, parent: 1, message: "second" })
+    history.events.push_back(Event { id: 3, parent: 2, message: "third" })
+    assert(previous(history, 3) == 1)
+    print("ok")

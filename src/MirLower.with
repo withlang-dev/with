@@ -7573,8 +7573,11 @@ impl MirBuilder:
                 return p
             if is_runtime_pair_multi_index(node):
                 return lower_multi_index_read(node)
-            // A user IndexPlace subscript is its `get`'s value, not a place in
-            // the receiver (#2560): materialize the read into a temp.
+            // Materialize a user getter exactly once. A by-value getter's
+            // temporary is the place. A getter returning &T already supplies
+            // the address of the D27 element place, just like a built-in
+            // index. Borrowing the reference temporary would yield &&T
+            // where Sema typed &T, including for a raw address of the element.
             var ip_pl_base_ty = expr_type(ast.get_data0(node as NodeId))
             while ip_pl_base_ty > 0 and sema.get_type_kind(sema.resolve_alias(ip_pl_base_ty as TypeId)) == TypeKind.TY_REF:
                 ip_pl_base_ty = sema.get_type_d0(sema.resolve_alias(ip_pl_base_ty as TypeId))
@@ -7585,6 +7588,7 @@ impl MirBuilder:
                 let p = place_for_local(tmp)
                 assign_operand_to_place(p, op, ast.get_start(node as NodeId))
                 register_stmt_temp(tmp, ty)
+                if place_holds_reference(p): return new_deref_place(p)
                 return p
             return lower_index(node)
 
