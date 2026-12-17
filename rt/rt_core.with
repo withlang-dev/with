@@ -2725,6 +2725,13 @@ pub fn with_print_str(s: &str):
     if p as i64 != 0 and n > 0:
         write_all(1, p, n)
 
+// Keep the standalone display format for terminal programs. In a session,
+// the runtime binding delivers the bundle directly to the host.
+pub fn with_notebook_display(data: &str, valid: i32):
+    if valid == 0: with_panic_ref(data, "", 0)
+    with_print_str("\x1eWITH_DISPLAY_DATA:")
+    with_println_str(data)
+
 pub fn with_println_str(s: &str):
     let p = str_data(s)
     let n = str_length(s)

@@ -443,6 +443,22 @@ fn jupyter_notebook_split_cells(text: &str) -> List[str]:
         cells.push(cur)
     cells
 
+fn jup_emit_terminal_output(res: &SessionSubmitResult):
+    var out: isize = 0
+    var err: isize = 0
+    for item in &res.presentation.displays:
+        if out < item.stdout_bytes: with_write(res.output.slice(out, item.stdout_bytes))
+        if err < item.stderr_bytes: with_ewrite(res.stderr_output.slice(err, item.stderr_bytes))
+        out = item.stdout_bytes
+        err = item.stderr_bytes
+        with_println_str(jupyter_mime_plain_text(item.data))
+    if out < res.output.len(): with_write(res.output.slice(out, res.output.len()))
+    if err < res.stderr_output.len(): with_ewrite(res.stderr_output.slice(err, res.stderr_output.len()))
+    if res.presentation.truncated: with_eprint("cell presentation exceeded the output budget")
+    if not res.ok: return
+    if res.presentation.kind == 2: with_println_str(jupyter_mime_plain_text(res.exec_result))
+    else if res.presentation.kind == 1: with_println_str(res.exec_result)
+
 fn jupyter_notebook_cli_main(argc: i32) -> i32:
     if argc < 3:
         with_eprint("usage: with notebook <file.with>")
@@ -494,15 +510,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
             continue
         let (eng2, res) = session_submit_cell(eng, cell, true, true)
         eng = eng2
-        if res.stderr_output.len() > 0:
-            with_ewrite(res.stderr_output)
-        if res.output.len() > 0:
-            with_write(res.output)
-        if res.exec_result.len() > 0:
-            if res.exec_result.starts_with("\x1eMIME:"):
-                print(jupyter_mime_plain_text(res.exec_result.slice(6, res.exec_result.len())))
-            else:
-                print(res.exec_result)
+        jup_emit_terminal_output(res)
         if res.ok:
             let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, cell)
             if mp.len() == 0:

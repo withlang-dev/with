@@ -7434,16 +7434,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             jupyter_dbg_close(dbg)
             return 1
         jup_dbg_sync_sources(dbg, eng)
-        if res.stderr_output.len() > 0:
-            with_ewrite(res.stderr_output)
-        if res.output.len() > 0:
-            with_write(res.output)
-        if res.exec_result.len() > 0:
-            if res.exec_result.starts_with("\x1eMIME:"):
-                let mjson = res.exec_result.slice(6, res.exec_result.len())
-                with_println_str(jupyter_mime_plain_text(mjson))
-            else:
-                with_println_str(res.exec_result)
+        jup_emit_terminal_output(res)
         if not res.ok:
             if res.error_message.len() > 0:
                 with_eprint(res.error_message)

@@ -157,11 +157,14 @@ fn jup_output_batch(lim: &JupyterLimits) -> JupOutputBatch:
 
 impl JupOutputBatch:
     mut fn add(kind: &str, payload: &str):
-        if truncated or payload.len() == 0: return
+        if truncated or (payload.len() == 0 and kind != "execute_result"): return
         if payload.len() <= capacity - used:
             parts.push(JupOutputPart { kind: kind.to_owned(), payload: payload.to_owned() })
             used += payload.len()
             return
+        overflow(kind, payload)
+
+    mut fn overflow(kind: &str, payload: &str):
         let notice = f"\n[output truncated at {capacity} bytes]\n"
         // Even a one-byte limit must say what was truncated. Use a
         // separate, bounded diagnostic slot only when the entire user
@@ -195,24 +198,28 @@ impl JupOutputBatch:
         truncated = true
 
     mut fn stdout(text: &str):
-        let marker = "\x1eWITH_DISPLAY_DATA:"
-        if not text.contains(marker):
-            add("stdout", text)
-            return
-        var cursor: isize = 0
-        var start: isize = 0
-        for line in text.split("\n"):
-            let after = cursor + line.len()
-            let next = if after < text.len(): after + 1 else: after
-            if line.starts_with(marker):
-                let bundle = line.slice(marker.len(), line.len())
-                if jup_parse_json_obj(bundle).ok:
-                    if start < cursor: add("stdout", text.slice(start, cursor))
-                    add("display_data", bundle)
-                    start = next
-            if truncated: return
-            cursor = next
-        if start < text.len(): add("stdout", text.slice(start, text.len()))
+        add("stdout", text)
+
+    mut fn capture(mut k: JupyterKernel, res: &SessionSubmitResult):
+        var out: isize = 0
+        var err: isize = 0
+        for item in &res.presentation.displays:
+            if out < item.stdout_bytes:
+                stdout(jup_decode_capture(k.stdout_dec, res.output.slice(out, item.stdout_bytes)))
+            if err < item.stderr_bytes:
+                add("stderr", jup_decode_capture(k.stderr_dec, res.stderr_output.slice(err, item.stderr_bytes)))
+            out = item.stdout_bytes
+            err = item.stderr_bytes
+            add("display_data", item.data)
+        if out < res.output.len():
+            stdout(jup_decode_capture(k.stdout_dec, res.output.slice(out, res.output.len())))
+        if err < res.stderr_output.len():
+            add("stderr", jup_decode_capture(k.stderr_dec, res.stderr_output.slice(err, res.stderr_output.len())))
+        if truncated: return
+        if res.presentation.truncated:
+            overflow("display_data", "")
+        else if res.ok and res.presentation.kind != 0:
+            add(if res.presentation.kind == 2: "mime_result" else: "execute_result", res.exec_result)
 
 fn jup_decode_capture(mut decoder: Utf8StreamDecoder, raw: &str) -> str:
     let text = decoder.push_bytes(jzmtp_bytes_from_str(raw))
@@ -225,9 +232,9 @@ fn jup_publish_batch(mut k: JupyterKernel, parent: &str, batch: &JupOutputBatch,
         if part.kind == "display_data":
             msg = "display_data"
             body = "{\"data\":" ++ part.payload ++ ",\"metadata\":{}}"
-        else if part.kind == "execute_result":
+        else if part.kind == "execute_result" or part.kind == "mime_result":
             msg = "execute_result"
-            let data = if part.payload.starts_with("\x1eMIME:"): part.payload.slice(6, part.payload.len())
+            let data = if part.kind == "mime_result": part.payload
                 else: "{\"text/plain\":" ++ jup_json_quote(part.payload) ++ "}"
             body = f"{{\"execution_count\":{count},\"data\":" ++ data ++ ",\"metadata\":{}}"
         else:
@@ -724,6 +731,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 k.stdin_expected = allow_stdin
                 k.engine.submission_limit = k.jlim.history_entries
                 k.engine.submission_bytes_limit = k.jlim.history_bytes
+                k.engine.presentation_limit = k.jlim.output_bytes
 
                 // SEM-002 / SEM-003: interactive %command dispatch
                 let cmd = jupyter_parse_command(code)
@@ -873,7 +881,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 k.engine = eng2
                 if store_history:
                     let answer = if not res.ok: res.error_message
-                        else if res.exec_result.starts_with("\x1eMIME:"): jupyter_mime_plain_text(res.exec_result.slice(6, res.exec_result.len()))
+                        else if res.presentation.kind == 2: jupyter_mime_plain_text(res.exec_result)
                         else: res.exec_result
                     k.history.append(res.exec_count, code, answer, k.jlim)
                 if k.engine.state != SESSION_STATE_POISONED:
@@ -926,9 +934,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
 
                 if not silent:
                     var batch = jup_output_batch(k.jlim)
-                    if res.output.len() > 0: batch.stdout(jup_decode_capture(k.stdout_dec, res.output))
-                    if res.stderr_output.len() > 0: batch.add("stderr", jup_decode_capture(k.stderr_dec, res.stderr_output))
-                    if res.ok: batch.add("execute_result", res.exec_result)
+                    batch.capture(k, res)
                     jup_publish_batch(k, parent_str, batch, res.exec_count)
 
                 if res.ok:

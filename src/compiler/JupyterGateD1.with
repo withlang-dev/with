@@ -102,6 +102,48 @@ fn jup_gate_active_limits(mut k: JupyterKernel, mut cli: JZmtpConn, key: &str) -
         print(f"PASS GATE-D-6: recovered from {detail}")
     true
 
+// A line that looks like a result or display still belongs to stdout.
+// Check the signed frames in order, including an empty expression result.
+fn jup_gate_presentations(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str):
+    let ordinary = "\x1eWITH_EXEC_RESULT:42\n\x1eWITH_DISPLAY_DATA:{\"text/plain\":\"stdout\"}\n"
+    for (index, text) in ["one\ntwo\nthree", "", "\x1eMIME:ordinary"].enumerate():
+        let id = f"output-{index}"
+        let literal = if index == 2: "\"\\x1eMIME:ordinary\"" else: jup_json_quote(text)
+        let code = "print(\"\\x1eWITH_EXEC_RESULT:42\")\nprint(\"\\x1eWITH_DISPLAY_DATA:{\\\"text/plain\\\":\\\"stdout\\\"}\")\ndisplay(\"actual\")\nprint(\"after\")\n" ++ literal
+        let request = "{\"code\":" ++ jup_json_quote(code) ++ "}"
+        cli.send_multipart(jup_d1_make_req("sd1", id, "execute_request", request, key))
+        jup_d1_step(k, 3)
+        let (received, packets, _) = cli.recv_multipart(2000)
+        let (decoded, reply, _) = jupyter_decode_wire(packets, key)
+        assert(received and decoded and jup_obj_get_str(reply.content, "status").1 == "ok", jzmtp_str_from_bytes(reply.content_raw))
+        let order = ["stream", "display_data", "stream", "execute_result"]
+        let expected = [ordinary, "actual", "after\n", text]
+        var pos: isize = 0
+        var idle = false
+        for _ in 0..48:
+            let (available, frames, _) = sub_io.recv_multipart(2000)
+            assert(available)
+            let (valid, event, _) = jupyter_decode_wire(frames, key)
+            assert(valid)
+            if jup_obj_get_str(event.parent_header, "msg_id").1 != id: continue
+            let kind = event.header.msg_type
+            if kind == "execute_input": continue
+            if kind == "status":
+                if jup_obj_get_str(event.content, "execution_state").1 != "idle": continue
+                idle = true
+                break
+            let content = jzmtp_str_from_bytes(event.content_raw)
+            assert(pos < order.len() and order[pos] == kind, content)
+            if kind == "stream":
+                assert(jup_obj_get_str(event.content, "name").1 == "stdout" and jup_obj_get_str(event.content, "text").1 == expected[pos], content)
+            else:
+                let data = jup_parse_json_obj(jup_obj_get_raw_obj(event.content, "data").1)
+                let (has_plain, plain) = jup_obj_get_str(data, "text/plain")
+                assert(data.ok and has_plain and plain == expected[pos], content)
+            pos += 1
+        assert(idle and pos == order.len())
+    print("PASS DSP-002/DSP-006: ordered displays, literal stdout and multiline, empty and prefix-like results")
+
 fn jupyter_gate_d1_cli_main() -> bool:
     // ── 1. GATE-D-6: RUN-010 defaults, overrides, zero, duplicate, unknown ───
     let def_lim = jupyter_default_limits()
@@ -469,10 +511,14 @@ fn jupyter_gate_d1_cli_main() -> bool:
         return false
     let (shown, show_result) = session_engine_submit(k.engine, "display(ticket)", true)
     k.engine = shown
-    if not show_result.ok or runtime_read_file(log_path) != "render\n" or show_result.exec_result.len() != 0 or not show_result.output.contains("A&lt;B") or not show_result.output.contains("text/plain"):
+    if not show_result.ok or runtime_read_file(log_path) != "render\n" or show_result.exec_result.len() != 0 or show_result.output.len() != 0 or
+        show_result.presentation.kind != 0 or show_result.presentation.displays.len() != 1 or not show_result.presentation.displays[0].data.contains("A&lt;B") or
+        not show_result.presentation.displays[0].data.contains("text/plain"):
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-D-6: explicit Present did not render once: " ++ show_result.error_message ++ show_result.output)
         return false
+
+    jup_gate_presentations(k, cli, sub_io, key)
 
     // GATE-D-2. Keep the explicit call and also panic inside an implicit
     // result renderer selected by Sema.

@@ -1732,6 +1732,68 @@ fn session_orc_read_all_bytes(out_vec: *mut u8) -> i32:
     with_read_all_bytes_stdin_out(out_vec)
 
 // Seed-compatible cross-platform stdio capture (RUN-008, GATE-C-5)
+// Standard streams are arbitrary bytes. A presentation records both
+// stream positions, so a display never consumes a line of user output.
+type SessionDisplay {
+    stdout_bytes: i64,
+    stderr_bytes: i64,
+    data: str,
+}
+
+type SessionPresentation {
+    displays: List[SessionDisplay],
+    kind: i32,
+    value: str,
+    issue: str,
+    available: i64,
+    truncated: bool,
+}
+
+fn session_presentation(bytes: i64 = 0) -> SessionPresentation:
+    SessionPresentation { displays: [], kind: 0, value: "", issue: "", available: bytes, truncated: false }
+
+var g_session_presentation: i64 = 0
+var g_session_present_lock: Atomic[i32]
+
+fn session_rt_display(json: &str, valid: i32):
+    if valid == 0:
+        if g_session_presentation != 0:
+            unsafe { (*(g_session_presentation as *mut SessionPresentation)).issue = with_str_clone_ref(json) }
+        session_orc_panic_ref_cb(json, "", 0)
+        return
+    if g_session_presentation == 0:
+        with_println_str(json)
+        return
+    let out = with_libc_lseek(1, 0, 1)
+    let err = with_libc_lseek(2, 0, 1)
+    while g_session_present_lock.swap(1, .Acquire) != 0: {}
+    defer: g_session_present_lock.store(0, .Release)
+    unsafe:
+        let p = g_session_presentation as *mut SessionPresentation
+        if out < 0 or err < 0:
+            (*p).issue = "cannot measure output at display"
+            return
+        if (*p).truncated: return
+        if json.len() > (*p).available:
+            (*p).truncated = true
+            return
+        (*p).available -= json.len()
+        (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: with_str_clone_ref(json) })
+
+fn session_rt_result(kind: i32, value: &str):
+    assert(g_session_presentation != 0, "no active submission for expression result")
+    unsafe:
+        let p = g_session_presentation as *mut SessionPresentation
+        if (*p).kind != 0 or (kind != 1 and kind != 2):
+            (*p).issue = "invalid expression result"
+            return
+        if (*p).truncated or value.len() > (*p).available:
+            (*p).truncated = true
+            return
+        (*p).kind = kind
+        (*p).value = with_str_clone_ref(value)
+        (*p).available -= value.len()
+
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
 var g_su_cap_saved_err: i64 = -1
@@ -2158,6 +2220,8 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_fiber_live_fibers: extern "C" fn() -> i32 = with_fiber_live_fibers
     let import_with_vec_is_unique: extern "C" fn(*mut u8, i64) -> i64 = with_vec_is_unique
     let restore: extern "C" fn(i32, &str, i32) -> i64 = session_rt_resume_value
+    let display: extern "C" fn(&str, i32) -> Unit = session_rt_display
+    let result: extern "C" fn(i32, &str) -> Unit = session_rt_result
     let storage: extern "C" fn(i64, i64, i64, i64) -> i64 = session_rt_alloc_slot_storage
     let put_text: extern "C" fn(i64, &str) -> Unit = session_rt_store_text
     let read_some: extern "C" fn(i32, *mut u8) -> i32 = session_orc_read_bytes
@@ -2172,6 +2236,8 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "__with_sess_slot_storage", addr: storage as i64, ret: n, params: [n, n, n, n] },
         SessionRuntimeBinding { name: "__with_sess_store_text", addr: put_text as i64, ret: v, params: [n, p] },
         SessionRuntimeBinding { name: "__with_sess_resume_value", addr: restore as i64, ret: n, params: [i, p, i] },
+        SessionRuntimeBinding { name: "with_notebook_display", addr: display as i64, ret: v, params: [p, i] },
+        SessionRuntimeBinding { name: "__with_sess_result", addr: result as i64, ret: v, params: [i, p] },
         SessionRuntimeBinding { name: "__with_sess_admit_task", addr: admit as i64, ret: v, params: [] },
         SessionRuntimeBinding { name: "with_alloc_zeroed", addr: import_with_alloc_zeroed as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_alloc_origin", addr: import_with_alloc_origin as i64, ret: p, params: [n, n] },

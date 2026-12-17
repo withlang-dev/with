@@ -186,6 +186,7 @@ type SessionSubmitResult {
     output: str,
     stderr_output: str,
     exec_result: str,
+    presentation: SessionPresentation,
 }
 
 type SessionSlotPin {
@@ -226,6 +227,7 @@ type SessionEngine {
     imports: List[SessionImportDecl],
     submissions: List[SessionSubmission],
     submission_limit: i64,
+    presentation_limit: i64,
     submission_bytes_limit: i64,
     submission_bytes: i64,
     last_unit_id: i64,
@@ -625,7 +627,7 @@ fn session_engine_closed(opt: i32) -> SessionEngine:
         next_fn_id: 1, next_type_id: 1,
         orc: orc_session_empty(opt, ORC_DEFAULT_JIT_BYTES_LIMIT), exec_ctx: session_exec_context_new(0, 1, 1),
         slots: [], functions: [], types: [], imports: [], submissions: [], next_callback_id: 1, pinned_callbacks: [], slot_pins: [], recording_pins: [],
-        submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
+        presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
     }
 
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> (SessionEngine, str):
@@ -667,7 +669,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         types: [],
         imports: [],
         submissions: [],
-        submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
+        presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
         next_callback_id: 1, pinned_callbacks: [],
         slot_pins: [],
         recording_pins: [],
@@ -1101,7 +1103,7 @@ fn sess_reject_change(mut eng: SessionEngine, sub: i64, source: &str, kind: &str
     let res = SessionSubmitResult {
         ok: false, submission_id: sub, exec_count: count, published_revision: eng.revision,
         error_kind: kind.to_owned(), error_message: msg,
-        stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+        stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
     }
     (eng, res)
 
@@ -1161,7 +1163,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             ok: false, submission_id: 0, exec_count: eng.execution_count,
             published_revision: eng.revision, error_kind: SESS_ERR_POISONED,
             error_message: "session is poisoned; restart kernel required",
-            stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+            stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
 
@@ -1182,7 +1184,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let res = SessionSubmitResult {
             ok: true, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_NONE,
-            error_message: "", stale_callers: [], caught_unwind: false, output: "session reset", stderr_output: "", exec_result: "",
+            error_message: "", stale_callers: [], caught_unwind: false, output: "session reset", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
     if trimmed.starts_with("%get"):
@@ -1198,7 +1200,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             ok: gr.0, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
             error_message: if gr.0: "" else: with_str_clone_ref(gr.1),
-            stale_callers: [], caught_unwind: false, output: gr.1, stderr_output: "", exec_result: "",
+            stale_callers: [], caught_unwind: false, output: gr.1, stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
 
@@ -1214,7 +1216,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let res = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
 
@@ -1235,7 +1237,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     let res = SessionSubmitResult {
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
                     }
                     return (eng, res)
             lj = lj + 1
@@ -1252,7 +1254,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let res = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-            error_message: provenance, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+            error_message: provenance, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
 
@@ -1267,7 +1269,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let failure = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, failure)
 
@@ -1289,7 +1291,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     let res = SessionSubmitResult {
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
                     }
                     return (eng, res)
             if old_s.is_mut and not pl.is_mut:
@@ -1304,7 +1306,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     let res = SessionSubmitResult {
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
                     }
                     return (eng, res)
     // 5. Type redefinition blocker analysis (DEC-03, DEF-005..007, GATE-B-8)
@@ -1323,7 +1325,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     let res = SessionSubmitResult {
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
                     }
                     return (eng, res)
 
@@ -1388,7 +1390,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let rejected = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, rejected)
 
@@ -1464,7 +1466,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let res = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
 
@@ -1485,6 +1487,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     unit_src = unit_src ++ "extern fn __with_sess_dbg_line(line: i32)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_enter(fn_id: i32, line: i32)\n"
     unit_src = unit_src ++ SESS_RESUME_DECL
+    unit_src ++= "extern fn __with_sess_result(kind: i32, value: &str)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_leave()\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
@@ -1652,7 +1655,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let failure = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, failure)
     // 7. Compile, verify D285 proof manifest, materialize in ORC, and execute under D285 unwind!
@@ -1684,6 +1687,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     for f in &eng.functions: g_sess_dispatch_called[f.dispatch_id] = 0
     for did in &cand_fn_dispatch_ids: g_sess_dispatch_called[did] = 0
     g_session_debug_engine = (&raw mut eng) as i64
+    var presentation = session_presentation(eng.presentation_limit)
+    let previous_output = g_session_presentation
+    g_session_presentation = (&raw mut presentation) as i64
     eng.orc.jit_bytes_denied = 0
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         eng.orc, eng.self_exe, products, eng.work_dir, cell_name, unit_src,
@@ -1692,6 +1698,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         comp, "", [], [], [], 0, 0
     )
     g_session_debug_engine = previous_engine
+    g_session_presentation = previous_output
     eng.orc = mat.session
     eng.state = SESSION_STATE_READY
 
@@ -1707,7 +1714,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let res = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
 
@@ -1841,21 +1848,24 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         return (eng, SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt, published_revision: eng.revision,
             error_kind: SESS_ERR_POISONED, error_message: "JIT reclamation failed: " ++ rec.2,
-            stale_callers, caught_unwind: mat.caught != 0, output: "", stderr_output: "", exec_result: "",
+            stale_callers, caught_unwind: mat.caught != 0, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         })
 
     session_compact_catalog(eng)
     let raw_cap_out = runtime_read_file(products ++ "/" ++ cell_name ++ ".stdout.cap")
     let raw_cap_err = runtime_read_file(products ++ "/" ++ cell_name ++ ".stderr.cap")
-    let (clean_out, exec_res_val) = sess_split_exec_result(raw_cap_out)
+    let displayed = presentation.value
+    presentation.value = ""
 
     // Classify runtime outcome
-    if mat.caught != 0:
-        let ek = if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
+    if mat.caught != 0 or presentation.issue.len() > 0:
+        let ek = if presentation.issue.len() > 0: "DisplayError"
+                 else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
                  else if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
                  else if eng.exec_ctx.interrupt_requested_epoch == eng.exec_ctx.epoch: SESS_ERR_INTERRUPTED
                  else: SESS_ERR_PANIC
-        let msg = if ek == SESS_ERR_RESOURCE_LIMIT: f"cell [{exec_cnt}]: " ++ session_meter_issue()
+        let msg = if ek == "DisplayError": f"cell [{exec_cnt}]: " ++ presentation.issue
+                  else if ek == SESS_ERR_RESOURCE_LIMIT: f"cell [{exec_cnt}]: " ++ session_meter_issue()
                   else if ek == SESS_ERR_STALE_VERSION: f"cell [{exec_cnt}]: stale compiled function invoked after type redefinition (DEF-006)"
                   else if ek == SESS_ERR_INTERRUPTED: f"cell [{exec_cnt}]: interrupted via cooperative checkpoint"
                   else: f"cell [{exec_cnt}]: runtime panic unwound cleanly; session ready"
@@ -1867,7 +1877,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let res = SessionSubmitResult {
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
-            error_message: msg, stale_callers, caught_unwind: true, output: clean_out, stderr_output: raw_cap_err, exec_result: exec_res_val,
+            error_message: msg, stale_callers, caught_unwind: mat.caught != 0, output: raw_cap_out, stderr_output: raw_cap_err, exec_result: "", presentation,
         }
         return (eng, res)
 
@@ -1879,7 +1889,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     let res = SessionSubmitResult {
         ok: true, submission_id: sub_id, exec_count: exec_cnt,
         published_revision: eng.revision, error_kind: SESS_ERR_NONE,
-        error_message: "", stale_callers, caught_unwind: false, output: clean_out, stderr_output: raw_cap_err, exec_result: exec_res_val,
+        error_message: "", stale_callers, caught_unwind: false, output: raw_cap_out, stderr_output: raw_cap_err, exec_result: displayed, presentation,
     }
     (eng, res)
 
@@ -2283,24 +2293,6 @@ fn sess_leading_ws_len(s: &str) -> i64:
     while i < s.len() and (s.byte_at(i) == 32 or s.byte_at(i) == 9):
         i = i + 1
     i
-
-fn sess_split_exec_result(raw_out: &str) -> (str, str):
-    if not raw_out.contains("\x1eWITH_EXEC_RESULT:"):
-        return (with_str_clone_ref(raw_out), "")
-    let lines = raw_out.split("\n")
-    var kept = ""
-    var res_val = ""
-    var i: isize = 0
-    while i < lines.len():
-        let ln = lines[i]
-        if ln.starts_with("\x1eWITH_EXEC_RESULT:"):
-            res_val = ln.slice(18, ln.len())
-        else:
-            if kept.len() > 0: kept = kept ++ "\n"
-            kept = kept ++ ln
-        i = i + 1
-    if kept == "\n": kept = ""
-    (kept, res_val)
 
 fn sess_emit_cell_stmt(st: &str, line: i32, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64) -> str:
     for (li, pl) in lets.enumerate():
@@ -2987,8 +2979,9 @@ fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, 
     // Case 1 (DSP-001/002): explicit `impl Present for T` -> route through `.present()` -> MimeBundle JSON
     if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Present", expr_ty):
         var out = f"    let __with_cell_val = {indented}\n"
-        out = out ++ "    let __with_cell_bundle = __with_cell_val.present()\n"
-        out = out ++ "    print(\"\\x1eWITH_EXEC_RESULT:\\x1eMIME:\" ++ mime_bundle_to_json(__with_cell_bundle))\n"
+        out ++= "    var __with_cell_bundle = __with_cell_val.present()\n"
+        out ++= "    let __json = checked_mime_bundle_json(__with_cell_bundle)\n"
+        out ++= "    unsafe { __with_sess_result(2, __json) }\n"
         return out
     // Case 2 (DSP-004): `List[Record]` automatic bounded 100-row HTML + plain-text table via record field reflection
     if expr_ty.starts_with("List[") and expr_ty.ends_with("]"):
@@ -3031,14 +3024,15 @@ fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, 
             out = out ++ "        __tbl_html = __tbl_html ++ f\"<p><em>Showing first {__tbl_shown} of {__tbl_total} rows (truncated).</em></p>\"\n"
             out = out ++ "    let __tbl_pj = \"\\\"\" ++ __tbl_plain.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\n\", \"\\\\n\") ++ \"\\\"\"\n"
             out = out ++ "    let __tbl_hj = \"\\\"\" ++ __tbl_html.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\n\", \"\\\\n\") ++ \"\\\"\"\n"
-            out = out ++ "    print(\"\\x1eWITH_EXEC_RESULT:\\x1eMIME:{\\\"text/plain\\\":\" ++ __tbl_pj ++ \",\\\"text/html\\\":\" ++ __tbl_hj ++ \"}\")\n"
+            out ++= "    let __json = \"{\\\"text/plain\\\":\" ++ __tbl_pj ++ \",\\\"text/html\\\":\" ++ __tbl_hj ++ \"}\"\n"
+            out ++= "    unsafe { __with_sess_result(2, __json) }\n"
             return out
     // Case 3 (DEC-11 / DSP-001): `Display` auto-fallback
     if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Display", expr_ty):
-        return f"    let __with_cell_val = {indented}\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __with_cell_val.to_str())\n"
+        return f"    let __with_cell_val = {indented}\n    let __text = __with_cell_val.to_str()\n    unsafe {{ __with_sess_result(1, __text) }}\n"
     // Case 4 (DEC-11 / DSP-001): `Debug` auto-fallback
     if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Debug", expr_ty):
-        return f"    let __with_cell_val = {indented}\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __with_cell_val.debug_str())\n"
+        return f"    let __with_cell_val = {indented}\n    let __text = __with_cell_val.debug_str()\n    unsafe {{ __with_sess_result(1, __text) }}\n"
     // Case 5 (DSP-001): Single session record without Present/Display/Debug -> field reflection fallback
     if expr_ty.len() > 0:
         let fields = sess_extract_record_fields(eng, parsed, expr_ty)
@@ -3052,10 +3046,10 @@ fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, 
                 out = out ++ f"    __rec_s = __rec_s ++ \"{fnm}: \" ++ f\"{{__with_cell_val.{fnm}}}\"\n"
                 fi = fi + 1
             out = out ++ "    __rec_s = __rec_s ++ \" }\"\n"
-            out = out ++ "    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __rec_s)\n"
+            out ++= "    unsafe { __with_sess_result(1, __rec_s) }\n"
             return out
     // Case 6: Default scalar / built-in Display formatting
-    f"    let __with_cell_val = {indented}\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ f\"{{__with_cell_val}}\")\n"
+    f"    let __with_cell_val = {indented}\n    let __text = f\"{{__with_cell_val}}\"\n    unsafe {{ __with_sess_result(1, __text) }}\n"
 
 // Query all initializers as one ordinary function body. The bodies of
 // existing typed callees are behind the same dispatch declarations as

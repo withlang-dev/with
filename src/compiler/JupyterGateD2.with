@@ -409,7 +409,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     // ── #4018 DSP-004 / DEC-11 / ASY-001: List[Record] HTML table, Display auto-fallback, and async .await ─
     let (eng_t1, res_t1) = session_engine_submit(k.engine, "type TableRow {\n    id: i64,\n    label: str,\n}\n[TableRow { id: 1, label: \"a<b\" }, TableRow { id: 2, label: \"c&d\" }]", true)
     k.engine = eng_t1
-    if not res_t1.ok or not res_t1.exec_result.starts_with("\x1eMIME:") or not res_t1.exec_result.contains("<table><thead><tr><th>id</th><th>label</th></tr></thead><tbody>") or not res_t1.exec_result.contains("a&lt;b") or not res_t1.exec_result.contains("c&amp;d"):
+    if not res_t1.ok or res_t1.presentation.kind != 2 or not res_t1.exec_result.contains("<table><thead><tr><th>id</th><th>label</th></tr></thead><tbody>") or not res_t1.exec_result.contains("a&lt;b") or not res_t1.exec_result.contains("c&amp;d"):
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4018 DSP-004 (-O{opt_level}): List[Record] HTML table reflection failed (ok={res_t1.ok}, res={res_t1.exec_result}, err={res_t1.error_message})")
         return false

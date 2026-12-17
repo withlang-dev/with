@@ -8,6 +8,7 @@ use std.collections
 use std.json
 use std.traits
 use std.string.StringBuilder
+use rt.rt_core
 
 pub type MimeBundle = HashMap[str, Json]
 
@@ -238,32 +239,28 @@ pub fn mime_bundle_to_json(bundle: &MimeBundle) -> str:
     sb.push_str("}")
     sb.to_str()
 
-/// Publish one `display_data` for `value` (DSP-001).
-/// Obtains the bundle exactly once, validates invariants, and emits a
-/// structured Jupyter display marker on stdout (routed by the kernel host
-/// into a `display_data` IOPub message).
-pub fn display[T: Present](value: &T):
-    var bundle = value.present()
+/// Validate once before crossing the presentation boundary. The error
+/// channel distinguishes a rejected bundle from a panic in user code.
+pub fn checked_mime_bundle_json(mut bundle: MimeBundle) -> str:
     let (ok, err) = validate_mime_bundle(bundle, "")
     if not ok:
+        with_notebook_display(err, 0)
         panic(err)
-    let j = mime_bundle_to_json(bundle)
-    print("\x1eWITH_DISPLAY_DATA:" ++ j)
+    mime_bundle_to_json(bundle)
+
+/// Publish one `display_data` for `value` (DSP-001).
+/// Obtain and validate one bundle. The session keeps its position
+/// relative to both output streams for the IOPub display_data message.
+pub fn display[T: Present](value: &T):
+    var bundle = value.present()
+    with_notebook_display(checked_mime_bundle_json(bundle), 1)
 
 /// Publish one `display_data` for a `Display` value when no explicit `Present` impl exists (DEC-11, DSP-001).
 pub fn display_from_display[T: Display](value: &T):
     var bundle = present_from_display(value)
-    let (ok, err) = validate_mime_bundle(bundle, "")
-    if not ok:
-        panic(err)
-    let j = mime_bundle_to_json(bundle)
-    print("\x1eWITH_DISPLAY_DATA:" ++ j)
+    with_notebook_display(checked_mime_bundle_json(bundle), 1)
 
 /// Publish one `display_data` for a `Debug` value when neither `Present` nor `Display` exists (DEC-11, DSP-001).
 pub fn display_from_debug[T: Debug](value: &T):
     var bundle = present_from_debug(value)
-    let (ok, err) = validate_mime_bundle(bundle, "")
-    if not ok:
-        panic(err)
-    let j = mime_bundle_to_json(bundle)
-    print("\x1eWITH_DISPLAY_DATA:" ++ j)
+    with_notebook_display(checked_mime_bundle_json(bundle), 1)
