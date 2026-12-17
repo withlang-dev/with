@@ -5725,6 +5725,13 @@ impl Codegen:
     fn fn_node_is_declared_only(fn_node: i32) -> bool:
         pool.fn_decl_body_is_interface(fn_node as NodeId) or (path_is_bundle_provided(current_decl_source_file) and not pool.state.generated_json_nodes.contains(fn_node))
 
+    // A codec generated here belongs here even when its record came
+    // from a bundle compiled without std.json. The interface carries
+    // the declaration and permissions. Every consuming unit can emit
+    // its own internal definition, just as for a carried source body.
+    fn fn_node_is_carried(fn_node: i32) -> bool:
+        module_object_mode != 0 and (pool.state.generated_json_nodes.contains(fn_node) or decl_path_is_bundle_carried(current_decl_source_file))
+
     fn fn_is_bundle_provided(sema_sym: i32) -> bool:
         let path_opt = sema.fn_decl_source_paths.get(sema_sym)
         if path_opt.is_none():
@@ -6026,13 +6033,13 @@ impl Codegen:
                     wl_set_value_name(function, promoted)
                 else:
                     wl_set_linkage(function, wl_internal_linkage())
-        else if decl_path_is_bundle_carried(current_decl_source_file) and not fn_node_is_declared_only(fn_node):
+        else if fn_node_is_carried(fn_node) and not fn_node_is_declared_only(fn_node):
             // A carried copy of a non-corpus function (decl_path_is_bundle_carried).
             // A carried declaration (the runtime's interface, D30 step 3) stays
             // external: its definition is the runtime's object. Keeping carried
             // copies internal lets GlobalDCE drop unreached ones in every unit.
             wl_set_linkage(function, wl_internal_linkage())
-            note_bundle_carried_path()
+            if decl_path_is_bundle_carried(current_decl_source_file): note_bundle_carried_path()
 
         // @[weak] — set weak linkage (LLVMWeakAnyLinkage = 5)
         // Must be checked before c_export which also sets linkage.
@@ -8137,7 +8144,8 @@ impl Codegen:
             let decl = pool.get_decl(i)
             let kind = pool.kind(decl)
             if kind == NodeKind.NK_FN_DECL:
-                if current_decl_is_imported_module_fn():
+                let carried = fn_node_is_carried(decl as i32)
+                if not carried and current_decl_is_imported_module_fn():
                     continue
                 let name_sym = sema.fn_decl_semantic_symbol_at(decl as i32, pool.get_data0(decl), i)
                 if name_sym == 0:
@@ -8148,7 +8156,7 @@ impl Codegen:
                     let tp_count = pool.fn_meta_tp_count(meta)
                     let is_generic_struct_method = is_method_on_generic_struct(name_sym) and sema.fn_node_is_generic_template(decl as i32, name_sym)
                     if tp_count == 0 and sema.generic_fn_node_for_symbol(name_sym) == 0 and not is_generic_struct_method:
-                        if unit_owns(name_sym) or (module_object_mode != 0 and decl_path_is_bundle_carried(current_decl_source_file)):
+                        if unit_owns(name_sym) or carried:
                             gen_function_dispatch_at(decl, i)
         gen_owned_specializations()
         gen_mir_only_functions()
