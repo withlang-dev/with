@@ -1,0 +1,4 @@
+use std.collections.deque.Deque
+
+pub type HistoryLine { text: str }
+pub type History { entries: Deque[HistoryLine], count: i64 }

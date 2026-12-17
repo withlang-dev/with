@@ -1,0 +1,10 @@
+//! expect-stdout: 72
+
+// A queue inside another module cannot gain a hidden liveness byte
+// when its private field types are invisible to this caller.
+use lib.history_field
+
+fn main:
+    let bytes = size_of[History]()
+    assert(bytes == comptime History.size() as i64)
+    print(bytes)

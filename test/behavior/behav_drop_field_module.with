@@ -1,0 +1,14 @@
+//! expect-stdout: 8 16
+
+// Layout is fixed in the declaring module. A client cannot see the
+// field declarations that decide whether zero storage can be live.
+use lib.private_liveness
+
+type AddressField { n: i64 }
+
+fn main:
+    let named = size_of[NamedGuard[i64]]()
+    let pair = size_of[TupleGuard[i64]]()
+    assert(named == comptime NamedGuard[i64].size() as i64)
+    assert(pair == comptime TupleGuard[i64].size() as i64)
+    print(f"{named} {pair}")

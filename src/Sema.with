@@ -11019,7 +11019,10 @@ impl Sema:
             // Every primitive is live at zero (a number) or droppable (str).
             if primitive_type_by_sym(sym) != 0:
                 return false
-            let named = lookup_named_type_visible(sym)
+            // The cached liveness byte is part of the declaring module's
+            // layout. Its fields can name private types or collide with
+            // unrelated declarations in the module asking for the size.
+            let named = resolve_type_expr_in_owner_module(node)
             if named == 0:
                 return false
             return type_zero_is_sentinel(named)
@@ -11053,7 +11056,7 @@ impl Sema:
             let prim = primitive_type_by_sym(sym)
             if prim != 0:
                 return get_type_kind(resolve_alias(prim as TypeId)) == TypeKind.TY_STR
-            let named = lookup_named_type_visible(sym)
+            let named = resolve_type_expr_in_owner_module(node)
             if named == 0:
                 return true
             return type_needs_drop(named) != 0
