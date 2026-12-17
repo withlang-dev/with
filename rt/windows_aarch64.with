@@ -611,7 +611,18 @@ fn win_utf8_argv(argc_out: *mut i32) -> *const *const u8:
 
 // main's narrow arguments are replaced by the UTF-8 ones; failing to read
 // them is fatal, as in the CRT's own startup (see windows_x86_64.with).
+// A hosted test image receives UTF-8 arguments from the test driver.
+var rt_hosted_utf8_args = false
+
+pub fn with_runtime_hosted_utf8_args():
+    rt_hosted_utf8_args = true
+
 pub fn rt_store_args(argc_val: i32, argv_val: *const *const u8) -> Unit:
+    if rt_hosted_utf8_args:
+        rt_hosted_utf8_args = false
+        rt_argc = argc_val
+        rt_argv_raw = argv_val as i64
+        return
     var argc: i32 = 0
     let argv = win_utf8_argv(&raw mut argc)
     if argv as i64 == 0:
