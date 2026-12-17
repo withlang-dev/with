@@ -872,6 +872,7 @@ type Sema {
     script_slot_muts: HashMap[i32, i32, Minted],
     script_slot_syms: List[i32],
     script_capture_records: List[i32],
+    script_capture_writes: List[(i32, i32)],
     script_nonescaping_helpers: HashMap[i32, i32, Minted],
     script_fn_value_uses: List[i32],
     script_async_blocks: List[i32],
@@ -2498,6 +2499,13 @@ type Sema {
     // parameter is `Option[&U]`, so its payload is borrowed, not moved.
     facade_userdata_ctor: i32,
     typed_binding_names: HashMap[i32, i32, Minted],
+    // A session reuses these decisions when lowering a persistent frame.
+    // The use and its declaration identify the binding across shadowing.
+    record_local_uses: bool,
+    session_prior_end: i32,
+    session_storage_sites: List[i32],
+    local_use_decl: HashMap[i32, i32, Minted],
+    local_use_move: HashMap[i32, i32, Minted],
     typed_binding_muts: HashMap[i32, i32, Minted],
     ephemeral_task_binding_nodes: HashMap[i32, i32, Minted],
     // Whole-var assignment target being re-checked: a moved binding is a
@@ -4123,6 +4131,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         script_slot_muts: sema_new_map_i32_i32(),
         script_slot_syms: [],
         script_capture_records: [],
+        script_capture_writes: [],
         script_nonescaping_helpers: sema_new_map_i32_i32(),
         script_fn_value_uses: [],
         script_async_blocks: [],
@@ -4913,6 +4922,11 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         allow_retired_regex_u: 0,
         facade_userdata_ctor: 0,
         typed_binding_names,
+        record_local_uses: false,
+        session_prior_end: 0,
+        session_storage_sites: [],
+        local_use_decl: sema_new_map_i32_i32(),
+        local_use_move: sema_new_map_i32_i32(),
         typed_binding_muts,
         ephemeral_task_binding_nodes,
         assign_target_revive_sym: 0,
@@ -9539,6 +9553,17 @@ impl Sema:
         shadowed_global_indices.push(global_idx)
         scope_insert_at(sym, tid, is_mut)
 
+    // D286. Only an actual publication site can replace a local from
+    // the preceding frame. A declaration from this cell, a nested let
+    // or a binding in an imported file still follows ordinary §29.8.
+    fn session_storage_binding(node: i32) -> bool:
+        session_prior_end > 0 and local_file_id as i32 == 0 and node > 0 and ast.kind(node as NodeId) == NodeKind.NK_LET_BINDING and session_storage_sites.contains(ast.get_start(node as NodeId))
+
+    fn session_replaces_local(sym: i32, node: i32) -> bool:
+        if not session_storage_binding(node) or ast.get_start(node as NodeId) < session_prior_end: return false
+        let previous = binding_decl_node(sym)
+        session_storage_binding(previous) and ast.get_start(previous as NodeId) < session_prior_end
+
     mut fn scope_put_consuming_rebind_at(sym: i32, tid: i32, is_mut: i32, node: i32) -> i32:
         if is_discard_binding_symbol(sym):
             return 1
@@ -9567,7 +9592,7 @@ impl Sema:
             if params_depth < 0 and start == current_fn_bind_start: params_depth = at
             at += 1
         let rebinds_param = depth >= 2 and params_depth == depth - 2 and idx >= current_fn_bind_start and idx < current_start
-        if (idx < current_start and not rebinds_param) or bind_states[idx] != VarState.MOVED:
+        if (idx < current_start and not rebinds_param) or (bind_states[idx] != VarState.MOVED and not session_replaces_local(sym, node)):
             let name = with_str_clone_ref(pool_resolve(sym))
             emit_error("shadowing is not allowed for '" ++ name ++ "'" ++ shadowed_binding_origin_note(sym, if existing.is_some(): existing.unwrap() else: -1), node)
             return 0
@@ -9984,6 +10009,10 @@ impl Sema:
                 emit_error("a helper does not own the script binding `" ++ pool_resolve(sym) ++ "`: it observes or mutates it, never consumes it; clone it, or move it inside main (§29.15, D184)", site)
                 return
             if state == VarState.MOVED:
+                if record_local_uses and move_site_node > 0:
+                    let site = move_site_node as NodeId
+                    let use_id = if ast.kind(site) == NodeKind.NK_MOVE_ARG: ast.get_data0(site) else: move_site_node
+                    local_use_move.insert(use_id, move_site_node)
                 check_live_views_for_origin(sym, move_site_node)
                 clear_moved_fields_for_binding(sym)
                 if opt.unwrap() < local_scope_base():

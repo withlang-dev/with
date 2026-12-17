@@ -78,6 +78,8 @@ type SessionSlot {
     type_version: i64,
     is_mut: bool,
     is_copy: bool,
+    callable: bool,
+    retains_code: bool,
     needs_drop: bool,
     is_view: bool,
     is_task: bool,
@@ -185,6 +187,11 @@ type SessionSubmitResult {
     exec_result: str,
 }
 
+type SessionSlotPin {
+    slot: i64,
+    unit: i64,
+}
+
 type SessionEngine {
     session_id: i64,
     self_exe: str,
@@ -195,9 +202,7 @@ type SessionEngine {
     revision: i64,
     next_submission_id: i64,
     execution_count: i64,
-    next_slot_id: i64,
     next_fn_id: i64,
-    next_dispatch_id: i64,
     next_type_id: i64,
     orc: OrcSession,
     exec_ctx: SessionExecContext,
@@ -207,6 +212,7 @@ type SessionEngine {
     imports: List[SessionImportDecl],
     submissions: List[SessionSubmission],
     pinned_callbacks: List[str],
+    slot_pins: List[SessionSlotPin],
 }
 
 // ── String / type classification helpers ─────────────────────────────────────
@@ -214,7 +220,7 @@ type SessionEngine {
 fn sess_is_ident_char(b: i32) -> bool:
     (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
 
-fn sess_type_is_copy(ty: &str) -> bool:
+fn sess_native_scalar(ty: &str) -> bool:
     let t = ty.trim()
     t == "i8" or t == "i16" or t == "i32" or t == "i64" or t == "isize" or
     t == "u8" or t == "u16" or t == "u32" or t == "u64" or t == "usize" or
@@ -223,6 +229,8 @@ fn sess_type_is_copy(ty: &str) -> bool:
 type SessionBindingFact {
     spelling: str,
     copy: bool,
+    callable: bool,
+    retains_code: bool,
     needs_drop: bool,
 }
 
@@ -559,11 +567,29 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
         let ln = chunk_lines[ci]
         ci = ci + 1
         var contract_decl = false
+        var impl_key = ""
         for di in 0..pool.decl_count():
             let decl = pool.get_decl(di)
-            if pool.kind(decl) == NodeKind.NK_CONTRACT and sess_line_of_offset(source, pool.get_start(decl)) == ln:
+            if pool.kind(decl) != NodeKind.NK_CONTRACT and pool.kind(decl) != NodeKind.NK_IMPL_DECL: continue
+            if sess_line_of_offset(source, pool.get_start(decl)) != ln: continue
+            if pool.kind(decl) == NodeKind.NK_CONTRACT:
                 contract_decl = true
                 break
+            // The trait alone does not identify an implementation.
+            // Include the target and every explicit trait argument.
+            let target = pool.find_impl_target_type_node(decl)
+            let owner = if (target as i32) != 0: source.slice(pool.get_start(target), pool.get_end(target)) else: intern.resolve(pool.get_data0(decl) as Symbol)
+            let trait_sym = pool.get_data2(decl)
+            var trait_name = if trait_sym == 0: "" else: intern.resolve(trait_sym as Symbol)
+            let meta = pool.find_impl_trait_type_args(decl)
+            if meta >= 0:
+                let args = List[str].new()
+                for ai in 0..pool.impl_trait_type_args_count(meta):
+                    let arg = pool.get_extra(pool.impl_trait_type_args_start(meta) + ai) as NodeId
+                    args.push(source.slice(pool.get_start(arg), pool.get_end(arg)))
+                trait_name = trait_name ++ "[" ++ args.join(",") ++ "]"
+            impl_key = trait_name ++ " for " ++ owner
+            break
         if contract_decl or tr.starts_with("use "):
             let is_c = sess_contains_c_import(tr)
             imports.push(ParsedTopImport { raw_text: with_str_clone_ref(ch), is_c_import: is_c, line: ln })
@@ -589,7 +615,12 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
             var ni: i64 = 0
             while ni < rest.len() and sess_is_ident_char(rest.byte_at(ni) as i32):
                 ni = ni + 1
-            let tname = rest.slice(0, ni)
+            if kind == "impl" and impl_key.len() == 0:
+                return ParsedSubmission {
+                    ok: false, parse_error: f"line {ln}: missing implementation target",
+                    imports: [], types: [], fns: [], lets: [], stmts: [], stmt_lines: [], has_top_await: false,
+                }
+            let tname = if kind == "impl": impl_key ++ "" else: rest.slice(0, ni)
             types.push(ParsedTopType { name: with_str_clone_ref(tname), kind: with_str_clone_ref(kind), raw_text: with_str_clone_ref(ch), line: ln })
         else if tr.starts_with("fn ") or tr.starts_with("pub fn ") or tr.starts_with("async fn "):
             fns.push(sess_parse_fn_header(ch, ln))
@@ -619,7 +650,6 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
     g_sess_engine_seq = g_sess_engine_seq + 1
     if g_sess_engine_seq == 1:
         session_rt_reset_tables()
-    let base_id = ((g_sess_engine_seq - 1) % 32) * 32 + 1
     let created = orc_session_create(opt, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var orc = created.0
     if created.1.len() > 0:
@@ -627,9 +657,9 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
             session_id: 0, self_exe: "", project_root: "", work_dir: "",
             opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
             next_submission_id: 1, execution_count: 0,
-            next_slot_id: base_id, next_fn_id: 1, next_dispatch_id: base_id, next_type_id: 1,
+            next_fn_id: 1, next_type_id: 1,
             orc, exec_ctx: session_exec_context_new(0, 1, 1),
-            slots: [], functions: [], types: [], imports: [], submissions: [], pinned_callbacks: [],
+            slots: [], functions: [], types: [], imports: [], submissions: [], pinned_callbacks: [], slot_pins: [],
         }
         return (empty, created.1)
     orc = session_register_approved_rt_symbols(orc)
@@ -649,9 +679,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         revision: 0,
         next_submission_id: 1,
         execution_count: 0,
-        next_slot_id: base_id,
         next_fn_id: 1,
-        next_dispatch_id: base_id,
         next_type_id: 1,
         orc,
         exec_ctx: session_exec_context_new(sid, 1, 1),
@@ -661,6 +689,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         imports: [],
         submissions: [],
         pinned_callbacks: [],
+        slot_pins: [],
     }
     (eng, "")
 
@@ -708,10 +737,10 @@ fn sess_find_active_fn(fns: &List[SessionFnDecl], name: &str) -> i64:
         i = i - 1
     -1
 
-fn sess_find_active_type(types: &List[SessionTypeDecl], name: &str) -> i64:
+fn sess_find_active_type(types: &List[SessionTypeDecl], name: &str, kind: &str) -> i64:
     var i: i64 = types.len() - 1
     while i >= 0:
-        if types[i].active and types[i].name == name:
+        if types[i].active and types[i].name == name and types[i].kind == kind:
             return i
         i = i - 1
     -1
@@ -723,7 +752,7 @@ fn sess_check_capture_blockers(eng: &SessionEngine, slot_name: &str, op_kind: &s
     // via pinned callers, stored handles, or callbacks (OWN-005, GATE-B-11).
     let blockers = List[str].new()
     for f in &eng.functions:
-        let still_reachable = f.active or f.pinned_by_callback or (f.unit_id > 0 and f.unit_id < SESS_MAX_UNITS and g_sess_unit_active_pins[f.unit_id] > 0)
+        let still_reachable = f.active or f.pinned_by_callback or session_rt_frame_active(f.dispatch_id, f.unit_id)
         // Also check if any active function calls this function's dispatch_id
         var called_by_live = false
         var caller_chain = ""
@@ -764,7 +793,7 @@ fn sess_check_type_redef_blockers(eng: &SessionEngine, type_name: &str) -> str:
             blockers.push(f"pinned callback '{cb}' -> {type_name}")
     // 3. Active frames or pinned callbacks on functions referencing type_name
     for f in &eng.functions:
-        if f.pinned_by_callback or (f.unit_id > 0 and f.unit_id < SESS_MAX_UNITS and g_sess_unit_active_pins[f.unit_id] > 0):
+        if f.pinned_by_callback or session_rt_frame_active(f.dispatch_id, f.unit_id):
             for td in &f.type_deps:
                 if td == type_name:
                     blockers.push(f"pinned function '{f.name}' (cell [{f.exec_count}]) -> {type_name}")
@@ -828,13 +857,15 @@ fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str
             let prev_is_dot = i > 0 and expr.byte_at(i - 1) == 46
             let next_is_paren = j < expr.len() and expr.byte_at(j) == 40
             let next_is_colon = j < expr.len() and expr.byte_at(j) == 58
-            if not prev_is_dot and not next_is_paren and not next_is_colon:
+            if not prev_is_dot and not next_is_colon:
                 let si = sess_find_active_slot(slots, word)
-                if si >= 0 and slots[si].state == SESS_SLOT_LIVE and not slots[si].is_view:
+                if si >= 0 and slots[si].state == SESS_SLOT_LIVE and not slots[si].is_view and (not next_is_paren or slots[si].callable):
                     if slots[si].is_copy:
                         out = out ++ f"__sess_get_{slots[si].slot_id}()"
                     else:
-                        out = out ++ f"__sess_take_{slots[si].slot_id}()"
+                        // Only a Sema move site can emit a take. A helper
+                        // observes the frame-owned resource under D184.
+                        out = out ++ f"(unsafe {{ &*(__with_sess_slot_addr({slots[si].slot_id}) as *const {slots[si].type_str}) }})"
                     i = j
                     continue
             out = out ++ word
@@ -844,29 +875,12 @@ fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str
         i = i + 1
     out
 
-fn sess_detect_statement_move(stmt: &str, slots: &List[SessionSlot]) -> str:
-    let tr = stmt.trim()
-    // Explicit `move x` or `let _ = x` or `consume(x)` on a non-Copy live slot
-    for s in slots:
-        if not s.active or s.state != SESS_SLOT_LIVE or s.is_copy: continue
-        if tr.contains("move " ++ s.name) or tr == "let _ = " ++ s.name or tr == "drop(" ++ s.name ++ ")":
-            return with_str_clone_ref(s.name)
-        // Passing bare non-Copy slot to a call `f(x)` (not `&x` and not `x.method()`)
-        let call_arg = "(" ++ s.name ++ ")"
-        if tr.contains(call_arg) and not tr.contains("(&" ++ s.name ++ ")"):
-            return with_str_clone_ref(s.name)
-    ""
-
 // ── Pin-counted unit synchronization (DEC-08, GATE-E-2, GATE-E-3) ────────────
 
 fn sess_unit_has_live_refs(eng: &SessionEngine, uid: i64) -> bool:
     if uid <= 0: return false
-    for s in &eng.slots:
-        if s.active and s.state == SESS_SLOT_LIVE and s.needs_drop and s.type_str != "str" and g_sess_slot_written[s.slot_id] == uid: return true
-    if uid < SESS_MAX_UNITS and g_sess_unit_active_pins[uid] > 0:
-        return true
     for f in &eng.functions:
-        if f.unit_id == uid and (f.active or f.pinned_by_callback):
+        if f.unit_id == uid and (f.active or f.pinned_by_callback or session_rt_frame_active(f.dispatch_id, uid)):
             return true
     for f in &eng.functions:
         if f.active:
@@ -874,6 +888,43 @@ fn sess_unit_has_live_refs(eng: &SessionEngine, uid: i64) -> bool:
                 if cd >= 0 and cd < SESS_MAX_DISPATCH and g_sess_dispatch_units[cd] == uid:
                     return true
     false
+
+// A cell that reads an older owner can store its data in another slot.
+// Collect those pins before releasing overwritten or moved generations.
+// The slot's own drop glue lives in the cell which installed it.
+fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64) -> SessionEngine:
+    let next = List[SessionSlotPin].new()
+    for pin in &eng.slot_pins:
+        if g_sess_slot_states[pin.slot] == SESS_SLOT_LIVE and g_sess_slot_written[pin.slot] != uid:
+            next.push(pin)
+        else:
+            eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
+    for slot in &eng.slots:
+        if not slot.active or slot.state != SESS_SLOT_LIVE or slot.is_view or slot.type_str == "str": continue
+        if not slot.retains_code: continue
+        let id = slot.slot_id
+        if g_sess_slot_written[id] != uid and (not slot.is_mut or g_sess_slot_accessed[id] == 0): continue
+        // A saved trampoline does not own the implementation invoked by
+        // a subsequent call. Only earlier inputs can enter the value.
+        let limit = if slot.is_mut and g_sess_slot_accessed[id] != 0: g_sess_access_clock + 1 else: g_sess_slot_installed[id]
+        let inputs = List[i64].new()
+        inputs.push(uid)
+        for pin in &eng.slot_pins:
+            let access = g_sess_slot_accessed[pin.slot]
+            if access > 0 and access < limit and not inputs.contains(pin.unit): inputs.push(pin.unit)
+        for f in &eng.functions:
+            let did = f.dispatch_id
+            let call = g_sess_dispatch_called[did]
+            if call > 0 and call < limit and g_sess_dispatch_units[did] == f.unit_id and not inputs.contains(f.unit_id): inputs.push(f.unit_id)
+        for dependency in &inputs:
+            var present = false
+            for existing in &next:
+                if existing.slot == id and existing.unit == dependency: present = true
+            if present: continue
+            next.push(SessionSlotPin { slot: id, unit: dependency })
+            eng.orc = orc_unit_pin(eng.orc, dependency, f"slot:{id}")
+    eng.slot_pins = next
+    eng
 
 fn session_engine_pin_unit(mut eng: SessionEngine, unit_id: i64, reason: &str) -> SessionEngine:
     eng.orc = orc_unit_pin(eng.orc, unit_id, reason)
@@ -919,9 +970,11 @@ fn session_engine_reset(mut eng: SessionEngine) -> SessionEngine:
     var pending = eng.slots.len()
     while pending > 0:
         pending -= 1
-        session_rt_release_slot(eng.slots[pending].slot_id)
+        if eng.slots[pending].active: session_rt_release_slot(eng.slots[pending].slot_id)
     // Locals can retain code even in a unit declaring no function.
     // Teardown has just dropped the last such owner.
+    for pin in &eng.slot_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
+    eng.slot_pins = []
     let dropping = List[i64].new()
     for unit in &eng.orc.units:
         if unit.state == ORC_UNIT_PUBLISHED: dropping.push(unit.unit_id)
@@ -932,6 +985,7 @@ fn session_engine_reset(mut eng: SessionEngine) -> SessionEngine:
         if f.dispatch_id >= 0 and f.dispatch_id < SESS_MAX_DISPATCH:
             g_sess_dispatch_addrs[f.dispatch_id] = 0
             g_sess_dispatch_stale[f.dispatch_id] = 0
+            g_sess_dispatch_units[f.dispatch_id] = 0
     eng.slots = []
     eng.functions = []
     eng.types = []
@@ -950,6 +1004,20 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
     derr
 
 // ── Main submission entry point (EXE-001..006) ───────────────────────────────
+
+fn sess_reject_capacity(mut eng: SessionEngine, sub: i64, source: &str, what: &str, capacity: i64) -> (SessionEngine, SessionSubmitResult):
+    let count = eng.execution_count
+    let msg = f"cell [{count}]: ResourceLimit({what}): all {capacity} entries in use"
+    eng.submissions.push(SessionSubmission {
+        submission_id: sub, exec_count: count, source: source ++ "", published_revision: eng.revision,
+        ok: false, error_kind: SESS_ERR_RESOURCE_LIMIT, error_message: msg ++ "", unit_id: 0, stale_callers: [],
+    })
+    let res = SessionSubmitResult {
+        ok: false, submission_id: sub, exec_count: count, published_revision: eng.revision,
+        error_kind: SESS_ERR_RESOURCE_LIMIT, error_message: msg,
+        stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+    }
+    (eng, res)
 
 fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bool) -> (SessionEngine, SessionSubmitResult):
     if eng.state == SESSION_STATE_POISONED:
@@ -995,7 +1063,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         return (eng, res)
 
     // 1. Parse with real With Lexer + Parser (EXE-001)
-    let parsed = sess_parse_submission(source)
+    var parsed = sess_parse_submission(source)
     if not parsed.ok:
         let msg = f"cell [{exec_cnt}], " ++ parsed.parse_error
         eng.submissions.push(SessionSubmission {
@@ -1114,31 +1182,10 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                         error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
                     }
                     return (eng, res)
-    // Check explicit moves of captured slots
-    var msti: isize = 0
-    for mst in &parsed.stmts:
-        let moved_name = sess_detect_statement_move(mst, eng.slots)
-        if moved_name.len() > 0:
-            let blk = sess_check_capture_blockers(eng, moved_name, "move", "", false)
-            if blk.len() > 0:
-                let msg = f"cell [{exec_cnt}], line {parsed.stmt_lines[msti]}: " ++ blk
-                eng.submissions.push(SessionSubmission {
-                    submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-                    published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
-                    error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-                })
-                let res = SessionSubmitResult {
-                    ok: false, submission_id: sub_id, exec_count: exec_cnt,
-                    published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                    error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
-                }
-                return (eng, res)
-        msti = msti + 1
-
     // 5. Type redefinition blocker analysis (DEC-03, DEF-005..007, GATE-B-8)
     for pt in &parsed.types:
         if pt.kind == "type" or pt.kind == "enum":
-            let existing_t = sess_find_active_type(eng.types, pt.name)
+            let existing_t = sess_find_active_type(eng.types, pt.name, pt.kind)
             if existing_t >= 0:
                 let tblk = sess_check_type_redef_blockers(eng, pt.name)
                 if tblk.len() > 0:
@@ -1155,13 +1202,85 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                     }
                     return (eng, res)
 
-    // 6. Plan candidate dispatch IDs, slot IDs, and synthesize real With cell unit
+    // Plan candidate slot allocations (do NOT mutate eng.slots until compile succeeds!)
+    let cand_slot_ids = List[i64].new()
+    let cand_slot_types = List[str].new()
+    var next_sid: i64 = 1
+    for pl in &parsed.lets:
+        let old_si = sess_find_active_slot(eng.slots, pl.name)
+        let inferred_ty = facts[cand_slot_types.len()].spelling
+        if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
+            // Compatible rebind preserves logical slot_id (OWN-005, GATE-B-11)
+            cand_slot_ids.push(eng.slots[old_si].slot_id)
+        else:
+            while next_sid < SESS_MAX_SLOTS and g_sess_slot_states[next_sid] != SESS_SLOT_UNINIT: next_sid += 1
+            if next_sid >= SESS_MAX_SLOTS: return sess_reject_capacity(eng, sub_id, source, "session slots", SESS_MAX_SLOTS - 1)
+            let sid = next_sid
+            next_sid = next_sid + 1
+            cand_slot_ids.push(sid)
+        cand_slot_types.push(inferred_ty)
+
+    // Build active + candidate slot list for function bodies & slot helpers.
+    // For rebinds (including rebind-after-move or retype after releasing captures),
+    // the new candidate slot's id and type take precedence in helper emission!
+    let fn_slots = List[SessionSlot].new()
+    var lidx: isize = 0
+    for pl in &parsed.lets:
+        let sid = cand_slot_ids[lidx]
+        let sty = cand_slot_types[lidx]
+        if not pl.is_view:
+            fn_slots.push(SessionSlot {
+                slot_id: sid, name: with_str_clone_ref(pl.name), generation: 1,
+                type_str: with_str_clone_ref(sty), type_version: 1,
+                is_mut: pl.is_mut, is_copy: facts[lidx].copy, callable: facts[lidx].callable, retains_code: facts[lidx].retains_code, needs_drop: facts[lidx].needs_drop, is_view: false, is_task: false,
+                state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
+                origin_exec_count: exec_cnt, origin_line: pl.line,
+                moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
+                storage_addr: 0, byte_size: 0, active: true,
+            })
+        lidx = lidx + 1
+    for s in &eng.slots:
+        if s.active and s.state == SESS_SLOT_LIVE:
+            fn_slots.push(SessionSlot {
+                slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
+                type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
+                is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
+                state: s.state, origin_submission_id: s.origin_submission_id,
+                origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
+                moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
+                moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: true,
+            })
+
+    var helper_uses = List[SessionHelperUses].new()
+    let helper_error = sess_helper_uses(eng, parsed, sub_id, fn_slots, helper_uses)
+    if helper_error.len() > 0:
+        let msg = f"cell [{exec_cnt}]: " ++ helper_error
+        eng.submissions.push(SessionSubmission {
+            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_COMPILE,
+            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+        })
+        let rejected = SessionSubmitResult {
+            ok: false, submission_id: sub_id, exec_count: exec_cnt,
+            published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+        }
+        return (eng, rejected)
+
+    // Plan the dispatch identity only after the checker has resolved
+    // inferred returns, including helpers which close over a frame slot.
+    for (i, checked) in helper_uses.enumerate():
+        parsed.fns[i].abi_sig = checked.abi ++ ""
+        if not parsed.fns[i].is_async:
+            parsed.fns[i].ret_type = checked.return_type ++ ""
     let cand_fn_dispatch_ids = List[i64].new()
     let cand_fn_impl_syms = List[str].new()
     let cand_fn_is_same_abi = List[bool].new()
     let cand_fn_old_idx = List[i64].new()
     let stale_callers = List[str].new()
-    var next_did = eng.next_dispatch_id
+    // Planning is read-only. The serialized publication below claims
+    // entries. Never derive a storage address from a session serial.
+    var next_did: i64 = 1
     var next_fid = eng.next_fn_id
 
     for pf in &parsed.fns:
@@ -1173,6 +1292,8 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             cand_fn_is_same_abi.push(true)
         else:
             // New function or changed-signature redefinition (DEF-003): new dispatch_id!
+            while next_did < SESS_MAX_DISPATCH and g_sess_dispatch_units[next_did] != 0: next_did += 1
+            if next_did >= SESS_MAX_DISPATCH: return sess_reject_capacity(eng, sub_id, source, "dispatch entries", SESS_MAX_DISPATCH - 1)
             let did = next_did
             next_did = next_did + 1
             cand_fn_dispatch_ids.push(did)
@@ -1191,23 +1312,31 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         // introduce a separate versioned implementation for admission.
         cand_fn_impl_syms.push(if pf.ret_type.len() == 0 or pf.is_async: pf.name ++ "" else: f"__with_sess_fn_impl_{pf.name}_v{ver}")
 
-    // Plan candidate slot allocations (do NOT mutate eng.slots until compile succeeds!)
-    let cand_slot_ids = List[i64].new()
-    let cand_slot_types = List[str].new()
-    let cand_slot_rebinds = List[i64].new()
-    var next_sid = eng.next_slot_id
-    for pl in &parsed.lets:
-        let old_si = sess_find_active_slot(eng.slots, pl.name)
-        cand_slot_rebinds.push(old_si)
-        let inferred_ty = facts[cand_slot_types.len()].spelling
-        if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
-            // Compatible rebind preserves logical slot_id (OWN-005, GATE-B-11)
-            cand_slot_ids.push(eng.slots[old_si].slot_id)
-        else:
-            let sid = next_sid
-            next_sid = next_sid + 1
-            cand_slot_ids.push(sid)
-        cand_slot_types.push(inferred_ty)
+    for (i, helper) in parsed.fns.enumerate():
+        let dispatch = List[i64].new()
+        for dep in &helper_uses[i].names:
+            let prior = sess_find_active_fn(eng.functions, dep)
+            var target = if prior < 0: -1 else: eng.functions[prior].dispatch_id
+            for (j, candidate) in parsed.fns.enumerate():
+                if candidate.name == dep: target = cand_fn_dispatch_ids[j]
+            if target < 0: panic("missing checked dispatch for " ++ helper.name ++ " -> " ++ dep)
+            dispatch.push(target)
+        helper_uses[i].dispatch_ids = dispatch
+
+    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids)
+    if access_error.len() > 0:
+        let msg = f"cell [{exec_cnt}]: " ++ access_error
+        eng.submissions.push(SessionSubmission {
+            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
+            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
+        })
+        let res = SessionSubmitResult {
+            ok: false, submission_id: sub_id, exec_count: exec_cnt,
+            published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
+            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+        }
+        return (eng, res)
 
     // Synthesize the real With cell source unit (NO replay of earlier cells!)
     var unit_src = ""
@@ -1249,37 +1378,6 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     for pt in &parsed.types:
         unit_src = unit_src ++ pt.raw_text ++ "\n"
 
-    // Build active + candidate slot list for function bodies & slot helpers.
-    // For rebinds (including rebind-after-move or retype after releasing captures),
-    // the new candidate slot's id and type take precedence in helper emission!
-    let fn_slots = List[SessionSlot].new()
-    var lidx: isize = 0
-    for pl in &parsed.lets:
-        let sid = cand_slot_ids[lidx]
-        let sty = cand_slot_types[lidx]
-        if not pl.is_view:
-            fn_slots.push(SessionSlot {
-                slot_id: sid, name: with_str_clone_ref(pl.name), generation: 1,
-                type_str: with_str_clone_ref(sty), type_version: 1,
-                is_mut: pl.is_mut, is_copy: facts[lidx].copy, needs_drop: facts[lidx].needs_drop, is_view: false, is_task: false,
-                state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
-                origin_exec_count: exec_cnt, origin_line: pl.line,
-                moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
-                storage_addr: 0, byte_size: 0, active: true,
-            })
-        lidx = lidx + 1
-    for s in &eng.slots:
-        if s.active and s.state == SESS_SLOT_LIVE:
-            fn_slots.push(SessionSlot {
-                slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
-                type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
-                is_mut: s.is_mut, is_copy: s.is_copy, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
-                state: s.state, origin_submission_id: s.origin_submission_id,
-                origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
-                moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
-                moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: true,
-            })
-
     // Emit typed slot accessor helpers for all live slots (Copy AND non-Copy!)
     let emitted_slot_helpers = List[i64].new()
     for s in &fn_slots:
@@ -1295,8 +1393,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                     // including retain glue for a shared List or string.
                     unit_src = unit_src ++ f"fn __sess_copy_{s.slot_id}(value: &{s.type_str}) -> {s.type_str}:\n    value\n"
                     unit_src = unit_src ++ f"fn __sess_get_{s.slot_id}() -> {s.type_str}:\n    unsafe:\n        if __with_sess_slot_get_state({s.slot_id}) != 1: panic(\"uninitialized slot\")\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        __sess_copy_{s.slot_id}(&*p)\n"
-                else:
-                    unit_src = unit_src ++ f"fn __sess_take_{s.slot_id}() -> {s.type_str}:\n    unsafe:\n        if __with_sess_slot_get_state({s.slot_id}) != 1: panic(\"slot already moved\")\n        __with_sess_slot_set_state({s.slot_id}, 2, 0)\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        *p\n"
+                unit_src = unit_src ++ f"fn __sess_take_{s.slot_id}() -> {s.type_str}:\n    unsafe:\n        if __with_sess_slot_get_state({s.slot_id}) != 1: panic(\"slot already moved\")\n        __with_sess_slot_set_state({s.slot_id}, 2, 0)\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        *p\n"
                 let sid = s.slot_id
                 let ty = s.type_str
                 if ty == "str":
@@ -1333,8 +1430,14 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             plans.push([])
         else:
             unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
-            let plan = sess_resume_points(pf, unit_src, impl_sym, fn_slots, did as i32, eng.work_dir)
-            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, fn_slots, did as i32, plan)
+            let captured = List[SessionSlot].new()
+            for dep in &helper_uses[fidx].captures:
+                for s in &fn_slots:
+                    if s.slot_id == dep.slot_id:
+                        captured.push(s)
+                        break
+            let plan = sess_resume_points(pf, unit_src, impl_sym, captured, did as i32, eng.work_dir)
+            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, captured, did as i32, plan)
             plans.push(plan)
         fidx = fidx + 1
 
@@ -1347,7 +1450,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             cur_slots.push(SessionSlot {
                 slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
                 type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
-                is_mut: s.is_mut, is_copy: s.is_copy, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
+                is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
                 state: s.state, origin_submission_id: s.origin_submission_id,
                 origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
                 moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
@@ -1440,7 +1543,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                             cur_slots.push(SessionSlot {
                                 slot_id: cand_slot_ids[pli], name: with_str_clone_ref(pl.name), generation: 1,
                                 type_str: with_str_clone_ref(sty), type_version: 1,
-                                is_mut: pl.is_mut, is_copy: facts[pli].copy, needs_drop: facts[pli].needs_drop, is_view: false, is_task: sty.starts_with("Task["),
+                                is_mut: pl.is_mut, is_copy: facts[pli].copy, callable: facts[pli].callable, retains_code: facts[pli].retains_code, needs_drop: facts[pli].needs_drop, is_view: false, is_task: sty.starts_with("Task["),
                                 state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
                                 origin_exec_count: exec_cnt, origin_line: pl.line,
                                 moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
@@ -1479,6 +1582,12 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
     let previous_engine = g_session_debug_engine
+    g_sess_access_clock = 0
+    for slot in &eng.slots:
+        if slot.active: g_sess_slot_accessed[slot.slot_id] = 0
+    for id in &cand_slot_ids: g_sess_slot_accessed[id] = 0
+    for f in &eng.functions: g_sess_dispatch_called[f.dispatch_id] = 0
+    for did in &cand_fn_dispatch_ids: g_sess_dispatch_called[did] = 0
     g_session_debug_engine = (&raw mut eng) as i64
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         eng.orc, eng.self_exe, eng.work_dir, cell_name, unit_src,
@@ -1508,9 +1617,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
 
     // 8. Commit publication to catalog snapshot (EXE-003: declarations stay published even if a later statement panicked!)
     eng.revision = eng.revision + 1
-    eng.next_dispatch_id = next_did
     eng.next_fn_id = next_fid
-    eng.next_slot_id = next_sid
 
     // Publish imports
     for pi in &parsed.imports:
@@ -1521,7 +1628,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
 
     // Publish types & mark older dependent functions stale when type redefined (DEF-006)
     for pt in &parsed.types:
-        let old_t = sess_find_active_type(eng.types, pt.name)
+        let old_t = sess_find_active_type(eng.types, pt.name, pt.kind)
         var ver: i64 = 1
         if old_t >= 0:
             eng.types[old_t].active = false
@@ -1549,6 +1656,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     for pf in &parsed.fns:
         let old_i = cand_fn_old_idx[pfi]
         let did = cand_fn_dispatch_ids[pfi]
+        g_sess_dispatch_units[did] = mat.cell_unit_id
         let impl_sym = cand_fn_impl_syms[pfi]
         let impl_addr = if pfi < mat.export_addrs.len(): mat.export_addrs[pfi] else: 0
         var ver: i64 = 1
@@ -1560,33 +1668,14 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 // pinned caller still lives in or references that OrcUnit!
                 if not sess_unit_has_live_refs(eng, eng.functions[old_i].unit_id):
                     eng.orc = orc_unit_retire(eng.orc, eng.functions[old_i].unit_id)
-        // Analyze static captures, called functions, and type dependencies (OWN-005, DEF-003, DEF-005)
-        // Scan fn_slots so helpers capturing bindings declared in the SAME cell record their capture edge!
-        let caps = List[SessionCaptureDep].new()
-        for s in &fn_slots:
-            if s.active and sess_code_contains_ident(pf.body_source, s.name):
-                var is_param = false
-                for pn in &pf.param_names:
-                    if pn == s.name: is_param = true
-                if not is_param:
-                    let mutates = pf.body_source.contains(s.name ++ " =") or pf.body_source.contains(s.name ++ " +=") or pf.body_source.contains(s.name ++ " -=") or pf.body_source.contains(s.name ++ " *=")
-                    caps.push(SessionCaptureDep {
-                        slot_name: with_str_clone_ref(s.name), slot_id: s.slot_id,
-                        requires_mut: mutates, decl_submission_id: sub_id, decl_line: pf.line,
-                    })
-        let called_dids = List[i64].new()
-        let called_names = List[str].new()
-        for ef in &eng.functions:
-            if ef.active and ef.name != pf.name and pf.body_source.contains(ef.name ++ "("):
-                called_dids.push(ef.dispatch_id)
-                called_names.push(with_str_clone_ref(ef.name))
+        let usage = helper_uses.remove(0)
         let tdeps = List[str].new()
         for t in &eng.types:
             if t.active and (sess_type_mentions(pf.params_sig, t.name) or sess_type_mentions(pf.ret_type, t.name) or sess_code_contains_ident(pf.body_source, t.name)):
                 tdeps.push(with_str_clone_ref(t.name))
         eng.functions.push(SessionFnDecl {
             resume_points: plans.remove(0),
-            fn_id: next_fid, dispatch_id: did, name: with_str_clone_ref(pf.name), version: ver,
+            fn_id: next_fid - parsed.fns.len() + pfi, dispatch_id: did, name: with_str_clone_ref(pf.name), version: ver,
             abi_sig: with_str_clone_ref(pf.abi_sig), params_sig: with_str_clone_ref(pf.params_sig),
             param_names: sess_copy_str_list(pf.param_names), param_types: sess_copy_str_list(pf.param_types),
             ret_type: with_str_clone_ref(pf.ret_type), is_async: pf.is_async, body_source: with_str_clone_ref(pf.body_source),
@@ -1594,7 +1683,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             impl_symbol: with_str_clone_ref(impl_sym), impl_addr, unit_id: mat.cell_unit_id,
             submission_id: sub_id, exec_count: exec_cnt, decl_line: pf.line,
             active: true, stale: false, pinned_by_callback: false,
-            captures: caps, called_dispatch_ids: called_dids, called_names, type_deps: tdeps,
+            captures: usage.captures, called_dispatch_ids: usage.dispatch_ids, called_names: usage.names, type_deps: tdeps,
         })
         pfi = pfi + 1
 
@@ -1603,11 +1692,13 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     for pl in &parsed.lets:
         let sid = cand_slot_ids[psli]
         let sty = cand_slot_types[psli]
-        let old_si = cand_slot_rebinds[psli]
         psli = psli + 1
         // If runtime panicked before this binding initialized, do NOT publish it (EXE-006)!
         if not pl.is_view and g_sess_slot_written[sid] != mat.cell_unit_id:
             continue
+        // A consuming rebind can replace an earlier statement in this
+        // submission. Only successfully initialized bindings participate.
+        let old_si = sess_find_active_slot(eng.slots, pl.name)
         var gen: i64 = 1
         if old_si >= 0:
             if eng.slots[old_si].slot_id != sid: session_rt_release_slot(eng.slots[old_si].slot_id)
@@ -1619,7 +1710,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         eng.slots.push(SessionSlot {
             slot_id: sid, name: with_str_clone_ref(pl.name), generation: gen,
             type_str: with_str_clone_ref(sty), type_version: 1,
-            is_mut: pl.is_mut, is_copy: is_cp, needs_drop: facts[psli - 1].needs_drop, is_view: pl.is_view, is_task: is_tsk,
+            is_mut: pl.is_mut, is_copy: is_cp, callable: facts[psli - 1].callable, retains_code: facts[psli - 1].retains_code, needs_drop: facts[psli - 1].needs_drop, is_view: pl.is_view, is_task: is_tsk,
             state: final_state, origin_submission_id: sub_id, origin_exec_count: exec_cnt,
             origin_line: pl.line, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
             storage_addr: session_rt_slot_addr_cb(sid), byte_size: g_sess_slot_sizes[sid], active: true,
@@ -1629,7 +1720,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // Publish only moves whose take actually ran.
     var rtsi: isize = 0
     while rtsi < eng.slots.len():
-        if eng.slots[rtsi].active and eng.slots[rtsi].state == SESS_SLOT_LIVE and not eng.slots[rtsi].is_copy:
+        if eng.slots[rtsi].active and eng.slots[rtsi].state == SESS_SLOT_LIVE:
             if session_rt_slot_get_state_cb(eng.slots[rtsi].slot_id) == SESS_SLOT_MOVED:
                 eng.slots[rtsi].state = SESS_SLOT_MOVED
                 eng.slots[rtsi].moved_submission_id = sub_id
@@ -1642,10 +1733,8 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // point once its root has returned. A panic is also a completed root.
     // A task, closure, borrowed literal, foreign library or callback may
     // retain code or read-only data. Keep those units until that edge ends.
-    var escaped = sess_unit_has_live_refs(eng, mat.cell_unit_id) or eng.pinned_callbacks.len() > 0
-    if mat.native_may_escape: escaped = true
-    for slot in &eng.slots:
-        if slot.active and slot.state == SESS_SLOT_LIVE and slot.type_str != "str" and (not slot.is_copy or slot.needs_drop): escaped = true
+    eng = sess_publish_slot_pins(eng, mat.cell_unit_id)
+    let escaped = sess_unit_has_live_refs(eng, mat.cell_unit_id) or mat.native_may_escape
     if not escaped:
         eng.orc = orc_unit_retire(eng.orc, mat.cell_unit_id)
     let rec = orc_reclaim_quiescent(eng.orc)
@@ -1932,7 +2021,7 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             visible_slots.push(SessionSlot {
                 slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
                 type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
-                is_mut: s.is_mut, is_copy: s.is_copy, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
+                is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
                 state: s.state, origin_submission_id: s.origin_submission_id,
                 origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
                 moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
@@ -2197,11 +2286,11 @@ fn session_archive_may_escape(members: &List[LinkArchiveMember], manifest: &str,
             for row in manifest.split("\n"):
                 if not row.starts_with(key): continue
                 let sig = row.slice(key.len(), row.len()).split(") -> ")
-                if sig.len() != 2 or not sig[0].starts_with("(") or not sess_type_is_copy(sig[1]): return true
+                if sig.len() != 2 or not sig[0].starts_with("(") or not sess_native_scalar(sig[1]): return true
                 if sig[0].len() > 1:
                     for arg in sig[0].slice(1, sig[0].len()).split(", "):
                         let parts = arg.split(":")
-                        if parts.len() != 2 or parts[1] != "1" or not sess_type_is_copy(parts[0]): return true
+                        if parts.len() != 2 or parts[1] != "1" or not sess_native_scalar(parts[0]): return true
                 known = true
             if not known: return true
     false
@@ -2775,12 +2864,12 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
 
 fn sess_type_has_impl(eng: &SessionEngine, parsed: &ParsedSubmission, trait_name: &str, type_name: &str) -> bool:
     if type_name.len() == 0: return false
-    let pat = f"impl {trait_name} for {type_name}"
+    let key = f"{trait_name} for {type_name}"
     for t in &eng.types:
-        if t.active and t.kind == "impl" and t.source.contains(pat):
+        if t.active and t.kind == "impl" and t.name == key:
             return true
     for pt in &parsed.types:
-        if pt.kind == "impl" and pt.raw_text.contains(pat):
+        if pt.kind == "impl" and pt.name == key:
             return true
     false
 
@@ -2922,8 +3011,7 @@ fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, 
 // Query all initializers as one ordinary function body. The bodies of
 // existing typed callees are behind the same dispatch declarations as
 // in the emitted cell. This check never executes a previous initializer.
-fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (List[SessionBindingFact], str):
-    if parsed.lets.len() == 0: return ([], "")
+fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpers: bool = false) -> (str, bool):
     var probe = "extern fn __with_cell_trace(d: i64)\nextern fn __with_sess_dispatch_load(id: i64) -> u64\nextern fn __with_sess_unit_pin_enter(id: i64) -> i64\nextern fn __with_sess_unit_pin_exit(id: i64)\nextern fn __with_sess_slot_addr(id: i64) -> i64\n"
     for imp in &eng.imports:
         if imp.source.len() > 0: probe = probe ++ imp.source ++ "\n"
@@ -2947,26 +3035,227 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
             probe = probe ++ f.raw_text ++ "\n"
         else:
             probe = probe ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
+    if helpers: return (probe, async_body)
     for f in &parsed.fns:
         if f.is_async: async_body = true
         if f.ret_type.len() == 0 or f.is_async:
             probe = probe ++ f.raw_text ++ "\n"
         else:
             probe = probe ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, 0)
-    for s in &eng.slots:
-        if not s.active or s.state != SESS_SLOT_LIVE or s.is_view: continue
-        let op = if s.is_copy: "get" else: "take"
-        probe = probe ++ f"fn __sess_{op}_{s.slot_id}() -> {s.type_str}:\n    unsafe {{ *(__with_sess_slot_addr({s.slot_id}) as *const {s.type_str}) }}\n"
-    if async_body: probe = probe ++ "async "
-    probe = probe ++ "fn main():\n"
-    for pl in &parsed.lets:
-        let mode = if pl.is_mut: "var" else: "let"
-        let ann = if pl.type_ann.len() == 0: "" else: ": " ++ pl.type_ann
-        let expr = sess_rewrite_slot_reads_in_expr(pl.init_expr, eng.slots)
-        probe = probe ++ f"    {mode} {pl.name}{ann} = {expr}\n"
+    (probe, async_body)
+
+type SessionHelperUses {
+    abi: str,
+    return_type: str,
+    captures: List[SessionCaptureDep],
+    dispatch_ids: List[i64],
+    names: List[str],
+}
+
+// Submit the proposed bindings and the original helpers to the ordinary
+// script checker. This is the same D184 analysis used by "with run".
+// It is performed before code generation or any user-visible effect.
+fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64, slots: &List[SessionSlot], mut result: List[SessionHelperUses]) -> str:
+    if parsed.fns.len() == 0: return ""
+    var probe = sess_probe_declarations(eng, parsed, true).0
+    let stored = List[i32].new()
+    let defined = List[str].new()
+    for slot in slots:
+        if not slot.active or slot.is_view or defined.contains(slot.name): continue
+        defined.push(slot.name ++ "")
+        let mode = if slot.is_mut: "var" else: "let"
+        stored.push(probe.len32())
+        probe = probe ++ f"{mode} {slot.name}: {slot.type_str} = unsafe {{ *(__with_sess_slot_addr({slot.slot_id}) as *const {slot.type_str}) }}\n"
+    let starts = List[isize].new()
+    for helper in &parsed.fns:
+        starts.push(probe.len())
+        probe = probe ++ helper.raw_text ++ "\n"
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
     comp.set_debug_info(false)
+    comp.set_statements_entry(true)
+    comp.zcu.session_prior_end = starts[0] as i32
+    comp.zcu.session_storage_sites = stored
+    let path = eng.work_dir ++ "/helpers.with"
+    let errors = eng.work_dir ++ "/helpers.err"
+    if session_stdio_capture_begin(eng.work_dir ++ "/helpers.out", errors) != 0:
+        return "cannot capture helper diagnostics"
+    let ast = comp.compile_entry_source_text(path, probe)
+    let checked = not comp.has_errors() and comp.zcu.frontend_sema_completed != 0
+    if session_stdio_capture_end() != 0: return "cannot restore helper diagnostic streams"
+    if not checked: return "helper check failed: " ++ runtime_read_file(errors)
+    var sema = comp.zcu.take_last_sema()
+    for (index, helper) in parsed.fns.enumerate():
+        let body = sema.get_sig(sema.pool_lookup_symbol(helper.name))
+        if body < 0: return "missing helper signature for " ++ helper.name
+        let return_type = sema.type_name(sema.sig_return_type(body))
+        if return_type.len() == 0 or return_type.starts_with("<"): return "unresolved return type of " ++ helper.name
+        let types = List[str].new()
+        for (pi, param) in helper.param_types.enumerate():
+            let resolved = sema.type_name(sema.sig_param_type(body, pi))
+            types.push(if param.starts_with("mut "): "mut " ++ resolved else: resolved ++ "")
+        let abi = (if helper.is_async: "async " else: "") ++ sess_normalize_abi_sig(types, return_type)
+        let caps = List[SessionCaptureDep].new()
+        let seen = List[i32].new()
+        for ri in 0..sema.script_capture_records.len() / 4:
+            let base = ri * 4
+            if sema.script_capture_records[base] != body: continue
+            let sym = sema.script_capture_records[base + 1]
+            if seen.contains(sym): continue
+            seen.push(sym)
+            let name = sema.pool_resolve(sym)
+            let pos = ast.get_start(sema.script_capture_records[base + 2] as NodeId)
+            let line = helper.line + sess_line_of_offset(helper.raw_text, pos - starts[index]) - 1
+            for slot in slots:
+                if slot.name != name: continue
+                caps.push(SessionCaptureDep {
+                    slot_name: name ++ "", slot_id: slot.slot_id, decl_submission_id: sub_id,
+                    decl_line: line, requires_mut: sema.script_helper_writes(body, sym),
+                })
+                break
+        let names = List[str].new()
+        for proposed in &parsed.fns:
+            if proposed.name != helper.name and sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(proposed.name))):
+                names.push(proposed.name ++ "")
+        for old in &eng.functions:
+            if not old.active or old.name == helper.name or names.contains(old.name): continue
+            if sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(old.name))):
+                names.push(old.name ++ "")
+        result.push(SessionHelperUses { abi, return_type, captures: caps, dispatch_ids: [], names })
+    ""
+
+type FrameLocal {
+    offset: isize,
+    slot: i64,
+    spelling: str,
+    copy: bool,
+}
+
+type FrameEdit { start: isize, end: isize, replacement: str }
+
+fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: List[FrameLocal]) -> str:
+    let prefix = sess_probe_declarations(eng, parsed)
+    var probe = prefix.0
+    if prefix.1: probe = probe ++ "async "
+    probe = probe ++ "fn main():\n"
+    for old in &eng.slots:
+        if not old.active or old.state != SESS_SLOT_LIVE or old.is_view: continue
+        let mode = if old.is_mut: "var" else: "let"
+        locals.push(FrameLocal { offset: probe.len() + 4, slot: old.slot_id, spelling: old.type_str ++ "", copy: old.is_copy })
+        probe = probe ++ f"    {mode} {old.name}: {old.type_str} = unsafe {{ *(__with_sess_slot_addr({old.slot_id}) as *const {old.type_str}) }}\n"
+    probe
+
+// Ask Sema about real local places. Only the binding initializers for the
+// preceding frame are synthetic. This probe is never executed. A move is
+// committed by the generated take at the use, including on a panic path.
+fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64]) -> str:
+    if parsed.stmts.len() == 0: return ""
+    var needed = false
+    for statement in &parsed.stmts:
+        if statement.contains("move"):
+            let lexer = Lexer.init(statement, 0)
+            if lexer.tokenize().tags.contains(TokenKind.TK_KW_MOVE): needed = true
+        for old in &eng.slots:
+            if old.active and not old.is_copy and old.state == SESS_SLOT_LIVE and sess_code_contains_ident(statement, old.name): needed = true
+    for fact in facts:
+        if not fact.copy: needed = true
+    if not needed: return ""
+    var locals = List[FrameLocal].new()
+    var probe = sess_probe_frame(eng, parsed, locals)
+    let split = probe.len()
+    let offsets = List[isize].new()
+    for (index, statement) in parsed.stmts.enumerate():
+        offsets.push(probe.len() + 4)
+        for (li, binding) in parsed.lets.enumerate():
+            if binding.line == parsed.stmt_lines[index] and not binding.is_view:
+                locals.push(FrameLocal { offset: probe.len() + 4, slot: ids[li], spelling: facts[li].spelling ++ "", copy: facts[li].copy })
+        probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
+
+    var comp = Compilation.init()
+    comp.configure(eng.opt_level, false, false, true)
+    comp.set_debug_info(false)
+    comp.zcu.record_local_uses = true
+    comp.zcu.session_prior_end = split as i32
+    for local in &locals: comp.zcu.session_storage_sites.push(local.offset as i32)
+    let path = eng.work_dir ++ "/ownership.with"
+    let errors = eng.work_dir ++ "/ownership.err"
+    if session_stdio_capture_begin(eng.work_dir ++ "/ownership.out", errors) != 0:
+        return "cannot capture ownership diagnostics"
+    let ast = comp.compile_entry_source_text(path, probe)
+    let checked = not comp.has_errors() and comp.zcu.frontend_sema_completed != 0
+    if session_stdio_capture_end() != 0: return "cannot restore ownership diagnostic streams"
+    if not checked: return "ownership check failed: " ++ runtime_read_file(errors)
+    let sema = comp.zcu.take_last_sema()
+    let edits = List[FrameEdit].new()
+    for n in 1..ast.node_count():
+        let decl = sema.local_use_decl.get(n) ?? 0
+        if decl <= 0: continue
+        let node = n as NodeId
+        if ast.kind(node) != NodeKind.NK_IDENT or ast.get_start(node) < offsets[0]: continue
+        let name = sema.pool_resolve(ast.get_data0(node))
+        let first = ast.get_start(node) as isize
+        let last = ast.get_end(node) as isize
+        if last > probe.len() or first >= last or probe.slice(first, last) != name: continue
+        let moved = sema.local_use_move.get(n) ?? 0
+        for local in &locals:
+            if local.offset != ast.get_start(decl as NodeId) or (local.copy and moved == 0): continue
+            var start = first
+            var replacement = ""
+            if moved > 0:
+                let blocked = sess_check_capture_blockers(eng, name, "move", "", false)
+                if blocked.len() > 0: return blocked
+                start = ast.get_start(moved as NodeId)
+                replacement = f"__sess_take_{local.slot}()"
+            else:
+                // Include an explicit borrow in this replacement. The
+                // generated place supplies exactly one reference.
+                for parent in 1..ast.node_count():
+                    let p = parent as NodeId
+                    if ast.kind(p) == NodeKind.NK_UNARY and ast.get_data0(p) == UnaryOp.UOP_REF and ast.get_data1(p) == n:
+                        start = ast.get_start(p)
+                        break
+                replacement = f"(unsafe {{ &*(__with_sess_slot_addr({local.slot}) as *const {local.spelling}) }})"
+            edits.push(FrameEdit { start, end: last, replacement })
+            break
+    for (index, offset) in offsets.enumerate():
+        let limit = if index + 1 < offsets.len(): offsets[index + 1] - 5 else: probe.len() - 1
+        var cursor = offset
+        var text = ""
+        // The parser allocates nested argument nodes in source order.
+        // Reject overlapping edits instead of dropping a use.
+        for edit in &edits:
+            if edit.start < offset or edit.start >= limit: continue
+            if edit.start < cursor or edit.end > limit: return "overlapping frame accesses"
+            text = text ++ probe.slice(cursor, edit.start) ++ edit.replacement
+            cursor = edit.end
+        if cursor == offset: continue
+        let rendered = (text ++ probe.slice(cursor, limit)).replace("\n    ", "\n")
+        parsed.stmts[index] = rendered
+        let line = parsed.stmt_lines[index]
+        var li: isize = 0
+        while li < parsed.lets.len():
+            if parsed.lets[li].line == line:
+                let was_view = parsed.lets[li].is_view
+                parsed.lets[li] = sess_parse_top_let(parsed.stmts[index], line)
+                parsed.lets[li].is_view = was_view
+            li += 1
+    ""
+
+fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (List[SessionBindingFact], str):
+    if parsed.lets.len() == 0: return ([], "")
+    var locals = List[FrameLocal].new()
+    var probe = sess_probe_frame(eng, parsed, locals)
+    let first_binding = probe.len()
+    let storage = List[i32].new()
+    for local in &locals: storage.push(local.offset as i32)
+    for pl in &parsed.lets:
+        if not pl.is_view: storage.push((probe.len() + 4) as i32)
+        probe = probe ++ "    " ++ pl.raw_text.replace("\n", "\n    ") ++ "\n"
+    var comp = Compilation.init()
+    comp.configure(eng.opt_level, false, false, true)
+    comp.set_debug_info(false)
+    comp.zcu.session_prior_end = first_binding as i32
+    comp.zcu.session_storage_sites = storage
     let path = eng.work_dir ++ "/bindings.with"
     let errors = eng.work_dir ++ "/bindings.err"
     if session_stdio_capture_begin(eng.work_dir ++ "/bindings.out", errors) != 0:
@@ -2977,7 +3266,6 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
     if not checked: return ([], "binding check failed: " ++ runtime_read_file(errors))
     var sema = comp.zcu.take_last_sema()
     let facts = List[SessionBindingFact].new()
-    var next = eng.next_slot_id
     for index in 0..ast.decl_count():
         let d = ast.get_decl(index)
         if ast.kind(d) != NodeKind.NK_FN_DECL or sema.pool_resolve(ast.get_data0(d)) != "main": continue
@@ -2990,6 +3278,7 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
             let n = if j < count: ast.get_extra(ast.get_data0(body) + j) else: tail
             if n == 0: continue
             if ast.kind(n as NodeId) != NodeKind.NK_LET_BINDING: continue
+            if ast.get_start(n as NodeId) < first_binding: continue
             let sym = sema.typed_binding_names.get(n) ?? 0
             let tid = sema.typed_binding_types.get(n) ?? 0
             if sym == 0 or tid <= 0 or facts.len() >= parsed.lets.len():
@@ -2999,13 +3288,12 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
             let spelling = if pl.type_ann.len() > 0: pl.type_ann ++ "" else: sema.type_name(tid)
             if spelling.len() == 0 or spelling.starts_with("<"):
                 return ([], "no session representation for " ++ pl.name ++ " of type " ++ spelling)
-            let existing = sess_find_active_slot(eng.slots, pl.name)
-            if existing < 0 or eng.slots[existing].type_str != spelling:
-                if next >= SESS_MAX_SLOTS: return ([], "ResourceLimit(session slots)")
-                next += 1
             let can_copy = sema.is_copy(tid as TypeId) != 0
             let needs_drop = sema.type_needs_drop(tid) != 0
-            facts.push(SessionBindingFact { spelling, copy: can_copy, needs_drop })
+            let kind = sema.get_type_kind(sema.resolve_alias(tid as TypeId))
+            let callable = kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN
+            let immediate = kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL or kind == TypeKind.TY_VOID or kind == TypeKind.TY_STR
+            facts.push(SessionBindingFact { spelling, copy: can_copy, callable, needs_drop, retains_code: not immediate })
         break
     if facts.len() != parsed.lets.len(): return ([], "incomplete binding information")
     (facts, "")

@@ -899,13 +899,18 @@ fn orc_unit_pin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSessi
         ui = ui + 1
     session
 
-fn orc_unit_unpin(mut session: OrcSession, unit_id: i64) -> OrcSession:
+fn orc_unit_unpin(mut session: OrcSession, unit_id: i64, reason: &str = "") -> OrcSession:
     var ui: i64 = 0
     while ui < session.units.len():
         if session.units[ui].unit_id == unit_id:
-            if session.units[ui].pin_count > 0:
-                session.units[ui].pin_count = session.units[ui].pin_count - 1
-            break
+            var index = session.units[ui].pin_reasons.len()
+            while index > 0:
+                index -= 1
+                if reason.len() != 0 and session.units[ui].pin_reasons[index] != reason: continue
+                let _removed = session.units[ui].pin_reasons.remove(index)
+                session.units[ui].pin_count -= 1
+                return session
+            panic(f"unbalanced ORC pin release for unit {unit_id} ({reason})")
         ui = ui + 1
     session
 

@@ -4359,6 +4359,15 @@ impl Sema:
         let root = place_root_sym(place_node)
         if root == 0:
             return
+        // D184 captures are mutable places in main's frame. The
+        // module-global race check below deliberately excludes them.
+        if script_capture_indices.len() > 0:
+            let idx = scope_name_map.get(root) ?? -1
+            if idx >= 0 and script_capture_indices.contains(idx):
+                let body = global_effect_body()
+                script_capture_writes.push((body, root))
+                if current_fn_sig_idx >= 0 and body != current_fn_sig_idx:
+                    script_capture_writes.push((current_fn_sig_idx, root))
         record_global_data_race_access(root, report_node, GLOBAL_RACE_ACCESS_WRITE)
 
     // #1819 (§9.1c, §21.1 rule 1): the body a write or a call is in — the
@@ -6824,6 +6833,22 @@ impl Sema:
     // the scope at level 0 for a helper's body; returns how many. Main is
     // checked first so the types are the ones its uses settled; a helper
     // reached from main mid-check sees the types settled so far.
+    fn script_helper_writes(body: i32, sym: i32) -> bool:
+        for write in &script_capture_writes:
+            if write.0 == body and write.1 == sym: return true
+        false
+
+    fn script_helper_calls(body: i32, target: i32) -> bool:
+        if body < 0 or target < 0: return false
+        for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
+            let base = ci * GLOBAL_CALL_STRIDE
+            if global_calls[base] != body: continue
+            let start = global_calls[base + 3]
+            let count = global_calls[base + 4]
+            for ti in start..(start + count):
+                if global_call_targets[ti * GLOBAL_TARGET_STRIDE] == target: return true
+        false
+
     mut fn inject_script_captures(helper_decl: i32) -> i32:
         if helper_decl <= 0 or not ast.is_script_helper(helper_decl as NodeId) or ast.script_binding_count() == 0:
             return 0
@@ -14897,6 +14922,8 @@ impl Sema:
             tid = scope_lookup(sym)
         if tid >= 0:
             let binding_decl = binding_decl_node(sym)
+            if record_local_uses and is_local and binding_decl != 0:
+                local_use_decl.insert(node, binding_decl)
             if not is_local and binding_decl != 0 and decl_node_visible_from_current(binding_decl) == 0 and has_extern_var_decl(sym) == false:
                 emit_private_symbol_error(sym, node)
                 return 0
@@ -20247,6 +20274,13 @@ impl Sema:
         scope_set_is_scoped_task(name, is_scoped_task_val)
         let is_ephemeral_task = expr_is_ephemeral_task(value)
         scope_set_is_ephemeral_task(name, is_ephemeral_task)
+        // The setter commits a persistent handle to the session frame.
+        // A scoped or borrowed task cannot outlive this submission.
+        if is_task_val and session_storage_binding(node):
+            if is_scoped_task_val or is_ephemeral_task:
+                emit_error("a task bound to this scope cannot enter the session frame", node)
+            else:
+                scope_mark_task_used(name)
         let is_non_send_task = (is_task_val != 0 and (type_is_send(bind_type as i32) == false or expr_creates_non_send_task(value))) as i32
         scope_set_is_non_send_task(name, is_non_send_task)
         let is_ephemeral_value = (not has_detaching_contextual_copy(value) and expr_is_ephemeral_value(value)) or type_is_ephemeral_value(bind_type as i32)

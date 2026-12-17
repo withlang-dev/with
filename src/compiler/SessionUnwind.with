@@ -3220,6 +3220,10 @@ var g_sess_slot_addrs: [256]i64 = [0; 256]
 var g_sess_slot_bases: [256]i64 = [0; 256]
 var g_sess_slot_sizes: [256]i64 = [0; 256]
 var g_sess_slot_written: [256]i64 = [0; 256]
+var g_sess_slot_accessed: [256]i64 = [0; 256]
+var g_sess_dispatch_called: [256]i64 = [0; 256]
+var g_sess_slot_installed: [256]i64 = [0; 256]
+var g_sess_access_clock: i64 = 0
 var g_sess_slot_drops: [256]i64 = [0; 256]
 var g_sess_slot_states: [256]i32 = [0; 256]
 var g_sess_slot_lines: [256]i32 = [0; 256]
@@ -3227,12 +3231,16 @@ var g_sess_dispatch_addrs: [256]u64 = [0; 256]
 var g_sess_dispatch_units: [256]i64 = [0; 256]
 var g_sess_dispatch_stale: [256]i32 = [0; 256]
 var g_sess_unit_active_pins: [512]i32 = [0; 512]
+var g_sess_pin_dispatch: [512]i64 = [0; 512]
+var g_sess_pin_unit: [512]i64 = [0; 512]
+var g_sess_pin_extent: i64 = 0
 var g_sess_c_sym_addrs: [128]u64 = [0; 128]
 var g_sess_stale_triggered: i32 = 0
 var g_sess_stale_dispatch_id: i64 = -1
 var g_sess_current_unit_id: i64 = 0
 
 fn session_rt_reset_tables():
+    g_sess_pin_extent = 0
     var i: i64 = 0
     while i < SESS_MAX_SLOTS:
         session_rt_release_slot(i)
@@ -3301,12 +3309,18 @@ fn session_rt_alloc_slot_storage(id: i64, size: i64, alignment: i64, destructor:
 
 fn session_rt_slot_addr_cb(slot_id: i64) -> i64:
     if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return 0
+    if g_sess_slot_states[slot_id] != SESS_SLOT_DROPPED and g_sess_slot_accessed[slot_id] == 0:
+        g_sess_access_clock += 1
+        g_sess_slot_accessed[slot_id] = g_sess_access_clock
     g_sess_slot_addrs[slot_id]
 
 fn session_rt_slot_set_state_cb(slot_id: i64, state: i32, line: i32):
     if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return
     g_sess_slot_states[slot_id] = state
-    if state == SESS_SLOT_LIVE: g_sess_slot_written[slot_id] = g_sess_current_unit_id
+    if state == SESS_SLOT_LIVE:
+        g_sess_slot_written[slot_id] = g_sess_current_unit_id
+        g_sess_access_clock += 1
+        g_sess_slot_installed[slot_id] = g_sess_access_clock
     if state == SESS_SLOT_MOVED: g_sess_slot_lines[slot_id] = g_sess_dbg_caller_line
     if line > 0:
         g_sess_slot_lines[slot_id] = line
@@ -3322,16 +3336,40 @@ fn session_rt_dispatch_load_cb(dispatch_id: i64) -> u64:
         return 0
     g_sess_dispatch_addrs[dispatch_id]
 
-fn session_rt_unit_pin_enter_cb(dispatch_id: i64) -> i64:
-    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: return 0
-    let uid = g_sess_dispatch_units[dispatch_id]
-    if uid >= 0 and uid < SESS_MAX_UNITS:
-        g_sess_unit_active_pins[uid] = g_sess_unit_active_pins[uid] + 1
-    uid
+// A unit ID is monotonic within an engine, never an array index.
+// A frame retains the version it entered even after dispatch changes.
+fn session_rt_frame_active(dispatch_id: i64, uid: i64) -> bool:
+    for i in 0..g_sess_pin_extent:
+        if g_sess_unit_active_pins[i] > 0 and g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid: return true
+    false
 
-fn session_rt_unit_pin_exit_cb(unit_id: i64):
-    if unit_id >= 0 and unit_id < SESS_MAX_UNITS and g_sess_unit_active_pins[unit_id] > 0:
-        g_sess_unit_active_pins[unit_id] = g_sess_unit_active_pins[unit_id] - 1
+fn session_rt_unit_pin_enter_cb(dispatch_id: i64) -> i64:
+    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: session_os_exit(134)
+    if g_sess_dispatch_called[dispatch_id] == 0:
+        g_sess_access_clock += 1
+        g_sess_dispatch_called[dispatch_id] = g_sess_access_clock
+    let uid = g_sess_dispatch_units[dispatch_id]
+    var free = g_sess_pin_extent
+    for i in 0..g_sess_pin_extent:
+        if g_sess_unit_active_pins[i] == 0:
+            if free == g_sess_pin_extent: free = i
+        else if g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid:
+            g_sess_unit_active_pins[i] += 1
+            return i
+    if free >= SESS_MAX_UNITS:
+        with_eprint("ResourceLimit: session frame pin table exhausted")
+        if g_active_session_ctx != 0: session_jit_raise_panic(g_active_session_ctx)
+        session_os_exit(134)
+    if free == g_sess_pin_extent: g_sess_pin_extent += 1
+    g_sess_pin_dispatch[free] = dispatch_id
+    g_sess_pin_unit[free] = uid
+    g_sess_unit_active_pins[free] = 1
+    free
+
+fn session_rt_unit_pin_exit_cb(token: i64):
+    if token < 0 or token >= SESS_MAX_UNITS or g_sess_unit_active_pins[token] <= 0: session_os_exit(134)
+    g_sess_unit_active_pins[token] -= 1
+    while g_sess_pin_extent > 0 and g_sess_unit_active_pins[g_sess_pin_extent - 1] == 0: g_sess_pin_extent -= 1
 
 fn session_rt_stale_trap_cb(dispatch_id: i64):
     g_sess_stale_triggered = 1
