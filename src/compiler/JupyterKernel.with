@@ -123,6 +123,109 @@ fn jup_pub_status(mut k: JupyterKernel, parent_raw: &str, exec_state: &str) -> J
     let content = "{\"execution_state\":" ++ jup_json_quote(exec_state) ++ "}"
     jup_pub_iopub(k, topic, "status", parent_raw, content)
 
+// A batch belongs to the single executing request. Until publication it
+// is also the pending data queue. Reserve room for a notice on overflow
+// across streams, displays and the final result together.
+type JupOutputPart {
+    kind: str,
+    payload: str,
+}
+
+type JupOutputBatch {
+    parts: List[JupOutputPart],
+    diagnostic: str,
+    used: i64,
+    capacity: i64,
+    truncated: bool,
+}
+
+fn jup_output_batch(lim: &JupyterLimits) -> JupOutputBatch:
+    let capacity = if lim.queue_bytes < lim.output_bytes: lim.queue_bytes else: lim.output_bytes
+    JupOutputBatch { parts: [], diagnostic: "", used: 0, capacity, truncated: false }
+
+impl JupOutputBatch:
+    mut fn add(kind: &str, payload: &str):
+        if truncated or payload.len() == 0: return
+        if payload.len() <= capacity - used:
+            parts.push(JupOutputPart { kind: kind.to_owned(), payload: payload.to_owned() })
+            used += payload.len()
+            return
+        let notice = f"\n[output truncated at {capacity} bytes]\n"
+        // Even a one-byte limit must say what was truncated. Use a
+        // separate, bounded diagnostic slot only when the entire user
+        // budget cannot hold that one message (RUN-010, GATE-C-7).
+        let separate = notice.len() > capacity
+        let room = if separate: capacity else: capacity - notice.len()
+        var stream = kind.to_owned()
+        var last = ""
+        if used <= room:
+            if kind == "stdout" or kind == "stderr": last = payload.to_owned()
+        else:
+            while used > room:
+                let removed = parts.remove(parts.len() - 1)
+                used -= removed.payload.len()
+                if used <= room and (removed.kind == "stdout" or removed.kind == "stderr"):
+                    stream = removed.kind
+                    last = removed.payload
+        // A MIME bundle or result is indivisible. A stream may end
+        // earlier, at the last complete scalar within the budget.
+        if last.len() > 0:
+            var n = room - used
+            while n > 0 and n < last.len() and last.byte_at(n) & 192 == 128: n -= 1
+            if n > 0:
+                parts.push(JupOutputPart { kind: stream, payload: last.slice(0, n) })
+                used += n
+        if separate:
+            diagnostic = notice
+        else:
+            parts.push(JupOutputPart { kind: "stdout", payload: notice })
+            used += notice.len()
+        truncated = true
+
+    mut fn stdout(text: &str):
+        let marker = "\x1eWITH_DISPLAY_DATA:"
+        if not text.contains(marker):
+            add("stdout", text)
+            return
+        var cursor: isize = 0
+        var start: isize = 0
+        for line in text.split("\n"):
+            let after = cursor + line.len()
+            let next = if after < text.len(): after + 1 else: after
+            if line.starts_with(marker):
+                let bundle = line.slice(marker.len(), line.len())
+                if jup_parse_json_obj(bundle).ok:
+                    if start < cursor: add("stdout", text.slice(start, cursor))
+                    add("display_data", bundle)
+                    start = next
+            if truncated: return
+            cursor = next
+        if start < text.len(): add("stdout", text.slice(start, text.len()))
+
+fn jup_decode_capture(mut decoder: Utf8StreamDecoder, raw: &str) -> str:
+    let text = decoder.push_bytes(jzmtp_bytes_from_str(raw))
+    text.join("") ++ decoder.finish_eof().join("")
+
+fn jup_publish_batch(mut k: JupyterKernel, parent: &str, batch: &JupOutputBatch, count: i64):
+    for part in &batch.parts:
+        var msg = "stream"
+        var body = ""
+        if part.kind == "display_data":
+            msg = "display_data"
+            body = "{\"data\":" ++ part.payload ++ ",\"metadata\":{}}"
+        else if part.kind == "execute_result":
+            msg = "execute_result"
+            let data = if part.payload.starts_with("\x1eMIME:"): part.payload.slice(6, part.payload.len())
+                else: "{\"text/plain\":" ++ jup_json_quote(part.payload) ++ "}"
+            body = f"{{\"execution_count\":{count},\"data\":" ++ data ++ ",\"metadata\":{}}"
+        else:
+            body = "{\"name\":" ++ jup_json_quote(part.kind) ++ ",\"text\":" ++ jup_json_quote(part.payload) ++ "}"
+        let topic = "kernel." ++ k.session_uuid ++ "." ++ msg
+        k = jup_pub_iopub(k, topic, msg, parent, body)
+    if batch.diagnostic.len() > 0:
+        let body = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(batch.diagnostic) ++ "}"
+        k = jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".stream", "stream", parent, body)
+
 fn jup_send_router_reply(mut router: JZmtpRouter, peer_id: &List[u8], key: &str, session_uuid: &str, seq: i64, msg_type: &str, parent_raw: &str, metadata_json: &str, content_json: &str) -> JZmtpRouter:
     let hdr = jup_next_header(session_uuid, seq, msg_type)
     let wire = jupyter_encode_wire([], hdr, parent_raw, metadata_json, content_json, [], key)
@@ -610,9 +713,9 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim)
                     if cok:
                         if not silent and cplain.len() > 0:
-                            let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
-                            let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(cplain) ++ "}"
-                            k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
+                            var command_batch = jup_output_batch(k.jlim)
+                            command_batch.stdout(cplain)
+                            jup_publish_batch(k, parent_str, command_batch, next_cnt)
                         let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{next_cnt},\"user_expressions\":{{}},\"payload\":[]}"
                         let seq = k.msg_seq
                         k.msg_seq = k.msg_seq + 1
@@ -781,62 +884,14 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> (JupyterKe
                     k.poisoned = true
                     k.running = false
 
-                if not silent and res.output.len() > 0:
-                    // Decode captured stdout through Utf8StreamDecoder (RUN-008, GATE-C-7)
-                    let out_bytes = jzmtp_bytes_from_str(res.output)
-                    let out_chunks1 = k.stdout_dec.push_bytes(out_bytes)
-                    let out_chunks2 = k.stdout_dec.finish_eof()
-                    var out_decoded = ""
-                    for oc in &out_chunks1: out_decoded = out_decoded ++ oc
-                    for oc in &out_chunks2: out_decoded = out_decoded ++ oc
-                    if k.jlim.output_bytes > 0 and out_decoded.len() > k.jlim.output_bytes:
-                        out_decoded = out_decoded.slice(0, k.jlim.output_bytes) ++ f"\n[output truncated at {k.jlim.output_bytes} bytes (RUN-010)]"
-                    // Route \x1eWITH_DISPLAY_DATA: lines to IOPub display_data (DSP-001)
-                    let out_lines = out_decoded.split("\n")
-                    var plain_acc = ""
-                    for ol in &out_lines:
-                        if ol.starts_with("\x1eWITH_DISPLAY_DATA:"):
-                            if plain_acc.len() > 0:
-                                let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
-                                let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(plain_acc) ++ "}"
-                                k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
-                                plain_acc = ""
-                            let bundle_json = ol.slice(19, ol.len())
-                            let dd_topic = "kernel." ++ k.session_uuid ++ ".display_data"
-                            let dd_content = "{\"data\":" ++ bundle_json ++ ",\"metadata\":{}}"
-                            k = jup_pub_iopub(k, dd_topic, "display_data", parent_str, dd_content)
-                        else:
-                            if plain_acc.len() > 0: plain_acc = plain_acc ++ "\n"
-                            plain_acc = plain_acc ++ ol
-                    if plain_acc.len() > 0:
-                        let st_topic = "kernel." ++ k.session_uuid ++ ".stream"
-                        let st_content = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(plain_acc) ++ "}"
-                        k = jup_pub_iopub(k, st_topic, "stream", parent_str, st_content)
-
-                if not silent and res.stderr_output.len() > 0:
-                    let err_bytes = jzmtp_bytes_from_str(res.stderr_output)
-                    let err_chunks1 = k.stderr_dec.push_bytes(err_bytes)
-                    let err_chunks2 = k.stderr_dec.finish_eof()
-                    var err_decoded = ""
-                    for ec in &err_chunks1: err_decoded = err_decoded ++ ec
-                    for ec in &err_chunks2: err_decoded = err_decoded ++ ec
-                    if k.jlim.output_bytes > 0 and err_decoded.len() > k.jlim.output_bytes:
-                        err_decoded = err_decoded.slice(0, k.jlim.output_bytes) ++ f"\n[output truncated at {k.jlim.output_bytes} bytes (RUN-010)]"
-                    if err_decoded.len() > 0:
-                        let se_topic = "kernel." ++ k.session_uuid ++ ".stream"
-                        let se_content = "{\"name\":\"stderr\",\"text\":" ++ jup_json_quote(err_decoded) ++ "}"
-                        k = jup_pub_iopub(k, se_topic, "stream", parent_str, se_content)
+                if not silent:
+                    var batch = jup_output_batch(k.jlim)
+                    if res.output.len() > 0: batch.stdout(jup_decode_capture(k.stdout_dec, res.output))
+                    if res.stderr_output.len() > 0: batch.add("stderr", jup_decode_capture(k.stderr_dec, res.stderr_output))
+                    if res.ok: batch.add("execute_result", res.exec_result)
+                    jup_publish_batch(k, parent_str, batch, res.exec_count)
 
                 if res.ok:
-                    if not silent and res.exec_result.len() > 0:
-                        let er_topic = "kernel." ++ k.session_uuid ++ ".execute_result"
-                        var er_data = ""
-                        if res.exec_result.starts_with("\x1eMIME:"):
-                            er_data = res.exec_result.slice(6, res.exec_result.len())
-                        else:
-                            er_data = "{\"text/plain\":" ++ jup_json_quote(res.exec_result) ++ "}"
-                        let er_content = f"{{\"execution_count\":{res.exec_count},\"data\":" ++ er_data ++ ",\"metadata\":{}}"
-                        k = jup_pub_iopub(k, er_topic, "execute_result", parent_str, er_content)
                     let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{res.exec_count},\"user_expressions\":" ++ uexpr_json ++ ",\"payload\":[]}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1

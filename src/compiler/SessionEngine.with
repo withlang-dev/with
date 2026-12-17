@@ -789,6 +789,9 @@ fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str
     // `__sess_get_<id>()` / `__sess_take_<id>()` calls so every cell
     // reads/writes the persistent slot (including inside f-string `{...}`!).
     var out = ""
+    // Only splice at token boundaries. A byte in an untouched literal
+    // can be in the middle of a UTF-8 scalar.
+    var copied: isize = 0
     var i: i64 = 0
     var in_str = false
     var in_fstr = false
@@ -797,22 +800,18 @@ fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str
         let ch = expr.byte_at(i) as i32
         if in_str and in_fstr and fstr_brace_depth == 0 and ch == 123:
             if i + 1 < expr.len() and expr.byte_at(i + 1) == 123:
-                out = out ++ "{{"
                 i = i + 2
                 continue
             fstr_brace_depth = 1
-            out = out ++ "{"
             i = i + 1
             continue
         if in_str and in_fstr and fstr_brace_depth > 0:
             if ch == 123:
                 fstr_brace_depth = fstr_brace_depth + 1
-                out = out ++ "{"
                 i = i + 1
                 continue
             if ch == 125:
                 fstr_brace_depth = fstr_brace_depth - 1
-                out = out ++ "}"
                 i = i + 1
                 continue
         if ch == 34 and (i == 0 or expr.byte_at(i - 1) != 92) and fstr_brace_depth == 0:
@@ -822,7 +821,6 @@ fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str
             else:
                 in_str = false
                 in_fstr = false
-            out = out ++ expr.slice(i, i + 1)
             i = i + 1
             continue
         if (not in_str or fstr_brace_depth > 0) and ((ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95):
@@ -836,6 +834,8 @@ fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str
             if not prev_is_dot and not next_is_colon:
                 let si = sess_find_active_slot(slots, word)
                 if si >= 0 and slots[si].state == SESS_SLOT_LIVE and not slots[si].is_view and (not next_is_paren or slots[si].callable):
+                    out = out ++ expr.slice(copied, i)
+                    copied = j
                     if slots[si].is_copy:
                         out = out ++ f"__sess_get_{slots[si].slot_id}()"
                     else:
@@ -844,12 +844,10 @@ fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str
                         out = out ++ f"(unsafe {{ &*(__with_sess_slot_addr({slots[si].slot_id}) as *const {slots[si].type_str}) }})"
                     i = j
                     continue
-            out = out ++ word
             i = j
             continue
-        out = out ++ expr.slice(i, i + 1)
         i = i + 1
-    out
+    out ++ expr.slice(copied, expr.len())
 
 // ── Pin-counted unit synchronization (DEC-08, GATE-E-2, GATE-E-3) ────────────
 

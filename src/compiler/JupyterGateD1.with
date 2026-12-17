@@ -315,6 +315,67 @@ fn jupyter_gate_d1_cli_main() -> bool:
             with_eprint(f"FAIL DSP-002: {id} idle={idle} results={results} data={actual} " ++ jzmtp_str_from_bytes(reply.content_raw))
             return false
 
+    // RUN-010: count the notice in the budget whenever it fits.
+    // Exercise partial UTF-8 tails and the shared stdout/stderr ceiling.
+    for bound in 1..90:
+        var trial = jupyter_default_limits()
+        trial.output_bytes = bound
+        var outputs = jup_output_batch(trial)
+        outputs.add("stdout", "abcδ")
+        outputs.add("stderr", "👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍")
+        outputs.add("display_data", "{\"text/plain\":\"display bundle with metadata\"}")
+        outputs.add("execute_result", "42")
+        var observed_bytes: isize = 0
+        for part in &outputs.parts:
+            observed_bytes += part.payload.len()
+            let bytes = jzmtp_bytes_from_str(part.payload)
+            let intact = match str.from_utf8(bytes):
+                Ok(text) => text == part.payload
+                Err(_) => false
+            if part.kind == "display_data" or part.kind == "execute_result" or not intact:
+                jupyter_kernel_close(k)
+                with_eprint(f"FAIL RUN-010: invalid or partial output at bound {bound}")
+                return false
+        if not outputs.truncated or observed_bytes > bound or observed_bytes != outputs.used or observed_bytes <= 0:
+            jupyter_kernel_close(k)
+            with_eprint(f"FAIL RUN-010: output used {observed_bytes}/{bound}")
+            return false
+        let expected = f"\n[output truncated at {bound} bytes]\n"
+        let separate = expected.len() > bound
+        if outputs.diagnostic.len() > 32 or (separate and outputs.diagnostic != expected) or
+            (not separate and (outputs.diagnostic.len() != 0 or outputs.parts[outputs.parts.len() - 1].payload != expected)):
+            jupyter_kernel_close(k)
+            with_eprint(f"FAIL RUN-010: expected one complete truncation notice at bound {bound}")
+            return false
+    for option in ["output-bytes", "queue-bytes"]:
+        let setting = jupyter_parse_limits([option ++ "=51"])
+        jupyter_kernel_set_limits(k, setting.1)
+        let source = "print(\"🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊\")\neprint(\"end\")\n42"
+        let request = "{\"code\":" ++ jup_json_quote(source) ++ "}"
+        cli.send_multipart(jup_d1_make_req("sd1", option, "execute_request", request, key))
+        k = jup_d1_step(k, 3)
+        let (got_reply, parts, _) = cli.recv_multipart(2000)
+        let (valid, reply, _) = jupyter_decode_wire(parts, key)
+        var ended = false
+        var published = ""
+        for _ in 0..32:
+            let (available, frames, _) = sub_io.recv_multipart(2000)
+            if not available: break
+            let (signed, event, _) = jupyter_decode_wire(frames, key)
+            if not signed: break
+            if jup_obj_get_str(event.parent_header, "msg_id").1 != option: continue
+            if event.header.msg_type == "stream": published ++= jup_obj_get_str(event.content, "text").1
+            if event.header.msg_type == "execute_result" or event.header.msg_type == "display_data": break
+            if event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle":
+                ended = true
+                break
+        if not setting.0 or not got_reply or not valid or not ended or jup_obj_get_str(reply.content, "status").1 != "ok" or
+            published.len() > 51 or not published.starts_with("🌊") or not published.ends_with("[output truncated at 51 bytes]\n"):
+            jupyter_kernel_close(k)
+            with_eprint(f"FAIL RUN-010: {option} published {published.len()} bytes, idle={ended}: " ++ jzmtp_str_from_bytes(reply.content_raw))
+            return false
+    jupyter_kernel_set_limits(k, def_lim)
+
     // GATE-D-7: nested project nearest-manifest %deps targets inner/with.toml (not outer/with.toml)
     let (eng_d, dok_d, dplain_d, _, _) = jupyter_exec_command(k.engine, jupyter_parse_command("%deps"))
     k.engine = eng_d
