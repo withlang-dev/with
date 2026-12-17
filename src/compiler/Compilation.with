@@ -383,6 +383,7 @@ type Compilation {
     // cannot attest to its own provenance or to a replacement object.
     session_manifest_digest: str,
     session_object_digest: str,
+    session_dispatch_exports: List[str],
     link_objects: List[str],
     link_search_paths: List[str],
     link_rpaths: List[str],
@@ -436,6 +437,7 @@ fn Compilation.init -> Compilation:
         session_entry: false,
         session_manifest_digest: "",
         session_object_digest: "",
+        session_dispatch_exports: [],
         link_objects: [],
         link_search_paths: [],
         link_rpaths: [],
@@ -1604,6 +1606,15 @@ impl Compilation:
         var interface_sha = ""
         var fingerprint = ""
 
+        // Whole-program entries (including the test harness and cells
+        // importing C) have no .wi. Derive the capability record from the
+        // lowered unit and its object, without changing how it is compiled.
+        if session_entry and bundle_corpus.len() == 0:
+            if not write_session_entry_manifest(obj_path, orc_guest, session_eh):
+                compilation_remove_file_best_effort(obj_path)
+                return ""
+            return with_str_clone_ref(obj_path)
+
         if bundle_interface_path.len() > 0 or bundle_fingerprint_path.len() > 0 or bundle_manifest_path.len() > 0:
             let model = bundle_model(if bundle_interface_path.len() > 0: "--emit-bundle-interface" else if bundle_fingerprint_path.len() > 0: "--bundle-fingerprint" else: "--emit-bundle-manifest")
             if not model.ok:
@@ -1770,20 +1781,49 @@ impl Compilation:
             bi = bi + 1
         out
 
+    mut fn write_session_entry_manifest(obj_path: &str, guest: bool, session_eh: bool) -> bool:
+        if not session_eh or bundle_manifest_path.len() == 0:
+            with_eprint("error: missing session entry proof destination or unwind plan")
+            return false
+        let abi = compiler_abi_sha()
+        let target = target_spec_resolved_name()
+        let obj = link_stage_basename(obj_path)
+        let contracts = object_import_contract_rows(obj_path)
+        if contracts == "<failed>": return false
+        let metadata = f"abi-sha {abi}\ntarget {target}\nobject {obj}\n" ++ contracts
+        let exports = List[str].new()
+        exports.push(if guest: "__with_orc_guest" else: "main")
+        for sym in &session_dispatch_exports:
+            exports.push(with_str_clone_ref(sym))
+        let digest = bundle_text_sha256(runtime_read_file(obj_path))
+        let block = session_proof_for_exports(abi, target, obj, "", "", exports, [], session_eh, digest, bundle_text_sha256(metadata))
+        let text = metadata ++ block
+        if runtime_write_file(bundle_manifest_path, text) != 0:
+            with_eprint("error: could not write session manifest: " ++ bundle_manifest_path)
+            return false
+        session_object_digest = digest
+        session_manifest_digest = bundle_text_sha256(text)
+        true
+
     // D285 (§18.5c, 017-orc-session-unwind.md §6.3): canonical capability
     // metadata block stamped onto every newly produced bundle manifest.
     // Records `unproved` explicitly when session-unwind proof was not run
     // (never inferring cleanup or nounwind from unwind sections).
     fn bundle_session_proof_block(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, model: &BundleInterfaceModel, nounwind_exports: &List[str], session_eh: bool, object_sha: &str, metadata_sha: &str) -> str:
+        let exports = List[str].new()
+        for exp in &model.exports:
+            if exp.kind == BX_FN: exports.push(with_str_clone_ref(exp.name))
+        session_proof_for_exports(abi_sha, target, obj_name, interface_sha, fingerprint, exports, nounwind_exports, session_eh, object_sha, metadata_sha)
+
+    fn session_proof_for_exports(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, exports: &List[str], nounwind_exports: &List[str], session_eh: bool, object_sha: &str, metadata_sha: &str) -> str:
         let empty_dep_sha = bundle_text_sha256("")
         let keys = List[str].new()
         let key_names = List[str].new()
-        for exp in &model.exports:
-            if exp.kind != BX_FN: continue
-            let ehex = session_hex_encode_bytes(exp.name)
+        for name in exports:
+            let ehex = session_hex_encode_bytes(name)
             if not keys.contains(ehex):
                 keys.push(ehex)
-                key_names.push(with_str_clone_ref(exp.name))
+                key_names.push(with_str_clone_ref(name))
         // Insertion sort ascending by UTF-8 byte order for deterministic manifests.
         var si: i64 = 1
         while si < keys.len():
@@ -1809,7 +1849,7 @@ impl Compilation:
             let is_nw = session_eh and nounwind_exports.contains(key_names[ki])
             let row_cap = if not session_eh: "unproved" else if is_nw: "nounwind" else: "cleanup"
             let row_conv = if not session_eh or is_nw: "none" else: eh_conv
-            let p_sha = if session_eh: bundle_text_sha256(k ++ ":" ++ row_cap ++ ":" ++ row_conv ++ ":" ++ object_sha ++ ":" ++ dep_sha) else: "-"
+            let p_sha = if session_eh: session_entry_digest(k, row_cap, row_conv, object_sha, dep_sha) else: "-"
             let row = session_format_proof_row(SessionProofEntry {
                 entry_hex: with_str_clone_ref(k),
                 capability: with_str_clone_ref(row_cap),
@@ -1852,6 +1892,11 @@ impl Compilation:
                     return "<failed>"
                 text = text ++ "provides\t" ++ export.name ++ "\t" ++ contract ++ "\n"
             return text
+        object_import_contract_rows(obj_path)
+
+    fn object_import_contract_rows(obj_path: &str) -> str:
+        let sema = &zcu.last_sema
+        var text = ""
         let undef = link_stage_undefined_symbols_for_object(obj_path)
         if undef == "<probe-failed>":
             with_eprint("error: --emit-bundle-manifest: cannot read the undefined symbols of " ++ obj_path ++ "; a bundle records the contracts it imports")
@@ -1887,7 +1932,9 @@ impl Compilation:
             // --link-bundle or embedded in the compiler) leaves those symbols
             // declared-only; Link.with's transitive bundle selection links the
             // dependency bundle on demand at every consumer's link.
-            if (zcu.link_bundle_prefixes |> any(symbol.starts_with(it))) or (embedded_bundle_prefixes() |> any(symbol.starts_with(it))): continue
+            if (zcu.link_bundle_prefixes |> any(symbol.starts_with(it))) or (embedded_bundle_prefixes() |> any(symbol.starts_with(it))):
+                if session_entry: text = text ++ "import\t" ++ symbol ++ "\tbundle\t-\n"
+                continue
             if symbol.starts_with("__with_mod_"):
                 with_eprint("error: --emit-bundle-manifest: " ++ obj_path ++ " references `" ++ symbol ++ "`, a module-link-named symbol of a module the object does not carry: nothing at a consumer's link defines it (wo_bundles.md, carried copies)")
                 return "<failed>"
@@ -1906,7 +1953,7 @@ impl Compilation:
             // record this compiler's runtime contract so consumer links still
             // verify the exact ABI against `rt.manifest`.
             let compiler_emitted_rt = symbol == "with_fiber_wait_cancelled" or symbol == "with_fiber_set_cancelled_return" or symbol == "with_fiber_was_cancelled_return" or symbol == "with_fiber_is_cancelled"
-            if contract.len() == 0 and (bundle_corpus_is_tree(bundle_corpus) or compiler_emitted_rt):
+            if contract.len() == 0 and (bundle_corpus_is_tree(bundle_corpus) or compiler_emitted_rt or session_entry):
                 text = text ++ "import\t" ++ symbol ++ "\trt\t" ++ provided ++ "\n"
                 continue
             if contract.len() == 0:

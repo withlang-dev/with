@@ -37,6 +37,8 @@ type SessionProofManifest {
     target: str,
     abi_sha: str,
     object_name: str,
+    store_name: str,
+    store_object_sha: str,
     interface_sha: str,
     fingerprint: str,
     proof_sha: str,
@@ -93,6 +95,15 @@ fn session_split_tabs(line: &str) -> List[str]:
         i = i + 1
     out
 
+fn session_canonical_hex(s: &str) -> bool:
+    if s.len() == 0 or s.len() % 2 != 0: return false
+    for c in s.bytes():
+        if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')): return false
+    true
+
+fn session_valid_sha(s: &str) -> bool:
+    s.len() == 64 and session_canonical_hex(s)
+
 fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
     var m = SessionProofManifest {
         present: false,
@@ -101,6 +112,8 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
         target: "",
         abi_sha: "",
         object_name: "",
+        store_name: "",
+        store_object_sha: "",
         interface_sha: "",
         fingerprint: "",
         proof_sha: "",
@@ -110,6 +123,7 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
     }
     var seen_version = false
     var seen_sha = false
+    var trailer: i32 = 0
     var start: i64 = 0
     while start < manifest_text.len():
         var end = start
@@ -120,6 +134,32 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
             line = line.slice(0, line.len() - 1)
         start = end + 1
         if line.len() == 0: continue
+        // build/wo.with appends the store record after the compiler's
+        // manifest. Accept one complete record in producer order, with
+        // no opportunity to substitute metadata or add a proof row.
+        if seen_sha or trailer > 0 or line.starts_with("name "):
+            let fields = ["name ", "key ", "corpus-sha ", "carried-sha ", "object-sha "]
+            if trailer >= fields.len() or not line.starts_with(fields[trailer]):
+                m.error = "unexpected data in bundle store record"
+                return m
+            let value = line.slice(fields[trailer].len(), line.len())
+            if value.len() == 0 or (trailer > 0 and not session_valid_sha(value)):
+                m.error = "invalid bundle store field " ++ fields[trailer]
+                return m
+            if trailer == 0: m.store_name = with_str_clone_ref(value)
+            if trailer == 4: m.store_object_sha = with_str_clone_ref(value)
+            trailer += 1
+            continue
+        if (line.starts_with("abi-sha ") and m.abi_sha.len() > 0) or
+           (line.starts_with("target ") and m.target.len() > 0) or
+           (line.starts_with("object ") and m.object_name.len() > 0) or
+           (line.starts_with("interface-sha ") and m.interface_sha.len() > 0) or
+           (line.starts_with("fingerprint ") and m.fingerprint.len() > 0):
+            m.error = "duplicate artifact metadata: " ++ line
+            return m
+        if seen_version and not line.starts_with("session-"):
+            m.error = "metadata inside session proof block"
+            return m
         if line.starts_with("abi-sha "):
             m.abi_sha = with_str_clone_ref(line.slice(8, line.len()))
         else if line.starts_with("target "):
@@ -143,9 +183,6 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
             m.version = 1
         else if line.starts_with("session-proof-sha "):
             m.present = true
-            if seen_sha:
-                m.error = "duplicate session-proof-sha"
-                return m
             seen_sha = true
             m.proof_sha = with_str_clone_ref(line.slice(18, line.len()))
         else if line.starts_with("session-proof\t"):
@@ -159,16 +196,21 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
             let conv = cols[3]
             let dep_d = cols[4]
             let proof_d = cols[5]
+            if not seen_version or m.requires.len() > 0 or not session_canonical_hex(ehex):
+                m.error = "misordered or invalid session-proof entry: " ++ ehex
+                return m
+            if not session_valid_sha(dep_d) or (if cap == "unproved": proof_d != "-" else: not session_valid_sha(proof_d)):
+                m.error = "invalid session-proof digest: " ++ ehex
+                return m
             if not session_is_valid_capability(cap):
                 m.error = "invalid session-proof capability: " ++ cap
                 return m
             if not session_is_valid_convention(cap, conv):
                 m.error = "invalid session-proof convention '" ++ conv ++ "' for capability '" ++ cap ++ "'"
                 return m
-            for prev in &m.entries:
-                if prev.entry_hex == ehex:
-                    m.error = "duplicate session-proof entry: " ++ ehex
-                    return m
+            if m.entries.len() > 0 and m.entries[m.entries.len() - 1].entry_hex >= ehex:
+                m.error = "duplicate or out-of-order session-proof entry: " ++ ehex
+                return m
             m.entries.push(SessionProofEntry {
                 entry_hex: with_str_clone_ref(ehex),
                 capability: with_str_clone_ref(cap),
@@ -182,12 +224,31 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
             if cols.len() != 5:
                 m.error = "malformed session-requires row"
                 return m
+            if cols[2].len() == 0 or cols[3].len() == 0 or not session_valid_sha(cols[4]):
+                m.error = "invalid session-requires edge or contract"
+                return m
+            var declared = false
+            for e in &m.entries:
+                if e.entry_hex == cols[1]: declared = true
+            if not declared:
+                m.error = "session-requires refers to an undeclared entry"
+                return m
+            for r in &m.requires:
+                if r.entry_hex == cols[1] and r.edge_key == cols[2]:
+                    m.error = "duplicate session-requires edge"
+                    return m
             m.requires.push(SessionRequireRow {
                 entry_hex: with_str_clone_ref(cols[1]),
                 edge_key: with_str_clone_ref(cols[2]),
                 dep_kind: with_str_clone_ref(cols[3]),
                 contract_digest: with_str_clone_ref(cols[4]),
             })
+        else if line.starts_with("session-"):
+            m.error = "unknown or malformed session capability record"
+            return m
+    if trailer > 0 and trailer != 5:
+        m.error = "incomplete bundle store record"
+        return m
     if not m.present:
         // Legacy artifact with no capability block: valid legacy manifest, zero positive proof.
         m.valid = true
@@ -195,7 +256,7 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
     if not seen_version:
         m.error = "missing session-proof-version"
         return m
-    if not seen_sha or m.proof_sha.len() != 64:
+    if not seen_sha or not session_valid_sha(m.proof_sha):
         m.error = "missing or malformed session-proof-sha"
         return m
     m.valid = true
@@ -271,17 +332,39 @@ fn session_verify_proof_sha(manifest: &SessionProofManifest, target: &str, abi_s
     let expected = sha256_hex(&digest[0] as *const u8)
     expected == manifest.proof_sha
 
+fn session_digest(text: &str) -> str:
+    var digest: [u8; 32] = [0 as u8; 32]
+    sha256_hash_str(text, &raw mut digest[0])
+    sha256_hex(&digest[0] as *const u8)
+
+fn session_entry_digest(key: &str, capability: &str, convention: &str, object_sha: &str, metadata_sha: &str) -> str:
+    session_digest(key ++ ":" ++ capability ++ ":" ++ convention ++ ":" ++ object_sha ++ ":" ++ metadata_sha)
+
+fn session_check_entry_bindings(m: &SessionProofManifest, manifest_text: &str, object_sha: &str) -> str:
+    if not m.present or not m.valid: return "missing or invalid session proof"
+    let marker = manifest_text.find("\nsession-proof-version ")
+    if marker < 0 or not session_valid_sha(object_sha): return "missing object or metadata identity"
+    let metadata_sha = session_digest(manifest_text.slice(0, marker + 1))
+    for entry in &m.entries:
+        if entry.capability == "unproved": continue
+        if entry.dep_digest != metadata_sha: return "dependency digest mismatch for " ++ entry.entry_hex
+        let expected = session_entry_digest(entry.entry_hex, entry.capability, entry.convention, object_sha, metadata_sha)
+        if entry.proof_digest != expected: return "object digest mismatch for " ++ entry.entry_hex
+    ""
+
 // The caller has compared both byte digests to the in-process producer.
 // A fresh cell emits a manifest only, with no separate .wi or fingerprint.
-fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, object: &str, dispatch: &List[str]) -> str:
+fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, object: &str, dispatch: &List[str], root: &str, manifest_text: &str, object_sha: &str) -> str:
     if not m.valid: return m.error ++ ""
     if m.target != target or m.abi_sha != abi or m.object_name != object:
         return "cell manifest target, ABI or object identity mismatch"
     if m.interface_sha.len() != 0 or m.fingerprint.len() != 0 or not session_verify_proof_sha(m, target, abi, object, "", ""):
         return "cell session-proof-sha mismatch"
     let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
-    let main = session_admit_bundle_entry(object, m, "main", convention, false, false)
-    if not main.admitted: return "main: " ++ main.reason
+    let binding_error = session_check_entry_bindings(m, manifest_text, object_sha)
+    if binding_error.len() > 0: return binding_error
+    let main = session_admit_bundle_entry(object, m, root, convention, false, false)
+    if not main.admitted: return root ++ ": " ++ main.reason
     for symbol in dispatch:
         let verdict = session_admit_bundle_entry(object, m, symbol, convention, false, false)
         if not verdict.admitted: return symbol ++ ": " ++ verdict.reason

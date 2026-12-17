@@ -22,6 +22,9 @@ use compiler.AbiStamp.compiler_abi_sha
 use compiler.BundleInterfaces.bundle_text_sha256
 use compiler.LldDriver.*
 use compiler.Link.link_stage_lib_args
+use compiler.Link.link_stage_bundle_import_drift
+use compiler.Link.link_stage_embedded_obj_slice
+use compiler.EmbeddedBundles.*
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use compiler.LlvmBridge.wl_orc_dylib_add_dylib_generator
 use compiler.Compilation.*
@@ -472,6 +475,11 @@ fn sess_parse_top_let(raw: &str, line: i32) -> ParsedTopLet:
 
 // Split a submission into top-level logical chunks (respecting indented blocks
 // and braces) and validate syntax with the real With Lexer + Parser!
+fn sess_contains_c_import(source: &str) -> bool:
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize()
+    tokens.tags.contains(TokenKind.TK_KW_C_IMPORT)
+
 fn sess_parse_submission(source: &str) -> ParsedSubmission:
     let intern = InternPool.init()
     let lexer = Lexer.init(source, 0)
@@ -543,7 +551,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
         let ln = chunk_lines[ci]
         ci = ci + 1
         if tr.starts_with("use "):
-            let is_c = tr.contains("c_import(")
+            let is_c = sess_contains_c_import(tr)
             imports.push(ParsedTopImport { raw_text: with_str_clone_ref(ch), is_c_import: is_c, line: ln })
         else if tr.starts_with("type ") or tr.starts_with("pub type ") or tr.starts_with("enum ") or tr.starts_with("pub enum ") or tr.starts_with("trait ") or tr.starts_with("impl ") or tr.starts_with("const ") or tr.starts_with("pub const "):
             var rest = tr
@@ -1921,6 +1929,56 @@ fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &Li
     let rw = sess_rewrite_stmt_line(st, slots)
     "    " ++ rw ++ "\n"
 
+// Resolve module-link names before loading a library, adding an object,
+// publishing a dispatch target, or invoking an initializer. Never satisfy
+// a bundle import by accidentally finding the same symbol in the driver.
+fn session_check_bundle_import(symbol: &str, root: &str, target: &str) -> str:
+    var owner: i32 = -1
+    var entry = ""
+    for bi in 0..embedded_bundle_count():
+        if not embedded_bundle_for_this_target(bi) or not embedded_bundle_present(bi): continue
+        let mf = embedded_bundle_manifest_text(bi)
+        for prefix in bundle_manifest_prefixes(mf):
+            if not symbol.starts_with(prefix): continue
+            if owner >= 0:
+                return f"Tier D {root} -> {symbol} on {target}: ambiguous bundle providers " ++ embedded_bundle_name(owner) ++ " and " ++ embedded_bundle_name(bi)
+            owner = bi
+            entry = symbol.slice(prefix.len(), symbol.len()).to_owned()
+    if owner < 0: return f"Tier D {root} -> {symbol} on {target}: no verified bundle provider"
+    let name = embedded_bundle_name(owner)
+    let mf = embedded_bundle_manifest_text(owner)
+    let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(owner) as *const u8, embedded_bundle_object_end(owner) as *const u8)
+    let digest = bundle_text_sha256(data)
+    let path = f"Tier D {root} -> {name}.wo ({target}, sha256={digest}) -> {symbol}: "
+    if data.len() == 0: return path ++ "empty object"
+    let m = session_parse_proof_manifest(mf)
+    if not m.valid: return path ++ m.error
+    if m.store_name != name or m.store_object_sha != digest: return path ++ "store name or object digest mismatch"
+    if m.target != target or m.abi_sha != compiler_abi_sha(): return path ++ "target or ABI mismatch"
+    if m.interface_sha.len() == 0 or m.interface_sha != bundle_text_sha256(embedded_bundle_interface_text(owner)):
+        return path ++ "interface digest mismatch"
+    let drift = link_stage_bundle_import_drift(name, mf)
+    if drift.len() > 0: return path ++ drift
+    if m.present and not session_verify_proof_sha(m, target, m.abi_sha, m.object_name, m.interface_sha, m.fingerprint):
+        return path ++ "session-proof-sha mismatch"
+    let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
+    let verdict = session_admit_bundle_entry(name, m, entry, convention, false, false)
+    if not verdict.admitted: return path ++ verdict.reason
+    let binding = session_check_entry_bindings(m, mf, digest)
+    if binding.len() > 0: return path ++ binding
+    // A self-consistent unsigned row alone cannot authenticate a producer.
+    path ++ "no verified producer provenance for this embedded object and dependency closure"
+
+fn session_check_object_imports(manifest: &str, root: &str, target: &str) -> str:
+    for line in manifest.split("\n"):
+        if not line.starts_with("import\t"): continue
+        let fields = session_split_tabs(line)
+        if fields.len() != 4: return "malformed object import"
+        if fields[2] == "bundle":
+            let failure = session_check_bundle_import(fields[1], root, target)
+            if failure.len() > 0: return failure
+    ""
+
 // Counter of in-process cell compilations (ENG-001, #4012: zero subprocess spawn)
 var g_sess_inproc_compile_count: i64 = 0
 var g_sess_last_compile_ms: i64 = 0
@@ -1942,14 +2000,16 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if not is_orc_agree:
         if runtime_write_file(src_path, src) != 0:
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
-    let is_cimport_cell = src.contains("c_import(") or is_orc_agree
+    let module_cell = not is_orc_agree and not sess_contains_c_import(src)
     let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
     runtime_setenv("WITH_SESSION_UNWIND", "1")
     let cap_comp = session_stdio_capture_begin(out_log, err_log)
     comp.session_entry = true
-    if not is_cimport_cell:
-        comp.bundle_manifest_path = with_str_clone_ref(mf_path)
+    comp.bundle_manifest_path = with_str_clone_ref(mf_path)
+    for symbol in fn_impl_syms:
+        comp.session_dispatch_exports.push(with_str_clone_ref(symbol))
+    if module_cell:
         comp.set_bundle_fingerprint(corpus_arg, "")
     let emitted = if is_orc_agree:
         let pool = comp.compile_test_entry(src_path, src, include_paths, defines, link_libs)
@@ -1962,37 +2022,33 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     g_sess_inproc_compile_count = g_sess_inproc_compile_count + 1
     if emitted.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
-    var sym_prefix = ""
-    var main_sym = if is_cimport_cell: "main" else: "__with_main"
     let obj_str = runtime_read_file(obj_path)
-    if not is_cimport_cell:
-        let mf_text = runtime_read_file(mf_path)
-        let target = target_spec_resolved_name()
-        let digest = bundle_text_sha256(obj_str)
-        let artifact = f"{name}.o ({digest}, {target})"
-        if digest != comp.session_object_digest or bundle_text_sha256(mf_text) != comp.session_manifest_digest:
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": producer digest mismatch" }
-        let proof = session_parse_proof_manifest(mf_text)
-        let checked = session_check_fresh_cell(proof, target, compiler_abi_sha(), name ++ ".o", fn_impl_syms)
-        if checked.len() > 0:
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ checked }
-        let mf_lines = mf_text.split("\n")
-        for ml in &mf_lines:
-            if ml.starts_with("prefix "):
-                let rest = ml.slice(7, ml.len())
-                let sp = rest.find(" ")
-                if sp > 0:
-                    sym_prefix = rest.slice(0, sp)
-                    main_sym = sym_prefix ++ "main"
     if obj_str.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
-    if is_cimport_cell:
-        sym_prefix = fn_abi_module_link_prefix(src_path)
-        main_sym = if is_orc_agree: "__with_orc_guest" else: sym_prefix ++ "main"
+    let mf_text = runtime_read_file(mf_path)
+    let target = target_spec_resolved_name()
+    let digest = bundle_text_sha256(obj_str)
+    let artifact = f"{name}.o ({digest}, {target})"
+    if digest != comp.session_object_digest or bundle_text_sha256(mf_text) != comp.session_manifest_digest:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": producer digest mismatch" }
+    let proof = session_parse_proof_manifest(mf_text)
+    let root_symbol = if is_orc_agree: "__with_orc_guest" else: "main"
+    let checked = session_check_fresh_cell(proof, target, compiler_abi_sha(), name ++ ".o", fn_impl_syms, root_symbol, mf_text, digest)
+    if checked.len() > 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ checked }
+    let dependency_error = session_check_object_imports(mf_text, root_symbol, target)
+    if dependency_error.len() > 0:
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ dependency_error }
+    var main_sym = if is_orc_agree: "__with_orc_guest" else: fn_abi_module_link_prefix(src_path) ++ "main"
+    if module_cell:
+        let prefixes = bundle_manifest_prefixes(mf_text)
+        if prefixes.len() != 1:
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": ambiguous entry module" }
+        main_sym = prefixes[0] ++ "main"
     // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
     // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
     var dep_lib_to_load = ""
-    if is_cimport_cell:
+    if not module_cell:
         comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
     let all_c_libs = List[str].new()
     for l0 in &comp.zcu.last_link_lib_names: all_c_libs.push(with_str_clone_ref(l0))

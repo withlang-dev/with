@@ -1,0 +1,38 @@
+//! expect-stdout: ok
+
+// D285 §6.3. A malformed record must not become legacy evidence or
+// overwrite another fact about the same artifact.
+use compiler.SessionAdmission
+
+fn main:
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let bad = "z123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let header = "session-proof-version 1\n"
+    let footer = "session-proof-sha " ++ digest ++ "\n"
+    let cleanup = "\tcleanup\titanium-v1\t" ++ digest ++ "\t"
+    let row = "session-proof\t61" ++ cleanup ++ digest ++ "\n"
+    let dep = "session-requires\t61\tcallee\trt\t" ++ digest ++ "\n"
+    let trailer = f"name example\nkey {digest}\ncorpus-sha {digest}\ncarried-sha {digest}\nobject-sha {digest}\n"
+    assert(session_parse_proof_manifest(header ++ row ++ dep ++ footer).valid)
+    assert(session_parse_proof_manifest(header ++ row ++ dep ++ footer ++ trailer).valid)
+    assert(session_parse_proof_manifest("object legacy.o\n").valid)
+    for invalid in [
+        "target linux_x86_64\ntarget windows_x86_64\n" ++ header ++ row ++ footer,
+        "object a.o\nobject b.o\n" ++ header ++ row ++ footer,
+        header ++ "session-proof\t61" ++ cleanup ++ bad ++ "\n" ++ footer,
+        header ++ "session-proof\t6" ++ cleanup ++ digest ++ "\n" ++ footer,
+        header ++ "session-proof\t62" ++ cleanup ++ digest ++ "\n" ++ row ++ footer,
+        header ++ "session-proof\t61\tunproved\tnone\t" ++ digest ++ "\t" ++ digest ++ "\n" ++ footer,
+        header ++ row ++ dep ++ dep ++ footer,
+        header ++ row ++ "session-requires\t62\tcallee\trt\t" ++ digest ++ "\n" ++ footer,
+        header ++ row ++ "session-requires\t61\tcallee\trt\t" ++ bad ++ "\n" ++ footer,
+        header ++ row ++ "session-proof-sha " ++ bad ++ "\n",
+        header ++ row ++ footer ++ dep,
+        header ++ row ++ footer ++ "name example\n",
+        header ++ row ++ footer ++ trailer ++ trailer,
+        header ++ row ++ footer ++ trailer ++ dep,
+        "session-proof unrecognized\n",
+    ]:
+        let parsed = session_parse_proof_manifest(invalid)
+        assert(not parsed.valid and parsed.error.len() > 0, invalid)
+    print("ok")
