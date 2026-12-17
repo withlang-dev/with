@@ -1,0 +1,25 @@
+//! expect-stdout: ok
+// §17. An else-if arm continues a compile-time chain. The first
+// expression of an else body can make a separate runtime choice.
+fn choose[T](value: T, left: bool) -> i32:
+    comptime if T.name() == "str":
+        1
+    else if T.name() == "bool":
+        2
+    else:
+        if left: 3 else: 4
+
+fn braced[T](value: T, left: bool) -> i32:
+    comptime if T.name() == "str" { 5 } else { if left { 6 } else { 7 } }
+
+fn inline_arm[T](value: T, left: bool) -> i32:
+    comptime if T.name() == "str": 8 else: if left: 9 else: 10
+
+fn main:
+    assert(choose("", false) == 1)
+    assert(choose(true, false) == 2)
+    for left in [true, false]:
+        assert(choose(42, left) == (if left: 3 else: 4))
+        assert(braced(42, left) == (if left: 6 else: 7))
+        assert(inline_arm(42, left) == (if left: 9 else: 10))
+    print("ok")

@@ -7580,7 +7580,13 @@ impl Parser:
     mut fn parse_if_else_body(chain_col: i32, chain_is_stmt: i32) -> NodeId:
         if peek() == TokenKind.TK_KW_IF:
             return parse_if_chain_arm(chain_col, chain_is_stmt)
-        parse_body()
+        let body = parse_body()
+        // A single expression normally needs no block node. Here the
+        // boundary distinguishes an 'else if' cascade (§17) from an
+        // independent runtime choice inside 'else:' or 'else { ... }'.
+        if pool.kind(body) == NodeKind.NK_IF_EXPR:
+            return pool.add_node(NodeKind.NK_BLOCK, pool.get_start(body), pool.get_end(body), 0, 0, body)
+        body
 
     mut fn parse_if_expr() -> NodeId:
         // Entry for a fresh if (statement or expression position). The whole
