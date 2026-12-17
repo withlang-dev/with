@@ -198,10 +198,18 @@ fn jupyter_gate_f_cli_main() -> bool:
     let previous_temp = runtime_getenv(temp_name) ++ ""
     if runtime_setenv(temp_name, sibling_json) != 0: return false
     let failed_status = jup_cli_cmd_status([])
-    let failed_probe = jup_cli_kernel_probe()
+    let probe_succeeded = jup_cli_kernel_probe()
+    let output = scratch ++ "/bad-probe.out"
+    let diagnostic = scratch ++ "/bad-probe.err"
+    let probe_exit = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-kernel-probe", output, diagnostic, 120000)
     if runtime_setenv(temp_name, previous_temp) != 0: return false
-    if failed_status != 1 or failed_probe != 1 or runtime_read_file(sibling_json) != "{\"display_name\":\"Other\",\"language\":\"other\"}\n":
+    if failed_status != 1 or probe_succeeded or runtime_read_file(sibling_json) != "{\"display_name\":\"Other\",\"language\":\"other\"}\n":
         with_eprint("FAIL GATE-F-1: status accepted an unusable work directory or modified the blocking file")
+        return false
+    let report = runtime_read_file(output)
+    let failure = runtime_read_file(diagnostic)
+    if probe_exit != 1 or not report.contains("kernel_probe_pid: ") or report.contains(f"kernel_probe_pid: {runtime_getpid()}\n") or not failure.contains("cannot create session work directory"):
+        with_eprint(f"FAIL GATE-F-1: expected a separate failed kernel (exit {probe_exit}): " ++ report ++ failure)
         return false
 
     // Recovery requires a fresh handshake, compilation and unwind.
