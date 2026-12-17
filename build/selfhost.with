@@ -11779,7 +11779,7 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
     // Preserve each independent observation even after another gate fails.
     // The directory form enumerates every applicable selector, including
     // the native capabilities excluded by the pure evaluator inventory.
-    var failed = false
+    var failures = ""
     for label in ["__d285-gate-a4", "__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-c6", "__jupyter-gate-d1", "__jupyter-gate-d2", "orc-agreement", "__jupyter-watch-f"]:
         let soak = label == "__jupyter-watch-f"
         let argv = [selfhost_owned_text(compiler_path)]
@@ -11795,6 +11795,7 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
         let ceiling = if soak: 8 * BS_HANG_GUARD_MS else: BS_HANG_GUARD_MS
         let result = ctx.process_runner().run_capture(argv, path ++ ".stdout", path ++ ".stderr", ceiling)
         if result.rc != 0:
-            failed = true
-            ctx.diagnostics().error(f"{label} exited {result.rc}, see {path}.stdout and {path}.stderr")
-    failed as i32
+            failures = failures ++ f"\n{label} exited {result.rc}, see {path}.stdout and {path}.stderr"
+    // Diagnostics.error terminates the action, so report after the survey.
+    if failures.len() > 0: return bs_fail(ctx, failures)
+    0
