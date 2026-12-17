@@ -12,6 +12,10 @@ use compiler.JupyterDebugger.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.Runtime
+use compiler.LlvmBridge.wl_search_symbol
+use compiler.OrcSession.ORC_DEFAULT_JIT_BYTES_LIMIT
+use TargetSpec.target_spec_os
+use rt.compat_runtime
 use rt.rt_core
 use rt.platform
 
@@ -172,12 +176,16 @@ fn jupyter_gate_f_cli_main() -> bool:
     let dbg_mirror = with_str_clone_ref(dbg.mirror_dir)
     jupyter_dbg_close(dbg)
     let work_dir = with_str_clone_ref(eng.work_dir)
-    let _disp = session_engine_dispose(eng)
+    let dispose_error = session_engine_dispose(eng)
+    if dispose_error.len() != 0:
+        with_eprint("FAIL GATE-F-4: " ++ dispose_error)
+        return false
     if runtime_is_dir(dbg_mirror) != 0 or runtime_is_dir(work_dir) != 0:
         with_eprint("FAIL GATE-F-4: shutdown left debug mirror or session work_dir behind")
         return false
 
-    // ── 4. GATE-C-6: Two-kernel isolation & crash/replace independence ───────
+    // Also check closing one in-process engine leaves its sibling intact.
+    // The process isolation contract is exercised by __jupyter-gate-c6.
     let cfg1 = JupyterConnectionConfig {
         ip: "127.0.0.1", transport: "tcp", signature_scheme: "hmac-sha256",
         key: "iso-key-111111111111111111111111", empty_key_warning: false,
@@ -191,7 +199,7 @@ fn jupyter_gate_f_cli_main() -> bool:
     let (k1_ok, k1_0, k1_err) = jupyter_kernel_start(cfg1, self_exe, "", 1, jzmtp_default_limits())
     let (k2_ok, k2_0, k2_err) = jupyter_kernel_start(cfg2, self_exe, "", 1, jzmtp_default_limits())
     if not k1_ok or not k2_ok:
-        with_eprint("FAIL GATE-C-6: two-kernel start failed: " ++ k1_err ++ " " ++ k2_err)
+        with_eprint("FAIL GATE-F-4: two-kernel start failed: " ++ k1_err ++ " " ++ k2_err)
         return false
     var k1 = k1_0
     var k2 = k2_0
@@ -205,9 +213,220 @@ fn jupyter_gate_f_cli_main() -> bool:
     k2.engine = e2b
     let _d2 = jupyter_kernel_close(k2)
     if not r1a.ok or not r2a.ok or not r2b.ok or r2b.exec_result != "23":
-        with_eprint(f"FAIL GATE-C-6: two-kernel isolation failed (res={r2b.exec_result})")
+        with_eprint(f"FAIL GATE-F-4: sibling state lost (res={r2b.exec_result})")
         return false
 
     let _rm = runtime_remove_tree(scratch)
-    print(f"PASS GATE-F-3, GATE-F-4 & GATE-C-6: hermetic soak (submissions={total_subs}, async_runs={async_runs}, soak_n={soak_expected}, wall_ms={soak_ms}, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}), two-kernel isolation, and clean shutdown verified")
+    print(f"PASS GATE-F-3, GATE-F-4: hermetic soak (submissions={total_subs}, async_runs={async_runs}, soak_n={soak_expected}, wall_ms={soak_ms}, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}) and clean shutdown verified")
+    true
+
+// GATE-C-6 drives the production CLI. A Windows child token is a wait slot,
+// so obtain the actual process ID and session ID from the running kernel.
+type JupGateProcess {
+    child: i32,
+    key: str,
+    shell: JZmtpConn,
+    control: JZmtpConn,
+    events: JZmtpConn,
+    session: str,
+    pid_text: str,
+    seq: i64,
+}
+
+fn jup_gate_process() -> JupGateProcess:
+    let lim = jzmtp_default_limits()
+    JupGateProcess {
+        child: -1, key: "", session: "", pid_text: "", seq: 0,
+        shell: JZmtpConn.new(-1, "DEALER", [], lim),
+        control: JZmtpConn.new(-1, "DEALER", [], lim),
+        events: JZmtpConn.new(-1, "SUB", [], lim),
+    }
+
+impl JupGateProcess:
+    mut fn stop(timeout: i32) -> i32:
+        var rc: i32 = -1
+        if child > 0:
+            rc = with_exec_wait(child, timeout)
+            child = -1
+        shell.close()
+        control.close()
+        events.close()
+        rc
+
+    mut fn start(exe: &str, base: &str) -> bool:
+        let lim = jzmtp_default_limits()
+        let fds = List[i32].new()
+        let ports = List[i32].new()
+        for _i in 0..5:
+            let fd = jzmtp_listen_loopback(0)
+            if fd < 0: break
+            fds.push(fd)
+            ports.push(with_net_sock_port(fd))
+        for fd in &fds: with_net_close(fd)
+        if ports.len() != 5: return false
+        key = f"gate-{runtime_getpid()}-{with_clock_nanos()}"
+        let cfg = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"signature_scheme\":\"hmac-sha256\",\"key\":" ++ jup_json_quote(key) ++
+            f",\"shell_port\":{ports[0]},\"control_port\":{ports[1]},\"iopub_port\":{ports[2]},\"stdin_port\":{ports[3]},\"hb_port\":{ports[4]}" ++ "}"
+        if runtime_write_file(base ++ ".json", cfg) != 0: return false
+        child = with_exec_argv_capture_spawn(exe ++ "\0kernel\0-f\0" ++ base ++ ".json", base ++ ".out", base ++ ".err")
+        if child <= 0: return false
+        session = ""
+        pid_text = ""
+        let until = with_clock_nanos() + 30000000000
+        while with_clock_nanos() < until:
+            let (sh, err) = jzmtp_connect_dealer(ports[0], jzmtp_bytes_from_str("frontend"), lim, 2000)
+            if err.len() > 0:
+                with_usleep(25000)
+                continue
+            shell = sh
+            let (ct, ce) = jzmtp_connect_dealer(ports[1], jzmtp_bytes_from_str("manager"), lim, 3000)
+            if ce.len() > 0: return false
+            control = ct
+            let (sub, se) = jzmtp_connect_sub(ports[2], "", lim, 3000)
+            if se.len() > 0: return false
+            events = sub
+            // A round trip on control lets the kernel accept the subscription.
+            if not request_control("kernel_info"): return false
+            let (ok, output) = execute("use std.process\nprint(process.pid())", "ok")
+            pid_text = output.trim().to_owned()
+            if not ok or pid_text.len() == 0 or pid_text == f"{runtime_getpid()}":
+                with_eprint("kernel PID probe failed: " ++ output)
+                return false
+            let pid: i64 = pid_text.parse() ?? 0
+            if pid <= 0 or pid_text != f"{pid}": return false
+            return target_spec_os() == "Windows" or pid_text == f"{child}"
+        false
+
+    mut fn request_control(op: &str) -> bool:
+        seq += 1
+        let hdr = jup_next_header("manager", seq, op ++ "_request")
+        if control.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", "{}", [], key)).len() != 0: return false
+        let (ok, frames, _) = control.recv_multipart(5000)
+        if not ok: return false
+        let (valid, reply, _) = jupyter_decode_wire(frames, key)
+        if not valid or reply.header.msg_type != op ++ "_reply" or jup_obj_get_str(reply.parent_header, "msg_id").1 != f"manager-msg-{seq}": return false
+        if op == "interrupt" and jup_obj_get_str(reply.content, "status").1 != "ok": return false
+        if session.len() == 0: session = reply.header.session ++ ""
+        session.len() > 0 and session == reply.header.session
+
+    mut fn send_code(code: &str) -> bool:
+        seq += 1
+        let content = "{\"code\":" ++ jup_json_quote(code) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}"
+        let hdr = jup_next_header("frontend", seq, "execute_request")
+        shell.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", content, [], key)).len() == 0
+
+    mut fn collect(request: i64, status: &str, error_name: &str = "") -> (bool, str):
+        let (ok, frames, _) = shell.recv_multipart(30000)
+        if not ok: return (false, "shell timeout")
+        let (valid, reply, _) = jupyter_decode_wire(frames, key)
+        let mid = f"frontend-msg-{request}"
+        if not valid or reply.header.session != session or reply.header.msg_type != "execute_reply" or jup_obj_get_str(reply.parent_header, "msg_id").1 != mid or jup_obj_get_str(reply.content, "status").1 != status:
+            return (false, jzmtp_str_from_bytes(reply.content_raw))
+        if error_name.len() > 0 and jup_obj_get_str(reply.content, "ename").1 != error_name:
+            return (false, jzmtp_str_from_bytes(reply.content_raw))
+        var output = ""
+        for _i in 0..64:
+            let (recv, parts, _) = events.recv_multipart(3000)
+            if not recv: break
+            let (good, event, _) = jupyter_decode_wire(parts, key)
+            if not good or event.header.session != session: return (false, "unexpected session")
+            if jup_obj_get_str(event.parent_header, "msg_id").1 != mid: continue
+            if event.header.msg_type == "stream":
+                output = output ++ jup_obj_get_str(event.content, "text").1
+            if event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle":
+                return (true, output)
+        (false, "missing idle")
+
+    mut fn native_timeout(request: i64) -> bool:
+        let mid = f"frontend-msg-{request}"
+        let deadline = with_clock_nanos() + 10000000000
+        while with_clock_nanos() < deadline:
+            let (ok, parts, _) = events.recv_multipart(4000)
+            if not ok: return false
+            let (valid, event, _) = jupyter_decode_wire(parts, key)
+            if not valid or event.header.session != session: return false
+            if jup_obj_get_str(event.parent_header, "msg_id").1 != mid: continue
+            if event.header.msg_type == "error":
+                return jup_obj_get_str(event.content, "ename").1 == "UninterruptibleNativeCall"
+            if event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle": return false
+        false
+
+    mut fn execute(code: &str, status: &str) -> (bool, str):
+        if not send_code(code): return (false, "send failed")
+        collect(seq, status)
+
+    mut fn expect_output(code: &str, expected: &str) -> bool:
+        let (ok, output) = execute(code, "ok")
+        if ok and output.trim() == expected: return true
+        with_eprint(f"GATE-C-6 expected [{expected}], observed [{output}]")
+        false
+
+    mut fn start_blocked(marker: &str, body: &str) -> bool:
+        let code = "use std.fs\nuse std.time\nfn hold():\n    fs.write_file(" ++ jup_json_quote(marker) ++ ", \"started\").unwrap()\n    " ++ body ++ "\nhold()"
+        if not send_code(code): return false
+        let until = with_clock_nanos() + 30000000000
+        while with_clock_nanos() < until:
+            if runtime_read_file(marker) == "started": return true
+            with_usleep(20000)
+        false
+
+// The frontend document survives, including a cell with an observable
+// effect. Replacing a kernel must never cause that cell to run by itself.
+type JupIsolation {
+    a: JupGateProcess,
+    b: JupGateProcess,
+}
+
+impl JupIsolation:
+    mut fn exercise(exe: &str, dir: &str) -> str:
+        if not a.start(exe, dir ++ "/a"): return "first kernel startup"
+        if not b.start(exe, dir ++ "/b"): return "second kernel startup"
+        if a.session == b.session or a.pid_text == b.pid_text: return "shared session or process"
+        let original = a.session ++ ""
+        let first_pid = a.pid_text ++ ""
+        let doc = dir ++ "/document.with"
+        let effect = dir ++ "/effects"
+        if runtime_write_file(effect, "") != 0: return "effect file creation"
+        let path = jup_json_quote(effect)
+        let cell = "use std.fs\nvar iso_v: i64 = 11\nfn mark() -> i64:\n    let prev = fs.read_file(" ++ path ++ ").unwrap()\n    fs.write_file(" ++ path ++ ", prev ++ \"tick\").unwrap()\n    1\nmark()\nprint(iso_v)"
+        if runtime_write_file(doc, cell) != 0: return "document creation"
+        if not a.expect_output(cell, "11") or not b.expect_output("use std.fs\nvar iso_v: i64 = 22\nprint(iso_v)", "22"): return "conflicting bindings"
+        if runtime_read_file(effect) != "tick": return "initial effect"
+        if not a.start_blocked(dir ++ "/loop", "var i: i64 = 0\n    while true:\n        i += 1"): return "loop did not start"
+        let loop_request = a.seq
+        if not b.expect_output("print(iso_v + 1)", "23"): return "peer stalled during loop"
+        if not a.request_control("interrupt"): return "interrupt acknowledgement"
+        let (interrupted, detail) = a.collect(loop_request, "error", "Interrupted")
+        if not interrupted: return "interrupt outcome: " ++ detail
+        if not a.expect_output("print(iso_v)", "11"): return "post-interrupt state"
+        if not a.send_code("fn fatal():\n    defer: panic(\"cleanup failure\")\n    panic(\"original failure\")\nfatal()"): return "crash request"
+        let crash = a.stop(30000)
+        if crash != 134: return f"double panic exit {crash}"
+        if not b.expect_output("print(iso_v + 2)", "24"): return "peer after crash"
+        if not a.start(exe, dir ++ "/replacement"): return "replacement startup"
+        if a.session == original or a.session == b.session or a.pid_text == first_pid or a.pid_text == b.pid_text: return "replacement reused identity"
+        if not a.send_code("print(iso_v)"): return "replacement lookup"
+        let (missing, _) = a.collect(a.seq, "error", "CompileError")
+        if not missing or runtime_read_file(doc) != cell or runtime_read_file(effect) != "tick": return "document loss or automatic replay"
+        if not a.start_blocked(dir ++ "/native", "time.sleep_secs(120)"): return "native wait did not start"
+        let wait_request = a.seq
+        if not b.expect_output("print(iso_v + 3)", "25"): return "peer stalled during native wait"
+        if not a.request_control("interrupt") or not a.native_timeout(wait_request): return "native wait interrupt and grace timeout"
+        if a.stop(100) != 124: return "manager termination"
+        if not b.expect_output("print(iso_v + 4)", "26"): return "peer after forced termination"
+        if not b.request_control("shutdown") or b.stop(10000) != 0: return "clean peer shutdown"
+        ""
+
+fn jupyter_gate_c6_cli_main() -> bool:
+    let dir = runtime_temp_dir().replace("\\", "/") ++ f"/with_c6_{runtime_getpid()}_{with_clock_nanos()}"
+    if runtime_mkdir_p(dir) != 0: return false
+    var pair = JupIsolation { a: jup_gate_process(), b: jup_gate_process() }
+    let problem = pair.exercise(with_self_exe(), dir)
+    let _first = pair.a.stop(50)
+    let _second = pair.b.stop(50)
+    if problem.len() > 0:
+        with_eprint("FAIL GATE-C-6: " ++ problem ++ " (child logs in " ++ dir ++ ")")
+        return false
+    let _rm = runtime_remove_tree(dir)
+    print("PASS GATE-C-6: independent processes, interrupt, crash, replacement, no replay and forced termination")
     true

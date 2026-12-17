@@ -11774,7 +11774,7 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
     if not fs.exists(compiler_input):
         return bs_fail(ctx, "missing compiler: " ++ compiler_input)
     let compiler_path = bs_abs(ctx.project_info().project_root(), compiler_input)
-    for gname in ["__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-d1", "__jupyter-gate-d2", "__jupyter-gate-f"]:
+    for gname in ["__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-c6", "__jupyter-gate-d1", "__jupyter-gate-d2", "__jupyter-gate-f"]:
         let res = bs_run_cli_expect_success(ctx, compiler_path, gname, [gname])
         if res.rc != 0:
             return res.rc

@@ -1203,6 +1203,8 @@ fn run_cli(full_argc: i32) -> i32:
         return jupyter_notebook_cli_main(argc)
     if cli_command(argc) == "__jupyter-gate-d2":
         return (not jupyter_gate_d2_cli_main()) as i32
+    if cli_command(argc) == "__jupyter-gate-c6":
+        return (not jupyter_gate_c6_cli_main()) as i32
     if cli_command(argc) == "__jupyter-gate-f":
         return (not jupyter_gate_f_cli_main()) as i32
     if cli_command(argc) == "__d285-subproc":
