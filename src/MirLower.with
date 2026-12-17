@@ -225,7 +225,8 @@ type MirBuilder ephemeral {
     with_cleanup_sigs: List[i32],
     with_cleanup_mono_syms: List[i32],
 
-    // Lexical local bindings (sym -> local id), scoped.
+    // Lexical local bindings. The maps point at the binding's stack
+    // index, so §29.8 rebindings can be ordered against place aliases.
     bind_syms: List[i32],
     bind_local_ids: List[i32],
     bind_prev_sym_local: List[i32],
@@ -242,6 +243,7 @@ type MirBuilder ephemeral {
     alias_syms: List[i32],
     alias_places: List[i32],
     alias_types: List[i32],
+    alias_bind_depths: List[i32],
     alias_scope_starts: List[isize],
 
     // §2.4. Both kinds share one stack of declaration nodes, so a scope
@@ -425,6 +427,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         alias_syms: [],
         alias_places: [],
         alias_types: [],
+        alias_bind_depths: [],
         alias_scope_starts: [],
         defer_nodes: [],
         defer_scope_starts: [],
@@ -1844,6 +1847,7 @@ impl MirBuilder:
             alias_syms.pop()
             alias_places.pop()
             alias_types.pop()
+            alias_bind_depths.pop()
         alias_scope_starts.pop()
 
     mut fn emit_drops_for_break(loop_info: LoopInfo):
@@ -2240,16 +2244,17 @@ impl MirBuilder:
         }
 
     mut fn bind_local(sym: i32, local_id: i32) -> Unit:
+        let binding = bind_syms.len32()
         bind_syms.push(sym)
         bind_local_ids.push(local_id)
         let prev_sym = bind_by_sym.get(sym) ?? -1
         bind_prev_sym_local.push(prev_sym)
-        bind_by_sym.insert(sym, local_id)
+        bind_by_sym.insert(sym, binding)
         let text = symbol_text(sym)
         if text.len() > 0:
             let prev_text = bind_by_text.get(text) ?? -1
             bind_prev_text_local.push(prev_text)
-            bind_by_text.insert(text, local_id)
+            bind_by_text.insert(text, binding)
         else:
             bind_prev_text_local.push(-1)
 
@@ -2274,6 +2279,7 @@ impl MirBuilder:
         alias_syms.push(sym)
         alias_places.push(place)
         alias_types.push(ty)
+        alias_bind_depths.push(bind_syms.len32())
 
     fn symbol_text(sym: i32) -> &str:
         let pool_text: &str = pool.resolve_symbol(sym as Symbol)
@@ -2298,14 +2304,26 @@ impl MirBuilder:
             return sema_sym
         sym
 
-    fn lookup_local(sym: i32) -> i32:
+    // The latest visible binding wins, independent of its representation.
+    // Earlier locals remain on the stack for their own cleanup and for
+    // restoring the surrounding scope.
+    fn lexical_binding(sym: i32) -> (i32, i32):
+        var binding: i32 = -1
         if bind_syms.len() > 0:
-            if let Some(lid) = bind_by_sym.get(sym):
-                return lid
-            let text: &str = symbol_text(sym)
-            if text.len() > 0:
-                if let Some(lid) = bind_by_text.get(text):
-                    return lid
+            binding = bind_by_sym.get(sym) ?? -1
+            if binding < 0:
+                let text: &str = symbol_text(sym)
+                if text.len() > 0: binding = bind_by_text.get(text) ?? -1
+        var ai = alias_syms.len32() - 1
+        while ai >= 0 and alias_bind_depths[ai] > binding:
+            if symbols_match(alias_syms[ai], sym): return (-1, ai)
+            ai -= 1
+        if binding < 0: return (-1, -1)
+        (bind_local_ids[binding], -1)
+
+    fn lookup_local(sym: i32) -> i32:
+        let (local, alias) = lexical_binding(sym)
+        if local >= 0 or alias >= 0: return local
         var p = global_proxy_syms.len() - 1
         while p >= 0:
             if symbols_match(global_proxy_syms[p], sym):
@@ -2314,20 +2332,12 @@ impl MirBuilder:
         -1
 
     fn lookup_alias_place(sym: i32) -> i32:
-        var i = alias_syms.len() - 1
-        while i >= 0:
-            if symbols_match(alias_syms[i], sym):
-                return alias_places[i]
-            i = i - 1
-        -1
+        let index = lexical_binding(sym).1
+        if index < 0: -1 else: alias_places[index]
 
     fn lookup_alias_type(sym: i32) -> i32:
-        var i = alias_syms.len() - 1
-        while i >= 0:
-            if symbols_match(alias_syms[i], sym):
-                return alias_types[i]
-            i = i - 1
-        0
+        let index = lexical_binding(sym).1
+        if index < 0: 0 else: alias_types[index]
 
     mut fn concrete_type(type_id: i32) -> i32:
         if type_id <= 0:
@@ -3546,6 +3556,7 @@ impl MirBuilder:
         let saved_alias_syms = move self.alias_syms
         let saved_alias_places = move self.alias_places
         let saved_alias_types = move self.alias_types
+        let saved_alias_depths = move self.alias_bind_depths
         bind_syms = []
         bind_local_ids = []
         bind_prev_sym_local = []
@@ -3555,6 +3566,7 @@ impl MirBuilder:
         alias_syms = []
         alias_places = []
         alias_types = []
+        alias_bind_depths = []
         let value = lower_call_arg(default_node, sig_idx, callable_fn_tid, param_idx)
         bind_syms = saved_bind_syms
         bind_local_ids = saved_bind_local_ids
@@ -3565,6 +3577,7 @@ impl MirBuilder:
         alias_syms = saved_alias_syms
         alias_places = saved_alias_places
         alias_types = saved_alias_types
+        alias_bind_depths = saved_alias_depths
         value
 
     mut fn lower_regex_literal(node: i32) -> i32:
@@ -12636,6 +12649,7 @@ impl MirBuilder:
                     alias_syms.pop()
                     alias_places.pop()
                     alias_types.pop()
+                    alias_bind_depths.pop()
             if pi == 0:
                 for b in bound: first.push(b)
                 bind_end = bind_syms.len()
