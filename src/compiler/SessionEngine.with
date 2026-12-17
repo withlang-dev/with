@@ -2683,6 +2683,21 @@ fn session_is_library_path(lib: &str) -> bool:
     if lib.starts_with("-") or not lib.contains("/"): return false
     lib.ends_with(".so") or lib.contains(".so.") or lib.ends_with(".dylib")
 
+// Re-link into the candidate directory. A successful link with the same
+// ordered inputs can reuse a mapped image only if its bytes still agree.
+// Never let the linker truncate a file while code may still refer to it.
+fn session_retain_linked_library(session: &OrcSession, output: &str, path: &str) -> str:
+    let image = runtime_read_file(output)
+    if image.len() == 0: return "empty native link output: " ++ output
+    for lib in &session.native_libraries:
+        if lib.path != path: continue
+        if lib.digest != bundle_text_sha256(image) or image != runtime_read_file(path):
+            return "changed native library still in use: " ++ path
+        if runtime_remove_file(output) != 0: return "cannot release native link output: " ++ output
+        return ""
+    if runtime_rename(output, path) != 0: return "cannot retain native library: " ++ path
+    ""
+
 // Resolve explicit archives to a closed set of demanded members. No input
 // member is loaded until the whole selection has passed the collision checks.
 fn session_select_archive_members(paths: &List[str], object: &str, target: &str, runtime_names: &List[str]) -> (List[LinkArchiveMember], str):
@@ -2844,7 +2859,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if has_c_deps and posix_loader:
         let is_mac = target_spec_os() == "Macos"
         let dep_ext = if is_mac: ".dylib" else: ".so"
-        let dep_lib = library_dir ++ "/dep_" ++ name ++ dep_ext
         let largs = List[str].new()
         if is_mac:
             largs.push("-dylib")
@@ -2858,8 +2872,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             if sdk_root.len() > 0:
                 largs.push("-syslibroot")
                 largs.push(sdk_root)
-            largs.push("-o")
-            largs.push(with_str_clone_ref(dep_lib))
             for sp in &comp.zcu.project_config.link_search_paths:
                 largs.push("-L" ++ sp)
             for da in &dep_args: largs.push(da ++ "")
@@ -2888,8 +2900,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             // The requesting object is in JITLink. The dependency library
             // has no reference from which to infer DT_NEEDED.
             largs.push("--no-as-needed")
-            largs.push("-o")
-            largs.push(with_str_clone_ref(dep_lib))
             let lsys = embedded_linux_sysroot_dir()
             if lsys.len() > 0:
                 largs.push("-L" ++ lsys ++ "/usr/lib")
@@ -2924,13 +2934,21 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         var packed_lld = lld_exe ++ "\0__ld\0-flavor\0" ++ (if is_mac: "darwin" else: "gnu") ++ "\0"
         for la in &largs:
             packed_lld = packed_lld ++ la ++ "\0"
+        let dep_lib = library_dir ++ "/dep_" ++ bundle_text_sha256(packed_lld) ++ dep_ext
+        let staged = work_dir ++ "/link" ++ dep_ext
+        if is_mac: packed_lld = packed_lld ++ "-install_name\0" ++ dep_lib ++ "\0"
+        packed_lld = packed_lld ++ "-o\0" ++ staged ++ "\0"
         let lld_out = work_dir ++ "/dep_" ++ name ++ ".lld.out"
         let lld_err = work_dir ++ "/dep_" ++ name ++ ".lld.err"
         let lrc = runtime_exec_argv_capture(packed_lld, lld_out, lld_err, 60000)
-        if lrc != 0 or runtime_file_exists(dep_lib) == 0:
+        if lrc != 0 or runtime_file_exists(staged) == 0:
             let ldiag = runtime_read_file(lld_err)
             session.attempt.unresolved_imports.push(f"native link ({lrc}): " ++ ldiag)
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"JIT-005 embedded lld failed linking native deps (rc={lrc}): " ++ ldiag }
+        let problem = session_retain_linked_library(session, staged, dep_lib)
+        if problem.len() > 0:
+            session.attempt.unresolved_imports.push(problem ++ "")
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ problem }
         dynamic_paths.push(dep_lib)
     let cell_exports = List[str].new()
     cell_exports.push(with_str_clone_ref(main_sym))

@@ -123,6 +123,37 @@ fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &st
     print(f"PASS JIT-003/004/007 (-O{level}): one explicit shared import, isolated rollback, scalar cells reclaimed and reset released the handle")
     session_engine_dispose(eng)
 
+fn sess_gate_linked_import(self_exe: &str, level: i32, dir: &str, header: &str, contract_src: &str) -> str:
+    let root = dir ++ "/link-project"
+    let manifest = "[package]\nname = \"linked\"\n[link]\nsearch_paths = [\"..\"]\n"
+    if runtime_mkdir_p(root) != 0 or runtime_write_file(root ++ "/with.toml", manifest) != 0:
+        return "cannot prepare named native import"
+    var (eng, err) = session_engine_create(self_exe, root, level)
+    if err.len() > 0: return err
+    let first = f"use c_import(\"{header}\", link: \"arithmetic\")\n" ++ contract_src ++ "assert(add_pair(12) == 142)"
+    var retained: i64 = 0
+    for cell in [first, "assert(add_pair(13) == 143)", "assert(add_pair(14) == 144)"]:
+        let (next, response) = session_engine_submit(eng, cell, true)
+        eng = next
+        if not response.ok:
+            let _closed = session_engine_dispose(eng)
+            return response.error_message
+        assert(eng.orc.native_libraries.len() == 1 and eng.native_units.len() == 0)
+        let handle = eng.orc.native_libraries[0].handle
+        assert(handle != 0 and (retained == 0 or retained == handle))
+        retained = handle
+    let path = eng.orc.native_libraries[0].path ++ ""
+    let image = runtime_read_file(path)
+    let staged = root ++ "/replacement"
+    assert(image.len() > 0 and runtime_write_file(staged, image ++ "changed") == 0)
+    assert(session_retain_linked_library(eng.orc, staged, path).contains("still in use"))
+    assert(image == runtime_read_file(path))
+    let (next, response) = session_engine_submit(eng, "assert(add_pair(15) == 145)", true)
+    eng = next
+    assert(response.ok and eng.orc.native_libraries.len() == 1, response.error_message)
+    print(f"PASS JIT-004/005/007 (-O{level}): named library reused across four cells and changed image refused")
+    session_engine_dispose(eng)
+
 fn sess_gate_dispatch_paths(mut eng: SessionEngine) -> (SessionEngine, str):
     let reset = session_engine_reset(eng)
     eng = reset.0
@@ -272,6 +303,10 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         if issue.len() > 0:
             let _closed = session_engine_dispose(eng)
             return (false, "GATE-A-2: " ++ issue)
+        let linked = sess_gate_linked_import(self_exe, opt_level, eng.work_dir, header, contract_src)
+        if linked.len() > 0:
+            let _closed = session_engine_dispose(eng)
+            return (false, "GATE-A-2: " ++ linked)
     runtime_remove_file(c_obj)
     if runtime_file_exists(c_obj) != 0:
         let _d = session_engine_dispose(eng)
