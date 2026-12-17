@@ -127,6 +127,7 @@ type MirBuilder ephemeral {
     body: MirBody,
     anonymous_bodies: List[MirBody],
     cur_bb: BlockId,
+    session_unwind: bool,
     in_session_eh_cleanup: bool,
 
     // Drop scope stack (flat storage + per-scope start offsets).
@@ -363,6 +364,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         body,
         anonymous_bodies: [],
         cur_bb: entry,
+        session_unwind: mir_session_unwind_enabled(),
         in_session_eh_cleanup: false,
         drop_local_ids: [],
         drop_kinds: [],
@@ -567,7 +569,7 @@ impl MirBuilder:
     // session-unwind mode. Never marks cleanup blocks; leaves AOT untouched.
     mut fn maybe_mark_session_checkpoint(bb: i32):
         if in_session_eh_cleanup: return
-        if with_getenv_str("WITH_SESSION_UNWIND").len() == 0: return
+        if not session_unwind: return
         if body.bb_is_cleanup[bb] != 0: return
         body.set_bb_checkpoint_safe(bb, 1)
 
@@ -577,7 +579,7 @@ impl MirBuilder:
     // block with live obligations. Ordinary AOT builds leave bb_unwind_target = -1.
     mut fn maybe_attach_session_unwind(call_bb: i32, span: i32):
         if in_session_eh_cleanup: return
-        if with_getenv_str("WITH_SESSION_UNWIND").len() == 0: return
+        if not session_unwind: return
         if body.bb_is_cleanup[call_bb] != 0: return
         if body.bb_unwind_target_at(call_bb) >= 0: return
         if drop_local_ids.len() == 0 and defer_nodes.len() == 0 and stmt_temp_locals.len() == 0 and pending_reset_locals.len() == 0: return
@@ -1654,7 +1656,7 @@ impl MirBuilder:
         // D285 (§5.1): in session-unwind mode, split basic blocks at statement
         // boundaries so a panicking statement (bounds/overflow check) never
         // shares a landing pad with a subsequent statement's ownership moves.
-        if not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0:
+        if not in_session_eh_cleanup and session_unwind:
             if body.bb_term_kinds[cur_bb] == TermKind.TK_UNREACHABLE and body.bb_is_cleanup[cur_bb] == 0 and body.bb_stmt_counts[cur_bb] > 0:
                 let split_bb = new_block()
                 terminate(TermKind.TK_GOTO, split_bb, 0, 0, 0)
@@ -1790,7 +1792,7 @@ impl MirBuilder:
 
         let scope_idx = drop_scope_starts.len() - 1
         let drop_start = drop_scope_starts[scope_idx]
-        let session_eh = not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0
+        let session_eh = not in_session_eh_cleanup and session_unwind
         while drop_local_ids.len() > drop_start:
             if session_eh:
                 let drop_bb = new_block()
@@ -1852,7 +1854,7 @@ impl MirBuilder:
             i = i - 1
 
     mut fn emit_drops_for_range(start: isize, end: isize):
-        let session_eh = not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0
+        let session_eh = not in_session_eh_cleanup and session_unwind
         if not session_eh:
             var i = end - 1
             while i >= start:

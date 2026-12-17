@@ -342,6 +342,7 @@ type MirBody {
 }
 
 type MirModule {
+    session_unwind: bool,
     bodies: List[MirBody],
     body_fn_syms: List[i32],
     body_index_by_fn_sym: HashMap[i32, i32, Minted],
@@ -429,8 +430,12 @@ impl Copy for MirCallableClass
 
 // ── MirModule helpers ────────────────────────────────────────────
 
+fn mir_session_unwind_enabled() -> bool:
+    with_getenv_str("WITH_SESSION_UNWIND") == "1"
+
 fn MirModule.init -> MirModule:
     MirModule {
+        session_unwind: mir_session_unwind_enabled(),
         bodies: [],
         body_fn_syms: [],
         body_index_by_fn_sym: [:],

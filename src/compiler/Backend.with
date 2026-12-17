@@ -31,7 +31,9 @@ impl Zcu:
         // MIR (serially — one cg alive at a time), then optimize+emit the
         // small per-unit bitcodes on threads. Peak memory ≈ frontend + one
         // unit module, replacing whole-module bitcode + K full parses.
-        if not orc_guest and (not module_object_mode or not target_spec_is_wasm()):
+        // Session roots and their cleanup evidence cover one module.
+        // The partitioned emitter has no session entry configuration.
+        if not session_entry and not orc_guest and (not module_object_mode or not target_spec_is_wasm()):
             let env_units0 = codegen_units_env_count()
             let unit_count0 = if env_units0 > 0: env_units0 else: codegen_units_default_count(last_mir_module.body_count())
             if unit_count0 > 1:

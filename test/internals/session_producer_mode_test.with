@@ -1,0 +1,29 @@
+//! expect-stdout: ok
+
+// D285. A set but disabled environment variable grants no proof.
+use std.fs
+use std.process
+use std.os.current_dir
+
+fn main:
+    let root = current_dir() ++ f"/out/test-native/proof-mode-{pid()}"
+    mkdir_p(root).unwrap()
+    let source = root ++ "/cell.with"
+    write_file(source, "pub fn divide(value: i64, divisor: i64) -> i64:\n    value / divisor\n").unwrap()
+    for mode in ["0", "false", "", "1"]:
+        let stem = root ++ "/cell-" ++ mode
+        assert(set_env("WITH_SESSION_UNWIND", mode) == 0)
+        let args = [env("WITH_TEST_COMPILER"), "build", source, "--emit-obj", "-O1",
+                    "--bundle-corpus", "tree:mode=" ++ root ++ ":cell.with",
+                    "--emit-bundle-interface", stem ++ ".wi",
+                    "--emit-bundle-manifest", stem ++ ".manifest", "-o", stem ++ ".o"]
+        let result = run_to_files(args, stem ++ ".out", stem ++ ".err", 120000)
+        assert(result.code == 0, read_file(stem ++ ".err").unwrap())
+        let manifest = read_file(stem ++ ".manifest").unwrap()
+        let row = "session-proof\t646976696465\t"
+        if mode == "1":
+            assert(manifest.contains(row ++ "cleanup\t"), manifest)
+        else:
+            assert(manifest.contains(row ++ "unproved\tnone\t"), manifest)
+            assert(not manifest.contains("\tcleanup\t") and not manifest.contains("\tnounwind\t"))
+    print("ok")
