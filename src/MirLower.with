@@ -7397,7 +7397,7 @@ impl MirBuilder:
                     ip_get_args.push(index_place_borrowed_receiver(ip_recv_place, ip_recv_expr_ty, ip_get_sig, ast.get_start(place_expr as NodeId)))
                     ip_get_args.push(body.new_operand(OperandKind.OK_COPY, ip_idx_place))
                     let ip_cur_val = lower_resolved_call_with_operand_args_contract(ip_get_fn, ip_get_args, ip_cur_ty, place_expr, ip_get_sig, ip_get_mono)
-                    if ip_is_compound:
+                    if ip_is_compound and not is_string_concat_node(rhs_expr):
                         let ip_ca_op = ast.get_data0(rhs_expr as NodeId)
                         let ip_inc_val = lower_expr(ast.get_data2(rhs_expr as NodeId))
                         ip_val_op = lower_bin_op_operand(ip_ca_op, ip_cur_val, ip_inc_val, ip_cur_ty, ast.get_start(place_expr as NodeId))
@@ -7430,7 +7430,12 @@ impl MirBuilder:
         if append_place >= 0:
             return if read_back != 0: read_assigned_place(place_expr, append_place, read_back) else: -1
 
-        if ast.kind(rhs_expr as NodeId) == NodeKind.NK_BINARY and ast.get_data1(rhs_expr as NodeId) == place_expr:
+        // A string append which could not take its first buffer still
+        // observes all its parts (D111). Preserve the normal concat
+        // lowering and overwrite cleanup, with one evaluation of the
+        // destination, including an indexed or projected destination.
+        let compound = ast.kind(rhs_expr as NodeId) == NodeKind.NK_BINARY and ast.get_data1(rhs_expr as NodeId) == place_expr
+        if compound and not is_string_concat_node(rhs_expr):
             let ca_op = ast.get_data0(rhs_expr as NodeId)
             let ca_inc_expr = ast.get_data2(rhs_expr as NodeId)
             let ca_place = lower_expr_place(place_expr)
@@ -7452,7 +7457,7 @@ impl MirBuilder:
         if dest_ty != 0 and dest_ty != sema.ty_void:
             expected_type = dest_ty
         // `x .= f(args)`: the call's receiver is this place, evaluated above.
-        let rhs = if is_method_assign(place_expr, rhs_expr): lower_expr_reading_place(place_expr, place, rhs_expr) else: lower_expr(rhs_expr)
+        let rhs = if compound or is_method_assign(place_expr, rhs_expr): lower_expr_reading_place(place_expr, place, rhs_expr) else: lower_expr(rhs_expr)
         expected_type = saved_expected
         finish_assignment_to_place(place_expr, place, dest_ty, rhs, rhs_reset_mark)
         if read_back != 0: read_assigned_place(place_expr, place, read_back) else: -1
