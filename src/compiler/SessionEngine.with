@@ -945,6 +945,9 @@ fn session_trim_recording(mut eng: SessionEngine, refs: &HashMap[i64, i64]) -> s
     ""
 
 fn session_reset_blocker(eng: &SessionEngine) -> str:
+    // RUN-009. Even a destructor is guest code. Leave the entire frame
+    // and its native dependencies untouched for process termination.
+    if eng.state == SESSION_STATE_POISONED: return "PoisonedSession"
     for cb in &eng.pinned_callbacks:
         return f"unit {cb.unit_id} pinned by native callback #{cb.id} ({cb.description})"
     for f in &eng.functions:

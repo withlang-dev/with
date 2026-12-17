@@ -680,9 +680,52 @@ impl JupIsolation:
         if not b.request_control("shutdown") or b.stop(10000) != 0: return "clean peer shutdown"
         ""
 
+// Run in a separate process. Once the invariant fails neither the guest
+// destructor nor the native teardown sequence may run in this process.
+fn jup_gate_poison_probe() -> i32:
+    let limits = jzmtp_default_limits()
+    let config = JupyterConnectionConfig {
+        transport: "tcp", ip: "127.0.0.1", shell_port: 0, iopub_port: 0,
+        stdin_port: 0, control_port: 0, hb_port: 0,
+        signature_scheme: "hmac-sha256", key: "poison-probe", empty_key_warning: false,
+    }
+    var (ok, k, issue) = jupyter_kernel_start(config, with_self_exe(), "", 1, limits)
+    if not ok:
+        with_eprint(issue)
+        return 2
+    let dir = k.engine.work_dir ++ ""
+    defer: runtime_remove_tree(dir)
+    var (peer, error) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str("manager"), limits, 1000)
+    jupyter_kernel_accept_channel(k, "control")
+    if error.len() > 0 or peer.finish_handshake(1000).len() != 0: return 2
+    let code = "type Last { name: str }\nimpl Drop for Last:\n    move fn drop(): print(name)\nlet live = Last { name: \"guest dropped\" }"
+    let (updated, cell) = session_engine_submit(k.engine, code, true)
+    k.engine = updated
+    if not cell.ok or k.engine.slots.len() != 1:
+        with_eprint(cell.error_message)
+        return 2
+    k.engine.state = SESSION_STATE_POISONED
+    let start = with_clock_nanos()
+    jupyter_kernel_poll_once(k, 25)
+    if k.running or not k.poisoned or with_clock_nanos() - start > 1000000000: return 2
+    let (received, frames, _) = peer.recv_multipart(1000)
+    peer.close()
+    if not received: return 2
+    let (decoded, msg, _) = jupyter_decode_wire(frames, k.cfg.key)
+    if not decoded or msg.header.msg_type != "error" or jup_obj_get_str(msg.content, "ename").1 != SESS_ERR_POISONED: return 2
+    print("received PoisonedSession on control")
+    jup_cli_finish_kernel(k)
+
 fn jupyter_gate_c6_cli_main() -> bool:
     let dir = runtime_temp_dir().replace("\\", "/") ++ f"/with_c6_{runtime_getpid()}_{with_clock_nanos()}"
     if runtime_mkdir_p(dir) != 0: return false
+    let status = runtime_exec_argv_capture(with_self_exe() ++ "\0__jupyter-poison-probe", dir ++ "/poison.out", dir ++ "/poison.err", 60000)
+    let report = runtime_read_file(dir ++ "/poison.out")
+    let reason = runtime_read_file(dir ++ "/poison.err")
+    if status != 1 or report.trim() != "received PoisonedSession on control" or not reason.contains("PoisonedSession") or not reason.contains("process exit required"):
+        with_eprint(f"FAIL RUN-009: exit={status} stdout={report} stderr={reason} (logs in {dir})")
+        return false
+    print("PASS RUN-009: bounded signed control notice, no guest destructor, process exited 1")
     var pair = JupIsolation { a: jup_gate_process(), b: jup_gate_process() }
     let problem = pair.exercise(with_self_exe(), dir)
     let _first = pair.a.stop(50)

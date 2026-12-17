@@ -577,7 +577,24 @@ fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
         k.running = false
         k.restart_requested = shutdown == 2
 
+fn jup_poison_exit(mut k: JupyterKernel) -> bool:
+    if k.poisoned: return true
+    if k.engine.state != SESSION_STATE_POISONED: return false
+    k.poisoned = true
+    k.running = false
+    // No further evaluation or ordinary (possibly blocking) publication.
+    // Keep the final message bounded even for a large request or error.
+    let ms = if k.jlim.shutdown_ms < 100: k.jlim.shutdown_ms else: 100
+    let until_ns = with_clock_nanos() + ms * 1000000
+    let hdr = jup_next_header(k.session_uuid, k.msg_seq, "error")
+    let body = "{\"ename\":\"PoisonedSession\",\"evalue\":\"Kernel state invalid. Restart required.\",\"traceback\":[]}"
+    let wire = jupyter_encode_wire([], hdr, "{}", "{}", body, [], k.cfg.key)
+    if k.control.terminal_notice(wire, until_ns) == 0:
+        with_eprint("PoisonedSession: no control peer received the shutdown notice")
+    true
+
 fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
+    if jup_poison_exit(k): return true
     var handled = false
     k.iopub.poll_peers()
 
@@ -617,6 +634,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content(k.debugger_enabled))
             else if msg.header.msg_type == "debug_request":
                 let (dap_reply, dap_ev) = jupyter_dbg_handle_dap(k.dbg, k.engine, msg.content)
+                if jup_poison_exit(k): return true
                 if dap_ev.len() > 0:
                     let de_topic = "kernel." ++ k.session_uuid ++ ".debug_event"
                     jup_pub_iopub(k, de_topic, "debug_event", parent_str, dap_ev)
@@ -773,9 +791,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         cemsg = em_c
                     if command_watcher >= 0: jup_execution_end(k, command_watcher)
                     k.stdin_expected = false
-                    if k.engine.state == SESSION_STATE_POISONED:
-                        k.poisoned = true
-                        k.running = false
+                    if jup_poison_exit(k): return true
                     if cok and cmd.name == "%reset":
                         k.history = jup_empty_history()
                         jupyter_dbg_reset(k.dbg)
@@ -884,7 +900,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
 
                 var uexpr_json = "{}"
                 var interrupted = false
-                if res.ok and msg.request.expressions.len() > 0:
+                if res.ok and k.engine.state != SESSION_STATE_POISONED and msg.request.expressions.len() > 0:
                     var uout = "{"
                     for (key, expr) in &msg.request.expressions:
                         if uout.len() > 1: uout = uout ++ ","
@@ -905,13 +921,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 // User expressions have the same Control, Stdin, and deadline
                 // as the cell. Join before moving the kernel to any publisher.
                 jup_execution_end(k, io_watcher)
-                // RUN-009: PoisonedSession notification + terminal shutdown
-                if res.error_kind == SESS_ERR_POISONED or k.engine.state == SESSION_STATE_POISONED:
-                    let p_topic = "kernel." ++ k.session_uuid ++ ".error"
-                    let p_content = "{\"ename\":\"PoisonedSession\",\"evalue\":" ++ jup_json_quote(res.error_message) ++ ",\"traceback\":[]}"
-                    jup_pub_iopub(k, p_topic, "error", parent_str, p_content)
-                    k.poisoned = true
-                    k.running = false
+                if res.error_kind == SESS_ERR_POISONED: k.engine.state = SESSION_STATE_POISONED
+                if jup_poison_exit(k): return true
 
                 if not silent:
                     var batch = jup_output_batch(k.jlim)

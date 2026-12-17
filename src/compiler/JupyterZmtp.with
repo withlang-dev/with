@@ -843,6 +843,20 @@ impl JZmtpRouter:
             pi = pi + 1
         "unknown peer identity"
 
+    // RUN-009: the connection will be closed immediately. Never wait on
+    // a stalled controller or retry a partial envelope during termination.
+    mut fn terminal_notice(frames: &List[List[u8]], until_ns: i64) -> i32:
+        let addr = wl_search_symbol("with_net_set_nonblocking")
+        if addr == 0: return 0
+        let set_mode: extern "C" fn(i32, i32) -> i32 = unsafe *(&addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+        var sent = 0
+        for (i, peer) in peers.enumerate():
+            if with_clock_nanos() >= until_ns: break
+            if peer.closed or not peer.handshake_done: continue
+            if set_mode(peer.fd, 1) != 0: continue
+            if peers[i].send_multipart(frames).len() == 0: sent += 1
+        sent
+
     mut fn close():
         var pi: isize = 0
         while pi < peers.len():

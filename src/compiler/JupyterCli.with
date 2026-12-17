@@ -393,6 +393,9 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
     jupyter_kernel_set_limits(k, jlim)
     while k.running:
         jupyter_kernel_poll_once(k, 25)
+    jup_cli_finish_kernel(k)
+
+fn jup_cli_finish_kernel(mut k: JupyterKernel) -> i32:
     let was_poisoned = k.poisoned
     let shutdown_issue = jupyter_kernel_close(k)
     if shutdown_issue.len() > 0:
