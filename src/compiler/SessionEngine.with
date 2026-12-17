@@ -18,6 +18,7 @@ use compiler.foundation.Ids.TypeId
 use Sema
 use SemaCheck
 use SemaTypes
+use TypeLayout
 use compiler.foundation.Ids.Symbol
 use compiler.OrcSession.*
 use compiler.SessionUnwind.*
@@ -72,7 +73,77 @@ let SESS_ERR_STALE_VERSION: str = "StaleVersion"
 let SESS_ERR_RESOURCE_LIMIT: str = "ResourceLimit"
 let SESS_ERR_POISONED: str = "PoisonedSession"
 
+// A slot keeps the target layout of the type that was checked when it
+// was declared. No reflection, user calls or current-name lookup during
+// inspection. Child offsets are relative to their enclosing value.
+enum SessionPreviewForm { Scalar, Record, Tuple, Array, Tagged, Opaque }
+
+type SessionVariant { name: str, tag: i64 }
+type SessionPreviewPart {
+    parent: isize,
+    name: str,
+    spelling: str,
+    offset: i64,
+    size: i64,
+    form: SessionPreviewForm,
+    tag_size: i64,
+    variants: List[SessionVariant],
+    truncated: bool,
+}
+
+fn sess_preview_layout(mut sema: Sema, path: &str, tid: i32, mut parts: List[SessionPreviewPart], parent: isize = -1, name: &str = "", offset: i64 = 0, depth: i32 = 0):
+    if tid <= 0: return
+    let resolved = sema.resolve_alias(tid as TypeId)
+    let id = resolved as i32
+    let kind = sema.get_type_kind(resolved)
+    let spelling = sema.type_name(id)
+    let size = sema.type_layout_size_of(id)
+    let index = parts.len()
+    var form = SessionPreviewForm.Opaque
+    var tag_size: i64 = 0
+    let variants = List[SessionVariant].new()
+    var count = 0
+    if kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL or kind == TypeKind.TY_STR or kind == TypeKind.TY_PTR:
+        form = SessionPreviewForm.Scalar
+    else if kind == TypeKind.TY_ARRAY:
+        form = SessionPreviewForm.Array
+        count = sema.get_type_d1(resolved)
+    else if kind == TypeKind.TY_TUPLE:
+        form = SessionPreviewForm.Tuple
+        count = sema.get_type_d1(resolved)
+    else if sema.type_reflection_variant_base(id) != 0:
+        form = SessionPreviewForm.Tagged
+        tag_size = sema.type_layout_enum_tag(id).size
+        for i in 0..sema.type_reflection_variant_count(id):
+            let symbol = sema.type_reflection_variant_name(id, i)
+            let tag = sema.enum_variant_discriminant_for_type(id, symbol)
+            variants.push(SessionVariant { name: sema.pool_resolve(symbol) ++ "", tag })
+    else if sema.type_reflection_struct_base(id) != 0 and sema.type_layout_struct_sub_kind_tid(id) == TypeDeclKind.Struct:
+        form = SessionPreviewForm.Record
+        count = sema.type_reflection_field_count(id)
+    parts.push(SessionPreviewPart { parent, name: name ++ "", spelling, offset, size, form, tag_size, variants, truncated: false })
+    for i in 0..count:
+        if depth == 4 or i == 32 or parts.len() >= 128:
+            parts[index].truncated = true
+            break
+        if form == SessionPreviewForm.Record:
+            let field = sema.type_reflection_field_name(id, i)
+            if sema.private_field_origin(id, field, path).len() > 0: continue
+            let field_ty = sema.type_reflection_field_type(id, i)
+            let field_offset = sema.logical_field_offset(id, i)
+            let label = sema.pool_resolve(field) ++ ""
+            sess_preview_layout(sema, path, field_ty, parts, index, label, field_offset, depth + 1)
+        else if form == SessionPreviewForm.Tuple:
+            let element = sema.type_extra[sema.get_type_d0(resolved) + i]
+            let at = sema.type_layout_tuple_elem_offset(id, i)
+            sess_preview_layout(sema, path, element, parts, index, "", at, depth + 1)
+        else:
+            let element = sema.get_type_d0(resolved)
+            let at = sema.type_layout_size_of(element) * i
+            sess_preview_layout(sema, path, element, parts, index, "", at, depth + 1)
+
 type SessionSlot {
+    preview: List[SessionPreviewPart],
     slot_id: i64,
     name: str,
     generation: i64,
@@ -263,6 +334,7 @@ fn sess_native_scalar(ty: &str) -> bool:
     t == "f32" or t == "f64" or t == "bool" or t == "char" or t == "Unit"
 
 type SessionBindingFact {
+    preview: List[SessionPreviewPart],
     type_deps: List[SessionTypeUse],
     spelling: str,
     copy: bool,
@@ -1503,7 +1575,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if not pl.is_view:
             fn_slots.push(SessionSlot {
                 slot_id: sid, name: with_str_clone_ref(pl.name), generation: 1,
-                type_str: with_str_clone_ref(sty), type_deps: [],
+                type_str: with_str_clone_ref(sty), type_deps: [], preview: [],
                 is_mut: pl.is_mut, is_copy: facts[lidx].copy, callable: facts[lidx].callable, retains_code: facts[lidx].retains_code, needs_drop: facts[lidx].needs_drop, is_view: false, is_task: false,
                 state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
                 origin_exec_count: exec_cnt, origin_line: pl.line,
@@ -1515,7 +1587,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if s.active and s.state == SESS_SLOT_LIVE:
             fn_slots.push(SessionSlot {
                 slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
-                type_str: with_str_clone_ref(s.type_str), type_deps: [],
+                type_str: with_str_clone_ref(s.type_str), type_deps: [], preview: [],
                 is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
                 state: s.state, origin_submission_id: s.origin_submission_id,
                 origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
@@ -1958,6 +2030,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         eng.slots.push(SessionSlot {
             slot_id: sid, name: with_str_clone_ref(pl.name), generation: gen,
             type_str: with_str_clone_ref(sty), type_deps: facts[psli - 1].type_deps,
+            preview: facts[psli - 1].preview,
             is_mut: pl.is_mut, is_copy: is_cp, callable: facts[psli - 1].callable, retains_code: facts[psli - 1].retains_code, needs_drop: facts[psli - 1].needs_drop, is_view: pl.is_view, is_task: is_tsk,
             state: final_state, origin_submission_id: sub_id, origin_exec_count: exec_cnt,
             origin_line: pl.line, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
@@ -3718,7 +3791,9 @@ fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission) -> (
                 sess_type_uses(eng, parsed, sema, deps, tid, "")
                 if callable or task:
                     sess_body_type_uses(eng, parsed, sema, deps, ast.get_start(n as NodeId), ast.get_end(n as NodeId))
-                facts.push(SessionBindingFact { type_deps: deps.uses, spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
+                var preview = List[SessionPreviewPart].new()
+                sess_preview_layout(sema, path, tid, preview)
+                facts.push(SessionBindingFact { preview, type_deps: deps.uses, spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
                 expanded.push(ParsedTopLet {
                     name: name ++ "", stmt_index: pl.stmt_index, pattern: pl.pattern,
                     is_mut: pl.is_mut, type_ann: pl.type_ann ++ "", init_expr: pl.init_expr ++ "",

@@ -46911,23 +46911,25 @@ impl Sema:
     // §18.3 (D100): a field without `pub` is visible throughout its package.
     // A distinct type's `.value` is the language's unwrap, not a declared
     // field; a C type's fields are C's, which has no privacy.
-    mut fn check_field_visible(owner: i32, field: i32, node: i32):
+    fn private_field_origin(owner: i32, field: i32, reader: &str) -> str:
         // A field read through a Box is its payload's field (field access
         // looks through Box): judge the type that declares it.
         let owner_res = resolve_alias(owner as TypeId) as i32
         if struct_field_decl_index(owner_res, field) < 0 and type_is_std_box_inst(owner_res):
-            check_field_visible(get_generic_inst_arg(owner_res, 0), field, node)
-            return
+            return private_field_origin(get_generic_inst_arg(owner_res, 0), field, reader)
         let decl = type_decl_node_of(owner)
-        if decl == 0 or pub_field_keys.contains(sema_field_key(decl, field)): return
+        if decl == 0 or pub_field_keys.contains(sema_field_key(decl, field)): return ""
         let resolved = resolve_alias(owner as TypeId) as i32
-        if get_type_kind(resolved as TypeId) == TypeKind.TY_STRUCT and type_is_distinct(resolved as i32): return
+        if get_type_kind(resolved as TypeId) == TypeKind.TY_STRUCT and type_is_distinct(resolved as i32): return ""
         let di = find_decl_index(decl)
-        if di < 0 or di >= decl_source_paths.len(): return
-        if di < decl_is_c_import.len() and decl_is_c_import[di] != 0: return
+        if di < 0 or di >= decl_source_paths.len(): return ""
+        if di < decl_is_c_import.len() and decl_is_c_import[di] != 0: return ""
         let path = decl_source_paths[di]
-        if package_of(path) == package_of(current_module_path): return
-        if suppress_errors != 0: return
+        if package_of(path) == package_of(reader): "" else: path ++ ""
+
+    mut fn check_field_visible(owner: i32, field: i32, node: i32):
+        let path = private_field_origin(owner, field, current_module_path)
+        if path.len() == 0 or suppress_errors != 0: return
         let type_name = type_name(owner)
         let field_name = pool_resolve(field)
         emit_error_with_help(f"field '{type_name}.{field_name}' is private to its package (declared in '{path}', §18.3)", node, "mark the field `pub` to export it from its package")

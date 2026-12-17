@@ -268,6 +268,22 @@ fn jup_gate_frame_text(self_exe: &str):
     let (read, again) = session_engine_submit(eng, "print(label)\nprint(short)", true)
     eng = read
     assert(again.ok and again.output == text ++ "\nδ猫&<>\n", again.error_message)
+    let product = "type Boxed { small: u8, key: i64, note: str }\n" ++
+        "enum Color { Red, Green }\nlet color = Color.Green\n" ++
+        "let box = Boxed { small: 253, key: 42, note: \"needle\" }\n" ++
+        "let pair = (box, 9)\nlet row: [40]i32 = [7; 40]"
+    let (catalog, added) = session_engine_submit(eng, product, true)
+    eng = catalog
+    assert(added.ok, added.error_message)
+    let before = eng.revision
+    let pair = jupyter_inspect(eng, "pair", 1, 0).1
+    assert(pair.contains("small: 253, key: 42, note: \"needle\"") and pair.contains(", 9)"), pair)
+    let color = jupyter_inspect(eng, "color", 1, 0).1
+    assert(color.contains("Color.Green"), color)
+    let row = jupyter_inspect(eng, "row", 1, 0).1
+    assert(row.contains("(truncated)") and row.split("7, ").len() == 33, row)
+    assert(eng.revision == before)
+    print("PASS DSP-003: tuple, aligned record fields, active tag and 32-element preview limit")
     let closed = session_engine_dispose(eng)
     assert(closed.len() == 0, closed)
     print("PASS OWN-001: imported source positions stay outside the Unicode cell frame")
