@@ -371,6 +371,7 @@ fn sess_find_ident_line(src: &str, ident: &str) -> i32:
 type ParsedTopLet {
     name: str,
     stmt_index: isize,
+    pattern: bool,
     is_mut: bool,
     type_ann: str,
     init_expr: str,
@@ -468,7 +469,7 @@ fn sess_parse_top_let(source: &str, item: &ModuleItem, pool: &AstPool, intern: &
         let ty = pool.get_extra(flags / 2 - 1) as NodeId
         annotation = source.slice(pool.get_start(ty), pool.get_end(ty))
     ParsedTopLet {
-        stmt_index,
+        stmt_index, pattern: false,
         name: with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol)),
         is_mut: flags % 2 != 0,
         type_ann: annotation,
@@ -532,6 +533,14 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
             if kind == NodeKind.NK_LET_BINDING:
                 let pl = sess_parse_top_let(source, item, pool, intern, ln, stmts.len())
                 if pl.name != "_": lets.push(pl)
+            else if kind == NodeKind.NK_LET_ELSE:
+                // Keep one subject until Sema checks the pattern. In
+                // particular, a shorthand field need not spell a binder.
+                lets.push(ParsedTopLet {
+                    name: "", stmt_index: stmts.len(), pattern: true,
+                    is_mut: pool.let_pattern_is_mut(decl as i32) != 0, type_ann: "",
+                    init_expr: "", is_view: false, line: ln, raw_text: ch ++ "",
+                })
             if result_candidate and kind == NodeKind.NK_CALL:
                 let callee = pool.get_data0(decl) as NodeId
                 if pool.kind(callee) == NodeKind.NK_IDENT:
@@ -1212,9 +1221,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, failure)
 
-    for (index, fact) in facts.enumerate():
-        parsed.lets[index].is_view = fact.view
-
     // 4. Static capture-dependency blocking on rebinds & moves (OWN-005, GATE-B-11)
     for (index, pl) in parsed.lets.enumerate():
         let existing_i = sess_find_active_slot(eng.slots, pl.name)
@@ -1465,6 +1471,10 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 unit_src = unit_src ++ f"fn __sess_take_{s.slot_id}() -> {s.type_str}:\n    unsafe:\n        if __with_sess_slot_get_state({s.slot_id}) != 1: panic(\"slot already moved\")\n        __with_sess_slot_set_state({s.slot_id}, 2, 0)\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        *p\n"
                 let sid = s.slot_id
                 let ty = s.type_str
+                for (bi, binding) in parsed.lets.enumerate():
+                    if binding.pattern and cand_slot_ids[bi] == sid:
+                        unit_src ++= f"fn __sess_publish_{sid}(v: {ty}) -> i64:\n    __sess_set_{sid}(v)\n    unsafe {{ __with_sess_slot_addr({sid}) }}\n"
+                        break
                 if ty == "str":
                     unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe {{ __with_sess_store_text({sid}, &v) }}\n"
                     continue
@@ -1575,9 +1585,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 else:
                     unit_src = unit_src ++ "    " ++ st.replace("\n", "\n    ") ++ "\n"
             else:
-                unit_src = unit_src ++ sess_emit_cell_stmt(st, ln, parsed.lets, cand_slot_ids, cand_slot_types, sti)
+                unit_src = unit_src ++ sess_emit_cell_stmt(st, parsed.lets, cand_slot_ids, cand_slot_types, sti, unit_src.len32(), places)
                 for (pli, pl) in parsed.lets.enumerate():
-                    if pl.line != ln or pl.is_view or pl.raw_text.trim() != st: continue
+                    if pl.stmt_index != sti or pl.pattern or pl.is_view: continue
                     let id = cand_slot_ids[pli]
                     if not referenced.contains(id): continue
                     for slot in &fn_slots:
@@ -2232,12 +2242,29 @@ fn sess_leading_ws_len(s: &str) -> i64:
         i = i + 1
     i
 
-fn sess_emit_cell_stmt(st: &str, line: i32, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64) -> str:
+fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64, base: i32, mut sites: List[i32]) -> str:
+    var body = "    " ++ st.replace("\n", "\n    ") ++ "\n"
+    var matched = false
     for (li, pl) in lets.enumerate():
-        if pl.line != line or pl.raw_text.trim() != st or pl.is_view: continue
+        if pl.stmt_index != stmt_idx: continue
+        if pl.pattern:
+            // Let ordinary pattern lowering evaluate the subject once.
+            // Move each owning component to its slot and bind directly
+            // to that place. A view stays a lexical pattern binding.
+            if not matched: sites.push(base + 4)
+            matched = true
+            if pl.is_view: continue
+            sites.push(base + body.len32() + 4)
+            let mode = if pl.is_mut: "var" else: "let"
+            let ty = cand_slot_types[li]
+            body ++= f"    {mode} {pl.name}: {ty} = unsafe *(__sess_publish_{cand_slot_ids[li]}({pl.name}) as *mut {ty})\n"
+            continue
+        if pl.is_view: continue
+        if pl.init_expr.len() == 0:
+            return f"    var __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
         let init = pl.init_expr.replace("\n", "\n    ")
         return f"    let __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]} = {init}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
-    "    " ++ st.replace("\n", "\n    ") ++ "\n"
+    body
 
 // The cell can release a closed scalar-only archive with no outward
 // edges. An import declaration alone does not retain a code address.
@@ -3113,6 +3140,7 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
 
 type FrameLocal {
     offset: isize,
+    name: str,
     slot: i64,
     spelling: str,
     copy: bool,
@@ -3130,7 +3158,7 @@ fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: 
     for old in &eng.slots:
         if not old.active or old.state != SESS_SLOT_LIVE or old.is_view: continue
         let mode = if old.is_mut: "var" else: "let"
-        locals.push(FrameLocal { offset: probe.len() + indent.len(), slot: old.slot_id, spelling: old.type_str ++ "", copy: old.is_copy })
+        locals.push(FrameLocal { offset: probe.len() + indent.len(), name: old.name ++ "", slot: old.slot_id, spelling: old.type_str ++ "", copy: old.is_copy })
         probe = probe ++ f"{indent}{mode} {old.name}: {old.type_str} = unsafe {{ *(__with_sess_slot_addr({old.slot_id}) as *const {old.type_str}) }}\n"
     probe
 
@@ -3193,8 +3221,8 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
     for (index, statement) in parsed.stmts.enumerate():
         offsets.push(probe.len() + 4)
         for (li, binding) in parsed.lets.enumerate():
-            if binding.line == parsed.stmt_lines[index] and not binding.is_view:
-                locals.push(FrameLocal { offset: probe.len() + 4, slot: ids[li], spelling: facts[li].spelling ++ "", copy: facts[li].copy })
+            if binding.stmt_index == index and not binding.is_view:
+                locals.push(FrameLocal { offset: probe.len() + 4, name: binding.name ++ "", slot: ids[li], spelling: facts[li].spelling ++ "", copy: facts[li].copy })
         probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
 
     var comp = Compilation.init()
@@ -3224,7 +3252,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         if last > probe.len() or first >= last or probe.slice(first, last) != name: continue
         let moved = sema.local_use_move.get(n) ?? 0
         for local in &locals:
-            if local.offset != ast.get_start(decl as NodeId): continue
+            if local.offset != ast.get_start(decl as NodeId) or local.name != name: continue
             if moved == 0:
                 if not referenced.contains(local.slot): referenced.push(local.slot)
                 break
@@ -3247,7 +3275,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         let rendered = (text ++ probe.slice(cursor, limit)).replace("\n    ", "\n")
         parsed.stmts[index] = rendered
         for (li, binding) in parsed.lets.enumerate():
-            if binding.stmt_index != index: continue
+            if binding.stmt_index != index or binding.pattern: continue
             let rewritten = sess_parse_submission(parsed.stmts[index])
             if not rewritten.ok or rewritten.lets.len() != 1 or rewritten.lets[0].name != binding.name:
                 return "inconsistent rewritten binding for " ++ binding.name
@@ -3256,7 +3284,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
             break
     ""
 
-fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (List[SessionBindingFact], str):
+fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission) -> (List[SessionBindingFact], str):
     if parsed.lets.len() == 0: return ([], "")
     var locals = List[FrameLocal].new()
     // D184 resolves captures and inferred results together. A separate
@@ -3286,6 +3314,8 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
     if not checked: return ([], "binding check failed: " ++ runtime_read_file(errors))
     var sema = comp.zcu.take_last_sema()
     let facts = List[SessionBindingFact].new()
+    let expanded = List[ParsedTopLet].new()
+    var read: isize = 0
     for index in 0..ast.decl_count():
         let d = ast.get_decl(index)
         if ast.kind(d) != NodeKind.NK_FN_DECL or sema.pool_resolve(ast.get_data0(d)) != "main": continue
@@ -3297,31 +3327,46 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
         for j in 0..(count + 1):
             let n = if j < count: ast.get_extra(ast.get_data0(body) + j) else: tail
             if n == 0: continue
-            if ast.kind(n as NodeId) != NodeKind.NK_LET_BINDING: continue
+            let tag = ast.kind(n as NodeId)
+            if tag != NodeKind.NK_LET_BINDING and tag != NodeKind.NK_LET_ELSE: continue
             if ast.get_start(n as NodeId) < first_binding: continue
-            let sym = sema.typed_binding_names.get(n) ?? 0
-            let tid = sema.typed_binding_types.get(n) ?? 0
-            if sym == 0 or tid <= 0 or facts.len() >= parsed.lets.len():
-                return ([], "binding has no settled type")
-            let pl = &parsed.lets[facts.len()]
-            if sema.pool_resolve(sym) != pl.name: return ([], "inconsistent binding for " ++ pl.name)
-            let spelling = if pl.type_ann.len() > 0: pl.type_ann ++ "" else: sema.type_name(tid)
-            if spelling.len() == 0 or spelling.starts_with("<"):
-                return ([], "no session representation for " ++ pl.name ++ " of type " ++ spelling)
-            let can_copy = sema.is_copy(tid as TypeId) != 0
-            let needs_drop = sema.type_needs_drop(tid) != 0
-            let kind = sema.get_type_kind(sema.resolve_alias(tid as TypeId))
-            let callable = kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN
-            let immediate = kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL or kind == TypeKind.TY_VOID or kind == TypeKind.TY_STR
-            let view = sema.view_bound_let_nodes.contains(n) or kind == TypeKind.TY_REF
-            let task = sema.type_is_awaitable_task(tid)
-            var deps = SessionTypeWalk { visited: [], uses: [] }
-            sess_type_uses(eng, parsed, sema, deps, tid, "")
-            if callable or task:
-                sess_body_type_uses(eng, parsed, sema, deps, ast.get_start(n as NodeId), ast.get_end(n as NodeId))
-            facts.push(SessionBindingFact { type_deps: deps.uses, spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
+            if read >= parsed.lets.len(): return ([], "extra binding after checking")
+            let pl = &parsed.lets[read]
+            read += 1
+            let names = List[(i32, i32, bool)].new()
+            if tag == NodeKind.NK_LET_ELSE:
+                if not pl.pattern: return ([], "inconsistent destructuring declaration")
+                for fact in &sema.session_pattern_bindings:
+                    if fact.0 == n: names.push((fact.1, fact.2, fact.3))
+            else:
+                names.push((sema.typed_binding_names.get(n) ?? 0, sema.typed_binding_types.get(n) ?? 0, sema.view_bound_let_nodes.contains(n)))
+            for (sym, tid, borrowed) in names:
+                if sym == 0 or tid <= 0: return ([], "binding has no settled type")
+                let name = sema.pool_resolve(sym)
+                if not pl.pattern and name != pl.name: return ([], "inconsistent binding for " ++ pl.name)
+                let spelling = if pl.type_ann.len() > 0: pl.type_ann ++ "" else: sema.type_name(tid)
+                if spelling.len() == 0 or spelling.starts_with("<"):
+                    return ([], "no session representation for " ++ name ++ " of type " ++ spelling)
+                let can_copy = sema.is_copy(tid as TypeId) != 0
+                let needs_drop = sema.type_needs_drop(tid) != 0
+                let kind = sema.get_type_kind(sema.resolve_alias(tid as TypeId))
+                let callable = kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN
+                let immediate = kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL or kind == TypeKind.TY_VOID or kind == TypeKind.TY_STR
+                let view = borrowed or kind == TypeKind.TY_REF
+                let task = sema.type_is_awaitable_task(tid)
+                var deps = SessionTypeWalk { visited: [], uses: [] }
+                sess_type_uses(eng, parsed, sema, deps, tid, "")
+                if callable or task:
+                    sess_body_type_uses(eng, parsed, sema, deps, ast.get_start(n as NodeId), ast.get_end(n as NodeId))
+                facts.push(SessionBindingFact { type_deps: deps.uses, spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
+                expanded.push(ParsedTopLet {
+                    name: name ++ "", stmt_index: pl.stmt_index, pattern: pl.pattern,
+                    is_mut: pl.is_mut, type_ann: pl.type_ann ++ "", init_expr: pl.init_expr ++ "",
+                    is_view: view, line: pl.line, raw_text: pl.raw_text ++ "",
+                })
         break
-    if facts.len() != parsed.lets.len(): return ([], "incomplete binding information")
+    if read != parsed.lets.len(): return ([], "incomplete binding information")
+    parsed.lets = expanded
     (facts, "")
 
 // ENG-007, GATE-A-5. Both CLI statements and isolated agreement cases

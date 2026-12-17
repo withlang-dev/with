@@ -2507,6 +2507,10 @@ type Sema {
     record_local_uses: bool,
     session_prior_end: i32,
     session_storage_sites: List[i32],
+    // A pattern's names share an initializer but have separate types
+    // and ownership. Only the outer declaration publishes them.
+    session_pattern_site: i32,
+    session_pattern_bindings: List[(i32, i32, i32, bool)],
     bind_session_places: bool,
     session_place_bindings: HashMap[i32, i32, Minted],
     local_use_decl: HashMap[i32, i32, Minted],
@@ -4937,6 +4941,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         record_local_uses: false,
         session_prior_end: 0,
         session_storage_sites: [],
+        session_pattern_site: 0,
+        session_pattern_bindings: [],
         bind_session_places: false,
         session_place_bindings: sema_new_map_i32_i32(),
         local_use_decl: sema_new_map_i32_i32(),
@@ -9495,6 +9501,10 @@ impl Sema:
     mut fn scope_put_at(sym: i32, tid: i32, is_mut: i32, node: i32):
         if is_discard_binding_symbol(sym):
             return
+        if session_pattern_site != 0 and session_replaces_local(sym, session_pattern_site):
+            if scope_put_consuming_rebind_at(sym, tid, is_mut, session_pattern_site) != 0:
+                binding_decl_nodes.insert(sym, session_pattern_site)
+            return
         let existing = scope_name_map.get(sym)
         if existing.is_some():
             let idx = existing.unwrap()
@@ -9573,7 +9583,9 @@ impl Sema:
     // the preceding frame. A declaration from this cell, a nested let
     // or a binding in an imported file still follows ordinary §29.8.
     fn session_storage_binding(node: i32) -> bool:
-        session_prior_end > 0 and local_file_id as i32 == 0 and node > 0 and ast.kind(node as NodeId) == NodeKind.NK_LET_BINDING and session_storage_sites.contains(ast.get_start(node as NodeId))
+        if session_prior_end <= 0 or local_file_id as i32 != 0 or node <= 0: return false
+        let kind = ast.kind(node as NodeId)
+        (kind == NodeKind.NK_LET_BINDING or kind == NodeKind.NK_LET_ELSE) and session_storage_sites.contains(ast.get_start(node as NodeId))
 
     fn session_replaces_local(sym: i32, node: i32) -> bool:
         if not session_storage_binding(node) or ast.get_start(node as NodeId) < session_prior_end: return false

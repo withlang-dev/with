@@ -20229,10 +20229,15 @@ impl Sema:
                 emit_error("var without initializer requires type annotation", node)
                 return ty_void as i32
             reject_opaque_value_type(ann_type as i32, ann_type_node, "create")
-            scope_put_at(name, ann_type as i32, is_mut, node)
+            if session_replaces_local(name, node):
+                if scope_put_consuming_rebind_at(name, ann_type as i32, is_mut, node) == 0: return ty_void as i32
+            else:
+                scope_put_at(name, ann_type as i32, is_mut, node)
             binding_decl_nodes.insert(name, node)
             binding_value_nodes.remove(name)
             typed_binding_types.insert(node, ann_type as i32)
+            typed_binding_names.insert(node, name)
+            typed_binding_muts.insert(node, is_mut)
             scope_set_is_ephemeral_value(name, type_is_ephemeral_value(ann_type as i32))
             return ty_void as i32
 
@@ -33346,7 +33351,11 @@ impl Sema:
         // §9.7: `var PATTERN = ...` binds every name it introduces mutably (#1354).
         let saved_bind_mut = pattern_bind_mut
         pattern_bind_mut = ast.let_pattern_is_mut(node)
+        let outer_pattern = session_pattern_site
+        let publication = session_storage_binding(node)
+        session_pattern_site = if publication: node else: 0
         check_pattern(pattern, val_type as i32)
+        session_pattern_site = outer_pattern
         if val_type != 0:
             typed_binding_types.insert(node, val_type as i32)
         pattern_bind_mut = saved_bind_mut
@@ -33360,6 +33369,13 @@ impl Sema:
                 d179_detached_bindings.remove(psym)
                 d179_detached_decl_nodes.remove(psym)
         record_pattern_view_bindings(pattern, value)
+        if publication:
+            let recorded = List[i32].new()
+            for sym in pattern_binding_syms(pattern):
+                if sym == 0 or is_discard_binding_symbol(sym) or recorded.contains(sym): continue
+                recorded.push(sym)
+                binding_decl_nodes.insert(sym, node)
+                session_pattern_bindings.push((node, sym, scope_lookup(sym), scope_is_view_bound(sym) != 0))
         // #782 arm 2: a pattern let over an owned subject EXTRACTS by value —
         // MIR moves the bound elements out, so a later use of the subject
         // (`t.1` after `let (a, b) = t`) reads blanked storage.

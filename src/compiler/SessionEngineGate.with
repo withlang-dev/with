@@ -787,6 +787,26 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         session_engine_dispose(eng)
         return (false, f"GATE-B-8 (-O{opt_level}) stale projection: {stale.exec_result} {stale.error_kind} {stale.error_message}")
     print(f"PASS DEF-005/006 (-O{opt_level}): transitive blocker, unchanged revision, old captured constant and stale projection")
+    let patterns = [
+        ("var visits: i64", ""),
+        ("fn once() -> i64:\n    visits += 1\n    5", ""),
+        ("let (left, right) = (once(), 8)\nleft + right", "13"),
+        ("assert(visits == 1)\nright", "8"),
+        ("var (red, blue) = (15, 26)\nred += 3\nblue + red", "44"),
+        ("red", "18"),
+        ("let (left, (_, other)) = (left + 1, (23, \"answer\"))\nleft", "6"),
+        ("other", "answer"),
+        ("let first = 1; let second = 2; second", "2"),
+        ("first + second", "3"),
+        ("var visits: i64\nvisits", "0"),
+    ]
+    for (source, expected) in patterns:
+        let (next, answer) = session_engine_submit(eng, source, true)
+        eng = next
+        if not answer.ok or answer.exec_result != expected:
+            session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) pattern {source}: result={answer.exec_result}, expected={expected}: {answer.error_message}")
+    print(f"PASS OWN-001/002 (-O{opt_level}): pattern and zeroed bindings, one evaluation and cross-cell mutation")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)
