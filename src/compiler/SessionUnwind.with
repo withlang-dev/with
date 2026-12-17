@@ -19,6 +19,7 @@ use compiler.Runtime
 use FnAbi.fn_abi_module_link_prefix
 use TargetSpec
 use rt.rt_core
+use rt.compat_runtime
 use rt.platform
 use std.internal.str_abi
 
@@ -1063,6 +1064,8 @@ fn session_orc_panic_ref_cb(msg: &str, file: &str, line: i32):
     if msg.len() > 0:
         if file.len() > 0 and line > 0:
             with_eprint(f"panic at {file}:{line}: {msg}")
+        else if file.len() > 0:
+            with_eprint(f"panic at {file}: {msg}")
         else:
             with_eprint("panic: " ++ msg)
     session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
@@ -1526,7 +1529,7 @@ type SessionRuntimeBinding {
     params: List[i64],
 }
 
-fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64) -> List[SessionRuntimeBinding]:
+fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 = 0) -> List[SessionRuntimeBinding]:
     let aligned: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_aligned
     let release: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_free_drop_origin
     let lend: extern "C" fn(&str) -> *mut u8 = with_cstr_lend
@@ -1539,6 +1542,134 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64) -> List[SessionRunti
     let ends: extern "C" fn(&str, &str) -> i32 = with_str_ends_with_ref
     let split: extern "C" fn(*mut u8, &str, &str) -> Unit = with_str_split_vec_ref
     let chmod: extern "C" fn(&str, i32) -> i32 = with_fs_chmod
+    let import_with_fmt_buf_write_f64_spec: extern "C" fn(*mut u8, f64, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_f64_spec
+    let import_with_str_len: extern "C" fn(&str) -> i64 = with_str_len
+    let import_with_i32_to_str: extern "C" fn(i32) -> str = with_i32_to_str
+    let import_with_bool_to_str: extern "C" fn(bool) -> str = with_bool_to_str
+    let import_with_getenv_str: extern "C" fn(&str) -> str = with_getenv_str
+    let import_with_arena_high_water: extern "C" fn(*mut u8) -> i64 = with_arena_high_water
+    let import_with_vec_shrink_to_fit_es: extern "C" fn(*mut u8, i64) -> Unit = with_vec_shrink_to_fit_es
+    let import_with_vec_extend_bits_es: extern "C" fn(*mut u8, *const u8, i64, i64) -> Unit = with_vec_extend_bits_es
+    let import_with_vec_extend_str: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_vec_extend_str
+    let import_with_vec_take_into_es: extern "C" fn(*mut u8, *mut u8, i64) -> Unit = with_vec_take_into_es
+    let import_with_ptr_get_i32: extern "C" fn(*const u8, i64) -> i32 = with_ptr_get_i32
+    let import_with_slotmap_contains: extern "C" fn(*mut u8, u32, u32) -> i32 = with_slotmap_contains
+    let import_with_libc_open: extern "C" fn(*const c_char, i32, i32) -> i32 = with_libc_open
+    let import_with_libc_write: extern "C" fn(i32, *const u8, u64) -> i64 = with_libc_write
+    let import_with_libc_close: extern "C" fn(i32) -> i32 = with_libc_close
+    let import_with_libc_lseek: extern "C" fn(i32, i64, i32) -> i64 = with_libc_lseek
+    let import_with_libc_fcntl: extern "C" fn(i32, i32, i32) -> i32 = with_libc_fcntl
+    let import_with_libc_strtof: extern "C" fn(*const c_char, *mut *mut c_char) -> f32 = with_libc_strtof
+    let import_with_fs_rename_file: extern "C" fn(&str, &str) -> i32 = with_fs_rename_file
+    let import_with_fs_create_dir: extern "C" fn(&str) -> i32 = with_fs_create_dir
+    let import_with_fs_remove_dir: extern "C" fn(&str) -> i32 = with_fs_remove_dir
+    let import_with_fs_copy_tree: extern "C" fn(&str, &str) -> i32 = with_fs_copy_tree
+    let import_with_lines_out_ref: extern "C" fn(*mut u8, &str) -> Unit = with_lines_out_ref
+    let import_with_process_alive: extern "C" fn(i32) -> i32 = with_process_alive
+    let import_with_sysinfo_hostname: extern "C" fn() -> str = with_sysinfo_hostname
+    let import_with_system_info: extern "C" fn() -> SysInfo = with_system_info
+    let import_with_net_udp_connect: extern "C" fn(&str, i32) -> i32 = with_net_udp_connect
+    let import_with_net_tcp_listen_loopback: extern "C" fn(i32, i32) -> i32 = with_net_tcp_listen_loopback
+    let import_with_net_udp_bind: extern "C" fn(i32) -> i32 = with_net_udp_bind
+    let import_with_exec_argv_capture_input: extern "C" fn(&str, &str, &str, i32, &str) -> i32 = with_exec_argv_capture_input
+    let import_with_alloc_committed_bytes: extern "C" fn() -> i64 = with_alloc_committed_bytes
+    let import_with_thread_spawn: extern "C" fn(*mut u8, *mut u8) -> i64 = with_thread_spawn
+    let import_with_thread_join: extern "C" fn(i64) -> i32 = with_thread_join
+    let import_with_println_i32: extern "C" fn(i32) -> Unit = with_println_i32
+    let import_with_println_bool: extern "C" fn(bool) -> Unit = with_println_bool
+    let import_with_fmt_buf_write_i64_spec: extern "C" fn(*mut u8, i64, i32, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_i64_spec
+    let import_with_fmt_int_spec: extern "C" fn(i64, i32, i64, i32, i32, i32) -> str = with_fmt_int_spec
+    let import_with_fmt_int128: extern "C" fn(u64, u64, i32) -> str = with_fmt_int128
+    let import_with_fmt_buf_write_int128_spec: extern "C" fn(*mut u8, u64, u64, i32, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_int128_spec
+    let import_with_fmt_f64_spec: extern "C" fn(f64, i64, i32, i32, i32) -> str = with_fmt_f64_spec
+    let import_with_str_byte_at_ref: extern "C" fn(&str, i64) -> i32 = with_str_byte_at_ref
+    let import_with_str_repeat_ref: extern "C" fn(&str, i64) -> str = with_str_repeat_ref
+    let import_with_str_from_cstr: extern "C" fn(*const c_char) -> str = with_str_from_cstr
+    let import_with_vec_new_with_capacity_out: extern "C" fn(*mut u8, i64, i64) -> Unit = with_vec_new_with_capacity_out
+    let import_with_arena_new: extern "C" fn(i32) -> *mut u8 = with_arena_new
+    let import_with_arena_alloc_aligned: extern "C" fn(*mut u8, i64, i64) -> *mut u8 = with_arena_alloc_aligned
+    let import_with_arena_alloc_zeroed: extern "C" fn(*mut u8, i32, i32) -> *mut u8 = with_arena_alloc_zeroed
+    let import_with_arena_mark: extern "C" fn(*mut u8) -> i64 = with_arena_mark
+    let import_with_arena_reset_to: extern "C" fn(*mut u8, i64) -> Unit = with_arena_reset_to
+    let import_with_arena_reset_frame: extern "C" fn(*mut u8) -> Unit = with_arena_reset_frame
+    let import_with_arena_free: extern "C" fn(*mut u8) -> Unit = with_arena_free
+    let import_with_vec_new_in_arena: extern "C" fn(*mut u8, i64, *mut u8, i64) -> Unit = with_vec_new_in_arena
+    let import_with_vec_take_front_es: extern "C" fn(*mut u8, i64) -> Unit = with_vec_take_front_es
+    let import_with_vec_restore_front_es: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_vec_restore_front_es
+    let import_with_vec_append_raw_bytes: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_vec_append_raw_bytes
+    let import_with_vec_clear: extern "C" fn(*mut u8) -> Unit = with_vec_clear
+    let import_with_os_error_text: extern "C" fn(i32) -> str = with_os_error_text
+    let import_with_slotmap_new: extern "C" fn(i64) -> *mut u8 = with_slotmap_new
+    let import_with_slotmap_insert_out: extern "C" fn(*mut u8, *const u8, *mut u8) -> Unit = with_slotmap_insert_out
+    let import_with_slotmap_get_ptr: extern "C" fn(*mut u8, u32, u32) -> *mut u8 = with_slotmap_get_ptr
+    let import_with_slotmap_len: extern "C" fn(*mut u8) -> i64 = with_slotmap_len
+    let import_with_slotmap_capacity: extern "C" fn(*mut u8) -> i64 = with_slotmap_capacity
+    let import_with_slotmap_slot_occupied: extern "C" fn(*mut u8, i64) -> i32 = with_slotmap_slot_occupied
+    let import_with_slotmap_value_ptr_at: extern "C" fn(*mut u8, i64) -> *mut u8 = with_slotmap_value_ptr_at
+    let import_with_slotmap_free: extern "C" fn(*mut u8) -> Unit = with_slotmap_free
+    let import_with_slotmap_remove: extern "C" fn(*mut u8, u32, u32, *mut u8) -> i32 = with_slotmap_remove
+    let import_with_hasher_init: extern "C" fn(*mut u8) -> Unit = with_hasher_init
+    let import_with_hasher_write: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_hasher_write
+    let import_with_hasher_write_str: extern "C" fn(*mut u8, &str) -> Unit = with_hasher_write_str
+    let import_with_hasher_finish: extern "C" fn(*mut u8) -> i64 = with_hasher_finish
+    let import_with_hashmap_clear: extern "C" fn(*mut u8) -> Unit = with_hashmap_clear
+    let import_with_hashmap_take_at: extern "C" fn(*mut u8, i64, *mut u8, *mut u8) -> i32 = with_hashmap_take_at
+    let import_with_hashmap_retain: extern "C" fn(*mut u8) -> Unit = with_hashmap_retain
+    let import_with_hashmap_make_unique: extern "C" fn(*mut *mut u8) -> i64 = with_hashmap_make_unique
+    let import_with_fs_write_bytes: extern "C" fn(&str, *const u8, i64) -> i32 = with_fs_write_bytes
+    let import_with_fs_remove_file: extern "C" fn(&str) -> i32 = with_fs_remove_file
+    let import_with_libc_unlink: extern "C" fn(*const c_char) -> i32 = with_libc_unlink
+    let import_with_libc_strtold: extern "C" fn(*const c_char, *mut *mut c_char) -> f64 = with_libc_strtold
+    let import_with_libc_cpu_time_ns: extern "C" fn() -> i64 = with_libc_cpu_time_ns
+    let import_with_fs_symlink: extern "C" fn(&str, &str) -> i32 = with_fs_symlink
+    let import_with_fs_list_files_raw: extern "C" fn(&str, *mut u8) -> i32 = with_fs_list_files_raw
+    let import_with_fs_list_dir_raw: extern "C" fn(&str, *mut u8) -> i32 = with_fs_list_dir_raw
+    let import_with_vec_str_join: extern "C" fn(*mut u8, &str) -> str = with_vec_str_join
+    let import_with_time_now: extern "C" fn() -> i64 = with_time_now
+    let import_with_current_dir: extern "C" fn() -> str = with_current_dir
+    let import_with_fill_random: extern "C" fn(*mut u8, i64) -> Unit = with_fill_random
+    let import_with_sysinfo_arch: extern "C" fn() -> str = with_sysinfo_arch
+    let import_with_tls_load_windows_roots: extern "C" fn(*mut u8, i32, *mut i32, *mut i32, i32) -> i32 = with_tls_load_windows_roots
+    let import_with_tls_windows_complete_chain: extern "C" fn(*const u8, *const i32, *const i32, i32) -> i32 = with_tls_windows_complete_chain
+    let import_with_thread_scope_create: extern "C" fn() -> i64 = with_thread_scope_create
+    let import_with_thread_scope_track: extern "C" fn(i64, i64) -> i32 = with_thread_scope_track
+    let import_with_thread_scope_join: extern "C" fn(i64, i32, i64) -> i32 = with_thread_scope_join
+    let import_with_thread_scope_join_all: extern "C" fn(i64) -> Unit = with_thread_scope_join_all
+    let import_with_thread_scope_destroy: extern "C" fn(i64) -> Unit = with_thread_scope_destroy
+    let import_rt_getcwd: extern "C" fn(*mut u8, i64) -> i32 = rt_getcwd
+    let import_with_net_tcp_connect: extern "C" fn(&str, i32) -> i32 = with_net_tcp_connect
+    let import_with_net_tcp_connect_timeout: extern "C" fn(&str, i32, i32) -> i32 = with_net_tcp_connect_timeout
+    let import_with_net_set_timeout: extern "C" fn(i32, i32) -> i32 = with_net_set_timeout
+    let import_with_net_tcp_accept: extern "C" fn(i32) -> i32 = with_net_tcp_accept
+    let import_with_net_sock_port: extern "C" fn(i32) -> i32 = with_net_sock_port
+    let import_with_net_recv_bytes_out: extern "C" fn(i32, i64, *mut u8) -> i64 = with_net_recv_bytes_out
+    let import_with_channel_create: extern "C" fn(i32, i32, *const fn(*mut u8) -> Unit) -> i64 = with_channel_create
+    let import_with_channel_send: extern "C" fn(i64, *const u8) -> Unit = with_channel_send
+    let import_with_channel_recv: extern "C" fn(i64, *mut u8) -> i32 = with_channel_recv
+    let import_with_channel_close: extern "C" fn(i64) -> Unit = with_channel_close
+    let import_with_channel_retain_sender: extern "C" fn(i64) -> Unit = with_channel_retain_sender
+    let import_with_channel_release_sender: extern "C" fn(i64) -> Unit = with_channel_release_sender
+    let import_with_channel_release_receiver: extern "C" fn(i64) -> Unit = with_channel_release_receiver
+    let import_with_runtime_has_fibers: extern "C" fn() -> i32 = with_runtime_has_fibers
+    let import_with_runtime_run_one_step: extern "C" fn() -> Unit = with_runtime_run_one_step
+    let import_with_fiber_select_mode: unsafe extern "C" fn(*const i32, i32, i32, *mut i32) -> Unit = with_fiber_select_mode
+    let import_with_fiber_detach: extern "C" fn(i32, *mut u8) -> i32 = with_fiber_detach
+    let import_with_fiber_detach_cancel: extern "C" fn(i32, *mut u8) -> i32 = with_fiber_detach_cancel
+    let import_with_fiber_in_fiber: extern "C" fn() -> i32 = with_fiber_in_fiber
+    let import_with_fiber_sleep_until: extern "C" fn(i64) -> i32 = with_fiber_sleep_until
+    let import_with_fiber_coro_new: extern "C" fn(*const u8, *mut u8) -> i64 = with_fiber_coro_new
+    let import_with_fiber_coro_resume: extern "C" fn(i64) -> Unit = with_fiber_coro_resume
+    let import_with_fiber_coro_suspend: extern "C" fn(i64) -> Unit = with_fiber_coro_suspend
+    let import_with_fiber_coro_finish: extern "C" fn(i64) -> Unit = with_fiber_coro_finish
+    let import_with_fiber_coro_free: extern "C" fn(i64) -> Unit = with_fiber_coro_free
+    let import_with_runtime_fiber_is_completed: extern "C" fn(i32) -> i32 = with_runtime_fiber_is_completed
+    let import_with_runtime_fiber_completion_sequence: extern "C" fn(i32) -> i64 = with_runtime_fiber_completion_sequence
+    let import_with_fiber_pool_reuses: extern "C" fn() -> i64 = with_fiber_pool_reuses
+    let import_with_fiber_pool_allocs: extern "C" fn() -> i64 = with_fiber_pool_allocs
+    let import_with_fiber_pool_free_count: extern "C" fn() -> i32 = with_fiber_pool_free_count
+    let import_with_fiber_run_on_ffi_stack: extern "C" fn(*const u8, *mut u8) -> Unit = with_fiber_run_on_ffi_stack
+    let import_with_exec_argv: extern "C" fn(&str) -> i32 = with_exec_argv
+    let import_with_exec_argv_capture: extern "C" fn(&str, &str, &str, i32) -> i32 = with_exec_argv_capture
     [
         SessionRuntimeBinding { name: "with_alloc_aligned", addr: aligned as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_free_drop_origin", addr: release as i64, ret: v, params: [p, p, n] },
@@ -1552,6 +1683,134 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64) -> List[SessionRunti
         SessionRuntimeBinding { name: "with_str_ends_with_ref", addr: ends as i64, ret: i, params: [p, p] },
         SessionRuntimeBinding { name: "with_str_split_vec_ref", addr: split as i64, ret: v, params: [p, p, p] },
         SessionRuntimeBinding { name: "with_fs_chmod", addr: chmod as i64, ret: i, params: [p, i] },
+        SessionRuntimeBinding { name: "with_fmt_buf_write_f64_spec", addr: import_with_fmt_buf_write_f64_spec as i64, ret: v, params: [p, d, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_str_len", addr: import_with_str_len as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_i32_to_str", addr: import_with_i32_to_str as i64, ret: v, params: [p, i] },
+        SessionRuntimeBinding { name: "with_bool_to_str", addr: import_with_bool_to_str as i64, ret: v, params: [p, i] },
+        SessionRuntimeBinding { name: "with_getenv_str", addr: import_with_getenv_str as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_arena_high_water", addr: import_with_arena_high_water as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_vec_shrink_to_fit_es", addr: import_with_vec_shrink_to_fit_es as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_vec_extend_bits_es", addr: import_with_vec_extend_bits_es as i64, ret: v, params: [p, p, n, n] },
+        SessionRuntimeBinding { name: "with_vec_extend_str", addr: import_with_vec_extend_str as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_vec_take_into_es", addr: import_with_vec_take_into_es as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_ptr_get_i32", addr: import_with_ptr_get_i32 as i64, ret: i, params: [p, n] },
+        SessionRuntimeBinding { name: "with_slotmap_contains", addr: import_with_slotmap_contains as i64, ret: i, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_libc_open", addr: import_with_libc_open as i64, ret: i, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_libc_write", addr: import_with_libc_write as i64, ret: n, params: [i, p, n] },
+        SessionRuntimeBinding { name: "with_libc_close", addr: import_with_libc_close as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_libc_lseek", addr: import_with_libc_lseek as i64, ret: n, params: [i, n, i] },
+        SessionRuntimeBinding { name: "with_libc_fcntl", addr: import_with_libc_fcntl as i64, ret: i, params: [i, i, i] },
+        SessionRuntimeBinding { name: "with_libc_strtof", addr: import_with_libc_strtof as i64, ret: f, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_rename_file", addr: import_with_fs_rename_file as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_create_dir", addr: import_with_fs_create_dir as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_remove_dir", addr: import_with_fs_remove_dir as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_copy_tree", addr: import_with_fs_copy_tree as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_lines_out_ref", addr: import_with_lines_out_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_process_alive", addr: import_with_process_alive as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_sysinfo_hostname", addr: import_with_sysinfo_hostname as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_system_info", addr: import_with_system_info as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_net_udp_connect", addr: import_with_net_udp_connect as i64, ret: i, params: [p, i] },
+        SessionRuntimeBinding { name: "with_net_tcp_listen_loopback", addr: import_with_net_tcp_listen_loopback as i64, ret: i, params: [i, i] },
+        SessionRuntimeBinding { name: "with_net_udp_bind", addr: import_with_net_udp_bind as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_exec_argv_capture_input", addr: import_with_exec_argv_capture_input as i64, ret: i, params: [p, p, p, i, p] },
+        SessionRuntimeBinding { name: "with_alloc_committed_bytes", addr: import_with_alloc_committed_bytes as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_thread_spawn", addr: import_with_thread_spawn as i64, ret: n, params: [p, p] },
+        SessionRuntimeBinding { name: "with_thread_join", addr: import_with_thread_join as i64, ret: i, params: [n] },
+        SessionRuntimeBinding { name: "with_println_i32", addr: import_with_println_i32 as i64, ret: v, params: [i] },
+        SessionRuntimeBinding { name: "with_println_bool", addr: import_with_println_bool as i64, ret: v, params: [i] },
+        SessionRuntimeBinding { name: "with_fmt_buf_write_i64_spec", addr: import_with_fmt_buf_write_i64_spec as i64, ret: v, params: [p, n, i, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_fmt_int_spec", addr: import_with_fmt_int_spec as i64, ret: v, params: [p, n, i, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_fmt_int128", addr: import_with_fmt_int128 as i64, ret: v, params: [p, n, n, i] },
+        SessionRuntimeBinding { name: "with_fmt_buf_write_int128_spec", addr: import_with_fmt_buf_write_int128_spec as i64, ret: v, params: [p, n, n, i, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_fmt_f64_spec", addr: import_with_fmt_f64_spec as i64, ret: v, params: [p, d, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_str_byte_at_ref", addr: import_with_str_byte_at_ref as i64, ret: i, params: [p, n] },
+        SessionRuntimeBinding { name: "with_str_repeat_ref", addr: import_with_str_repeat_ref as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_str_from_cstr", addr: import_with_str_from_cstr as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_vec_new_with_capacity_out", addr: import_with_vec_new_with_capacity_out as i64, ret: v, params: [p, n, n] },
+        SessionRuntimeBinding { name: "with_arena_new", addr: import_with_arena_new as i64, ret: p, params: [i] },
+        SessionRuntimeBinding { name: "with_arena_alloc_aligned", addr: import_with_arena_alloc_aligned as i64, ret: p, params: [p, n, n] },
+        SessionRuntimeBinding { name: "with_arena_alloc_zeroed", addr: import_with_arena_alloc_zeroed as i64, ret: p, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_arena_mark", addr: import_with_arena_mark as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_arena_reset_to", addr: import_with_arena_reset_to as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_arena_reset_frame", addr: import_with_arena_reset_frame as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_arena_free", addr: import_with_arena_free as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_vec_new_in_arena", addr: import_with_vec_new_in_arena as i64, ret: v, params: [p, n, p, n] },
+        SessionRuntimeBinding { name: "with_vec_take_front_es", addr: import_with_vec_take_front_es as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_vec_restore_front_es", addr: import_with_vec_restore_front_es as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_vec_append_raw_bytes", addr: import_with_vec_append_raw_bytes as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_vec_clear", addr: import_with_vec_clear as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_os_error_text", addr: import_with_os_error_text as i64, ret: v, params: [p, i] },
+        SessionRuntimeBinding { name: "with_slotmap_new", addr: import_with_slotmap_new as i64, ret: p, params: [n] },
+        SessionRuntimeBinding { name: "with_slotmap_insert_out", addr: import_with_slotmap_insert_out as i64, ret: v, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_slotmap_get_ptr", addr: import_with_slotmap_get_ptr as i64, ret: p, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_slotmap_len", addr: import_with_slotmap_len as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_slotmap_capacity", addr: import_with_slotmap_capacity as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_slotmap_slot_occupied", addr: import_with_slotmap_slot_occupied as i64, ret: i, params: [p, n] },
+        SessionRuntimeBinding { name: "with_slotmap_value_ptr_at", addr: import_with_slotmap_value_ptr_at as i64, ret: p, params: [p, n] },
+        SessionRuntimeBinding { name: "with_slotmap_free", addr: import_with_slotmap_free as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_slotmap_remove", addr: import_with_slotmap_remove as i64, ret: i, params: [p, i, i, p] },
+        SessionRuntimeBinding { name: "with_hasher_init", addr: import_with_hasher_init as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_hasher_write", addr: import_with_hasher_write as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_hasher_write_str", addr: import_with_hasher_write_str as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_hasher_finish", addr: import_with_hasher_finish as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_hashmap_clear", addr: import_with_hashmap_clear as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_hashmap_take_at", addr: import_with_hashmap_take_at as i64, ret: i, params: [p, n, p, p] },
+        SessionRuntimeBinding { name: "with_hashmap_retain", addr: import_with_hashmap_retain as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_hashmap_make_unique", addr: import_with_hashmap_make_unique as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_write_bytes", addr: import_with_fs_write_bytes as i64, ret: i, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_fs_remove_file", addr: import_with_fs_remove_file as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_libc_unlink", addr: import_with_libc_unlink as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_libc_strtold", addr: import_with_libc_strtold as i64, ret: d, params: [p, p] },
+        SessionRuntimeBinding { name: "with_libc_cpu_time_ns", addr: import_with_libc_cpu_time_ns as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_fs_symlink", addr: import_with_fs_symlink as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_list_files_raw", addr: import_with_fs_list_files_raw as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_list_dir_raw", addr: import_with_fs_list_dir_raw as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_vec_str_join", addr: import_with_vec_str_join as i64, ret: v, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_time_now", addr: import_with_time_now as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_current_dir", addr: import_with_current_dir as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_fill_random", addr: import_with_fill_random as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_sysinfo_arch", addr: import_with_sysinfo_arch as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_tls_load_windows_roots", addr: import_with_tls_load_windows_roots as i64, ret: i, params: [p, i, p, p, i] },
+        SessionRuntimeBinding { name: "with_tls_windows_complete_chain", addr: import_with_tls_windows_complete_chain as i64, ret: i, params: [p, p, p, i] },
+        SessionRuntimeBinding { name: "with_thread_scope_create", addr: import_with_thread_scope_create as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_thread_scope_track", addr: import_with_thread_scope_track as i64, ret: i, params: [n, n] },
+        SessionRuntimeBinding { name: "with_thread_scope_join", addr: import_with_thread_scope_join as i64, ret: i, params: [n, i, n] },
+        SessionRuntimeBinding { name: "with_thread_scope_join_all", addr: import_with_thread_scope_join_all as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_thread_scope_destroy", addr: import_with_thread_scope_destroy as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "rt_getcwd", addr: import_rt_getcwd as i64, ret: i, params: [p, n] },
+        SessionRuntimeBinding { name: "with_net_tcp_connect", addr: import_with_net_tcp_connect as i64, ret: i, params: [p, i] },
+        SessionRuntimeBinding { name: "with_net_tcp_connect_timeout", addr: import_with_net_tcp_connect_timeout as i64, ret: i, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_net_set_timeout", addr: import_with_net_set_timeout as i64, ret: i, params: [i, i] },
+        SessionRuntimeBinding { name: "with_net_tcp_accept", addr: import_with_net_tcp_accept as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_net_sock_port", addr: import_with_net_sock_port as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_net_recv_bytes_out", addr: import_with_net_recv_bytes_out as i64, ret: n, params: [i, n, p] },
+        SessionRuntimeBinding { name: "with_channel_create", addr: import_with_channel_create as i64, ret: n, params: [i, i, p] },
+        SessionRuntimeBinding { name: "with_channel_send", addr: import_with_channel_send as i64, ret: v, params: [n, p] },
+        SessionRuntimeBinding { name: "with_channel_recv", addr: import_with_channel_recv as i64, ret: i, params: [n, p] },
+        SessionRuntimeBinding { name: "with_channel_close", addr: import_with_channel_close as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_channel_retain_sender", addr: import_with_channel_retain_sender as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_channel_release_sender", addr: import_with_channel_release_sender as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_channel_release_receiver", addr: import_with_channel_release_receiver as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_runtime_has_fibers", addr: import_with_runtime_has_fibers as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_runtime_run_one_step", addr: import_with_runtime_run_one_step as i64, ret: v, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_select_mode", addr: import_with_fiber_select_mode as i64, ret: v, params: [p, i, i, p] },
+        SessionRuntimeBinding { name: "with_fiber_detach", addr: import_with_fiber_detach as i64, ret: i, params: [i, p] },
+        SessionRuntimeBinding { name: "with_fiber_detach_cancel", addr: import_with_fiber_detach_cancel as i64, ret: i, params: [i, p] },
+        SessionRuntimeBinding { name: "with_fiber_in_fiber", addr: import_with_fiber_in_fiber as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_sleep_until", addr: import_with_fiber_sleep_until as i64, ret: i, params: [n] },
+        SessionRuntimeBinding { name: "with_fiber_coro_new", addr: import_with_fiber_coro_new as i64, ret: n, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fiber_coro_resume", addr: import_with_fiber_coro_resume as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_fiber_coro_suspend", addr: import_with_fiber_coro_suspend as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_fiber_coro_finish", addr: import_with_fiber_coro_finish as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_fiber_coro_free", addr: import_with_fiber_coro_free as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_runtime_fiber_is_completed", addr: import_with_runtime_fiber_is_completed as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_runtime_fiber_completion_sequence", addr: import_with_runtime_fiber_completion_sequence as i64, ret: n, params: [i] },
+        SessionRuntimeBinding { name: "with_fiber_pool_reuses", addr: import_with_fiber_pool_reuses as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_pool_allocs", addr: import_with_fiber_pool_allocs as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_pool_free_count", addr: import_with_fiber_pool_free_count as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_run_on_ffi_stack", addr: import_with_fiber_run_on_ffi_stack as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_exec_argv", addr: import_with_exec_argv as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_exec_argv_capture", addr: import_with_exec_argv_capture as i64, ret: i, params: [p, p, p, i] },
     ]
 
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
@@ -1750,9 +2009,23 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_i64", f_dbg_loc as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_str", f_dbg_locs as u64)
     let rt_syms = [
+        // Network exports added after the bootstrap runtime. Missing imports fail at materialization.
+        "with_net_set_nonblocking", "with_net_poll", "with_net_classify_error",
         "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
         "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
         "memcpy", "memmove", "memset", "memcmp", "bzero",
+        "malloc", "calloc", "realloc", "free", "malloc_size", "memchr",
+        "getcwd", "getenv", "environ", "localeconv", "atoi", "strtol",
+        "strcmp", "strlen", "strchr", "strdup", "strndup", "strerror",
+        "printf", "snprintf", "fopen", "fdopen", "fileno", "fgets", "fwrite", "fclose",
+        "tmpfile", "rewind", "rename", "remove", "unlink", "dup", "close",
+        "opendir", "closedir", "dirfd", "readdir", "rewinddir", "telldir",
+        "cabs", "cabsf", "carg", "cargf", "cexp", "cexpf", "clog", "clogf",
+        "cpow", "cpowf", "csqrt", "csqrtf", "cbrt", "hypot", "jn",
+        "__udivti3", "_simd_cos_d2", "_simd_cos_f4", "_setjmp", "_longjmp",
+        "__isPlatformVersionAtLeast", "_availability_version_check", "strtod", "tanh",
+        "write", "open", "dup2", "isatty", "getpid", "getpgrp", "vsnprintf",
+        "grantpt", "posix_openpt", "ptsname", "unlockpt",
         "with_write", "with_ewrite",
         "with_str_concat", "with_str_concat_ref", "with_str_concat_n", "with_str_clone", "with_str_clone_ref",
         "with_str_free", "with_str_retain", "with_str_from_bytes", "with_str_from_vec_u8",
@@ -1775,6 +2048,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
         "with_fiber_was_cancelled_return", "with_fiber_live_fibers", "with_fiber_bootstrap_finish",
     ]
     for s in &rt_syms:
+        if session.approved_names.contains(s): continue
         let addr = wl_search_symbol(s)
         if addr != 0:
             session = orc_session_register_approved_symbol(session, s, addr)
@@ -1883,7 +2157,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str, 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let bindings = session_runtime_bindings(i8p, i32_ty, i64_ty, void_ty)
+    let bindings = session_runtime_bindings(i8p, i32_ty, i64_ty, void_ty, wl_f64_type(ctx), wl_f32_type(ctx))
     let tbl_ty = wl_array_type(i64_ty, 90 + bindings.len())
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
