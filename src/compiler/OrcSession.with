@@ -465,7 +465,9 @@ fn orc_win_pe_libraries(arm64: bool) -> (str, str):
     if root.len() == 0 or sdk.len() == 0: return ("", "win-pe: missing pinned Windows SDK for " ++ arch)
     let dir = root ++ "/" ++ arch ++ "-w64-mingw32/lib/"
     var args = "/NODEFAULTLIB\0"
-    for path in [link_stage_windows_builtins(sdk, arch), dir ++ "mingwex.lib", dir ++ "ucrt.lib", dir ++ "kernel32.lib", dir ++ "ntdll.lib"]:
+    let libraries = [link_stage_windows_builtins(sdk, arch), dir ++ "mingwex.lib", dir ++ "ucrt.lib"]
+    for lib in link_stage_windows_system_libs(): libraries.push(dir ++ lib)
+    for path in &libraries:
         if not link_stage_file_exists(path): return ("", "win-pe: missing pinned " ++ arch ++ " library " ++ path)
         args = args ++ path ++ "\0"
     (args, "")
