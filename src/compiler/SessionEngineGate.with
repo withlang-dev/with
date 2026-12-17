@@ -135,6 +135,44 @@ fn sess_gate_dispatch_paths(mut eng: SessionEngine) -> (SessionEngine, str):
         eng = next
         if not result.ok: return (eng, result.error_message)
     if eng.orc.units.len() != 3: return (eng, "retained released container")
+    let fresh = session_engine_reset(eng)
+    eng = fresh.0
+    if fresh.1.len() != 0: return (eng, fresh.1)
+    for source in [
+        "var tally: i64 = 2",
+        "fn leaf(n: i64) -> i64: tally + n",
+        "fn make() -> fn(i64) -> i64: leaf",
+        "var stored = make()",
+        "fn make() -> str: \"new\"",
+        "fn leaf(s: str) -> str: s",
+        "fn pure(n: i64) -> i64: n",
+        "if tally == 0:\n    stored = pure\nassert(stored(40) == 42)",
+    ]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, f"factory: {source}: {result.error_message}")
+    let (held, denied) = session_engine_submit(eng, "let tally = \"blocked\"", true)
+    eng = held
+    if denied.ok or denied.error_kind != SESS_ERR_OWNERSHIP or not denied.error_message.contains("stored") or not denied.error_message.contains("leaf"):
+        return (eng, "factory capture lost after untaken assignment: " ++ denied.error_message)
+    for source in ["stored = pure", "assert(stored(40) == 40)", "let tally = \"released\"", "let stored = 0"]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, f"replacing {source}: {result.error_message}")
+    if eng.functions.len() != 3 or eng.orc.units.len() != 3 or eng.handles.len() != 0:
+        return (eng, f"after assignment: versions={eng.functions.len()} units={eng.orc.units.len()} handles={eng.handles.len()}")
+    for source in [
+        "fn step(n: i64) -> i64: n + 2",
+        "let part = step\nlet carried = part",
+        "fn step(s: str) -> str: s",
+        "let part = 0",
+        "assert(carried(40) == 42)",
+        "let carried = 0",
+    ]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, f"intermediate: {source}: {result.error_message}")
+    if eng.functions.len() != 4 or eng.handles.len() != 0: return (eng, "intermediate function survived final release")
     (eng, "")
 
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):

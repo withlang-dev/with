@@ -129,6 +129,7 @@ type SessionFnDecl {
     stale: bool,
     captures: List[SessionCaptureDep],
     called_dispatch_ids: List[i64],
+    value_dispatch_ids: List[i64],
     called_names: List[str],
     type_deps: List[SessionTypeUse],
 }
@@ -196,7 +197,12 @@ type SessionSlotPin {
 
 type SessionHandle { slot: i64, dispatch: i64 }
 type SessionDispatchPin { unit: i64, reason: str }
-type SessionAccess { writes: List[i64], handles: List[SessionHandle] }
+type SessionAccess {
+    writes: List[i64],
+    handles: List[SessionHandle],
+    replacements: List[i64],
+    originals: List[(i64, List[u8])],
+}
 
 type SessionCallbackPin {
     id: i64,
@@ -869,14 +875,40 @@ fn sess_note_handle(mut edges: List[SessionHandle], slot: i64, dispatch: i64):
         if edge.slot == slot and edge.dispatch == dispatch: return
     edges.push(SessionHandle { slot, dispatch })
 
+// A direct callable occupies a thin function address or a pair of
+// pointers. Observe its identity, never its environment or an owning
+// copy. A checked assignment can be untaken or unwind before the store.
+fn sess_callable_bytes(id: i64) -> List[u8]:
+    let bytes = List[u8].new()
+    if g_sess_slot_states[id] != SESS_SLOT_LIVE or g_sess_slot_addrs[id] == 0: return []
+    for i in 0..g_sess_slot_sizes[id]:
+        bytes.push(unsafe { *((g_sess_slot_addrs[id] + i) as *const u8) })
+    bytes
+
+fn sess_same_callable(before: &List[u8], current: &List[u8]) -> bool:
+    if before.len() != current.len(): return false
+    for (i, byte) in before.enumerate():
+        if current[i] != byte: return false
+    true
+
 fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64, access_plan: &SessionAccess) -> SessionEngine:
     let next = List[SessionSlotPin].new()
     var handles = List[SessionHandle].new()
+    let replaced = List[i64].new()
+    let unchanged = List[i64].new()
+    for original in &access_plan.originals:
+        let id = original.0
+        if g_sess_slot_written[id] == uid or g_sess_slot_states[id] != SESS_SLOT_LIVE: continue
+        if sess_same_callable(original.1, sess_callable_bytes(id)): unchanged.push(id)
+        else if access_plan.replacements.contains(id): replaced.push(id)
     for edge in &eng.handles:
+        if replaced.contains(edge.slot): continue
         if g_sess_slot_states[edge.slot] == SESS_SLOT_LIVE and g_sess_slot_written[edge.slot] != uid:
             handles.push(edge)
     for pin in &eng.slot_pins:
-        if g_sess_slot_states[pin.slot] == SESS_SLOT_LIVE and g_sess_slot_written[pin.slot] != uid:
+        // Assignment preserves the frame place and its original drop glue.
+        let keep = not replaced.contains(pin.slot) or pin.unit == g_sess_slot_written[pin.slot]
+        if keep and g_sess_slot_states[pin.slot] == SESS_SLOT_LIVE and g_sess_slot_written[pin.slot] != uid:
             next.push(pin)
         else:
             eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
@@ -884,6 +916,7 @@ fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64, access_plan: &Sessio
         if not slot.active or slot.state != SESS_SLOT_LIVE or slot.is_view or slot.type_str == "str": continue
         if not slot.retains_code: continue
         let id = slot.slot_id
+        if unchanged.contains(id): continue
         var modified = access_plan.writes.contains(id)
         if slot.is_mut and not modified and g_sess_slot_accessed[id] != 0:
             for f in &eng.functions:
@@ -896,6 +929,10 @@ fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64, access_plan: &Sessio
         let limit = if modified: g_sess_access_clock + 1 else: g_sess_slot_installed[id]
         for direct in &access_plan.handles:
             if direct.slot == id: sess_note_handle(handles, id, direct.dispatch)
+        if replaced.contains(id):
+            next.push(SessionSlotPin { slot: id, unit: uid })
+            eng.orc = orc_unit_pin(eng.orc, uid, f"slot:{id}")
+            continue
         for source in &eng.handles:
             let observed = g_sess_slot_accessed[source.slot]
             if observed > 0 and observed < limit: sess_note_handle(handles, id, source.dispatch)
@@ -907,7 +944,12 @@ fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64, access_plan: &Sessio
         for f in &eng.functions:
             let did = f.dispatch_id
             let call = g_sess_dispatch_called[did]
-            if call > 0 and call < limit and g_sess_dispatch_units[did] == f.unit_id and not inputs.contains(f.unit_id): inputs.push(f.unit_id)
+            if call <= 0 or call >= limit or g_sess_dispatch_units[did] != f.unit_id: continue
+            if not inputs.contains(f.unit_id): inputs.push(f.unit_id)
+            // A factory can return a function without calling it. Its
+            // trampoline still reaches the same dispatch after the
+            // factory itself has been replaced.
+            for target in &f.value_dispatch_ids: sess_note_handle(handles, id, target)
         for dependency in &inputs:
             var present = false
             for existing in &next:
@@ -1492,18 +1534,24 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     for (i, helper) in parsed.fns.enumerate():
         let dispatch = List[i64].new()
+        let values = List[i64].new()
         for dep in &helper_uses[i].names:
             let prior = sess_find_active_fn(eng.functions, dep)
             var target = if prior < 0: -1 else: eng.functions[prior].dispatch_id
             for (j, candidate) in parsed.fns.enumerate():
                 if candidate.name == dep: target = cand_fn_dispatch_ids[j]
             if target < 0: panic("missing checked dispatch for " ++ helper.name ++ " -> " ++ dep)
+            if dispatch.len() < helper_uses[i].value_count: values.push(target)
             dispatch.push(target)
         helper_uses[i].dispatch_ids = dispatch
+        helper_uses[i].values = values
 
     var referenced = List[i64].new()
-    var access_plan = SessionAccess { writes: [], handles: [] }
+    var access_plan = SessionAccess { writes: [], handles: [], replacements: [], originals: [] }
     let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, referenced, access_plan)
+    for slot in &eng.slots:
+        if slot.active and slot.is_mut and slot.callable and slot.state == SESS_SLOT_LIVE:
+            access_plan.originals.push((slot.slot_id, sess_callable_bytes(slot.slot_id)))
     if access_error.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ access_error
         session_note_submission(eng, SessionSubmission {
@@ -1830,7 +1878,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             impl_symbol: with_str_clone_ref(impl_sym), impl_addr, unit_id: mat.cell_unit_id,
             submission_id: sub_id, exec_count: exec_cnt, decl_line: pf.line,
             active: true, stale: false,
-            captures: usage.captures, called_dispatch_ids: usage.dispatch_ids, called_names: usage.names, type_deps: usage.type_deps,
+            captures: usage.captures, called_dispatch_ids: usage.dispatch_ids, value_dispatch_ids: usage.values, called_names: usage.names, type_deps: usage.type_deps,
         })
         pfi = pfi + 1
 
@@ -3214,6 +3262,8 @@ fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpe
     (probe, async_body)
 
 type SessionHelperUses {
+    value_count: isize,
+    values: List[i64],
     type_deps: List[SessionTypeUse],
     abi: str,
     return_type: str,
@@ -3290,7 +3340,8 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
         let names = List[str].new()
         for value in &sema.script_function_values(starts[index], starts[index] + helper.raw_text.len()):
             let name = sess_dispatch_name(eng, parsed, sema, value.1)
-            if name.len() > 0 and name != helper.name and not names.contains(name): names.push(name)
+            if name.len() > 0 and not names.contains(name): names.push(name)
+        let value_count = names.len()
         for proposed in &parsed.fns:
             if proposed.name != helper.name and not names.contains(proposed.name) and sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(proposed.name))):
                 names.push(proposed.name ++ "")
@@ -3298,7 +3349,7 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
             if not old.active or old.name == helper.name or names.contains(old.name): continue
             if sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(old.name))):
                 names.push(old.name ++ "")
-        result.push(SessionHelperUses { type_deps: deps.uses, abi, return_type, captures: caps, dispatch_ids: [], names })
+        result.push(SessionHelperUses { type_deps: deps.uses, abi, return_type, captures: caps, dispatch_ids: [], names, value_count, values: [] })
     ""
 
 type FrameLocal {
@@ -3411,13 +3462,24 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
     if not checked: return "ownership check failed: " ++ runtime_read_file(errors)
     let sema = comp.zcu.take_last_sema()
     let edits = List[FrameEdit].new()
+    let transfers = List[(i64, i64)].new()
     let write_ranges = List[(i64, i32, i32)].new()
+    let direct_writes = List[i64].new()
     for site in &sema.local_write_sites:
         let decl_offset = ast.get_start(site.0 as NodeId)
         for local in &locals:
             if local.offset != decl_offset or local.name != sema.pool_resolve(site.1): continue
             if not plan.writes.contains(local.slot): plan.writes.push(local.slot)
             write_ranges.push((local.slot, ast.get_start(site.2 as NodeId), ast.get_end(site.2 as NodeId)))
+            let store = site.2 as NodeId
+            if ast.kind(store) != NodeKind.NK_ASSIGN or ast.kind(ast.get_data0(store) as NodeId) != NodeKind.NK_IDENT: continue
+            let rhs = ast.get_data1(store)
+            if (sema.fn_value_ident_sigs.get(rhs) ?? -1) >= 0: direct_writes.push(local.slot)
+    for slot in &direct_writes:
+        var count = 0
+        for access in &write_ranges:
+            if access.0 == slot: count += 1
+        if count == 1: plan.replacements.push(slot)
     for value in &sema.script_function_values(split, probe.len()):
         let target = sess_dispatch_name(eng, parsed, sema, value.1)
         if target.len() == 0: continue
@@ -3445,6 +3507,16 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         let moved = sema.local_use_move.get(n) ?? 0
         for local in &locals:
             if local.offset != ast.get_start(decl as NodeId) or local.name != name: continue
+            // An intermediate created and consumed by this submission
+            // never appears in the previous frame. Keep its checked
+            // input edges even if the intermediate has already moved.
+            for (i, binding) in parsed.lets.enumerate():
+                let at = binding.stmt_index
+                if not facts[i].retains_code or first < offsets[at] or (at + 1 < offsets.len() and first >= offsets[at + 1]): continue
+                if ids[i] != local.slot: transfers.push((local.slot, ids[i]))
+            for write in &write_ranges:
+                if first >= write.1 and first < write.2 and write.0 != local.slot:
+                    transfers.push((local.slot, write.0))
             if moved == 0:
                 if not referenced.contains(local.slot): referenced.push(local.slot)
                 break
@@ -3452,6 +3524,13 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
             if blocked.len() > 0: return blocked
             edits.push(FrameEdit { start: ast.get_start(moved as NodeId), end: last, replacement: f"__sess_take_{local.slot}()" })
             break
+    var cursor_index: isize = 0
+    while cursor_index < plan.handles.len():
+        let source = plan.handles[cursor_index].slot
+        let did = plan.handles[cursor_index].dispatch
+        for transfer in &transfers:
+            if transfer.0 == source: sess_note_handle(plan.handles, transfer.1, did)
+        cursor_index += 1
     for (index, offset) in offsets.enumerate():
         let limit = if index + 1 < offsets.len(): offsets[index + 1] - 5 else: probe.len() - 1
         var cursor = offset

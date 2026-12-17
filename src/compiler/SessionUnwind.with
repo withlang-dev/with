@@ -3580,8 +3580,8 @@ fn session_rt_slot_get_state_cb(slot_id: i64) -> i32:
     g_sess_slot_states[slot_id]
 
 fn session_rt_dispatch_load_cb(dispatch_id: i64) -> u64:
-    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: return 0
-    if g_sess_dispatch_stale[dispatch_id] != 0:
+    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH or
+        g_sess_dispatch_stale[dispatch_id] != 0 or g_sess_dispatch_addrs[dispatch_id] == 0:
         session_rt_stale_trap_cb(dispatch_id)
         return 0
     g_sess_dispatch_addrs[dispatch_id]
