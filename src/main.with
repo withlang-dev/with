@@ -7370,45 +7370,8 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         // SEM-003: dispatch `%` magic commands identically to `with kernel`
         let cmd = jupyter_parse_command(entry)
         if cmd.is_command and not cmd.timed():
-            if not cmd.ok:
-                with_eprint(cmd.err)
-                continue
-            if cmd.name == "%timeline":
-                with_write(jupyter_dbg_timeline_text(dbg))
-                continue
-            if cmd.name == "%back":
-                if cmd.has_event:
-                    let (sok, serr) = jupyter_dbg_select_event(dbg, cmd.event_id)
-                    if sok: with_println_str(f"selected event #{cmd.event_id} (History)")
-                    else: with_eprint(serr)
-                else:
-                    let (bok, beid, berr) = jupyter_dbg_step_back(dbg)
-                    if bok: with_println_str(f"stepped back to event #{beid} (History)")
-                    else: with_eprint(berr)
-                continue
-            if cmd.name == "%forward":
-                if cmd.has_event:
-                    let (sok, serr) = jupyter_dbg_select_event(dbg, cmd.event_id)
-                    if sok: with_println_str(f"selected event #{cmd.event_id} (History)")
-                    else: with_eprint(serr)
-                else:
-                    let (fok, feid, ferr) = jupyter_dbg_step_forward(dbg)
-                    if fok: with_println_str(f"stepped forward to event #{feid}")
-                    else: with_eprint(ferr)
-                continue
-            if cmd.name == "%live":
-                let leid = jupyter_dbg_go_live(dbg)
-                with_println_str(f"live at event #{leid}")
-                continue
-            if cmd.name == "%resume":
-                let (rok, bid, rerr) = jupyter_dbg_resume_here(dbg, eng)
-                if rok: with_println_str(f"resumed live on branch #{bid}")
-                else: with_eprint(rerr)
-                continue
-            let (eng_c, ok_c, pl_c, _ek_c, em_c) = jupyter_exec_command(eng, cmd)
-            eng = eng_c
+            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd)
             if ok_c:
-                if cmd.name == "%reset": jupyter_dbg_reset(dbg)
                 if pl_c.len() > 0:
                     with_write(pl_c)
                     if not pl_c.ends_with("\n"): with_write("\n")

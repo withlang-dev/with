@@ -722,48 +722,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if evaluates and command_watcher < 0:
                         cekind = "KernelError"
                         cemsg = "could not start Control service"
-                    else if cmd.ok and cmd.name == "%timeline":
-                        cok = true
-                        cplain = jupyter_dbg_timeline_text(k.dbg)
-                    else if cmd.ok and cmd.name == "%back":
-                        if cmd.has_event:
-                            let (ok_s, err_s) = jupyter_dbg_select_event(k.dbg, cmd.event_id)
-                            cok = ok_s
-                            cplain = if ok_s: f"selected History event #{cmd.event_id}" else: ""
-                            cekind = if ok_s: "" else: "BoundaryError"
-                            cemsg = err_s
-                        else:
-                            let (ok_sb, new_eid, err_sb) = jupyter_dbg_step_back(k.dbg)
-                            cok = ok_sb
-                            cplain = if ok_sb: f"stepped back to History event #{new_eid}" else: ""
-                            cekind = if ok_sb: "" else: "BoundaryError"
-                            cemsg = err_sb
-                    else if cmd.ok and cmd.name == "%forward":
-                        if cmd.has_event:
-                            let (ok_s, err_s) = jupyter_dbg_select_event(k.dbg, cmd.event_id)
-                            cok = ok_s
-                            cplain = if ok_s: f"selected event #{cmd.event_id} ({k.dbg.mode})" else: ""
-                            cekind = if ok_s: "" else: "BoundaryError"
-                            cemsg = err_s
-                        else:
-                            let (ok_sf, new_eid, err_sf) = jupyter_dbg_step_forward(k.dbg)
-                            cok = ok_sf
-                            cplain = if ok_sf: f"stepped forward to event #{new_eid} ({k.dbg.mode})" else: ""
-                            cekind = if ok_sf: "" else: "BoundaryError"
-                            cemsg = err_sf
-                    else if cmd.ok and cmd.name == "%live":
-                        let lid = jupyter_dbg_go_live(k.dbg)
-                        cok = true
-                        cplain = f"returned to Live stop #{lid}"
-                    else if cmd.ok and cmd.name == "%resume":
-                        let (rok, nbranch, rerr) = jupyter_dbg_resume_here(k.dbg, k.engine)
-                        cok = rok
-                        cplain = if rok: f"Resumed Here on branch #{nbranch}" else: ""
-                        cekind = if rok: "" else: "ResumeError"
-                        cemsg = rerr
                     else:
-                        let (eng_c, ok_c, pl_c, ek_c, em_c) = jupyter_exec_command(k.engine, cmd)
-                        k.engine = eng_c
+                        let (ok_c, pl_c, ek_c, em_c) = jupyter_interactive_command(k.dbg, k.engine, cmd)
                         cok = ok_c
                         cplain = pl_c
                         cekind = ek_c
@@ -773,7 +733,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if jup_poison_exit(k): return true
                     if cok and cmd.name == "%reset":
                         k.history = jup_empty_history()
-                        jupyter_dbg_reset(k.dbg)
                     else if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim)
                     if cok:
                         if not silent and cplain.len() > 0:

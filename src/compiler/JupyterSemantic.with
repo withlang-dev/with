@@ -662,16 +662,6 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         if not ok: return (eng, false, "", "PackageError", message)
         return (eng, true, f"manifest: {path}\n{message}", "", "")
 
-    if cmd.name == "%timeline":
-        var out = f"submissions: {eng.submissions.len()}, revision: {eng.revision}\n"
-        for sub in &eng.submissions:
-            let st = if sub.ok: "ok" else: sub.error_kind
-            out = out ++ f"  #{sub.submission_id} (exec={sub.exec_count}): {st}\n"
-        return (eng, true, out, "", "")
-
-    if cmd.name == "%back" or cmd.name == "%forward" or cmd.name == "%live" or cmd.name == "%resume":
-        return (eng, true, cmd.name ++ ": no recorded checkpoints yet (enable debug recording for time-travel stops)", "", "")
-
     (eng, false, "", "UsageError", "unhandled command: " ++ cmd.name)
 
 fn jupyter_mime_plain_text(mjson: &str) -> str:

@@ -894,6 +894,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     assert(jupyter_inspect(k.engine, "total", 2, 0).1.contains("total: i64 = 119"))
     assert(g_sess_dbg_locals.len() == 0 and g_sess_dbg_sites.len() == 0)
     print(f"PASS TT-010/011 (-O{opt_level}): complete text and long names, returned 119 and released the active frame")
+    jup_d2_submission_steps(k, cli)
 
     cli.close()
     ctl.close()
@@ -903,6 +904,41 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let _rm = runtime_remove_tree(scratch)
     print(f"PASS GATE-D-3/D-4/D-5 (-O{opt_level}): immutable source maps, Control DAP, truthful variables, stepBack, reverseContinue, Resume Here (2 writes), compiler-emitted loop checkpoints (hits={g_d2_loop_hits}), and expiration/boundary diagnostics verified")
     true
+
+fn jup_d2_history_request(mut k: JupyterKernel, mut cli: JZmtpConn, code: &str, id: i32, expected: &str = "") -> i64:
+    let content = "{\"code\":" ++ jup_json_quote(code) ++ "}"
+    assert(cli.send_multipart(jup_d2_make_req("sd2", f"move-{id}", "execute_request", content, k.cfg.key)).len() == 0)
+    jup_d2_step(k, 3)
+    let (got, wire, _) = cli.recv_multipart(1500)
+    let (auth, reply, _) = jupyter_decode_wire(wire, k.cfg.key)
+    let status = jup_obj_get_str(reply.content, "status").1
+    let raw = jzmtp_str_from_bytes(reply.content_raw)
+    assert(got and auth and jup_obj_get_str(reply.parent_header, "msg_id").1 == f"move-{id}", raw)
+    if expected.len() == 0: assert(status == "ok", raw)
+    else: assert(status == "error" and jup_obj_get_str(reply.content, "ename").1 == expected, raw)
+    k.dbg.selected_event_id
+
+fn jup_d2_submission_steps(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let prior = jup_d2_history_request(k, cli, "var turns = 0", 1)
+    let latest = jup_d2_history_request(k, cli, "turns += 1\nturns += 2\nturns += 3", 2)
+    assert(prior > 0 and latest > prior + 1)
+    assert(jup_d2_history_request(k, cli, "%back", 3) == prior)
+    assert(jup_d2_history_request(k, cli, f"%back {latest}", 4, "BoundaryError") == prior)
+    assert(jup_d2_history_request(k, cli, f"%forward {prior}", 5, "BoundaryError") == prior)
+    assert(jup_d2_history_request(k, cli, "%forward", 6) == latest)
+    let middle = latest - 1
+    assert(jup_d2_history_request(k, cli, f"%back {middle}", 7) == middle)
+    assert(jup_d2_history_request(k, cli, f"%forward {latest}", 8) == latest)
+    assert(jupyter_inspect(k.engine, "turns", 2, 0).1.contains("var turns: isize = 6\nstate: live"))
+    assert(jup_d2_history_request(k, cli, "%back", 9) == prior)
+    let forked = jup_d2_history_request(k, cli, "%resume", 10)
+    assert(forked > latest and jupyter_inspect(k.engine, "turns", 2, 0).1.contains("var turns: isize = 0\nstate: live"))
+    assert(jup_d2_history_request(k, cli, "%back", 11) == prior)
+    assert(jup_d2_history_request(k, cli, "%forward", 12, "AmbiguousBranch") == prior)
+    assert(jup_d2_history_request(k, cli, f"%forward {latest}", 13) == latest)
+    assert(jup_d2_history_request(k, cli, f"%forward {forked}", 14, "BoundaryError") == latest)
+    assert(jup_d2_history_request(k, cli, "%live", 15) == forked)
+    print("PASS SEM-003: submission boundaries, direction, ambiguous branches and explicit statement selection")
 
 fn jup_d2_private_sources:
     let sid = runtime_getpid() as i64

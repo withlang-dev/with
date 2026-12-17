@@ -570,6 +570,64 @@ fn jupyter_dbg_step_forward(mut dbg: JupyterDebugger) -> (bool, i64, str):
     dbg.mode = if nxt == dbg.live_event_id: "Live" else: "History"
     (true, nxt, "")
 
+// SEM-003 commands move by submission. DAP stepBack still moves by
+// statement. Resolve the entire path before changing the selected stop.
+fn jup_dbg_command_target(dbg: &JupyterDebugger, cmd: &JupCommand) -> (i64, str, str):
+    let selected = dbg.selected_event_id
+    if selected <= 0: return (0, "BoundaryError", "no recorded stop selected")
+    let back = cmd.name == "%back"
+    if cmd.has_event:
+        let target = cmd.event_id
+        if target <= 0 or target >= dbg.next_event_id: return (0, "BoundaryError", f"unknown event #{target}")
+        if jup_dbg_find_event_idx(dbg, target) < 0: return (0, "ExpiredCheckpoint", f"event #{target} was evicted")
+        let ancestor = if back: target else: selected
+        var descendant = if back: selected else: target
+        while descendant > ancestor:
+            let i = jup_dbg_find_event_idx(dbg, descendant)
+            if i < 0: return (0, "ExpiredCheckpoint", f"event #{descendant} was evicted")
+            descendant = dbg.events[i].parent_event_id
+            if descendant == ancestor: return (target, "", "")
+        return (0, "BoundaryError", f"event #{target} is not reachable by {cmd.name} from #{selected}")
+
+    // A later child can fork from any event on the way to the next
+    // boundary. Index all retained children before choosing a direction.
+    let child = HashMap[i64, i64].new()
+    if not back:
+        for e in &dbg.events:
+            let parent = e.parent_event_id
+            if parent < selected: continue
+            let prior = child.get(parent) ?? 0
+            child.insert(parent, if prior == 0: e.event_id else: -1)
+    var cursor = selected
+    while cursor > 0:
+        let i = jup_dbg_find_event_idx(dbg, cursor)
+        if i < 0: return (0, "ExpiredCheckpoint", f"event #{cursor} was evicted")
+        if cursor != selected and dbg.events[i].completed: return (cursor, "", "")
+        cursor = if back: dbg.events[i].parent_event_id else: (child.get(cursor) ?? 0)
+        if cursor < 0: return (0, "AmbiguousBranch", "multiple recorded branches; specify %forward <event>")
+    (0, "BoundaryError", f"no further retained submission boundary for {cmd.name}")
+
+fn jupyter_interactive_command(mut dbg: JupyterDebugger, mut eng: SessionEngine, cmd: &JupCommand) -> (bool, str, str, str):
+    if not cmd.ok: return (false, "", "UsageError", cmd.err ++ "")
+    if cmd.name == "%timeline": return (true, jupyter_dbg_timeline_text(dbg), "", "")
+    if cmd.name == "%back" or cmd.name == "%forward":
+        let (target, kind, problem) = jup_dbg_command_target(dbg, cmd)
+        if target == 0: return (false, "", kind, problem)
+        let (ok, reason) = jupyter_dbg_select_event(dbg, target)
+        if not ok: return (false, "", "BoundaryError", reason)
+        return (true, f"selected event #{target} ({dbg.mode})", "", "")
+    if cmd.name == "%live":
+        let id = jupyter_dbg_go_live(dbg)
+        return (true, f"returned to Live stop #{id}", "", "")
+    if cmd.name == "%resume":
+        let (ok, branch, issue) = jupyter_dbg_resume_here(dbg, eng)
+        if not ok: return (false, "", "ResumeError", issue)
+        return (true, f"Resumed Here on branch #{branch}", "", "")
+    let (next, ok, text, kind, message) = jupyter_exec_command(eng, cmd)
+    eng = next
+    if ok and cmd.name == "%reset": jupyter_dbg_reset(dbg)
+    (ok, text, kind, message)
+
 fn jupyter_dbg_reverse_continue(mut dbg: JupyterDebugger) -> (bool, i64, str):
     if dbg.events.len() == 0 or dbg.selected_event_id == 0:
         return (false, 0, "BoundaryError: no recorded events available for reverseContinue")

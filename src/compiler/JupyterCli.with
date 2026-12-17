@@ -491,17 +491,8 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
         if trimmed.len() == 0: continue
         let cmd = jupyter_parse_command(cell)
         if cmd.is_command and not cmd.timed():
-            if not cmd.ok:
-                with_eprint(cmd.err)
-                rc = 1
-                break
-            if cmd.name == "%timeline":
-                print(jupyter_dbg_timeline_text(dbg))
-                continue
-            let (eng_c, ok_c, pl_c, _ek_c, em_c) = jupyter_exec_command(eng, cmd)
-            eng = eng_c
+            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd)
             if ok_c:
-                if cmd.name == "%reset": jupyter_dbg_reset(dbg)
                 if pl_c.len() > 0: print(pl_c)
             else:
                 if em_c.len() > 0: with_eprint(em_c)
