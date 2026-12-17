@@ -839,6 +839,8 @@ fn sess_detect_statement_move(stmt: &str, slots: &List[SessionSlot]) -> str:
 
 fn sess_unit_has_live_refs(eng: &SessionEngine, uid: i64) -> bool:
     if uid <= 0: return false
+    if uid < SESS_MAX_UNITS and g_sess_unit_active_pins[uid] > 0:
+        return true
     for f in &eng.functions:
         if f.unit_id == uid and (f.active or f.pinned_by_callback):
             return true
@@ -1539,10 +1541,6 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         })
         pfi = pfi + 1
 
-    // Reclaim any unpinned retired units (DEC-08, GATE-E-2)
-    let rec = orc_reclaim_quiescent(eng.orc)
-    eng.orc = rec.0
-
     // Publish slot transitions (respecting partial execution if a panic occurred — EXE-006, OWN-003!)
     var psli: isize = 0
     for pl in &parsed.lets:
@@ -1594,6 +1592,27 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 eng.slots[rtsi].moved_exec_count = exec_cnt
                 eng.slots[rtsi].moved_line = if parsed.stmt_lines.len() > 0: parsed.stmt_lines[0] else: 1
         rtsi = rtsi + 1
+
+    // At quiescence a cell that left only scalar storage has no entry
+    // point once its root has returned. A panic is also a completed root.
+    // A task, closure, borrowed literal, foreign library or callback may
+    // retain code or read-only data. Keep those units until that edge ends.
+    var escaped = sess_unit_has_live_refs(eng, mat.cell_unit_id) or eng.pinned_callbacks.len() > 0
+    for imp in &eng.imports:
+        if imp.is_c_import or imp.c_obj_path.len() > 0: escaped = true
+    for slot in &eng.slots:
+        if slot.active and slot.state == SESS_SLOT_LIVE and not slot.is_copy: escaped = true
+    if not escaped:
+        eng.orc = orc_unit_retire(eng.orc, mat.cell_unit_id)
+    let rec = orc_reclaim_quiescent(eng.orc)
+    eng.orc = rec.0
+    if rec.2.len() != 0:
+        eng.state = SESSION_STATE_POISONED
+        return (eng, SessionSubmitResult {
+            ok: false, submission_id: sub_id, exec_count: exec_cnt, published_revision: eng.revision,
+            error_kind: SESS_ERR_POISONED, error_message: "JIT reclamation failed: " ++ rec.2,
+            stale_callers, caught_unwind: mat.caught != 0, output: "", stderr_output: "", exec_result: "",
+        })
 
     let raw_cap_out = runtime_read_file(eng.work_dir ++ "/" ++ cell_name ++ ".stdout.cap")
     let raw_cap_err = runtime_read_file(eng.work_dir ++ "/" ++ cell_name ++ ".stderr.cap")
@@ -2192,6 +2211,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         for eb in &extra_bufs: wl_mem_buf_dispose(eb)
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "begin: " ++ beg.2 }
     if dep_lib_to_load.len() > 0:
+        // A generator remains attached even after JITDylibClear.
+        session.generator_dylibs.push(cand.dylib_handle)
         let gerr = wl_orc_dylib_add_dylib_generator(cand.dylib_handle, dep_lib_to_load, session.global_prefix)
         if gerr.len() > 0:
             wl_mem_buf_dispose(obj_buf)
@@ -2263,6 +2284,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     session = orc_unit_retire(session, uid2)
     let rec = orc_reclaim_quiescent(session)
     session = rec.0
+    if rec.2.len() > 0:
+        return SessionMatResult { session, ok: false, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "retire root: " ++ rec.2 }
     SessionMatResult { session, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
 
 fn sess_type_has_impl(eng: &SessionEngine, parsed: &ParsedSubmission, trait_name: &str, type_name: &str) -> bool:

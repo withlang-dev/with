@@ -19,6 +19,24 @@ use rt.compat_runtime
 use rt.rt_core
 use rt.platform
 
+// Count the process resources themselves, including handles outside the JIT.
+// Directory enumeration includes the directory FD in both samples.
+fn jup_soak_descriptors() -> i64:
+    if target_spec_os() == "Windows":
+        let addr = wl_search_symbol("GetProcessHandleCount")
+        if addr == 0: return -1
+        var count: u32 = 0
+        unsafe:
+            let query: extern "C" fn(i64, *mut u32) -> i32 = *(&addr as *const u64 as *const extern "C" fn(i64, *mut u32) -> i32)
+            if query(-1, &raw mut count) == 0: return -1
+        return count as i64
+    let entries = with_fs_list_dir(if target_spec_os() == "Macos": "/dev/fd" else: "/proc/self/fd")
+    if entries.len() == 0: return -1
+    var count: i64 = 0
+    for entry in entries.split("\n"):
+        if entry.len() > 0: count += 1
+    count
+
 fn jupyter_gate_f_cli_main() -> bool:
     let self_exe = with_self_exe()
     let scratch = runtime_temp_dir().replace("\\", "/") ++ f"/with_gate_f_{runtime_getpid()}"
@@ -88,9 +106,17 @@ fn jupyter_gate_f_cli_main() -> bool:
         with_eprint("FAIL GATE-F-3: soak seed failed: " ++ res_s.error_message)
         return false
 
-    // Multi-round soak (250 rounds * 4 + 10 async = 1,010 submissions):
-    // same-ABI redefinitions + compile errors + runtime panics + mutations + async tasks
-    let soak_rounds: i64 = 250
+    // 10,001 submissions including the seed. Each round exercises all five
+    // paths so a task leak cannot hide behind occasional async execution.
+    let soak_rounds: i64 = 2000
+    let start_handles = jup_soak_descriptors()
+    let start_rss = with_self_maxrss()
+    var peak_handles = start_handles
+    var peak_rss = start_rss
+    var peak_compile_ms: i64 = 0
+    var window_compile_ms: i64 = 0
+    var first_window_ms: i64 = 0
+    var first_live_bytes: i64 = 0
     let soak_expected: i64 = (soak_rounds * (soak_rounds + 1)) / 2
     let soak_t0 = with_clock_nanos()
     var round: i64 = 1
@@ -99,6 +125,8 @@ fn jupyter_gate_f_cli_main() -> bool:
     while round <= soak_rounds:
         // 1. Same-ABI function redefinition (superseded unpinned unit must be reclaimed)
         let (e1, r1) = session_engine_submit(eng, f"fn soak_step(v: i64) -> i64:\n    v + {round}", true)
+        if g_sess_last_compile_ms > peak_compile_ms: peak_compile_ms = g_sess_last_compile_ms
+        window_compile_ms += g_sess_last_compile_ms
         eng = e1
         total_subs = total_subs + 1
         if not r1.ok:
@@ -110,12 +138,13 @@ fn jupyter_gate_f_cli_main() -> bool:
         dbg = dbg2
 
         // 2. Compile error (must publish nothing and leave soak_n untouched)
+        let before_error = eng.revision
         let (e2, r2) = session_engine_submit(eng, "var bad_syntax = (", false)
         eng = e2
         total_subs = total_subs + 1
-        if r2.ok:
+        if r2.ok or eng.revision != before_error or r2.error_kind != SESS_ERR_COMPILE:
+            with_eprint(f"FAIL GATE-F-3: soak round {round} expected CompileError with unchanged revision, got {r2.error_kind} at revision {eng.revision}")
             let _d = session_engine_dispose(eng)
-            with_eprint(f"FAIL GATE-F-3: soak round {round} compile error unexpectedly succeeded")
             return false
 
         // 3. Runtime panic (must unwind cleanly without poisoning session)
@@ -138,21 +167,46 @@ fn jupyter_gate_f_cli_main() -> bool:
         let (dbg3, _) = jupyter_dbg_record_event(dbg, r4.submission_id, 0, eng.revision, mp, 1, "soak_n = soak_step(soak_n)", 0, "", jupyter_dbg_snapshot_slots(eng))
         dbg = dbg3
 
-        // 5. Periodic async task execution inside soak (GATE-F-3)
-        if round % 25 == 0:
-            let (e5, r5) = session_engine_submit(eng, "soak_async(soak_n).await", true)
-            eng = e5
-            total_subs = total_subs + 1
-            async_runs = async_runs + 1
-            let exp_a = ((round * (round + 1)) / 2) + 1
-            if not r5.ok or r5.exec_result != f"{exp_a}":
+        // 5. The task result also observes the mutation and redefinition.
+        let (e5, r5) = session_engine_submit(eng, "soak_async(soak_n).await", true)
+        eng = e5
+        total_subs += 1
+        async_runs += 1
+        let exp_a = ((round * (round + 1)) / 2) + 1
+        if not r5.ok or r5.exec_result != f"{exp_a}":
+            let _d = session_engine_dispose(eng)
+            with_eprint(f"FAIL GATE-F-3: soak round {round} async task failed (ok={r5.ok}, res={r5.exec_result}, want={exp_a}, err={r5.error_message})")
+            return false
+        // The seed still owns soak_async, and the newest redefinition owns
+        // soak_step. The other submissions publish no escaping code or data.
+        // Check each quiescent point, including before the first long window.
+        let after = session_engine_metrics(eng)
+        if round == 1: first_live_bytes = after.live_bytes
+        if after.live_units != 2 or after.retired_units != 0 or after.pinned_units != 0 or after.live_bytes <= 0 or after.live_bytes > first_live_bytes + 65536:
+            with_eprint(f"FAIL GATE-F-3 round={round} live_units={after.live_units} live_bytes={after.live_bytes}/{first_live_bytes} retired={after.retired_units} pinned={after.pinned_units} reclaimed={after.reclaimed_units}")
+            let _d = session_engine_dispose(eng)
+            return false
+        if round % 50 == 0:
+            let handles = jup_soak_descriptors()
+            let rss = with_self_maxrss()
+            let sample = session_engine_metrics(eng)
+            if handles > peak_handles: peak_handles = handles
+            if rss > peak_rss: peak_rss = rss
+            if round == 50: first_window_ms = window_compile_ms
+            // Compare equal windows of the same redefinition workload. Allow
+            // 50 ms jitter per compile and a fourfold change under load.
+            let slow = window_compile_ms > first_window_ms * 4 + 2500 or peak_compile_ms > 30000
+            let leaked = handles < 0 or start_handles < 0 or handles > start_handles + 16 or rss <= 0 or start_rss <= 0 or rss > start_rss + 1073741824
+            let retained = sample.live_bytes + sample.retired_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT or sample.pinned_units > 16 or sample.reclaimed_units < round
+            if slow or leaked or retained:
+                with_eprint(f"FAIL GATE-F-3 round={round} descriptors={handles}/{start_handles} rss={rss}/{start_rss} compile_ms={window_compile_ms}/{first_window_ms} peak_ms={peak_compile_ms} live={sample.live_bytes} retired={sample.retired_bytes} pinned={sample.pinned_units} reclaimed={sample.reclaimed_units}")
                 let _d = session_engine_dispose(eng)
-                with_eprint(f"FAIL GATE-F-3: soak round {round} async task failed (ok={r5.ok}, res={r5.exec_result}, want={exp_a}, err={r5.error_message})")
                 return false
+            window_compile_ms = 0
         round = round + 1
 
     let soak_ms = (with_clock_nanos() - soak_t0) / 1000000
-    // Verify soak_n == 1+2+...+250 == 31375, recording events bounded <= 16, and ORC metrics bounded
+    print(f"soak peak descriptors={peak_handles} rss={peak_rss} redefinition_compile_ms={peak_compile_ms}")
     let (ok_insp, plain_soak, _) = jupyter_inspect(eng, "soak_n", 3, 0)
     if not ok_insp or not plain_soak.contains(f"soak_n: i64 = {soak_expected}"):
         let _d = session_engine_dispose(eng)
@@ -167,7 +221,7 @@ fn jupyter_gate_f_cli_main() -> bool:
         let _d = session_engine_dispose(eng)
         with_eprint(f"FAIL GATE-F-3: pinned units grew unbounded: {metrics.pinned_units}")
         return false
-    if metrics.live_bytes >= 512 * 1024 * 1024:
+    if metrics.live_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT:
         let _d = session_engine_dispose(eng)
         with_eprint(f"FAIL GATE-F-3: live JIT bytes exceeded ceiling: {metrics.live_bytes}")
         return false

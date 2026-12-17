@@ -102,6 +102,9 @@ type OrcSession {
     jit_bytes_limit: i64,
     jit_bytes_resident: i64,
     units: List[OrcUnit],
+    reclaimed_count: i32,
+    idle_dylibs: List[i64],
+    generator_dylibs: List[i64],
     approved_names: List[str],
     approved_addrs: List[u64],
 }
@@ -365,6 +368,9 @@ fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str)
         jit_bytes_limit: limit,
         jit_bytes_resident: 0,
         units: [],
+        reclaimed_count: 0,
+        idle_dylibs: [],
+        generator_dylibs: [],
         approved_names: [],
         approved_addrs: [],
     }
@@ -407,7 +413,9 @@ fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSes
     }
     if session.jit_bytes_resident + reserved > session.jit_bytes_limit:
         return (session, cand, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} requested={reserved} limit={session.jit_bytes_limit}")
-    let jd = wl_orc_es_create_bare_dylib(session.es, cand.dylib_name)
+    // LLJIT keeps each JITDylib until session disposal. A cleared, bare
+    // dylib can serve a later candidate without retaining its predecessor.
+    let jd = if session.idle_dylibs.len() > 0: session.idle_dylibs.pop().unwrap() else: wl_orc_es_create_bare_dylib(session.es, cand.dylib_name)
     if jd == 0:
         return (session, cand, "ORC: failed to create bare JITDylib " ++ cand.dylib_name)
     let def_err = orc_define_absolute_symbols(session.lljit, jd, session.approved_names, session.approved_addrs)
@@ -750,6 +758,8 @@ fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcS
     if cand.dylib_handle != 0:
         let cerr = wl_orc_dylib_clear(cand.dylib_handle)
         if first_err.len() == 0 and cerr.len() > 0: first_err = cerr
+        if first_err.len() == 0 and not session.generator_dylibs.contains(cand.dylib_handle):
+            session.idle_dylibs.push(cand.dylib_handle)
     cand.aborted = true
     (session, cand, first_err)
 
@@ -795,13 +805,18 @@ fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
 fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
     var reclaimed: i32 = 0
     var first_err = ""
+    let released = List[i64].new()
     var ui: i64 = 0
     while ui < session.units.len():
         if session.units[ui].state == ORC_UNIT_RETIRED and session.units[ui].pin_count == 0:
             let rt = session.units[ui].rt_handle
             if rt != 0:
                 let rerr = wl_orc_rt_remove(rt)
-                if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
+                if rerr.len() > 0:
+                    // An unsuccessful removal did not free this allocation.
+                    if first_err.len() == 0: first_err = rerr
+                    ui += 1
+                    continue
                 wl_orc_release_rt(rt)
                 session.units[ui].rt_handle = 0
             if session.units[ui].pe_module_handle != 0:
@@ -812,8 +827,29 @@ fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
             if session.jit_bytes_resident < 0: session.jit_bytes_resident = 0
             session.units[ui].mapped_bytes = 0
             session.units[ui].state = ORC_UNIT_RECLAIMED
+            let jd = session.units[ui].dylib_handle
+            if jd != 0 and not released.contains(jd): released.push(jd)
             reclaimed = reclaimed + 1
         ui = ui + 1
+    // Unit IDs are monotonic. Candidate indices are only used before
+    // publication. Retain the counters, not retired export vectors.
+    var i = session.units.len()
+    while i > 0:
+        i -= 1
+        if session.units[i].state == ORC_UNIT_RECLAIMED:
+            let _gone = session.units.remove(i)
+            session.reclaimed_count += 1
+    for jd in &released:
+        var shared = false
+        for u in &session.units:
+            if u.dylib_handle == jd: shared = true
+        if shared: continue
+        let err = wl_orc_dylib_clear(jd)
+        if err.len() > 0:
+            if first_err.len() == 0: first_err = err
+            continue
+        // Clearing definitions cannot clear a native search generator.
+        if not session.generator_dylibs.contains(jd): session.idle_dylibs.push(jd)
     (session, reclaimed, first_err)
 
 fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
@@ -824,7 +860,7 @@ fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
         live_units: 0,
         pinned_units: 0,
         retired_units: 0,
-        reclaimed_units: 0,
+        reclaimed_units: session.reclaimed_count,
     }
     for u in &session.units:
         if u.state == ORC_UNIT_PUBLISHED:

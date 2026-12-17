@@ -67,6 +67,13 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-E-1 (-O{opt_level}) submission_id ledger mismatch")
 
+    // Each cell published only scalar data. The independent submission
+    // records survive reclamation of the three one-shot entry points.
+    let after_scalar = session_engine_metrics(eng)
+    if after_scalar.live_units != 0 or after_scalar.retired_units != 0 or eng.orc.units.len() != 0 or eng.orc.idle_dylibs.len() != 1:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) retained scalar cells: live={after_scalar.live_units} retired={after_scalar.retired_units}")
+
     // ── GATE-A-2: Session-scoped C archive object symbol + %get passthrough ──
     let c_obj = eng.work_dir ++ "/gate_a2_clib.o"
     let cerr = sess_gate_emit_c_archive_obj(opt_level, c_obj)
