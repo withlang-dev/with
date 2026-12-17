@@ -1594,6 +1594,7 @@ fn session_orc_std_panic_cb(msg: &str, loc: &str):
     session_orc_panic_ref_cb(msg, loc, 0)
 
 extern fn with_runtime_run() -> Unit
+extern fn __udivti3(a: u128, b: u128) -> u128
 
 // Never change the compiler process's argv. It resolves its own SDK and
 // runtime from argv[0], and Windows takes argv from the OS command line.
@@ -1687,7 +1688,6 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_sysinfo_hostname: extern "C" fn() -> str = with_sysinfo_hostname
     let import_with_system_info: extern "C" fn() -> SysInfo = with_system_info
     let import_with_net_udp_connect: extern "C" fn(&str, i32) -> i32 = with_net_udp_connect
-    let import_with_net_tcp_listen_loopback: extern "C" fn(i32, i32) -> i32 = with_net_tcp_listen_loopback
     let import_with_net_udp_bind: extern "C" fn(i32) -> i32 = with_net_udp_bind
     let import_with_exec_argv_capture_input: extern "C" fn(&str, &str, &str, i32, &str) -> i32 = with_exec_argv_capture_input
     let import_with_alloc_committed_bytes: extern "C" fn() -> i64 = with_alloc_committed_bytes
@@ -1788,7 +1788,98 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_fiber_run_on_ffi_stack: extern "C" fn(*const u8, *mut u8) -> Unit = with_fiber_run_on_ffi_stack
     let import_with_exec_argv: extern "C" fn(&str) -> i32 = with_exec_argv
     let import_with_exec_argv_capture: extern "C" fn(&str, &str, &str, i32) -> i32 = with_exec_argv_capture
-    [
+    let import_with_alloc_zeroed: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_zeroed
+    let import_with_alloc_origin: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_origin
+    let import_with_realloc: extern "C" fn(*mut u8, i64, i64) -> *mut u8 = with_realloc
+    let import_with_memcpy: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_memcpy
+    let import_with_memmove: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_memmove
+    let import_with_memset: extern "C" fn(*mut u8, i32, i64) -> *mut u8 = with_memset
+    let import_with_memcmp: extern "C" fn(*const u8, *const u8, i64) -> i32 = with_memcmp
+    let import_with_write: extern "C" fn(&str) -> Unit = with_write
+    let import_with_ewrite: extern "C" fn(&str) -> Unit = with_ewrite
+    let import_with_str_clone_ref: extern "C" fn(&str) -> str = with_str_clone_ref
+    let os_name: extern "C" fn() -> str = with_sysinfo_os
+    let import_with_str_free: extern "C" fn(*mut u8) -> Unit = with_str_free
+    let import_with_str_retain: extern "C" fn(*const u8) -> Unit = with_str_retain
+    let import_with_str_from_bytes: extern "C" fn(*const u8, i64) -> str = with_str_from_bytes
+    let import_with_str_own_view: extern "C" fn(&str) -> str = with_str_own_view
+    let import_with_str_index_of_ref: extern "C" fn(&str, &str) -> i64 = with_str_index_of_ref
+    let import_with_str_cmp_ref: extern "C" fn(&str, &str) -> i32 = with_str_cmp_ref
+    let import_with_str_starts_with_ref: extern "C" fn(&str, &str) -> i32 = with_str_starts_with_ref
+    let import_with_str_slice_ref: extern "C" fn(&str, i64, i64) -> str = with_str_slice_ref
+    let import_with_str_contains_ref: extern "C" fn(&str, &str) -> i32 = with_str_contains_ref
+    let import_with_str_to_upper_ref: extern "C" fn(&str) -> str = with_str_to_upper_ref
+    let import_with_str_to_lower_ref: extern "C" fn(&str) -> str = with_str_to_lower_ref
+    let import_with_vec_make_unique_bits: extern "C" fn(*mut u8, i64) -> i64 = with_vec_make_unique_bits
+    let import_with_vec_remove_es: extern "C" fn(*mut u8, i64, i64) -> Unit = with_vec_remove_es
+    let import_with_fs_read_bytes_out: extern "C" fn(&str, *mut u8) -> i32 = with_fs_read_bytes_out
+    let import_with_fs_remove_tree: extern "C" fn(&str) -> i32 = with_fs_remove_tree
+    let import_with_fs_mkdir_p: extern "C" fn(&str) -> i32 = with_fs_mkdir_p
+    let import_with_fs_file_exists: extern "C" fn(&str) -> i32 = with_fs_file_exists
+    let import_with_exit: extern "C" fn(i32) -> Never = with_exit
+    let import_with_fmt_buf_write_str_spec_ref: extern "C" fn(*mut u8, &str, i64, i32, i32) -> Unit = with_fmt_buf_write_str_spec_ref
+    let import_with_fmt_str_debug_ref: extern "C" fn(&str) -> str = with_fmt_str_debug_ref
+    let import_with_clock_nanos: extern "C" fn() -> i64 = with_clock_nanos
+    let import_with_nanosleep: extern "C" fn(i64) -> i32 = with_nanosleep
+    let import_with_getpid: extern "C" fn() -> i32 = with_getpid
+    let import_with_setenv_str: extern "C" fn(&str, &str) -> i32 = with_setenv_str
+    let import_with_exec_wait: extern "C" fn(i32, i32) -> i32 = with_exec_wait
+    let import_with_exec_try_wait: extern "C" fn(i32) -> i32 = with_exec_try_wait
+    let import_with_exec_child_maxrss: extern "C" fn() -> i64 = with_exec_child_maxrss
+    let import_with_exec_argv_capture_spawn: extern "C" fn(&str, &str, &str) -> i32 = with_exec_argv_capture_spawn
+    let import_with_exec_argv_capture_cwd: extern "C" fn(&str, &str, &str, i32, &str) -> i32 = with_exec_argv_capture_cwd
+    let import_with_net_tcp_listen: extern "C" fn(i32, i32) -> i32 = with_net_tcp_listen
+    let import_with_net_send_bytes: extern "C" fn(i32, *const u8, i64) -> i64 = with_net_send_bytes
+    let import_with_net_close: extern "C" fn(i32) -> i32 = with_net_close
+    let import_with_fiber_wait_cancelled: extern "C" fn() -> i32 = with_fiber_wait_cancelled
+    let import_with_fiber_live_fibers: extern "C" fn() -> i32 = with_fiber_live_fibers
+    let import_with_vec_is_unique: extern "C" fn(*mut u8, i64) -> i64 = with_vec_is_unique
+    let bindings = [
+        SessionRuntimeBinding { name: "with_alloc_zeroed", addr: import_with_alloc_zeroed as i64, ret: p, params: [n, n] },
+        SessionRuntimeBinding { name: "with_alloc_origin", addr: import_with_alloc_origin as i64, ret: p, params: [n, n] },
+        SessionRuntimeBinding { name: "with_realloc", addr: import_with_realloc as i64, ret: p, params: [p, n, n] },
+        SessionRuntimeBinding { name: "with_memcpy", addr: import_with_memcpy as i64, ret: p, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_memmove", addr: import_with_memmove as i64, ret: p, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_memset", addr: import_with_memset as i64, ret: p, params: [p, i, n] },
+        SessionRuntimeBinding { name: "with_memcmp", addr: import_with_memcmp as i64, ret: i, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_write", addr: import_with_write as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_ewrite", addr: import_with_ewrite as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_str_clone_ref", addr: import_with_str_clone_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_free", addr: import_with_str_free as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_str_retain", addr: import_with_str_retain as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_str_from_bytes", addr: import_with_str_from_bytes as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_str_own_view", addr: import_with_str_own_view as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_index_of_ref", addr: import_with_str_index_of_ref as i64, ret: n, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_cmp_ref", addr: import_with_str_cmp_ref as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_starts_with_ref", addr: import_with_str_starts_with_ref as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_slice_ref", addr: import_with_str_slice_ref as i64, ret: v, params: [p, p, n, n] },
+        SessionRuntimeBinding { name: "with_str_contains_ref", addr: import_with_str_contains_ref as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_to_upper_ref", addr: import_with_str_to_upper_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_to_lower_ref", addr: import_with_str_to_lower_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_vec_make_unique_bits", addr: import_with_vec_make_unique_bits as i64, ret: n, params: [p, n] },
+        SessionRuntimeBinding { name: "with_vec_remove_es", addr: import_with_vec_remove_es as i64, ret: v, params: [p, n, n] },
+        SessionRuntimeBinding { name: "with_fs_read_bytes_out", addr: import_with_fs_read_bytes_out as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_remove_tree", addr: import_with_fs_remove_tree as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_mkdir_p", addr: import_with_fs_mkdir_p as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_file_exists", addr: import_with_fs_file_exists as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_exit", addr: import_with_exit as i64, ret: v, params: [i] },
+        SessionRuntimeBinding { name: "with_fmt_buf_write_str_spec_ref", addr: import_with_fmt_buf_write_str_spec_ref as i64, ret: v, params: [p, p, n, i, i] },
+        SessionRuntimeBinding { name: "with_fmt_str_debug_ref", addr: import_with_fmt_str_debug_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_clock_nanos", addr: import_with_clock_nanos as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_nanosleep", addr: import_with_nanosleep as i64, ret: i, params: [n] },
+        SessionRuntimeBinding { name: "with_getpid", addr: import_with_getpid as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_setenv_str", addr: import_with_setenv_str as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_exec_wait", addr: import_with_exec_wait as i64, ret: i, params: [i, i] },
+        SessionRuntimeBinding { name: "with_exec_try_wait", addr: import_with_exec_try_wait as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_exec_child_maxrss", addr: import_with_exec_child_maxrss as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_exec_argv_capture_spawn", addr: import_with_exec_argv_capture_spawn as i64, ret: i, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_exec_argv_capture_cwd", addr: import_with_exec_argv_capture_cwd as i64, ret: i, params: [p, p, p, i, p] },
+        SessionRuntimeBinding { name: "with_net_tcp_listen", addr: import_with_net_tcp_listen as i64, ret: i, params: [i, i] },
+        SessionRuntimeBinding { name: "with_net_send_bytes", addr: import_with_net_send_bytes as i64, ret: n, params: [i, p, n] },
+        SessionRuntimeBinding { name: "with_net_close", addr: import_with_net_close as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_fiber_wait_cancelled", addr: import_with_fiber_wait_cancelled as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_live_fibers", addr: import_with_fiber_live_fibers as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_vec_is_unique", addr: import_with_vec_is_unique as i64, ret: n, params: [p, n] },
         SessionRuntimeBinding { name: "with_alloc_aligned", addr: aligned as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_free_drop_origin", addr: release as i64, ret: v, params: [p, p, n] },
         SessionRuntimeBinding { name: "with_cstr_lend", addr: lend as i64, ret: p, params: [p] },
@@ -1799,6 +1890,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_arg_count", addr: argc as i64, ret: i, params: [] },
         SessionRuntimeBinding { name: "with_arg_at", addr: arg_at as i64, ret: v, params: [p, n] },
         SessionRuntimeBinding { name: "with_main_error_exit", addr: main_error as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_sysinfo_os", addr: os_name as i64, ret: v, params: [p] },
         SessionRuntimeBinding { name: "with_arg_bytes_out", addr: arg as i64, ret: i, params: [n, p] },
         SessionRuntimeBinding { name: "with_str_ends_with_ref", addr: ends as i64, ret: i, params: [p, p] },
         SessionRuntimeBinding { name: "with_str_split_vec_ref", addr: split as i64, ret: v, params: [p, p, p] },
@@ -1841,7 +1933,6 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_sysinfo_hostname", addr: import_with_sysinfo_hostname as i64, ret: v, params: [p] },
         SessionRuntimeBinding { name: "with_system_info", addr: import_with_system_info as i64, ret: v, params: [p] },
         SessionRuntimeBinding { name: "with_net_udp_connect", addr: import_with_net_udp_connect as i64, ret: i, params: [p, i] },
-        SessionRuntimeBinding { name: "with_net_tcp_listen_loopback", addr: import_with_net_tcp_listen_loopback as i64, ret: i, params: [i, i] },
         SessionRuntimeBinding { name: "with_net_udp_bind", addr: import_with_net_udp_bind as i64, ret: i, params: [i] },
         SessionRuntimeBinding { name: "with_exec_argv_capture_input", addr: import_with_exec_argv_capture_input as i64, ret: i, params: [p, p, p, i, p] },
         SessionRuntimeBinding { name: "with_alloc_committed_bytes", addr: import_with_alloc_committed_bytes as i64, ret: n, params: [] },
@@ -1943,12 +2034,22 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_exec_argv", addr: import_with_exec_argv as i64, ret: i, params: [p] },
         SessionRuntimeBinding { name: "with_exec_argv_capture", addr: import_with_exec_argv_capture as i64, ret: i, params: [p, p, p, i] },
     ]
+    // Seed-bound until the pinned runtime includes the loopback-only listener.
+    // An older runtime must leave this relocation unresolved, never bind null.
+    let loopback = wl_search_symbol("with_net_tcp_listen_loopback")
+    if loopback != 0:
+        bindings.push(SessionRuntimeBinding { name: "with_net_tcp_listen_loopback", addr: loopback as i64, ret: i, params: [i, i] })
+    bindings
 
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     for binding in session_runtime_bindings(0, 0, 0, 0):
         session = orc_session_register_approved_symbol(session, binding.name, binding.addr as u64)
     let drain: extern "C" fn() -> Unit = with_runtime_run
     session = orc_session_register_approved_symbol(session, "with_runtime_run", drain as u64)
+    // The compiler-rt archive marks its division helper hidden on ELF.
+    // Take the actual SDK address, independent of dynamic symbol visibility.
+    let div128: extern "C" fn(u128, u128) -> u128 = __udivti3
+    session = orc_session_register_approved_symbol(session, "__udivti3", div128 as u64)
     session_resolve_unwind_syms()
     let panic_cb: extern "C" fn(&str, &str, i32) -> Unit = session_orc_panic_ref_cb
     let std_panic_cb: extern "C" fn(&str, &str) -> Unit = session_orc_std_panic_cb
@@ -2142,8 +2243,6 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let rt_syms = [
         // Network exports added after the bootstrap runtime. Missing imports fail at materialization.
         "with_net_set_nonblocking", "with_net_poll", "with_net_classify_error",
-        "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
-        "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
         "memcpy", "memmove", "memset", "memcmp", "bzero",
         "malloc", "calloc", "realloc", "free", "malloc_size", "memchr",
         "getcwd", "getenv", "environ", "localeconv", "atoi", "strtol",
@@ -2153,30 +2252,11 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
         "opendir", "closedir", "dirfd", "readdir", "rewinddir", "telldir",
         "cabs", "cabsf", "carg", "cargf", "cexp", "cexpf", "clog", "clogf",
         "cpow", "cpowf", "csqrt", "csqrtf", "cbrt", "hypot", "jn",
-        "__udivti3", "_simd_cos_d2", "_simd_cos_f4", "_setjmp", "_longjmp",
+        "_simd_cos_d2", "_simd_cos_f4", "_setjmp", "_longjmp",
         "__isPlatformVersionAtLeast", "_availability_version_check", "strtod", "tanh",
         "write", "open", "dup2", "isatty", "getpid", "getpgrp", "vsnprintf",
         "grantpt", "posix_openpt", "ptsname", "unlockpt",
-        "with_write", "with_ewrite",
-        "with_str_concat", "with_str_concat_ref", "with_str_concat_n", "with_str_clone", "with_str_clone_ref",
-        "with_str_free", "with_str_retain", "with_str_from_bytes", "with_str_from_vec_u8",
-        "with_str_own_view", "with_str_index_of_ref", "with_str_cmp_ref", "with_str_starts_with_ref",
-        "with_str_slice_ref", "with_str_contains_ref", "with_str_to_upper_ref", "with_str_to_lower_ref",
-        "with_vec_append_bytes", "with_vec_grow", "with_vec_make_unique_bits", "with_vec_remove_es",
-        "with_fs_read_bytes_out", "with_fs_remove_tree", "with_fs_mkdir_p", "with_fs_file_exists",
-        "with_i64_to_str", "with_panic_bounds", "with_exit",
-        "with_fmt_buf_new", "with_fmt_buf_write_str_ref", "with_fmt_buf_write_str_spec_ref",
-        "with_fmt_buf_write_i64", "with_fmt_buf_finish", "with_fmt_str_debug_ref",
-        "with_clock_nanos", "with_nanosleep", "with_getpid", "with_setenv_str", "with_sysinfo_os",
-        "with_exec_wait", "with_exec_try_wait", "with_exec_child_maxrss", "with_exec_argv_capture_spawn", "with_exec_argv_capture_cwd",
-        "with_net_tcp_listen", "with_net_send_bytes", "with_net_close",
-        "with_slotmap_new", "with_slotmap_free", "with_slotmap_len", "with_slotmap_insert_out", "with_slotmap_value_ptr_at",
-        "with_channel_create", "with_channel_send", "with_channel_recv", "with_channel_close",
-        "with_channel_release_sender", "with_channel_release_receiver",
-        "with_fiber_spawn", "with_fiber_await", "with_fiber_cleanup_await", "with_fiber_yield",
-        "with_fiber_cancel", "with_fiber_detach_cancel", "with_fiber_wait_cancelled",
-        "with_fiber_is_cancelled", "with_fiber_set_cancelled_return",
-        "with_fiber_was_cancelled_return", "with_fiber_live_fibers", "with_fiber_bootstrap_finish",
+        "with_str_concat", "with_str_clone", "with_vec_grow", "with_panic_bounds",
     ]
     for s in &rt_syms:
         if session.approved_names.contains(s): continue
