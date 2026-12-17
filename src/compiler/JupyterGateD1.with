@@ -315,6 +315,27 @@ fn jupyter_gate_d1_cli_main() -> bool:
             with_eprint(f"FAIL DSP-002: {id} idle={idle} results={results} data={actual} " ++ jzmtp_str_from_bytes(reply.content_raw))
             return false
 
+    // The deadline covers execution, excluding compilation. A fast
+    // calculation before and after both forms of long call must finish.
+    let clock = jupyter_parse_limits(["execution-ms=20"])
+    jupyter_kernel_set_limits(k, clock.1)
+    let spin = "fn spin_for_limit() -> i64:\n    var t: i64 = 0\n    while t < 100000000:\n        t += 1\n    t\nspin_for_limit()"
+    for cell in ["6 * 7", spin, "%time " ++ spin, "%time 6 * 7", "6 * 7"]:
+        let request = "{\"code\":" ++ jup_json_quote(cell) ++ "}"
+        let id = f"clock_{k.msg_seq}"
+        cli.send_multipart(jup_d1_make_req("sd1", id, "execute_request", request, key))
+        k = jup_d1_step(k, 3)
+        let (got_reply, parts, _) = cli.recv_multipart(2000)
+        let (valid, reply, _) = jupyter_decode_wire(parts, key)
+        let status = jup_obj_get_str(reply.content, "status").1
+        let reached = status == "error" and jup_obj_get_str(reply.content, "ename").1 == SESS_ERR_INTERRUPTED
+        if not clock.0 or not got_reply or not valid or jup_obj_get_str(reply.parent_header, "msg_id").1 != id or
+            (if cell.contains("spin_for_limit"): not reached else: status != "ok"):
+            jupyter_kernel_close(k)
+            with_eprint("FAIL RUN-010: active execution deadline for " ++ cell ++ ": " ++ jzmtp_str_from_bytes(reply.content_raw))
+            return false
+    jupyter_kernel_set_limits(k, def_lim)
+
     // RUN-010: count the notice in the budget whenever it fits.
     // Exercise partial UTF-8 tails and the shared stdout/stderr ceiling.
     for bound in 1..90:

@@ -630,6 +630,11 @@ impl JupIsolation:
         let (input_ok, input_detail) = b.collect(input_request, "error", "Interrupted")
         if not input_ok: return "blocked input outcome: " ++ input_detail
         if not b.expect_output("print(iso_v)", "22"): return "state after blocked input"
+        if not b.wait_for_input("%time print(io.read_line().unwrap())"): return "command did not request input"
+        let timed_request = b.seq
+        if not b.request_control("interrupt"): return "command interrupt acknowledgement"
+        let timed = b.collect(timed_request, "error", "Interrupted")
+        if not timed.0: return "command interrupt outcome: " ++ timed.1
         if not b.wait_for_input("print(io.read_line().unwrap())"): return "repeat input routing"
         let answer = jup_next_header("frontend", b.seq, "input_reply")
         var value = "xx"

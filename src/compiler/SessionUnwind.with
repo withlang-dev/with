@@ -1270,7 +1270,9 @@ fn session_invoke_root(root_addr: u64) -> i32:
         let previous_fd = if setter != 0: arm(g_guest_fault_fd) else: -1
         if g_guest_fault_fd >= 0: g_guest_main_thread = rt_thread_id()
         if trace != 0: guest_trace(1)
+        session_clock_resume()
         let caught = entry(g_active_session_ctx)
+        session_clock_pause()
         if setter != 0: let _old = arm(previous_fd)
         g_guest_main_thread = 0
         if trace != 0: guest_trace(0)
@@ -1286,6 +1288,33 @@ fn session_invoke_root(root_addr: u64) -> i32:
 var g_sess_dbg_poll_fn: i64 = 0
 var g_sess_dbg_poll_ctx: i64 = 0
 var g_session_pending_interrupt: Atomic[i32]
+
+// RUN-010 counts the intervals in guest code, including subsequent
+// expressions in this request. The executor is the sole clock writer.
+// Publishing an adjusted start allows Control to check one atomic value,
+// even while the executor is inside an outstanding native call.
+var g_session_execution_ms: i64 = 0
+var g_session_elapsed_ns: i64 = 0
+var g_session_running_since: Atomic[i64]
+
+fn session_clock_reset(limit_ms: i64):
+    g_session_execution_ms = limit_ms
+    g_session_elapsed_ns = 0
+    g_session_running_since.store(0, .Release)
+
+fn session_clock_resume():
+    if g_session_execution_ms != 0:
+        g_session_running_since.store(with_clock_nanos() - g_session_elapsed_ns, .Release)
+
+fn session_clock_pause():
+    if g_session_execution_ms == 0: return
+    let start = g_session_running_since.swap(0)
+    if start > 0: g_session_elapsed_ns = with_clock_nanos() - start
+
+fn session_clock_expired() -> bool:
+    if g_session_execution_ms == 0: return false
+    let start = g_session_running_since.load(.Acquire)
+    start > 0 and (with_clock_nanos() - start) / 1000000 >= g_session_execution_ms
 
 fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
     g_sess_dbg_poll_fn = fn_addr
@@ -1522,6 +1551,7 @@ fn session_orc_checkpoint_poll_cb():
         cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
+        if session_clock_expired(): session_request_active_interrupt()
         if g_session_pending_interrupt.load(.Acquire) != 0 and g_session_pending_interrupt.swap(0) != 0:
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
             session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
