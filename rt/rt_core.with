@@ -1359,6 +1359,7 @@ var dbg_alloc_total: i64 = 0       // allocations recorded this run (the exit re
 // Logical allocation requests, including buffers freed before exit. This gate
 // is independent of the leak ledger and is read under the allocator lock.
 var dbg_trace_state = 0
+var dbg_session_saved_trace = 0
 
 fn dbg_trace_on:
     if dbg_trace_state == 0:
@@ -5343,7 +5344,12 @@ fn hm_trace_put_ratio(slots: i64, lookups: i64):
 pub fn with_session_guest_trace(entering: i32):
     if entering == 0:
         hm_trace_report()
+        dbg_trace_state = dbg_session_saved_trace
         return
+    // The driver has already allocated before it parses --trace-alloc.
+    // Let the guest sample its own environment on first allocation.
+    dbg_session_saved_trace = dbg_trace_state
+    dbg_trace_state = 0
     if hm_trace_state != 2:
         hm_trace_state = 0
         return

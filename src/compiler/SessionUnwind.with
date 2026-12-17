@@ -1597,6 +1597,16 @@ fn session_orc_read_line_bytes_stdin_out_cb(out_vec: *mut u8) -> i32:
         return 0
     with_read_line_bytes_stdin_out(out_vec)
 
+// A kernel's standard input belongs to the transport. Only whole
+// programs may consume raw bytes from the inherited descriptor.
+fn session_orc_read_bytes(count: i32, out_vec: *mut u8) -> i32:
+    if g_sess_stdin_hook_fn != 0: return -13
+    with_read_bytes_stdin_out(count, out_vec)
+
+fn session_orc_read_all_bytes(out_vec: *mut u8) -> i32:
+    if g_sess_stdin_hook_fn != 0: return -13
+    with_read_all_bytes_stdin_out(out_vec)
+
 // Seed-compatible cross-platform stdio capture (RUN-008, GATE-C-5)
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
@@ -2023,7 +2033,15 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_fiber_live_fibers: extern "C" fn() -> i32 = with_fiber_live_fibers
     let import_with_vec_is_unique: extern "C" fn(*mut u8, i64) -> i64 = with_vec_is_unique
     let restore: extern "C" fn(i32, &str, i32) -> i64 = session_rt_resume_value
+    let read_some: extern "C" fn(i32, *mut u8) -> i32 = session_orc_read_bytes
+    let read_rest: extern "C" fn(*mut u8) -> i32 = session_orc_read_all_bytes
+    let write_bytes: extern "C" fn(*const u8, i64) -> Unit = with_write_stdout_bytes
+    let flush: extern "C" fn() -> Unit = with_flush_stdout
     let bindings = [
+        SessionRuntimeBinding { name: "with_read_bytes_stdin_out", addr: read_some as i64, ret: i, params: [i, p] },
+        SessionRuntimeBinding { name: "with_read_all_bytes_stdin_out", addr: read_rest as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_write_stdout_bytes", addr: write_bytes as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_flush_stdout", addr: flush as i64, ret: v, params: [] },
         SessionRuntimeBinding { name: "__with_sess_resume_value", addr: restore as i64, ret: n, params: [i, p, i] },
         SessionRuntimeBinding { name: "with_alloc_zeroed", addr: import_with_alloc_zeroed as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_alloc_origin", addr: import_with_alloc_origin as i64, ret: p, params: [n, n] },

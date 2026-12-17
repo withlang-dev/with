@@ -1067,18 +1067,12 @@ fn cli_code_names(code: &str, word: &str) -> bool:
 fn cli_ident_byte(b: u8) -> bool: (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
 
 fn cli_one_liner_bin_path:
-    // The host exe suffix on Windows: CreateProcessW appends ".exe" to a
-    // RELATIVE program name that has no extension and then finds nothing
-    // (std.process.run probe: "out/tmp/x" rc=-2, "out/tmp/x.exe" rc=0,
-    // while an absolute extensionless path runs). This was the only
-    // extensionless relative binary the compiler launches, so `with -e`
-    // and `-p` exited silently on native Windows (#1081).
+    // Preserve the program's argv[0] convention, including the host
+    // suffix (#1081), even though execution stays in the driver.
     let suffix = if with_sysinfo_os() == "Windows": ".exe" else: ""
     cli_one_liner_out_dir() ++ f"/with-cli-one-liner-{with_getpid()}-{with_clock_nanos()}" ++ suffix
 
-// #2354: a one-liner is a grep or a sed; it leaves nothing in the directory
-// it runs in. Its binary and every link artifact (WITH_OUT_DIR, which
-// link_stage_artifact_root reads) go under the user's cache, not `out/`.
+// #2354: keep the submission's private artifacts out of the working tree.
 fn cli_one_liner_out_dir:
     with_user_cache_dir() ++ "/with/one-liners"
 
@@ -1096,11 +1090,15 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
     let source = synthetic.source
     let source_name = cli_one_liner_source_name(one.mode, one.code_parts.len())
     let bin_path = cli_one_liner_bin_path()
-    let _out_dir = build_graph_rt_mkdir_p(cli_one_liner_out_dir())
+    let work = bin_path ++ ".session"
+    if runtime_mkdir_p(work) != 0:
+        with_eprint("cannot create one-liner session directory " ++ work)
+        return 1
+    defer: runtime_remove_tree(work)
     let saved_out_dir = build_graph_rt_getenv("WITH_OUT_DIR") ++ ""
     if saved_out_dir.len() == 0:
         let _set_out_dir = build_graph_rt_setenv("WITH_OUT_DIR", cli_one_liner_out_dir())
-    let comp = Compilation.init()
+    var comp = Compilation.init()
     comp.configure(one.opt_level, no_std, alloc_mode, runtime_available)
     comp.set_prelude_mode(prelude_mode)
     comp.set_debug_info(false)
@@ -1113,16 +1111,12 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
             synthetic.source_names[mi],
             synthetic.source_texts[mi],
         )
-    let built = comp.build_entry_binary_from_source_to_path(source_name, source, bin_path)
+    let result = session_engine_run_program(comp, source_name, source, one.opt_level, [], [], [], bin_path, work, true)
     let _restore_out_dir = build_graph_rt_setenv("WITH_OUT_DIR", saved_out_dir)
-    if built == "":
+    if not result.0:
+        with_ewrite(result.4)
         return 1
-    comp.print_warnings()
-    let rc = build_graph_rt_exec_binary(built)
-    let _bin = build_graph_rt_remove_file(built)
-    let _obj = build_graph_rt_remove_file(built ++ ".o")
-    let _dsym = build_graph_rt_remove_tree(built ++ ".dSYM")
-    rc
+    result.1
 
 // The arguments the driver reads: for `with run tool.with ...` and `with tool.with
 // ...`, everything through the source. What follows it is the program's
@@ -5864,7 +5858,7 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
         runtime_setenv("WITH_TEST_ORC_NATIVE", "")
         let start_dir = runtime_getcwd()
         let start_env = if paired and with_sysinfo_os() != "Windows": test_process_environment() else: List[str].new()
-        let run = session_engine_run_behavior_test_in_orc(comp, target, synthetic_source, effective_opt_level, include_paths, defines, link_libs, argv0, dir)
+        let run = session_engine_run_program(comp, target, synthetic_source, effective_opt_level, include_paths, defines, link_libs, argv0, dir, false)
         if not run.0:
             emit_test_stage_error("ORC execution failed: " ++ run.4, target, "orc-agreement", filter)
             return 1
