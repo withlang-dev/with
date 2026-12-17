@@ -40,6 +40,7 @@ type JupBreakpoint {
 // Inert data snapshot of a session-frame local at a recorded event (TT-013, DBG-006).
 // state: 0=uninit, 1=live, 2=moved, 3=dropped, 4=optimized_out, 5=inaccessible, 6=view ended
 type JupSlotSnap {
+    depth: i32,
     name: str,
     type_str: str,
     state: i32,
@@ -53,11 +54,17 @@ type JupSlotSnap {
     storage_addr: i64,
 }
 
+type JupFrameSite {
+    dispatch: i32,
+    unit: i64,
+    line: i32,
+}
+
 type JupRecordedEvent {
     completed: bool,
     recorded_ms: i64,
     retained_bytes: i64,
-    dispatch: i32,
+    frames: List[JupFrameSite],
     frame_unit: i64,
     caller_line: i32,
     event_id: i64,
@@ -348,6 +355,7 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
             else if ty == "str":
                 text = unsafe { with_str_clone_ref(*(slot.storage_addr as *const str)) }
         snaps.push(JupSlotSnap {
+            depth: 0,
             name: with_str_clone_ref(slot.name),
             type_str: with_str_clone_ref(slot.type_str),
             state,
@@ -371,6 +379,7 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
             let lsv = if lkind == 3 or lkind == 4: session_dbg_local_str_val(li) else: ""
             let lty = if lkind == 2: "bool" else if lkind == 3: "str" else if lkind == 4: "local" else if lkind == 5: "i32" else if lkind == 6: "isize" else: "i64"
             snaps.push(JupSlotSnap {
+                depth: g_sess_dbg_local_depth[li],
                 name: lname,
                 type_str: lty,
                 state: 1,
@@ -390,6 +399,7 @@ fn jup_dbg_clone_snaps(snaps: &List[JupSlotSnap]) -> List[JupSlotSnap]:
     let out = List[JupSlotSnap].new()
     for s in snaps:
         out.push(JupSlotSnap {
+            depth: s.depth,
             name: with_str_clone_ref(s.name),
             type_str: with_str_clone_ref(s.type_str),
             state: s.state,
@@ -416,13 +426,18 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     var charge = sizeof[JupRecordedEvent]() as i64 + path_bytes + stmt_text.len() + effect_summary.len()
     for sn in &slots:
         charge += sizeof[JupSlotSnap]() as i64 + sn.name.len() + sn.type_str.len() + sn.str_val.len()
+    let frames = List[JupFrameSite].new()
+    if call_depth > 0 and call_depth <= 64:
+        for d in 0..call_depth:
+            frames.push(JupFrameSite { dispatch: g_sess_dbg_stack_fns[d], unit: g_sess_dbg_stack_units[d], line: g_sess_dbg_stack_lines[d] })
+            charge += sizeof[JupFrameSite]() as i64
     let ev = JupRecordedEvent {
         completed,
         recorded_ms: now,
         retained_bytes: charge,
-        dispatch: if call_depth == 1: g_sess_dbg_stack_fns[0] else: -1,
+        frames,
         frame_unit: if call_depth > 0 and call_depth <= 64: g_sess_dbg_stack_units[call_depth - 1] else: 0,
-        caller_line: if call_depth == 1: g_sess_dbg_caller_line else: 0,
+        caller_line: if call_depth > 0: g_sess_dbg_caller_line else: 0,
         event_id: eid,
         parent_event_id: parent,
         branch_id: dbg.active_branch_id,
@@ -465,7 +480,7 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
         else:
             jup_dbg_expire_front(dbg)
     jup_dbg_source_ref(dbg, submission_id, 1)
-    jup_dbg_source_ref(dbg, -ev.frame_unit, 1)
+    for site in &ev.frames: jup_dbg_source_ref(dbg, -site.unit, 1)
     dbg.events.push_back(ev)
     dbg.recording_bytes += charge
     dbg.live_event_id = eid
@@ -480,7 +495,7 @@ fn jup_dbg_expire_front(mut dbg: JupyterDebugger):
     let old = dbg.events.pop_front().unwrap()
     dbg.recording_bytes -= old.retained_bytes
     jup_dbg_source_ref(dbg, old.submission_id, -1)
-    jup_dbg_source_ref(dbg, -old.frame_unit, -1)
+    for site in &old.frames: jup_dbg_source_ref(dbg, -site.unit, -1)
     if old.event_id > dbg.evicted_before_event_id: dbg.evicted_before_event_id = old.event_id
 
 // Move only this submission's statement visits, once. The historical
@@ -593,9 +608,9 @@ fn jupyter_dbg_go_live(mut dbg: JupyterDebugger) -> i64:
     dbg.is_paused = false
     dbg.live_event_id
 
-fn jup_dbg_restore_field(mut frame: SessionResumeFrame, slots: &List[JupSlotSnap], path: &str, ty: &str) -> bool:
+fn jup_dbg_restore_field(mut frame: SessionResumeFrame, depth: i32, slots: &List[JupSlotSnap], path: &str, ty: &str) -> bool:
     for sn in slots:
-        if sn.storage_addr != 0 or sn.name != path: continue
+        if sn.depth != depth or sn.storage_addr != 0 or sn.name != path: continue
         if sn.state != 1 or sn.type_str != ty or (not sn.has_scalar and ty != "str"): return false
         if ty == "str" and sn.str_val.len() >= 63: return false
         frame.names.push(with_str_clone_ref(sn.name))
@@ -603,6 +618,44 @@ fn jup_dbg_restore_field(mut frame: SessionResumeFrame, slots: &List[JupSlotSnap
         frame.text.push(with_str_clone_ref(sn.str_val))
         return true
     false
+
+// Re-entered callers establish their return positions before execution
+// reaches the selected statement. Only visits from that instruction on
+// are new events. They still point at the original versioned source.
+type JupResumeTrace {
+    debugger: i64,
+    submission: i64,
+    unit: i64,
+    version: i64,
+    path: str,
+    parent: i64,
+    started: bool,
+}
+
+fn jup_dbg_resume_visit(ctx: i64, tick: i64):
+    if tick >= 0: return
+    let line = (-tick) as i32
+    let depth = g_sess_dbg_depth
+    unsafe:
+        let trace = ctx as *mut JupResumeTrace
+        let dbg = (*trace).debugger as *mut JupyterDebugger
+        if not (*trace).started:
+            if g_sess_resume_frame != 0:
+                let stack = g_sess_resume_frame as *const SessionResumeStack
+                let last = (*stack).frames.len() - 1
+                if not (*stack).frames[last].reached: return
+            (*trace).started = true
+            (*dbg).active_branch_id = (*dbg).next_branch_id
+            (*dbg).live_event_id = (*trace).parent
+            (*dbg).mode = "Live"
+            (*dbg).is_paused = false
+        let live = g_session_debug_engine as *const SessionEngine
+        let snaps = jupyter_dbg_snapshot_slots(*live)
+        var path = (*trace).path ++ ""
+        if depth > 0 and depth <= 64:
+            let (found, _, mapped, _) = jupyter_dbg_resolve_unit(*dbg, g_sess_dbg_stack_units[depth - 1])
+            if found: path = mapped
+        jupyter_dbg_record_event(*dbg, (*trace).submission, (*trace).unit, (*trace).version, path, line, f"line {line}", depth, "", snaps)
 
 fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> (bool, i64, str):
     // Validate the frame, code identity and return position before changing
@@ -617,43 +670,51 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     let resume_stmt = with_str_clone_ref(dbg.events[idx].stmt_text)
     let resume_sub = dbg.events[idx].submission_id
     let resume_unit = dbg.events[idx].unit_id
-    let frame_unit = dbg.events[idx].frame_unit
     let resume_ver = dbg.events[idx].code_version
     let resume_path = with_str_clone_ref(dbg.events[idx].source_path)
     let resume_line = dbg.events[idx].line
     let resume_depth = dbg.events[idx].call_depth
     let resume_eff = with_str_clone_ref(dbg.events[idx].effect_summary)
     let fork_parent = dbg.selected_event_id
-    let dispatch = dbg.events[idx].dispatch
-    var frame = SessionResumeFrame { dispatch, line: resume_line, names: [], numbers: [], text: [], entered: false, reached: false }
+    var stack = SessionResumeStack { frames: [] }
     var selected = List[i64].new()
     let issue = session_recorded_dispatch(eng, resume_sub, resume_unit, selected)
     if issue.len() > 0: return (false, 0, issue)
     var exec_src = ""
     if resume_depth > 0:
-        if resume_depth != 1 or dispatch < 0:
-            return (false, 0, "BoundaryError: missing caller continuation")
-        var found = false
-        for f in &eng.functions:
-            if not selected.contains(f.fn_id) or f.dispatch_id != dispatch or f.unit_id != frame_unit: continue
-            for (pi, param) in f.param_names.enumerate():
-                if not jup_dbg_restore_field(frame, snap_slots, param, f.param_types[pi]):
-                    return (false, 0, "BoundaryError: missing parameter " ++ param)
-            for point in &f.resume_points:
-                if point.line == resume_line: found = true
-                if point.local.len() == 0 or point.line >= resume_line: continue
-                for field in &point.fields:
-                    if not jup_dbg_restore_field(frame, snap_slots, field.path, field.ty):
-                        return (false, 0, "BoundaryError: missing local " ++ field.path)
-            // The recording retains its versioned caller independently
-            // of the interactive history's byte and entry budgets.
-            for s in &dbg.sources:
-                if s.submission_id == resume_sub and s.unit_id == resume_unit and s.code_version == resume_ver:
-                    exec_src = sess_resume_caller(s.source_text, dbg.events[idx].caller_line, f)
-                    break
-            break
-        if not found or exec_src.len() == 0:
-            return (false, 0, f"BoundaryError: no retained continuation for unit {frame_unit}, dispatch {dispatch}, line {resume_line}, caller {resume_unit}")
+        let sites = &dbg.events[idx].frames
+        if sites.len() != resume_depth:
+            return (false, 0, f"BoundaryError: missing frame at depth {resume_depth}")
+        for (level, site) in sites.enumerate():
+            let depth = level as i32 + 1
+            let dispatch = site.dispatch
+            let line = site.line
+            var frame = SessionResumeFrame { dispatch, line, names: [], numbers: [], text: [], entered: false, reached: false }
+            var found = false
+            for f in &eng.functions:
+                if not selected.contains(f.fn_id) or f.dispatch_id != dispatch or f.unit_id != site.unit: continue
+                for (pi, param) in f.param_names.enumerate():
+                    if not jup_dbg_restore_field(frame, depth, snap_slots, param, f.param_types[pi]):
+                        return (false, 0, f"BoundaryError: missing parameter {param} at depth {depth}")
+                for point in &f.resume_points:
+                    if point.line == line:
+                        if depth < resume_depth and point.call.dispatch != sites[depth].dispatch:
+                            return (false, 0, f"BoundaryError: missing return position in {f.name} at line {line}")
+                        found = true
+                    if point.local.len() == 0 or point.line >= line: continue
+                    for field in &point.fields:
+                        if not jup_dbg_restore_field(frame, depth, snap_slots, field.path, field.ty):
+                            return (false, 0, f"BoundaryError: missing local {field.path} at depth {depth}")
+                if level == 0:
+                    // The caller is retained independently of input history.
+                    for s in &dbg.sources:
+                        if s.submission_id == resume_sub and s.unit_id == resume_unit and s.code_version == resume_ver:
+                            exec_src = sess_resume_caller(s.source_text, dbg.events[idx].caller_line, f)
+                            break
+                break
+            if not found or exec_src.len() == 0:
+                return (false, 0, f"BoundaryError: no retained continuation for unit {site.unit}, dispatch {dispatch}, line {line}, caller {resume_unit}")
+            stack.frames.push(frame)
     else if not complete:
         for s in &dbg.sources:
             if s.submission_id != resume_sub or s.unit_id != resume_unit or s.code_version != resume_ver: continue
@@ -681,10 +742,16 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     jup_dbg_restore_slots(eng, snap_slots)
     var problem = ""
     var result = ""
+    var trace = JupResumeTrace { debugger: (&raw mut dbg) as i64, submission: resume_sub, unit: resume_unit, version: resume_ver, path: resume_path ++ "", parent: fork_parent, started: false }
     if not complete:
-        if resume_depth > 0: g_sess_resume_frame = (&raw mut frame) as i64
+        let old_poll = g_sess_dbg_poll_fn
+        let old_ctx = g_sess_dbg_poll_ctx
+        let visit: extern "C" fn(i64, i64) -> Unit = jup_dbg_resume_visit
+        session_set_dbg_poll_hook(visit as i64, (&raw mut trace) as i64)
+        if resume_depth > 0: g_sess_resume_frame = (&raw mut stack) as i64
         let (eng2, res) = session_engine_submit(eng, exec_src, false)
         g_sess_resume_frame = 0
+        session_set_dbg_poll_hook(old_poll, old_ctx)
         eng = eng2
         if eng.state == SESSION_STATE_POISONED:
             return (false, 0, res.error_message)
@@ -693,14 +760,17 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
             jup_dbg_restore_slots(eng, live)
             return (false, 0, res.error_message)
         if not res.ok: problem = with_str_clone_ref(res.error_message)
-        else if resume_depth > 0 and not frame.reached:
-            problem = "BoundaryError: compiled frame missed the requested instruction"
+        else:
+            for frame in &stack.frames:
+                if not frame.reached:
+                    problem = f"BoundaryError: compiled frame {frame.dispatch} missed line {frame.line}"
+                    break
         result = with_str_clone_ref(res.exec_result)
     session_commit_dispatch(eng, previous, selected)
     let new_branch = dbg.next_branch_id
     dbg.next_branch_id += 1
     dbg.active_branch_id = new_branch
-    dbg.live_event_id = fork_parent
+    if not trace.started: dbg.live_event_id = fork_parent
     dbg.mode = "Live"
     dbg.is_paused = false
     dbg.branch_result = result

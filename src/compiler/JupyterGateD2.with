@@ -307,8 +307,8 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
             before_append = event.event_id
     assert(before_append > eid_iter0, jupyter_dbg_timeline_text(k.dbg))
     var snaps_iter1 = jupyter_dbg_snapshot_slots(k.engine)
-    snaps_iter1.push(JupSlotSnap { name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
-    snaps_iter1.push(JupSlotSnap { name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
+    snaps_iter1.push(JupSlotSnap { depth: 0, name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
+    snaps_iter1.push(JupSlotSnap { depth: 0, name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
     jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, append_stmt, 0, "file-append", snaps_iter1)
     k.dbg.mode = "History"
     k.dbg.is_paused = true
@@ -787,6 +787,21 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     assert(old_stop > 0 and jupyter_dbg_select_event(k.dbg, old_stop).0)
     let (restored, old_branch, problem) = jupyter_dbg_resume_here(k.dbg, k.engine)
     assert(restored and old_branch > 0, problem)
+    var parent = old_stop
+    var repeated = 0
+    var tail_stop: i64 = 0
+    for visit in &k.dbg.events:
+        if visit.branch_id != old_branch: continue
+        assert(visit.parent_event_id == parent and visit.event_id > parent)
+        parent = visit.event_id
+        if visit.completed: continue
+        if visit.call_depth == 0 and visit.line == 2: tail_stop = visit.event_id
+        if visit.call_depth == 1 and visit.line == 5:
+            for local in &visit.slots:
+                if local.name == "i" and local.scalar_i64 == repeated + 1: repeated += 1
+    assert(repeated == 2 and tail_stop > 0)
+    assert(jupyter_dbg_step_back(k.dbg).1 == tail_stop)
+    jupyter_dbg_go_live(k.dbg)
     assert(jupyter_inspect(k.engine, "total", 2, 0).1.contains("total: i64 = 101"))
     let (verified, again) = session_engine_submit(k.engine, "assert(bump(2) == 8)", false)
     k.engine = verified
@@ -798,6 +813,39 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     k.engine = latest
     assert(last.ok, last.error_message)
     print(f"PASS TT-011 (-O{opt_level}): resumed replaced loop and caller to 101, then restored 41 without repeating the increment")
+
+    // A nested call and its caller both use 'acc'. The argument has
+    // already changed the session, and the leaf is replaced after the stop.
+    let nested = ["total = 0\nvar charges = 0",
+        "fn credit(n: i64) -> i64:\n    charges += 1\n    n",
+        "fn bump(n: i64) -> i64:\n    var i: i64 = 0\n    var acc = n\n    while i < 3:\n        acc += 2\n        i += 1\n    acc",
+        "fn wrap(n: i64) -> i64:\n    let acc = n + 9\n    let partial = bump(credit(n))\n    partial + acc",
+        "total = wrap(4) + 1\ntotal += 90", "fn bump(n: i64) -> i64: n * 10\ntotal = bump(4)"]
+    var inner: i64 = 0
+    for (n, code) in nested.enumerate():
+        let request = "{\"code\":" ++ jup_json_quote(code) ++ ",\"store_history\":true}"
+        cli.send_multipart(jup_d2_make_req("sd2", f"nested{n}", "execute_request", request, key))
+        jup_d2_step(k, 3)
+        let (got, packet, _) = cli.recv_multipart(1000)
+        let (valid, reply, _) = jupyter_decode_wire(packet, key)
+        assert(got and valid and jup_obj_get_str(reply.content, "status").1 == "ok", jzmtp_str_from_bytes(reply.content_raw))
+        if n != 4: continue
+        for event in &k.dbg.events:
+            if event.submission_id != k.engine.next_submission_id - 1 or event.call_depth != 2 or event.line != 5: continue
+            var correct_outer = false
+            var correct_inner = false
+            for field in &event.slots:
+                if field.name != "acc": continue
+                if field.depth == 1 and field.scalar_i64 == 13: correct_outer = true
+                if field.depth == 2 and field.scalar_i64 == 6: correct_inner = true
+            if correct_outer and correct_inner: inner = event.event_id
+    assert(inner > 0 and jupyter_dbg_select_event(k.dbg, inner).0)
+    let (resumed_inner, inner_branch, issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(resumed_inner and inner_branch > next_branch, issue)
+    let (checked, check) = session_engine_submit(k.engine, "assert(total == 114)\nassert(bump(2) == 8)\nassert(charges == 1)", false)
+    k.engine = checked
+    assert(check.ok, check.error_message)
+    print(f"PASS TT-011 (-O{opt_level}): distinct nested locals, return through two callers, original leaf and exactly one argument effect")
 
     cli.close()
     ctl.close()

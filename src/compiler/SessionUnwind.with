@@ -1461,23 +1461,32 @@ type SessionResumeFrame {
     reached: bool,
 }
 
+type SessionResumeStack {
+    frames: List[SessionResumeFrame],
+}
+
 var g_sess_resume_frame: i64 = 0
 
+// A positive kind reads a local of the function whose entry just ran.
+// Negative kinds read the *next* frame's parameters before entering it.
+// Use depth as well as dispatch so recursion cannot alias two activations.
 fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
     if g_sess_resume_frame == 0: return 0
     unsafe:
-        let frame = g_sess_resume_frame as *mut SessionResumeFrame
+        let stack = g_sess_resume_frame as *mut SessionResumeStack
+        let depth = if kind < 0: g_sess_dbg_depth else: g_sess_dbg_depth - 1
+        if depth < 0 or depth >= (*stack).frames.len(): return 0
+        let frame = &raw mut (*stack).frames[depth]
         if (*frame).dispatch != dispatch or (*frame).reached: return 0
+        if kind == -10: return (not (*frame).entered) as i64
         if kind == 0:
             if (*frame).entered: return 0
             (*frame).entered = true
             return (*frame).line as i64
-        var index: isize = 0
-        for saved_name in &(*frame).names:
+        for (index, saved_name) in (*frame).names.enumerate():
             if saved_name == name:
-                if kind == 3: return (&raw const (*frame).text[index]) as i64
+                if kind == 3 or kind == -3: return (&raw const (*frame).text[index]) as i64
                 return (*frame).numbers[index]
-            index += 1
     session_orc_panic_ref_cb("missing checkpoint local", "<debugger>", 0)
     0
 
@@ -1639,11 +1648,13 @@ fn session_dbg_local_str_val(idx: i32) -> str:
 fn session_rt_dbg_line_cb(line: i32):
     let d = g_sess_dbg_depth
     if d == 0: g_sess_dbg_caller_line = line
-    if g_sess_resume_frame != 0 and d == 1:
+    if g_sess_resume_frame != 0 and d > 0 and d <= 64:
         unsafe:
-            let frame = g_sess_resume_frame as *mut SessionResumeFrame
-            if (*frame).entered and (*frame).dispatch == g_sess_dbg_stack_fns[0] and (*frame).line == line:
-                (*frame).reached = true
+            let stack = g_sess_resume_frame as *mut SessionResumeStack
+            if d <= (*stack).frames.len():
+                let frame = &raw mut (*stack).frames[d - 1]
+                if (*frame).entered and (*frame).dispatch == g_sess_dbg_stack_fns[d - 1] and (*frame).line == line:
+                    (*frame).reached = true
     if d > 0 and d <= 64:
         g_sess_dbg_stack_lines[d - 1] = line
     if g_sess_dbg_poll_fn != 0:
