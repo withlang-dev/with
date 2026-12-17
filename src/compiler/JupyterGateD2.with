@@ -266,7 +266,8 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     k = jup_d2_step(k, 3)
     let (_op, _fp, _) = ctl.recv_multipart(1000)
 
-    // Seed a live variable, a moved variable, and an optimized-out variable in a recorded stop
+    // Adapter fixtures check the rendering of each state independently.
+    // The execution tests below check captured state and native locations.
     let _svar = cli.send_multipart(jup_d2_make_req("sd2", "m_v1", "execute_request", "{\"code\":\"var loop_i: i64 = 0\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     k = jup_d2_step(k, 4)
     let (_ov1, _fv1, _) = cli.recv_multipart(1000)
@@ -623,6 +624,80 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL DBG-007 (-O{opt_level}): different caller unit, {result_cross}, {init_cross}, {why_cross}")
         return false
     with_println_str(f"DBG-007 (-O{opt_level}): resumed earlier definition into later caller, {result_cross}, {init_cross}")
+
+    // A caller's argument can have an effect. Resume must restore the
+    // callee's parameter without evaluating the argument expression again.
+    let transfer_log = scratch ++ "/continued.txt"
+    let transfer_path = jup_json_quote(transfer_log.replace("\\", "/"))
+    if runtime_write_file(transfer_log, "") != 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL DBG-007: cannot initialize continuation log")
+        return false
+    let record_total = "fn record_total(answer: i64) -> Unit:\n    let previous = fs.read_file(" ++ transfer_path ++ ").unwrap()\n    fs.write_file(" ++ transfer_path ++ ", previous ++ f\"{answer}\\n\").unwrap()\n"
+    let parameterized = "fn choose_stride() -> i64:\n    branch_starts += 1\n    6\n" ++ record_total ++ "fn accumulate(stride: i64) -> i64:\n    var cursor = 0\n    var total = 1\n    while cursor < 4:\n        total = total + stride\n        cursor = cursor + 1\n    record_total(total)\n    total\nbranch_total = accumulate(choose_stride()) + 10\nbranch_total += 3"
+    let first_param = k.dbg.next_event_id
+    let _param_req = cli.send_multipart(jup_d2_make_req("sd2", "e_param", "execute_request", "{\"code\":" ++ jup_json_quote(parameterized) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 2)
+    let (got_param, param_frames, _) = cli.recv_multipart(2000)
+    let (_, param_reply, _) = jupyter_decode_wire(param_frames, key)
+    let (_, param_status) = jup_obj_get_str(param_reply.content, "status")
+    var param_stop: i64 = 0
+    for event in &k.dbg.events:
+        if event.event_id < first_param or event.call_depth != 1 or event.line != 11: continue
+        var wanted = false
+        var has_stride = false
+        for local in &event.slots:
+            if local.name == "cursor" and local.has_scalar and local.scalar_i64 == 2: wanted = true
+            if local.name == "stride" and local.type_str == "i64" and local.has_scalar and local.scalar_i64 == 6: has_stride = true
+        if wanted and has_stride: param_stop = event.event_id
+    let (_, before_param, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    if not got_param or param_status != "ok" or param_stop == 0 or not before_param.contains("branch_total: i64 = 38") or runtime_read_file(transfer_log) != "25\n":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): parameter checkpoint {param_stop}: {before_param}, status={param_status}")
+        return false
+    let (overwritten, overwrite) = session_engine_submit(k.engine, "branch_total = -7", false)
+    k.engine = overwritten
+    var (param_selected, selected_param, _) = jupyter_dbg_select_event(k.dbg, param_stop)
+    let (param_dbg, param_engine, resumed_param, branch_param, param_error) = jupyter_dbg_resume_here(param_selected, k.engine)
+    k.dbg = param_dbg
+    k.engine = param_engine
+    let (_, after_param, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    let (_, starts_param, _) = jupyter_inspect(k.engine, "branch_starts", 5, 0)
+    if not overwrite.ok or not selected_param or not resumed_param or branch_param <= branch_cross or not after_param.contains("branch_total: i64 = 38") or not starts_param.contains("branch_starts: i64 = 4") or runtime_read_file(transfer_log) != "25\n25\n":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): argument continuation {after_param}, {starts_param}, {param_error}")
+        return false
+    with_println_str(f"DBG-007 (-O{opt_level}): restored parameter, {after_param}, {starts_param}")
+
+    // Stop after a real move but before session publication. The catalog
+    // still describes the previous submission during this callback.
+    let (seeded_move, move_seed) = session_engine_submit(k.engine, "let message_to_move = \"unmoved\"", false)
+    k.engine = seeded_move
+    let move_sub = k.engine.next_submission_id
+    let first_move = k.dbg.next_event_id
+    let moving = "let owner_after_move = move message_to_move\nassert(owner_after_move == \"unmoved\")"
+    let _move_req = cli.send_multipart(jup_d2_make_req("sd2", "e_move", "execute_request", "{\"code\":" ++ jup_json_quote(moving) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d2_step(k, 2)
+    let (got_move, move_frames, _) = cli.recv_multipart(2000)
+    let (_, move_reply, _) = jupyter_decode_wire(move_frames, key)
+    let (_, move_status) = jup_obj_get_str(move_reply.content, "status")
+    var move_stop: i64 = 0
+    var saw_before_move = false
+    for event in &k.dbg.events:
+        if event.event_id < first_move or event.submission_id != move_sub or event.call_depth != 0: continue
+        for snap in &event.slots:
+            if snap.name != "message_to_move": continue
+            if event.line == 1 and snap.state == 1 and snap.str_val == "unmoved": saw_before_move = true
+            if event.line == 2 and snap.state == 2 and snap.moved_submission_id == move_sub and snap.moved_line == 1 and snap.str_val.len() == 0: move_stop = event.event_id
+    let (moving_dbg, selected_move, _) = jupyter_dbg_select_event(k.dbg, move_stop)
+    k.dbg = moving_dbg
+    let moved_json = jupyter_dbg_variables_json(k.dbg, k.engine)
+    if not move_seed.ok or not got_move or move_status != "ok" or not saw_before_move or not selected_move or move_stop == 0 or not moved_json.contains(f"<moved at submission #{move_sub}, line 1>"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-006 (-O{opt_level}) dynamic move: before={saw_before_move}, stop={move_stop}, status={move_status}, {moved_json}")
+        return false
+    let (live_after_move, _) = jupyter_dbg_go_live(k.dbg)
+    k.dbg = live_after_move
 
     // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─
     let live_cell = "let bp_a: i64 = 10\nlet bp_b: i64 = 20\nbp_a + bp_b"

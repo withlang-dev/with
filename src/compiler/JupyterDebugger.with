@@ -436,6 +436,17 @@ fn jupyter_dbg_go_live(mut dbg: JupyterDebugger) -> (JupyterDebugger, i64):
     dbg.is_paused = false
     (dbg, dbg.live_event_id)
 
+fn jup_dbg_restore_field(mut frame: SessionResumeFrame, slots: &List[JupSlotSnap], path: &str, ty: &str) -> bool:
+    for sn in slots:
+        if sn.storage_addr != 0 or sn.name != path: continue
+        if sn.state != 1 or sn.type_str != ty or (not sn.has_scalar and ty != "str"): return false
+        if ty == "str" and sn.str_val.len() >= 63: return false
+        frame.names.push(with_str_clone_ref(sn.name))
+        frame.numbers.push(sn.scalar_i64)
+        frame.text.push(with_str_clone_ref(sn.str_val))
+        return true
+    false
+
 fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> (JupyterDebugger, SessionEngine, bool, i64, str):
     // Validate the frame, code identity and return position before changing
     // the live branch. An unavailable checkpoint must stay inert.
@@ -464,26 +475,19 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
         var found = false
         for f in &eng.functions:
             if not f.active or f.dispatch_id != dispatch or f.unit_id != frame_unit: continue
+            for (pi, param) in f.param_names.enumerate():
+                if not jup_dbg_restore_field(frame, snap_slots, param, f.param_types[pi]):
+                    return (dbg, eng, false, 0, "BoundaryError: missing parameter " ++ param)
             for point in &f.resume_points:
                 if point.line == resume_line: found = true
                 if point.local.len() == 0 or point.line >= resume_line: continue
                 for field in &point.fields:
-                    var captured = false
-                    for sn in &snap_slots:
-                        if sn.storage_addr != 0 or sn.name != field.path: continue
-                        if sn.state != 1 or sn.type_str != field.ty or (not sn.has_scalar and sn.type_str != "str"): break
-                        if sn.type_str == "str" and sn.str_val.len() >= 63: break
-                        frame.names.push(with_str_clone_ref(sn.name))
-                        frame.numbers.push(sn.scalar_i64)
-                        frame.text.push(with_str_clone_ref(sn.str_val))
-                        captured = true
-                        break
-                    if not captured:
+                    if not jup_dbg_restore_field(frame, snap_slots, field.path, field.ty):
                         return (dbg, eng, false, 0, "BoundaryError: missing local " ++ field.path)
             exec_src = ""
             for s in &eng.submissions:
                 if s.submission_id == resume_sub and s.unit_id == resume_unit and s.published_revision == resume_ver:
-                    exec_src = sess_resume_caller(s.source, dbg.events[idx].caller_line, f.name)
+                    exec_src = sess_resume_caller(s.source, dbg.events[idx].caller_line, f)
                     break
             break
         if not found or exec_src.len() == 0:

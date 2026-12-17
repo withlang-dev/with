@@ -1852,7 +1852,9 @@ fn sess_resume_kind(ty: &str) -> i32:
     0
 
 fn sess_resume_points(pf: &ParsedTopFn, prefix: &str, impl_sym: &str, slots: &List[SessionSlot], dispatch: i32, work_dir: &str) -> List[SessionResumePoint]:
-    if pf.is_async or pf.param_names.len() != 0 or pf.ret_type.len() == 0: return []
+    if pf.is_async or pf.ret_type.len() == 0: return []
+    for ty in &pf.param_types:
+        if sess_resume_kind(ty) == 0: return []
     let intern = InternPool.init()
     let lexer = Lexer.init(pf.raw_text, 0)
     let tokens = lexer.tokenize()
@@ -1888,7 +1890,7 @@ fn sess_resume_points(pf: &ParsedTopFn, prefix: &str, impl_sym: &str, slots: &Li
             break
     if body == 0 or ast.kind(body) != NodeKind.NK_BLOCK: return []
     let result = List[SessionResumePoint].new()
-    var total: isize = 0
+    var total = pf.param_names.len()
     for point in points:
         if point.local.len() == 0:
             result.push(point)
@@ -1924,22 +1926,25 @@ fn sess_resume_points(pf: &ParsedTopFn, prefix: &str, impl_sym: &str, slots: &Li
         result.push(SessionResumePoint { line: point.line, end_line: point.end_line, kind: point.kind, local: point.local, ty, fields, value_start: point.value_start, value_end: point.value_end, terminal: point.terminal })
     result
 
+fn sess_resume_read(dispatch: i32, path: &str, kind: i32, ty: &str) -> str:
+    let read = f"__with_sess_resume_value({dispatch}, \"{path}\", {kind})"
+    if kind == 3: return "unsafe { *(" ++ read ++ " as *const str) ++ \"\" }"
+    if kind == 2: return "unsafe { " ++ read ++ " != 0 }"
+    "unsafe { " ++ read ++ " as " ++ ty ++ " }"
+
 fn sess_resume_load(point: &SessionResumePoint, dispatch: i32) -> str:
     var record = point.ty ++ " { "
     for (i, field) in point.fields.enumerate():
-        let read = f"__with_sess_resume_value({dispatch}, \"{field.path}\", {field.kind})"
-        let value = if field.kind == 3: "unsafe { *(" ++ read ++ " as *const str) ++ \"\" }"
-            else if field.kind == 2: "unsafe { " ++ read ++ " != 0 }"
-            else: "unsafe { " ++ read ++ " as " ++ field.ty ++ " }"
+        let value = sess_resume_read(dispatch, field.path, field.kind, field.ty)
         if field.name.len() == 0: return value
         if i > 0: record = record ++ ", "
         record = record ++ field.name ++ ": " ++ value
     record ++ " }"
 
-// A direct zero-argument call in the leftmost operand has no already
-// evaluated arguments or surrounding effects to replay. Keep the caller's
-// return expression, assignment and subsequent statements intact.
-fn sess_resume_caller(source: &str, line: i32, name: &str) -> str:
+// The leftmost call has no previously evaluated sibling operands.
+// Pass its recorded parameters. Arguments may have already produced
+// effects and must never execute a second time on return to the caller.
+fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl) -> str:
     let parsed = sess_parse_submission(source)
     if not parsed.ok: return ""
     var found = false
@@ -1963,11 +1968,19 @@ fn sess_resume_caller(source: &str, line: i32, name: &str) -> str:
                 if pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return ""
                 node = pool.get_data1(node) as NodeId
             while pool.kind(node) == NodeKind.NK_BINARY: node = pool.get_data1(node) as NodeId
-            if pool.kind(node) != NodeKind.NK_CALL or pool.get_data2(node) != 0: return ""
+            if pool.kind(node) != NodeKind.NK_CALL: return ""
             let callee = pool.get_data0(node) as NodeId
             if pool.kind(callee) != NodeKind.NK_IDENT: return ""
-            if statement.slice(pool.get_start(callee), pool.get_end(callee)) != name: return ""
+            if statement.slice(pool.get_start(callee), pool.get_end(callee)) != function.name: return ""
+            let args = List[str].new()
+            for (pi, param) in function.param_names.enumerate():
+                let ty = function.param_types[pi]
+                let kind = sess_resume_kind(ty)
+                if kind == 0: return ""
+                args.push(sess_resume_read(function.dispatch_id as i32, param, kind, ty))
+            tail = statement.slice(0, pool.get_end(callee)) ++ "(" ++ args.join(", ") ++ ")" ++ statement.slice(pool.get_end(node), statement.len()) ++ "\n"
             found = true
+            continue
         if found: tail = tail ++ statement ++ "\n"
     tail
 
@@ -2016,7 +2029,7 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                 let pty = ptr.slice(col + 1, ptr.len()).trim()
                 if pty == "i64" or pty == "i32" or pty == "isize":
                     dbg_loc_names.push(with_str_clone_ref(pname))
-                    dbg_loc_kinds.push(1)
+                    dbg_loc_kinds.push(sess_resume_kind(pty))
                     dbg_loc_indents.push(0)
                 else if pty == "bool":
                     dbg_loc_names.push(with_str_clone_ref(pname))
