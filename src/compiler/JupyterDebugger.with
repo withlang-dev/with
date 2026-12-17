@@ -36,7 +36,7 @@ type JupBreakpoint {
 }
 
 // Inert data snapshot of a session-frame local at a recorded event (TT-013, DBG-006).
-// state: 0=uninit, 1=live, 2=moved, 3=dropped, 4=optimized_out, 5=inaccessible
+// state: 0=uninit, 1=live, 2=moved, 3=dropped, 4=optimized_out, 5=inaccessible, 6=view ended
 type JupSlotSnap {
     name: str,
     type_str: str,
@@ -217,9 +217,16 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
     let snaps = List[JupSlotSnap].new()
     for slot in &eng.slots:
         if not slot.active: continue
+        // The catalog is published at cell exit. Inside a live callback
+        // the executing frame already owns the move and drop transitions.
+        let runtime_state = session_rt_slot_get_state_cb(slot.slot_id)
+        let moving = runtime_state == SESS_SLOT_MOVED and slot.state != SESS_SLOT_MOVED
+        var state = if runtime_state == SESS_SLOT_VIEW_ENDED: 6 else: runtime_state
+        if state == SESS_SLOT_LIVE and (slot.storage_addr == 0 or slot.storage_addr != g_sess_slot_addrs[slot.slot_id]): state = 5
         var has_sc = false
         var sc_val: i64 = 0
-        if slot.state == 1 and slot.storage_addr != 0:
+        var text = ""
+        if state == SESS_SLOT_LIVE:
             let ty = slot.type_str.trim()
             if ty == "bool":
                 has_sc = true
@@ -230,17 +237,19 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
             else if ty == "i32":
                 has_sc = true
                 sc_val = (unsafe { *(slot.storage_addr as *const i32) }) as i64
+            else if ty == "str":
+                text = unsafe { with_str_clone_ref(*(slot.storage_addr as *const str)) }
         snaps.push(JupSlotSnap {
             name: with_str_clone_ref(slot.name),
             type_str: with_str_clone_ref(slot.type_str),
-            state: slot.state,
+            state,
             generation: slot.generation,
             has_scalar: has_sc,
             scalar_i64: sc_val,
-            str_val: "",
+            str_val: text,
             origin_submission_id: slot.origin_submission_id,
-            moved_submission_id: slot.moved_submission_id,
-            moved_line: slot.moved_line,
+            moved_submission_id: if moving: eng.next_submission_id - 1 else: slot.moved_submission_id,
+            moved_line: if moving: g_sess_slot_lines[slot.slot_id] else: slot.moved_line,
             storage_addr: slot.storage_addr,
         })
     // DBG-006 / DBG-007: include active in-function scalar/bool/str/opaque locals from current frame
@@ -499,9 +508,15 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
         let current = sess_find_active_slot(eng.slots, sn.name)
         if current < 0 or eng.slots[current].generation != sn.generation or eng.slots[current].storage_addr != sn.storage_addr:
             return (dbg, eng, false, 0, "ExpiredCheckpoint: unavailable slot generation for " ++ sn.name)
+        let id = eng.slots[current].slot_id
+        if session_rt_slot_get_state_cb(id) != sn.state or g_sess_slot_addrs[id] != sn.storage_addr:
+            return (dbg, eng, false, 0, "BoundaryError: ownership changed for " ++ sn.name)
 
-    // Restore scalar slot state into live SessionEngine storage (inert restore: zero user code!)
+    // Restore only validated live storage. Replacing owned text must
+    // neither execute user code nor claim a new publishing unit.
     for sn in &snap_slots:
+        if sn.storage_addr != 0 and sn.state == SESS_SLOT_LIVE and sn.type_str == "str":
+            session_rt_replace_text(sn.storage_addr, sn.str_val)
         if sn.has_scalar and sn.storage_addr != 0:
             let ty = sn.type_str.trim()
             if ty == "bool":
@@ -548,6 +563,7 @@ fn jup_dbg_snap_value_str(sn: &JupSlotSnap) -> str:
     if sn.state == 3: return "<dropped>"
     if sn.state == 4: return "<optimized out>"
     if sn.state == 5: return "<inaccessible>"
+    if sn.state == 6: return "<view ended>"
     if sn.has_scalar:
         if sn.type_str.trim() == "bool": return if sn.scalar_i64 != 0: "true" else: "false"
         return f"{sn.scalar_i64}"

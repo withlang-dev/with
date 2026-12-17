@@ -3267,13 +3267,21 @@ fn session_rt_reset_tables():
 fn session_rt_drop_text(address: i64):
     with_str_free(address as *mut u8)
 
-fn session_rt_store_text(id: i64, value: &str):
+fn session_rt_replace_text(address: i64, value: &str):
     let text = with_str_clone_ref(value)
-    let release: extern "C" fn(i64) -> Unit = session_rt_drop_text
-    let address = session_rt_alloc_slot_storage(id, sizeof[str](), alignof[str](), release as i64)
-    if g_sess_slot_states[id] == SESS_SLOT_LIVE: session_rt_drop_text(address)
+    session_rt_drop_text(address)
     unsafe:
         *(address as *mut str) = text
+
+fn session_rt_store_text(id: i64, value: &str):
+    let release: extern "C" fn(i64) -> Unit = session_rt_drop_text
+    let address = session_rt_alloc_slot_storage(id, sizeof[str](), alignof[str](), release as i64)
+    if g_sess_slot_states[id] == SESS_SLOT_LIVE:
+        session_rt_replace_text(address, value)
+    else:
+        let text = with_str_clone_ref(value)
+        unsafe:
+            *(address as *mut str) = text
     session_rt_slot_set_state_cb(id, SESS_SLOT_LIVE, 0)
 
 fn session_rt_release_slot(id: i64):

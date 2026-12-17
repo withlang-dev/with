@@ -43,6 +43,10 @@ fn jup_d2_native_frame(eng: &SessionEngine) -> bool:
         with_eprint(f"JIT-010: no usable native location for loop locals and frame at the same checkpoint in {base}.o")
         return false
     let without_i = records.replace(if coff: "VarName: i" else: "DW_AT_name\t(\"i\")", "")
+    if not jup_loop_frame_available(source, records, coff, true) or jup_loop_frame_available(source, without_i, coff, true):
+        with_eprint(f"DBG-006: expected a bounded native location gap for i while acc and tag are live in {base}.o")
+        return false
+    with_println_str(f"DBG-006: native i location gap at a loop checkpoint in {base}.o, recorded values checked separately")
     if jup_loop_frame_available(source, without_i, coff) or jup_loop_frame_available(source, ".debug_info .debug_line .debug$S", coff):
         with_eprint("JIT-010: missing loop variable accepted")
         return false
