@@ -2121,7 +2121,6 @@ fn session_check_object_imports(manifest: &str, root: &str, target: &str) -> str
 var g_sess_inproc_compile_count: i64 = 0
 var g_sess_last_compile_ms: i64 = 0
 var g_sess_last_exec_ms: i64 = 0
-var g_sess_last_obj_has_debug: bool = false
 
 // Helper that compiles IN-PROCESS via Compilation.init(), materializes in ORC,
 // binds new dispatch_ids BEFORE executing main(), and keeps the OrcUnit live!
@@ -2292,9 +2291,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             let ldiag = runtime_read_file(lld_err)
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"JIT-005 embedded lld failed linking native deps (rc={lrc}): " ++ ldiag }
         dep_lib_to_load = dep_lib
-    // JIT-010: verify target-native debug metadata (DWARF 5 on Mach-O/ELF, CodeView on COFF)
-    g_sess_last_obj_has_debug = obj_str.contains("__debug_line") or obj_str.contains("__debug_info") or obj_str.contains(".debug_line") or obj_str.contains(".debug_info") or obj_str.contains(".debug$S")
-
     let cell_exports = List[str].new()
     cell_exports.push(with_str_clone_ref(main_sym))
 
