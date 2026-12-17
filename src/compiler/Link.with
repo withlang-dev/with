@@ -42,6 +42,29 @@ fn link_stage_plan_fail() -> LinkStagePlan:
 fn link_stage_plan_for_command(command: LinkStageCommand) -> LinkStagePlan:
     LinkStagePlan { ok: true, command }
 
+// Windows has no process-image replacement. Relink the exact native
+// test object and runtime as a separate PE image for the
+// agreement worker. The executable stays available for direct reruns.
+fn link_stage_windows_pid_image(native: &LinkStageCommand) -> bool:
+    let args = ["/dll", "/entry:DllMainCRTStartup", "/noimplib", "/export:main", "/export:with_runtime_hosted_utf8_args"]
+    var have_output = false
+    for arg in &native.args:
+        if arg == "/entry:mainCRTStartup": continue
+        if arg.ends_with("/crt2.o") or arg.ends_with("\\crt2.o"):
+            args.push(link_stage_dirname(arg) ++ "/dllcrt2.o")
+            continue
+        if arg.starts_with("/pdb:") or arg.starts_with("/pdbaltpath:") or arg == "/debug": continue
+        if arg.starts_with("/out:"):
+            args.push(arg ++ ".native.dll")
+            have_output = true
+        else:
+            args.push(arg ++ "")
+    if not have_output: return false
+    let env = List[LinkStageEnvVar].new()
+    for pair in &native.env: env.push(LinkStageEnvVar { name: pair.name ++ "", value: pair.value ++ "" })
+    let command = LinkStageCommand { linker: native.linker ++ "", args, cwd: native.cwd ++ "", env, inputs: [], outputs: [], cleanup_files: [] }
+    command.run() == 0
+
 fn link_stage_result_for_command(command: LinkStageCommand) -> LinkStageResult:
     let rc = command.run()
     link_stage_cleanup_files(command.cleanup_files)

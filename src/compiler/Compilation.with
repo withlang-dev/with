@@ -373,6 +373,7 @@ type Compilation {
     compiler_hook_emitted_source: str,
     last_link_command_available: i32,
     last_link_command: LinkStageCommand,
+    test_pid_image: bool,
     last_link_rc: i32,
     // D38: `--link-object` paths for this build's link (see build_binary_to_path).
     // #1816: the entry source is statements by construction (a CLI
@@ -432,6 +433,7 @@ fn Compilation.init -> Compilation:
         compiler_hook_emitted_source: "",
         last_link_command_available: 0,
         last_link_command: link_stage_empty_command(),
+        test_pid_image: false,
         last_link_rc: 0,
         statements_entry: false,
         session_entry: false,
@@ -1478,6 +1480,12 @@ impl Compilation:
         if not plan.ok:
             return ""
         let bin_path = plan.bin_path
+        // An AOT unit can reach process identity through a prelinked
+        // module. Only the guest's closed manifest decides if it needs
+        // the sibling image. Prepare it while all link inputs are live.
+        if test_pid_image and not link_stage_windows_pid_image(plan.command):
+            with_eprint("error: cannot link the native test entry for PID agreement")
+            return ""
         var link_result = compilation_execute_binary_link_plan(config.debug_info, plan)
         last_link_command_available = 1
         last_link_command = move link_result.command
