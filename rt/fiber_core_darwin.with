@@ -632,18 +632,28 @@ fn fiber_guard_hit(f: i64, fault_addr: i64) -> bool:
         return false
     fault_addr >= stack as i64 - guard_page_size() and fault_addr < stack as i64
 
+extern fn with_session_fault_fd() -> i32
+
 pub fn with_fiber_stack_overflow_handler(sig: i32, info: *const u8, ucontext: *mut u8) -> Unit:
     let fault_addr = rt_fiber_fault_addr(info)
     let worker = current_worker_index()
     let coro = worker_current_coros[worker]
     if fiber_guard_hit(coro, fault_addr):
         rt_libc_write(2, "fatal: fiber stack overflow (pulled generator)\n" as *const u8, 47)
+        let fd = with_session_fault_fd()
+        if fd >= 0:
+            let event: u8 = 'G'
+            rt_libc_write(fd, &raw const event, 1)
         rt_libc_exit(134)
     let current = worker_current_fibers[worker]
     if fiber_guard_hit(current, fault_addr):
         rt_libc_write(2, "fatal: fiber stack overflow (fiber #" as *const u8, 36)
         fiber_write_i32(2, fiber_id(current))
         rt_libc_write(2, ")\n" as *const u8, 2)
+        let fd = with_session_fault_fd()
+        if fd >= 0:
+            let event: u8 = 'F'
+            rt_libc_write(fd, &raw const event, 1)
         rt_libc_exit(134)
 
     rt_fiber_reset_signal_handler(sig)

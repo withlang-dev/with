@@ -21,6 +21,20 @@ extern fn rt_unwind_set_ip(ctx: *mut u8, ip: u64)
 // converges on the unified panic-entry guard before rendering or allocation.
 var g_session_panic_hook: i64 = 0
 var g_session_active_root_cookie: u64 = 0
+
+// Only a supervised, standalone ORC case arms this descriptor. The
+// alternate-stack handler writes a single byte after checking the fault
+// address against the current fiber's guard. No allocation or unwinding.
+var g_session_fault_fd: i32 = -1
+
+pub fn with_session_set_fault_fd(fd: i32) -> i32:
+    let prev = g_session_fault_fd
+    g_session_fault_fd = fd
+    prev
+
+pub fn with_session_fault_fd() -> i32:
+    g_session_fault_fd
+
 var g_session_checkpoint_hook: i64 = 0
 var g_session_suspending_end_hook: i64 = 0
 var g_session_suspending_reenter_hook: i64 = 0
