@@ -1,0 +1,6 @@
+//! expect-check-fail: undefined variable
+
+type Reading { stamp: i64, count: i64 }
+
+fn main:
+    print(Reading { stamp: unknown, count: 42 }.count)

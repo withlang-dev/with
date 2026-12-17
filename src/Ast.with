@@ -1656,8 +1656,7 @@ impl AstPool:
     // #682-inc3: returns true if any AST node from `start_node` onward or any
     // declaration from `start_decl` onward requires comptime_transform_module.
     // Covers NK_COMPTIME, NK_COMPUTED_FIELD_ACCESS, derives, `error` types,
-    // static type reflection calls (ct_try_fold_type_call), and direct struct
-    // literal field projection (ct_struct_lit_field_value).
+    // and static type reflection calls (ct_try_fold_type_call).
     fn has_comptime_work_from(start_node: i32, start_decl: i32, intern: &InternPool) -> bool:
         let s_name = intern.lookup_symbol("name") as i32
         let s_size = intern.lookup_symbol("size") as i32
@@ -1673,10 +1672,6 @@ impl AstPool:
             let k = kind(nid)
             if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_COMPUTED_FIELD_ACCESS:
                 return true
-            if k == NodeKind.NK_FIELD_ACCESS:
-                let base = get_data0(nid)
-                if base > 0 and base < node_count() and kind(base as NodeId) == NodeKind.NK_STRUCT_LIT:
-                    return true
             if k == NodeKind.NK_CALL:
                 let callee = get_data0(nid)
                 if callee > 0 and callee < node_count() and kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
