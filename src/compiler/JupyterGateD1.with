@@ -4,6 +4,7 @@
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
+use compiler.JupyterDebugger.{jupyter_dbg_snapshot_slots, jup_dbg_snap_value_str}
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.g_session_compiler_size
@@ -246,6 +247,24 @@ fn jup_gate_frame_text(self_exe: &str):
     let (next, first) = session_engine_submit(eng, code, true)
     eng = next
     assert(first.ok, first.error_message)
+    let revision = eng.revision
+    let serial = eng.next_submission_id
+    let (found, plain, html) = jupyter_inspect(eng, "label", 2, 1)
+    assert(found and plain.contains("<&>😺") and html.contains("&lt;&amp;&gt;😺"))
+    assert(plain.len() <= 4096 and html.len() <= 4096)
+    assert(plain.contains("(truncated)") and html.ends_with("(truncated)</pre>"))
+    assert(jupyter_inspect(eng, "short", 2, 0).1.contains("\"δ猫&<>\""))
+    assert(jupyter_inspect(eng, "yes", 2, 0).1.contains("bool = false"))
+    assert(jupyter_inspect(eng, "value", 2, 0).1.contains("u8 = 200"))
+    let snaps = jupyter_dbg_snapshot_slots(eng)
+    var seen = false
+    for snap in &snaps:
+        if snap.name != "label": continue
+        let shown = jup_dbg_snap_value_str(snap)
+        assert(shown.len() <= 4096 and shown.contains("(truncated)") and snap.str_val == text)
+        seen = true
+    assert(seen and eng.revision == revision and eng.next_submission_id == serial)
+    print("PASS DSP-003: bounded Unicode and HTML, scalar widths and complete saved text")
     let (read, again) = session_engine_submit(eng, "print(label)\nprint(short)", true)
     eng = read
     assert(again.ok and again.output == text ++ "\nδ猫&<>\n", again.error_message)

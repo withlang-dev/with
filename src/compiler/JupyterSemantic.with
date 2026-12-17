@@ -9,6 +9,7 @@ use compiler.SessionUnwind.{SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNT
 use compiler.JupyterZmtp.*
 use compiler.Runtime
 use std.collections
+use std.json.json_quote
 use Lexer
 use Parser
 use Token
@@ -442,34 +443,96 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
 
     (matches, jup_byte_to_cp(code, byte_start), jup_byte_to_cp(code, byte_end))
 
+// Inspection is bounded separately from frame recording. A continuation
+// must retain all its data, even when only a prefix fits in the UI.
+fn jup_bound_preview(value: &str, budget: isize = 4096) -> str:
+    if value.len() <= budget: return with_str_clone_ref(value)
+    let mark = "... (truncated)"
+    var end = budget - mark.len()
+    if end <= 0: return mark
+    while end > 0 and (value.byte_at(end) & 192) == 128: end -= 1
+    value.slice(0, end) ++ mark
+
+fn jup_preview_text(value: &str) -> str:
+    jup_bound_preview(json_quote(jup_bound_preview(value)))
+
+fn jup_inspection_result(value: &str) -> (bool, str, str):
+    // Keep both representations complete. Shorten the raw source before
+    // escaping so the HTML cannot end in the middle of an entity.
+    let plain = jup_bound_preview(value)
+    let rendered = jup_html_escape(plain)
+    let budget: isize = 4096 - "<pre></pre>".len()
+    if rendered.len() <= budget: return (true, plain, "<pre>" ++ rendered ++ "</pre>")
+    let mark = "... (truncated)"
+    var end: isize = 0
+    var remaining = budget - mark.len()
+    while end < plain.len():
+        let lead = plain.byte_at(end)
+        let step = jup_utf8_seq_len(lead)
+        let width = if lead == 38 or lead == 39: 5 else if lead == 60 or lead == 62: 4 else if lead == 34: 6 else: step
+        if remaining < width: break
+        end += step
+        remaining -= width
+    (true, plain, "<pre>" ++ jup_html_escape(plain.slice(0, end)) ++ mark ++ "</pre>")
+
 fn jup_slot_state_label(slot: &SessionSlot) -> str:
     if slot.state == 0: return "uninitialized"
     if slot.state == 1: return "live"
     if slot.state == 2: return f"moved (submission #{slot.moved_submission_id}, line {slot.moved_line})"
     if slot.state == 3: return "dropped"
+    if slot.state == 4: return "view ended"
     "inaccessible"
 
+fn jup_scalar_preview(ty: &str, address: i64, size: i64) -> str:
+    if ty.starts_with("*"): return f"<opaque pointer {ty}>"
+    if address == 0: return "<inaccessible>"
+    if ty == "str" and size == sizeof[str]():
+        return unsafe { jup_preview_text(*(address as *const str)) }
+    if ty == "bool" and size == sizeof[bool]():
+        let value = unsafe { *(address as *const u8) }
+        return if value != 0: "true" else: "false"
+    if ty == "i8" and size == sizeof[i8]():
+        let value = unsafe { *(address as *const i8) }
+        return f"{value}"
+    if ty == "i16" and size == sizeof[i16]():
+        let value = unsafe { *(address as *const i16) }
+        return f"{value}"
+    if ty == "i32" and size == sizeof[i32]():
+        let value = unsafe { *(address as *const i32) }
+        return f"{value}"
+    if ty == "i64" and size == sizeof[i64]():
+        let value = unsafe { *(address as *const i64) }
+        return f"{value}"
+    if ty == "isize" and size == sizeof[isize]():
+        let value = unsafe { *(address as *const isize) }
+        return f"{value}"
+    if ty == "u8" and size == sizeof[u8]():
+        let value = unsafe { *(address as *const u8) }
+        return f"{value}"
+    if ty == "u16" and size == sizeof[u16]():
+        let value = unsafe { *(address as *const u16) }
+        return f"{value}"
+    if ty == "u32" and size == sizeof[u32]():
+        let value = unsafe { *(address as *const u32) }
+        return f"{value}"
+    if ty == "u64" and size == sizeof[u64]():
+        let value = unsafe { *(address as *const u64) }
+        return f"{value}"
+    if ty == "usize" and size == sizeof[usize]():
+        let value = unsafe { *(address as *const usize) }
+        return f"{value}"
+    if ty == "f32" and size == sizeof[f32]():
+        let value = unsafe { *(address as *const f32) }
+        return f"{value}"
+    if ty == "f64" and size == sizeof[f64]():
+        let value = unsafe { *(address as *const f64) }
+        return f"{value}"
+    f"<{ty} at {address}>"
+
 fn jup_read_slot_scalar_preview(slot: &SessionSlot) -> str:
-    // DSP-003: closed compiler-provided read-only formatter.
-    // Reads ONLY initialized copy scalars by compiler layout; NEVER calls user code.
     if slot.state != 1 or slot.storage_addr == 0:
         return "<" ++ jup_slot_state_label(slot) ++ ">"
-    let ty = slot.type_str.trim()
-    if ty == "i64" or ty == "isize":
-        let v = unsafe { *(slot.storage_addr as *const i64) }
-        return f"{v}"
-    if ty == "i32":
-        let v = unsafe { *(slot.storage_addr as *const i32) }
-        return f"{v}"
-    if ty == "bool":
-        let v = unsafe { *(slot.storage_addr as *const i64) }
-        return if v != 0: "true" else: "false"
-    if ty == "f64":
-        let v = unsafe { *(slot.storage_addr as *const f64) }
-        return f"{v}"
-    if ty.starts_with("*"):
-        return f"<opaque pointer {ty}>"
-    f"<{ty} at 0x{slot.storage_addr}>"
+    jup_scalar_preview(slot.type_str.trim(), slot.storage_addr, slot.byte_size)
 
 fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail_level: i32) -> (bool, str, str):
     let byte_pos = jup_cp_to_byte(code, cursor_pos_cp)
@@ -491,28 +554,21 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
             var plain = f"{mut_kw} {slot.name}: {slot.type_str} = {preview}\nstate: {st_label}\ngeneration: {slot.generation}\norigin: submission #{slot.origin_submission_id}"
             if detail_level > 0:
                 plain = plain ++ f" (exec_count={slot.origin_exec_count}, line={slot.origin_line})"
-            if plain.len() > 4096:
-                plain = plain.slice(0, 4080) ++ "\n... (truncated)"
-            let html = "<pre>" ++ jup_html_escape(plain) ++ "</pre>"
-            return (true, plain, html)
+            return jup_inspection_result(plain)
 
     // 2. Check session functions
     for f in &eng.functions:
         if f.active and f.name == ident:
             let stale_tag = if f.stale: " [stale]" else: ""
             let plain = f"fn {f.name}({f.params_sig}) -> {f.ret_type}{stale_tag}\nversion: {f.version}\nsubmission: #{f.submission_id}"
-            let html = "<pre>" ++ jup_html_escape(plain) ++ "</pre>"
-            return (true, plain, html)
+            return jup_inspection_result(plain)
 
     // 3. Check session types
     for t in &eng.types:
         if t.active and t.name == ident:
-            var src_preview = with_str_clone_ref(t.source)
-            if src_preview.len() > 3800:
-                src_preview = src_preview.slice(0, 3800) ++ "\n... (truncated)"
+            let src_preview = jup_bound_preview(t.source)
             let plain = f"{t.kind} {t.name} (v{t.version}, submission #{t.submission_id})\n{src_preview}"
-            let html = "<pre>" ++ jup_html_escape(plain) ++ "</pre>"
-            return (true, plain, html)
+            return jup_inspection_result(plain)
 
     (false, "", "")
 

@@ -860,9 +860,9 @@ fn jup_dbg_snap_value_str(sn: &JupSlotSnap) -> str:
         if sn.type_str.trim() == "bool": return if sn.scalar_i64 != 0: "true" else: "false"
         return f"{sn.scalar_i64}"
     if sn.type_str.trim() == "str":
-        return "\"" ++ sn.str_val ++ "\""
+        return jup_preview_text(sn.str_val)
     if sn.str_val.len() > 0:
-        return with_str_clone_ref(sn.str_val)
+        return jup_bound_preview(sn.str_val)
     f"<{sn.type_str} (opaque)>"
 
 fn jupyter_dbg_variables_json(dbg: &JupyterDebugger, eng: &SessionEngine, depth: i32 = -1) -> str:
