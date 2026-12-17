@@ -439,7 +439,7 @@ fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
                 assert(g_session_debug_engine != 0, "missing active session at debugger checkpoint")
                 let live = g_session_debug_engine as *const SessionEngine
                 let snaps = jupyter_dbg_snapshot_slots(*live)
-                jupyter_dbg_record_event((*kptr).dbg, (*live).next_submission_id, 0, (*live).revision, path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
+                jupyter_dbg_record_event((*kptr).dbg, (*live).next_submission_id - 1, 0, (*live).revision, path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
     else:
         g_jup_dbg_last_tick = line_or_tick
     let step_hit = is_stmt_line and (g_jup_dbg_step_mode == 1 or ((g_jup_dbg_step_mode == 2 or g_jup_dbg_step_mode == 3) and g_sess_dbg_depth <= g_jup_dbg_step_target_depth))
@@ -765,8 +765,10 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if k.engine.state == SESSION_STATE_POISONED:
                         k.poisoned = true
                         k.running = false
-                    if cok and cmd.name == "%reset": k.history = jup_empty_history()
-                    if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim)
+                    if cok and cmd.name == "%reset":
+                        k.history = jup_empty_history()
+                        jupyter_dbg_reset(k.dbg)
+                    else if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim)
                     if cok:
                         if not silent and cplain.len() > 0:
                             var command_batch = jup_output_batch(k.jlim)
@@ -839,7 +841,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     jup_pub_status(k, parent_str, "idle")
                     return handled
                 let first_event = k.dbg.next_event_id
-                var (eng2, res) = session_engine_submit(k.engine, code, store_history)
+                var (eng2, res) = session_submit_cell(k.engine, code, store_history, k.dbg.is_started)
                 session_set_dbg_poll_hook(0, 0)
                 k.engine = eng2
                 if store_history:
@@ -847,17 +849,26 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         else if res.exec_result.starts_with("\x1eMIME:"): jupyter_mime_plain_text(res.exec_result.slice(6, res.exec_result.len()))
                         else: res.exec_result
                     k.history.append(res.exec_count, code, answer, k.jlim)
-                if res.ok:
-                    let unit_id = k.engine.last_unit_id
+                if k.engine.state != SESSION_STATE_POISONED:
+                    let unit_id = if res.ok or res.caught_unwind: k.engine.last_unit_id else: 0
+                    let outcome = if res.ok: "completed" else: res.error_kind ++ ": " ++ res.error_message
                     var mpath = jupyter_dbg_register_submission(k.dbg, res.submission_id, res.exec_count, unit_id, k.engine.revision, code)
                     if mpath.len() == 0:
-                        res.ok = false
-                        res.error_kind = "KernelError"
-                        res.error_message = "cell executed but could not save private source mirror"
+                        if res.ok:
+                            res.ok = false
+                            res.error_kind = "KernelError"
+                            res.error_message = "cell executed but could not save private source mirror"
+                        else:
+                            res.error_message ++= "\ncould not save private source mirror"
                         mpath = with_str_clone_ref(g_jup_dbg_active_path)
                     jup_dbg_finish_submission(k.dbg, first_event, res.submission_id, unit_id, k.engine.revision, mpath)
                     let snaps = jupyter_dbg_snapshot_slots(k.engine)
-                    jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, code.trim(), 0, "", snaps)
+                    jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, code.trim(), 0, outcome, snaps)
+                    let expired = session_trim_recording(k.engine, k.dbg.source_refs)
+                    if expired.len() > 0:
+                        res.ok = false
+                        res.error_kind = SESS_ERR_POISONED
+                        res.error_message = expired
                     jup_dbg_sync_sources(k.dbg, k.engine)
 
                 var uexpr_json = "{}"

@@ -7336,8 +7336,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             if reset.1.len() > 0:
                 with_eprint(reset.1)
                 continue
-            jupyter_dbg_close(dbg)
-            dbg = jupyter_dbg_new(eng.session_id, 1024)
+            jupyter_dbg_reset(dbg)
             with_write("session reset\n")
             continue
         if trimmed.starts_with(":"):
@@ -7407,6 +7406,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             let (eng_c, ok_c, pl_c, _ek_c, em_c) = jupyter_exec_command(eng, cmd)
             eng = eng_c
             if ok_c:
+                if cmd.name == "%reset": jupyter_dbg_reset(dbg)
                 if pl_c.len() > 0:
                     with_write(pl_c)
                     if not pl_c.ends_with("\n"): with_write("\n")

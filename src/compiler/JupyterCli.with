@@ -482,6 +482,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
             let (eng_c, ok_c, pl_c, _ek_c, em_c) = jupyter_exec_command(eng, cmd)
             eng = eng_c
             if ok_c:
+                if cmd.name == "%reset": jupyter_dbg_reset(dbg)
                 if pl_c.len() > 0: print(pl_c)
             else:
                 if em_c.len() > 0: with_eprint(em_c)

@@ -722,10 +722,47 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL #4017 (-O{opt_level}): live statement breakpoint park/step failed (oex={oex}, st={ex_st}, dap_ok={g_d2_live_dap_ok})")
         return false
 
+    // Drive replacement, eviction, a rejected candidate and reset via
+    // the real Shell handler while the Control debugger is attached.
+    assert(k.dbg.is_started)
+    var first_unit: i64 = 0
+    var first_sub: i64 = 0
+    let cases = ["%reset", "fn historical(n: i64) -> i64: n + 1\nhistorical(2)",
+        "fn historical(n: i64) -> i64: n * 10\nhistorical(2)",
+        "let never_committed: i64 = false", "historical(7)", "%reset"]
+    for (n, cell) in cases.enumerate():
+        if n == 4: k.dbg.max_recording_events = 2
+        let request = "{\"code\":" ++ jup_json_quote(cell) ++ ",\"store_history\":true}"
+        cli.send_multipart(jup_d2_make_req("sd2", f"retain{n}", "execute_request", request, key))
+        jup_d2_step(k, 3)
+        let (got_history, packet, _) = cli.recv_multipart(1000)
+        let (valid, reply, _) = jupyter_decode_wire(packet, key)
+        let history_status = if n == 3: "error" else: "ok"
+        assert(got_history and valid and jup_obj_get_str(reply.content, "status").1 == history_status, jzmtp_str_from_bytes(reply.content_raw))
+        if n == 0 or n == 5:
+            assert(k.engine.orc.units.len() == 0 and k.engine.recording_pins.len() == 0)
+            assert(k.dbg.events.len() == 0 and k.dbg.sources.len() == 0 and k.dbg.selected_event_id == 0)
+            assert(k.dbg.recording_bytes == 0 and k.history.entries.len() == 0)
+        else if n == 1:
+            first_unit = k.engine.last_unit_id
+            first_sub = k.engine.next_submission_id - 1
+        else if n == 2:
+            var pinned = false
+            for unit in &k.engine.orc.units:
+                if unit.unit_id == first_unit and unit.pin_reasons.contains(f"recording:{first_sub}"): pinned = true
+            assert(pinned and first_unit != k.engine.last_unit_id and k.engine.orc.units.len() >= 2)
+        else if n == 3:
+            assert(jupyter_dbg_timeline_text(k.dbg).contains("CompileError"))
+        else:
+            for unit in &k.engine.orc.units: assert(unit.unit_id != first_unit)
+            assert(not jupyter_dbg_resolve_unit(k.dbg, first_unit).0)
+    print(f"PASS TT-002, TT-003, OWN-006 (-O{opt_level}): debugger code pins, rejection, eviction and reset")
+
     cli.close()
     ctl.close()
     sub_io.close()
-    let _disp = jupyter_kernel_close(k)
+    let closed = jupyter_kernel_close(k)
+    assert(closed.len() == 0, closed)
     let _rm = runtime_remove_tree(scratch)
     print(f"PASS GATE-D-3/D-4/D-5 (-O{opt_level}): immutable source maps, Control DAP, truthful variables, stepBack, reverseContinue, Resume Here (2 writes), compiler-emitted loop checkpoints (hits={g_d2_loop_hits}), and expiration/boundary diagnostics verified")
     true

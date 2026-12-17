@@ -169,6 +169,32 @@ fn jupyter_dbg_close(mut dbg: JupyterDebugger):
     dbg.is_started = false
     dbg.is_paused = false
 
+// Only called after the engine has accepted a reset. Keep the connection,
+// monotonically increasing ids and configured limits, never stale stops.
+fn jupyter_dbg_reset(mut dbg: JupyterDebugger):
+    for source in &dbg.sources:
+        if runtime_remove_file(source.mirror_path) != 0: with_eprint("cannot remove source " ++ source.mirror_path)
+    for dump in &dbg.dumped_paths:
+        if runtime_remove_file(dump) != 0: with_eprint("cannot remove dump " ++ dump)
+    dbg.sources = []
+    dbg.dumped_paths = []
+    dbg.dumped_hashes = []
+    dbg.dumped_sizes = []
+    dbg.dumped_bytes = 0
+    dbg.breakpoints = []
+    dbg.source_refs = [:]
+    dbg.events.clear()
+    dbg.recording_bytes = 0
+    dbg.recording_boundary = ""
+    dbg.live_event_id = 0
+    dbg.selected_event_id = 0
+    dbg.evicted_before_event_id = dbg.next_event_id - 1
+    dbg.mode = "Live"
+    dbg.is_paused = false
+    dbg.active_branch_id = dbg.next_branch_id
+    dbg.next_branch_id += 1
+    dbg.branch_result = ""
+
 // ── Immutable Source Map Registration & Lookup (TT-030, DBG-003, GATE-D-3) ──
 
 fn jupyter_dbg_register_submission(mut dbg: JupyterDebugger, submission_id: i64, exec_count: i64, unit_id: i64, code_version: i64, source: &str) -> str:
@@ -720,11 +746,12 @@ fn jupyter_dbg_timeline_text(dbg: &JupyterDebugger) -> str:
     for e in &dbg.events:
         let mark = if e.event_id == dbg.selected_event_id: "*" else: " "
         let bp = if e.is_bp_hit: " [BP]" else: ""
-        out = out ++ f"{mark} #{e.event_id} (parent=#{e.parent_event_id}, branch={e.branch_id}, sub=#{e.submission_id}, line={e.line}){bp}: {e.stmt_text}\n"
+        let outcome = if e.effect_summary.len() > 0: " [" ++ e.effect_summary ++ "]" else: ""
+        out = out ++ f"{mark} #{e.event_id} (parent=#{e.parent_event_id}, branch={e.branch_id}, sub=#{e.submission_id}, line={e.line}){bp}{outcome}: {e.stmt_text}\n"
     out
 
 // ── Jupyter Control-Channel DAP Request Handler (DBG-002, DEC-13, GATE-D-4) ──
-// Returns (dbg, eng, reply_content_json, optional_iopub_event_json)
+// Returns (reply_content_json, optional_iopub_event_json)
 
 fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, content: &JupJsonObj) -> (str, str):
     let (_has_seq, req_seq) = jup_obj_get_i64(content, "seq")

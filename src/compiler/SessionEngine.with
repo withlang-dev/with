@@ -51,6 +51,7 @@ use Token
 use rt.rt_core
 use rt.platform
 use std.internal.str_abi
+use std.collections
 
 // Session lifecycle states (SES-007)
 let SESSION_STATE_READY: i32 = 0
@@ -199,6 +200,11 @@ type SessionCallbackPin {
     description: str,
 }
 
+type SessionRecordingPin {
+    submission: i64,
+    unit: i64,
+}
+
 type SessionEngine {
     session_id: i64,
     self_exe: str,
@@ -225,6 +231,7 @@ type SessionEngine {
     next_callback_id: i64,
     pinned_callbacks: List[SessionCallbackPin],
     slot_pins: List[SessionSlotPin],
+    recording_pins: List[SessionRecordingPin],
 }
 
 // ── String / type classification helpers ─────────────────────────────────────
@@ -616,7 +623,7 @@ fn session_engine_closed(opt: i32) -> SessionEngine:
         next_submission_id: 1, execution_count: 0,
         next_fn_id: 1, next_type_id: 1,
         orc: orc_session_empty(opt, ORC_DEFAULT_JIT_BYTES_LIMIT), exec_ctx: session_exec_context_new(0, 1, 1),
-        slots: [], functions: [], types: [], imports: [], submissions: [], next_callback_id: 1, pinned_callbacks: [], slot_pins: [],
+        slots: [], functions: [], types: [], imports: [], submissions: [], next_callback_id: 1, pinned_callbacks: [], slot_pins: [], recording_pins: [],
         submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
     }
 
@@ -662,6 +669,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
         next_callback_id: 1, pinned_callbacks: [],
         slot_pins: [],
+        recording_pins: [],
     }
     (eng, "")
 
@@ -904,6 +912,38 @@ fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool
     let out = runtime_read_file(out_log) ++ runtime_read_file(err_log)
     (rc == 0, out)
 
+// Pin the executable cell and each version it actually entered before
+// quiescent reclamation. The debugger releases this submission's pins
+// when the final retained visit in the submission expires.
+fn session_pin_recording(mut eng: SessionEngine, submission: i64, unit: i64):
+    let required = List[i64].new()
+    required.push(unit)
+    for f in &eng.functions:
+        let did = f.dispatch_id
+        if did < 0 or did >= SESS_MAX_DISPATCH or g_sess_dispatch_called[did] == 0: continue
+        if f.unit_id != g_sess_dispatch_units[did] or required.contains(f.unit_id): continue
+        required.push(f.unit_id)
+    for id in &required:
+        eng.orc = orc_unit_pin(eng.orc, id, f"recording:{submission}")
+        eng.recording_pins.push(SessionRecordingPin { submission, unit: id })
+
+fn session_trim_recording(mut eng: SessionEngine, refs: &HashMap[i64, i64]) -> str:
+    let count = eng.recording_pins.len()
+    var i = count
+    while i > 0:
+        i -= 1
+        if refs.contains(eng.recording_pins[i].submission): continue
+        let pin = eng.recording_pins.remove(i)
+        eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"recording:{pin.submission}")
+    if count == eng.recording_pins.len(): return ""
+    let rec = orc_reclaim_quiescent(eng.orc)
+    eng.orc = rec.0
+    if rec.2.len() > 0:
+        eng.state = SESSION_STATE_POISONED
+        return "cannot reclaim expired recording: " ++ rec.2
+    session_compact_catalog(eng)
+    ""
+
 fn session_reset_blocker(eng: &SessionEngine) -> str:
     for cb in &eng.pinned_callbacks:
         return f"unit {cb.unit_id} pinned by native callback #{cb.id} ({cb.description})"
@@ -919,6 +959,11 @@ fn session_reset_blocker(eng: &SessionEngine) -> str:
                 if pin.unit == u.unit_id and reason == f"slot:{pin.slot}":
                     local = true
                     break
+            if not local:
+                for pin in &eng.recording_pins:
+                    if pin.unit == u.unit_id and reason == f"recording:{pin.submission}":
+                        local = true
+                        break
             if not local: return f"unit {u.unit_id} pinned by {reason}"
     ""
 
@@ -937,6 +982,8 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     // Teardown has just dropped the last such owner.
     for pin in &eng.slot_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
     eng.slot_pins = []
+    for pin in &eng.recording_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"recording:{pin.submission}")
+    eng.recording_pins = []
     let dropping = List[i64].new()
     for unit in &eng.orc.units:
         if unit.state == ORC_UNIT_PUBLISHED: dropping.push(unit.unit_id)
@@ -1042,6 +1089,9 @@ fn session_compact_catalog(mut eng: SessionEngine):
         eng.functions.remove(fi)
 
 fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bool) -> (SessionEngine, SessionSubmitResult):
+    session_submit_cell(eng, source, store_history, false)
+
+fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool, record: bool) -> (SessionEngine, SessionSubmitResult):
     if eng.state == SESSION_STATE_POISONED:
         let res = SessionSubmitResult {
             ok: false, submission_id: 0, exec_count: eng.execution_count,
@@ -1716,6 +1766,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // A task, closure, borrowed literal, foreign library or callback may
     // retain code or read-only data. Keep those units until that edge ends.
     eng = sess_publish_slot_pins(eng, mat.cell_unit_id)
+    if record: session_pin_recording(eng, sub_id, mat.cell_unit_id)
     let escaped = sess_unit_has_live_refs(eng, mat.cell_unit_id) or mat.native_may_escape
     if not escaped:
         eng.orc = orc_unit_retire(eng.orc, mat.cell_unit_id)
