@@ -1812,6 +1812,7 @@ test/behavior/behav_loop_move_before_continue.with	*	evaluator
 test/behavior/behav_loop_stmt.with	*	evaluator
 test/behavior/behav_lsp_local_hover_inlay.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_magic_const.with	*	evaluator
+test/behavior/behav_main_error_cleanup_once.with	*	evaluator
 test/behavior/behav_main_returns_err.with	*	evaluator
 test/behavior/behav_main_returns_ok.with	*	evaluator
 test/behavior/behav_main_returns_small_err.with	*	evaluator

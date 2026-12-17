@@ -15674,6 +15674,12 @@ impl MirBuilder:
         if err_idx < 0:
             mark_unsupported()
             return
+        // D234: a return has already discharged its entire cleanup stack.
+        // Formatting Err and leaving the guest must not attach those pads
+        // again. Sibling paths still need the builder's original records.
+        let cleaning = in_session_eh_cleanup
+        if not propagating:
+            in_session_eh_cleanup = true
         let err_downcast = body.new_downcast_place(value_place, err_idx)
         let err_payload_place = body.new_field_place(err_downcast, 0, err_ty)
         let err_op = body.new_operand(carrier_read_kind(err_ty, local_type(place_base_local(err_payload_place))), err_payload_place)
@@ -15691,6 +15697,10 @@ impl MirBuilder:
         if propagating:
             emit_pending_resets_since(0, 0, 0)
             emit_defers_for_return(on_error: true)
+        // An implicit main still has live drops at this point. Its exit
+        // may unwind to the session root, but its defers have run too.
+        let saved_defers = defer_nodes
+        defer_nodes = []
         let exit_op = const_operand(ConstKind.CK_FN, pool.intern("with_main_error_exit"), sema.ty_void)
         let args: List[i32] = []
         args.push(msg)
@@ -15700,6 +15710,8 @@ impl MirBuilder:
         terminate(TermKind.TK_CALL, exit_op, args_id, tmp_place, unreachable_bb)
         switch_to(unreachable_bb)
         terminate(TermKind.TK_UNREACHABLE, 0, 0, 0, 0)
+        defer_nodes = saved_defers
+        in_session_eh_cleanup = cleaning
 
 
     mut fn lower_question_mark_value(value_op: i32, value_ty: i32, result_ty_hint: i32, node: i32, span_node: i32, cleanup_task_ops: &List[i32], cleanup_start_idx: isize) -> i32:

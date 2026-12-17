@@ -1,0 +1,14 @@
+//! expect-exit: 1
+//! expect-stdout: inner
+//! expect-stdout: outer
+//! expect-stderr: error: 23
+
+// §10.2. Formatting and delivering a returned Err happen after cleanup.
+// An execution root that catches this exit must not run either defer again.
+fn fail() -> Result[Unit, i32]: Err(23)
+
+fn main -> Result[Unit, i32]:
+    defer: print("outer")
+    defer: print("inner")
+    fail()?
+    Ok(())

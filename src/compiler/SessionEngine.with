@@ -2495,4 +2495,6 @@ fn session_engine_run_behavior_test_in_orc(mut comp: Compilation, src_path: &str
         return (false, -1, "", "", mat.err ++ dispose_error, false)
     if dispose_error.len() > 0:
         return (false, -1, "", "", dispose_error, false)
+    if mat.caught != 0 and exec_ctx.failure_kind == SESSION_FAIL_MAIN_ERROR:
+        return (true, 1, cap_out, cap_err, "", false)
     (true, if mat.caught != 0: 134 else: status, cap_out, cap_err, "", mat.caught != 0)
