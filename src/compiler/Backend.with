@@ -10,6 +10,7 @@ use CodegenTraits
 use TargetSpec
 use compiler.Zcu
 use compiler.Runtime
+use compiler.LlvmBridge.wl_run_module_passes
 use compiler.TrackedInputs
 use compiler.CodegenUnits
 use AnalysisTypes
@@ -93,6 +94,16 @@ impl Zcu:
             if do_profile:
                 let opt_ns = runtime_clock_nanos() - t_opt
                 runtime_eprint(f"[profile] llvm.optimize  {opt_ns / 1000000}.{(opt_ns % 1000000) / 1000} ms")
+        else if orc_guest:
+            // A whole-program guest only exports its entry and explicit
+            // external roots. Drop unreachable internal definitions before
+            // enumerating relocations even when function optimization is off.
+            // Otherwise an unused std body can demand a native engine.
+            if wl_run_module_passes(cg.llmod, cg.target_machine, "globaldce") != 0:
+                last_sema = cg.take_sema()
+                cg.deinit()
+                runtime_eprint("error: could not determine reachable ORC guest definitions")
+                return 1
         let t_emit = runtime_clock_nanos()
         let emit_result = cg.emit_object_file(output_path)
         last_sema = cg.take_sema()
