@@ -491,11 +491,6 @@ fn sess_parse_top_let(source: &str, item: &ModuleItem, pool: &AstPool, intern: &
         is_view: false, line, raw_text: source.slice(item.start, item.end),
     }
 
-fn sess_contains_c_import(source: &str) -> bool:
-    let lexer = Lexer.init(source, 0)
-    let tokens = lexer.tokenize()
-    tokens.tags.contains(TokenKind.TK_KW_C_IMPORT)
-
 // DSP-002. Syntax decides whether to ask Sema for a result type.
 // Only Sema can decide whether the expression actually yields a value.
 fn sess_result_candidate(pool: &AstPool, stmt: NodeId) -> bool:
@@ -1232,6 +1227,12 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     if rec.2.len() > 0:
         eng.state = SESSION_STATE_POISONED
         return (eng, "JIT reclamation failed during reset: " ++ rec.2)
+    if eng.orc.units.len() == 0:
+        let closed = orc_close_native_libraries(eng.orc, 0)
+        eng.orc = closed.0
+        if closed.1.len() > 0:
+            eng.state = SESSION_STATE_POISONED
+            return (eng, "native library close failed during reset: " ++ closed.1)
     eng.state = SESSION_STATE_READY
     (eng, "")
 
@@ -2521,6 +2522,26 @@ fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List
         return f"    let __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]} = {init}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
     body
 
+// Only a fully scalar direct call lacks a typed route for a caller
+// address to escape. Unknown signatures and indirect edges keep the code.
+fn session_scalar_foreign_contract(contract: &str) -> bool:
+    let sig = contract.split(") -> ")
+    if sig.len() != 2 or not sig[0].starts_with("(") or not sess_native_scalar(sig[1]): return false
+    if sig[0].len() > 1:
+        for arg in sig[0].slice(1, sig[0].len()).split(", "):
+            let parts = arg.split(":")
+            if parts.len() != 2 or parts[1] != "1" or not sess_native_scalar(parts[0]): return false
+    true
+
+fn session_dynamic_may_escape(manifest: &str, runtime_names: &List[str]) -> bool:
+    for row in manifest.split("\n"):
+        if not row.starts_with("import\t"): continue
+        let fields = session_split_tabs(row)
+        if fields.len() != 4: return true
+        if fields[2] != "foreign" or runtime_names.contains(fields[1]): continue
+        if not session_scalar_foreign_contract(fields[3]): return true
+    false
+
 // The cell can release a closed scalar-only archive with no outward
 // edges. An import declaration alone does not retain a code address.
 // Unknown signatures, indirect values and external edges remain pinned.
@@ -2534,12 +2555,7 @@ fn session_archive_may_escape(members: &List[LinkArchiveMember], manifest: &str,
             var known = false
             for row in manifest.split("\n"):
                 if not row.starts_with(key): continue
-                let sig = row.slice(key.len(), row.len()).split(") -> ")
-                if sig.len() != 2 or not sig[0].starts_with("(") or not sess_native_scalar(sig[1]): return true
-                if sig[0].len() > 1:
-                    for arg in sig[0].slice(1, sig[0].len()).split(", "):
-                        let parts = arg.split(":")
-                        if parts.len() != 2 or parts[1] != "1" or not sess_native_scalar(parts[0]): return true
+                if not session_scalar_foreign_contract(row.slice(key.len(), row.len())): return true
                 known = true
             if not known: return true
     false
@@ -2786,8 +2802,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
     let dynamic_paths = List[str].new()
     let posix_loader = not target.starts_with("windows_")
-    if is_orc_agree or sess_contains_c_import(src):
-        comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
+    // The compiler matched headers across the entire import graph.
+    comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
     let libraries = List[str].new()
     for l0 in &comp.zcu.last_link_lib_names: libraries.push(with_str_clone_ref(l0))
     for l1 in &comp.zcu.project_config.link_libs: libraries.push(with_str_clone_ref(l1))
@@ -2824,7 +2840,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         else:
             members.push(LinkArchiveMember { name: source_name, data, definitions: [], imports: "" })
     let has_c_deps = all_c_libs.len() > 0 or dep_args.len() > 0
-    let native_may_escape = archive_escapes or ((has_c_deps or dynamic_paths.len() > 0) and sess_contains_c_import(src))
+    let native_may_escape = archive_escapes or ((has_c_deps or dynamic_paths.len() > 0) and session_dynamic_may_escape(mf_text, session.approved_names))
     if has_c_deps and posix_loader:
         let is_mac = target_spec_os() == "Macos"
         let dep_ext = if is_mac: ".dylib" else: ".so"
@@ -3051,7 +3067,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 if raw.len() == 0: continue
                 let symbol = if target.starts_with("darwin_") and raw.starts_with("_"): raw.slice(1, raw.len()) else: raw
                 if not imports.contains(symbol): imports.push(symbol ++ "")
-        let bindings = orc_bind_native_libraries(session, cand.dylib_handle, dynamic_paths, imports, definitions, artifact)
+        let bindings = orc_bind_native_libraries(session, cand, dynamic_paths, imports, definitions, artifact)
         session = bindings.0
         let gerr = bindings.1
         if gerr.len() > 0:

@@ -62,7 +62,7 @@ fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &st
     if prepared.2.len() > 0:
         let _closed = session_engine_dispose(eng)
         return prepared.2
-    var collision = orc_bind_native_libraries(eng.orc, prepared.1.dylib_handle, [first, other], ["c_lib_add"], [], "GATE-A-2")
+    var collision = orc_bind_native_libraries(eng.orc, prepared.1, [first, other], ["c_lib_add"], [], "GATE-A-2")
     let aborted = orc_candidate_abort(collision.0, prepared.1)
     eng.orc = aborted.0
     if not collision.1.contains("ambiguous") or not collision.1.contains(first) or not collision.1.contains(other) or aborted.2.len() > 0 or eng.orc.native_libraries.len() != 0:
@@ -79,12 +79,49 @@ fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &st
     if not first_call.1.ok or g_orc_cell_trace != 142:
         let _closed = session_engine_dispose(eng)
         return "explicit shared library: " ++ first_call.1.error_message
+    assert(eng.orc.native_libraries.len() == 1 and eng.orc.native_libraries[0].owner == 0)
+    let retained = eng.orc.native_libraries[0].handle
+    for (index, paths) in [List[str].new(), [first, other]].enumerate():
+        var isolated = orc_candidate_begin(eng.orc, 4096)
+        assert(isolated.2.len() == 0, isolated.2)
+        var probe = orc_bind_native_libraries(isolated.0, isolated.1, paths, ["c_lib_add"], [], "GATE-A-2")
+        let discard = orc_candidate_abort(probe.0, isolated.1)
+        eng.orc = discard.0
+        let expected = if index == 0: "missing" else: "ambiguous"
+        assert(probe.1.contains(expected) and discard.2.len() == 0, probe.1 ++ discard.2)
+        assert(eng.orc.native_libraries.len() == 1 and eng.orc.native_libraries[0].handle == retained)
     g_orc_cell_trace = 0
     var second_call = session_engine_submit(eng, "unsafe { __with_cell_trace(add_pair(13)) }", true)
-    let closed = session_engine_dispose(second_call.0)
+    eng = second_call.0
     if not second_call.1.ok or g_orc_cell_trace != 143:
+        let _closed = session_engine_dispose(eng)
         return "shared library binding lost: " ++ second_call.1.error_message
-    closed
+    for cell in ["assert(add_pair(12) == 142)", "let independent = 42", "assert(add_pair(13) == 143)"]:
+        let (next, response) = session_engine_submit(eng, cell, true)
+        eng = next
+        assert(response.ok, response.error_message)
+        assert(eng.orc.native_libraries.len() == 1 and eng.orc.native_libraries[0].handle == retained)
+        assert(eng.native_units.len() == 0 and eng.orc.units.len() == 0, "retained scalar-only native caller")
+    // Materializing a named caller keeps its own resolved dependencies.
+    let (defined, compiled) = session_engine_submit(eng, "fn imported_add(n: i64) -> i64: add_pair(n)", true)
+    eng = defined
+    assert(compiled.ok, compiled.error_message)
+    var found_import = false
+    for unit in &eng.orc.units:
+        if unit.unit_id != eng.last_unit_id: continue
+        for edge in &unit.native_imports:
+            if edge.starts_with("c_lib_add -> " ++ first) and edge.contains(eng.orc.native_libraries[0].digest): found_import = true
+    assert(found_import, "missing versioned native dependency")
+    let (called, verified) = session_engine_submit(eng, "assert(imported_add(12) == 142)", true)
+    eng = called
+    assert(verified.ok, verified.error_message)
+    for signature in ["-", "(i64:2) -> i64", "(*mut u8:1) -> Unit", "() -> *const u8"]:
+        assert(session_dynamic_may_escape("import\tretain\tforeign\t" ++ signature, []))
+    let reset = session_engine_reset(eng)
+    eng = reset.0
+    assert(reset.1.len() == 0 and eng.orc.native_libraries.len() == 0, reset.1)
+    print(f"PASS JIT-003/004/007 (-O{level}): one explicit shared import, isolated rollback, scalar cells reclaimed and reset released the handle")
+    session_engine_dispose(eng)
 
 fn sess_gate_dispatch_paths(mut eng: SessionEngine) -> (SessionEngine, str):
     let reset = session_engine_reset(eng)

@@ -14,6 +14,7 @@
 use compiler.LlvmBridge.*
 use compiler.Runtime
 use compiler.Link
+use compiler.BundleInterfaces.bundle_text_sha256
 use TargetSpec
 use rt.rt_core
 use rt.platform
@@ -53,6 +54,7 @@ type OrcPeAudit {
 
 type OrcUnit {
     unit_id: i64,
+    native_imports: List[str],
     submission_id: i64,
     dylib_handle: i64,
     rt_handle: i64,
@@ -72,6 +74,7 @@ type OrcCandidate {
     dylib_handle: i64,
     dylib_name: str,
     unit_indices: List[i64],
+    native_imports: List[str],
     small_code_model: bool,
     reserved_bytes: i64,
     committed: bool,
@@ -137,9 +140,13 @@ type OrcMetrics {
 }
 
 type OrcNativeLibrary {
+    // The candidate owns a new loader reference until publication.
+    // A committed import belongs to the session (owner zero), independent
+    // of the lifetime or reuse of any cell's JITDylib.
     owner: i64,
     handle: i64,
     path: str,
+    digest: str,
 }
 
 type OrcSession {
@@ -476,6 +483,7 @@ fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSes
         dylib_handle: 0,
         dylib_name: f"with.session.sub_{sub_id}",
         unit_indices: [],
+        native_imports: [],
         small_code_model: false,
         reserved_bytes: reserved,
         committed: false,
@@ -635,6 +643,7 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
     session.next_unit_id = uid + 1
     let unit = OrcUnit {
         unit_id: uid,
+        native_imports: [],
         submission_id: cand.submission_id,
         dylib_handle: cand.dylib_handle,
         rt_handle: 0,
@@ -735,6 +744,7 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
     session.next_unit_id = uid + 1
     let unit = OrcUnit {
         unit_id: uid,
+        native_imports: [],
         submission_id: cand.submission_id,
         dylib_handle: cand.dylib_handle,
         rt_handle: 0,
@@ -819,6 +829,7 @@ fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidat
     session.next_unit_id = uid + 1
     let unit = OrcUnit {
         unit_id: uid,
+        native_imports: [],
         submission_id: cand.submission_id,
         dylib_handle: cand.dylib_handle,
         rt_handle: rt,
@@ -843,6 +854,11 @@ fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (Or
         return (session, cand, "ORC: catalog revision mismatch at publish")
     for idx in &cand.unit_indices:
         session.units[idx].state = ORC_UNIT_PUBLISHED
+    if cand.unit_indices.len() > 0:
+        let cell = cand.unit_indices[0]
+        for edge in &cand.native_imports: session.units[cell].native_imports.push(edge ++ "")
+    for (i, lib) in session.native_libraries.enumerate():
+        if lib.owner == cand.dylib_handle: session.native_libraries[i].owner = 0
     session.catalog_revision = session.catalog_revision + 1
     cand.committed = true
     (session, cand, "")
@@ -851,7 +867,10 @@ fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (Or
 // JITDylibClear. Bind only the imports selected from this candidate.
 // Resolving the three loader operations never authorizes a process-wide
 // lookup of a guest symbol.
-fn orc_bind_native_libraries(mut session: OrcSession, jd: i64, paths: &List[str], imports: &List[str], definitions: &List[str], artifact: &str) -> (OrcSession, str):
+fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, paths: &List[str], imports: &List[str], definitions: &List[str], artifact: &str) -> (OrcSession, str):
+    let jd = cand.dylib_handle
+    if jd == 0 or cand.aborted or cand.committed: return (session, artifact ++ ": no active native binding candidate")
+    if imports.len() == 0: return (session, "")
     let open_addr = wl_search_symbol("dlopen")
     let lookup_addr = wl_search_symbol("dlsym")
     if open_addr == 0 or lookup_addr == 0 or wl_search_symbol("dlclose") == 0:
@@ -863,10 +882,20 @@ fn orc_bind_native_libraries(mut session: OrcSession, jd: i64, paths: &List[str]
     for path in paths:
         if path.len() == 0 or path.len() >= 4096 or path.contains("\0"):
             return (session, artifact ++ ": invalid library path " ++ path)
+        let image = runtime_read_file(path)
+        if image.len() == 0: return (session, artifact ++ ": cannot read " ++ path ++ " for imports " ++ imports.join(", "))
+        let digest = bundle_text_sha256(image)
+        var retained = false
+        for lib in &session.native_libraries:
+            if lib.path != path: continue
+            if lib.owner != 0 and lib.owner != jd: return (session, artifact ++ ": pending native import " ++ path)
+            if lib.digest != digest: return (session, artifact ++ ": changed native library still in use: " ++ path)
+            retained = true
+        if retained: continue
         let handle = open(to_cstr(path), flags)
         if handle == 0:
             return (session, artifact ++ ": cannot load " ++ path ++ " for imports " ++ imports.join(", "))
-        session.native_libraries.push(OrcNativeLibrary { owner: jd, handle, path: path ++ "" })
+        session.native_libraries.push(OrcNativeLibrary { owner: jd, handle, path: path ++ "", digest })
     let names = List[str].new()
     let addresses = List[u64].new()
     for symbol in imports:
@@ -876,9 +905,11 @@ fn orc_bind_native_libraries(mut session: OrcSession, jd: i64, paths: &List[str]
         if symbol.starts_with("__with_mod_") or symbol.starts_with("__with_sess_"):
             return (session, artifact ++ ": reserved native import " ++ symbol)
         var provider = ""
+        var identity = ""
         var address: u64 = 0
         for lib in &session.native_libraries:
-            if lib.owner != jd: continue
+            // Reuse only the handles explicitly selected for this cell.
+            if (lib.owner != jd and lib.owner != 0) or not paths.contains(lib.path): continue
             let found = lookup(lib.handle, to_cstr(symbol))
             if found == 0: continue
             if definitions.contains(symbol):
@@ -887,11 +918,13 @@ fn orc_bind_native_libraries(mut session: OrcSession, jd: i64, paths: &List[str]
                 return (session, artifact ++ " -> " ++ symbol ++ ": ambiguous providers " ++ provider ++ " and " ++ lib.path)
             address = found
             provider = lib.path ++ ""
+            identity = lib.digest ++ ""
         if address == 0:
             if definitions.contains(symbol): continue
             return (session, artifact ++ " -> " ++ symbol ++ ": missing in " ++ paths.join(", "))
         names.push(symbol ++ "")
         addresses.push(address)
+        cand.native_imports.push(f"{symbol} -> {provider} (sha256={identity})")
     if names.len() == 0: return (session, "")
     let error = orc_define_absolute_symbols(session.lljit, jd, names, addresses)
     (session, error)
