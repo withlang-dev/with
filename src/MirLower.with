@@ -17518,9 +17518,13 @@ impl MirBuilder:
     mut fn closure_capture_source(sym: i32, node: i32, index: isize) -> ClosureCaptureSource:
         let local = lookup_local(sym)
         if local >= 0:
-            return ClosureCaptureSource { local, capture_ty: local_type(local), value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
-        let alias_place = lookup_alias_place(sym)
-        let alias_ty = lookup_alias_type(sym)
+            let ty = local_type(local)
+            // §12.4: an owned environment takes its source slot. For a
+            // Copy value with drop glue it must take a separate holder.
+            if sema.type_needs_drop_frozen(ty) == 0 or sema.is_copy_frozen(ty as TypeId) == 0 or sema.closure_capture_by_place(node, index):
+                return ClosureCaptureSource { local, capture_ty: ty, value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
+        let alias_place = if local >= 0: place_for_local(local) else: lookup_alias_place(sym)
+        let alias_ty = if local >= 0: local_type(local) else: lookup_alias_type(sym)
         if alias_place < 0 or alias_ty == 0:
             sema_phase_bug(f"BUG: closure capture names no local or place: node={node} symbol={sym}")
         // A capture Sema has the closure take by value (`move ||`, D62)
@@ -17617,12 +17621,12 @@ impl MirBuilder:
                 let consumed_local = lookup_local(captures[ci])
                 if consumed_local < 0 or sema.type_needs_drop_frozen(local_type(consumed_local)) == 0:
                     continue
-                // D63: `move ||` takes the value at creation — codegen resets
-                // the outer slot — so its drop keeps the guard too.
+                // D63: taking a non-Copy capture resets the outer slot.
+                // A Copy capture transfers a snapshot instead.
                 if is_async:
                     if sema.closure_capture_consumes(node, ci):
                         body.mark_local_ever_moved(consumed_local)
-                else if not sema.closure_capture_by_place(node, ci) or sema.closure_capture_consumes(node, ci):
+                else if sema.is_copy_frozen(local_type(consumed_local) as TypeId) == 0 and (not sema.closure_capture_by_place(node, ci) or sema.closure_capture_consumes(node, ci)):
                     body.mark_local_ever_moved(consumed_local)
         let capture_sources: List[ClosureCaptureSource] = []
         if not is_async:

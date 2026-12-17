@@ -1,0 +1,24 @@
+//! expect-stdout: worker=6 token=lab-42
+//! expect-stdout: old=lab-42 new=changed
+//! expect-stdout: nested=lab-42
+
+// §12.4. A move closure takes its own holder even for a Copy value
+// with drop glue. Its creator can still use and change the original.
+use std.thread
+
+type Message { text: str }
+
+fn token_for(n: i64): f"lab-{n}"
+
+fn main:
+    let token = token_for(42)
+    let worker = spawn_os(move () => token.len() as i32)
+    let size = join(worker)
+    print(f"worker={size} token={token}")
+    var messages = [Message { text: token }]
+    let saved = move () => messages[0].text
+    messages[0] = Message { text: "changed" }
+    print(f"old={saved()} new={messages[0].text}")
+    let nested = move () => move () => token
+    let inner = nested()
+    print(f"nested={inner()}")

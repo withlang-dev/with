@@ -4570,7 +4570,9 @@ pub const MIR_CAPTURE_PROTOCOL: i32 = 3
 
 // #1647 (D62/D65): one closure capture's MIR materialization against
 // Sema's capture mode. "" when they agree.
-fn mir_capture_verdict(mir_kind: i32, sema_by_place: bool) -> str:
+fn mir_capture_verdict(mir_kind: i32, sema_by_place: bool, copy_with_drop: bool = false) -> str:
+    if mir_kind == MIR_CAPTURE_LOCAL and not sema_by_place and copy_with_drop:
+        return "MIR transfers the original holder of a Copy capture instead of a snapshot"
     if mir_kind == MIR_CAPTURE_SNAPSHOT and sema_by_place:
         return "MIR snapshots a capture Sema holds by place: the closure reads a copy the creating frame never sees written"
     if mir_kind == MIR_CAPTURE_PLACE_REF and not sema_by_place:

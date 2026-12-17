@@ -1876,6 +1876,7 @@ test/behavior/behav_module_alias_named_like_type.with	*	excluded: subprocess: sp
 test/behavior/behav_module_global_ptr_init.with	*	evaluator
 test/behavior/behav_module_privacy_under_src_dir.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_move.with	*	evaluator
+test/behavior/behav_move_closure_copy_with_drop.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
 test/behavior/behav_move_field_reinit_drop.with	*	evaluator
 test/behavior/behav_move_field_then_whole_transfer.with	*	evaluator
 test/behavior/behav_move_reassign_same_place.with	*	evaluator

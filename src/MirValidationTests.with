@@ -1137,6 +1137,9 @@ pub fn mir_test_resolution_places():
     assert(mir_capture_verdict(MIR_CAPTURE_SNAPSHOT, false) == "")
     assert(mir_capture_verdict(MIR_CAPTURE_PLACE_REF, true) == "")
     assert(mir_capture_verdict(MIR_CAPTURE_LOCAL, true) == "")
+    assert(mir_capture_verdict(MIR_CAPTURE_LOCAL, false, true).contains("original holder"))
+    assert(mir_capture_verdict(MIR_CAPTURE_LOCAL, true, true) == "")
+    assert(mir_capture_verdict(MIR_CAPTURE_SNAPSHOT, false, true) == "")
     assert(mir_capture_verdict(MIR_CAPTURE_PROTOCOL, false) == "")
 
 // #1627: an enum aggregate whose `&T` payload slot receives the `T` value
