@@ -77,7 +77,7 @@ type SessionSlot {
     name: str,
     generation: i64,
     type_str: str,
-    type_version: i64,
+    type_deps: List[SessionTypeUse],
     is_mut: bool,
     is_copy: bool,
     callable: bool,
@@ -130,7 +130,7 @@ type SessionFnDecl {
     captures: List[SessionCaptureDep],
     called_dispatch_ids: List[i64],
     called_names: List[str],
-    type_deps: List[str],
+    type_deps: List[SessionTypeUse],
 }
 
 type SessionTypeDecl {
@@ -249,6 +249,7 @@ fn sess_native_scalar(ty: &str) -> bool:
     t == "f32" or t == "f64" or t == "bool" or t == "char" or t == "Unit"
 
 type SessionBindingFact {
+    type_deps: List[SessionTypeUse],
     spelling: str,
     copy: bool,
     view: bool,
@@ -258,22 +259,82 @@ type SessionBindingFact {
     needs_drop: bool,
 }
 
-fn sess_type_mentions(type_str: &str, target: &str) -> bool:
-    if target.len() == 0 or type_str.len() < target.len(): return false
-    var pos: i64 = 0
-    while pos + target.len() <= type_str.len():
-        let found = type_str.slice(pos, type_str.len()).find(target)
-        if found < 0: return false
-        let start = pos + found
-        let end = start + target.len()
-        let left_ok = start == 0 or not sess_is_ident_char(type_str.byte_at(start - 1) as i32)
-        let right_ok = end == type_str.len() or not sess_is_ident_char(type_str.byte_at(end) as i32)
-        if left_ok and right_ok: return true
-        pos = start + 1
-    false
+// A dependent records the declaration identity at publication, never a
+// spelling to look up again after the catalog has changed.
+type SessionTypeUse { type_id: i64, path: str }
+type SessionTypeWalk { visited: List[i32], uses: List[SessionTypeUse] }
 
-fn sess_code_contains_ident(code: &str, ident: &str) -> bool:
-    sess_type_mentions(code, ident)
+fn sess_nominal_id(eng: &SessionEngine, parsed: &ParsedSubmission, name: &str) -> i64:
+    for (index, t) in parsed.types.enumerate():
+        if t.name == name and (t.kind == "type" or t.kind == "enum"):
+            return eng.next_type_id + index
+    for t in &eng.types:
+        if t.active and t.name == name and (t.kind == "type" or t.kind == "enum"):
+            return t.type_id
+    0
+
+fn sess_note_type_use(mut walk: SessionTypeWalk, identity: i64, path: &str):
+    if identity == 0: return
+    for dep in &walk.uses:
+        if dep.type_id == identity: return
+    walk.uses.push(SessionTypeUse { type_id: identity, path: path ++ "" })
+
+// Traverse Sema's settled type graph, including private fields, generic
+// arguments and callback ABIs. The visited set also bounds recursive types.
+fn sess_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema, mut walk: SessionTypeWalk, tid: i32, path: &str):
+    if tid <= 0 or (eng.types.len() == 0 and parsed.types.len() == 0): return
+    let ty = sema.resolve_alias(tid as TypeId)
+    let id = ty as i32
+    if id <= 0 or walk.visited.contains(id): return
+    walk.visited.push(id)
+    let kind = sema.get_type_kind(ty)
+    if kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF or kind == TypeKind.TY_SLICE or kind == TypeKind.TY_ARRAY or kind == TypeKind.TY_RANGE or kind == TypeKind.TY_VECTOR:
+        sess_type_uses(eng, parsed, sema, walk, sema.get_type_d0(ty), path)
+        return
+    if kind == TypeKind.TY_TUPLE or kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN:
+        let start = sema.get_type_d0(ty)
+        for i in 0..sema.get_type_d1(ty):
+            sess_type_uses(eng, parsed, sema, walk, sema.type_extra[start + i], f"{path}.{i}")
+        if kind != TypeKind.TY_TUPLE:
+            sess_type_uses(eng, parsed, sema, walk, sema.get_type_d2(ty), path ++ " result")
+        return
+    if kind != TypeKind.TY_STRUCT and kind != TypeKind.TY_ENUM and kind != TypeKind.TY_GENERIC_INST: return
+    let decl = sema.type_decl_node_of(id) as NodeId
+    let label = sema.pool_resolve(sema.get_type_d0(ty))
+    let trail = path ++ " -> " ++ label
+    let identity = if decl != 0 and sema.ast.file(decl) as i32 == 0: sess_nominal_id(eng, parsed, label) else: 0
+    sess_note_type_use(walk, identity, trail)
+    if kind == TypeKind.TY_GENERIC_INST:
+        for i in 0..sema.get_generic_inst_arg_count(id):
+            let argument = sema.get_generic_inst_arg(id, i)
+            sess_type_uses(eng, parsed, sema, walk, argument, trail)
+    // An imported template can depend on a session type only through its
+    // arguments. Local templates can also name it in a field or variant.
+    // A check-only frontend has not frozen the layout caches for codegen.
+    if identity == 0: return
+    for i in 0..sema.type_reflection_field_count(id):
+        let field = sema.pool_resolve(sema.type_reflection_field_name(id, i)) ++ ""
+        let ty_field = sema.type_reflection_field_type(id, i)
+        sess_type_uses(eng, parsed, sema, walk, ty_field, trail ++ "." ++ field)
+    for i in 0..sema.type_reflection_variant_count(id):
+        let variant = sema.type_reflection_variant_name(id, i)
+        let args = sema.enum_variant_payload_types(id, variant)
+        for arg in &args:
+            sess_type_uses(eng, parsed, sema, walk, arg, trail ++ "." ++ sema.pool_resolve(variant))
+
+// Keep closure and task dependencies that do not occur in the declared
+// return type. Ignore text, comments and nodes from imported modules.
+fn sess_body_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema, mut walk: SessionTypeWalk, first: isize, end: isize):
+    if eng.types.len() == 0 and parsed.types.len() == 0: return
+    for n in 1..sema.ast.node_count():
+        let node = n as NodeId
+        if sema.ast.file(node) as i32 != 0: continue
+        let pos = sema.ast.get_start(node)
+        if pos < first or pos >= end: continue
+        let tid = sema.typed_expr_types.get(n) ?? 0
+        if tid > 0: sess_type_uses(eng, parsed, sema, walk, tid, "")
+        let binding = sema.typed_binding_types.get(n) ?? 0
+        if binding > 0: sess_type_uses(eng, parsed, sema, walk, binding, "")
 
 fn sess_copy_str_list(xs: &List[str]) -> List[str]:
     let out = List[str].new()
@@ -674,21 +735,24 @@ fn sess_check_capture_blockers(eng: &SessionEngine, slot_name: &str, op_kind: &s
         msg = msg ++ b
     msg
 
-fn sess_check_type_redef_blockers(eng: &SessionEngine, type_name: &str) -> str:
+fn sess_check_type_redef_blockers(eng: &SessionEngine, previous: &SessionTypeDecl) -> str:
+    let type_name = previous.name
     let blockers = List[str].new()
     // 1. Live session-frame locals (including containers like List[Old], Task[List[Old]], etc.)
     for s in &eng.slots:
-        if s.active and s.state == SESS_SLOT_LIVE and sess_type_mentions(s.type_str, type_name):
-            blockers.push(f"binding '{s.name}: {s.type_str}' (cell [{s.origin_exec_count}], line {s.origin_line}) -> {type_name}")
+        if not s.active or s.state != SESS_SLOT_LIVE: continue
+        for dep in &s.type_deps:
+            if dep.type_id == previous.type_id:
+                blockers.push(f"binding '{s.name}: {s.type_str}' (cell [{s.origin_exec_count}], line {s.origin_line}){dep.path}")
     // 2. Only a retained function's resolved dependencies can block
     // the type. The description of a callback has no type information.
     for f in &eng.functions:
         let callback = sess_callback_owner(eng, f.fn_id)
         if callback.len() > 0 or session_rt_frame_active(f.dispatch_id, f.unit_id):
             for td in &f.type_deps:
-                if td == type_name:
+                if td.type_id == previous.type_id:
                     let reason = if callback.len() > 0: "callback " ++ callback else: "active frame"
-                    blockers.push(f"pinned function '{f.name}' ({reason}, cell [{f.exec_count}]) -> {type_name}")
+                    blockers.push(f"pinned function '{f.name}' ({reason}, cell [{f.exec_count}]){td.path}")
     if blockers.len() == 0: return ""
     var msg = f"cannot redefine type '{type_name}': incompatible live dependents exist: "
     var first_b = true
@@ -1116,29 +1180,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
-    // 2. Within-submission §29.8 non-consuming duplicate check (GATE-B-12)
-    var li: isize = 0
-    while li < parsed.lets.len():
-        var lj: isize = li + 1
-        while lj < parsed.lets.len():
-            if parsed.lets[li].name == parsed.lets[lj].name:
-                // Consuming rebind exception (§29.8): legal if rhs uses the name
-                if not sess_code_contains_ident(parsed.lets[lj].init_expr, parsed.lets[lj].name):
-                    let msg = f"cell [{exec_cnt}], line {parsed.lets[lj].line}: shadowing is not allowed for '{parsed.lets[lj].name}' (§29.8)"
-                    session_note_submission(eng, SessionSubmission {
-                        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-                        published_revision: eng.revision, ok: false, error_kind: SESS_ERR_COMPILE,
-                        error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-                    })
-                    let res = SessionSubmitResult {
-                        ok: false, submission_id: sub_id, exec_count: exec_cnt,
-                        published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-                    }
-                    return (eng, res)
-            lj = lj + 1
-        li = li + 1
-
+    // The ordinary checker applies §29.8 to the proposed bindings below,
+    // including the consuming-rebind rule for two names in one cell.
     // 3. Cross-cell moved / view-ended provenance check (OWN-001, OWN-004, SES-006, GATE-B-1, GATE-B-2)
     let provenance = sess_unavailable_use(eng, parsed, source, exec_cnt)
     if provenance.len() > 0:
@@ -1213,7 +1256,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if pt.kind == "type" or pt.kind == "enum":
             let existing_t = sess_find_active_type(eng.types, pt.name, pt.kind)
             if existing_t >= 0:
-                let tblk = sess_check_type_redef_blockers(eng, pt.name)
+                let tblk = sess_check_type_redef_blockers(eng, eng.types[existing_t])
                 if tblk.len() > 0:
                     let msg = f"cell [{exec_cnt}], line {pt.line}: " ++ tblk
                     session_note_submission(eng, SessionSubmission {
@@ -1257,7 +1300,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if not pl.is_view:
             fn_slots.push(SessionSlot {
                 slot_id: sid, name: with_str_clone_ref(pl.name), generation: 1,
-                type_str: with_str_clone_ref(sty), type_version: 1,
+                type_str: with_str_clone_ref(sty), type_deps: [],
                 is_mut: pl.is_mut, is_copy: facts[lidx].copy, callable: facts[lidx].callable, retains_code: facts[lidx].retains_code, needs_drop: facts[lidx].needs_drop, is_view: false, is_task: false,
                 state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
                 origin_exec_count: exec_cnt, origin_line: pl.line,
@@ -1269,7 +1312,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if s.active and s.state == SESS_SLOT_LIVE:
             fn_slots.push(SessionSlot {
                 slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
-                type_str: with_str_clone_ref(s.type_str), type_version: s.type_version,
+                type_str: with_str_clone_ref(s.type_str), type_deps: [],
                 is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
                 state: s.state, origin_submission_id: s.origin_submission_id,
                 origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
@@ -1639,10 +1682,10 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             var sfi: isize = 0
             while sfi < eng.functions.len():
                 for td in &eng.functions[sfi].type_deps:
-                    if td == pt.name:
+                    if td.type_id == eng.types[old_t].type_id:
                         eng.functions[sfi].stale = true
                         let d = eng.functions[sfi].dispatch_id
-                        if d >= 0 and d < SESS_MAX_DISPATCH:
+                        if d >= 0 and d < SESS_MAX_DISPATCH and g_sess_dispatch_units[d] == eng.functions[sfi].unit_id:
                             g_sess_dispatch_stale[d] = 1
                 sfi = sfi + 1
         let tid = eng.next_type_id
@@ -1671,10 +1714,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 if not sess_unit_has_live_refs(eng, eng.functions[old_i].unit_id):
                     eng.orc = orc_unit_retire(eng.orc, eng.functions[old_i].unit_id)
         let usage = helper_uses.remove(0)
-        let tdeps = List[str].new()
-        for t in &eng.types:
-            if t.active and (sess_type_mentions(pf.params_sig, t.name) or sess_type_mentions(pf.ret_type, t.name) or sess_code_contains_ident(pf.body_source, t.name)):
-                tdeps.push(with_str_clone_ref(t.name))
         eng.functions.push(SessionFnDecl {
             resume_points: plans.remove(0),
             fn_id: next_fid - parsed.fns.len() + pfi, dispatch_id: did, name: with_str_clone_ref(pf.name), version: ver,
@@ -1685,7 +1724,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             impl_symbol: with_str_clone_ref(impl_sym), impl_addr, unit_id: mat.cell_unit_id,
             submission_id: sub_id, exec_count: exec_cnt, decl_line: pf.line,
             active: true, stale: false,
-            captures: usage.captures, called_dispatch_ids: usage.dispatch_ids, called_names: usage.names, type_deps: tdeps,
+            captures: usage.captures, called_dispatch_ids: usage.dispatch_ids, called_names: usage.names, type_deps: usage.type_deps,
         })
         pfi = pfi + 1
 
@@ -1711,7 +1750,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let is_tsk = facts[psli - 1].task
         eng.slots.push(SessionSlot {
             slot_id: sid, name: with_str_clone_ref(pl.name), generation: gen,
-            type_str: with_str_clone_ref(sty), type_version: 1,
+            type_str: with_str_clone_ref(sty), type_deps: facts[psli - 1].type_deps,
             is_mut: pl.is_mut, is_copy: is_cp, callable: facts[psli - 1].callable, retains_code: facts[psli - 1].retains_code, needs_drop: facts[psli - 1].needs_drop, is_view: pl.is_view, is_task: is_tsk,
             state: final_state, origin_submission_id: sub_id, origin_exec_count: exec_cnt,
             origin_line: pl.line, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
@@ -2988,6 +3027,7 @@ fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpe
     (probe, async_body)
 
 type SessionHelperUses {
+    type_deps: List[SessionTypeUse],
     abi: str,
     return_type: str,
     captures: List[SessionCaptureDep],
@@ -3032,9 +3072,13 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
         let body = sema.get_sig(sema.pool_lookup_symbol(helper.name))
         if body < 0: return "missing helper signature for " ++ helper.name
         let return_type = sema.type_name(sema.sig_return_type(body))
+        var deps = SessionTypeWalk { visited: [], uses: [] }
+        sess_type_uses(eng, parsed, sema, deps, sema.sig_return_type(body), " result")
+        sess_body_type_uses(eng, parsed, sema, deps, starts[index], starts[index] + helper.raw_text.len())
         if return_type.len() == 0 or return_type.starts_with("<"): return "unresolved return type of " ++ helper.name
         let types = List[str].new()
         for (pi, param) in helper.param_types.enumerate():
+            sess_type_uses(eng, parsed, sema, deps, sema.sig_param_type(body, pi), " parameter " ++ helper.param_names[pi])
             let resolved = sema.type_name(sema.sig_param_type(body, pi))
             types.push(if param.starts_with("mut "): "mut " ++ resolved else: resolved ++ "")
         let abi = (if helper.is_async: "async " else: "") ++ sess_normalize_abi_sig(types, return_type)
@@ -3064,7 +3108,7 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
             if not old.active or old.name == helper.name or names.contains(old.name): continue
             if sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(old.name))):
                 names.push(old.name ++ "")
-        result.push(SessionHelperUses { abi, return_type, captures: caps, dispatch_ids: [], names })
+        result.push(SessionHelperUses { type_deps: deps.uses, abi, return_type, captures: caps, dispatch_ids: [], names })
     ""
 
 type FrameLocal {
@@ -3271,7 +3315,11 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
             let immediate = kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL or kind == TypeKind.TY_VOID or kind == TypeKind.TY_STR
             let view = sema.view_bound_let_nodes.contains(n) or kind == TypeKind.TY_REF
             let task = sema.type_is_awaitable_task(tid)
-            facts.push(SessionBindingFact { spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
+            var deps = SessionTypeWalk { visited: [], uses: [] }
+            sess_type_uses(eng, parsed, sema, deps, tid, "")
+            if callable or task:
+                sess_body_type_uses(eng, parsed, sema, deps, ast.get_start(n as NodeId), ast.get_end(n as NodeId))
+            facts.push(SessionBindingFact { type_deps: deps.uses, spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
         break
     if facts.len() != parsed.lets.len(): return ([], "incomplete binding information")
     (facts, "")

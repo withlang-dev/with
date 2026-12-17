@@ -743,6 +743,50 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if expired.ok or not expired.error_message.contains("view 'grouped_alias' ended with cell"):
         session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) grouped view survived its cell: {expired.error_message}")
+    let (stocked, added) = session_engine_submit(eng, "type Core { n: i64 }\ntype Layer { inner: Core }\ntype Shelf { label: str, row: Layer }\nlet stock = [Shelf { label: \"one\", row: Layer { inner: Core { n: 37 } } }]", true)
+    eng = stocked
+    assert(added.ok, added.error_message)
+    let stock_revision = eng.revision
+    let (blocked, refusal) = session_engine_submit(eng, "type Core { n: i64, label: str }", true)
+    eng = blocked
+    if refusal.ok or refusal.error_kind != SESS_ERR_OWNERSHIP or eng.revision != stock_revision or not refusal.error_message.contains("stock") or not refusal.error_message.contains("Shelf.row -> Layer.inner -> Core"):
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) lost nested blocker: {refusal.error_message}")
+    let definitions = [
+        ("stock[0].row.inner.n", "37"),
+        ("type Parcel[T] { cargo: T, stamp: Core }\nlet parcel = Parcel { cargo: 3, stamp: Core { n: 7 } }", ""),
+        ("parcel.stamp.n", "7"),
+        ("async fn double_parcel(n: i64) -> i64: n * 2", ""),
+        ("let work = double_parcel(21)", ""),
+        ("work.await", "42"),
+        ("type Empty { n: i64 }\nfn literal() -> str: \"Empty\"", ""),
+        ("type Empty { n: i64, word: str }", ""),
+        ("literal()", "Empty"),
+        ("const Epoch = 4\nfn old_epoch() -> i64: Epoch", ""),
+        ("const Epoch = 9", ""),
+        ("old_epoch()", "4"),
+        ("Epoch", "9"),
+        ("type Direct { n: i64 }\nfn read_direct() -> i64: Direct { n: 41 }.n", ""),
+        ("read_direct()", "41"),
+        ("type Direct { n: i64, label: str }", ""),
+    ]
+    for (source, expected) in definitions:
+        let (next, answer) = session_engine_submit(eng, source, true)
+        eng = next
+        if not answer.ok or answer.exec_result != expected:
+            session_engine_dispose(eng)
+            return (false, f"GATE-B-8 (-O{opt_level}) definition {source}: result={answer.exec_result}, expected={expected}: {answer.error_message}")
+    let (guarded, blocked_type) = session_engine_submit(eng, "type Core { text: str }", true)
+    eng = guarded
+    if blocked_type.ok or blocked_type.error_kind != SESS_ERR_OWNERSHIP or not blocked_type.error_message.contains("Parcel.stamp -> Core"):
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) generic field blocker: {blocked_type.error_message}")
+    let (checked, stale) = session_engine_submit(eng, "read_direct()", true)
+    eng = checked
+    if stale.ok or stale.error_kind != SESS_ERR_STALE_VERSION:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) stale projection: {stale.exec_result} {stale.error_kind} {stale.error_message}")
+    print(f"PASS DEF-005/006 (-O{opt_level}): transitive blocker, unchanged revision, old captured constant and stale projection")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)
