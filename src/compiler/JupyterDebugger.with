@@ -54,6 +54,7 @@ type JupSlotSnap {
 }
 
 type JupRecordedEvent {
+    completed: bool,
     recorded_ms: i64,
     retained_bytes: i64,
     dispatch: i32,
@@ -403,7 +404,7 @@ fn jup_dbg_clone_snaps(snaps: &List[JupSlotSnap]) -> List[JupSlotSnap]:
         })
     out
 
-fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_id: i64, code_version: i64, source_path: &str, line: i32, stmt_text: &str, call_depth: i32, effect_summary: &str, slots: List[JupSlotSnap]) -> i64:
+fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_id: i64, code_version: i64, source_path: &str, line: i32, stmt_text: &str, call_depth: i32, effect_summary: &str, slots: List[JupSlotSnap], completed: bool = false) -> i64:
     let eid = dbg.next_event_id
     dbg.next_event_id = dbg.next_event_id + 1
     let parent = dbg.live_event_id
@@ -416,6 +417,7 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     for sn in &slots:
         charge += sizeof[JupSlotSnap]() as i64 + sn.name.len() + sn.type_str.len() + sn.str_val.len()
     let ev = JupRecordedEvent {
+        completed,
         recorded_ms: now,
         retained_bytes: charge,
         dispatch: if call_depth == 1: g_sess_dbg_stack_fns[0] else: -1,
@@ -611,6 +613,7 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     if idx < 0:
         return (false, 0, f"ExpiredCheckpoint: event #{dbg.selected_event_id} is no longer retained")
     let snap_slots = jup_dbg_clone_snaps(dbg.events[idx].slots)
+    let complete = dbg.events[idx].completed
     let resume_stmt = with_str_clone_ref(dbg.events[idx].stmt_text)
     let resume_sub = dbg.events[idx].submission_id
     let resume_unit = dbg.events[idx].unit_id
@@ -623,13 +626,16 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     let fork_parent = dbg.selected_event_id
     let dispatch = dbg.events[idx].dispatch
     var frame = SessionResumeFrame { dispatch, line: resume_line, names: [], numbers: [], text: [], entered: false, reached: false }
-    var exec_src = with_str_clone_ref(resume_stmt)
+    var selected = List[i64].new()
+    let issue = session_recorded_dispatch(eng, resume_sub, resume_unit, selected)
+    if issue.len() > 0: return (false, 0, issue)
+    var exec_src = ""
     if resume_depth > 0:
         if resume_depth != 1 or dispatch < 0:
             return (false, 0, "BoundaryError: missing caller continuation")
         var found = false
         for f in &eng.functions:
-            if not f.active or f.dispatch_id != dispatch or f.unit_id != frame_unit: continue
+            if not selected.contains(f.fn_id) or f.dispatch_id != dispatch or f.unit_id != frame_unit: continue
             for (pi, param) in f.param_names.enumerate():
                 if not jup_dbg_restore_field(frame, snap_slots, param, f.param_types[pi]):
                     return (false, 0, "BoundaryError: missing parameter " ++ param)
@@ -639,7 +645,6 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
                 for field in &point.fields:
                     if not jup_dbg_restore_field(frame, snap_slots, field.path, field.ty):
                         return (false, 0, "BoundaryError: missing local " ++ field.path)
-            exec_src = ""
             // The recording retains its versioned caller independently
             // of the interactive history's byte and entry budgets.
             for s in &dbg.sources:
@@ -649,7 +654,12 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
             break
         if not found or exec_src.len() == 0:
             return (false, 0, f"BoundaryError: no retained continuation for unit {frame_unit}, dispatch {dispatch}, line {resume_line}, caller {resume_unit}")
-    if exec_src.trim().len() == 0 or exec_src.starts_with("line "):
+    else if not complete:
+        for s in &dbg.sources:
+            if s.submission_id != resume_sub or s.unit_id != resume_unit or s.code_version != resume_ver: continue
+            exec_src = sess_resume_statements(s.source_text, resume_line)
+            break
+    if not complete and exec_src.trim().len() == 0:
         return (false, 0, "BoundaryError: checkpoint has no executable continuation")
     for sn in &snap_slots:
         if sn.storage_addr == 0: continue
@@ -660,9 +670,52 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
         if session_rt_slot_get_state_cb(id) != sn.state or g_sess_slot_addrs[id] != sn.storage_addr:
             return (false, 0, "BoundaryError: ownership changed for " ++ sn.name)
 
-    // Restore only validated live storage. Replacing owned text must
-    // neither execute user code nor claim a new publishing unit.
-    for sn in &snap_slots:
+    // Keep the live version and its values until admission has finished.
+    // A compiler diagnostic has no effects and must not create a branch.
+    let previous = List[i64].new()
+    for f in &eng.functions:
+        if f.active: previous.push(f.fn_id)
+    let live = jupyter_dbg_snapshot_slots(eng)
+    let revision = eng.revision
+    session_install_dispatch(eng, selected)
+    jup_dbg_restore_slots(eng, snap_slots)
+    var problem = ""
+    var result = ""
+    if not complete:
+        if resume_depth > 0: g_sess_resume_frame = (&raw mut frame) as i64
+        let (eng2, res) = session_engine_submit(eng, exec_src, false)
+        g_sess_resume_frame = 0
+        eng = eng2
+        if eng.state == SESSION_STATE_POISONED:
+            return (false, 0, res.error_message)
+        if not res.ok and not res.caught_unwind and eng.revision == revision:
+            session_install_dispatch(eng, previous)
+            jup_dbg_restore_slots(eng, live)
+            return (false, 0, res.error_message)
+        if not res.ok: problem = with_str_clone_ref(res.error_message)
+        else if resume_depth > 0 and not frame.reached:
+            problem = "BoundaryError: compiled frame missed the requested instruction"
+        result = with_str_clone_ref(res.exec_result)
+    session_commit_dispatch(eng, previous, selected)
+    let new_branch = dbg.next_branch_id
+    dbg.next_branch_id += 1
+    dbg.active_branch_id = new_branch
+    dbg.live_event_id = fork_parent
+    dbg.mode = "Live"
+    dbg.is_paused = false
+    dbg.branch_result = result
+    let outcome = if problem.len() > 0: problem else: resume_eff
+    let post_snaps = jupyter_dbg_snapshot_slots(eng)
+    jupyter_dbg_record_event(dbg, resume_sub, resume_unit, resume_ver, resume_path, resume_line, resume_stmt, 0, outcome, post_snaps, true)
+    let expired = session_trim_recording(eng, dbg.source_refs)
+    if expired.len() > 0: return (false, new_branch, expired)
+    jup_dbg_sync_sources(dbg, eng)
+    (problem.len() == 0, new_branch, problem)
+
+// Restore only validated live storage. Replacing owned text must
+// neither execute user code nor claim a new publishing unit.
+fn jup_dbg_restore_slots(mut eng: SessionEngine, snap_slots: &List[JupSlotSnap]):
+    for sn in snap_slots:
         if sn.storage_addr != 0 and sn.state == SESS_SLOT_LIVE and sn.type_str == "str":
             session_rt_replace_text(sn.storage_addr, sn.str_val)
         if sn.has_scalar and sn.storage_addr != 0:
@@ -679,28 +732,6 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
             if eng.slots[si].active and eng.slots[si].name == sn.name:
                 eng.slots[si].state = sn.state
             si = si + 1
-
-    // Fork a new live branch anchored at fork_parent
-    let new_branch = dbg.next_branch_id
-    dbg.next_branch_id = dbg.next_branch_id + 1
-    dbg.active_branch_id = new_branch
-    dbg.live_event_id = fork_parent
-    dbg.mode = "Live"
-    dbg.is_paused = false
-
-    if exec_src.trim().len() > 0:
-        if resume_depth > 0: g_sess_resume_frame = (&raw mut frame) as i64
-        let (eng2, res) = session_engine_submit(eng, exec_src, false)
-        g_sess_resume_frame = 0
-        eng = eng2
-        if not res.ok:
-            return (false, new_branch, res.error_message)
-        if resume_depth > 0 and not frame.reached:
-            return (false, new_branch, "BoundaryError: compiled frame missed the requested instruction")
-        dbg.branch_result = with_str_clone_ref(res.exec_result)
-        let post_snaps = jupyter_dbg_snapshot_slots(eng)
-        jupyter_dbg_record_event(dbg, resume_sub, resume_unit, resume_ver, resume_path, resume_line, resume_stmt, resume_depth, resume_eff, post_snaps)
-    (true, new_branch, "")
 
 // ── Truthful DAP Variable / Stack Inspection (DBG-006, GATE-D-4) ─────────────
 

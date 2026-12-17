@@ -492,7 +492,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
                 rc = 1
                 break
             continue
-        let (eng2, res) = session_engine_submit(eng, cell, true)
+        let (eng2, res) = session_submit_cell(eng, cell, true, true)
         eng = eng2
         if res.stderr_output.len() > 0:
             with_ewrite(res.stderr_output)
@@ -504,12 +504,18 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
             else:
                 print(res.exec_result)
         if res.ok:
-            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, 0, eng.revision, cell)
+            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, cell)
             if mp.len() == 0:
                 with_eprint("cell executed but could not save private source mirror")
                 rc = 1
                 break
-            jupyter_dbg_record_event(dbg, res.submission_id, 0, eng.revision, mp, 1, trimmed, 0, "", jupyter_dbg_snapshot_slots(eng))
+            jupyter_dbg_record_event(dbg, res.submission_id, eng.last_unit_id, eng.revision, mp, 1, trimmed, 0, "completed", jupyter_dbg_snapshot_slots(eng), true)
+            let expired = session_trim_recording(eng, dbg.source_refs)
+            if expired.len() > 0:
+                with_eprint(expired)
+                rc = 1
+                break
+            jup_dbg_sync_sources(dbg, eng)
         else:
             if res.error_message.len() > 0: with_eprint(res.error_message)
             rc = 1

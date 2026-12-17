@@ -203,6 +203,7 @@ type SessionCallbackPin {
 type SessionRecordingPin {
     submission: i64,
     unit: i64,
+    active_functions: List[i64],
 }
 
 type SessionEngine {
@@ -912,20 +913,79 @@ fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool
     let out = runtime_read_file(out_log) ++ runtime_read_file(err_log)
     (rc == 0, out)
 
-// Pin the executable cell and each version it actually entered before
-// quiescent reclamation. The debugger releases this submission's pins
-// when the final retained visit in the submission expires.
+// A branch can call another function after it resumes. Keep the installed
+// versions as well as the cell and any earlier versions actually entered.
+// Record function IDs because one unit can define several functions, only
+// some of which may have been replaced when this checkpoint was taken.
 fn session_pin_recording(mut eng: SessionEngine, submission: i64, unit: i64):
     let required = List[i64].new()
     required.push(unit)
     for f in &eng.functions:
+        if f.active and not required.contains(f.unit_id): required.push(f.unit_id)
         let did = f.dispatch_id
         if did < 0 or did >= SESS_MAX_DISPATCH or g_sess_dispatch_called[did] == 0: continue
         if f.unit_id != g_sess_dispatch_units[did] or required.contains(f.unit_id): continue
         required.push(f.unit_id)
     for id in &required:
+        let active_functions = List[i64].new()
+        for f in &eng.functions:
+            if f.unit_id == id and f.active: active_functions.push(f.fn_id)
         eng.orc = orc_unit_pin(eng.orc, id, f"recording:{submission}")
-        eng.recording_pins.push(SessionRecordingPin { submission, unit: id })
+        eng.recording_pins.push(SessionRecordingPin { submission, unit: id, active_functions })
+
+fn session_recorded_dispatch(eng: &SessionEngine, submission: i64, unit: i64, mut selected: List[i64]) -> str:
+    var found = false
+    for pin in &eng.recording_pins:
+        if pin.submission != submission: continue
+        if pin.unit == unit: found = true
+        var retained = false
+        for u in &eng.orc.units:
+            if u.unit_id == pin.unit and u.pin_reasons.contains(f"recording:{submission}"):
+                retained = true
+                break
+        if not retained: return f"ExpiredCheckpoint: unavailable code unit {pin.unit}"
+        for id in &pin.active_functions:
+            var resolved = false
+            for f in &eng.functions:
+                if f.fn_id != id or f.unit_id != pin.unit: continue
+                if f.stale: return "BoundaryError: changed type dependency for " ++ f.name
+                if f.dispatch_id < 0 or f.dispatch_id >= SESS_MAX_DISPATCH or (not f.is_async and f.impl_addr == 0):
+                    return "ExpiredCheckpoint: missing dispatch for " ++ f.name
+                selected.push(id)
+                resolved = true
+                break
+            if not resolved: return f"ExpiredCheckpoint: missing definition {id}"
+    if not found: return f"ExpiredCheckpoint: no code for submission {submission}"
+    for f in &eng.functions:
+        if not f.active or selected.contains(f.fn_id): continue
+        if session_rt_frame_active(f.dispatch_id, f.unit_id) or sess_callback_owner(eng, f.fn_id).len() > 0:
+            return "BoundaryError: active frame or native callback still uses " ++ f.name
+    ""
+
+// The selected and current sets remain pinned until admission finishes.
+// A failed candidate can switch back without reconstructing native code.
+fn session_install_dispatch(mut eng: SessionEngine, ids: &List[i64]):
+    for (i, f) in eng.functions.enumerate():
+        let did = f.dispatch_id
+        if f.active and did >= 0 and did < SESS_MAX_DISPATCH:
+            g_sess_dispatch_addrs[did] = 0
+            g_sess_dispatch_units[did] = 0
+            g_sess_dispatch_stale[did] = 0
+        eng.functions[i].active = ids.contains(f.fn_id)
+    for f in &eng.functions:
+        if not f.active: continue
+        let did = f.dispatch_id
+        g_sess_dispatch_addrs[did] = f.impl_addr
+        g_sess_dispatch_units[did] = f.unit_id
+        g_sess_dispatch_stale[did] = f.stale as i32
+
+fn session_commit_dispatch(mut eng: SessionEngine, prior: &List[i64], selected: &List[i64]):
+    for f in &eng.functions:
+        if not f.active or not selected.contains(f.fn_id) or prior.contains(f.fn_id): continue
+        orc_reactivate_recorded_unit(eng.orc, f.unit_id)
+    for f in &eng.functions:
+        if not f.active and prior.contains(f.fn_id) and not sess_unit_has_live_refs(eng, f.unit_id):
+            eng.orc = orc_unit_retire(eng.orc, f.unit_id)
 
 fn session_trim_recording(mut eng: SessionEngine, refs: &HashMap[i64, i64]) -> str:
     let count = eng.recording_pins.len()
@@ -2006,6 +2066,18 @@ fn sess_resume_load(point: &SessionResumePoint, dispatch: i32) -> str:
         if i > 0: record = record ++ ", "
         record = record ++ field.name ++ ": " ++ value
     record ++ " }"
+
+fn sess_resume_statements(source: &str, line: i32) -> str:
+    let parsed = sess_parse_submission(source)
+    if not parsed.ok: return ""
+    var tail = ""
+    var found = false
+    for (i, stmt) in parsed.stmts.enumerate():
+        if parsed.stmt_lines[i] == line:
+            if found: return ""
+            found = true
+        if found: tail ++= stmt ++ "\n"
+    tail
 
 // The leftmost call has no previously evaluated sibling operands.
 // Pass its recorded parameters. Arguments may have already produced

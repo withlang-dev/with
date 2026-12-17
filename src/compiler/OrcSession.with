@@ -946,6 +946,17 @@ fn orc_unit_unpin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSes
         ui = ui + 1
     panic(f"cannot release unknown ORC unit {unit_id} ({reason})")
 
+// Checkout is legal only for a retained mapping. A reclaimed tracker
+// never returns to the dispatch table.
+fn orc_reactivate_recorded_unit(mut session: OrcSession, unit_id: i64):
+    for (i, unit) in session.units.enumerate():
+        if unit.unit_id != unit_id: continue
+        assert(unit.pin_count > 0)
+        if unit.state == ORC_UNIT_RETIRED: session.units[i].state = ORC_UNIT_PUBLISHED
+        assert(session.units[i].state == ORC_UNIT_PUBLISHED)
+        return
+    panic("reactivating a missing recorded unit")
+
 fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
     var ui: i64 = 0
     while ui < session.units.len():

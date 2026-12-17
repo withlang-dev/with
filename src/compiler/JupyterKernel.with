@@ -890,7 +890,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         mpath = with_str_clone_ref(g_jup_dbg_active_path)
                     jup_dbg_finish_submission(k.dbg, first_event, res.submission_id, unit_id, k.engine.revision, mpath)
                     let snaps = jupyter_dbg_snapshot_slots(k.engine)
-                    jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, code.trim(), 0, outcome, snaps)
+                    jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, code.trim(), 0, outcome, snaps, true)
                     let expired = session_trim_recording(k.engine, k.dbg.source_refs)
                     if expired.len() > 0:
                         res.ok = false

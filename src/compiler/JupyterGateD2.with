@@ -299,6 +299,13 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): original cell did not write exactly one line")
         return false
 
+    // The synthetic availability flags below exercise rendering only.
+    // Continue from the actual pre-call visit, with its real code pin.
+    var before_append: i64 = 0
+    for event in &k.dbg.events:
+        if event.submission_id == k.engine.next_submission_id - 1 and event.call_depth == 0 and event.line == 7:
+            before_append = event.event_id
+    assert(before_append > eid_iter0, jupyter_dbg_timeline_text(k.dbg))
     var snaps_iter1 = jupyter_dbg_snapshot_slots(k.engine)
     snaps_iter1.push(JupSlotSnap { name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
     snaps_iter1.push(JupSlotSnap { name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
@@ -351,7 +358,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // ── GATE-D-5: Resume Here forks a new branch and executes a SECOND file write ─
     // Select the append event and run Resume Here via DAP `continue` from History mode!
-    let (ok_sel, _) = jupyter_dbg_select_event(k.dbg, k.dbg.live_event_id)
+    let (ok_sel, _) = jupyter_dbg_select_event(k.dbg, before_append)
     k.dbg.mode = "History"
     if not ok_sel:
         let _d = jupyter_kernel_close(k)
@@ -757,6 +764,40 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
             for unit in &k.engine.orc.units: assert(unit.unit_id != first_unit)
             assert(not jupyter_dbg_resolve_unit(k.dbg, first_unit).0)
     print(f"PASS TT-002, TT-003, OWN-006 (-O{opt_level}): debugger code pins, rejection, eviction and reset")
+
+    k.dbg.max_recording_events = 128
+    var old_stop: i64 = 0
+    let live_versions = ["var total: i64 = 0",
+        "fn bump(n: i64) -> i64:\n    var i: i64 = 0\n    var acc = n\n    while i < 3:\n        acc += 2\n        i += 1\n    acc",
+        "total = bump(4) + 1\ntotal += 90", "fn bump(n: i64) -> i64: n * 10\ntotal = bump(4)", "total += 1"]
+    for (index, source) in live_versions.enumerate():
+        let request = "{\"code\":" ++ jup_json_quote(source) ++ ",\"store_history\":true}"
+        cli.send_multipart(jup_d2_make_req("sd2", f"version{index}", "execute_request", request, key))
+        jup_d2_step(k, 3)
+        let (got, packet, _) = cli.recv_multipart(1000)
+        let (valid, reply, _) = jupyter_decode_wire(packet, key)
+        assert(got and valid and jup_obj_get_str(reply.content, "status").1 == "ok", jzmtp_str_from_bytes(reply.content_raw))
+        if index == 2:
+            for event in &k.dbg.events:
+                if event.call_depth != 1 or event.line != 5: continue
+                for field in &event.slots:
+                    if field.name == "i" and field.scalar_i64 == 1: old_stop = event.event_id
+    let newer = k.dbg.live_event_id
+    assert(jupyter_inspect(k.engine, "total", 2, 0).1.contains("total: i64 = 41"))
+    assert(old_stop > 0 and jupyter_dbg_select_event(k.dbg, old_stop).0)
+    let (restored, old_branch, problem) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(restored and old_branch > 0, problem)
+    assert(jupyter_inspect(k.engine, "total", 2, 0).1.contains("total: i64 = 101"))
+    let (verified, again) = session_engine_submit(k.engine, "assert(bump(2) == 8)", false)
+    k.engine = verified
+    assert(again.ok, again.error_message)
+    assert(jupyter_dbg_select_event(k.dbg, newer).0)
+    let (back, next_branch, latest_issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(back and next_branch > old_branch, latest_issue)
+    let (latest, last) = session_engine_submit(k.engine, "assert(total == 41)\nassert(bump(2) == 20)", false)
+    k.engine = latest
+    assert(last.ok, last.error_message)
+    print(f"PASS TT-011 (-O{opt_level}): resumed replaced loop and caller to 101, then restored 41 without repeating the increment")
 
     cli.close()
     ctl.close()
