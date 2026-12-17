@@ -1658,7 +1658,7 @@ fn session_stdio_capture_end() -> i32:
 fn session_orc_std_panic_cb(msg: &str, loc: &str):
     session_orc_panic_ref_cb(msg, loc, 0)
 
-extern fn with_runtime_run() -> Unit
+extern fn with_runtime_run()
 extern fn __udivti3(a: u128, b: u128) -> u128
 
 // Never change the compiler process's argv. It resolves its own SDK and
@@ -1685,10 +1685,11 @@ fn session_guest_main_error(msg: str):
     session_raise_claimed_panic(ctx_addr)
 
 fn session_guest_arg_bytes_out(idx: isize, out: *mut u8) -> i32:
-    if idx != 0 or session_guest_arg_count() == 0: return 0
-    let ctx = g_active_session_ctx as *const SessionExecContext
-    unsafe { with_vec_append_bytes(out, (*ctx).guest_argv0) }
-    1
+    let present = idx == 0 and session_guest_arg_count() > 0
+    if present:
+        let ctx = g_active_session_ctx as *const SessionExecContext
+        unsafe { with_vec_append_bytes(out, (*ctx).guest_argv0) }
+    present as i32
 
 // Keep a direct reference to each implementation. Symbols reached only by
 // JIT code can be dead-stripped or absent from the process export table.
