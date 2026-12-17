@@ -7236,7 +7236,14 @@ impl Parser:
         if peek() == TokenKind.TK_KW_UNSAFE and pos + 1 < tokens.len():
             let after_unsafe = tokens.get_tag(pos + 1)
             starts_unsafe_fn_type = after_unsafe == TokenKind.TK_KW_EXTERN or after_unsafe == TokenKind.TK_KW_FN
-        if peek() == TokenKind.TK_KW_EXTERN or peek() == TokenKind.TK_KW_FN or starts_ptr_type or starts_unsafe_fn_type:
+        // A layout argument beginning with '[' can be a fixed array such as
+        // [4][2]i32. Parsing it as a value consumes [4][2] and strands i32.
+        // Outside a layout query, keep e.g. xs[[1][0]] an ordinary subscript.
+        var layout_array = false
+        if peek() == TokenKind.TK_L_BRACKET and pool.kind(lhs as NodeId) == NodeKind.NK_IDENT:
+            let name = intern.resolve(pool.get_data0(lhs as NodeId) as Symbol)
+            layout_array = name == "sizeof" or name == "alignof" or name == "size_of" or name == "align_of"
+        if peek() == TokenKind.TK_KW_EXTERN or peek() == TokenKind.TK_KW_FN or starts_ptr_type or starts_unsafe_fn_type or layout_array:
             let ty = parse_type_expr()
             skip_newlines()
             expect(TokenKind.TK_R_BRACKET)

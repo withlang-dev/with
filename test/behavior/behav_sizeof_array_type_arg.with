@@ -1,0 +1,13 @@
+//! expect-stdout: ok
+
+// The notebook spells a slot's resolved type again in its layout queries.
+// Both fixed array spellings must keep their element and dimension order.
+fn main:
+    assert(sizeof[[40]i32]() == 160)
+    assert(alignof[[40]i32]() == alignof[i32]())
+    assert(size_of[[2][3]i64]() == 48)
+    assert(align_of[[2][3]i64]() == alignof[i64]())
+    assert(sizeof[[i32; 40]]() == sizeof[[40]i32]())
+    let values = [13, 21]
+    assert(values[[1][0]] == 21)
+    print("ok")
