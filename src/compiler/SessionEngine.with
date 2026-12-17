@@ -617,6 +617,8 @@ fn session_engine_closed(opt: i32) -> SessionEngine:
 
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> (SessionEngine, str):
     let opt = if opt_level >= 2: 2 else: 1 // DEC-13: never -O0
+    let issue = session_unwind_capability()
+    if issue.len() > 0: return (session_engine_closed(opt), issue)
     g_sess_engine_seq = g_sess_engine_seq + 1
     if g_sess_engine_seq == 1:
         session_rt_reset_tables()
@@ -3182,6 +3184,8 @@ fn sess_resolve_bindings(eng: &SessionEngine, parsed: &ParsedSubmission) -> (Lis
 // ENG-007, GATE-A-5. Both CLI statements and isolated agreement cases
 // use the whole-program ORC entry. A pipeline retains live streams.
 fn session_engine_run_program(mut comp: Compilation, src_path: &str, synthetic_source: &str, opt_level: i32, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv0: &str, work_dir: &str, live_stdio: bool) -> (bool, i32, str, str, str, bool):
+    let issue = session_unwind_capability()
+    if issue.len() > 0: return (false, -1, "", "", issue, false)
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0:

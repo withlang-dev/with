@@ -92,6 +92,30 @@ fn session_resolve_unwind_syms():
         g_unwind_set_gr_addr = wl_search_symbol("_Unwind_SetGR")
         g_unwind_set_ip_addr = wl_search_symbol("_Unwind_SetIP")
 
+// A bootstrap linker can keep libunwind in the compiler without exporting
+// it to the JIT. Validate the complete boundary before opening a session.
+fn session_unwind_capability() -> str:
+    // Standalone sessions arrive before either the transport or LLJIT
+    // has initialized LLVM's handle for this executable.
+    if not wl_open_process_symbols(): return "cannot open compiler exports for native session"
+    session_resolve_unwind_syms()
+    let missing = List[str].new()
+    if target_spec_resolved_name().starts_with("windows_"):
+        if g_win_raise_addr == 0: missing.push("RaiseException")
+    else:
+        if g_unwind_raise_addr == 0: missing.push("_Unwind_RaiseException")
+        if g_unwind_delete_addr == 0: missing.push("_Unwind_DeleteException")
+        if g_unwind_resume_addr == 0: missing.push("_Unwind_Resume")
+        if g_unwind_get_ip_addr == 0: missing.push("_Unwind_GetIP")
+        if g_unwind_get_region_start_addr == 0: missing.push("_Unwind_GetRegionStart")
+        if g_unwind_get_lsda_addr == 0: missing.push("_Unwind_GetLanguageSpecificData")
+        if g_unwind_set_gr_addr == 0: missing.push("_Unwind_SetGR")
+        if g_unwind_set_ip_addr == 0: missing.push("_Unwind_SetIP")
+    for name in ["with_session_set_panic_hook", "with_session_set_root_cookie"]:
+        if wl_search_symbol(name) == 0: missing.push(name ++ "")
+    if missing.len() == 0: return ""
+    "native session unavailable on " ++ target_spec_resolved_name() ++ ": missing compiler exports " ++ missing.join(", ") ++ ". Use a compiler linked with session support (stage2 or later when bootstrapping)."
+
 unsafe fn sess_lsda_read_uleb128(start: i64) -> (u64, i64):
     var p = start
     var result: u64 = 0
@@ -539,6 +563,8 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
         reclaimed_units: 0,
         detail: "",
     }
+    out.detail = session_unwind_capability()
+    if out.detail.len() > 0: return out
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0:
@@ -916,6 +942,8 @@ fn session_jit_suspending_join_cb(ctx_addr: i64, exn_addr: i64, trace_addr: i64)
     session_suspending_reenter_native_eh(ctx_addr)
 
 fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
+    let issue = session_unwind_capability()
+    if issue.len() > 0: return (false, issue)
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0: return (false, "create: " ++ created.1)
@@ -3001,6 +3029,8 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
 // Real compiled With cell proofs for A4-03..A4-12 at opt_level (-O1 / -O2)
 // on macOS/Linux (JITLink) and Windows (entryless PE with typed local thunks).
 fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, str):
+    let issue = session_unwind_capability()
+    if issue.len() > 0: return (false, issue)
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0: return (false, "create: " ++ created.1)
