@@ -188,6 +188,15 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-7: %type inc() failed")
         return false
 
+    let revision = k.engine.revision
+    let serial = k.engine.next_submission_id
+    let (typed_cmp, comparison, cmp_err) = jupyter_type_of_expr(k.engine, "(inc() + counter) == 21")
+    let (typed_call, _, call_err) = jupyter_type_of_expr(k.engine, "inc(500)")
+    let (typed_missing, _, missing_err) = jupyter_type_of_expr(k.engine, "undefined_query_variable + 1")
+    if not typed_cmp or comparison != "bool" or typed_call or call_err.len() == 0 or typed_missing or missing_err.len() == 0 or k.engine.revision != revision or k.engine.next_submission_id != serial:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-7: checked %type comparison={comparison} {cmp_err}, invalid call={typed_call}, missing name={typed_missing}")
+        return false
     // Verify counter is STILL 10 after %type inc()!
     let (found_after_type, plain_after_type, _) = jupyter_inspect(k.engine, "counter", 3, 0)
     if not found_after_type or not plain_after_type.contains("counter: i64 = 10"):

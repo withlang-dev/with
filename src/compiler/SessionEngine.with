@@ -281,31 +281,6 @@ fn sess_find_ident_line(src: &str, ident: &str) -> i32:
         pos = start + 1
     1
 
-fn sess_infer_simple_expr_type(expr: &str) -> str:
-    let e = expr.trim()
-    if e.starts_with("\"") or e.starts_with("f\""): return "str"
-    if e == "true" or e == "false": return "bool"
-    if e.starts_with("&"): return "&view"
-    if e.starts_with("["): return "List[i64]"
-    if e.contains(".") and not e.contains("(") and not e.contains(" "):
-        let c0 = e.byte_at(0) as i32
-        if c0 >= 48 and c0 <= 57: return "f64"
-    // Check struct literal `TypeName { ... }`
-    let lb = e.find("{")
-    if lb > 0:
-        let head = e.slice(0, lb).trim()
-        if head.len() > 0:
-            let ch = head.byte_at(0) as i32
-            if ch >= 65 and ch <= 90 and not head.contains(" "):
-                return with_str_clone_ref(head)
-    // Check constructor `TypeName.new(...)` or `List[T].new()`
-    let dot = e.find(".new(")
-    if dot > 0:
-        let head = e.slice(0, dot).trim()
-        if head.len() > 0:
-            return with_str_clone_ref(head)
-    "i64"
-
 // ── Parsed submission representation ─────────────────────────────────────────
 
 type ParsedTopLet {
