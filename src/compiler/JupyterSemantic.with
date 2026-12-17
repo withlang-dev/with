@@ -259,7 +259,8 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     let rest_trim = rest_raw.trim()
 
     // Zero-operand commands
-    if name == "%deps" or name == "%reset" or name == "%who" or name == "%help" or name == "%timeline" or name == "%live" or name == "%resume":
+    for (command, operand, _) in jup_command_catalog():
+        if name != command or operand.len() != 0: continue
         if rest_trim.len() > 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: " ++ name ++ " takes no arguments" }
         return JupCommand { is_command: true, ok: true, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "" }
@@ -288,15 +289,18 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     if name == "%time":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %time requires a With source operand" }
+        if rest_trim.starts_with("%"):
+            return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %time accepts With source, not another command" }
         return JupCommand { is_command: true, ok: true, name, args: [], source_operand: rest_raw, has_event: false, event_id: 0, err: "" }
 
-    // %type ws expression (single expression, no newlines/multiple statements)
+    // %type ws expression
     if name == "%type":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %type requires a single expression operand" }
-        if rest_trim.contains("\n") or rest_trim.contains(";"):
-            return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %type accepts exactly one expression" }
-        return JupCommand { is_command: true, ok: true, name, args: [], source_operand: rest_trim, has_event: false, event_id: 0, err: "" }
+        let (status, operand) = jup_source_syntax(rest_trim, true)
+        if status != "complete":
+            return JupCommand { is_command: true, ok: false, name, args: [], source_operand: rest_trim, has_event: false, event_id: 0, err: "usage error: %type accepts exactly one expression" }
+        return JupCommand { is_command: true, ok: true, name, args: [], source_operand: operand, has_event: false, event_id: 0, err: "" }
 
     // %back [ws event] | %forward [ws event]
     if name == "%back" or name == "%forward":
@@ -311,54 +315,83 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
 
     JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "unknown command '" ++ name ++ "'; run %help for available commands" }
 
+// SEM-003. Usage, zero-operand validation and completion share one table.
+fn jup_command_catalog() -> List[(str, str, str)]:
+    [
+        ("%get", "<args>", "Install packages using `with get` in the nearest project"),
+        ("%remove", "<package>", "Remove a project dependency"),
+        ("%deps", "", "List project dependencies"),
+        ("%who", "", "Show locals with type, state, generation and provenance"),
+        ("%type", "<expression>", "Check the type without evaluating the expression"),
+        ("%time", "<source>", "Execute once and report compilation and execution times"),
+        ("%reset", "", "Release session state and start a new session"),
+        ("%timeline", "", "List recorded execution events and branches"),
+        ("%back", "[event]", "Select the previous submission boundary or an earlier event"),
+        ("%forward", "[event]", "Select the next submission boundary or a later event"),
+        ("%live", "", "Select the current live stop"),
+        ("%resume", "", "Continue from the selected stop on a new branch"),
+        ("%help", "", "Show these commands"),
+    ]
+
 fn jupyter_help_text() -> str:
-    "With Jupyter Kernel Commands (SEM-002):\n" ++
-    "  %get <args>         Install or update packages via `with get` in nearest with.toml\n" ++
-    "  %remove <package>   Remove a dependency from nearest with.toml\n" ++
-    "  %deps               List dependencies in nearest with.toml\n" ++
-    "  %who                Show session locals with type, state, generation, and provenance\n" ++
-    "  %type <expr>        Inspect static type of an expression without evaluating it\n" ++
-    "  %time <source>      Compile and execute a submission once, reporting timing\n" ++
-    "  %reset              Reset session locals and bindings (OWN-006)\n" ++
-    "  %timeline           List recorded execution events and branches\n" ++
-    "  %back [event]       Select preceding recorded stop (or specific event)\n" ++
-    "  %forward [event]    Select following recorded stop (or specific event)\n" ++
-    "  %live               Select the current live stop\n" ++
-    "  %resume             Resume live execution from the selected stop on a new branch\n" ++
-    "  %help               Display this command reference"
+    var out = "With Jupyter kernel commands"
+    for (name, operand, description) in jup_command_catalog():
+        var usage = name ++ (if operand.len() > 0: " " ++ operand else: "")
+        while usage.len() < 22: usage ++= " "
+        out ++= "\n  " ++ usage ++ description
+    out
 
 // ── Read-only semantic queries (JUP-011, SEM-001, DSP-003, GATE-D-1) ─────────
 
-fn jupyter_is_complete(code: &str) -> (str, str):
-    let trimmed = code.trim()
-    if trimmed.len() == 0: return ("complete", "")
-    let cmd = jupyter_parse_command(code)
-    if cmd.is_command:
-        if cmd.ok: return ("complete", "")
-        if cmd.err.contains("unterminated"): return ("incomplete", "")
-        return ("invalid", "")
-
-    // Use the real With Lexer and Parser (JUP-011: never bracket-counting heuristics)
+// Use the parser's item ranges for both completeness and %type. An EOF
+// diagnostic can ask for another line. A bad token before EOF is an
+// error even when parser recovery later asks for a closing delimiter.
+fn jup_source_syntax(code: &str, expression: bool) -> (str, str):
     let intern = InternPool.init()
     let lexer = Lexer.init(code, 0)
     let tokens = lexer.tokenize()
+    var last = tokens.len()
+    while last > 0:
+        let kind = tokens.get_tag(last - 1)
+        if kind != TokenKind.TK_EOF and kind != TokenKind.TK_NEWLINE: break
+        last -= 1
+    let end = if last > 0: tokens.get_end(last - 1) else: 0
     var parser = Parser.init(tokens, code, 0, intern, DiagnosticList.init())
     parser.enable_statement_main_mode()
-    let _pool = parser.parse_module()
+    var items = List[ModuleItem].new()
+    let pool = parser.parse_module_items(items, true)
     let diags = parser.take_diags()
-    if not diags.has_errors():
-        return ("complete", "")
+    if diags.has_errors():
+        for d in &diags.items:
+            if d.severity != DiagSeverity.Error: continue
+            if d.primary.start == code.len32(): continue
+            if d.primary.end == code.len32() and d.message.starts_with("unterminated "): continue
+            // Missing indentation points to the introducer, not EOF.
+            // A following sibling at the wrong indent already decides it.
+            if d.primary.end == end and d.message.starts_with("expected an indented block after "): continue
+            return ("invalid", "")
+        return ("incomplete", "")
+    if not expression: return ("complete", "")
+    if items.len() != 1: return ("invalid", "")
+    let item = &items[0]
+    if not item.statement or item.terminated or not sess_result_candidate(pool, item.node): return ("invalid", "")
+    ("complete", code.slice(item.start, item.end))
 
-    // If parser reported errors at EOF / missing block body / unclosed delimiter -> incomplete
-    if trimmed.ends_with(":") or trimmed.ends_with("(") or trimmed.ends_with("[") or trimmed.ends_with("{") or trimmed.ends_with(","):
-        return ("incomplete", "    ")
-    var di: isize = 0
-    while di < diags.count():
-        let msg = diags.items[di].message
-        if msg.contains("EOF") or msg.contains("end of file") or msg.contains("unterminated") or msg.contains("expected indent") or msg.contains("expected body") or msg.contains("expected ')'") or msg.contains("expected ']'") or msg.contains("expected '}'"):
-            return ("incomplete", "    ")
-        di = di + 1
-    ("invalid", "")
+fn jupyter_is_complete(code: &str) -> (str, str):
+    if code.trim().len() == 0: return ("complete", "")
+    let cmd = jupyter_parse_command(code)
+    var status = ""
+    if not cmd.is_command:
+        status = jup_source_syntax(code, false).0
+    else if cmd.timed():
+        status = jup_source_syntax(cmd.source_operand, false).0
+    else if cmd.name == "%type" and not cmd.ok and cmd.source_operand.len() > 0:
+        status = jup_source_syntax(cmd.source_operand, true).0
+    else if cmd.ok: return ("complete", "")
+    else if cmd.err.contains("unterminated"): return ("incomplete", "")
+    else: return ("invalid", "")
+    let indent = if status == "incomplete": "    " else: ""
+    (status, indent)
 
 fn jup_is_word_byte(b: i32) -> bool:
     (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95 or b == 37
@@ -372,8 +405,7 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
     let matches = List[str].new()
 
     if prefix.starts_with("%"):
-        let cmds = ["%get", "%remove", "%deps", "%reset", "%who", "%help", "%time", "%type", "%timeline", "%back", "%forward", "%live", "%resume"]
-        for c in &cmds:
+        for (c, _, _) in jup_command_catalog():
             if c.starts_with(prefix):
                 matches.push(with_str_clone_ref(c))
         return (matches, jup_byte_to_cp(code, byte_start), jup_byte_to_cp(code, byte_end))
@@ -579,8 +611,8 @@ fn jupyter_classify_last_expr(source: &str) -> (bool, str):
 // ── Read-only static type inference for %type <expr> (GATE-D-7) ──────────────
 
 fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
-    let t = expr.trim()
-    if t.len() == 0: return (false, "", "empty expression")
+    let (syntax, t) = jup_source_syntax(expr, true)
+    if syntax != "complete": return (false, "", "expected one expression")
     // Use the binding checker on the same catalog as a real submission.
     // The check produces no object and has no access to live slot storage.
     var query = sess_parse_submission("let __with_query_type = (" ++ t ++ ")")
