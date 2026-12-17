@@ -323,7 +323,8 @@ fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compil
     // the still-valid cached ones).
     build_cache_write_test_verdicts(root, compiler_fp, target.name, pass_keys, pass_paths)
     if selectors.len() > 0:
-        build_graph_rt_eprint(f"native/evaluator: {fresh_cases + reused_cases} eligible, {fresh_cases} fresh, {reused_cases} reused, {failed_cases} failed cases")
+        let peer = if target.name == "orc-agreement": "ORC" else: "evaluator"
+        build_graph_rt_eprint(f"native/{peer}: {fresh_cases + reused_cases} eligible, {fresh_cases} fresh, {reused_cases} reused, {failed_cases} failed cases")
     if target.name == "object-pairs":
         build_graph_rt_eprint(f"object pairs: {run_files.len() * 2} fresh, {cached_count * 2} reused, {run_files.len() * 4} compilations requested")
 

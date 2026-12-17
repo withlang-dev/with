@@ -6,6 +6,11 @@ type TestRunResult {
     stderr: str,
 }
 
+// Match the command-line spelling CreateProcessW receives from
+// win_build_command_line. Supply the same argument to every engine.
+fn test_program_argv0(path: &str, host: &str) -> str:
+    if host == "Windows": path.replace("/", "\\") else: path ++ ""
+
 fn test_worker_failure(worker: &TestRunResult, engine: &str = "evaluator") -> str:
     if worker.rc == 124: return engine ++ " timeout"
     if worker.rc != 0: return f"{engine} worker failed ({worker.rc})"

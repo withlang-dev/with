@@ -13,6 +13,9 @@ fn result(rc: i32, stdout: str, stderr: str) -> TestRunResult:
     TestRunResult { rc, stdout, stderr }
 
 fn observations:
+    assert(test_program_argv0("out/with test/a.exe", "Windows") == "out\\with test\\a.exe")
+    assert(test_program_argv0("out/a", "Linux") == "out/a")
+    assert(test_program_argv0("out/a", "Macos") == "out/a")
     let ok = result(0, "42\n", "")
     let wrong = result(0, "43\n", "")
     let code = result(1, "42\n", "")
@@ -95,6 +98,8 @@ fn inventory_and_reuse(dir: &str):
     assert(key != build_cache_test_verdict_key(dir, lane, "compiler-a", "quiet", file))
     suite(dir, "--agreement", 0, "1 restricted")
     suite(dir, "--agreement", 0, "3 reused")
+    suite(dir, "--orc-agreement", 0, "native/ORC: 3 eligible, 3 fresh, 0 reused, 0 failed cases")
+    suite(dir, "--orc-agreement", 0, "native/ORC: 3 eligible, 0 fresh, 3 reused, 0 failed cases")
     write_file(imported, "pub fn answer: 43\n").unwrap()
     suite(dir, "--agreement", 0, "3 fresh")
     write_file(fixtures ++ "/second.with", "fn test_a: print(1)\nfn test_b: panic(\"second failed\")\n").unwrap()

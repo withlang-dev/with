@@ -5439,7 +5439,7 @@ fn run_test_process(bin_path: &str, test_name: &str, quiet: bool) -> TestRunResu
     if target_spec_is_wasm():
         argv = wasm_program_exec_argv(bin_path)
     else:
-        argv = build_graph_argv_append(argv, bin_path)
+        argv = build_graph_argv_append(argv, test_program_argv0(bin_path, with_sysinfo_os()))
     var rc: i32 = -1
     if controlled:
         let input = out_path ++ ".stdin"
@@ -5582,7 +5582,7 @@ fn test_agreement_worker(target: &str, selected: &str, quiet: bool, bin_path: &s
     var argv = build_graph_argv_append("", test_running_compiler_path())
     argv = build_graph_argv_append(argv, "test")
     argv = build_graph_argv_append(argv, if orc: "--orc-case" else: "--eval-case")
-    argv = build_graph_argv_append(argv, "--test-argv0=" ++ bin_path)
+    argv = build_graph_argv_append(argv, "--test-argv0=" ++ test_program_argv0(bin_path, with_sysinfo_os()))
     argv = build_graph_argv_append(argv, "--filter=" ++ selected)
     if quiet: argv = build_graph_argv_append(argv, "--quiet")
     var skip_value = false
