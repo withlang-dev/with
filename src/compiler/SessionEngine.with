@@ -328,6 +328,7 @@ type ParsedSubmission {
     lets: List[ParsedTopLet],
     stmts: List[str],
     stmt_lines: List[i32],
+    result_candidate: bool,
     has_top_await: bool,
 }
 
@@ -471,13 +472,26 @@ fn sess_contains_c_import(source: &str) -> bool:
     let tokens = lexer.tokenize()
     tokens.tags.contains(TokenKind.TK_KW_C_IMPORT)
 
+// DSP-002. Syntax decides whether to ask Sema for a result type.
+// Only Sema can decide whether the expression actually yields a value.
+fn sess_result_candidate(pool: &AstPool, intern: &InternPool, stmt: NodeId) -> bool:
+    let k = pool.kind(stmt)
+    if k == NodeKind.NK_LET_BINDING or k == NodeKind.NK_LET_ELSE or k == NodeKind.NK_TUPLE_DESTRUCTURE or k == NodeKind.NK_LET_PATTERN or k == NodeKind.NK_ASSIGN: return false
+    if k == NodeKind.NK_WHILE or k == NodeKind.NK_LOOP or k == NodeKind.NK_FOR or k == NodeKind.NK_RETURN or k == NodeKind.NK_BREAK or k == NodeKind.NK_CONTINUE: return false
+    if k == NodeKind.NK_DEFER or k == NodeKind.NK_ERRDEFER or k == NodeKind.NK_LABEL or k == NodeKind.NK_GOTO: return false
+    if k == NodeKind.NK_CALL:
+        let callee = pool.get_data0(stmt) as NodeId
+        if pool.kind(callee) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee) as Symbol) == "display": return false
+    true
+
 fn sess_parse_submission(source: &str) -> ParsedSubmission:
     let intern = InternPool.init()
     let lexer = Lexer.init(source, 0)
     let tokens = lexer.tokenize()
     var parser = Parser.init(tokens, source, 0, intern, DiagnosticList.init())
     parser.enable_statement_main_mode()
-    let pool = parser.parse_module()
+    var items = List[(i32, i32, i32)].new()
+    let pool = parser.parse_module_items(items, true)
     let diags = parser.take_diags()
     if diags.has_errors():
         var err_msg = "parse error"
@@ -486,47 +500,9 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
             let ln = sess_line_of_offset(source, d0.primary.start as isize)
             err_msg = f"line {ln}: " ++ d0.message
         return ParsedSubmission {
-            ok: false, parse_error: err_msg,
+            ok: false, parse_error: err_msg, result_candidate: false,
             imports: [], types: [], fns: [], lets: [], stmts: [], stmt_lines: [], has_top_await: false,
         }
-
-    // Group top-level items by column-0 indentation boundaries
-    let lines = source.split("\n")
-    let chunks = List[str].new()
-    let chunk_lines = List[i32].new()
-    var cur = ""
-    var cur_line: i32 = 1
-    var brace_depth: i32 = 0
-    var li: isize = 0
-    for ln_text in &lines:
-        let tr = ln_text.trim()
-        let is_indented = ln_text.len() > 0 and (ln_text.byte_at(0) == 32 or ln_text.byte_at(0) == 9)
-        if tr.len() == 0 or tr.starts_with("//"):
-            if cur.len() > 0:
-                cur = cur ++ "\n" ++ ln_text
-            li = li + 1
-            continue
-        if cur.len() > 0 and not is_indented and brace_depth == 0 and not tr.starts_with("else"):
-            chunks.push(with_str_clone_ref(cur))
-            chunk_lines.push(cur_line)
-            cur = with_str_clone_ref(ln_text)
-            cur_line = (li + 1) as i32
-        else:
-            if cur.len() == 0:
-                cur = with_str_clone_ref(ln_text)
-                cur_line = (li + 1) as i32
-            else:
-                cur = cur ++ "\n" ++ ln_text
-        var bi: isize = 0
-        while bi < ln_text.len():
-            let ch = ln_text.byte_at(bi) as i32
-            if ch == 123: brace_depth = brace_depth + 1
-            else if ch == 125 and brace_depth > 0: brace_depth = brace_depth - 1
-            bi = bi + 1
-        li = li + 1
-    if cur.len() > 0:
-        chunks.push(with_str_clone_ref(cur))
-        chunk_lines.push(cur_line)
 
     let imports = List[ParsedTopImport].new()
     let types = List[ParsedTopType].new()
@@ -536,11 +512,12 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
     let stmt_lines = List[i32].new()
     var has_await = false
 
-    var ci: isize = 0
-    for ch in &chunks:
+    var result_candidate = false
+    for item in &items:
+        let ch = source.slice(item.0, item.1)
         let tr = ch.trim()
-        let ln = chunk_lines[ci]
-        ci = ci + 1
+        let ln = sess_line_of_offset(source, item.0)
+        result_candidate = item.2 != 0 and sess_result_candidate(pool, intern, item.2 as NodeId)
         var contract_decl = false
         var impl_key = ""
         for di in 0..pool.decl_count():
@@ -592,7 +569,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
                 ni = ni + 1
             if kind == "impl" and impl_key.len() == 0:
                 return ParsedSubmission {
-                    ok: false, parse_error: f"line {ln}: missing implementation target",
+                    ok: false, parse_error: f"line {ln}: missing implementation target", result_candidate: false,
                     imports: [], types: [], fns: [], lets: [], stmts: [], stmt_lines: [], has_top_await: false,
                 }
             let tname = if kind == "impl": impl_key ++ "" else: rest.slice(0, ni)
@@ -613,7 +590,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
 
     ParsedSubmission {
         ok: true, parse_error: "",
-        imports, types, fns, lets, stmts, stmt_lines, has_top_await: has_await,
+        imports, types, fns, lets, stmts, stmt_lines, result_candidate, has_top_await: has_await,
     }
 
 // ── SessionEngine lifecycle ──────────────────────────────────────────────────
@@ -1484,7 +1461,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 let slot = &cur_slots[receiver]
                 let invoke = "__receiver" ++ sess_rewrite_slot_reads_in_expr(st.slice(dot, st.len()), cur_slots)
                 receiver_bodies = receiver_bodies ++ f"fn __sess_method_{sti}(mut __receiver: {slot.type_str}):\n"
-                if is_last_stmt and sess_is_implicit_value_expr(st, eng.functions, parsed.fns):
+                if is_last_stmt and parsed.result_candidate:
                     let ty = sess_result_type(eng, unit_src ++ receiver_bodies, invoke, "", result_error)
                     receiver_bodies = receiver_bodies ++ sess_emit_implicit_exec_result(ty, invoke, eng, parsed)
                 else:
@@ -1492,7 +1469,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
                 unit_src = unit_src ++ "    " ++ ind ++ f"unsafe {{ __sess_method_{sti}(*(__with_sess_slot_addr({slot.slot_id}) as *mut {slot.type_str})) }}\n"
             else if ind_len > 0:
                 unit_src = unit_src ++ "    " ++ ind ++ sess_rewrite_stmt_line(st, cur_slots) ++ "\n"
-            else if is_last_stmt and sess_is_implicit_value_expr(st, eng.functions, parsed.fns):
+            else if is_last_stmt and parsed.result_candidate:
                 let rw = sess_rewrite_stmt_line(st, cur_slots)
                 let ty = sess_result_type(eng, unit_src, rw, receiver_bodies, result_error)
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, rw, eng, parsed)
@@ -2186,34 +2163,6 @@ fn sess_rewrite_stmt_line(line: &str, slots: &List[SessionSlot]) -> str:
             return f"__sess_set_{s.slot_id}({rhs})"
     sess_rewrite_slot_reads_in_expr(tr, slots)
 
-fn sess_is_implicit_value_expr(st: &str, fns: &List[SessionFnDecl], cur_fns: &List[ParsedTopFn]) -> bool:
-    let tr = st.trim()
-    if tr.len() == 0 or tr.ends_with(";") or tr.contains("\n"): return false
-    if tr.starts_with("//") or tr.starts_with("let ") or tr.starts_with("var ") or tr.starts_with("fn ") or tr.starts_with("pub ") or tr.starts_with("type ") or tr.starts_with("enum ") or tr.starts_with("use ") or tr.starts_with("if ") or tr.starts_with("while ") or tr.starts_with("for ") or tr.starts_with("loop") or tr.starts_with("unsafe") or tr.starts_with("return") or tr.starts_with("break") or tr.starts_with("continue") or tr.starts_with("match ") or tr.starts_with("defer ") or tr.starts_with("with ") or tr.starts_with("print(") or tr.starts_with("eprint(") or tr.starts_with("display(") or tr.starts_with("panic(") or tr.starts_with("assert") or tr.starts_with("__with_") or tr.starts_with("with_"):
-        return false
-    if tr.contains(" = ") or tr.contains(" += ") or tr.contains(" -= ") or tr.contains(" *= ") or tr.contains(" /= "):
-        return false
-    // If it's a direct function call `name(...)`, only treat as value expression when declared return type is non-Unit
-    let lp = tr.find("(")
-    if lp > 0 and tr.ends_with(")"):
-        var all_ident = true
-        var i: isize = 0
-        while i < lp:
-            if not sess_is_ident_char(tr.byte_at(i)):
-                all_ident = false
-                break
-            i = i + 1
-        if all_ident:
-            let fname = tr.slice(0, lp)
-            for cf in cur_fns:
-                if cf.name == fname:
-                    return cf.ret_type.len() > 0 and cf.ret_type != "Unit"
-            for f in fns:
-                if f.active and f.name == fname:
-                    return f.ret_type.len() > 0 and f.ret_type != "Unit"
-            return false
-    true
-
 fn sess_split_exec_result(raw_out: &str) -> (str, str):
     if not raw_out.contains("\x1eWITH_EXEC_RESULT:"):
         return (with_str_clone_ref(raw_out), "")
@@ -2894,7 +2843,10 @@ fn sess_extract_record_fields(eng: &SessionEngine, parsed: &ParsedSubmission, ty
 // Ask Sema in the actual lexical environment of the expression. No
 // expression is evaluated until its display path has also been checked.
 fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, suffix: &str, mut issue: str) -> str:
-    let probe = prefix ++ f"    let __with_probe_result = ({expression})\n" ++ suffix
+    // Both the query and the submitted expression live one block
+    // inside main. Preserve significant newlines and relative indentation.
+    let indented = expression.replace("\n", "\n    ")
+    let probe = prefix ++ f"    let __with_probe_result = {indented}\n" ++ suffix
     let path = eng.work_dir ++ "/result.with"
     let err = eng.work_dir ++ "/result.err"
     var comp = Compilation.init()
@@ -2922,10 +2874,11 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, suffix:
     ""
 
 fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, parsed: &ParsedSubmission) -> str:
-    if expr_ty == "Unit" or expr_ty == "Never": return "    " ++ rw ++ "\n"
+    let indented = rw.replace("\n", "\n    ")
+    if expr_ty == "Unit" or expr_ty == "Never": return "    " ++ indented ++ "\n"
     // Case 1 (DSP-001/002): explicit `impl Present for T` -> route through `.present()` -> MimeBundle JSON
     if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Present", expr_ty):
-        var out = f"    let __with_cell_val = ({rw})\n"
+        var out = f"    let __with_cell_val = {indented}\n"
         out = out ++ "    let __with_cell_bundle = __with_cell_val.present()\n"
         out = out ++ "    print(\"\\x1eWITH_EXEC_RESULT:\\x1eMIME:\" ++ mime_bundle_to_json(__with_cell_bundle))\n"
         return out
@@ -2943,7 +2896,7 @@ fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, 
                 hdr_html = hdr_html ++ "<th>" ++ fields[fi] ++ "</th>"
                 fi = fi + 1
             hdr_html = hdr_html ++ "</tr></thead><tbody>"
-            var out = f"    let __with_cell_val = ({rw})\n"
+            var out = f"    let __with_cell_val = {indented}\n"
             out = out ++ "    let __tbl_total = __with_cell_val.len()\n"
             out = out ++ "    let __tbl_shown = if __tbl_total > 100: 100 else: __tbl_total\n"
             out = out ++ f"    var __tbl_plain = \"{hdr_plain}\\n\"\n"
@@ -2974,15 +2927,15 @@ fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, 
             return out
     // Case 3 (DEC-11 / DSP-001): `Display` auto-fallback
     if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Display", expr_ty):
-        return f"    let __with_cell_val = ({rw})\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __with_cell_val.to_str())\n"
+        return f"    let __with_cell_val = {indented}\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __with_cell_val.to_str())\n"
     // Case 4 (DEC-11 / DSP-001): `Debug` auto-fallback
     if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Debug", expr_ty):
-        return f"    let __with_cell_val = ({rw})\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __with_cell_val.debug_str())\n"
+        return f"    let __with_cell_val = {indented}\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __with_cell_val.debug_str())\n"
     // Case 5 (DSP-001): Single session record without Present/Display/Debug -> field reflection fallback
     if expr_ty.len() > 0:
         let fields = sess_extract_record_fields(eng, parsed, expr_ty)
         if fields.len() > 0:
-            var out = f"    let __with_cell_val = ({rw})\n"
+            var out = f"    let __with_cell_val = {indented}\n"
             out = out ++ f"    var __rec_s = \"{expr_ty} {{ \"\n"
             var fi: isize = 0
             while fi < fields.len():
@@ -2994,7 +2947,7 @@ fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, 
             out = out ++ "    print(\"\\x1eWITH_EXEC_RESULT:\" ++ __rec_s)\n"
             return out
     // Case 6: Default scalar / built-in Display formatting
-    f"    let __with_cell_val = ({rw})\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ f\"{{__with_cell_val}}\")\n"
+    f"    let __with_cell_val = {indented}\n    print(\"\\x1eWITH_EXEC_RESULT:\" ++ f\"{{__with_cell_val}}\")\n"
 
 // Query all initializers as one ordinary function body. The bodies of
 // existing typed callees are behind the same dispatch declarations as

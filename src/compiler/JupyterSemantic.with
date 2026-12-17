@@ -591,41 +591,9 @@ fn jupyter_history_json(eng: &SessionEngine, n: i64, include_output: bool) -> st
 // ── DSP-002: Last-expression classification ──────────────────────────────────
 
 fn jupyter_classify_last_expr(source: &str) -> (bool, str):
-    let lines = source.split("\n")
-    var idx = lines.len() - 1
-    while idx >= 0:
-        let t = lines[idx].trim()
-        if t.len() == 0 or t.starts_with("//"):
-            idx = idx - 1
-            continue
-        break
-    if idx < 0: return (false, "")
-    let last_line = lines[idx]
-    // Indented line belongs to a compound block (fn, if, while, for, impl, type), not a top-level expression
-    if last_line.len() > 0 and (last_line.byte_at(0) == 32 or last_line.byte_at(0) == 9):
-        return (false, "")
-    let t = last_line.trim()
-    if t.starts_with("let ") or t.starts_with("var ") or t.starts_with("fn ") or t.starts_with("pub ") or t.starts_with("type ") or t.starts_with("enum ") or t.starts_with("trait ") or t.starts_with("impl ") or t.starts_with("use ") or t.starts_with("const ") or t.starts_with("extern "):
-        return (false, "")
-    if t.starts_with("for ") or t.starts_with("while ") or t.starts_with("loop") or t.starts_with("return") or t.starts_with("break") or t.starts_with("continue") or t.starts_with("defer "):
-        return (false, "")
-    if t.starts_with("display(") or t.starts_with("print(") or t.starts_with("println(") or t.starts_with("assert("):
-        return (false, "")
-    if t.ends_with(":"): return (false, "")
-    // Check for top-level assignment '=' (excluding ==, !=, <=, >=, =>)
-    var i: isize = 0
-    var depth: i32 = 0
-    while i < t.len():
-        let b = t.byte_at(i)
-        if b == 40 or b == 91 or b == 123: depth = depth + 1
-        else if b == 41 or b == 93 or b == 125: depth = depth - 1
-        else if b == 61 and depth == 0:
-            let prev = if i > 0: t.byte_at(i - 1) else: 0
-            let next = if i + 1 < t.len(): t.byte_at(i + 1) else: 0
-            if prev != 61 and prev != 33 and prev != 60 and prev != 62 and next != 61 and next != 62:
-                return (false, "")
-        i = i + 1
-    (true, t)
+    let parsed = sess_parse_submission(source)
+    if not parsed.ok or not parsed.result_candidate: return (false, "")
+    (true, with_str_clone_ref(parsed.stmts[parsed.stmts.len() - 1]))
 
 // ── Read-only static type inference for %type <expr> (GATE-D-7) ──────────────
 

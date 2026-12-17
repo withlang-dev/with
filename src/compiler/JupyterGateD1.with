@@ -76,7 +76,11 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let (le1, le1_txt) = jupyter_classify_last_expr("var x = 1\nx + 2\n// trailing comment\n")
     let (le2, _) = jupyter_classify_last_expr("var x = 1\nx = 2\n")
     let (le3, _) = jupyter_classify_last_expr("display(x)\n")
-    if not le1 or le1_txt != "x + 2" or le2 or le3:
+    let (le4, _) = jupyter_classify_last_expr("x + 2\nfn unused() -> i64:\n    99")
+    let (le5, txt5) = jupyter_classify_last_expr("looping + 1 // comment")
+    let (le6, _) = jupyter_classify_last_expr("\"a = b\"")
+    let (le7, _) = jupyter_classify_last_expr("value\ntype Late { a: i64 }")
+    if not le1 or le1_txt != "x + 2" or le2 or le3 or le4 or not le5 or txt5 != "looping + 1" or not le6 or le7:
         with_eprint("FAIL GATE-D-6: last-expression classification mismatch")
         return false
     print("PASS GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified")
@@ -220,6 +224,49 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-7: %time inc() did not increment counter exactly once: " ++ plain_after_time)
         return false
 
+    // DSP-002. Count signed results through the matching idle notification.
+    let cases = [
+        ("20 + 22\n// trailing comment", "42"),
+        ("21 + 21\nfn unused() -> i64:\n    99", ""),
+        ("let looping = 41\nlooping + 1 // inline", "42"),
+        ("\"x = 42\"", "x = 42"),
+        ("looping\ntype Late { a: i64 }", ""),
+        ("if true:\n    40 + 2\nelse:\n    0", "42"),
+        ("20 + 22;", ""),
+    ]
+    for (idx, pair) in cases.enumerate():
+        let id = f"dsp_{idx}"
+        let msg = "{\"code\":" ++ jup_json_quote(pair.0) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}"
+        let _sent = cli.send_multipart(jup_d1_make_req("sd1", id, "execute_request", msg, key))
+        k = jup_d1_step(k, 4)
+        let (received, frames, _) = cli.recv_multipart(1000)
+        let (decoded, reply, _) = jupyter_decode_wire(frames, key)
+        let (_, status) = jup_obj_get_str(reply.content, "status")
+        var idle = false
+        var results: i32 = 0
+        var actual = ""
+        for _ in 0..100:
+            let (available, wire, _) = sub_io.recv_multipart(1000)
+            if not available: break
+            let (signed, event, _) = jupyter_decode_wire(wire, key)
+            if not signed: break
+            let (_, parent) = jup_obj_get_str(event.parent_header, "msg_id")
+            if parent != id: continue
+            if event.header.msg_type == "execute_result":
+                results = results + 1
+                let (_, data) = jup_obj_get_raw_obj(event.content, "data")
+                actual = with_str_clone_ref(data)
+            if event.header.msg_type == "status":
+                let (_, state) = jup_obj_get_str(event.content, "execution_state")
+                if state == "idle":
+                    idle = true
+                    break
+        let matches = if pair.1.len() == 0: results == 0 else: results == 1 and actual.contains(jup_json_quote(pair.1))
+        if not received or not decoded or status != "ok" or not idle or not matches:
+            let _d = jupyter_kernel_close(k)
+            with_eprint(f"FAIL DSP-002: {id} idle={idle} results={results} data={actual} " ++ jzmtp_str_from_bytes(reply.content_raw))
+            return false
+
     // GATE-D-7: nested project nearest-manifest %deps targets inner/with.toml (not outer/with.toml)
     let (eng_d, dok_d, dplain_d, _, _) = jupyter_exec_command(k.engine, jupyter_parse_command("%deps"))
     k.engine = eng_d
@@ -237,7 +284,31 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-7: no-project %get failed: " ++ np_emsg)
         return false
 
-    // GATE-D-2: user-authored renderer panic unwinds honestly as a cell error without poisoning the kernel
+    // GATE-D-6. Inspection must never enter a user formatter. Prove it
+    // with an independent file, including the explicit display path.
+    let log_path = base_dir ++ "/render.log"
+    if runtime_write_file(log_path, "") != 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-6: cannot create renderer log")
+        return false
+    let literal = jup_json_quote(log_path)
+    let formatter = "use std.notebook.*\nuse std.collections\nuse std.json\nuse std.fs\ntype Ticket { title: str }\nimpl Present for Ticket:\n    fn present() -> MimeBundle:\n        let previous = fs.read_file(" ++ literal ++ ").unwrap()\n        fs.write_file(" ++ literal ++ ", previous ++ \"render\\n\").unwrap()\n        var m = HashMap[str, Json].new()\n        m.insert(\"text/plain\", Json.String(title ++ \"\"))\n        m.insert(\"text/html\", Json.String(\"<b>\" ++ html_escape(title) ++ \"</b>\"))\n        m\nlet ticket = Ticket { title: \"A<B\" }"
+    let (seeded, seed_result) = session_engine_submit(k.engine, formatter, true)
+    k.engine = seeded
+    let (inspected, _, _) = jupyter_inspect(k.engine, "ticket", 3, 0)
+    if not seed_result.ok or not inspected or runtime_read_file(log_path) != "":
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-6: inert Ticket inspection: " ++ seed_result.error_message)
+        return false
+    let (shown, show_result) = session_engine_submit(k.engine, "display(ticket)", true)
+    k.engine = shown
+    if not show_result.ok or runtime_read_file(log_path) != "render\n" or show_result.exec_result.len() != 0 or not show_result.output.contains("A&lt;B") or not show_result.output.contains("text/plain"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-6: explicit Present did not render once: " ++ show_result.error_message ++ show_result.output)
+        return false
+
+    // GATE-D-2. Keep the explicit call and also panic inside an implicit
+    // result renderer selected by Sema.
     let _span = cli.send_multipart(jup_d1_make_req("sd1", "m_pan", "execute_request", "{\"code\":\"fn bad_present():\\n    panic(\\\"renderer exploded\\\")\\nbad_present()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     k = jup_d1_step(k, 4)
     let (ok_pan, f_pan, _) = cli.recv_multipart(1000)
@@ -246,6 +317,17 @@ fn jupyter_gate_d1_cli_main() -> bool:
     if not ok_pan or not dpan or not pan_raw.contains("\"status\":\"error\"") or not pan_raw.contains("\"ename\":\"RuntimePanic\""):
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-D-2: renderer panic did not unwind honestly as cell error: " ++ pan_raw)
+        return false
+
+    let crash = "type Explodes { code: i64 }\nimpl Present for Explodes:\n    fn present() -> MimeBundle:\n        panic(\"renderer exploded\")\nExplodes { code: 1 }"
+    let _show = cli.send_multipart(jup_d1_make_req("sd1", "m_render", "execute_request", "{\"code\":" ++ jup_json_quote(crash) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    k = jup_d1_step(k, 4)
+    let (ok_show, f_show, _) = cli.recv_multipart(1000)
+    let (dshow, m_show, _) = jupyter_decode_wire(f_show, key)
+    let show_raw = jzmtp_str_from_bytes(m_show.content_raw)
+    if not ok_show or not dshow or not show_raw.contains("\"status\":\"error\"") or not show_raw.contains("\"ename\":\"RuntimePanic\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-2: implicit Present panic: " ++ show_raw)
         return false
 
     // Kernel remains healthy after renderer panic (counter still 11!)
