@@ -179,15 +179,45 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-A-2 (-O{opt_level}) %get without project did not fail cleanly: {rget.1.error_message}")
 
+    // A live string must neither dangle after its defining unit retires
+    // nor pin a succession of unrelated readers or replacements.
+    for source in ["let title = \"original eager literal\"", "let previous_title = title", "let title = \"new\" ++ \" title\"", "assert(previous_title == \"original eager literal\")", "assert(title == \"new title\")"]:
+        let submitted = session_engine_submit(eng, source, true)
+        eng = submitted.0
+        let metrics = session_engine_metrics(eng)
+        if not submitted.1.ok or metrics.live_units != 0 or metrics.retired_units != 0 or eng.orc.units.len() != 0:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-E-3 (-O{opt_level}) string retained {metrics.live_units} units at {source}: {submitted.1.error_message}")
+
+    // The same binding rules as an ordinary function. A record of bits
+    // is Copy under D120. A user destructor changes that answer.
+    for cell in ["type Boxed { v: i64 }\nlet b = Boxed { v: 7 }", "let _ = b", "let b2 = b\nassert(b2.v == 7)", "let word = \"north\"", "let second = word", "assert(word == second and second == \"north\")", "type Wide { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, last: i64 }\nlet wide = Wide { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, last: 9 }", "assert(wide.last == 9 and wide.a == 1)"]:
+        let value = session_engine_submit(eng, cell, true)
+        eng = value.0
+        if not value.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) value semantics for {cell}: {value.1.error_message}")
+    let wide = sess_find_active_slot(eng.slots, "wide")
+    if wide < 0 or eng.slots[wide].byte_size != 72:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-B-1: nine i64 fields require 72 bytes")
+    for cell in ["let first_label = 1", "let first_label = \"label \" ++ f\"{first_label}\"", "assert(first_label == \"label 1\")", "var samples = [2, 4, 6]", "assert(samples[1] == 4)", "samples.push(8)", "assert(samples.len() == 4 and samples[3] == 8)"]:
+        let checked = session_engine_submit(eng, cell, true)
+        eng = checked.0
+        if not checked.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) slot access in {cell}: {checked.1.error_message}")
+
     // ── GATE-B-1: Cross-cell move provenance & rebind ────────────────────────
-    let rb1_a = session_engine_submit(eng, "type Boxed { v: i64 }\nlet b = Boxed { v: 7 }", true)
+    let rb1_a = session_engine_submit(eng, "type OwnedBox { v: i64 }\nimpl Drop for OwnedBox:\n    move fn drop():\n        unsafe { __with_cell_trace(v) }\nlet b = OwnedBox { v: 7 }", true)
     eng = rb1_a.0
     if not rb1_a.1.ok:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) define Boxed failed: {rb1_a.1.error_message}")
+    g_orc_cell_trace = 0
     let rb1_m = session_engine_submit(eng, "let _ = b", true)
     eng = rb1_m.0
-    if not rb1_m.1.ok:
+    if not rb1_m.1.ok or g_orc_cell_trace != 7:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) move b failed: {rb1_m.1.error_message}")
     let rb1_use = session_engine_submit(eng, "let b2 = b", true)
@@ -195,11 +225,17 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if rb1_use.1.ok or rb1_use.1.error_kind != SESS_ERR_OWNERSHIP or not rb1_use.1.error_message.contains("moved in cell"):
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) use-after-move not rejected with provenance: {rb1_use.1.error_kind} {rb1_use.1.error_message}")
-    let rb1_rebind = session_engine_submit(eng, "let b = Boxed { v: 9 }", true)
+    let rb1_rebind = session_engine_submit(eng, "let b = OwnedBox { v: 9 }", true)
     eng = rb1_rebind.0
     if not rb1_rebind.1.ok:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) rebind after move failed: {rb1_rebind.1.error_message}")
+    g_orc_cell_trace = 0
+    let replaced = session_engine_submit(eng, "let b = OwnedBox { v: 11 }", true)
+    eng = replaced.0
+    if not replaced.1.ok or g_orc_cell_trace != 9:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-1: old owner was not dropped exactly once: {g_orc_cell_trace} {replaced.1.error_message}")
 
     // ── GATE-B-2: Cell-lexical views end at submission boundary ──────────────
     let rb2_a = session_engine_submit(eng, "let view_x: &i64 = &x", true)
@@ -320,9 +356,20 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if rb8_blk.1.ok or rb8_blk.1.error_kind != SESS_ERR_OWNERSHIP or not rb8_blk.1.error_message.contains("olds"):
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-8 (-O{opt_level}) live List[OldRec] blocker not rejected: {rb8_blk.1.error_kind} {rb8_blk.1.error_message}")
-    // Move `olds` out so no live blockers remain -> redefinition succeeds and marks `use_old` stale!
+    // D120 makes this list a value. Discarding a copy must leave the
+    // original live and continue to block incompatible versions.
     let rb8_clear = session_engine_submit(eng, "let _ = olds", true)
     eng = rb8_clear.0
+    let rb8_copy = session_engine_submit(eng, "type OldRec { x: i64, y: i64 }", true)
+    eng = rb8_copy.0
+    if not rb8_clear.1.ok or rb8_copy.1.ok or rb8_copy.1.error_kind != SESS_ERR_OWNERSHIP or not rb8_copy.1.error_message.contains("olds"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) discarded copy removed a live blocker: {rb8_clear.1.error_message} {rb8_copy.1.error_message}")
+    let release = session_engine_submit(eng, "assert(olds.len() == 0)\nlet olds = 12", true)
+    eng = release.0
+    if not release.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) explicit rebind failed: {release.1.error_message}")
     let rb8_redef = session_engine_submit(eng, "type OldRec { x: i64, y: i64 }", true)
     eng = rb8_redef.0
     if not rb8_redef.1.ok:
@@ -399,6 +446,9 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not r_reset.1.ok or snap_reset.slot_count != 0 or snap_reset.fn_count != 0:
         let _d = session_engine_dispose(eng)
         return (false, f"OWN-006 (-O{opt_level}) %reset did not clear session catalog")
+    if eng.orc.units.len() != 0 or eng.orc.native_libraries.len() != 0 or eng.orc.jit_bytes_resident != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) %reset retained unpinned units or native handles")
 
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:

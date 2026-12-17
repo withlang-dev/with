@@ -2033,6 +2033,8 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_fiber_live_fibers: extern "C" fn() -> i32 = with_fiber_live_fibers
     let import_with_vec_is_unique: extern "C" fn(*mut u8, i64) -> i64 = with_vec_is_unique
     let restore: extern "C" fn(i32, &str, i32) -> i64 = session_rt_resume_value
+    let storage: extern "C" fn(i64, i64, i64, i64) -> i64 = session_rt_alloc_slot_storage
+    let put_text: extern "C" fn(i64, &str) -> Unit = session_rt_store_text
     let read_some: extern "C" fn(i32, *mut u8) -> i32 = session_orc_read_bytes
     let read_rest: extern "C" fn(*mut u8) -> i32 = session_orc_read_all_bytes
     let write_bytes: extern "C" fn(*const u8, i64) -> Unit = with_write_stdout_bytes
@@ -2042,6 +2044,8 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_read_all_bytes_stdin_out", addr: read_rest as i64, ret: i, params: [p] },
         SessionRuntimeBinding { name: "with_write_stdout_bytes", addr: write_bytes as i64, ret: v, params: [p, n] },
         SessionRuntimeBinding { name: "with_flush_stdout", addr: flush as i64, ret: v, params: [] },
+        SessionRuntimeBinding { name: "__with_sess_slot_storage", addr: storage as i64, ret: n, params: [n, n, n, n] },
+        SessionRuntimeBinding { name: "__with_sess_store_text", addr: put_text as i64, ret: v, params: [n, p] },
         SessionRuntimeBinding { name: "__with_sess_resume_value", addr: restore as i64, ret: n, params: [i, p, i] },
         SessionRuntimeBinding { name: "with_alloc_zeroed", addr: import_with_alloc_zeroed as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_alloc_origin", addr: import_with_alloc_origin as i64, ret: p, params: [n, n] },
@@ -3211,6 +3215,10 @@ let SESS_SLOT_DROPPED: i32 = 3
 let SESS_SLOT_VIEW_ENDED: i32 = 4
 
 var g_sess_slot_addrs: [256]i64 = [0; 256]
+var g_sess_slot_bases: [256]i64 = [0; 256]
+var g_sess_slot_sizes: [256]i64 = [0; 256]
+var g_sess_slot_written: [256]i64 = [0; 256]
+var g_sess_slot_drops: [256]i64 = [0; 256]
 var g_sess_slot_states: [256]i32 = [0; 256]
 var g_sess_slot_lines: [256]i32 = [0; 256]
 var g_sess_dispatch_addrs: [256]u64 = [0; 256]
@@ -3225,12 +3233,7 @@ var g_sess_current_unit_id: i64 = 0
 fn session_rt_reset_tables():
     var i: i64 = 0
     while i < SESS_MAX_SLOTS:
-        if g_sess_slot_addrs[i] != 0:
-            unsafe:
-                with_free(g_sess_slot_addrs[i] as *mut c_void)
-            g_sess_slot_addrs[i] = 0
-        g_sess_slot_states[i] = SESS_SLOT_UNINIT
-        g_sess_slot_lines[i] = 0
+        session_rt_release_slot(i)
         i = i + 1
     i = 0
     while i < SESS_MAX_DISPATCH:
@@ -3249,15 +3252,50 @@ fn session_rt_reset_tables():
     g_sess_stale_triggered = 0
     g_sess_stale_dispatch_id = -1
 
-fn session_rt_alloc_slot_storage(slot_id: i64, byte_size: i64) -> i64:
-    if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return 0
-    let sz = if byte_size < 64: 64 else: byte_size
-    if g_sess_slot_addrs[slot_id] == 0:
-        unsafe:
-            let p = with_alloc(sz)
-            with_memset(p, 0, sz)
-            g_sess_slot_addrs[slot_id] = p as i64
-    g_sess_slot_addrs[slot_id]
+// A literal can refer to the defining object's read-only section.
+// Own its bytes in the frame and keep its drop entry in the runtime.
+fn session_rt_drop_text(address: i64):
+    with_str_free(address as *mut u8)
+
+fn session_rt_store_text(id: i64, value: &str):
+    let text = with_str_clone_ref(value)
+    let release: extern "C" fn(i64) -> Unit = session_rt_drop_text
+    let address = session_rt_alloc_slot_storage(id, sizeof[str](), alignof[str](), release as i64)
+    if g_sess_slot_states[id] == SESS_SLOT_LIVE: session_rt_drop_text(address)
+    unsafe:
+        *(address as *mut str) = text
+    session_rt_slot_set_state_cb(id, SESS_SLOT_LIVE, 0)
+
+fn session_rt_release_slot(id: i64):
+    if id < 0 or id >= SESS_MAX_SLOTS: session_os_exit(134)
+    let destructor = g_sess_slot_drops[id]
+    if g_sess_slot_states[id] == SESS_SLOT_LIVE and destructor != 0:
+        g_sess_slot_states[id] = SESS_SLOT_DROPPED
+        let destroy: extern "C" fn(i64) -> Unit = unsafe { *(&destructor as *const i64 as *const extern "C" fn(i64) -> Unit) }
+        destroy(g_sess_slot_addrs[id])
+    if g_sess_slot_bases[id] != 0: with_free(g_sess_slot_bases[id] as *mut c_void)
+    g_sess_slot_bases[id] = 0
+    g_sess_slot_addrs[id] = 0
+    g_sess_slot_sizes[id] = 0
+    g_sess_slot_written[id] = 0
+    g_sess_slot_drops[id] = 0
+    g_sess_slot_states[id] = SESS_SLOT_UNINIT
+    g_sess_slot_lines[id] = 0
+
+// Size and alignment are target expressions in the generated setter.
+// The returned address may be interior. Only the allocation base is freed.
+fn session_rt_alloc_slot_storage(id: i64, size: i64, alignment: i64, destructor: i64) -> i64:
+    if id < 0 or id >= SESS_MAX_SLOTS or size < 0 or alignment <= 0: session_os_exit(134)
+    if (alignment & (alignment - 1)) != 0 or size > 9223372036854775807 - alignment: session_os_exit(134)
+    if g_sess_slot_addrs[id] == 0:
+        let base = with_alloc(size + alignment) as i64
+        if base == 0: session_os_exit(134)
+        g_sess_slot_bases[id] = base
+        g_sess_slot_sizes[id] = size
+        g_sess_slot_addrs[id] = (base + alignment - 1) & (0 - alignment)
+    if size != g_sess_slot_sizes[id] or g_sess_slot_addrs[id] % alignment != 0: session_os_exit(134)
+    g_sess_slot_drops[id] = destructor
+    g_sess_slot_addrs[id]
 
 fn session_rt_slot_addr_cb(slot_id: i64) -> i64:
     if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return 0
@@ -3266,6 +3304,8 @@ fn session_rt_slot_addr_cb(slot_id: i64) -> i64:
 fn session_rt_slot_set_state_cb(slot_id: i64, state: i32, line: i32):
     if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return
     g_sess_slot_states[slot_id] = state
+    if state == SESS_SLOT_LIVE: g_sess_slot_written[slot_id] = g_sess_current_unit_id
+    if state == SESS_SLOT_MOVED: g_sess_slot_lines[slot_id] = g_sess_dbg_caller_line
     if line > 0:
         g_sess_slot_lines[slot_id] = line
 
