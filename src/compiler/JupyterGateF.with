@@ -109,6 +109,19 @@ fn jup_gate_partial_bind(exe: &str) -> bool:
     closed.len() == 0 and runtime_is_dir(work) == 0 and runtime_is_dir(mirrors) == 0
 
 fn jupyter_gate_f_cli_main() -> bool:
+    for windows in [false, true]:
+        for mode in [-1, 0o040700, 0o120777, 0o010600]:
+            if jup_connection_file_issue(mode, windows) == "":
+                with_eprint("FAIL GATE-F-1: invalid connection file kind")
+                return false
+        for mode in [0o100600, 0o100400, 0o100644]:
+            if jup_connection_file_issue(mode, windows) != "":
+                with_eprint("FAIL GATE-F-1: readable regular connection file rejected")
+                return false
+        for mode in [0o100000, 0o100620, 0o100602, 0o100666]:
+            if (jup_connection_file_issue(mode, windows) == "") != windows:
+                with_eprint("FAIL GATE-F-1: inconsistent connection file permissions")
+                return false
     let progress = runtime_getenv("WITH_JUPYTER_SOAK_PROGRESS")
     runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", "")
     let self_exe = with_self_exe()
@@ -467,7 +480,8 @@ impl JupGateProcess:
     mut fn request_control(op: &str) -> bool:
         seq += 1
         let hdr = jup_next_header("manager", seq, op ++ "_request")
-        if control.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", "{}", [], key)).len() != 0: return false
+        let body = if op == "shutdown": "{\"restart\":false}" else: "{}"
+        if control.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", body, [], key)).len() != 0: return false
         let (ok, frames, _) = control.recv_multipart(5000)
         if not ok: return false
         let (valid, reply, _) = jupyter_decode_wire(frames, key)

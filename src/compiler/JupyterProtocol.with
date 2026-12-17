@@ -4,7 +4,11 @@
 // (JUP-001..005, JUP-016, RUN-008, GATE-C-2, GATE-C-7).
 
 use compiler.JupyterZmtp.*
+use compiler.JupyterSemantic.jup_byte_to_cp
+use compiler.JupyterSemantic.JupHistoryInput
 use std.collections
+use std.json
+use std.string
 use rt.rt_core
 
 pub const JUPYTER_PROTOCOL_VERSION: str = "5.5"
@@ -23,7 +27,10 @@ type JupyterConnectionConfig {
     empty_key_warning: bool,
 }
 
-fn jupyter_parse_connection_json(text: &str) -> (bool, JupyterConnectionConfig, str):
+// A manager must know the five ports it advertises. Only a probe which
+// obtains the bound ports directly from its in-process kernel may ask
+// the OS to select all five.
+fn jupyter_parse_connection_json(text: &str, probe: bool = false) -> (bool, JupyterConnectionConfig, str):
     let empty = JupyterConnectionConfig {
         transport: "", ip: "", shell_port: 0, iopub_port: 0, stdin_port: 0,
         control_port: 0, hb_port: 0, signature_scheme: "", key: "", empty_key_warning: false,
@@ -47,12 +54,16 @@ fn jupyter_parse_connection_json(text: &str) -> (bool, JupyterConnectionConfig, 
     let (ok_st, st) = jup_obj_get_i64(obj, "stdin_port")
     let (ok_ct, ct) = jup_obj_get_i64(obj, "control_port")
     let (ok_hb, hb) = jup_obj_get_i64(obj, "hb_port")
-    if not ok_sh or not ok_io or not ok_st or not ok_ct or not ok_hb:
-        return (false, empty, "connection file missing or non-integer port field")
+    let valid = [ok_sh, ok_io, ok_st, ok_ct, ok_hb]
     let ports = [sh, io, st, ct, hb]
-    for p in &ports:
-        if p < 0 or p > 65535:
-            return (false, empty, f"invalid port {p} in connection file")
+    let names = ["shell_port", "iopub_port", "stdin_port", "control_port", "hb_port"]
+    for (index, port) in ports.enumerate():
+        if not valid[index]:
+            return (false, empty, "missing or non-integer connection field " ++ names[index])
+        if probe and port != 0:
+            return (false, empty, "a kernel probe must allocate all ports")
+        if not probe and (port < 1 or port > 65535):
+            return (false, empty, names[index] ++ " must be in 1..65535")
     var i: isize = 0
     while i < ports.len():
         var j = i + 1
@@ -79,6 +90,177 @@ type JupyterHeader {
     version: str,
 }
 
+// Only the fields interpreted by each request belong to its typed input.
+// Extension fields stay in the original object. A field used in a different
+// message must not impose its type on an extension of this one.
+type JupExecuteInput {
+    code: str,
+    silent: Option[bool],
+    store_history: Option[bool],
+    allow_stdin: Option[bool],
+    stop_on_error: Option[bool],
+    user_expressions: Option[HashMap[str, str]],
+}
+type JupCodeInput { code: str }
+type JupCursorInput { code: str, cursor_pos: i64 }
+type JupInspectInput { code: str, cursor_pos: i64, detail_level: Option[i64] }
+type JupShutdownInput { restart: bool }
+type JupStdinInput { value: str }
+type JupDebugInput { seq: i64, command: str }
+
+type JupRequest {
+    code: str,
+    silent: bool,
+    store_history: bool,
+    allow_stdin: bool,
+    stop_on_error: bool,
+    expressions: HashMap[str, str],
+    cursor_pos: i64,
+    detail_level: i64,
+    restart: bool,
+    value: str,
+    seq: i64,
+    command: str,
+    history: JupHistoryInput,
+}
+
+fn jup_empty_request() -> JupRequest:
+    JupRequest {
+        code: "", silent: false, store_history: true, allow_stdin: true, stop_on_error: true, expressions: [:],
+        cursor_pos: 0, detail_level: 0, restart: false, value: "", seq: 0, command: "",
+        history: JupHistoryInput { hist_access_type: None, n: None, output: None, raw: None, session: None, start: None, stop: None, pattern: None, unique: None },
+    }
+
+fn jup_field_kind(obj: &JupJsonObj, name: &str) -> i32:
+    for entry in &obj.entries:
+        if entry.key == name: return entry.kind
+    0
+
+fn jup_validate_input(kind: &str, obj: &JupJsonObj) -> str:
+    if kind == "execute_request" or kind == "is_complete_request" or kind == "complete_request" or kind == "inspect_request":
+        if jup_field_kind(obj, "code") != 1: return "code"
+    if kind == "execute_request":
+        for flag in ["silent", "store_history", "allow_stdin", "stop_on_error"]:
+            let found = jup_field_kind(obj, flag)
+            if found != 0 and found != 3: return flag
+        if jup_field_kind(obj, "user_expressions") != 0:
+            let (present, text) = jup_obj_get_raw_obj(obj, "user_expressions")
+            if not present: return "user_expressions"
+            let entries = jup_parse_json_obj(text)
+            if not entries.ok: return "user_expressions"
+            for e in &entries.entries:
+                if e.kind != 1: return "user_expressions/" ++ e.key.replace("~", "~0").replace("/", "~1")
+    else if kind == "complete_request" or kind == "inspect_request":
+        let code = jup_obj_get_str(obj, "code").1
+        let (present, pos) = jup_obj_get_i64(obj, "cursor_pos")
+        if not present or pos < 0 or pos > jup_byte_to_cp(code, code.len()): return "cursor_pos"
+        if kind == "inspect_request" and jup_field_kind(obj, "detail_level") != 0:
+            let (ok, level) = jup_obj_get_i64(obj, "detail_level")
+            if not ok or level < 0 or level > 1: return "detail_level"
+    else if kind == "history_request":
+        for field in ["raw", "output", "unique"]:
+            let found = jup_field_kind(obj, field)
+            if found != 0 and found != 3: return field
+        for field in ["n", "start", "stop", "session"]:
+            if jup_field_kind(obj, field) == 0: continue
+            let (ok, number) = jup_obj_get_i64(obj, field)
+            if not ok or (field != "session" and number < 0): return field
+        let (ok, access) = jup_obj_get_str(obj, "hist_access_type")
+        if jup_field_kind(obj, "hist_access_type") != 0 and (not ok or (access != "tail" and access != "range" and access != "search")): return "hist_access_type"
+        if (access == "search" or jup_field_kind(obj, "pattern") != 0) and jup_field_kind(obj, "pattern") != 1: return "pattern"
+    else if kind == "shutdown_request":
+        if jup_field_kind(obj, "restart") != 3: return "restart"
+    else if kind == "input_reply":
+        if jup_field_kind(obj, "value") != 1: return "value"
+    else if kind == "debug_request":
+        let (ok, seq) = jup_obj_get_i64(obj, "seq")
+        if not ok or seq < 0 or seq > 2147483647: return "seq"
+        if jup_obj_get_str(obj, "type").1 != "request": return "type"
+        if jup_obj_get_str(obj, "command").1.len() == 0: return "command"
+        let args_kind = jup_field_kind(obj, "arguments")
+        if args_kind != 0 and args_kind != 5: return "arguments"
+    ""
+
+// The bootstrap caller has already validated every consumed field. The
+// post-D284 compiler decodes records from the original signed JSON bytes.
+fn jup_typed_input[T](reader: fn(str) -> T, kind: &str, text: &str, obj: &JupJsonObj) -> (JupRequest, str):
+    var req = jup_empty_request()
+    comptime if T.name() == "JsonDocument":
+        req.code = jup_obj_get_str(obj, "code").1
+        req.silent = jup_obj_get_bool(obj, "silent", false)
+        req.store_history = not req.silent and jup_obj_get_bool(obj, "store_history", true)
+        req.allow_stdin = jup_obj_get_bool(obj, "allow_stdin", true)
+        req.stop_on_error = jup_obj_get_bool(obj, "stop_on_error", true)
+        if kind == "execute_request":
+            let (present, raw) = jup_obj_get_raw_obj(obj, "user_expressions")
+            if present:
+                let fields = jup_parse_json_obj(raw)
+                for field in &fields.entries: req.expressions.insert(field.key, field.raw)
+        req.cursor_pos = jup_obj_get_i64(obj, "cursor_pos").1
+        req.detail_level = jup_obj_get_i64(obj, "detail_level").1
+        req.restart = jup_obj_get_bool(obj, "restart", false)
+        req.value = jup_obj_get_str(obj, "value").1
+        req.seq = jup_obj_get_i64(obj, "seq").1
+        req.command = jup_obj_get_str(obj, "command").1
+        if kind == "history_request":
+            if jup_field_kind(obj, "hist_access_type") != 0: req.history.hist_access_type = Some(jup_obj_get_str(obj, "hist_access_type").1)
+            if jup_field_kind(obj, "pattern") != 0: req.history.pattern = Some(jup_obj_get_str(obj, "pattern").1)
+            if jup_field_kind(obj, "n") != 0: req.history.n = Some(jup_obj_get_i64(obj, "n").1)
+            if jup_field_kind(obj, "start") != 0: req.history.start = Some(jup_obj_get_i64(obj, "start").1)
+            if jup_field_kind(obj, "stop") != 0: req.history.stop = Some(jup_obj_get_i64(obj, "stop").1)
+            if jup_field_kind(obj, "session") != 0: req.history.session = Some(jup_obj_get_i64(obj, "session").1)
+            req.history.unique = Some(jup_obj_get_bool(obj, "unique", false))
+            req.history.raw = Some(jup_obj_get_bool(obj, "raw", true))
+            req.history.output = Some(jup_obj_get_bool(obj, "output", false))
+        (req, "")
+    else:
+        if kind == "execute_request":
+            match from_json[JupExecuteInput](text):
+                Ok(exec) =>
+                    req.code = exec.code
+                    req.silent = exec.silent ?? false
+                    req.store_history = not req.silent and (exec.store_history ?? true)
+                    req.allow_stdin = exec.allow_stdin ?? true
+                    req.stop_on_error = exec.stop_on_error ?? true
+                    if let Some(values) = exec.user_expressions: req.expressions = values
+                Err(_) => return (req, "execute_request")
+        else if kind == "complete_request":
+            match from_json[JupCursorInput](text):
+                Ok(input) =>
+                    req.code = input.code
+                    req.cursor_pos = input.cursor_pos
+                Err(_) => return (req, "cursor_pos")
+        else if kind == "inspect_request":
+            match from_json[JupInspectInput](text):
+                Ok(input) =>
+                    req.code = input.code
+                    req.cursor_pos = input.cursor_pos
+                    req.detail_level = input.detail_level ?? 0
+                Err(_) => return (req, "cursor_pos or detail_level")
+        else if kind == "is_complete_request":
+            match from_json[JupCodeInput](text):
+                Ok(input) => req.code = input.code
+                Err(_) => return (req, "code")
+        else if kind == "history_request":
+            match from_json[JupHistoryInput](text):
+                Ok(input) => req.history = input
+                Err(_) => return (req, "history_request")
+        else if kind == "shutdown_request":
+            match from_json[JupShutdownInput](text):
+                Ok(input) => req.restart = input.restart
+                Err(_) => return (req, "restart")
+        else if kind == "input_reply":
+            match from_json[JupStdinInput](text):
+                Ok(input) => req.value = input.value
+                Err(_) => return (req, "value")
+        else if kind == "debug_request":
+            match from_json[JupDebugInput](text):
+                Ok(input) =>
+                    req.seq = input.seq
+                    req.command = input.command
+                Err(_) => return (req, "seq or command")
+        (req, "")
+
 type JupyterMessage {
     identities: List[List[u8]],
     signature: str,
@@ -91,9 +273,23 @@ type JupyterMessage {
     parent_header: JupJsonObj,
     metadata: JupJsonObj,
     content: JupJsonObj,
+    request: JupRequest,
 }
 
 fn jupyter_header_to_json_str(h: &JupyterHeader) -> str:
+    jup_header_text(JsonDocument.parse, h)
+
+fn jup_header_text[T](reader: fn(str) -> T, h: &JupyterHeader) -> str:
+    comptime if T.name() == "JsonDocument":
+        jup_bootstrap_header(h)
+    else:
+        match to_json(h):
+            Ok(text) => text
+            Err(_) =>
+                with_eprint("ProtocolError: cannot serialize header")
+                ""
+
+fn jup_bootstrap_header(h: &JupyterHeader) -> str:
     "{\"msg_id\":" ++ jup_json_quote(h.msg_id) ++
     ",\"session\":" ++ jup_json_quote(h.session) ++
     ",\"username\":" ++ jup_json_quote(h.username) ++
@@ -111,11 +307,41 @@ fn jupyter_sign_raw_frames(key: &str, h: &List[u8], p: &List[u8], m: &List[u8], 
     signed.push(jzmtp_copy_bytes(c))
     jup_hmac_sha256_frames_hex(kb, signed)
 
+// Complete all four fallible writes before signing or publishing any part.
+// Extension fields and Exact numbers travel through the dynamic JSON codec.
+fn jup_encode_part[T](reader: fn(str) -> T, text: &str, part: &str) -> (List[u8], str):
+    comptime if T.name() == "JsonDocument":
+        let parsed = jup_bootstrap_object(text)
+        if not parsed.ok: return ([], part ++ ": " ++ parsed.err)
+        (jzmtp_bytes_from_str(text), "")
+    else:
+        let object = match from_json_strict[Json](text):
+            Ok(parsed) => parsed
+            Err(JsonError.Syntax(reason, offset)) => return ([], part ++ ": " ++ reason ++ f" at byte {offset}")
+            Err(JsonError.InvalidValue(reason, path)) => return ([], part ++ path ++ ": " ++ reason)
+            Err(_) => return ([], part ++ ": invalid JSON value")
+        match object:
+            Json.Object(_) => {}
+            _ => return ([], part ++ ": expected a JSON object")
+        match to_json(object):
+            Ok(written) => (jzmtp_bytes_from_str(written), "")
+            Err(JsonError.InvalidValue(reason, path)) => ([], part ++ path ++ ": " ++ reason)
+            Err(_) => ([], part ++ ": serialization failed")
+
 fn jupyter_encode_wire(identities: &List[List[u8]], header_json: &str, parent_header_json: &str, metadata_json: &str, content_json: &str, buffers: &List[List[u8]], key: &str) -> List[List[u8]]:
-    let h_bytes = jzmtp_bytes_from_str(header_json)
-    let p_bytes = jzmtp_bytes_from_str(parent_header_json)
-    let m_bytes = jzmtp_bytes_from_str(metadata_json)
-    let c_bytes = jzmtp_bytes_from_str(content_json)
+    let (wire, issue) = jupyter_try_encode_wire(identities, header_json, parent_header_json, metadata_json, content_json, buffers, key)
+    if issue.len() > 0: with_eprint("ProtocolError: " ++ issue)
+    wire
+
+fn jupyter_try_encode_wire(identities: &List[List[u8]], header_json: &str, parent_header_json: &str, metadata_json: &str, content_json: &str, buffers: &List[List[u8]], key: &str) -> (List[List[u8]], str):
+    let (h_bytes, h_err) = jup_encode_part(JsonDocument.parse, header_json, "header")
+    if h_err.len() > 0: return ([], h_err)
+    let (p_bytes, p_err) = jup_encode_part(JsonDocument.parse, parent_header_json, "parent_header")
+    if p_err.len() > 0: return ([], p_err)
+    let (m_bytes, m_err) = jup_encode_part(JsonDocument.parse, metadata_json, "metadata")
+    if m_err.len() > 0: return ([], m_err)
+    let (c_bytes, c_err) = jup_encode_part(JsonDocument.parse, content_json, "content")
+    if c_err.len() > 0: return ([], c_err)
     let sig = jupyter_sign_raw_frames(key, h_bytes, p_bytes, m_bytes, c_bytes)
     let out = List[List[u8]].new()
     for idf in identities: out.push(jzmtp_copy_bytes(idf))
@@ -126,7 +352,7 @@ fn jupyter_encode_wire(identities: &List[List[u8]], header_json: &str, parent_he
     out.push(m_bytes)
     out.push(c_bytes)
     for b in buffers: out.push(jzmtp_copy_bytes(b))
-    out
+    (out, "")
 
 fn jup_empty_obj() -> JupJsonObj:
     JupJsonObj { ok: false, entries: [], err: "" }
@@ -137,8 +363,26 @@ fn jup_empty_msg() -> JupyterMessage:
         header_raw: [], parent_header_raw: [], metadata_raw: [], content_raw: [],
         buffers: [],
         header: JupyterHeader { msg_id: "", session: "", username: "", date: "", msg_type: "", version: "" },
-        parent_header: jup_empty_obj(), metadata: jup_empty_obj(), content: jup_empty_obj(),
+        parent_header: jup_empty_obj(), metadata: jup_empty_obj(), content: jup_empty_obj(), request: jup_empty_request(),
     }
+
+fn jup_header_from_json[T](reader: fn(str) -> T, text: &str, obj: &JupJsonObj) -> (JupyterHeader, str):
+    let empty = JupyterHeader { msg_id: "", session: "", username: "", date: "", msg_type: "", version: "" }
+    for field in ["msg_id", "session", "username", "date", "msg_type", "version"]:
+        let (present, value) = jup_obj_get_str(obj, field)
+        if not present or (value.len() == 0 and field != "username"):
+            return (empty, "ProtocolError: missing or invalid header/" ++ field)
+    comptime if T.name() == "JsonDocument":
+        let header = JupyterHeader {
+            msg_id: jup_obj_get_str(obj, "msg_id").1, session: jup_obj_get_str(obj, "session").1,
+            username: jup_obj_get_str(obj, "username").1, date: jup_obj_get_str(obj, "date").1,
+            msg_type: jup_obj_get_str(obj, "msg_type").1, version: jup_obj_get_str(obj, "version").1,
+        }
+        (header, "")
+    else:
+        match from_json[JupyterHeader](text):
+            Ok(header) => (header, "")
+            Err(_) => (empty, "ProtocolError: invalid typed header")
 
 /// Decode a Jupyter Protocol 5.5 multipart wire envelope.
 /// Verifies exact-frame HMAC-SHA256 in constant time BEFORE JSON parsing (JUP-004, JUP-005, JUP-016).
@@ -155,13 +399,17 @@ fn jupyter_decode_wire(frames: &List[List[u8]], key: &str) -> (bool, JupyterMess
         return (false, jup_empty_msg(), "ProtocolError: missing <IDS|MSG> delimiter")
     if frames.len() < delim_idx + 6:
         return (false, jup_empty_msg(), "ProtocolError: truncated Jupyter envelope")
-    let sig_str = jzmtp_str_from_bytes(frames[delim_idx + 1])
+    let sig_str = match str.from_utf8(frames[delim_idx + 1]):
+        Ok(sig) => sig
+        Err(_) => return (false, jup_empty_msg(), "ProtocolError: invalid signature bytes")
     let h_raw = jzmtp_copy_bytes(frames[delim_idx + 2])
     let p_raw = jzmtp_copy_bytes(frames[delim_idx + 3])
     let m_raw = jzmtp_copy_bytes(frames[delim_idx + 4])
     let c_raw = jzmtp_copy_bytes(frames[delim_idx + 5])
 
     // 1. Constant-time HMAC-SHA256 verification over original wire bytes BEFORE JSON parsing!
+    if key.len() == 0 and sig_str.len() > 0:
+        return (false, jup_empty_msg(), "ProtocolError: unexpected signature without a key")
     if key.len() > 0:
         if sig_str.len() != 64:
             return (false, jup_empty_msg(), "SecurityError: invalid HMAC signature length")
@@ -170,23 +418,33 @@ fn jupyter_decode_wire(frames: &List[List[u8]], key: &str) -> (bool, JupyterMess
             return (false, jup_empty_msg(), "SecurityError: HMAC-SHA256 signature verification failed")
 
     // 2. Parse the 4 JSON objects preserving exact numeric text & unknown keys (JUP-016)
-    let h_obj = jup_parse_json_obj(jzmtp_str_from_bytes(h_raw))
+    let h_text = match str.from_utf8(h_raw):
+        Ok(text) => text
+        Err(_) => return (false, jup_empty_msg(), "ProtocolError: invalid UTF-8 in header")
+    let p_text = match str.from_utf8(p_raw):
+        Ok(text) => text
+        Err(_) => return (false, jup_empty_msg(), "ProtocolError: invalid UTF-8 in parent_header")
+    let m_text = match str.from_utf8(m_raw):
+        Ok(text) => text
+        Err(_) => return (false, jup_empty_msg(), "ProtocolError: invalid UTF-8 in metadata")
+    let c_text = match str.from_utf8(c_raw):
+        Ok(text) => text
+        Err(_) => return (false, jup_empty_msg(), "ProtocolError: invalid UTF-8 in content")
+    let h_obj = jup_parse_json_obj(h_text)
     if not h_obj.ok: return (false, jup_empty_msg(), "ProtocolError: malformed JSON in header: " ++ h_obj.err)
-    let p_obj = jup_parse_json_obj(jzmtp_str_from_bytes(p_raw))
+    let p_obj = jup_parse_json_obj(p_text)
     if not p_obj.ok: return (false, jup_empty_msg(), "ProtocolError: malformed JSON in parent_header: " ++ p_obj.err)
-    let m_obj = jup_parse_json_obj(jzmtp_str_from_bytes(m_raw))
+    let m_obj = jup_parse_json_obj(m_text)
     if not m_obj.ok: return (false, jup_empty_msg(), "ProtocolError: malformed JSON in metadata: " ++ m_obj.err)
-    let c_obj = jup_parse_json_obj(jzmtp_str_from_bytes(c_raw))
+    let c_obj = jup_parse_json_obj(c_text)
     if not c_obj.ok: return (false, jup_empty_msg(), "ProtocolError: malformed JSON in content: " ++ c_obj.err)
 
-    let (ok_mid, mid) = jup_obj_get_str(h_obj, "msg_id")
-    let (ok_mt, mtype) = jup_obj_get_str(h_obj, "msg_type")
-    if not ok_mid or not ok_mt:
-        return (false, jup_empty_msg(), "ProtocolError: header missing required msg_id or msg_type")
-    let (_ok_s, sess) = jup_obj_get_str(h_obj, "session")
-    let (_ok_u, user) = jup_obj_get_str(h_obj, "username")
-    let (_ok_d, date) = jup_obj_get_str(h_obj, "date")
-    let (_ok_v, ver) = jup_obj_get_str(h_obj, "version")
+    let (header, header_error) = jup_header_from_json(JsonDocument.parse, h_text, h_obj)
+    if header_error.len() > 0: return (false, jup_empty_msg(), header_error)
+    let invalid = jup_validate_input(header.msg_type, c_obj)
+    if invalid.len() > 0: return (false, jup_empty_msg(), "ProtocolError: invalid content/" ++ invalid)
+    let (request, problem) = jup_typed_input(JsonDocument.parse, header.msg_type, c_text, c_obj)
+    if problem.len() > 0: return (false, jup_empty_msg(), "ProtocolError: invalid content/" ++ problem)
 
     let idents = List[List[u8]].new()
     var ii: isize = 0
@@ -203,8 +461,8 @@ fn jupyter_decode_wire(frames: &List[List[u8]], key: &str) -> (bool, JupyterMess
         identities: idents, signature: sig_str,
         header_raw: h_raw, parent_header_raw: p_raw, metadata_raw: m_raw, content_raw: c_raw,
         buffers: bufs,
-        header: JupyterHeader { msg_id: mid, session: sess, username: user, date, msg_type: mtype, version: ver },
-        parent_header: p_obj, metadata: m_obj, content: c_obj,
+        header,
+        parent_header: p_obj, metadata: m_obj, content: c_obj, request,
     }
     (true, msg, "")
 

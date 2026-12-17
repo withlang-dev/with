@@ -142,7 +142,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let log_file = scratch ++ "/append_log.txt"
 
     let conn_json = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"gate-d2-secret-key-0123456789abcd\"}"
-    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json)
+    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json, true)
     if not cok:
         with_eprint(f"FAIL GATE-D-3 (-O{opt_level}): conn parse failed: " ++ cerr)
         return false
@@ -486,6 +486,20 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1 or not native_frame or not saw_local_i0 or not saw_local_i1 or not saw_local_i2 or not saw_local_acc1 or not saw_local_tag or eid_i1 == 0:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4022 DBG-004/006/007/JIT-010 (-O{opt_level}): automatic in-function loop local/debug recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1}, frame={native_frame}, i0={saw_local_i0}, i1={saw_local_i1}, i2={saw_local_i2}, acc1={saw_local_acc1}, tag={saw_local_tag})")
+        return false
+    // History can evict an ordinary cell while its recorded checkpoint
+    // still owns the versioned caller. Resume must survive both evictions.
+    let old_limit = k.jlim.history_entries
+    k.jlim.history_entries = 1
+    let old_submission = k.engine.submissions[k.engine.submissions.len() - 1].submission_id
+    cli.send_multipart(jup_d2_make_req("sd2", "e_evict", "execute_request", "{\"code\":\"17 + 5\",\"store_history\":true}", key))
+    k = jup_d2_step(k, 2)
+    k.jlim.history_entries = old_limit
+    let (evicted, parts, _) = cli.recv_multipart(2000)
+    let (valid_evict, reply_evict, _) = jupyter_decode_wire(parts, key)
+    if not evicted or not valid_evict or jup_obj_get_str(reply_evict.content, "status").1 != "ok" or k.history.entries.len() != 1 or k.history.entries[0].source != "17 + 5" or k.engine.submissions.len() != 1 or k.engine.submissions[0].submission_id == old_submission:
+        jupyter_kernel_close(k)
+        with_eprint("FAIL DBG-007: history did not evict the recorded submission")
         return false
     // Select the earlier loop-iteration event (i == 1) and verify DAP variables reports its exact unannotated + str in-function locals
     let (dbg_sel_fn, ok_sel_fn, _) = jupyter_dbg_select_event(k.dbg, eid_i1)

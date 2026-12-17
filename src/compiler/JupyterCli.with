@@ -13,6 +13,7 @@ use compiler.SessionEngine.*
 use compiler.Runtime
 use std.net
 use std.json
+use std.fs
 use rt.rt_core
 use rt.platform
 
@@ -99,7 +100,9 @@ fn jup_cli_check_kernelspec(kdir: &str) -> (bool, str):
     let kjson_path = kdir ++ "/kernel.json"
     if runtime_file_exists(kjson_path) == 0:
         return (false, "kernelspec not found at " ++ kjson_path)
-    let raw = runtime_read_file(kjson_path)
+    let raw = match fs.read_file(kjson_path):
+        Ok(data) => data
+        Err(_) => return (false, "cannot read kernel.json as UTF-8 at " ++ kjson_path)
     let obj = jup_parse_json_obj(raw)
     if not obj.ok:
         return (false, "invalid kernel.json at " ++ kjson_path ++ ": " ++ obj.err)
@@ -252,14 +255,14 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
     with_write(output)
     0
 
-fn jup_cli_kernel_probe() -> i32:
+fn jup_cli_kernel_probe() -> bool:
     let self_exe = with_self_exe()
     print(f"  kernel_probe_pid: {runtime_getpid()}")
     // 1. Transport bind capability (loopback ephemeral port)
     let probe_fd = jzmtp_listen_loopback(0)
     if probe_fd < 0:
         with_eprint("  transport_bind: FAIL (unable to bind loopback TCP socket)")
-        return 1
+        return false
     let probe_port = sock_port(probe_fd)
     let _cl = socket_close(probe_fd)
     print(f"  transport_bind: ok (loopback ephemeral port {probe_port})")
@@ -267,15 +270,15 @@ fn jup_cli_kernel_probe() -> i32:
     // 2. Live authenticated localhost kernel handshake probe (NEVER prints secrets, OPS-003!)
     let probe_key = f"probe-ephemeral-{runtime_getpid()}-{rt_clock_ns()}"
     let conn_json = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":" ++ jup_json_quote(probe_key) ++ "}"
-    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json)
+    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json, true)
     if not cok:
         with_eprint("  handshake_probe: FAIL (" ++ cerr ++ ")")
-        return 1
+        return false
     let lim = jupyter_limits_to_zmtp(jupyter_default_limits())
     let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, "", 1, lim)
     if not kok:
         with_eprint("  handshake_probe: FAIL (kernel start: " ++ kerr ++ ")")
-        return 1
+        return false
     var k = k0
     var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("status-probe"), lim, 1000)
     k = jupyter_kernel_accept_channel(k, "shell")
@@ -283,7 +286,7 @@ fn jup_cli_kernel_probe() -> i32:
     if ea.len() > 0:
         let _d = jupyter_kernel_close(k)
         with_eprint("  handshake_probe: FAIL (ZMTP handshake: " ++ ea ++ ")")
-        return 1
+        return false
     let h = JupyterHeader {
         msg_id: "status-probe-1", session: "status-probe", username: "status",
         date: "2026-12-15T00:00:00Z", msg_type: "kernel_info_request", version: "5.5",
@@ -300,22 +303,22 @@ fn jup_cli_kernel_probe() -> i32:
     if not rok:
         let _closed = jupyter_kernel_close(k)
         with_eprint("  handshake_probe: FAIL (recv reply: " ++ rerr ++ ")")
-        return 1
+        return false
     let (dok, rmsg, derr) = jupyter_decode_wire(rframes, probe_key)
     if not dok or rmsg.header.msg_type != "kernel_info_reply":
         let _closed = jupyter_kernel_close(k)
         with_eprint("  handshake_probe: FAIL (decode reply: " ++ derr ++ ")")
-        return 1
+        return false
     print("  authenticated_handshake: ok (Protocol 5.5)")
     print("  native runtime: " ++ k.engine.orc.target_name ++ " " ++ k.engine.orc.provider ++ " " ++ k.engine.orc.eh_convention)
     var (checked, issue) = jup_cli_probe_session(k)
     let shutdown_report = jupyter_kernel_close(checked)
     if issue.len() > 0: with_eprint("  capability_probe: FAIL " ++ issue)
     if shutdown_report.len() > 0: with_eprint("  shutdown: FAIL " ++ shutdown_report)
-    if issue.len() > 0 or shutdown_report.len() > 0: return 1
+    if issue.len() > 0 or shutdown_report.len() > 0: return false
     print("  orc_jit_and_unwind: ok")
     print("  debugger_source_maps: ok")
-    0
+    true
 
 // Launch and installation checks must agree on the entire command line.
 fn jup_cli_parse_launch(args: &List[str]) -> (str, JupyterLimits, str):
@@ -347,15 +350,34 @@ fn jup_cli_parse_launch(args: &List[str]) -> (str, JupyterLimits, str):
     if not lok: return ("", jlim, lerr)
     (conn_file, jlim, "")
 
+fn jup_connection_file_issue(mode: i32, windows: bool) -> str:
+    if mode < 0: return "cannot inspect connection file"
+    if (mode & 0o170000) != 0o100000: return "connection file must be a regular file"
+    // Windows exposes the entry kind, not ACLs, through file_mode.
+    // The read below checks the effective access of this process.
+    if windows: return ""
+    if (mode & 0o444) == 0: return "connection file is not readable"
+    if (mode & 0o022) != 0: return "connection file is writable by others, use mode 0600"
+    ""
+
 fn jup_cli_cmd_serve(args: &List[str]) -> i32:
     let (conn_file, jlim, issue) = jup_cli_parse_launch(args)
     if issue.len() > 0:
         with_eprint("usage error: " ++ issue)
         return 2
-    if runtime_file_exists(conn_file) == 0:
-        with_eprint("error: connection file not found: " ++ conn_file)
+    let windows = runtime_sysinfo_os() == "Windows"
+    let mode = with_fs_file_mode(conn_file)
+    let problem = jup_connection_file_issue(mode, windows)
+    if problem.len() > 0:
+        with_eprint("error: " ++ problem)
         return 1
-    let raw = runtime_read_file(conn_file)
+    if not windows and (mode & 0o044) != 0:
+        with_eprint("warning: connection file is readable by others, use mode 0600")
+    let raw = match fs.read_file(conn_file):
+        Ok(data) => data
+        Err(_) =>
+            with_eprint("error: cannot read connection file as UTF-8")
+            return 1
     let (cok, cfg, cerr) = jupyter_parse_connection_json(raw)
     if not cok:
         with_eprint("error: invalid connection file: " ++ cerr)

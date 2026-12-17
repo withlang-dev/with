@@ -6,6 +6,7 @@
 use compiler.SessionEngine.*
 use compiler.JupyterZmtp.*
 use compiler.Runtime
+use std.collections
 use Lexer
 use Parser
 use Token
@@ -69,15 +70,10 @@ fn jupyter_limits_to_zmtp(lim: &JupyterLimits) -> JZmtpLimits:
     }
 
 fn jup_parse_nonneg_i64(s: &str) -> (bool, i64):
-    if s.len() == 0: return (false, 0)
-    var val: i64 = 0
-    var i: isize = 0
-    while i < s.len():
-        let b = s.byte_at(i)
-        if b < 48 or b > 57: return (false, 0)
-        val = val * 10 + (b - 48) as i64
-        i = i + 1
-    (true, val)
+    if s.len() == 0 or jup_digits(s, 0) != s.len(): return (false, 0)
+    let parsed: Option[i64] = s.parse()
+    if let Some(value) = parsed: return (true, value)
+    (false, 0)
 
 fn jupyter_parse_limits(specs: &List[str]) -> (bool, JupyterLimits, str):
     var lim = jupyter_default_limits()
@@ -122,6 +118,18 @@ fn jupyter_parse_limits(specs: &List[str]) -> (bool, JupyterLimits, str):
 
 fn jupyter_format_resource_limit(name: &str, current: i64, requested: i64, bound: i64) -> str:
     f"ResourceLimit({name}): current={current}, requested={requested}, bound={bound}"
+
+type JupHistoryInput {
+    hist_access_type: Option[str],
+    n: Option[i64],
+    output: Option[bool],
+    raw: Option[bool],
+    session: Option[i64],
+    start: Option[i64],
+    stop: Option[i64],
+    pattern: Option[str],
+    unique: Option[bool],
+}
 
 // ── Unicode code-point cursor conversion (JUP-011, GATE-D-1) ─────────────────
 
@@ -568,25 +576,83 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
 
     (false, "", "")
 
-fn jupyter_history_json(eng: &SessionEngine, n: i64, include_output: bool) -> str:
-    let total = eng.submissions.len()
-    var start: isize = 0
-    if n > 0 and total > n as isize:
-        start = total - (n as isize)
-    var out = "{\"status\":\"ok\",\"history\":["
-    var first = true
-    var i = start
-    while i < total:
-        let sub = &eng.submissions[i]
-        if not first: out = out ++ ","
-        first = false
-        if include_output:
-            let o = if sub.ok: "null" else: jup_json_quote(sub.error_message)
-            out = out ++ f"[{eng.session_id},{sub.exec_count},[" ++ jup_json_quote(sub.source) ++ "," ++ o ++ "]]"
-        else:
-            out = out ++ f"[{eng.session_id},{sub.exec_count}," ++ jup_json_quote(sub.source) ++ "]"
-        i = i + 1
-    out ++ "]}"
+// The debugger tracks every submission, including non-storing evaluations.
+// Protocol history is a separate, bounded projection of execute requests.
+// It owns no code or source pins. With has no transformed input syntax,
+// so both values of 'raw' return the original submitted cell.
+type JupHistoryEntry { count: i64, source: str, result: str }
+type JupHistory { entries: List[JupHistoryEntry], bytes: i64 }
+
+fn jup_empty_history() -> JupHistory: JupHistory { entries: [], bytes: 0 }
+
+// Match a history glob one Unicode scalar at a time. Only a star can
+// consume variable amounts of input. Remember its last position instead
+// of recursively branching for each possible match.
+fn jup_history_matches(pattern: &str, text: &str) -> bool:
+    var p: isize = 0
+    var t: isize = 0
+    var star: isize = -1
+    var retry: isize = 0
+    while t < text.len():
+        if p < pattern.len() and pattern.byte_at(p) == 42:
+            p += 1
+            star = p
+            retry = t
+            continue
+        let width = jup_utf8_seq_len(text.byte_at(t))
+        if p < pattern.len():
+            let step = jup_utf8_seq_len(pattern.byte_at(p))
+            if pattern.byte_at(p) == 63 or (step == width and pattern.slice(p, p + step) == text.slice(t, t + width)):
+                p += step
+                t += width
+                continue
+        if star < 0: return false
+        retry += jup_utf8_seq_len(text.byte_at(retry))
+        t = retry
+        p = star
+    while p < pattern.len() and pattern.byte_at(p) == 42: p += 1
+    p == pattern.len()
+
+impl JupHistory:
+    mut fn append(count: i64, source: &str, result: &str, lim: &JupyterLimits):
+        let charge = source.len() + result.len()
+        while entries.len() > 0 and (entries.len() >= lim.history_entries or charge > lim.history_bytes - bytes):
+            let old = entries.remove(0)
+            bytes -= old.source.len() + old.result.len()
+        if charge > lim.history_bytes: return
+        entries.push(JupHistoryEntry { count, source: source.to_owned(), result: result.to_owned() })
+        bytes += charge
+
+    fn reply(session_id: i64, query: &JupHistoryInput) -> str:
+        let mode = query.hist_access_type ?? "tail"
+        let target = query.session ?? 0
+        let start = query.start ?? 1
+        let stop = query.stop ?? i64.max
+        let n = if mode == "range": i64.max else: query.n ?? 100
+        let output = query.output ?? false
+        let unique = query.unique ?? false
+        let pattern = query.pattern ?? ""
+        let seen = HashMap[str, bool].new()
+        let rows = List[str].new()
+        var i = entries.len()
+        while i > 0 and rows.len() < n:
+            i -= 1
+            let entry = &entries[i]
+            if mode == "range":
+                if target != 0 and target != session_id: break
+                if entry.count < start or entry.count >= stop: continue
+            if mode == "search":
+                if not jup_history_matches(pattern, entry.source): continue
+                if unique:
+                    if seen.contains(entry.source): continue
+                    seen.insert(entry.source, true)
+            let code = jup_json_quote(entry.source)
+            let result = if entry.result.len() == 0: "null" else: jup_json_quote(entry.result)
+            let value = if output: "[" ++ code ++ "," ++ result ++ "]" else: code
+            rows.push(f"[{session_id},{entry.count}," ++ value ++ "]")
+        let ordered = List[str].new()
+        while rows.len() > 0: ordered.push(rows.remove(rows.len() - 1))
+        "{\"status\":\"ok\",\"history\":[" ++ ordered.join(",") ++ "]}"
 
 // ── DSP-002: Last-expression classification ──────────────────────────────────
 

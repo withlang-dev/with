@@ -495,9 +495,11 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
                     if not jup_dbg_restore_field(frame, snap_slots, field.path, field.ty):
                         return (dbg, eng, false, 0, "BoundaryError: missing local " ++ field.path)
             exec_src = ""
-            for s in &eng.submissions:
-                if s.submission_id == resume_sub and s.unit_id == resume_unit and s.published_revision == resume_ver:
-                    exec_src = sess_resume_caller(s.source, dbg.events[idx].caller_line, f)
+            // The recording retains its versioned caller independently
+            // of the interactive history's byte and entry budgets.
+            for s in &dbg.sources:
+                if s.submission_id == resume_sub and s.unit_id == resume_unit and s.code_version == resume_ver:
+                    exec_src = sess_resume_caller(s.source_text, dbg.events[idx].caller_line, f)
                     break
             break
         if not found or exec_src.len() == 0:

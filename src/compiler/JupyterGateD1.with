@@ -51,6 +51,15 @@ fn jupyter_gate_d1_cli_main() -> bool:
     if ok_unk or not unk_err.contains("unknown"):
         with_eprint("FAIL GATE-D-6: unknown --limit not rejected")
         return false
+    let (max_ok, max_limit, _) = jupyter_parse_limits(["execution-ms=9223372036854775807"])
+    if not max_ok or max_limit.execution_ms != i64.max:
+        with_eprint("FAIL GATE-D-6: largest execution deadline lost precision")
+        return false
+    for invalid in ["9223372036854775808", "9999999999999999999999", "+1", "-1", "1.2", "1e3", " 1"]:
+        let (accepted, _, issue) = jupyter_parse_limits(["tasks=" ++ invalid])
+        if accepted or not issue.contains("integer") or not issue.contains("tasks"):
+            with_eprint("FAIL GATE-D-6: missing integer diagnostic for tasks=" ++ invalid)
+            return false
 
     // ── 2. GATE-D-6: SEM-002 command grammar & last-expression classification ─
     let c_get = jupyter_parse_command("  %get sqlite3 'foo bar' \"a\\\"b\"")
@@ -109,7 +118,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let _w2 = runtime_write_file(inner_dir ++ "/with.toml", "[package]\nname = \"inner-proj\"\n")
 
     let conn_json = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"gate-d1-secret-key-0123456789abcd\"}"
-    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json)
+    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json, true)
     if not cok:
         with_eprint("FAIL GATE-D-1: connection parse failed: " ++ cerr)
         return false

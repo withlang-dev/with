@@ -5,8 +5,10 @@
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterKernel.*
+use compiler.JupyterSemantic.*
 use compiler.SessionUnwind.*
 use std.net
+use std.time.DateTime
 use rt.rt_core
 
 fn jup_gate_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, meta_json: &str, key: &str) -> List[List[u8]]:
@@ -62,7 +64,126 @@ fn jup_gate_step_kernel(mut k: JupyterKernel, steps: i32) -> JupyterKernel:
         i = i + 1
     k
 
+// Make an independent incoming envelope, including intentionally invalid
+// frames that the production writer must refuse to send.
+fn jup_gate_raw_parts(h: &List[u8], p: &List[u8], m: &List[u8], c: &List[u8], key: &str) -> List[List[u8]]:
+    let sig = jupyter_sign_raw_frames(key, h, p, m, c)
+    [jzmtp_bytes_from_str(JUPYTER_DELIMITER), jzmtp_bytes_from_str(sig), jzmtp_copy_bytes(h), jzmtp_copy_bytes(p), jzmtp_copy_bytes(m), jzmtp_copy_bytes(c)]
+
+fn jup_gate_decode_parts(h: &List[u8], p: &List[u8], m: &List[u8], c: &List[u8]) -> (bool, JupyterMessage, str):
+    let key = "wire-grammar-test"
+    jupyter_decode_wire(jup_gate_raw_parts(h, p, m, c, key), key)
+
+fn jup_gate_request(kind: &str, content: &str) -> (bool, JupyterMessage, str):
+    let empty = jzmtp_bytes_from_str("{}")
+    let header = jzmtp_bytes_from_str(jup_next_header("validation", 1, kind))
+    jup_gate_decode_parts(header, empty, empty, jzmtp_bytes_from_str(content))
+
+fn jup_gate_request_fields() -> str:
+    for (kind, input, field) in [
+        ("execute_request", "{}", "code"),
+        ("execute_request", "{\"code\":false}", "code"),
+        ("execute_request", "{\"code\":\"\", \"silent\":null}", "silent"),
+        ("execute_request", "{\"code\":\"\", \"store_history\":\"true\"}", "store_history"),
+        ("execute_request", "{\"code\":\"\", \"stop_on_error\":0}", "stop_on_error"),
+        ("execute_request", "{\"code\":\"\", \"allow_stdin\":[]}", "allow_stdin"),
+        ("execute_request", "{\"code\":\"\", \"user_expressions\":[]}", "user_expressions"),
+        ("execute_request", "{\"code\":\"\", \"user_expressions\":{\"x\":42}}", "user_expressions/x"),
+        ("is_complete_request", "{\"code\":[]}", "code"),
+        ("complete_request", "{\"code\":\"\",\"cursor_pos\":-1}", "cursor_pos"),
+        ("complete_request", "{\"code\":\"😀\",\"cursor_pos\":2}", "cursor_pos"),
+        ("complete_request", "{\"code\":\"a\",\"cursor_pos\":1.0}", "cursor_pos"),
+        ("complete_request", "{\"code\":\"a\",\"cursor_pos\":1e0}", "cursor_pos"),
+        ("inspect_request", "{\"code\":\"abc\"}", "cursor_pos"),
+        ("inspect_request", "{\"code\":\"abc\",\"cursor_pos\":3,\"detail_level\":2}", "detail_level"),
+        ("history_request", "{\"n\":-1}", "n"),
+        ("history_request", "{\"n\":9223372036854775808}", "n"),
+        ("history_request", "{\"hist_access_type\":\"all\"}", "hist_access_type"),
+        ("history_request", "{\"hist_access_type\":\"search\",\"pattern\":7}", "pattern"),
+        ("shutdown_request", "{\"restart\":\"false\"}", "restart"),
+        ("input_reply", "{\"value\":1}", "value"),
+        ("debug_request", "{\"seq\":1.0,\"type\":\"request\",\"command\":\"initialize\"}", "seq"),
+        ("debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"\"}", "command")]:
+        let rejected = jup_gate_request(kind, input)
+        if rejected.0 or not rejected.2.contains("content/" ++ field):
+            return "invalid " ++ kind ++ " field " ++ field ++ " accepted or misidentified: " ++ rejected.2
+    let empty = jup_gate_request("execute_request", "{\"code\":\"\", \"future_extension\":{\"int\":12345678901234567890}}")
+    if not empty.0: return "open execute request: " ++ empty.2
+    let cursor = jup_gate_request("complete_request", "{\"code\":\"a😀\",\"cursor_pos\":2}")
+    if not cursor.0: return "code-point offset: " ++ cursor.2
+    ""
+
+fn jup_gate_json_codec() -> str:
+    let h = jzmtp_bytes_from_str("{\"msg_id\":\"\\u0061\",\"msg_type\":\"execute_request\",\"version\":\"5.5\",\"session\":\"s\",\"username\":\"u\",\"date\":\"2026-12-15T00:00:00Z\",\"extra\":17}")
+    let empty = jzmtp_bytes_from_str("{}")
+    let content = jzmtp_bytes_from_str("{\"code\":\"\\uD83D\\uDE00\\n\\t\\b\\f\\u001b\\u0000\",\"silent\":false}")
+    let meta = jzmtp_bytes_from_str("{\"nested\":{\"exact\":123456789012345678901234567890}}")
+    let (ok, msg, problem) = jup_gate_decode_parts(h, empty, meta, content)
+    if not ok: return "valid escaped request: " ++ problem
+    let code = jup_obj_get_str(msg.content, "code").1
+    if msg.header.msg_id != "a" or code != "😀\n\t\x08\x0c\x1b\0": return "Unicode and control escapes"
+    let nested = jup_parse_json_obj(jup_obj_get_raw_obj(msg.metadata, "nested").1)
+    if jup_obj_get_exact(nested, "exact").1 != "123456789012345678901234567890" or not jzmtp_bytes_eq(msg.header_raw, h): return "nested Exact or raw header"
+    let quoted = jup_json_quote(code)
+    for byte in quoted.bytes():
+        if byte < 32: return "unescaped control byte"
+    if jup_obj_get_str(jup_parse_json_obj("{\"text\":" ++ quoted ++ "}"), "text").1 != code: return "string round trip"
+    for value in ["+1", "1-", "1.2.3", "00", "1e", "1e+", ".4", "[1,]", "{\"x\":1,}", "{\"x\":0,\"x\":1}", "\"\\uD800\"", "\"\\udc00\"", "\"\\q\"", "\"\n\""]:
+        let bad = jzmtp_bytes_from_str("{\"extra\":" ++ value ++ "}")
+        let rejected = jup_gate_decode_parts(h, empty, bad, content)
+        if rejected.0 or not rejected.2.contains("metadata"): return "malformed metadata " ++ value
+    let number = "{\"n\":"
+    for value in ["1.0", "1e0", "9223372036854775808", "-9223372036854775809", "18446744073709551625"]:
+        let obj = jup_parse_json_obj(number ++ value ++ "}")
+        if not obj.ok or jup_obj_get_i64(obj, "n").0: return "out of range or decimal integer " ++ value
+    for n in [i64.min, 0i64, i64.max]:
+        let (parsed, actual) = jup_obj_get_i64(jup_parse_json_obj(number ++ n.to_str() ++ "}"), "n")
+        if not parsed or n != actual: return "in-range integer"
+    let bad_utf8 = [123u8, 34u8, 255u8, 34u8, 58u8, 48u8, 125u8]
+    let bogus = jup_gate_decode_parts(h, empty, empty, bad_utf8)
+    if bogus.0 or not bogus.2.contains("content") or not bogus.2.contains("UTF-8"): return "invalid content bytes"
+    let header = jzmtp_str_from_bytes(h)
+    for part in ["header", "parent_header", "metadata", "content"]:
+        let (frames, issue) = jupyter_try_encode_wire([],
+            if part == "header": "{" else: header,
+            if part == "parent_header": "[" else: "{}",
+            if part == "metadata": "42" else: "{}",
+            if part == "content": "{\"x\":}" else: "{}",
+            [], "wire-grammar-test")
+        if frames.len() != 0 or not issue.starts_with(part): return "writer accepted invalid " ++ part
+    jup_gate_request_fields()
+
+fn jup_gate_history_limits() -> bool:
+    var history = jup_empty_history()
+    var limits = jupyter_default_limits()
+    limits.history_entries = 3
+    history.append(1, "first", "old", limits)
+    history.append(2, "x😀", "42", limits)
+    history.append(3, "other", "", limits)
+    history.append(4, "x😀", "43", limits)
+    let tail = jup_gate_request("history_request", "{\"hist_access_type\":\"tail\",\"n\":2,\"output\":true}")
+    let range = jup_gate_request("history_request", "{\"hist_access_type\":\"range\",\"session\":0,\"start\":1,\"stop\":3}")
+    let search = jup_gate_request("history_request", "{\"hist_access_type\":\"search\",\"pattern\":\"x?\",\"unique\":true}")
+    let outside = jup_gate_request("history_request", "{\"hist_access_type\":\"range\",\"session\":-1,\"start\":1,\"stop\":99}")
+    if not tail.0 or not range.0 or not search.0 or not outside.0: return false
+    if history.reply(7, tail.1.request.history) != "{\"status\":\"ok\",\"history\":[[7,3,[\"other\",null]],[7,4,[\"x😀\",\"43\"]]]}": return false
+    if history.reply(7, range.1.request.history) != "{\"status\":\"ok\",\"history\":[[7,2,\"x😀\"]]}": return false
+    if history.reply(7, search.1.request.history) != "{\"status\":\"ok\",\"history\":[[7,4,\"x😀\"]]}": return false
+    if history.reply(7, outside.1.request.history) != "{\"status\":\"ok\",\"history\":[]}": return false
+    limits.history_bytes = 6
+    history.append(5, "four", "52", limits)
+    if history.entries.len() != 1 or history.entries[0].count != 5 or history.bytes != 6: return false
+    history.append(6, "1234567", "", limits)
+    history.entries.len() == 0 and history.bytes == 0
+
 fn jupyter_protocol_gate_cli_main() -> bool:
+    if not jup_gate_history_limits():
+        with_eprint("FAIL GATE-C-4: history selection or eviction")
+        return false
+    let codec = jup_gate_json_codec()
+    if codec.len() > 0:
+        with_eprint("FAIL JUP-016: " ++ codec)
+        return false
     // ── 1. HMAC-SHA256 frame signing + constant-time compare + JUP-002 + Exact ─
     let key_b = jzmtp_bytes_from_str("Jefe")
     let f1 = jzmtp_bytes_from_str("what do ya ")
@@ -74,8 +195,11 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     let bad_ip = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"0.0.0.0\",\"shell_port\":1,\"iopub_port\":2,\"stdin_port\":3,\"control_port\":4,\"hb_port\":5,\"signature_scheme\":\"hmac-sha256\",\"key\":\"k\"}")
     let bad_dup = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":5,\"iopub_port\":5,\"stdin_port\":3,\"control_port\":4,\"hb_port\":6,\"signature_scheme\":\"hmac-sha256\",\"key\":\"k\"}")
-    let good_conn = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"secret-test-key-0123456789abcdef\"}")
-    if bad_ip.0 or bad_dup.0 or not good_conn.0:
+    let dynamic = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"secret-test-key-0123456789abcdef\"}"
+    let fixed = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":1,\"iopub_port\":2,\"stdin_port\":3,\"control_port\":4,\"hb_port\":65535,\"signature_scheme\":\"hmac-sha256\",\"key\":\"\"}"
+    let good_conn = jupyter_parse_connection_json(dynamic, true)
+    let manager = jupyter_parse_connection_json(fixed)
+    if bad_ip.0 or bad_dup.0 or not good_conn.0 or jupyter_parse_connection_json(dynamic).0 or not manager.0 or not manager.1.empty_key_warning:
         with_eprint("FAIL JUP-002: connection file validation mismatch")
         return false
     let exact_wire = jup_gate_make_req("s1", "m1", "kernel_info_request", "{}", "{\"big\":123456789012345678901234567890}", "secret-test-key-0123456789abcdef")
@@ -152,25 +276,53 @@ fn jupyter_protocol_gate_cli_main() -> bool:
 
     // GATE-C-2 adversarial: malformed ZMTP greeting peer disconnected without harming cli_a/cli_b
     let bad_fd = tcp_connect("127.0.0.1", k.cfg.shell_port)
-    if bad_fd >= 0:
-        let _s = send(bad_fd, "NOT-A-ZMTP-GREETING-01234567890123456789012345678901234567890123")
-        k = jupyter_kernel_accept_channel(k, "shell")
-        let _cl = socket_close(bad_fd)
+    if bad_fd < 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-2: malformed greeting client did not connect")
+        return false
+    let sent = send(bad_fd, "NOT-A-ZMTP-GREETING-01234567890123456789012345678901234567890123")
+    k = jupyter_kernel_accept_channel(k, "shell")
+    let _cl = socket_close(bad_fd)
+    if sent != 64 or k.shell.peers.len() != 2:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-2: malformed greeting was not rejected")
+        return false
+
+    // A second client cannot claim A's live route. Its arrival must not
+    // displace A, whose next request and reply are checked below.
+    var (dup, dup_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("client-A"), tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "shell")
+    dup.close()
+    if dup_err.len() > 0 or k.shell.peers.len() != 2:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-2: duplicate Shell identity")
+        return false
 
     // GATE-C-2 adversarial: invalid HMAC signature rejected without executing code
-    let bad_sig_req = jup_gate_make_req("sA", "m_bad_sig", "execute_request", "{\"code\":\"var hacked: i64 = 1\"}", "{}", "wrong-signing-key-00000000000000")
-    let _sb = cli_a.send_multipart(bad_sig_req)
+    var (sig_cli, sig_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("invalid-signature"), tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "shell")
+    let bad_sig_req = jup_gate_make_req("sA", "m_bad_sig", "execute_request", "{\"code\":\"var rejected_submission: i64 = 1\"}", "{}", "wrong-signing-key-00000000000000")
+    if sig_err.len() == 0: sig_err = sig_cli.finish_handshake(1000)
+    if sig_err.len() == 0: sig_err = sig_cli.send_multipart(bad_sig_req)
     k = jup_gate_step_kernel(k, 3)
-    if k.rejected_invalid_count != 1:
+    let closed_sig = sig_cli.recv_multipart(1000)
+    sig_cli.close()
+    if sig_err.len() > 0 or closed_sig.2 != "eof" or k.rejected_invalid_count != 1 or k.shell.peers.len() != 2 or k.engine.execution_count != 0:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL GATE-C-2: invalid HMAC not rejected (count={k.rejected_invalid_count})")
         return false
 
     // GATE-C-2 adversarial: malformed JSON with valid HMAC rejected without executing code
-    let bad_json_req = jup_gate_make_req("sA", "m_bad_json", "execute_request", "{not valid json", "{}", key)
-    let _sj = cli_a.send_multipart(bad_json_req)
+    var (json_cli, json_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("invalid-json"), tight_limits, 1000)
+    k = jupyter_kernel_accept_channel(k, "shell")
+    let empty_obj = jzmtp_bytes_from_str("{}")
+    let bad_json_req = jup_gate_raw_parts(jzmtp_bytes_from_str(jup_next_header("sA", 0, "execute_request")), empty_obj, empty_obj, jzmtp_bytes_from_str("{not valid json"), key)
+    if json_err.len() == 0: json_err = json_cli.finish_handshake(1000)
+    if json_err.len() == 0: json_err = json_cli.send_multipart(bad_json_req)
     k = jup_gate_step_kernel(k, 3)
-    if k.rejected_invalid_count != 2:
+    let closed_json = json_cli.recv_multipart(1000)
+    json_cli.close()
+    if json_err.len() > 0 or closed_json.2 != "eof" or k.rejected_invalid_count != 2 or k.shell.peers.len() != 2 or k.engine.execution_count != 0:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL GATE-C-2: malformed JSON not rejected (count={k.rejected_invalid_count})")
         return false
@@ -185,6 +337,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
 
     // GATE-A-3: kernel_info_request on Shell -> Protocol 5.5 reply
+    let requested_at = with_time_now()
     let ki_req = jup_gate_make_req("sA", "m_ki", "kernel_info_request", "{}", "{}", key)
     let _ski = cli_a.send_multipart(ki_req)
     k = jup_gate_step_kernel(k, 3)
@@ -197,6 +350,19 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     if not dkir or kir_msg.header.msg_type != "kernel_info_reply" or not jzmtp_str_from_bytes(kir_msg.content_raw).contains("\"protocol_version\":\"5.5\""):
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-A-3: kernel_info_reply invalid: " ++ dkir_err)
+        return false
+    let info = kir_msg.content
+    let lang = jup_parse_json_obj(jup_obj_get_raw_obj(info, "language_info").1)
+    let ver = jup_obj_get_str(info, "implementation_version").1
+    let help = jzmtp_str_from_bytes(kir_msg.content_raw)
+    if ver.len() == 0 or ver != jup_compiler_version() or ver != jup_obj_get_str(lang, "version").1 or jup_obj_get_str(info, "implementation").1 != "with" or jup_obj_get_str(lang, "name").1 != "with" or jup_obj_get_str(lang, "mimetype").1 != "text/x-with" or jup_obj_get_str(lang, "file_extension").1 != ".with" or jup_obj_get_str(lang, "pygments_lexer").1 != "with" or not help.contains("/docs/spec/README.md") or not help.contains("/docs/guide/with-idiomatic-guide.md"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-A-3: missing version, language contract, or documentation")
+        return false
+    let stamp = kir_msg.header.date
+    if not stamp.ends_with("Z") or stamp < DateTime.from_unix_nanos(requested_at * 1000000000).unwrap().format() or stamp > DateTime.from_unix_nanos(with_time_now() * 1000000000).unwrap().format() ++ "Z":
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-A-3: reply has no current UTC timestamp")
         return false
 
     let (_i1, _f1, _e_io1) = sub_io.recv_multipart(500)
@@ -243,6 +409,34 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-C-4: client-A received client-B's private Shell reply!")
         return false
+
+    // A shell reply can include expressions without turning them into
+    // public history. Non-storing requests can still have effects.
+    let no_store = jup_gate_make_req("sB", "m_transient", "execute_request", "{\"code\":\"k_val += 1\",\"store_history\":false,\"user_expressions\":{\"a\":\"k_val + 1\",\"b\":\"no_such_binding\"}}", "{}", key)
+    let sent_transient = cli_b.send_multipart(no_store)
+    k = jup_gate_step_kernel(k, 2)
+    let transient = cli_b.recv_multipart(1000)
+    let transient_msg = jupyter_decode_wire(transient.1, key)
+    let expressions = jup_parse_json_obj(jup_obj_get_raw_obj(transient_msg.1.content, "user_expressions").1)
+    let good_expression = jup_parse_json_obj(jup_obj_get_raw_obj(expressions, "a").1)
+    let bad_expression = jup_parse_json_obj(jup_obj_get_raw_obj(expressions, "b").1)
+    let result_data = jup_parse_json_obj(jup_obj_get_raw_obj(good_expression, "data").1)
+    if sent_transient != "" or not transient.0 or not transient_msg.0 or jup_obj_get_str(good_expression, "status").1 != "ok" or jup_obj_get_str(result_data, "text/plain").1 != "44" or jup_obj_get_str(bad_expression, "status").1 != "error":
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-C-4: per-expression results or side effects")
+        return false
+    for n in [0, 100]:
+        let query = jup_gate_make_req("sA", "m_history", "history_request", f"{{\"hist_access_type\":\"tail\",\"n\":{n}}}", "{}", key)
+        let sent_query = cli_a.send_multipart(query)
+        k = jup_gate_step_kernel(k, 2)
+        let hist = cli_a.recv_multipart(1000)
+        let decoded = jupyter_decode_wire(hist.1, key)
+        let expected = if n == 0: "[]" else: f"[[{k.engine.session_id},1,\"var k_val: i64 = 40\"]]"
+        let raw = jzmtp_str_from_bytes(decoded.1.content_raw)
+        if sent_query != "" or not hist.0 or not decoded.0 or decoded.1.header.msg_type != "history_reply" or not raw.contains("\"history\":" ++ expected) or k.engine.execution_count != 1:
+            let _d = jupyter_kernel_close(k)
+            with_eprint("FAIL GATE-C-4: execution history includes a hidden request or advanced the count")
+            return false
 
     // GATE-C-1: XPUB unsubscribe
     let (sub_io2, _ue) = jzmtp_sub_unsubscribe(sub_io, "kernel.")
@@ -356,14 +550,28 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     let soe_fail = jup_gate_make_req("sA", "m_soe_fail", "execute_request", "{\"code\":\"let xs = [1]\\nlet _ = xs[99]\",\"silent\":true,\"store_history\":false,\"stop_on_error\":true}", "{}", key)
     let soe_queued = jup_gate_make_req("sLive", "m_soe_q", "execute_request", "{\"code\":\"unsafe { __with_cell_trace(777) }\",\"silent\":true,\"store_history\":false,\"stop_on_error\":true}", "{}", key)
     let _s1 = cli_a.send_multipart(soe_fail)
+    let before = jup_gate_make_req("sLive", "m_before", "kernel_info_request", "{}", "{}", key)
+    let after = jup_gate_make_req("sLive", "m_after", "comm_info_request", "{}", "{}", key)
+    cli_live.send_multipart(before)
     let _s2 = cli_live.send_multipart(soe_queued)
-    k = jup_gate_step_kernel(k, 3)
+    cli_live.send_multipart(after)
+    k = jup_gate_step_kernel(k, 4)
     let (sf_ok, sf_f, _) = cli_a.recv_multipart(1000)
     let (dsf_ok, sf_msg, _) = jupyter_decode_wire(sf_f, key)
     let (_sfst_ok, sf_st) = jup_obj_get_str(sf_msg.content, "status")
+    let (before_ok, before_frames, _) = cli_live.recv_multipart(1000)
+    let (before_valid, before_reply, _) = jupyter_decode_wire(before_frames, key)
     let (sq_ok, sq_f, _) = cli_live.recv_multipart(1000)
     let (dsq_ok, sq_msg, _) = jupyter_decode_wire(sq_f, key)
     let (_sqst_ok, sq_st) = jup_obj_get_str(sq_msg.content, "status")
+    let (after_ok, after_frames, _) = cli_live.recv_multipart(1000)
+    let (after_valid, after_reply, _) = jupyter_decode_wire(after_frames, key)
+    if not before_ok or not before_valid or before_reply.header.msg_type != "kernel_info_reply" or jup_obj_get_str(before_reply.parent_header, "msg_id").1 != "m_before" or
+        not after_ok or not after_valid or after_reply.header.msg_type != "comm_info_reply" or jup_obj_get_str(after_reply.parent_header, "msg_id").1 != "m_after" or
+        sq_msg.header.msg_type != "execute_reply" or jup_obj_get_str(sq_msg.parent_header, "msg_id").1 != "m_soe_q":
+        jupyter_kernel_close(k)
+        with_eprint("FAIL #4009 GATE-C-4: queue drain lost or reordered a Shell request")
+        return false
     if not sf_ok or not dsf_ok or sf_st != "error" or not sq_ok or not dsq_ok or sq_st != "abort" or g_orc_cell_trace != 0:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4009 GATE-C-4: stop_on_error abort mismatch (sf={sf_st}, sq={sq_st}, trace={g_orc_cell_trace})")
