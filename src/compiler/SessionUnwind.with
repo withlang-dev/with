@@ -28,6 +28,7 @@ let SESSION_FAIL_PANIC: i32 = 1
 let SESSION_FAIL_INTERRUPT: i32 = 2
 let SESSION_FAIL_DOUBLE_PANIC: i32 = 3
 let SESSION_FAIL_CONTAINED_PANIC: i32 = 4
+let SESSION_FAIL_MAIN_ERROR: i32 = 5
 
 // TT-030 non-allocating event kinds (D285 §6.5)
 let TT_EV_SUBMIT: i32 = 1
@@ -220,6 +221,7 @@ fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_hea
 type SessionExecContext {
     guest_argv0: str,
     panic_payload: str,
+    ffi_pending: bool,
     root_cookie: u64,
     session_id: i64,
     submission_id: i64,
@@ -255,6 +257,7 @@ fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> 
     SessionExecContext {
         guest_argv0: "",
         panic_payload: "",
+        ffi_pending: false,
         root_cookie: 0x5749544800000001 ^ (session_id as u64),
         session_id: session_id,
         submission_id: submission_id,
@@ -442,9 +445,9 @@ fn session_raise_claimed_panic(ctx_addr: i64):
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if target_spec_resolved_name().starts_with("windows_"):
-            session_raise_native_windows(ctx, SESSION_FAIL_PANIC)
+            session_raise_native_windows(ctx, (*ctx).failure_kind)
         else:
-            session_raise_native_itanium(ctx, SESSION_FAIL_PANIC)
+            session_raise_native_itanium(ctx, (*ctx).failure_kind)
 
 fn session_jit_delete_exn(ctx_addr: i64, exn_addr: i64):
     session_delete_itanium_exn(exn_addr)
@@ -1115,9 +1118,29 @@ fn session_fiber_caught(exn_addr: i64):
         with_fiber_panic_capture((*ctx).panic_payload.as_bytes().as_ptr(), size as i32)
     session_os_exit(134)
 
+// A switched FFI stack has its own native unwind chain. Finish that
+// exception before returning through the switch, then propagate the same
+// logical failure on the caller's stack before reading the result slot.
+fn session_ffi_caught(exn: i64):
+    if g_active_session_ctx == 0: session_os_exit(134)
+    if exn != 0: session_delete_itanium_exn(exn)
+    unsafe:
+        let ctx = g_active_session_ctx as *mut SessionExecContext
+        (*ctx).native_eh_depth = 0
+        (*ctx).ffi_pending = true
+
+fn session_ffi_return():
+    if g_active_session_ctx == 0: session_os_exit(134)
+    unsafe:
+        let ctx = g_active_session_ctx as *mut SessionExecContext
+        if not (*ctx).ffi_pending: return
+        (*ctx).ffi_pending = false
+    session_raise_claimed_panic(g_active_session_ctx)
+
 fn session_invoke_root(root_addr: u64) -> i32:
     let hook = wl_search_symbol("with_session_set_panic_hook")
     let cookie = wl_search_symbol("with_session_set_root_cookie")
+    let trace = if session_guest_arg_count() != 0: wl_search_symbol("with_session_guest_trace") else: 0 as u64
     let cb: extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit = session_runtime_panic_cb
     unsafe:
         let set_hook: extern "C" fn(i64) -> i64 = *(&hook as *const u64 as *const extern "C" fn(i64) -> i64)
@@ -1125,7 +1148,10 @@ fn session_invoke_root(root_addr: u64) -> i32:
         let prev_cookie = if cookie != 0: set_cookie(g_session_root_cookie) else: 0 as u64
         let prev_hook = if hook != 0: set_hook(cb as i64) else: 0 as i64
         let entry: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        let guest_trace: extern "C" fn(i32) -> Unit = *(&trace as *const u64 as *const extern "C" fn(i32) -> Unit)
+        if trace != 0: guest_trace(1)
         let caught = entry(g_active_session_ctx)
+        if trace != 0: guest_trace(0)
         if hook != 0: set_hook(prev_hook)
         if cookie != 0: set_cookie(prev_cookie)
         let ctx = g_active_session_ctx as *mut SessionExecContext
@@ -1576,6 +1602,22 @@ fn session_guest_arg_count() -> i32:
     let ctx = g_active_session_ctx as *const SessionExecContext
     unsafe { ((*ctx).guest_argv0.len() > 0) as i32 }
 
+fn session_guest_arg_at(idx: isize) -> str:
+    if idx != 0 or session_guest_arg_count() == 0: return ""
+    let ctx = g_active_session_ctx as *const SessionExecContext
+    unsafe { with_str_clone_ref((*ctx).guest_argv0) }
+
+// D190. MIR has already run main's error defers. Return to the host
+// through the session root with an exit outcome and the guest diagnostic.
+fn session_guest_main_error(msg: str):
+    let ctx_addr = g_active_session_ctx
+    session_claim_panic(ctx_addr)
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).failure_kind = SESSION_FAIL_MAIN_ERROR
+        (*ctx).panic_payload = "error: " ++ msg
+    session_raise_claimed_panic(ctx_addr)
+
 fn session_guest_arg_bytes_out(idx: isize, out: *mut u8) -> i32:
     if idx != 0 or session_guest_arg_count() == 0: return 0
     let ctx = g_active_session_ctx as *const SessionExecContext
@@ -1601,11 +1643,23 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let contains: extern "C" fn(*mut u8, *const u8, i64) -> i32 = with_hashmap_contains
     let getenv: extern "C" fn(&str, *mut u8) -> i32 = with_getenv_bytes_out
     let argc: extern "C" fn() -> i32 = session_guest_arg_count
+    let arg_at: extern "C" fn(isize) -> str = session_guest_arg_at
+    let main_error: extern "C" fn(str) -> Unit = session_guest_main_error
     let arg: extern "C" fn(isize, *mut u8) -> i32 = session_guest_arg_bytes_out
     let ends: extern "C" fn(&str, &str) -> i32 = with_str_ends_with_ref
     let split: extern "C" fn(*mut u8, &str, &str) -> Unit = with_str_split_vec_ref
     let chmod: extern "C" fn(&str, i32) -> i32 = with_fs_chmod
+    let import_with_fs_read_file_status: extern "C" fn(&str, *mut i32) -> str = with_fs_read_file_status
+    let import_with_fs_read_file: extern "C" fn(&str) -> str = with_fs_read_file
+    let import_with_fs_is_dir: extern "C" fn(&str) -> i32 = with_fs_is_dir
+    let import_with_fs_file_stamp: extern "C" fn(&str) -> str = with_fs_file_stamp
+    let import_with_fs_file_mode: extern "C" fn(&str) -> i32 = with_fs_file_mode
+    let import_with_fs_readlink: extern "C" fn(&str) -> str = with_fs_readlink
+    let import_with_fs_list_files: extern "C" fn(&str) -> str = with_fs_list_files
+    let import_with_fs_list_dir: extern "C" fn(&str) -> str = with_fs_list_dir
     let child_catch: extern "C" fn(i64) -> Unit = session_fiber_caught
+    let ffi_catch: extern "C" fn(i64) -> Unit = session_ffi_caught
+    let ffi_return: extern "C" fn() -> Unit = session_ffi_return
     let import_with_fmt_buf_write_f64_spec: extern "C" fn(*mut u8, f64, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_f64_spec
     let import_with_str_len: extern "C" fn(&str) -> i64 = with_str_len
     let import_with_i32_to_str: extern "C" fn(i32) -> str = with_i32_to_str
@@ -1743,11 +1797,23 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_hashmap_contains", addr: contains as i64, ret: i, params: [p, p, n] },
         SessionRuntimeBinding { name: "with_getenv_bytes_out", addr: getenv as i64, ret: i, params: [p, p] },
         SessionRuntimeBinding { name: "with_arg_count", addr: argc as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_arg_at", addr: arg_at as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_main_error_exit", addr: main_error as i64, ret: v, params: [p] },
         SessionRuntimeBinding { name: "with_arg_bytes_out", addr: arg as i64, ret: i, params: [n, p] },
         SessionRuntimeBinding { name: "with_str_ends_with_ref", addr: ends as i64, ret: i, params: [p, p] },
         SessionRuntimeBinding { name: "with_str_split_vec_ref", addr: split as i64, ret: v, params: [p, p, p] },
         SessionRuntimeBinding { name: "with_fs_chmod", addr: chmod as i64, ret: i, params: [p, i] },
+        SessionRuntimeBinding { name: "with_fs_read_file_status", addr: import_with_fs_read_file_status as i64, ret: v, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_fs_read_file", addr: import_with_fs_read_file as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_is_dir", addr: import_with_fs_is_dir as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_file_stamp", addr: import_with_fs_file_stamp as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_file_mode", addr: import_with_fs_file_mode as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_readlink", addr: import_with_fs_readlink as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_list_files", addr: import_with_fs_list_files as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_list_dir", addr: import_with_fs_list_dir as i64, ret: v, params: [p, p] },
         SessionRuntimeBinding { name: "__with_session_fiber_caught", addr: child_catch as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "__with_session_ffi_caught", addr: ffi_catch as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "__with_session_ffi_return", addr: ffi_return as i64, ret: v, params: [] },
         SessionRuntimeBinding { name: "with_fmt_buf_write_f64_spec", addr: import_with_fmt_buf_write_f64_spec as i64, ret: v, params: [p, d, n, i, i, i] },
         SessionRuntimeBinding { name: "with_str_len", addr: import_with_str_len as i64, ret: n, params: [p] },
         SessionRuntimeBinding { name: "with_i32_to_str", addr: import_with_i32_to_str as i64, ret: v, params: [p, i] },

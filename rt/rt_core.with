@@ -5337,6 +5337,32 @@ fn hm_trace_put_ratio(slots: i64, lookups: i64):
     if hundredths % 100 < 10: dbg_puts("0")
     dbg_put_i64(hundredths % 100)
 
+// The agreement worker owns a single guest. Its compiler lookups must not
+// contribute to the guest's counters. Finish the report while the guest's
+// stderr is still captured, before the worker serializes the outcome.
+pub fn with_session_guest_trace(entering: i32):
+    if entering == 0:
+        hm_trace_report()
+        return
+    if hm_trace_state != 2:
+        hm_trace_state = 0
+        return
+    hm_trace_lookups = 0
+    hm_trace_slots = 0
+    hm_trace_maps_unheld = 0
+    for bucket in 0..8:
+        hm_trace_hist[bucket] = 0
+    for kind in 0..4:
+        hm_trace_kind_lookups[kind] = 0
+        hm_trace_kind_slots[kind] = 0
+        hm_trace_freed_maps[kind] = 0
+        hm_trace_freed_lookups[kind] = 0
+        hm_trace_freed_slots[kind] = 0
+    for row in 0..HM_TRACE_MAPS:
+        hm_trace_map_addr[row] = 0
+        hm_trace_map_lookups[row] = 0
+        hm_trace_map_slots[row] = 0
+
 fn hm_trace_report():
     if hm_trace_state != 2: return
     hm_trace_state = 1
@@ -6671,6 +6697,7 @@ pub fn with_system_info() -> SysInfo:
 // Async entry layout: [fiber_id: i32, pad: i32, result_buf: *mut u8]
 
 extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
+extern fn with_session_check_join_failure(msg: *const u8, size: i32)
 extern fn with_fiber_await(fiber_id: i32) -> Unit
 extern fn with_fiber_cleanup_await(fiber_id: i32) -> Unit
 extern fn with_fiber_cancel(fiber_id: i32) -> i32
@@ -6806,6 +6833,10 @@ pub fn with_scope_await_all(handle: i64):
         if rbuf as i64 != 0:
             rt_free(rbuf)
     if first_panic_msg as i64 != 0 and first_panic_len > 0:
+        // This edge cannot reach the normal destroy following await_all.
+        // The first failure owns its buffer independently of the scope.
+        with_scope_destroy(handle)
+        with_session_check_join_failure(first_panic_msg, first_panic_len)
         with_ewrite(make_str(first_panic_msg, first_panic_len as i64))
         with_ewrite("\n")
         rt_exit(134)

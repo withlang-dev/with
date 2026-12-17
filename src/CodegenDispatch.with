@@ -14198,8 +14198,13 @@ impl Codegen:
         for pi in 0..n_params:
             let fptr = wl_build_struct_gep(builder, frame_ty, frame_alloca, pi)
             wl_build_store(builder, wl_get_param(outer_fn, pi as isize), fptr)
-        let run_args = [tramp_fn, frame_alloca]
+        let run_args = [session_fiber_entry(tramp_fn, tramp_ft, true), frame_alloca]
         wl_build_call(builder, run_ft, run_fn, list_data_i64(run_args), 2)
+        if session_entry:
+            let check_ty = wl_function_type(void_ty, 0, 0, 0)
+            var check = wl_get_named_function(llmod, "__with_session_ffi_return")
+            if check == 0: check = wl_add_function(llmod, "__with_session_ffi_return", check_ty)
+            wl_build_call(builder, check_ty, check, 0, 0)
         if not ret_is_void:
             let ret_ptr = wl_build_struct_gep(builder, frame_ty, frame_alloca, n_params)
             let ret_val = wl_build_load(builder, ret_ty, ret_ptr)
@@ -16920,7 +16925,7 @@ impl Codegen:
 
     // Native unwinding cannot cross a scheduler context switch. Install a
     // handler on each new stack, outside the trampoline and its MIR cleanup.
-    mut fn session_fiber_entry(tramp: i64, ft: i64) -> i64:
+    mut fn session_fiber_entry(tramp: i64, ft: i64, ffi_stack: bool = false) -> i64:
         if not session_entry: return tramp
         let saved = mir_eh_enter_function()
         let ctx = context
@@ -16959,11 +16964,13 @@ impl Codegen:
             exn = wl_build_ptr_to_int(b, wl_extract_value(b, lp, 0), word)
         var param: [1]i64 = [word]
         let finish_ty = wl_function_type(wl_void_type(ctx), (&raw mut param) as i64, 1, 0)
-        var finish = wl_get_named_function(llmod, "__with_session_fiber_caught")
-        if finish == 0: finish = wl_add_function(llmod, "__with_session_fiber_caught", finish_ty)
+        let finish_name = if ffi_stack: "__with_session_ffi_caught" else: "__with_session_fiber_caught"
+        var finish = wl_get_named_function(llmod, finish_name)
+        if finish == 0: finish = wl_add_function(llmod, finish_name, finish_ty)
         var caught_args: [1]i64 = [exn]
         wl_build_call(b, finish_ty, finish, (&raw mut caught_args) as i64, 1)
-        wl_build_unreachable(b)
+        if ffi_stack: wl_build_ret_void(b)
+        else: wl_build_unreachable(b)
         wl_builder_dispose(b)
         mir_eh_leave_function(saved)
         root
