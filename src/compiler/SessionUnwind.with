@@ -819,8 +819,8 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
         let fn_ptr: extern "C" fn(i64, *mut i64) -> Unit = *(&outer_addr as *const u64 as *const extern "C" fn(i64, *mut i64) -> Unit)
         fn_ptr((&raw mut exec_ctx) as i64, &raw mut trace)
     g_session_root_cookie = prev_cookie
-    session = orc_unit_unpin(session, uid2)
-    session = orc_unit_unpin(session, uid1)
+    session = orc_unit_unpin(session, uid2, "eh-exec")
+    session = orc_unit_unpin(session, uid1, "eh-exec")
     session = orc_unit_retire(session, uid2)
     session = orc_unit_retire(session, uid1)
     let rec = orc_reclaim_quiescent(session)
@@ -1089,7 +1089,7 @@ fn session_eh_pin_and_budget_probe() -> (bool, str):
         orc_session_dispose(session)
         return (false, "expected ResourceLimit(jit-bytes), got: " ++ over.2)
     // Unpin: now must reclaim cleanly
-    session = orc_unit_unpin(session, uid)
+    session = orc_unit_unpin(session, uid, "active-frame")
     let rec2 = orc_reclaim_quiescent(session)
     session = rec2.0
     let derr = orc_session_dispose(session)
@@ -3333,9 +3333,12 @@ fn session_rt_dispatch_load_cb(dispatch_id: i64) -> u64:
 // A unit ID is monotonic within an engine, never an array index.
 // A frame retains the version it entered even after dispatch changes.
 fn session_rt_frame_active(dispatch_id: i64, uid: i64) -> bool:
+    session_rt_frame_count(dispatch_id, uid) > 0
+
+fn session_rt_frame_count(dispatch_id: i64, uid: i64) -> i32:
     for i in 0..g_sess_pin_extent:
-        if g_sess_unit_active_pins[i] > 0 and g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid: return true
-    false
+        if g_sess_unit_active_pins[i] > 0 and g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid: return g_sess_unit_active_pins[i]
+    0
 
 fn session_rt_unit_pin_enter_cb(dispatch_id: i64) -> i64:
     if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: session_os_exit(134)

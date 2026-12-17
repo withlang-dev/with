@@ -441,9 +441,9 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not forwarded.1.ok:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-6 (-O{opt_level}) saved callable missed replacement: {forwarded.1.error_message}")
-    let unp = session_engine_unpin_and_reclaim(eng, comp_v1_uid)
+    let unp = session_engine_unpin_and_reclaim(eng, comp_v1_uid, "active-frame-test")
     eng = unp.0
-    if unp.1 < 1:
+    if unp.1 < 1 or unp.2.len() > 0:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-E-2 (-O{opt_level}) unpinned superseded unit did not reclaim: reclaimed={unp.1}")
 
@@ -627,7 +627,11 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         if not filled.1.ok:
             let _d = session_engine_dispose(eng)
             return (false, f"OWN-006 (-O{opt_level}): leaked slot capacity after reset: {filled.1.error_message}")
-        eng = session_engine_reset(eng)
+        let reset = session_engine_reset(eng)
+        eng = reset.0
+        if reset.1.len() > 0:
+            session_engine_dispose(eng)
+            return (false, "reset failed: " ++ reset.1)
     g_orc_cell_trace = 0
     for code in ["type First { token: i64 }\nimpl Drop for First:\n    move fn drop():\n        unsafe { __with_cell_trace(token) }", "type Second { other: i64 }\nimpl Drop for Second:\n    move fn drop():\n        unsafe { __with_cell_trace(other) }", "let first = First { token: 5 }\nlet second = Second { other: 8 }", "%reset"]:
         let owners = session_engine_submit(eng, code, true)
@@ -649,6 +653,9 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     let uid_high = eng.functions[0].unit_id
     let outer_pin = session_rt_unit_pin_enter_cb(did_high)
     let inner_pin = session_rt_unit_pin_enter_cb(did_high)
+    let nested = session_engine_metrics(eng)
+    let while_active = session_engine_reset(eng)
+    eng = while_active.0
     session_rt_unit_pin_exit_cb(inner_pin)
     let held = session_rt_frame_active(did_high, uid_high)
     let other = session_rt_frame_active(did_high + 1, uid_high)
@@ -656,6 +663,42 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if uid_high < SESS_MAX_UNITS or not held or other or session_rt_frame_active(did_high, uid_high):
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-E-2 (-O{opt_level}) incorrect nested pin lifetime for dispatch {did_high} unit {uid_high}")
+    if not while_active.1.contains("active frame") or nested.pinned_units != 1 or nested.pins.len() != 1 or nested.pins[0].count != 2 or nested.pins[0].unit_id != uid_high:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) active frame count or reset barrier")
+    let register = session_engine_register_callback_pin(eng, "first reader", "read_version")
+    eng = register.0
+    let another = session_engine_register_callback_pin(eng, "second reader", "read_version")
+    eng = another.0
+    let both = session_engine_metrics(eng)
+    let before_reset = eng.revision
+    let denied_reset = session_engine_submit(eng, "%reset", true)
+    eng = denied_reset.0
+    let denied_rebind = session_engine_submit(eng, "fn read_version() -> i64:\n    92", true)
+    eng = denied_rebind.0
+    let unchanged = eng.revision == before_reset
+    let original = session_engine_submit(eng, "assert(read_version() == 81)", true)
+    eng = original.0
+    let released_first = session_engine_release_callback_pin(eng, register.1)
+    eng = released_first.0
+    let remaining = session_engine_metrics(eng)
+    let duplicate = session_engine_release_callback_pin(eng, register.1)
+    eng = duplicate.0
+    let still_held = session_reset_blocker(eng)
+    let last = session_engine_release_callback_pin(eng, another.1)
+    eng = last.0
+    if register.2.len() > 0 or another.2.len() > 0 or both.pinned_units != 1 or both.callback_count != 2 or both.pins.len() != 2 or both.pinned_bytes <= 0 or
+        both.versions.len() != 1 or both.versions[0].unit_id != uid_high or both.versions[0].name != "read_version" or
+        denied_reset.1.ok or denied_rebind.1.ok or not denied_reset.1.error_message.contains("first reader") or not denied_rebind.1.error_message.contains("first reader") or not unchanged or not original.1.ok or
+        released_first.2.len() > 0 or remaining.callback_count != 1 or remaining.pins.len() != 1 or not remaining.pins[0].reason.contains("second reader") or
+        duplicate.2.len() == 0 or not still_held.contains("second reader") or last.2.len() > 0 or session_engine_metrics(eng).pinned_units != 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) callback ownership, rejection atomicity or release order")
+    let cleared = session_engine_submit(eng, "%reset", true)
+    eng = cleared.0
+    if not cleared.1.ok or eng.orc.units.len() != 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) released callback still retains code")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)

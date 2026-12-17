@@ -78,7 +78,23 @@ type OrcCandidate {
     aborted: bool,
 }
 
+type OrcPinInfo {
+    unit_id: i64,
+    reason: str,
+    count: i32,
+}
+
+type OrcFunctionVersion {
+    unit_id: i64,
+    name: str,
+    version: i64,
+    active: bool,
+}
+
 type OrcMetrics {
+    pins: List[OrcPinInfo],
+    versions: List[OrcFunctionVersion],
+    callback_count: isize,
     live_bytes: i64,
     pinned_bytes: i64,
     retired_bytes: i64,
@@ -894,29 +910,30 @@ fn orc_unit_lookup_export(session: &OrcSession, unit_id: i64, name: &str) -> u64
     0
 
 fn orc_unit_pin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSession:
+    assert(reason.len() > 0, "every ORC pin needs an owner")
     var ui: i64 = 0
     while ui < session.units.len():
         if session.units[ui].unit_id == unit_id:
             session.units[ui].pin_count = session.units[ui].pin_count + 1
             session.units[ui].pin_reasons.push(with_str_clone_ref(reason))
-            break
+            return session
         ui = ui + 1
-    session
+    panic(f"cannot pin unknown ORC unit {unit_id} ({reason})")
 
-fn orc_unit_unpin(mut session: OrcSession, unit_id: i64, reason: &str = "") -> OrcSession:
+fn orc_unit_unpin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSession:
     var ui: i64 = 0
     while ui < session.units.len():
         if session.units[ui].unit_id == unit_id:
             var index = session.units[ui].pin_reasons.len()
             while index > 0:
                 index -= 1
-                if reason.len() != 0 and session.units[ui].pin_reasons[index] != reason: continue
+                if session.units[ui].pin_reasons[index] != reason: continue
                 let _removed = session.units[ui].pin_reasons.remove(index)
                 session.units[ui].pin_count -= 1
                 return session
             panic(f"unbalanced ORC pin release for unit {unit_id} ({reason})")
         ui = ui + 1
-    session
+    panic(f"cannot release unknown ORC unit {unit_id} ({reason})")
 
 fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
     var ui: i64 = 0
@@ -984,6 +1001,7 @@ fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
 
 fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
     var m = OrcMetrics {
+        pins: [], versions: [], callback_count: 0,
         live_bytes: 0,
         pinned_bytes: 0,
         retired_bytes: 0,
@@ -993,6 +1011,9 @@ fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
         reclaimed_units: session.reclaimed_count,
     }
     for u in &session.units:
+        assert(u.pin_count == u.pin_reasons.len(), "pin counts disagree with owners")
+        for reason in &u.pin_reasons:
+            m.pins.push(OrcPinInfo { unit_id: u.unit_id, reason: reason.to_owned(), count: 1 })
         if u.state == ORC_UNIT_PUBLISHED:
             m.live_units = m.live_units + 1
             m.live_bytes = m.live_bytes + u.mapped_bytes
@@ -1010,6 +1031,9 @@ fn orc_session_metrics(session: &OrcSession) -> OrcMetrics:
     m
 
 fn orc_session_dispose(mut session: OrcSession) -> str:
+    for unit in &session.units:
+        if unit.pin_count != 0:
+            return f"unit {unit.unit_id} retained by {unit.pin_reasons[0]}, kernel process exit required"
     var first_err = ""
     var ui: i64 = 0
     while ui < session.units.len():
@@ -1138,7 +1162,7 @@ fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
     unsafe:
         let fn_ptr: extern "C" fn() -> i64 = *( (&addr) as *const u64 as *const extern "C" fn() -> i64 )
         got = fn_ptr()
-    session = orc_unit_unpin(session, uid)
+    session = orc_unit_unpin(session, uid, "probe-exec")
     session = orc_unit_retire(session, uid)
     let rec = orc_reclaim_quiescent(session)
     session = rec.0

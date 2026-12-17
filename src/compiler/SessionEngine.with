@@ -125,7 +125,6 @@ type SessionFnDecl {
     decl_line: i32,
     active: bool,
     stale: bool,
-    pinned_by_callback: bool,
     captures: List[SessionCaptureDep],
     called_dispatch_ids: List[i64],
     called_names: List[str],
@@ -192,6 +191,13 @@ type SessionSlotPin {
     unit: i64,
 }
 
+type SessionCallbackPin {
+    id: i64,
+    function_id: i64,
+    unit_id: i64,
+    description: str,
+}
+
 type SessionEngine {
     session_id: i64,
     self_exe: str,
@@ -211,7 +217,8 @@ type SessionEngine {
     types: List[SessionTypeDecl],
     imports: List[SessionImportDecl],
     submissions: List[SessionSubmission],
-    pinned_callbacks: List[str],
+    next_callback_id: i64,
+    pinned_callbacks: List[SessionCallbackPin],
     slot_pins: List[SessionSlotPin],
 }
 
@@ -604,7 +611,7 @@ fn session_engine_closed(opt: i32) -> SessionEngine:
         next_submission_id: 1, execution_count: 0,
         next_fn_id: 1, next_type_id: 1,
         orc: orc_session_empty(opt, ORC_DEFAULT_JIT_BYTES_LIMIT), exec_ctx: session_exec_context_new(0, 1, 1),
-        slots: [], functions: [], types: [], imports: [], submissions: [], pinned_callbacks: [], slot_pins: [],
+        slots: [], functions: [], types: [], imports: [], submissions: [], next_callback_id: 1, pinned_callbacks: [], slot_pins: [],
     }
 
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> (SessionEngine, str):
@@ -644,7 +651,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         types: [],
         imports: [],
         submissions: [],
-        pinned_callbacks: [],
+        next_callback_id: 1, pinned_callbacks: [],
         slot_pins: [],
     }
     (eng, "")
@@ -673,7 +680,21 @@ fn session_engine_snapshot(eng: &SessionEngine) -> SessionCatalogSnapshot:
     }
 
 fn session_engine_metrics(eng: &SessionEngine) -> OrcMetrics:
-    orc_session_metrics(eng.orc)
+    var report = orc_session_metrics(eng.orc)
+    report.callback_count = eng.pinned_callbacks.len()
+    for unit in &eng.orc.units:
+        var charged = unit.pin_count > 0
+        for f in &eng.functions:
+            if f.unit_id != unit.unit_id: continue
+            report.versions.push(OrcFunctionVersion { unit_id: f.unit_id, name: f.name ++ "", version: f.version, active: f.active })
+            let frames = session_rt_frame_count(f.dispatch_id, f.unit_id)
+            if frames == 0: continue
+            report.pins.push(OrcPinInfo { unit_id: f.unit_id, reason: "active frame " ++ f.name, count: frames })
+            if not charged:
+                report.pinned_units += 1
+                report.pinned_bytes += unit.mapped_bytes
+                charged = true
+    report
 
 // ── Catalog lookup helpers ───────────────────────────────────────────────────
 
@@ -708,7 +729,7 @@ fn sess_check_capture_blockers(eng: &SessionEngine, slot_name: &str, op_kind: &s
     // via pinned callers, stored handles, or callbacks (OWN-005, GATE-B-11).
     let blockers = List[str].new()
     for f in &eng.functions:
-        let still_reachable = f.active or f.pinned_by_callback or session_rt_frame_active(f.dispatch_id, f.unit_id)
+        let still_reachable = f.active or sess_callback_owner(eng, f.fn_id).len() > 0 or session_rt_frame_active(f.dispatch_id, f.unit_id)
         // Also check if any active function calls this function's dispatch_id
         var called_by_live = false
         var caller_chain = ""
@@ -743,16 +764,15 @@ fn sess_check_type_redef_blockers(eng: &SessionEngine, type_name: &str) -> str:
     for s in &eng.slots:
         if s.active and s.state == SESS_SLOT_LIVE and sess_type_mentions(s.type_str, type_name):
             blockers.push(f"binding '{s.name}: {s.type_str}' (cell [{s.origin_exec_count}], line {s.origin_line}) -> {type_name}")
-    // 2. Pinned native callbacks / closures (DEF-005, DEF-007)
-    for cb in &eng.pinned_callbacks:
-        if sess_type_mentions(cb, type_name):
-            blockers.push(f"pinned callback '{cb}' -> {type_name}")
-    // 3. Active frames or pinned callbacks on functions referencing type_name
+    // 2. Only a retained function's resolved dependencies can block
+    // the type. The description of a callback has no type information.
     for f in &eng.functions:
-        if f.pinned_by_callback or session_rt_frame_active(f.dispatch_id, f.unit_id):
+        let callback = sess_callback_owner(eng, f.fn_id)
+        if callback.len() > 0 or session_rt_frame_active(f.dispatch_id, f.unit_id):
             for td in &f.type_deps:
                 if td == type_name:
-                    blockers.push(f"pinned function '{f.name}' (cell [{f.exec_count}]) -> {type_name}")
+                    let reason = if callback.len() > 0: "callback " ++ callback else: "active frame"
+                    blockers.push(f"pinned function '{f.name}' ({reason}, cell [{f.exec_count}]) -> {type_name}")
     if blockers.len() == 0: return ""
     var msg = f"cannot redefine type '{type_name}': incompatible live dependents exist: "
     var first_b = true
@@ -836,7 +856,7 @@ fn sess_rewrite_slot_reads_in_expr(expr: &str, slots: &List[SessionSlot]) -> str
 fn sess_unit_has_live_refs(eng: &SessionEngine, uid: i64) -> bool:
     if uid <= 0: return false
     for f in &eng.functions:
-        if f.unit_id == uid and (f.active or f.pinned_by_callback or session_rt_frame_active(f.dispatch_id, uid)):
+        if f.unit_id == uid and (f.active or sess_callback_owner(eng, f.fn_id).len() > 0 or session_rt_frame_active(f.dispatch_id, uid)):
             return true
     for f in &eng.functions:
         if f.active:
@@ -886,20 +906,37 @@ fn session_engine_pin_unit(mut eng: SessionEngine, unit_id: i64, reason: &str) -
     eng.orc = orc_unit_pin(eng.orc, unit_id, reason)
     eng
 
-fn session_engine_unpin_and_reclaim(mut eng: SessionEngine, unit_id: i64) -> (SessionEngine, i32):
-    eng.orc = orc_unit_unpin(eng.orc, unit_id)
+fn session_engine_unpin_and_reclaim(mut eng: SessionEngine, unit_id: i64, reason: &str) -> (SessionEngine, i32, str):
+    eng.orc = orc_unit_unpin(eng.orc, unit_id, reason)
     let rec = orc_reclaim_quiescent(eng.orc)
     eng.orc = rec.0
-    (eng, rec.1)
+    if rec.2.len() > 0: eng.state = SESSION_STATE_POISONED
+    (eng, rec.1, rec.2)
 
-fn session_engine_register_callback_pin(mut eng: SessionEngine, desc: &str, fn_name: &str) -> SessionEngine:
-    eng.pinned_callbacks.push(with_str_clone_ref(desc))
+fn sess_callback_owner(eng: &SessionEngine, fid: i64) -> str:
+    for entry in &eng.pinned_callbacks:
+        if entry.function_id == fid: return entry.description ++ ""
+    ""
+
+fn session_engine_register_callback_pin(mut eng: SessionEngine, desc: &str, fn_name: &str) -> (SessionEngine, i64, str):
     let fi = sess_find_active_fn(eng.functions, fn_name)
-    if fi >= 0:
-        eng.functions[fi].pinned_by_callback = true
-        if eng.functions[fi].unit_id > 0:
-            eng.orc = orc_unit_pin(eng.orc, eng.functions[fi].unit_id, "c-callback:" ++ desc)
-    eng
+    if fi < 0 or eng.functions[fi].unit_id <= 0 or eng.functions[fi].stale:
+        return (eng, 0, "callback requires a live function: " ++ fn_name)
+    if desc.len() == 0: return (eng, 0, "callback requires a pin reason")
+    let id = eng.next_callback_id
+    eng.next_callback_id += 1
+    let unit_id = eng.functions[fi].unit_id
+    eng.orc = orc_unit_pin(eng.orc, unit_id, f"c-callback:{id}:{desc}")
+    eng.pinned_callbacks.push(SessionCallbackPin { id, function_id: eng.functions[fi].fn_id, unit_id, description: desc.to_owned() })
+    (eng, id, "")
+
+// Called only after the native owner has confirmed unregistration.
+fn session_engine_release_callback_pin(mut eng: SessionEngine, id: i64) -> (SessionEngine, i32, str):
+    for (i, pin) in eng.pinned_callbacks.enumerate():
+        if pin.id != id: continue
+        let released = eng.pinned_callbacks.remove(i)
+        return session_engine_unpin_and_reclaim(eng, released.unit_id, f"c-callback:{id}:{released.description}")
+    (eng, 0, f"no registered callback #{id}")
 
 // ── %get 1:1 passthrough to `with get` (DEC-10) & %reset (OWN-006) ───────────
 
@@ -918,7 +955,27 @@ fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool
     let out = runtime_read_file(out_log) ++ runtime_read_file(err_log)
     (rc == 0, out)
 
-fn session_engine_reset(mut eng: SessionEngine) -> SessionEngine:
+fn session_reset_blocker(eng: &SessionEngine) -> str:
+    for cb in &eng.pinned_callbacks:
+        return f"unit {cb.unit_id} pinned by native callback #{cb.id} ({cb.description})"
+    for f in &eng.functions:
+        if session_rt_frame_active(f.dispatch_id, f.unit_id):
+            return f"unit {f.unit_id} pinned by active frame {f.name}"
+    // A slot pin has a specific release in the destructor walk below.
+    // The session cannot release another owner's pin on reset.
+    for u in &eng.orc.units:
+        for reason in &u.pin_reasons:
+            var local = false
+            for pin in &eng.slot_pins:
+                if pin.unit == u.unit_id and reason == f"slot:{pin.slot}":
+                    local = true
+                    break
+            if not local: return f"unit {u.unit_id} pinned by {reason}"
+    ""
+
+fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
+    let blocked = session_reset_blocker(eng)
+    if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
     // OWN-006 / JIT-011: retire all definitions, clear locals and history,
     // reclaim unpinned JIT units in the same session_id, preserve project_root.
     // A typed destructor may itself call a still-live function. Close
@@ -947,14 +1004,21 @@ fn session_engine_reset(mut eng: SessionEngine) -> SessionEngine:
     eng.types = []
     eng.imports = []
     eng.submissions = []
-    eng.pinned_callbacks = []
     eng.revision = eng.revision + 1
+    if rec.2.len() > 0:
+        eng.state = SESSION_STATE_POISONED
+        return (eng, "JIT reclamation failed during reset: " ++ rec.2)
     eng.state = SESSION_STATE_READY
-    eng
+    (eng, "")
 
 fn session_engine_dispose(mut eng: SessionEngine) -> str:
     if eng.state == SESSION_STATE_CLOSED: return ""
-    eng = session_engine_reset(eng)
+    let reset = session_engine_reset(eng)
+    eng = reset.0
+    if reset.1.len() > 0:
+        // The external owner can still invoke this code. Retain the
+        // runtime handles and their backing files until process exit.
+        return reset.1 ++ ", kernel process exit required"
     eng.state = SESSION_STATE_CLOSED
     let derr = orc_session_dispose(eng.orc)
     let _rm = runtime_remove_tree(eng.work_dir)
@@ -965,13 +1029,17 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
 fn sess_reject_capacity(mut eng: SessionEngine, sub: i64, source: &str, what: &str, capacity: i64) -> (SessionEngine, SessionSubmitResult):
     let count = eng.execution_count
     let msg = f"cell [{count}]: ResourceLimit({what}): all {capacity} entries in use"
+    sess_reject_change(eng, sub, source, SESS_ERR_RESOURCE_LIMIT, msg)
+
+fn sess_reject_change(mut eng: SessionEngine, sub: i64, source: &str, kind: &str, msg: str) -> (SessionEngine, SessionSubmitResult):
+    let count = eng.execution_count
     eng.submissions.push(SessionSubmission {
         submission_id: sub, exec_count: count, source: source ++ "", published_revision: eng.revision,
-        ok: false, error_kind: SESS_ERR_RESOURCE_LIMIT, error_message: msg ++ "", unit_id: 0, stale_callers: [],
+        ok: false, error_kind: kind.to_owned(), error_message: msg ++ "", unit_id: 0, stale_callers: [],
     })
     let res = SessionSubmitResult {
         ok: false, submission_id: sub, exec_count: count, published_revision: eng.revision,
-        error_kind: SESS_ERR_RESOURCE_LIMIT, error_message: msg,
+        error_kind: kind.to_owned(), error_message: msg,
         stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
     }
     (eng, res)
@@ -995,7 +1063,11 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
 
     // Handle %get (DEC-10) and %reset (OWN-006)
     if trimmed == "%reset":
-        eng = session_engine_reset(eng)
+        let reset = session_engine_reset(eng)
+        eng = reset.0
+        if reset.1.len() > 0:
+            let kind = if eng.state == SESSION_STATE_POISONED: SESS_ERR_POISONED else: SESS_ERR_OWNERSHIP
+            return sess_reject_change(eng, sub_id, source, kind, reset.1)
         let res = SessionSubmitResult {
             ok: true, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_NONE,
@@ -1227,6 +1299,10 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
 
     for pf in &parsed.fns:
         let old_i = sess_find_active_fn(eng.functions, pf.name)
+        if old_i >= 0:
+            let owner = sess_callback_owner(eng, eng.functions[old_i].fn_id)
+            if owner.len() > 0:
+                return sess_reject_change(eng, sub_id, source, SESS_ERR_OWNERSHIP, f"cannot replace {pf.name}: pinned by native callback {owner}")
         cand_fn_old_idx.push(old_i)
         if old_i >= 0 and eng.functions[old_i].abi_sig == pf.abi_sig:
             // Same-ABI replacement (DEC-04, DEF-001): reuse dispatch_id!
@@ -1624,7 +1700,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
             raw_text: with_str_clone_ref(pf.raw_text),
             impl_symbol: with_str_clone_ref(impl_sym), impl_addr, unit_id: mat.cell_unit_id,
             submission_id: sub_id, exec_count: exec_cnt, decl_line: pf.line,
-            active: true, stale: false, pinned_by_callback: false,
+            active: true, stale: false,
             captures: usage.captures, called_dispatch_ids: usage.dispatch_ids, called_names: usage.names, type_deps: tdeps,
         })
         pfi = pfi + 1

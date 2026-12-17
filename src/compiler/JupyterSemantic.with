@@ -698,7 +698,11 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         return (eng, true, out, "", "")
 
     if cmd.name == "%reset":
-        eng = session_engine_reset(eng)
+        let reset = session_engine_reset(eng)
+        eng = reset.0
+        if reset.1.len() > 0:
+            let kind = if eng.state == SESSION_STATE_POISONED: SESS_ERR_POISONED else: SESS_ERR_OWNERSHIP
+            return (eng, false, "", kind, reset.1)
         return (eng, true, "session reset", "", "")
 
     if cmd.name == "%type":
