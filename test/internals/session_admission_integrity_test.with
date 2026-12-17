@@ -16,6 +16,17 @@ fn main:
     assert(session_parse_proof_manifest(header ++ row ++ dep ++ footer).valid)
     assert(session_parse_proof_manifest(header ++ row ++ dep ++ footer ++ trailer).valid)
     assert(session_parse_proof_manifest("object legacy.o\n").valid)
+    let key = "a19964b29a1776b2aa15fb9ebb7e092a4db900e5d81e8510f6581160b5173982"
+    let matcher = "__with_mod_6109349347332770265__pcre2_match_8"
+    assert(session_engine_contract("pcre2", key, matcher))
+    assert(not session_engine_contract("pcre2", digest, matcher))
+    assert(not session_engine_contract("zlib", key, matcher))
+    assert(not session_engine_contract("pcre2", key, matcher ++ "_other"))
+    let legacy = session_parse_proof_manifest("object legacy.o\n")
+    let guarded = session_admit_bundle_entry("pcre2", legacy, matcher, "itanium-v1", true, true)
+    assert(guarded.admitted and guarded.requires_containment)
+    assert(not session_admit_bundle_entry("pcre2", legacy, matcher, "itanium-v1", true, false).admitted)
+    assert(not session_admit_bundle_entry("pcre2", legacy, matcher, "itanium-v1", false, true).admitted)
     for invalid in [
         "target linux_x86_64\ntarget windows_x86_64\n" ++ header ++ row ++ footer,
         "object a.o\nobject b.o\n" ++ header ++ row ++ footer,

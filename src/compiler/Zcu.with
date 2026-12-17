@@ -131,6 +131,8 @@ type Zcu {
     // D138: the non-corpus modules the last bundle object carries copies
     // of (Codegen.bundle_carried_paths), for the manifest's `carried` lines.
     last_bundle_carried_paths: List[str],
+    session_guarded_functions: List[str],
+    session_imported_data: List[str],
     project_config: ProjectConfig,
     trace_c_import_cache: bool,
     // Analysis commands preserve diagnostics but may continue past preliminary
@@ -221,6 +223,8 @@ fn Zcu.init -> Zcu:
         import_path_memo: [:],
         last_bundle_unlowered_globals: zcu_new_list_str(),
         last_bundle_carried_paths: zcu_new_list_str(),
+        session_guarded_functions: [],
+        session_imported_data: [],
         project_config: project_config_default(),
         trace_c_import_cache: false,
         analysis_partial_semantics: 0,

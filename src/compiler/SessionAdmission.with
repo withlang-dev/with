@@ -369,3 +369,469 @@ fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, o
         let verdict = session_admit_bundle_entry(object, m, symbol, convention, false, false)
         if not verdict.admitted: return symbol ++ ": " ++ verdict.reason
     ""
+
+// The signed direction distinguishes the two immutable BearSSL record
+// tables. Each is a size, two method pointers and an init pointer.
+fn session_record_table(symbol: &str) -> i32:
+    if symbol == "__with_mod_n6644253779614175902__br_sslrec_in_chapol_vtable": return -1
+    if symbol == "__with_mod_n6644253779614175902__br_sslrec_out_chapol_vtable": return 1
+    0
+
+// D285 contracted synchronous API. Each key binds the complete store
+// manifest including object, interface, ABI, target and import rows.
+// A new artifact or entry needs contract review. No source rebuild.
+fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
+    if name == "bearssl":
+        if not [
+            "e0a317380ac6dd2a90d98781fafcbaaef5438cccf801bb1edadc4744d6f721ca",
+            "95493055b517666499d8b62e6f684a92c2c48cce906a6616946dd3f29c9da90b",
+            "3518ade9ac2753761803b9d351208c344c627b2771111a05e8dcdae6758448c8",
+            "3aedecf06a44f1e86bd6ea8d96576701a22352443218451797b0c987fd89e88e",
+            "f7af16c2eb829f99f3a0adcf13c3cf0b85a9f3a617f593c2dc9b4eaf9f39e8b6",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_4270061201019741629__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "BR_ERR_X509_BAD_SERVER_NAME", "BR_ERR_X509_NOT_TRUSTED", "BR_SSL_CLOSED", "BR_SSL_SENDREC",
+                "BR_SSL_RECVREC", "BR_SSL_RECVAPP", "BR_X509_TA_CA", "BR_KEYTYPE_RSA", "BR_KEYTYPE_EC",
+                "BR_TLS12", "BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+                "BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+                "BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+                "BR_SSL_BUFSIZE_BIDI", "BR_SSL_SENDAPP", "BR_PEM_BEGIN_OBJ", "BR_PEM_END_OBJ",
+                "BR_PEM_ERROR",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n666356195014214741__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "br_pem_decoder_init", "br_pem_decoder_push", "br_pem_decoder_context.br_pem_decoder_event",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n7748837548986244783__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "br_ssl_server_context_.br_ssl_server_reset",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_4563063763578153654__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "br_ssl_server_init_full_ec",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n1970723079626914592__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "br_ssl_server_init_full_rsa",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_6759319807212461349__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "br_ssl_client_reset",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_3609918701066241955__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "br_ssl_client_init_full",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n6644253779614175902__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "br_sslrec_out_chapol_vtable", "br_sslrec_in_chapol_vtable",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_7466996196129208986__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "br_ssl_engine_context.br_ssl_engine_current_state", "br_ssl_engine_sendrec_buf",
+                "br_ssl_engine_context.br_ssl_engine_sendrec_ack", "br_ssl_engine_recvrec_buf",
+                "br_ssl_engine_context.br_ssl_engine_recvrec_ack", "br_ssl_engine_recvapp_buf",
+                "br_ssl_engine_context.br_ssl_engine_recvapp_ack",
+                "br_ssl_engine_context.br_ssl_engine_close", "br_ssl_engine_set_suites",
+                "br_ssl_engine_set_buffer", "br_ssl_engine_inject_entropy", "br_ssl_engine_sendapp_buf",
+                "br_ssl_engine_context.br_ssl_engine_sendapp_ack",
+                "br_ssl_engine_context.br_ssl_engine_flush",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_7760228469313933484__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "br_skey_decoder_init", "br_skey_decoder_push",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n8876465938608845708__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "br_x509_decoder_init", "br_x509_decoder_push",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_859391920767563399__"):
+            let entry = symbol.slice(31, symbol.len())
+            return [
+                "br_tls12_sha256_prf",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_2980827011401742630__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "br_poly1305_ctmul_run",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n3122617504737479357__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "br_chacha20_ct_run",
+            ].contains(entry)
+        return false
+    if name == "c_algorithms":
+        if not [
+            "e87c33019cd00a884f3c90e1af29a972cbdbc558ec4cf7d4f202398cda684e50",
+            "8d9c760f379abd40633fbf5a190972e9ba3537c829adcc86d5310700fee02d57",
+            "7745b35e063db86fb11249cb7e30f56bba7c228d6a045ad77f27bae5d1c601cf",
+            "4310348aefb34b7b35a335d06e1c7b51f67e931d989a0300b9177812db7b31dd",
+            "aebba5259141535ede4b7dcb254c1bdb411fd777b68e403245a40dd576e9dac4",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_3498257834648895929__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "to_upper", "allocation_limit", "BINARY_HEAP_TYPE_MAX", "BINARY_HEAP_TYPE_MIN",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n2330568944390657573__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "binary_heap_new", "_BinaryHeap.binary_heap_num_entries", "_BinaryHeap.binary_heap_pop",
+                "binary_heap_insert", "binary_heap_free",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n7740321887601468095__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "sortedarray_new", "sortedarray_insert", "sortedarray_get", "sortedarray_free",
+                "_SortedArray.sortedarray_length", "sortedarray_index_of", "sortedarray_remove",
+                "_SortedArray.sortedarray_clear",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n4254191786635137067__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "trie_new", "trie_lookup_binary", "trie_insert_binary", "trie_free",
+                "_Trie.trie_num_entries", "trie_remove_binary",
+            ].contains(entry)
+        return false
+    if name == "compiler_rt_complex":
+        if not [
+            "9f01fb59df1d302ef5627b91f133a3d38230a342585df18e676f610e83617aa6",
+            "2d323980181168fe6fe72208dd277c32e94dea9e6c7a8a0a84699fdda3a44436",
+            "98e3861eb0aa131341d588536c09918fad396f03661f9e3bc47580bb07c825a8",
+            "c3847fe9c3ce1b8d6a4f4016fbeb062cee0985867b8a49937360f51f595565cd",
+            "5d7a45e5fb89a7e7d5d5e15d2addd92af72689eefe6eabaef998413c4258cee0",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_5399612118159811967__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "__divdc3",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_3933200325915094408__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "__divsc3",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_7297985025296330474__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "__muldc3",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_7101217559291874565__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "__mulsc3",
+            ].contains(entry)
+        return false
+    if name == "lexbor":
+        if not [
+            "b124bc8575f13264b328287a58ef974ba6e1f484e8690fc3c9e9d3085b63238a",
+            "3c72091d1ba0ad0962e897dd7efbd7b28609f7b705815a739ab6681c440d8e48",
+            "93feb754b27179c8395ab43cc219a8ce6ead9d9e6338c82ac3d0a73b82c8aff3",
+            "dc8d846e3409b9634202a3964afaeafe8f3e057bd41e5a53457c8b2f3498ffd0",
+            "6b7cca974c6b1b8b37f76ebeea2505dd820a14c183826c34928bf60f4be40ab2",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_n8668144552517240227__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "LXB_TAG__END_OF_FILE", "LXB_TAG__EM_COMMENT", "LXB_TAG__EM_DOCTYPE", "LXB_TAG__TEXT",
+                "LXB_HTML_TOKEN_TYPE_CLOSE", "LXB_HTML_TOKEN_TYPE_CLOSE_SELF", "LXB_TAG_SCRIPT",
+                "LXB_TAG_STYLE", "LXB_TAG_NOSCRIPT", "LXB_TAG_TEMPLATE", "LXB_NS_HTML",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n3249126161769887054__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "lexbor_realloc",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n2678639055424883492__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "lxb_tag_name_by_id_noi",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_1070410355440331775__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "lxb_html_tokenizer_state_char_ref",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n3157727402564748292__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "lxb_html_tokenizer.set_state_by_tag", "lxb_html_tokenizer_create",
+                "lxb_html_tokenizer_init", "lxb_html_tokenizer.begin", "lxb_html_tokenizer_destroy",
+                "lxb_html_tokenizer_callback_token_done_set_noi", "lxb_html_tokenizer_chunk",
+                "lxb_html_tokenizer.end",
+            ].contains(entry)
+        return false
+    if name == "libspng":
+        if not [
+            "7467a9818207ac9375bc4820c49a9949c640b27918f3bb833dedd48b68b43437",
+            "1a75923e0c227dff247ea4b022bcda04c5ae72f8185b84c1ec91c6b61d0ad335",
+            "7bb79ad341860dfcd066cf235a923a6cd6f65d078a5d5ad86376772febd5360c",
+            "6a9f2900a9a538ffe9bf66eb29a2610f6967569f34ed3d85dac0898ad26e6567",
+            "c1c8dac7f7a91735f596d0a703e8c17d18d18e9045551bd05163b92d072af789",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_2023106997203772614__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "SPNG_FMT_RGBA8", "SPNG_CTX_ENCODER", "SPNG_ENCODE_TO_BUFFER",
+                "SPNG_COLOR_TYPE_TRUECOLOR_ALPHA", "SPNG_FMT_PNG", "SPNG_ENCODE_FINALIZE",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n8440479008970005494__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "spng_strerror", "spng_ctx_new", "spng_set_png_buffer", "spng_ctx_free", "spng_get_ihdr",
+                "spng_decoded_image_size", "spng_decode_image", "spng_set_option", "spng_set_ihdr",
+                "spng_encode_image", "spng_get_png_buffer",
+            ].contains(entry)
+        return false
+    if name == "llhttp":
+        if not [
+            "b6a9738423c386772e9595f4f22ebfe3ea447a9b2805558f5d99385f6c674892",
+            "7e78d8af490cae49eb7c507c199c6d32a9c2193edb130161ffae9cd55c20b7c8",
+            "18868615a8faa29905d2dd2eef03585570106ead95a5160ef1302cfe838934e1",
+            "2093cd0b01d07f290f2cbbd11868ca715a2d5d19606cf847c310d6aca4845198",
+            "00446db981a48ccfcf82af451ca5b1c88d5eb613ea24a1b48c161247acc94771",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_n3589134722400723419__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "HTTP_REQUEST", "HPE_OK", "HPE_INVALID_EOF_STATE", "HTTP_RESPONSE",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n3910387410954232051__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "llhttp__internal_s.llhttp_should_keep_alive",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n6359644066852829205__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "llhttp__internal_s.llhttp_get_upgrade",
+                "llhttp__internal_s.llhttp_set_lenient_header_value_relaxed",
+                "llhttp__internal_s.llhttp_set_lenient_headers",
+                "llhttp__internal_s.llhttp_set_lenient_chunked_length",
+                "llhttp__internal_s.llhttp_set_lenient_keep_alive",
+                "llhttp__internal_s.llhttp_set_lenient_transfer_encoding",
+                "llhttp__internal_s.llhttp_set_lenient_version",
+                "llhttp__internal_s.llhttp_set_lenient_data_after_close",
+                "llhttp__internal_s.llhttp_set_lenient_optional_lf_after_cr",
+                "llhttp__internal_s.llhttp_set_lenient_optional_cr_before_lf",
+                "llhttp__internal_s.llhttp_set_lenient_optional_crlf_after_chunk",
+                "llhttp__internal_s.llhttp_set_lenient_spaces_after_chunk_size", "llhttp_errno_name",
+                "llhttp_get_error_reason", "llhttp_get_error_pos", "llhttp_init", "llhttp_execute",
+                "llhttp__internal_s.llhttp_finish", "llhttp__internal_s.llhttp_get_method",
+                "llhttp_method_name", "llhttp__internal_s.llhttp_get_http_major",
+                "llhttp__internal_s.llhttp_get_http_minor", "llhttp__internal_s.llhttp_get_status_code",
+            ].contains(entry)
+        return false
+    if name == "mlib":
+        if not [
+            "64422490d7df22ed5d21f5d83b09c3542971848091023a731341ca059248c49c",
+            "d30a4c2300ca789d618b9edc34d627d768ab2b3f56628484056a6e77a01ee10e",
+            "38c4c965693dcb243c9a2d5e9706e343492875e327a7bff6beb78618b935ef9a",
+            "a21c66bbaf00ee314a8a969aeb391ff42ae8968af5c56e0649066a2b6bc449a1",
+            "bc1080ec44a023089148de3d887a8dc2485e5a26cf5d1722918c7e150a551e04",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_n5249249205144458822__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "mlib_slot_tree_s.mlib_slot_tree_init", "mlib_word_tree_s.mlib_word_tree_init",
+                "mlib_word_tree_s.mlib_word_tree_size", "mlib_word_tree_get", "mlib_word_tree_it",
+                "mlib_word_tree_it_s.mlib_word_tree_end_p", "mlib_slot_tree_s.mlib_slot_tree_clear",
+                "mlib_word_tree_s.mlib_word_tree_clear", "mlib_word_tree_it_s.mlib_word_tree_next",
+                "mlib_word_tree_it_s.mlib_word_tree_ref", "mlib_word_tree_set_at",
+                "mlib_slot_tree_s.mlib_slot_tree_size", "mlib_slot_tree_it",
+                "mlib_slot_tree_it_s.mlib_slot_tree_end_p", "mlib_slot_tree_it_s.mlib_slot_tree_next",
+                "mlib_slot_tree_ref", "mlib_slot_tree_get", "mlib_slot_tree_push", "mlib_slot_tree_max",
+                "mlib_slot_tree_erase", "mlib_word_tree_min", "mlib_word_tree_max",
+                "mlib_word_tree_s.mlib_word_tree_erase", "mlib_slot_tree_s.mlib_slot_tree_reset",
+                "mlib_word_tree_s.mlib_word_tree_reset", "mlib_slot_tree_min",
+            ].contains(entry)
+        return false
+    if name == "pcre2":
+        if not [
+            "a19964b29a1776b2aa15fb9ebb7e092a4db900e5d81e8510f6581160b5173982",
+            "b761e944dac51b1c620daa7cb0c6ef1c8afb5f6209130c397fbbc0eecd292b1e",
+            "e0eaca7ab783f8bd95f4665c8782df2edb519ec661b7ddbd09737ad30ed7f67a",
+            "14fd39e5477f964f1f4344a253cdacd121f4cbf1c49e05f2458923e27fa2a65f",
+            "bfaef815e6b95407cca3f912bb1b67480d46e81e16347092e78e5586de5807a7",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_9214207338819976331__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "_pcre2_default_compile_context_8", "PCRE2_ERROR_HEAP_FAILED", "PCRE2_ERROR_NOMATCH",
+                "PCRE2_INFO_CAPTURECOUNT", "PCRE2_SUBSTITUTE_UNSET_EMPTY",
+                "PCRE2_SUBSTITUTE_OVERFLOW_LENGTH", "PCRE2_ERROR_NOMEMORY", "PCRE2_SUBSTITUTE_GLOBAL",
+                "PCRE2_INFO_NAMECOUNT", "PCRE2_INFO_NAMEENTRYSIZE", "PCRE2_INFO_NAMETABLE",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n1728377038479043461__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "pcre2_maketables_8", "pcre2_maketables_free_8",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n3040951385049152936__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "pcre2_get_error_message_8",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_8428607663712348794__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "pcre2_substitute_8",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_8660038495389568559__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "pcre2_substring_number_from_name_8",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_6109349347332770265__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "pcre2_match_8",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n5062760289055363172__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "pcre2_match_data_create_from_pattern_8", "pcre2_get_ovector_pointer_8",
+                "pcre2_real_match_data_8.pcre2_get_ovector_count_8", "pcre2_match_data_free_8",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n7784559680933003681__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "pcre2_pattern_info_8",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n3693182851484291907__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "pcre2_compile_8", "pcre2_code_copy_with_tables_8", "pcre2_code_free_8",
+                "pcre2_code_copy_8",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_6388203895548741079__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "pcre2_general_context_create_8", "pcre2_general_context_free_8",
+            ].contains(entry)
+        return false
+    if name == "stc":
+        if not [
+            "962f43bcac4ace607d705f2a8f50bbec67b8cbb44a2cbabc40436edc9c3d5720",
+            "e45f2a6d3ee699564d72777a01f5df91bfaf06bc4782c4b2126417cae3a8c1bc",
+            "5847e09d569df120290fd20623b809210bde8dfe528b920ee3290de9a599a39a",
+            "e9a8f81e485fc7f186e8a9e804c73e057a456811004325c88d73a93f65754cf7",
+            "31c11ca66b4d1a3392990d290f09304e8c955716ffa42a320b17887f135a1204",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_n4785174080239100500__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "cbits_with_size", "cbits.size", "cbits_count", "cbits.set", "cbits.test", "cbits.flip",
+                "cbits.reset", "cbits.resize", "cbits_set_all", "cbits_drop", "stc_slot_sset_init",
+                "stc_slot_sset_insert", "stc_slot_sset.begin", "stc_slot_sset_iter.next",
+                "stc_slot_sset_drop", "stc_slot_sset.size", "stc_slot_sset_front", "stc_slot_sset_get",
+                "stc_slot_sset_erase", "stc_slot_deque_init", "stc_word_deque_init",
+                "stc_word_deque.push_back", "stc_word_deque_drop", "stc_slot_deque_drop",
+                "stc_word_deque.size", "stc_word_deque_at", "stc_word_deque.push_front",
+                "stc_word_deque_front", "stc_word_deque.pop_front", "stc_word_deque_back",
+                "stc_word_deque.pop_back", "stc_slot_deque_push_back", "stc_slot_deque.size",
+                "stc_slot_deque_front", "stc_slot_deque.pop_front", "stc_slot_deque_at",
+                "stc_slot_list.begin", "stc_slot_list_iter.next", "stc_slot_list_init",
+                "stc_word_list_init", "stc_slot_list_front", "stc_slot_list_back", "stc_slot_list.reverse",
+                "stc_word_list.push_back", "stc_word_list_front", "stc_word_list.pop_front",
+                "stc_word_list_back", "stc_word_list.push_front", "stc_word_list.sort",
+                "stc_word_list.begin", "stc_word_list_iter.next", "stc_word_list_drop",
+                "stc_slot_list_drop", "stc_slot_list_push_back", "stc_slot_list.sort",
+                "stc_slot_list.pop_front", "stc_slot_list_push_front", "stc_slot_sset_back",
+                "stc_slot_sset.clear", "stc_slot_pqueue_init", "stc_word_pqueue_init",
+                "stc_word_pqueue.push", "stc_slot_pqueue_push", "stc_slot_pqueue.size",
+                "stc_word_pqueue.size", "stc_slot_pqueue_top", "stc_word_pqueue_top", "stc_slot_pqueue.pop",
+                "stc_slot_pqueue_drop", "stc_word_pqueue_drop", "stc_word_pqueue.pop",
+                "stc_slot_queue_init", "stc_word_queue_init", "stc_slot_queue.size", "stc_slot_queue_front",
+                "stc_slot_queue.pop", "stc_slot_queue_back", "stc_slot_queue.begin",
+                "stc_slot_queue_iter.next", "stc_word_queue.push", "stc_word_queue.size",
+                "stc_word_queue_front", "stc_word_queue.pop", "stc_word_queue_back", "stc_word_queue.begin",
+                "stc_word_queue_iter.next", "stc_word_queue_drop", "stc_slot_queue_drop",
+                "stc_slot_queue_push", "stc_slot_stack_init", "stc_word_stack_init", "stc_slot_stack.size",
+                "stc_slot_stack_top", "stc_slot_stack.pop", "stc_slot_stack_at", "stc_word_stack.push",
+                "stc_word_stack.size", "stc_word_stack_at", "stc_word_stack_top", "stc_word_stack.pop",
+                "stc_word_stack_drop", "stc_slot_stack_drop", "stc_slot_stack_push", "stc_slot_set_init",
+                "stc_slot_set_insert", "stc_slot_set.begin", "stc_slot_set_iter.next", "stc_word_set_init",
+                "stc_word_set.insert", "stc_word_set.begin", "stc_word_set_iter.next", "stc_slot_set_drop",
+                "stc_word_set_drop", "stc_slot_set.size", "stc_slot_set_get", "stc_slot_set_erase",
+                "stc_word_set.size", "stc_word_set_get", "stc_word_set.contains", "stc_word_set.erase",
+                "stc_word_set.clear",
+            ].contains(entry)
+        return false
+    if name == "tommyds":
+        if not [
+            "c66cffac1c54f3e03df41145ad482741bfe5a0397631ff4dca3525878fa8d6b1",
+            "ba85199f7727a6db08498507d768c1ff0de08b96a3de1d3bbb660272b48c3411",
+            "65f092b456c21a5f0edc790a408ee8ce67cef70b3a3820926538e63ce71d00dd",
+            "4840a5643c171a65bf7a12bdb9c55d9d7743a78414f78f905200109ec7614135",
+            "6a2ff2f016c6f7851a5cb64362b5fab4e08eb8c13c9371b873605a05051df6ca",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_n862127453007055907__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "tommy_hashdyn_struct.tommy_hashdyn_init", "tommy_hashdyn_search",
+                "tommy_hashdyn_remove_existing", "tommy_hashdyn_insert", "tommy_hashdyn_done",
+            ].contains(entry)
+        return false
+    if name == "zlib":
+        if not [
+            "b20418f91c7d0d6986eddb6f006557467fcda4e347e42b1e500460989b260ec1",
+            "4908a215263b716b123bc2ee00fcf6326512ad424ce6ff6a90e9cd5c27b68d7c",
+            "2b423740258dbd973e8cae65229f403b17cad53ac65b678bd29d0a2d02df976b",
+            "5a76bb34d4986705bdd47b7d5abed773f9f45a566cda54c6ea9ce22e18de615f",
+            "77dcd87f225548b7867ae20d7c9c1b0c8c19e64879403654c6fb244ccfd18d68",
+        ].contains(digest): return false
+        if symbol.starts_with("__with_mod_5248454526737736396__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "UNZ_PARAMERROR", "UNZ_BADZIPFILE", "UNZ_OK", "ZIP_PARAMERROR", "ZIP_ERRNO", "Z_DEFLATED",
+                "Z_DEFAULT_COMPRESSION", "ZIP_OK", "UNZ_ERRNO", "APPEND_STATUS_CREATE",
+                "APPEND_STATUS_ADDINZIP", "UNZ_END_OF_LIST_OF_FILE", "Z_BEST_COMPRESSION", "Z_STREAM_ERROR",
+                "Z_OK", "Z_MEM_ERROR", "Z_DATA_ERROR", "Z_BUF_ERROR", "Z_VERSION_ERROR", "MAX_WBITS",
+                "Z_NO_FLUSH", "Z_STREAM_END", "Z_NEED_DICT", "Z_DEFAULT_STRATEGY", "Z_FINISH",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_7298170986572510160__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "compressBound", "compress2",
+            ].contains(entry)
+        if symbol == "__with_mod_1991346504081851557__crc32": return true
+        if symbol.starts_with("__with_mod_2815136635214541441__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "inflateInit2_", "inflate", "inflateEnd", "inflateValidate",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_n6136503282281557679__"):
+            let entry = symbol.slice(33, symbol.len())
+            return [
+                "deflateInit2_", "deflateBound", "deflateEnd", "deflate",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_5582033567185793218__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "unzOpen64", "unzGetCurrentFileInfo64", "unzLocateFile", "unzOpenCurrentFile",
+                "unzReadCurrentFile", "unzCloseCurrentFile", "unzGoToFirstFile", "unzGoToNextFile",
+                "unzClose",
+            ].contains(entry)
+        if symbol.starts_with("__with_mod_1070328450400629693__"):
+            let entry = symbol.slice(32, symbol.len())
+            return [
+                "zipOpen64", "zipAlreadyThere", "zipOpenNewFileInZip4_64", "zipWriteInFileInZip",
+                "zipCloseFileInZip", "zipClose",
+            ].contains(entry)
+        return false
+    false

@@ -336,6 +336,11 @@ extern fn LLVMInstructionEraseFromParent(v: *mut u8)
 extern fn LLVMIsAStoreInst(v: *mut u8) -> *mut u8
 extern fn LLVMIsALoadInst(v: *mut u8) -> *mut u8
 extern fn LLVMIsACallInst(v: *mut u8) -> *mut u8
+extern fn LLVMIsAInvokeInst(v: *mut u8) -> *mut u8
+extern fn LLVMGetCalledValue(v: *mut u8) -> *mut u8
+extern fn LLVMGetCalledFunctionType(v: *mut u8) -> *mut u8
+extern fn LLVMGetNumOperands(v: *mut u8) -> i32
+extern fn LLVMSetOperand(v: *mut u8, index: u32, value: *mut u8)
 extern fn LLVMIsAFenceInst(v: *mut u8) -> *mut u8
 extern fn LLVMIsAAtomicRMWInst(v: *mut u8) -> *mut u8
 extern fn LLVMIsAAtomicCmpXchgInst(v: *mut u8) -> *mut u8
@@ -1445,6 +1450,39 @@ fn wl_set_musttail_call(call: i64): unsafe { LLVMSetTailCallKind(call as *mut u8
 fn wl_instruction_erase(v: i64): unsafe { LLVMInstructionEraseFromParent(v as *mut u8) }
 fn wl_get_value_kind(v: i64) -> i32: unsafe { LLVMGetValueKind(v as *mut u8) }
 fn wl_get_first_use(v: i64) -> i64: unsafe { LLVMGetFirstUse(v as *mut u8) as i64 }
+
+// Snapshot indirect uses before inserting adapters. The operands of an
+// invoke include the destinations and may include a funclet bundle.
+fn wl_indirect_calls(m: i64) -> List[i64]:
+    let out = List[i64].new()
+    unsafe:
+        var f = wl_get_first_function(m)
+        while f != 0:
+            var bb = LLVMGetFirstBasicBlock(f as *mut u8)
+            while bb != null:
+                var inst = LLVMGetFirstInstruction(bb)
+                while inst != null:
+                    if LLVMIsACallInst(inst) != null or LLVMIsAInvokeInst(inst) != null:
+                        if LLVMIsAFunction(LLVMGetCalledValue(inst)) == null:
+                            out.push(inst as i64)
+                    inst = LLVMGetNextInstruction(inst)
+                bb = LLVMGetNextBasicBlock(bb)
+            f = wl_get_next_function(f)
+    out
+
+fn wl_called_function_type(inst: i64) -> i64:
+    unsafe { LLVMGetCalledFunctionType(inst as *mut u8) as i64 }
+
+fn wl_redirect_indirect_target(b: i64, inst: i64, original: i64, replacement: i64) -> bool:
+    unsafe:
+        let call = inst as *mut u8
+        let pos = LLVMGetNumOperands(call) - 1
+        let target = LLVMGetCalledValue(call)
+        if pos < 0 or LLVMGetOperand(call, pos as u32) != target: return false
+        let matches = wl_build_icmp(b, wl_int_eq(), target as i64, original)
+        let choice = wl_build_select(b, matches, replacement, target as i64)
+        LLVMSetOperand(call, pos as u32, choice as *mut u8)
+        LLVMGetCalledValue(call) as i64 == choice
 
 fn wl_set_value_name(v: i64, name: &str):
     unsafe:

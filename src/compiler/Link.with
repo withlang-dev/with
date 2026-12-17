@@ -632,6 +632,13 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
     // __unw_add_dynamic_eh_frame_section (whole .eh_frame section) with zero
     // dependency on host libgcc_s.so.1.
     if compiler_link:
+        if link_stage_linux_arch() == "x86_64":
+            args.push("--wrap=mmap")
+            args.push("--defsym=__wrap_mmap=with_session_mmap")
+            for sym in ["with_session_mmap", "with_session_set_low_maps"]:
+                args.push("-u")
+                args.push(sym)
+            args.push("--export-dynamic-symbol=with_session_set_low_maps")
         for sym in link_session_runtime_exports():
             args.push("-u")
             args.push(sym)

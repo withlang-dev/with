@@ -79,6 +79,9 @@ impl Zcu:
         tracked_input_paths = tracked_input_merge_unique(tracked_paths, cg.tracked_input_paths)
         last_bundle_unlowered_globals = sema_clone_str_list(cg.bundle_unlowered_globals)
         last_bundle_carried_paths = sema_clone_str_list(cg.bundle_carried_paths)
+        let (guarded, data) = cg.take_session_imports()
+        session_guarded_functions = guarded
+        session_imported_data = data
         if result != 0:
             last_sema = cg.take_sema()
             runtime_eprint(codegen_failure_message("error: code generation failed", cg.codegen_error_detail))

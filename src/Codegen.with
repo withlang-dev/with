@@ -24,6 +24,7 @@ use TargetSpec
 use TypeLayout
 use FnAbi
 use compiler.EmbeddedBundles
+use compiler.SessionAdmission.session_record_table
 use compiler.BundleInterfaces
 use AnalysisTypes
 use MirCore
@@ -390,6 +391,8 @@ type Codegen ephemeral {
     module_object_mode: i32,
     orc_guest: bool,
     session_entry: bool,
+    session_guarded_functions: List[str],
+    session_imported_data: List[str],
     // D38: module link-name prefixes provided by embedded .wo bundles. A
     // function from such a module is declared under its module link name,
     // never defined, in this unit (wo_bundles.md "Declarations only").
@@ -654,6 +657,13 @@ impl Codegen:
         let s = move self.sema
         sema = Sema.placeholder(intern, DiagnosticList.init(), pool)
         s
+
+    mut fn take_session_imports() -> (List[str], List[str]):
+        let functions = move self.session_guarded_functions
+        let data = move self.session_imported_data
+        session_guarded_functions = []
+        session_imported_data = []
+        (functions, data)
 
 fn Codegen.init_with_opt_and_intern(module_name: &str, opt_level: i32, pool: &AstPool, intern: &InternPool, sema: Sema) -> Codegen:
     let cg = Codegen.init_with_opt(module_name, opt_level, pool, intern, sema)
@@ -1251,6 +1261,8 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         module_object_mode: 0,
         orc_guest: false,
         session_entry: false,
+        session_guarded_functions: [],
+        session_imported_data: [],
         bundle_prefixes: embedded_bundle_prefixes(),
         bundle_corpus: "",
         bundle_unlowered_globals: [],
@@ -8163,12 +8175,132 @@ impl Codegen:
 
         unit_demote_foreign_definitions()
         externalize_unreached_declarations()
+        if session_entry: emit_session_bundle_guards()
 
         // Finalize debug info before verification
         debug_finalize_module()
 
         // Verify
         verify()
+
+    // Wrap the declaration's *uses*, including address-taken references
+    // and constant tables, before optimization. The only remaining raw
+    // reference is the direct call inside the adapter. Session admission
+    // checks these facts against the final object's actual imports.
+    mut fn emit_session_bundle_guards():
+        var raw = wl_get_first_function(llmod)
+        while raw != 0:
+            let next = wl_get_next_function(raw)
+            if wl_is_declaration(raw) != 0 and wl_get_first_use(raw) != 0:
+                let name = wl_get_value_name(raw)
+                if name.starts_with("__with_mod_"):
+                    let index = fn_abi_values.get(raw) ?? -1
+                    if index >= 0 and wl_is_fn_var_arg(wl_global_get_value_type(raw)) == 0:
+                        emit_session_bundle_guard(raw, name, index)
+            raw = next
+        let tables = List[i64].new()
+        var data = wl_get_first_global(llmod)
+        while data != 0:
+            if wl_is_declaration(data) != 0 and wl_get_first_use(data) != 0:
+                let name = wl_get_value_name(data)
+                if session_record_table(name) != 0: tables.push(data)
+                else if name.starts_with("__with_mod_"):
+                    // Only integer constants, the allocator counter and the
+                    // pinned PCRE2 context template are passive imports.
+                    // Function tables require a checked guard at every call.
+                    if wl_get_type_kind(wl_global_get_value_type(data)) == wl_integer_type_kind() or name == "__with_mod_9214207338819976331___pcre2_default_compile_context_8":
+                        session_imported_data.push(name)
+            data = wl_get_next_global(data)
+        if tables.len() == 0: return
+        let calls = wl_indirect_calls(llmod)
+        for table in tables:
+            let name = wl_get_value_name(table)
+            if emit_session_record_guards(table, session_record_table(name), calls):
+                session_guarded_functions.push(name)
+
+    // Keep the original table, addresses and comparisons intact. At
+    // each indirect call/invoke, select a guard only for a target equal
+    // to a contracted entry. The original typed call supplies the ABI,
+    // including in a Windows funclet. Only pointer and scalar parameters
+    // occur in these two tables. Refuse an unexpected layout.
+    fn session_record_slot(b: i64, table: i64, slot: i32) -> i64:
+        let ty = wl_global_get_value_type(table)
+        let ptr_ty = wl_ptr_type(context)
+        if slot == 3:
+            return wl_build_load(b, ptr_ty, wl_build_struct_gep(b, ty, table, 1))
+        let inner = wl_build_struct_gep(b, ty, table, 0)
+        wl_build_load(b, ptr_ty, wl_build_struct_gep(b, wl_struct_get_type_at(ty, 0), inner, slot))
+
+    mut fn emit_session_record_guards(table: i64, direction: i32, calls: &List[i64]) -> bool:
+        let ty = wl_global_get_value_type(table)
+        let p = wl_ptr_type(context)
+        let v = wl_void_type(context)
+        let i = wl_i32_type(context)
+        let n = wl_i64_type(context)
+        if wl_get_type_kind(ty) != wl_struct_type_kind() or wl_count_struct_elem_types(ty) != 2 or wl_struct_get_type_at(ty, 1) != p: return false
+        let inner = wl_struct_get_type_at(ty, 0)
+        if wl_get_type_kind(inner) != wl_struct_type_kind() or wl_count_struct_elem_types(inner) != 3: return false
+        if wl_struct_get_type_at(inner, 0) != n or wl_struct_get_type_at(inner, 1) != p or wl_struct_get_type_at(inner, 2) != p: return false
+        let b = wl_builder_create(context)
+        defer: wl_builder_dispose(b)
+        for slot in 1..4:
+            let params = if slot == 3: [p, p, p, p, p] else if slot == 2: [p, i, i, p, p] else if direction < 0: [p, n] else: [p, p, p]
+            let result = if slot == 2: p else if slot == 1 and direction < 0: i else: v
+            let shape = wl_function_type(result, list_data_i64(params), params.len(), 0)
+            var guard: i64 = 0
+            for call in calls:
+                let ft = wl_called_function_type(call)
+                if ft != shape: continue
+                if guard == 0:
+                    guard = wl_add_function(llmod, "__with_table_guard", ft)
+                    wl_set_linkage(guard, wl_internal_linkage())
+                    emit_session_guard_body(guard, ft, table, slot as i32, -1)
+                wl_position_before(b, call)
+                let address = session_record_slot(b, table, slot as i32)
+                if not wl_redirect_indirect_target(b, call, address, guard): return false
+        true
+
+    mut fn emit_session_bundle_guard(raw: i64, name: &str, index: i32):
+        let abi = fn_abis[index]
+        let ft = abi.llvm_ty
+        if ft != wl_global_get_value_type(raw): return
+        let wrapper = wl_add_function(llmod, "__with_guard_" ++ name, ft)
+        wl_set_linkage(wrapper, wl_internal_linkage())
+        let sret = (abi.ret.pass == PM_INDIRECT) as i32
+        if sret != 0: wl_add_sret_attr(context, wrapper, 0, abi.ret.source_ty)
+        let byval = fn_abi_byval_attr_types(index)
+        apply_c_abi_byval_attrs(wrapper, byval, abi.arg_count, sret)
+        wl_replace_all_uses_with(raw, wrapper)
+        emit_session_guard_body(wrapper, ft, raw, 0, index)
+        session_guarded_functions.push(name ++ "")
+
+    mut fn emit_session_guard_body(wrapper: i64, ft: i64, raw: i64, slot: i32, index: i32):
+        let word = wl_i64_type(context)
+        let begin_ty = wl_function_type(word, 0, 0, 0)
+        var begin_guard = wl_get_named_function(llmod, "__with_engine_enter")
+        if begin_guard == 0: begin_guard = wl_add_function(llmod, "__with_engine_enter", begin_ty)
+        let end_params = [word]
+        let end_ty = wl_function_type(wl_void_type(context), list_data_i64(end_params), 1, 0)
+        var end_guard = wl_get_named_function(llmod, "__with_engine_exit")
+        if end_guard == 0: end_guard = wl_add_function(llmod, "__with_engine_exit", end_ty)
+        let b = wl_builder_create(context)
+        let entry = wl_append_bb(context, wrapper, "entry")
+        wl_position_at_end(b, entry)
+        let cookie = wl_build_call(b, begin_ty, begin_guard, 0, 0)
+        let values = List[i64].new()
+        for pi in 0..wl_count_params(wrapper):
+            values.push(wl_get_param(wrapper, pi as isize))
+        let callee = if slot > 0: session_record_slot(b, raw, slot) else: raw
+        let result = wl_build_call(b, ft, callee, list_data_i64(values), values.len())
+        if index >= 0:
+            let abi = fn_abis[index]
+            let sret = (abi.ret.pass == PM_INDIRECT) as i32
+            apply_c_abi_call_attrs(result, sret, abi.ret.source_ty, fn_abi_byval_attr_types(index), abi.arg_count, 0)
+        let token = [cookie]
+        wl_build_call(b, end_ty, end_guard, list_data_i64(token), 1)
+        if wl_get_return_type(ft) == wl_void_type(context): wl_build_ret_void(b)
+        else: wl_build_ret(b, result)
+        wl_builder_dispose(b)
 
     // ── Wrap main for exit ────────────────────────────────────────────
 

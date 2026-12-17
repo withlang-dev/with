@@ -72,6 +72,7 @@ type OrcCandidate {
     dylib_handle: i64,
     dylib_name: str,
     unit_indices: List[i64],
+    small_code_model: bool,
     reserved_bytes: i64,
     committed: bool,
     aborted: bool,
@@ -407,6 +408,7 @@ fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSes
         dylib_handle: 0,
         dylib_name: f"with.session.sub_{sub_id}",
         unit_indices: [],
+        small_code_model: false,
         reserved_bytes: reserved,
         committed: false,
         aborted: false,
@@ -684,20 +686,51 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
 fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
     if session.provider == "win-pe":
         return orc_win_pe_materialize_object(session, cand, obj_buf, demanded_exports)
-    let raw_size = wl_mem_buf_size(obj_buf)
-    let mapped = orc_page_round(raw_size)
+    orc_candidate_add_object_group(session, cand, obj_buf, demanded_exports, [])
+
+// The cell and the members it pulls from archives have exactly one
+// lifetime. Attach them to one ResourceTracker before demanding an
+// export, including on any failure partway through materialization.
+fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str], members: &List[i64]) -> (OrcSession, OrcCandidate, i64, str):
+    var mapped = orc_page_round(wl_mem_buf_size(obj_buf))
+    for buf in members: mapped += orc_page_round(wl_mem_buf_size(buf))
     if session.jit_bytes_resident + mapped > session.jit_bytes_limit:
+        for buf in members: wl_mem_buf_dispose(buf)
         wl_mem_buf_dispose(obj_buf)
         return (session, cand, 0, f"ResourceLimit(jit-bytes): resident={session.jit_bytes_resident} mapped={mapped} limit={session.jit_bytes_limit}")
     let rt = wl_orc_dylib_create_rt(cand.dylib_handle)
     if rt == 0:
+        for buf in members: wl_mem_buf_dispose(buf)
         wl_mem_buf_dispose(obj_buf)
         return (session, cand, 0, "ORC: failed to create ResourceTracker")
+    for (index, buf) in members.enumerate():
+        let error = wl_orc_lljit_add_object_file_with_rt(session.lljit, rt, buf)
+        if error.len() > 0:
+            for rest in (index + 1)..members.len(): wl_mem_buf_dispose(members[rest])
+            wl_mem_buf_dispose(obj_buf)
+            let removed = wl_orc_rt_remove(rt)
+            wl_orc_release_rt(rt)
+            return (session, cand, 0, f"ORC member {index} materialization failed: " ++ error ++ removed)
     let add_err = wl_orc_lljit_add_object_file_with_rt(session.lljit, rt, obj_buf)
     if add_err.len() > 0:
         wl_orc_rt_remove(rt)
         wl_orc_release_rt(rt)
         return (session, cand, 0, "ORC materialize failed: " ++ add_err)
+    // A root's .eh_frame can share the cell's DW.ref personality via
+    // COMDAT. Its Delta32 edges need the same placement as the body.
+    // Keep each reservation scoped to synchronous JITLink lookups.
+    if members.len() > 0 and target_spec_resolved_name() == "linux_x86_64":
+        cand.small_code_model = true
+    let low = cand.small_code_model
+    let setter = if low: wl_search_symbol("with_session_set_low_maps") else: 0 as u64
+    if low and setter == 0:
+        wl_orc_rt_remove(rt)
+        wl_orc_release_rt(rt)
+        return (session, cand, 0, "ORC: compiler runtime lacks ELF small code model allocation")
+    let reserve: extern "C" fn(i32) -> Unit = unsafe { *(&setter as *const u64 as *const extern "C" fn(i32) -> Unit) }
+    if low: reserve(1)
+    defer:
+        if low: reserve(0)
     let export_names = List[str].new()
     let export_addrs = List[u64].new()
     for name in demanded_exports:

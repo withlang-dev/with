@@ -8823,6 +8823,15 @@ fn d285_gate_a4_cli_main() -> bool:
     cp_argv = build_graph_argv_append(cp_argv, "__d285-subproc")
     cp_argv = build_graph_argv_append(cp_argv, "contained-panic")
     let cp_rc = with_exec_argv_capture(cp_argv, sub_dir ++ "/cp.out", sub_dir ++ "/cp.err", 30000)
+    for mode in ["engine-callback", "engine-out-of-order"]:
+        var argv = build_graph_argv_append("", self_bin)
+        argv = build_graph_argv_append(argv, "__d285-subproc")
+        argv = build_graph_argv_append(argv, mode)
+        let rc = with_exec_argv_capture(argv, sub_dir ++ "/" ++ mode ++ ".out", sub_dir ++ "/" ++ mode ++ ".err", 30000)
+        if rc != 134:
+            with_eprint(f"FAIL A4-09-live: expected {mode} exit 134, got {rc}")
+            return false
+        print(f"PASS A4-09-live: {mode} poisoned before propagation (rc=134)")
     let _srm = runtime_remove_tree(sub_dir)
     if dp_rc != 134:
         with_eprint(f"FAIL A4-07-live: expected double-panic exit 134, got {dp_rc}")

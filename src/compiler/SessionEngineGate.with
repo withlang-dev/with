@@ -120,6 +120,10 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not again.1.ok or g_orc_cell_trace != 143:
         let _d = session_engine_dispose(eng)
         return (false, "GATE-A-2: contract did not survive publication: " ++ again.1.error_message)
+    let after_archive = session_engine_metrics(eng)
+    if after_archive.live_units != 0 or after_archive.retired_units != 0 or eng.orc.units.len() != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) archive outlived scalar users: live={after_archive.live_units} retired={after_archive.retired_units}")
     // %get without with.toml -> clear init diagnostic, zero writes, zero fetches (DEC-10)
     let rget = session_engine_submit(eng, "%get c.sqlite3", true)
     eng = rget.0

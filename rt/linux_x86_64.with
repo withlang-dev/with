@@ -23,8 +23,10 @@ extern fn rt_libc_lseek(fd: i32, offset: i64, whence: i32) -> i64
 extern fn rt_libc_fcntl(fd: i32, cmd: i32, ...) -> i32
 @[link_name("getcwd")]
 extern fn rt_libc_getcwd(buf: *mut u8, size: u64) -> *mut u8
-@[link_name("mmap")]
-extern fn rt_libc_mmap(addr: *mut u8, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8
+// x86-64 has a 64-bit off_t. Use the equivalent mmap64 entry so that
+// compiler-only --wrap=mmap never intercepts the runtime's own heap.
+@[link_name("mmap64")]
+extern fn rt_libc_mmap64(addr: *mut u8, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8
 @[link_name("munmap")]
 extern fn rt_libc_munmap(addr: *mut u8, len: u64) -> i32
 @[link_name("getenv")]
@@ -325,8 +327,25 @@ pub fn rt_getcwd(buf: *mut u8, size: i64) -> i32:
         return -get_errno()
     0
 
+// JITLink's in-process memory manager reserves anonymous RW slabs before
+// applying relocations and final protections. Non-PIC ELF members need
+// addresses representable by both R_X86_64_32 and R_X86_64_32S. Only
+// synchronous materialization on this thread requests MAP_32BIT.
+var rt_session_low_map_owner: Atomic[i64]
+
+pub fn with_session_set_low_maps(active: i32):
+    let owner = if active != 0: rt_thread_id() else: 0 as i64
+    rt_session_low_map_owner.store(owner, .Release)
+
+pub fn with_session_mmap(addr: *mut u8, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8:
+    if addr as i64 == 0 and prot == 3 and flags == 0x22 and fd == -1 and offset == 0:
+        let owner = rt_session_low_map_owner.load(.Acquire)
+        if owner != 0 and owner == rt_thread_id():
+            return rt_libc_mmap64(addr, len, prot, flags | 0x40, fd, offset)
+    rt_libc_mmap64(addr, len, prot, flags, fd, offset)
+
 pub fn rt_mmap(size: i64) -> *mut u8:
-    let p = rt_libc_mmap(0 as *mut u8, size as u64, 3, 0x22, -1, 0)
+    let p = rt_libc_mmap64(0 as *mut u8, size as u64, 3, 0x22, -1, 0)
     if p as i64 == -1:
         return 0 as *mut u8
     p
@@ -1795,7 +1814,7 @@ contract libc:
         preserves domain locale
     // POSIX mmap(2): maps pages into the address space; does not modify the
     // process environment or locale.
-    fn rt_libc_mmap
+    fn rt_libc_mmap64
         preserves domain environ
         preserves domain locale
     // POSIX munmap(2): removes a mapping; does not modify the process

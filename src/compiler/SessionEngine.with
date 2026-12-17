@@ -28,6 +28,10 @@ use compiler.LldDriver.*
 use compiler.Link.link_stage_lib_args
 use compiler.Link.LinkArchiveMember
 use compiler.Link.link_stage_scan_archive
+use compiler.Link.link_stage_archive_undefined_symbols_bytes
+use compiler.Link.link_stage_macho_undefined_symbols_bytes
+use compiler.Link.link_stage_elf_undefined_symbols_bytes
+use compiler.Link.link_stage_coff_undefined_symbols_bytes
 use compiler.Link.link_stage_undefined_symbols_for_object
 use compiler.Link.link_stage_bundle_import_drift
 use compiler.Link.link_stage_embedded_obj_slice
@@ -1609,8 +1613,7 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     // A task, closure, borrowed literal, foreign library or callback may
     // retain code or read-only data. Keep those units until that edge ends.
     var escaped = sess_unit_has_live_refs(eng, mat.cell_unit_id) or eng.pinned_callbacks.len() > 0
-    for imp in &eng.imports:
-        if imp.is_c_import: escaped = true
+    if mat.native_may_escape: escaped = true
     for slot in &eng.slots:
         if slot.active and slot.state == SESS_SLOT_LIVE and not slot.is_copy: escaped = true
     if not escaped:
@@ -2150,27 +2153,39 @@ fn sess_emit_cell_stmt(st: &str, line: i32, slots: &List[SessionSlot], lets: &Li
     let rw = sess_rewrite_stmt_line(st, slots)
     "    " ++ rw ++ "\n"
 
+// The cell can release a closed scalar-only archive with no outward
+// edges. An import declaration alone does not retain a code address.
+// Unknown signatures, indirect values and external edges remain pinned.
+fn session_archive_may_escape(members: &List[LinkArchiveMember], manifest: &str, target: &str) -> bool:
+    if members.len() == 0: return false
+    for member in members:
+        if member.imports.trim().len() != 0: return true
+        for definition in &member.definitions:
+            let name = if target.starts_with("darwin_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
+            let key = "import\t" ++ name ++ "\tforeign\t"
+            var known = false
+            for row in manifest.split("\n"):
+                if not row.starts_with(key): continue
+                let sig = row.slice(key.len(), row.len()).split(") -> ")
+                if sig.len() != 2 or not sig[0].starts_with("(") or not sess_type_is_copy(sig[1]): return true
+                if sig[0].len() > 1:
+                    for arg in sig[0].slice(1, sig[0].len()).split(", "):
+                        let parts = arg.split(":")
+                        if parts.len() != 2 or parts[1] != "1" or not sess_type_is_copy(parts[0]): return true
+                known = true
+            if not known: return true
+    false
+
 // Resolve module-link names before loading a library, adding an object,
 // publishing a dispatch target, or invoking an initializer. Never satisfy
 // a bundle import by accidentally finding the same symbol in the driver.
-fn session_check_bundle_import(symbol: &str, root: &str, target: &str) -> str:
-    var owner: i32 = -1
-    var entry = ""
-    for bi in 0..embedded_bundle_count():
-        if not embedded_bundle_for_this_target(bi) or not embedded_bundle_present(bi): continue
-        let mf = embedded_bundle_manifest_text(bi)
-        for prefix in bundle_manifest_prefixes(mf):
-            if not symbol.starts_with(prefix): continue
-            if owner >= 0:
-                return f"Tier D {root} -> {symbol} on {target}: ambiguous bundle providers " ++ embedded_bundle_name(owner) ++ " and " ++ embedded_bundle_name(bi)
-            owner = bi
-            entry = symbol.slice(prefix.len(), symbol.len()).to_owned()
-    if owner < 0: return f"Tier D {root} -> {symbol} on {target}: no verified bundle provider"
+fn session_check_bundle_imports(owner: i32, symbols: &List[str], entries: &List[str], root: &str, target: &str, guarded: &List[str], globals: &List[str]) -> str:
     let name = embedded_bundle_name(owner)
     let mf = embedded_bundle_manifest_text(owner)
     let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(owner) as *const u8, embedded_bundle_object_end(owner) as *const u8)
     let digest = bundle_text_sha256(data)
-    let path = f"Tier D {root} -> {name}.wo ({target}, sha256={digest}) -> {symbol}: "
+    let base = f"Tier D {root} -> {name}.wo ({target}, sha256={digest}) -> "
+    let path = base ++ symbols[0] ++ ": "
     if data.len() == 0: return path ++ "empty object"
     let m = session_parse_proof_manifest(mf)
     if not m.valid: return path ++ m.error
@@ -2183,22 +2198,102 @@ fn session_check_bundle_import(symbol: &str, root: &str, target: &str) -> str:
     if m.present and not session_verify_proof_sha(m, target, m.abi_sha, m.object_name, m.interface_sha, m.fingerprint):
         return path ++ "session-proof-sha mismatch"
     let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
-    let verdict = session_admit_bundle_entry(name, m, entry, convention, false, false)
-    if not verdict.admitted: return path ++ verdict.reason
-    let binding = session_check_entry_bindings(m, mf, digest)
-    if binding.len() > 0: return path ++ binding
-    // A self-consistent unsigned row alone cannot authenticate a producer.
-    path ++ "no verified producer provenance for this embedded object and dependency closure"
+    let key = bundle_text_sha256(mf)
+    for (index, symbol) in symbols.enumerate():
+        let edge = base ++ symbol ++ ": "
+        let contracted = session_engine_contract(name, key, symbol)
+        let data_only = globals.contains(symbol) and session_record_table(symbol) == 0
+        let covered = guarded.contains(symbol) or data_only
+        let verdict = session_admit_bundle_entry(name, m, entries[index], convention, contracted, covered)
+        if not verdict.admitted:
+            if contracted: return edge ++ "missing engine adapter for imported function or table"
+            return edge ++ verdict.reason
+        if verdict.requires_containment: continue
+        let binding = session_check_entry_bindings(m, mf, digest)
+        if binding.len() > 0: return edge ++ binding
+        // A self-consistent unsigned row alone cannot authenticate a producer.
+        return edge ++ "no verified producer provenance for this embedded object and dependency closure"
+    ""
 
-fn session_check_object_imports(manifest: &str, root: &str, target: &str) -> str:
+fn session_check_object_imports(manifest: &str, root: &str, target: &str, guarded: &List[str], globals: &List[str]) -> (List[i32], str):
+    var needed = List[str].new()
     for line in manifest.split("\n"):
         if not line.starts_with("import\t"): continue
         let fields = session_split_tabs(line)
-        if fields.len() != 4: return "malformed object import"
-        if fields[2] == "bundle":
-            let failure = session_check_bundle_import(fields[1], root, target)
-            if failure.len() > 0: return failure
-    ""
+        if fields.len() != 4: return ([], "malformed object import")
+        if fields[2] == "bundle": needed.push(fields[1] ++ "")
+    // A legacy store contract describes its external ABI. Its object
+    // can also reach other With engines (e.g. libspng -> zlib). Inspect
+    // those edges in the authenticated bytes, even for archived bundles.
+    // All such calls inherit their caller's unbroken containment record.
+    let closure = List[i32].new()
+    var parent = root ++ ""
+    while needed.len() > 0:
+        let (batch, error) = session_verify_engine_edges(needed, parent, target, if closure.len() == 0: guarded else: needed, globals)
+        if error.len() > 0: return ([], error)
+        let dependencies = List[str].new()
+        for bi in batch:
+            if closure.contains(bi): continue
+            closure.push(bi)
+            let bytes = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
+            let imports = if bytes.starts_with("!<arch>\n"): link_stage_archive_undefined_symbols_bytes(bytes)
+                else if target.starts_with("windows_"): link_stage_coff_undefined_symbols_bytes(bytes)
+                else if target.starts_with("darwin_"): link_stage_macho_undefined_symbols_bytes(bytes)
+                else: link_stage_elf_undefined_symbols_bytes(bytes)
+            if imports.starts_with("<"): return ([], "Tier D: unreadable engine imports: " ++ embedded_bundle_name(bi))
+            for raw in imports.split("\n"):
+                let symbol = if raw.starts_with("___with_mod_"): raw.slice(1, raw.len()) else: raw
+                if symbol.starts_with("__with_mod_") and not dependencies.contains(symbol):
+                    dependencies.push(symbol ++ "")
+            parent = parent ++ " -> " ++ embedded_bundle_name(bi) ++ ".wo"
+        needed = dependencies
+    (closure, "")
+
+fn session_verify_engine_edges(needed: &List[str], root: &str, target: &str, guarded: &List[str], globals: &List[str]) -> (List[i32], str):
+    let providers = List[i32].new()
+    if needed.len() == 0: return (providers, "")
+    let resolved = List[str].new()
+    for bi in 0..embedded_bundle_count():
+        if not embedded_bundle_for_this_target(bi) or not embedded_bundle_present(bi): continue
+        let symbols = List[str].new()
+        let entries = List[str].new()
+        for prefix in bundle_manifest_prefixes(embedded_bundle_manifest_text(bi)):
+            for symbol in &needed:
+                if not symbol.starts_with(prefix): continue
+                if resolved.contains(symbol):
+                    return ([], f"Tier D {root} -> {symbol} on {target}: ambiguous bundle providers including " ++ embedded_bundle_name(bi))
+                resolved.push(symbol ++ "")
+                symbols.push(symbol ++ "")
+                entries.push(symbol.slice(prefix.len(), symbol.len()).to_owned())
+        if symbols.len() == 0: continue
+        let failure = session_check_bundle_imports(bi, symbols, entries, root, target, guarded, globals)
+        if failure.len() > 0: return ([], failure)
+        providers.push(bi)
+    for symbol in needed:
+        if not resolved.contains(symbol): return ([], f"Tier D {root} -> {symbol} on {target}: no verified bundle provider")
+    (providers, "")
+
+// Install only the foreign edges of the admitted manifests, in the
+// candidate's own JITDylib. Do not add a process search generator.
+fn session_install_engine_imports(session: &OrcSession, candidate: &OrcCandidate, providers: &List[i32]) -> str:
+    let names = List[str].new()
+    let addresses = List[u64].new()
+    for owner in providers:
+        let mf = embedded_bundle_manifest_text(owner)
+        for line in mf.split("\n"):
+            if not line.starts_with("import\t"): continue
+            let fields = session_split_tabs(line)
+            if fields.len() != 4: return "invalid import contract in " ++ embedded_bundle_name(owner)
+            let name = fields[1]
+            if session.approved_names.contains(name) or names.contains(name): continue
+            let path = embedded_bundle_name(owner) ++ ".wo -> " ++ name
+            if fields[2] != "foreign": return path ++ ": missing approved runtime binding"
+            let addr = wl_search_symbol(name)
+            if addr == 0: return path ++ ": missing contracted foreign symbol"
+            names.push(name ++ "")
+            addresses.push(addr)
+    if names.len() == 0: return ""
+    orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
 
 // Resolve explicit archives to a closed set of demanded members. No input
 // member is loaded until the whole selection has passed the collision checks.
@@ -2302,7 +2397,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let checked = session_check_fresh_cell(proof, target, compiler_abi_sha(), name ++ ".o", fn_impl_syms, root_symbol, mf_text, digest)
     if checked.len() > 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ checked }
-    let dependency_error = session_check_object_imports(mf_text, root_symbol, target)
+    let (providers, dependency_error) = session_check_object_imports(mf_text, root_symbol, target, comp.zcu.session_guarded_functions, comp.zcu.session_imported_data)
     if dependency_error.len() > 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ dependency_error }
     var main_sym = if is_orc_agree: "__with_orc_guest" else: fn_abi_module_link_prefix(src_path) ++ "main"
@@ -2334,7 +2429,20 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let (members, archive_error) = session_select_archive_members(explicit_archives, obj_path, target, session.approved_names)
     if archive_error.len() > 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ archive_error }
+    let archive_escapes = session_archive_may_escape(members, mf_text, target)
+    for owner in providers:
+        let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(owner) as *const u8, embedded_bundle_object_end(owner) as *const u8)
+        let source_name = embedded_bundle_name(owner) ++ ".wo"
+        if data.starts_with("!<arch>\n"):
+            let (status, contents) = link_stage_scan_archive(data, true)
+            if status.starts_with("<") or contents.len() == 0:
+                return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": malformed archive " ++ source_name }
+            for unit in contents:
+                members.push(LinkArchiveMember { name: source_name ++ "(" ++ unit.name ++ ")", data: unit.data, definitions: [], imports: "" })
+        else:
+            members.push(LinkArchiveMember { name: source_name, data, definitions: [], imports: "" })
     let has_c_deps = all_c_libs.len() > 0 or dep_args.len() > 0
+    let native_may_escape = archive_escapes or (has_c_deps and sess_contains_c_import(src))
     if has_c_deps and not target_spec_resolved_name().starts_with("windows_"):
         let is_mac = target_spec_os() == "Macos"
         let dep_ext = if is_mac: ".dylib" else: ".so"
@@ -2503,7 +2611,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let resolved_addrs = List[u64].new()
         for did in fn_dispatch_ids:
             resolved_addrs.push(if did >= 0 and did < SESS_MAX_DISPATCH: g_sess_dispatch_addrs[did] else: 0)
-        return SessionMatResult { session, ok: true, caught, cell_unit_id: wuid, export_addrs: resolved_addrs, compile_error: false, err: "" }
+        return SessionMatResult { session, native_may_escape, ok: true, caught, cell_unit_id: wuid, export_addrs: resolved_addrs, compile_error: false, err: "" }
 
     // Mach-O / ELF JITLink path
     var obj_buf: i64 = 0
@@ -2533,6 +2641,14 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         wl_mem_buf_dispose(root_em.0)
         for eb in &extra_bufs: wl_mem_buf_dispose(eb)
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "begin: " ++ beg.2 }
+    if providers.len() > 0:
+        let failure = session_install_engine_imports(session, cand, providers)
+        if failure.len() > 0:
+            wl_mem_buf_dispose(obj_buf)
+            wl_mem_buf_dispose(root_em.0)
+            for eb in &extra_bufs: wl_mem_buf_dispose(eb)
+            let ab = orc_candidate_abort(session, cand)
+            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ failure }
     if dep_lib_to_load.len() > 0:
         // A generator remains attached even after JITDylibClear.
         session.generator_dylibs.push(cand.dylib_handle)
@@ -2543,17 +2659,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             for eb in &extra_bufs: wl_mem_buf_dispose(eb)
             let ab = orc_candidate_abort(session, cand)
             return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "JIT-005 load dep dylib: " ++ gerr }
-    for (ei, eb) in extra_bufs.enumerate():
-        let ae = orc_candidate_add_object_buf(session, cand, eb, [])
-        session = ae.0
-        cand = ae.1
-        if ae.3.len() > 0:
-            for i in (ei + 1)..extra_bufs.len(): wl_mem_buf_dispose(extra_bufs[i])
-            wl_mem_buf_dispose(obj_buf)
-            wl_mem_buf_dispose(root_em.0)
-            let ab = orc_candidate_abort(session, cand)
-            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "add c obj: " ++ ae.3 }
-    let a1 = orc_candidate_add_object_buf(session, cand, obj_buf, cell_exports)
+    let a1 = orc_candidate_add_object_group(session, cand, obj_buf, cell_exports, extra_bufs)
     session = a1.0
     cand = a1.1
     let uid1 = a1.2
@@ -2607,7 +2713,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     session = rec.0
     if rec.2.len() > 0:
         return SessionMatResult { session, ok: false, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "retire root: " ++ rec.2 }
-    SessionMatResult { session, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
+    SessionMatResult { session, native_may_escape, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
 
 fn sess_type_has_impl(eng: &SessionEngine, parsed: &ParsedSubmission, trait_name: &str, type_name: &str) -> bool:
     if type_name.len() == 0: return false

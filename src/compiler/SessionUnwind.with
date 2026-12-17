@@ -22,6 +22,7 @@ use rt.rt_core
 use rt.compat_runtime
 use rt.platform
 use std.internal.str_abi
+use std.collections.{Order, Atomic}
 
 let SESSION_FAIL_NONE: i32 = 0
 let SESSION_FAIL_PANIC: i32 = 1
@@ -218,6 +219,11 @@ fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_hea
                 return 7
     8
 
+type SessionEngineBoundary {
+    thread: i64,
+    token: i64,
+}
+
 type SessionExecContext {
     guest_argv0: str,
     panic_payload: str,
@@ -230,6 +236,8 @@ type SessionExecContext {
     unwind_active: i32,
     native_eh_depth: i32,
     containment_depth: i32,
+    engine_serial: i64,
+    engine_stack: List[SessionEngineBoundary],
     interrupt_requested_epoch: i64,
     poisoned: i32,
     logical_failure_id: i64,
@@ -266,6 +274,8 @@ fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> 
         unwind_active: 0,
         native_eh_depth: 0,
         containment_depth: 0,
+        engine_serial: 0,
+        engine_stack: [],
         interrupt_requested_epoch: 0,
         poisoned: 0,
         logical_failure_id: 0,
@@ -344,7 +354,7 @@ fn session_eh_foreign_rejection_ok() -> bool:
 fn session_panic_classify(ctx: &SessionExecContext) -> i32:
     if ctx.poisoned != 0: return SESSION_FAIL_DOUBLE_PANIC
     if ctx.unwind_active != 0: return SESSION_FAIL_DOUBLE_PANIC
-    if ctx.containment_depth > 0: return SESSION_FAIL_CONTAINED_PANIC
+    if session_is_contained(ctx): return SESSION_FAIL_CONTAINED_PANIC
     SESSION_FAIL_PANIC
 
 fn session_cleanup_enter(ctx_addr: i64):
@@ -358,6 +368,54 @@ fn session_cleanup_exit(ctx_addr: i64):
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).cleanup_depth > 0: (*ctx).cleanup_depth = (*ctx).cleanup_depth - 1
+
+// Synchronous callback nesting is local to the calling thread. Only
+// protect the records. A call can block waiting for another worker.
+var g_engine_lock: Atomic[i32]
+
+fn session_engine_lock():
+    while g_engine_lock.swap(1, .Acquire) != 0: {}
+
+fn session_engine_top(ctx: &SessionExecContext, thread: i64) -> i64:
+    var i = ctx.engine_stack.len()
+    while i > 0:
+        i -= 1
+        if ctx.engine_stack[i].thread == thread: return i
+    -1
+
+fn session_is_contained(ctx: &SessionExecContext) -> bool:
+    if ctx.containment_depth > 0: return true
+    session_engine_lock()
+    defer: g_engine_lock.store(0, .Release)
+    session_engine_top(ctx, rt_thread_id()) >= 0
+
+fn session_engine_boundary_enter() -> i64:
+    let addr = g_active_session_ctx
+    if addr == 0: session_os_exit(134)
+    session_engine_lock()
+    defer: g_engine_lock.store(0, .Release)
+    unsafe:
+        let ctx = addr as *mut SessionExecContext
+        if (*ctx).poisoned != 0: session_os_exit(134)
+        (*ctx).engine_serial += 1
+        let token = (*ctx).engine_serial
+        (*ctx).engine_stack.push(SessionEngineBoundary { thread: rt_thread_id(), token })
+        token
+
+fn session_engine_boundary_exit(token: i64):
+    let addr = g_active_session_ctx
+    if addr == 0: session_os_exit(134)
+    session_engine_lock()
+    defer: g_engine_lock.store(0, .Release)
+    unsafe:
+        let ctx = addr as *mut SessionExecContext
+        let i = session_engine_top(*ctx, rt_thread_id())
+        if token <= 0 or i < 0 or (*ctx).engine_stack[i].token != token:
+            (*ctx).poisoned = 1
+            session_os_exit(134)
+        let _closed = (*ctx).engine_stack.remove(i)
+        // The caller must own its result before the next MIR checkpoint
+        // can deliver an interrupt. Never raise from the return adapter.
 
 fn session_containment_enter(ctx_addr: i64):
     if ctx_addr == 0: return
@@ -412,7 +470,7 @@ fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
     if ctx.poisoned != 0: return false
     if ctx.cleanup_depth > 0: return false
     if ctx.unwind_active != 0: return false
-    if ctx.containment_depth > 0: return false
+    if session_is_contained(ctx): return false
     ctx.interrupt_requested_epoch != 0 and ctx.interrupt_requested_epoch == ctx.epoch
 
 // Runtime C-ABI entry invoked from JIT-compiled code to raise a session panic
@@ -431,7 +489,7 @@ fn session_claim_panic(ctx_addr: i64):
             (*ctx).poisoned = 1
             (*ctx).failure_kind = SESSION_FAIL_DOUBLE_PANIC
             session_os_exit(134)
-        if (*ctx).containment_depth > 0:
+        if session_is_contained(*ctx):
             // Contained panic (RUN-011): poison immediately with ZERO native raises.
             (*ctx).poisoned = 1
             (*ctx).failure_kind = SESSION_FAIL_CONTAINED_PANIC
@@ -1050,6 +1108,16 @@ fn session_subproc_poison_test(mode: &str) -> bool:
         ctx.containment_depth = 1
         session_jit_raise_panic((&raw mut ctx) as i64)
         return true
+    if mode == "engine-callback" or mode == "engine-out-of-order":
+        g_active_session_ctx = (&raw mut ctx) as i64
+        let outer = session_engine_boundary_enter()
+        let inner = session_engine_boundary_enter()
+        if mode == "engine-out-of-order":
+            session_engine_boundary_exit(outer)
+        else:
+            session_engine_boundary_exit(inner)
+            session_jit_raise_panic(g_active_session_ctx)
+        return false
     false
 
 // ── Tier C mechanical containment wrapper (D285 §6.4, #3987) ────
@@ -1771,6 +1839,8 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let child_catch: extern "C" fn(i64) -> Unit = session_fiber_caught
     let ffi_catch: extern "C" fn(i64) -> Unit = session_ffi_caught
     let ffi_return: extern "C" fn() -> Unit = session_ffi_return
+    let engine_enter: extern "C" fn() -> i64 = session_engine_boundary_enter
+    let engine_exit: extern "C" fn(i64) -> Unit = session_engine_boundary_exit
     let import_with_fmt_buf_write_f64_spec: extern "C" fn(*mut u8, f64, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_f64_spec
     let import_with_str_len: extern "C" fn(&str) -> i64 = with_str_len
     let import_with_i32_to_str: extern "C" fn(i32) -> str = with_i32_to_str
@@ -1784,6 +1854,14 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_ptr_get_i32: extern "C" fn(*const u8, i64) -> i32 = with_ptr_get_i32
     let import_with_slotmap_contains: extern "C" fn(*mut u8, u32, u32) -> i32 = with_slotmap_contains
     let import_with_libc_open: extern "C" fn(*const c_char, i32, i32) -> i32 = with_libc_open
+    let import_with_libc_read: extern "C" fn(i32, *mut u8, u64) -> i64 = with_libc_read
+    let import_with_libc_errno: extern "C" fn() -> *mut i32 = with_libc_errno
+    let import_with_libc_stderr: extern "C" fn() -> *mut c_void = with_libc_stderr
+    let import_with_libc_fseek: extern "C" fn(*mut c_void, i64, i32) -> i32 = with_libc_fseek
+    let import_with_libc_ftell: extern "C" fn(*mut c_void) -> i64 = with_libc_ftell
+    let import_with_libc_strtol: extern "C" fn(*const c_char, *mut *mut c_char, i32) -> i64 = with_libc_strtol
+    let import_with_libc_strtoul: extern "C" fn(*const c_char, *mut *mut c_char, i32) -> u64 = with_libc_strtoul
+    let import_with_wall_clock_nanos: extern "C" fn() -> i64 = with_wall_clock_nanos
     let import_with_libc_write: extern "C" fn(i32, *const u8, u64) -> i64 = with_libc_write
     let import_with_libc_close: extern "C" fn(i32) -> i32 = with_libc_close
     let import_with_libc_lseek: extern "C" fn(i32, i64, i32) -> i64 = with_libc_lseek
@@ -2018,6 +2096,8 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "__with_session_fiber_caught", addr: child_catch as i64, ret: v, params: [n] },
         SessionRuntimeBinding { name: "__with_session_ffi_caught", addr: ffi_catch as i64, ret: v, params: [n] },
         SessionRuntimeBinding { name: "__with_session_ffi_return", addr: ffi_return as i64, ret: v, params: [] },
+        SessionRuntimeBinding { name: "__with_engine_enter", addr: engine_enter as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "__with_engine_exit", addr: engine_exit as i64, ret: v, params: [n] },
         SessionRuntimeBinding { name: "with_fmt_buf_write_f64_spec", addr: import_with_fmt_buf_write_f64_spec as i64, ret: v, params: [p, d, n, i, i, i] },
         SessionRuntimeBinding { name: "with_str_len", addr: import_with_str_len as i64, ret: n, params: [p] },
         SessionRuntimeBinding { name: "with_i32_to_str", addr: import_with_i32_to_str as i64, ret: v, params: [p, i] },
@@ -2031,6 +2111,14 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_ptr_get_i32", addr: import_with_ptr_get_i32 as i64, ret: i, params: [p, n] },
         SessionRuntimeBinding { name: "with_slotmap_contains", addr: import_with_slotmap_contains as i64, ret: i, params: [p, i, i] },
         SessionRuntimeBinding { name: "with_libc_open", addr: import_with_libc_open as i64, ret: i, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_libc_read", addr: import_with_libc_read as i64, ret: n, params: [i, p, n] },
+        SessionRuntimeBinding { name: "with_libc_errno", addr: import_with_libc_errno as i64, ret: p, params: [] },
+        SessionRuntimeBinding { name: "with_libc_stderr", addr: import_with_libc_stderr as i64, ret: p, params: [] },
+        SessionRuntimeBinding { name: "with_libc_fseek", addr: import_with_libc_fseek as i64, ret: i, params: [p, n, i] },
+        SessionRuntimeBinding { name: "with_libc_ftell", addr: import_with_libc_ftell as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_libc_strtol", addr: import_with_libc_strtol as i64, ret: n, params: [p, p, i] },
+        SessionRuntimeBinding { name: "with_libc_strtoul", addr: import_with_libc_strtoul as i64, ret: n, params: [p, p, i] },
+        SessionRuntimeBinding { name: "with_wall_clock_nanos", addr: import_with_wall_clock_nanos as i64, ret: n, params: [] },
         SessionRuntimeBinding { name: "with_libc_write", addr: import_with_libc_write as i64, ret: n, params: [i, p, n] },
         SessionRuntimeBinding { name: "with_libc_close", addr: import_with_libc_close as i64, ret: i, params: [i] },
         SessionRuntimeBinding { name: "with_libc_lseek", addr: import_with_libc_lseek as i64, ret: n, params: [i, n, i] },
@@ -3207,6 +3295,7 @@ fn session_rt_dispatch_bind_cb(dispatch_id: i64, addr: u64):
 // session unwinding, and KEEP the cell OrcUnit live for subsequent cells!
 type SessionMatResult {
     session: OrcSession,
+    native_may_escape: bool = false,
     ok: bool,
     caught: i32,
     cell_unit_id: i64,
