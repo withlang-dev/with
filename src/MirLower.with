@@ -635,6 +635,7 @@ impl MirBuilder:
         defer_scope_starts.push(defer_nodes.len())
 
     mut fn schedule_drop(local_id: i32, drop_kind: i32):
+        if drop_kind != DropKind.DK_STORAGE: finish_session_cleanup_region()
         if drop_kind_owns_value(drop_kind):
             body.owned_cleanup_locals.push(local_id)
         if drop_kind_owns_value(drop_kind) and local_value_moved(local_id):
@@ -1198,6 +1199,7 @@ impl MirBuilder:
             return
         if stmt_temp_needs_drop(type_id) == false:
             return
+        finish_session_cleanup_region()
         stmt_temp_locals.push(local_id)
         stmt_temp_drop_depths.push(drop_local_ids.len())
 
@@ -1653,14 +1655,30 @@ impl MirBuilder:
     mut fn finish_stmt_temp_frame(frame_depth: isize):
         while stmt_temp_starts.len() > frame_depth:
             flush_stmt_temp_frame()
-        // D285 (§5.1): in session-unwind mode, split basic blocks at statement
-        // boundaries so a panicking statement (bounds/overflow check) never
-        // shares a landing pad with a subsequent statement's ownership moves.
-        if not in_session_eh_cleanup and session_unwind:
-            if body.bb_term_kinds[cur_bb] == TermKind.TK_UNREACHABLE and body.bb_is_cleanup[cur_bb] == 0 and body.bb_stmt_counts[cur_bb] > 0:
-                let split_bb = new_block()
-                terminate(TermKind.TK_GOTO, split_bb, 0, 0, 0)
-                switch_to(split_bb)
+        finish_session_cleanup_region()
+
+    // D285. All panicking instructions in one block share its cleanup.
+    // Close the block with the obligations in force during evaluation,
+    // before arming a new drop or disarming a defer. A statement can
+    // cross several such boundaries while constructing its arguments.
+    mut fn finish_session_cleanup_region():
+        if not session_unwind or in_session_eh_cleanup: return
+        if body.bb_is_cleanup[cur_bb] != 0 or body.bb_stmt_counts[cur_bb] == 0: return
+        if body.bb_term_kinds[cur_bb] != TermKind.TK_UNREACHABLE: return
+        // Parameter declarations cannot unwind. Keep their StorageLive
+        // markers in the entry block with the first instruction. Structural
+        // optimizations (including ListIntoIter drains) rely on that form.
+        var executable = body.bb_checkpoint_safe_at(cur_bb) != 0
+        let start = body.bb_stmt_starts[cur_bb]
+        for i in 0..body.bb_stmt_counts[cur_bb]:
+            let kind = body.stmt_kind(start + i)
+            if kind != StmtKind.StorageLive and kind != StmtKind.Nop:
+                executable = true
+                break
+        if not executable: return
+        let split_bb = new_block()
+        terminate(TermKind.TK_GOTO, split_bb, 0, 0, 0)
+        switch_to(split_bb)
 
     // A switch reads its operand after the condition's temporaries drop.
     // Copy a projected flag first when the frame owns its backing record.
@@ -1845,6 +1863,7 @@ impl MirBuilder:
             if not on_error and ast.kind(stmt) == NodeKind.NK_ERRDEFER:
                 i -= 1
                 continue
+            finish_session_cleanup_region()
             let ran: List[i32] = []
             while defer_nodes.len() > i:
                 ran.push(defer_nodes.remove(defer_nodes.len() - 1))

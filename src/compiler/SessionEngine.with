@@ -1054,34 +1054,19 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
         li = li + 1
 
     // 3. Cross-cell moved / view-ended provenance check (OWN-001, OWN-004, SES-006, GATE-B-1, GATE-B-2)
-    for s in &eng.slots:
-        if not s.active: continue
-        if s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_VIEW_ENDED: continue
-        // Check if any statement reads this slot (ignoring fresh LHS rebind `let s = ...` unless RHS reads s)
-        var sti: isize = 0
-        for st_raw in &parsed.stmts:
-            let st = st_raw.trim()
-            var check_text = st
-            if st.starts_with("let " ++ s.name) or st.starts_with("var " ++ s.name):
-                let eq = st.find("=")
-                check_text = if eq > 0: st.slice(eq + 1, st.len()) else: ""
-            if sess_code_contains_ident(check_text, s.name):
-                let msg = if s.state == SESS_SLOT_VIEW_ENDED:
-                    f"cell [{exec_cnt}], line {parsed.stmt_lines[sti]}: view '{s.name}' ended with cell [{s.origin_exec_count}]"
-                else:
-                    f"cell [{exec_cnt}], line {parsed.stmt_lines[sti]}: value '{s.name}' moved in cell [{s.moved_exec_count}], line {s.moved_line}"
-                eng.submissions.push(SessionSubmission {
-                    submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-                    published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
-                    error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-                })
-                let res = SessionSubmitResult {
-                    ok: false, submission_id: sub_id, exec_count: exec_cnt,
-                    published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                    error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
-                }
-                return (eng, res)
-            sti = sti + 1
+    let provenance = sess_unavailable_use(eng, parsed, source, exec_cnt)
+    if provenance.len() > 0:
+        eng.submissions.push(SessionSubmission {
+            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
+            error_message: with_str_clone_ref(provenance), unit_id: 0, stale_callers: [],
+        })
+        let res = SessionSubmitResult {
+            ok: false, submission_id: sub_id, exec_count: exec_cnt,
+            published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
+            error_message: provenance, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "",
+        }
+        return (eng, res)
 
     let (facts, issue) = sess_resolve_bindings(eng, parsed)
     if issue.len() > 0:
@@ -3085,6 +3070,52 @@ fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: 
         locals.push(FrameLocal { offset: probe.len() + 4, slot: old.slot_id, spelling: old.type_str ++ "", copy: old.is_copy })
         probe = probe ++ f"    {mode} {old.name}: {old.type_str} = unsafe {{ *(__with_sess_slot_addr({old.slot_id}) as *const {old.type_str}) }}\n"
     probe
+
+// A departed binding supplies provenance only for an unresolved use. The
+// lexical prefilter avoids an extra probe when no such name occurs. Sema
+// decides which uses refer to new declarations and which are field names.
+fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: &str, count: i64) -> str:
+    var needed = false
+    for s in &eng.slots:
+        if not s.active or (s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_VIEW_ENDED): continue
+        if source.contains(s.name):
+            needed = true
+            break
+    if not needed or parsed.stmts.len() == 0: return ""
+    var locals = List[FrameLocal].new()
+    var probe = sess_probe_frame(eng, parsed, locals)
+    let split = probe.len32()
+    let offsets = List[isize].new()
+    for statement in &parsed.stmts:
+        offsets.push(probe.len() + 4)
+        probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
+    var comp = Compilation.init()
+    comp.configure(eng.opt_level, false, false, true)
+    comp.set_debug_info(false)
+    comp.zcu.record_local_uses = true
+    comp.zcu.session_prior_end = split
+    for local in &locals: comp.zcu.session_storage_sites.push(local.offset as i32)
+    let path = eng.work_dir ++ "/provenance"
+    if session_stdio_capture_begin(path ++ ".out", path ++ ".err") != 0:
+        return "cannot capture provenance diagnostics"
+    let _ast = comp.compile_entry_source_text(path ++ ".with", probe)
+    if session_stdio_capture_end() != 0: return "cannot restore provenance diagnostic streams"
+    let sema = comp.zcu.take_last_sema()
+    for use_id in &sema.unresolved_local_uses:
+        let node = use_id as NodeId
+        let pos = sema.ast.get_start(node) as isize
+        if pos < offsets[0]: continue
+        let name = sema.pool_resolve(sema.ast.get_data0(node))
+        for s in &eng.slots:
+            if not s.active or s.name != name: continue
+            var i = offsets.len() - 1
+            while i > 0 and offsets[i] > pos: i -= 1
+            let ln = parsed.stmt_lines[i] + sess_line_of_offset(probe.slice(offsets[i], pos), pos - offsets[i]) - 1
+            if s.state == SESS_SLOT_VIEW_ENDED:
+                return f"cell [{count}], line {ln}: view '{s.name}' ended with cell [{s.origin_exec_count}]"
+            if s.state == SESS_SLOT_MOVED:
+                return f"cell [{count}], line {ln}: value '{s.name}' moved in cell [{s.moved_exec_count}], line {s.moved_line}"
+    ""
 
 // Ask Sema about real local places. Only the binding initializers for the
 // preceding frame are synthetic. This probe is never executed. A move is

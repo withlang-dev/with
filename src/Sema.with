@@ -2506,6 +2506,7 @@ type Sema {
     session_storage_sites: List[i32],
     local_use_decl: HashMap[i32, i32, Minted],
     local_use_move: HashMap[i32, i32, Minted],
+    unresolved_local_uses: List[i32],
     typed_binding_muts: HashMap[i32, i32, Minted],
     ephemeral_task_binding_nodes: HashMap[i32, i32, Minted],
     // Whole-var assignment target being re-checked: a moved binding is a
@@ -4927,6 +4928,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_storage_sites: [],
         local_use_decl: sema_new_map_i32_i32(),
         local_use_move: sema_new_map_i32_i32(),
+        unresolved_local_uses: [],
         typed_binding_muts,
         ephemeral_task_binding_nodes,
         assign_target_revive_sym: 0,
@@ -10012,7 +10014,11 @@ impl Sema:
                 if record_local_uses and move_site_node > 0:
                     let site = move_site_node as NodeId
                     let use_id = if ast.kind(site) == NodeKind.NK_MOVE_ARG: ast.get_data0(site) else: move_site_node
-                    local_use_move.insert(use_id, move_site_node)
+                    // check_expr records the explicit wrapper first.
+                    // The argument consumption walk then visits its inner
+                    // identifier. Preserve the full source range to replace.
+                    if use_id != move_site_node or not local_use_move.contains(use_id):
+                        local_use_move.insert(use_id, move_site_node)
                 check_live_views_for_origin(sym, move_site_node)
                 clear_moved_fields_for_binding(sym)
                 if opt.unwrap() < local_scope_base():

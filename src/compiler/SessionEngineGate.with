@@ -281,6 +281,58 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1: old owner was not dropped exactly once: {g_orc_cell_trace} {replaced.1.error_message}")
 
+    // A consuming argument transfers the previous generation before
+    // the callee can panic. Neither path may drop it twice or revive it.
+    for cell in ["type Item { v: i64 }\nimpl Drop for Item:\n    move fn drop():\n        print(v)\nlet former = Item { v: 41 }", "fn next_item(old: Item) -> Item:\n    Item { v: old.v + 1 }\nlet former = next_item(move former)", "assert(former.v == 42)"]:
+        let transfer = session_engine_submit(eng, cell, true)
+        eng = transfer.0
+        let expected = if cell.starts_with("fn "): "41" else: ""
+        if not transfer.1.ok or transfer.1.output.trim() != expected:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-5 (-O{opt_level}) consuming argument at {cell}: {transfer.1.error_message}, drops={transfer.1.output}")
+    let failed_move = session_engine_submit(eng, "fn fail_item(old: Item) -> Item:\n    let values = [1]\n    Item { v: values[old.v] }\nlet former = fail_item(move former)", true)
+    eng = failed_move.0
+    let after_failure = session_engine_submit(eng, "print(former.v)", true)
+    eng = after_failure.0
+    if failed_move.1.ok or failed_move.1.error_kind != SESS_ERR_PANIC or not failed_move.1.caught_unwind or failed_move.1.output.trim() != "42" or after_failure.1.ok or after_failure.1.error_kind != SESS_ERR_OWNERSHIP or not after_failure.1.error_message.contains("moved in cell"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) failed move: {failed_move.1.error_message}, drops={failed_move.1.output}, after={after_failure.1.error_message}")
+    let fields = session_engine_submit(eng, "type Other { former: i64 }\nlet other = Other { former: 50 }\nassert(other.former == 50)\nprint(\"former\")", true)
+    eng = fields.0
+    if not fields.1.ok or fields.1.output.trim() != "former":
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) field or string mistaken for a moved use: {fields.1.error_message}")
+    let before = session_engine_submit(eng, "print(other.former)\nprint(former.v)\nlet former = 50", true)
+    eng = before.0
+    if before.1.ok or before.1.error_kind != SESS_ERR_OWNERSHIP or before.1.output.len() > 0 or not before.1.error_message.contains("line 2: value 'former' moved in cell"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) pre-binding read lost provenance: {before.1.error_message}")
+    let restarted = session_engine_submit(eng, "let former = 50\nassert(former == 50)", true)
+    eng = restarted.0
+    if not restarted.1.ok or restarted.1.output.trim().len() != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) stale drop after rebind: {restarted.1.error_message}, {restarted.1.output}")
+
+    // A bounds check is an exceptional edge even when no source call
+    // appears before the result, a local binding or a later argument.
+    let edges = [
+        ("fn by_let(old: Item) -> i64:\n    let entries = [42]\n    let next = Item { v: entries[old.v] }\n    next.v\nby_let(Item { v: 7 })", "7"),
+        ("fn take_items(lhs: Item, rhs: Item) -> i64:\n    lhs.v + rhs.v\nfn by_arg(old: Item) -> i64:\n    let entries = [42]\n    take_items(Item { v: 8 }, Item { v: entries[old.v] })\nby_arg(Item { v: 7 })", "8\n7"),
+        ("fn by_scalar(i: i64) -> i64:\n    let entries = [42]\n    defer: print(\"cleanup\")\n    entries[i]\nby_scalar(7)", "cleanup"),
+        ("fn by_inner(old: Item) -> i64:\n    let entries = [42]\n    defer: print(\"cleanup\")\n    let next = Item { v: entries[old.v] }\n    next.v\nby_inner(Item { v: 7 })", "cleanup\n7"),
+    ]
+    for (cell, expected) in &edges:
+        let edge = session_engine_submit(eng, cell, true)
+        eng = edge.0
+        if edge.1.ok or edge.1.error_kind != SESS_ERR_PANIC or not edge.1.caught_unwind or edge.1.output.replace("\r\n", "\n").trim() != expected or eng.state != SESSION_STATE_READY:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-5 (-O{opt_level}) cleanup at {cell}: {edge.1.error_message}, got {edge.1.output}, expected {expected}")
+    let success = session_engine_submit(eng, "by_let(Item { v: 0 })", true)
+    eng = success.0
+    if not success.1.ok or success.1.exec_result != "42" or success.1.output.replace("\r\n", "\n").trim() != "42\n0":
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) successful construction: {success.1.error_message}, got {success.1.output} and {success.1.exec_result}")
+
     // ── GATE-B-2: Cell-lexical views end at submission boundary ──────────────
     let rb2_a = session_engine_submit(eng, "let view_x: &i64 = &x", true)
     eng = rb2_a.0

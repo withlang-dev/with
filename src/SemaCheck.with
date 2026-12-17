@@ -15142,6 +15142,8 @@ impl Sema:
 
         // Unknown identifier — an import-gated std name gets its exact use
         // line (D29 #750); otherwise suggest close matches.
+        if record_local_uses and local_file_id as i32 == 0 and ast.kind(node as NodeId) == NodeKind.NK_IDENT:
+            unresolved_local_uses.push(node)
         let ident_gate_note = std_gated_import_note(sym)
         if ident_gate_note.len() > 0:
             emit_error("'" ++ target_name ++ "' requires an explicit import (§18.1)" ++ ident_gate_note, node)
