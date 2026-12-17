@@ -1,6 +1,7 @@
 use MirCore
 use SemaTypes
 use InternPool
+use Ast
 
 // Construct malformed MIR directly: testing only corrected source lowering
 // would leave the validator's original false-green result untested.
@@ -29,6 +30,62 @@ fn verdict(reachable: bool, initialized: bool, terminator: bool) -> str:
         body.push_stmt(cleanup, StmtKind.Drop, place, 0, 0)
         body.set_terminator(cleanup, TermKind.TK_RETURN, 0, 0, 0, 0, 0)
     validate_ownership_body(mir_mod, body)
+
+// An unwinding call never initializes its result. A poll or checked
+// calculation may also leave before a later store in the same block.
+fn unwind_drop_verdict(site: i32, initialized: bool, indirect: bool) -> str:
+    let module = MirModule.init()
+    var body = MirBody.init_for_fn(1)
+    let owner = body.new_temp(1)
+    let place = body.new_place(owner)
+    let entry = body.new_block()
+    let evaluate = body.new_block()
+    let normal = body.new_block()
+    let pad = body.new_block()
+    let cleanup = if indirect: body.new_block() else: pad
+    let constant = body.new_const(ConstKind.CK_INT, 4, 0, 0, 1)
+    let operand = body.new_operand(OperandKind.OK_CONSTANT, constant)
+    let value = body.new_rvalue(RvalueKind.RK_USE, operand, 0, 0)
+    body.push_stmt(entry, StmtKind.StorageLive, owner, 0, 0)
+    if initialized: body.push_stmt(entry, StmtKind.Assign, place, value, 0)
+    body.set_terminator(entry, TermKind.TK_GOTO, evaluate, 0, 0, 0, 0)
+    if site == 0:
+        body.set_bb_checkpoint_safe(evaluate, 1)
+        body.push_stmt(evaluate, StmtKind.Assign, place, value, 0)
+    else if site == 1:
+        let result = body.new_place(body.new_temp(1))
+        let checked = body.new_rvalue(RvalueKind.RK_BIN_OP, BinaryOp.OP_DIV, operand, operand)
+        body.push_stmt(evaluate, StmtKind.Assign, result, checked, 0)
+        body.push_stmt(evaluate, StmtKind.Assign, place, value, 0)
+    else if site == 3:
+        let base = body.new_place(body.new_temp(1))
+        let index = body.new_temp(1)
+        let element = body.new_index_place(base, index, 1)
+        body.push_stmt(evaluate, StmtKind.Assign, element, value, 0)
+        body.push_stmt(evaluate, StmtKind.Assign, place, value, 0)
+    if site == 2:
+        let callee = body.new_const(ConstKind.CK_FN, 0, 2, 0, 1)
+        let called = body.new_operand(OperandKind.OK_CONSTANT, callee)
+        let args = body.new_call_args([])
+        body.set_terminator(evaluate, TermKind.TK_CALL, called, args, place, normal, 0)
+    else:
+        body.set_terminator(evaluate, TermKind.TK_GOTO, normal, 0, 0, 0, 0)
+    body.set_bb_unwind_target(evaluate, pad)
+    body.set_bb_cleanup_state(evaluate, pad)
+    body.bb_is_cleanup[pad] = 1
+    body.bb_is_cleanup[cleanup] = 1
+    if indirect: body.set_terminator(pad, TermKind.TK_GOTO, cleanup, 0, 0, 0, 0)
+    body.push_stmt(normal, StmtKind.Drop, place, 0, 0)
+    body.set_terminator(normal, TermKind.TK_RETURN, 0, 0, 0, 0, 0)
+    body.push_stmt(cleanup, StmtKind.Drop, place, 0, 0)
+    body.set_terminator(cleanup, TermKind.TK_RESUME, 0, 0, 0, 0, 0)
+    validate_ownership_body(module, body)
+
+pub fn mir_test_unwind_drop():
+    for site in [0i32, 1i32, 2i32, 3i32]:
+        for indirect in [false, true]:
+            assert(unwind_drop_verdict(site, false, indirect).contains("never initialized it"))
+            assert(unwind_drop_verdict(site, true, indirect) == "")
 
 fn parameter_verdict(dead: bool) -> str:
     let mir_mod = MirModule.init()
