@@ -1368,6 +1368,12 @@ extern fn LLVMGetIntrinsicID(fn_val: *mut u8) -> u32
 extern fn LLVMGetTypeContext(ty: *mut u8) -> *mut u8
 extern fn LLVMGetInstructionParent(inst: *mut u8) -> *mut u8
 extern fn LLVMSearchForAddressOfSymbol(sym_name: *const u8) -> *mut u8
+extern fn LLVMLoadLibraryPermanently(filename: *const u8) -> i32
+
+// The transport starts before LLJIT opens the executable. This initializes
+// LLVM's lookup handle only. No search generator is installed in the JIT.
+fn wl_open_process_symbols() -> bool:
+    unsafe { LLVMLoadLibraryPermanently(null) == 0 }
 
 fn wl_search_symbol(name: &str) -> u64:
     let cs = to_cstr(name)

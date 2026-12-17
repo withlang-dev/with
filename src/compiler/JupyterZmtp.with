@@ -603,8 +603,22 @@ type JZmtpRouter {
     next_auto_id: i32,
 }
 
+// JUP-002 applies to the socket itself, including probes and ephemeral ports.
+// The pinned seed predates this runtime entry. Never bind INADDR_ANY.
+fn jzmtp_listen_loopback(port: i32) -> i32:
+    if not wl_open_process_symbols():
+        with_eprint("Jupyter could not open the executable to resolve the loopback listener")
+        return -1
+    let addr = wl_search_symbol("with_net_tcp_listen_loopback")
+    if addr == 0:
+        with_eprint("Jupyter requires a runtime with with_net_tcp_listen_loopback. Use a stage2 or release compiler.")
+        return -1
+    unsafe:
+        let listen: extern "C" fn(i32, i32) -> i32 = *(&addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+        return listen(port, 128)
+
 fn JZmtpRouter.bind(port: i32, limits: JZmtpLimits) -> (JZmtpRouter, str):
-    let lfd = tcp_listen(port)
+    let lfd = jzmtp_listen_loopback(port)
     if lfd < 0:
         return (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, f"bind ROUTER port {port} failed")
     let actual = sock_port(lfd)
@@ -743,7 +757,7 @@ type JZmtpXpub {
 }
 
 fn JZmtpXpub.bind(port: i32, limits: JZmtpLimits) -> (JZmtpXpub, str):
-    let lfd = tcp_listen(port)
+    let lfd = jzmtp_listen_loopback(port)
     if lfd < 0:
         return (JZmtpXpub { listen_fd: -1, port: 0, limits, peers: [] }, f"bind XPUB port {port} failed")
     let actual = sock_port(lfd)

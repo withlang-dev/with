@@ -162,7 +162,7 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
         print("  note: run `with kernel install` to install the With kernelspec")
 
     // 1. Transport bind capability (loopback ephemeral port)
-    let probe_fd = tcp_listen(0)
+    let probe_fd = jzmtp_listen_loopback(0)
     if probe_fd < 0:
         with_eprint("  transport_bind: FAIL (unable to bind loopback TCP socket)")
         return 1
