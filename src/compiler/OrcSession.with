@@ -355,12 +355,12 @@ fn orc_define_absolute_symbols(lljit: i64, jd: i64, names: &List[str], addrs: &L
 
 // ── OrcSession lifecycle ────────────────────────────────────────
 
-fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str):
+fn orc_session_empty(opt_level: i32, jit_bytes_limit: i64) -> OrcSession:
     let limit = if jit_bytes_limit > 0: jit_bytes_limit else: ORC_DEFAULT_JIT_BYTES_LIMIT
     let target_name = target_spec_resolved_name()
     let provider = orc_provider_for_target(target_name)
     let eh_conv = orc_eh_convention_for_target(target_name)
-    var empty = OrcSession {
+    OrcSession {
         lljit: 0,
         es: 0,
         triple: "",
@@ -381,6 +381,10 @@ fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str)
         approved_names: [],
         approved_addrs: [],
     }
+
+fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str):
+    var empty = orc_session_empty(opt_level, jit_bytes_limit)
+    let provider = empty.provider ++ ""
     if provider.len() == 0:
         return (empty, "unsupported ORC target: " ++ empty.target_name)
     wl_init_native_target()

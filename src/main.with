@@ -1193,6 +1193,9 @@ fn run_cli(full_argc: i32) -> i32:
         return (not jupyter_protocol_gate_cli_main()) as i32
     if cli_command(argc) == "__jupyter-gate-d1":
         return (not jupyter_gate_d1_cli_main()) as i32
+    if cli_command(argc) == "__jupyter-kernel-probe":
+        if argc != 2: return 2
+        return jup_cli_kernel_probe()
     if cli_command(argc) == "kernel":
         return jupyter_kernel_cli_main(argc)
     if cli_command(argc) == "notebook":

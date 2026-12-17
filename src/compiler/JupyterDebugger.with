@@ -102,8 +102,8 @@ fn jup_dbg_hash_str(s: &str) -> str:
     sha256_hex(&raw const digest[0] as *const u8)
 
 fn jupyter_dbg_new(session_id: i64, max_events: i64) -> JupyterDebugger:
-    let mdir = runtime_temp_dir().replace("\\", "/") ++ f"/with_jup_dbg_{session_id}"
-    let _mk = runtime_mkdir_p(mdir)
+    let requested = runtime_temp_dir().replace("\\", "/") ++ f"/with_jup_dbg_{session_id}"
+    let mdir = if session_id > 0 and runtime_mkdir_p(requested) == 0: requested ++ "" else: ""
     JupyterDebugger {
         branch_result: "",
         mirror_dir: mdir,
@@ -126,6 +126,7 @@ fn jupyter_dbg_new(session_id: i64, max_events: i64) -> JupyterDebugger:
     }
 
 fn jupyter_dbg_close(mut dbg: JupyterDebugger):
+    if dbg.mirror_dir.len() == 0: return
     let _rm = runtime_remove_tree(dbg.mirror_dir)
     dbg.is_started = false
     dbg.is_paused = false

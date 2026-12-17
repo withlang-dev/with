@@ -8,6 +8,7 @@ use compiler.JupyterSemantic.*
 use compiler.JupyterDebugger.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
+use compiler.Runtime.runtime_temp_dir
 use std.collections
 use rt.rt_core
 
@@ -42,26 +43,25 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
     var (stdin, e3) = if e2.len() == 0: JZmtpRouter.bind(cfg.stdin_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e2)
     var (control, e4) = if e3.len() == 0: JZmtpRouter.bind(cfg.control_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e3)
     var (hb, e5) = if e4.len() == 0: JZmtpRouter.bind(cfg.hb_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e4)
-    let (eng, e6) = session_engine_create(self_exe, project_root, opt_level)
-    if e5.len() > 0 or e6.len() > 0:
+    var (eng, e6) = if e5.len() == 0: session_engine_create(self_exe, project_root, opt_level) else: (session_engine_closed(opt_level), e5 ++ "")
+    let dbg_state = jupyter_dbg_new(eng.session_id, 100000)
+    if e6.len() > 0 or dbg_state.mirror_dir.len() == 0:
         shell.close()
         iopub.close()
         stdin.close()
         control.close()
         hb.close()
-        let err = if e5.len() > 0: e5 else: e6
-        var dead_eng = eng
-        let _d = session_engine_dispose(dead_eng)
-        let dummy_eng = session_engine_create(self_exe, project_root, opt_level)
+        let err = if e6.len() > 0: e6 else: "cannot create debugger source directory under " ++ runtime_temp_dir()
+        let close_err = session_engine_dispose(eng)
         let k = JupyterKernel {
             cfg, limits, jlim: jupyter_default_limits(), session_uuid: "", msg_seq: 0, running: false, poisoned: false, restart_requested: false,
-            shell, iopub, stdin, control, hb, engine: dummy_eng.0,
-            dbg: jupyter_dbg_new(0, 100000), debugger_enabled: false,
+            shell, iopub, stdin, control, hb, engine: session_engine_closed(opt_level),
+            dbg: dbg_state, debugger_enabled: false,
             stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
             active_stdin_identity: [], stdin_expected: false,
             rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
         }
-        return (false, k, err)
+        return (false, k, err ++ close_err)
 
     var resolved_cfg = cfg
     resolved_cfg.shell_port = shell.port
@@ -71,7 +71,6 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
     resolved_cfg.hb_port = hb.port
 
     let suuid = f"with-sess-{eng.session_id}"
-    let dbg_state = jupyter_dbg_new(eng.session_id, 100000)
     var k = JupyterKernel {
         cfg: resolved_cfg, limits, jlim: jupyter_default_limits(), session_uuid: suuid, msg_seq: 1,
         running: true, poisoned: false, restart_requested: false,

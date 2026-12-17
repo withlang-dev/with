@@ -597,6 +597,16 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
 
 var g_sess_engine_seq: i64 = 0
 
+fn session_engine_closed(opt: i32) -> SessionEngine:
+    SessionEngine {
+        session_id: 0, self_exe: "", project_root: "", work_dir: "",
+        opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
+        next_submission_id: 1, execution_count: 0,
+        next_fn_id: 1, next_type_id: 1,
+        orc: orc_session_empty(opt, ORC_DEFAULT_JIT_BYTES_LIMIT), exec_ctx: session_exec_context_new(0, 1, 1),
+        slots: [], functions: [], types: [], imports: [], submissions: [], pinned_callbacks: [], slot_pins: [],
+    }
+
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> (SessionEngine, str):
     let opt = if opt_level >= 2: 2 else: 1 // DEC-13: never -O0
     g_sess_engine_seq = g_sess_engine_seq + 1
@@ -605,22 +615,16 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
     let created = orc_session_create(opt, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var orc = created.0
     if created.1.len() > 0:
-        let empty = SessionEngine {
-            session_id: 0, self_exe: "", project_root: "", work_dir: "",
-            opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
-            next_submission_id: 1, execution_count: 0,
-            next_fn_id: 1, next_type_id: 1,
-            orc, exec_ctx: session_exec_context_new(0, 1, 1),
-            slots: [], functions: [], types: [], imports: [], submissions: [], pinned_callbacks: [], slot_pins: [],
-        }
-        return (empty, created.1)
+        return (session_engine_closed(opt), created.1)
     orc = session_register_approved_rt_symbols(orc)
     let sid = (runtime_getpid() as i64) * 1000 + g_sess_engine_seq
     let wdir = if project_root.len() > 0 and runtime_file_exists(project_root ++ "/with.toml") != 0:
         project_root ++ f"/.with/sess_{sid}_O{opt}"
     else:
         runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
-    let _mk = runtime_mkdir_p(wdir)
+    if runtime_mkdir_p(wdir) != 0:
+        let close_err = orc_session_dispose(orc)
+        return (session_engine_closed(opt), "cannot create session work directory " ++ wdir ++ " " ++ close_err)
     let eng = SessionEngine {
         session_id: sid,
         self_exe: with_str_clone_ref(self_exe),
@@ -949,6 +953,7 @@ fn session_engine_reset(mut eng: SessionEngine) -> SessionEngine:
     eng
 
 fn session_engine_dispose(mut eng: SessionEngine) -> str:
+    if eng.state == SESSION_STATE_CLOSED: return ""
     eng = session_engine_reset(eng)
     eng.state = SESSION_STATE_CLOSED
     let derr = orc_session_dispose(eng.orc)

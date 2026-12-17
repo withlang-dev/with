@@ -80,6 +80,34 @@ fn jupyter_watch_gate_f(guard_ms: i32) -> i32:
         with_usleep(100000)
     1
 
+// Reserve Control, so Shell, IOPub and stdin bind before startup fails.
+// A failed constructor must not open another session for its error result.
+fn jup_gate_partial_bind(exe: &str) -> bool:
+    let limits = jzmtp_default_limits()
+    var (occupied, error) = JZmtpRouter.bind(0, limits)
+    if error.len() > 0: return false
+    let config = JupyterConnectionConfig {
+        transport: "tcp", ip: "127.0.0.1", shell_port: 0, iopub_port: 0,
+        stdin_port: 0, control_port: occupied.port, hb_port: 0,
+        signature_scheme: "hmac-sha256", key: "test", empty_key_warning: false,
+    }
+    let before = jup_soak_descriptors()
+    var (ok, failed, issue) = jupyter_kernel_start(config, exe, "", 1, limits)
+    let after = jup_soak_descriptors()
+    occupied.close()
+    if ok:
+        let _closed = jupyter_kernel_close(failed)
+        return false
+    if not issue.contains("bind ROUTER") or before < 0 or after != before: return false
+    if failed.engine.state != SESSION_STATE_CLOSED or failed.engine.orc.lljit != 0 or failed.engine.work_dir.len() != 0 or failed.dbg.mirror_dir.len() != 0: return false
+    if failed.running or failed.shell.listen_fd >= 0 or failed.iopub.listen_fd >= 0 or failed.stdin.listen_fd >= 0 or failed.control.listen_fd >= 0 or failed.hb.listen_fd >= 0: return false
+    var (started, recovered, problem) = jupyter_kernel_start(config, exe, "", 1, limits)
+    if not started or problem.len() > 0: return false
+    let work = recovered.engine.work_dir ++ ""
+    let mirrors = recovered.dbg.mirror_dir ++ ""
+    let closed = jupyter_kernel_close(recovered)
+    closed.len() == 0 and runtime_is_dir(work) == 0 and runtime_is_dir(mirrors) == 0
+
 fn jupyter_gate_f_cli_main() -> bool:
     let progress = runtime_getenv("WITH_JUPYTER_SOAK_PROGRESS")
     runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", "")
@@ -96,6 +124,12 @@ fn jupyter_gate_f_cli_main() -> bool:
     // Usage errors MUST exit 2 (OPS-001)
     if jup_cli_cmd_install(["--prefix", prefix_dir, "--sys-prefix"]) != 2:
         with_eprint("FAIL GATE-F-1: --prefix + --sys-prefix did not exit 2")
+        return false
+    if jup_cli_cmd_install(["--check", "--check", "--prefix", prefix_dir]) != 2 or jup_cli_cmd_install(["--check", "--sys-prefix", "--sys-prefix"]) != 2 or jup_cli_cmd_install(["--check", "--prefix", prefix_dir, "--prefix", prefix_dir]) != 2 or jup_cli_cmd_install(["--check", "--prefix", ""]) != 2:
+        with_eprint("FAIL GATE-F-1: repeated or empty installation options did not exit 2")
+        return false
+    if jup_cli_cmd_serve(["-f", sibling_json, "--connection-file", sibling_json]) != 2 or jup_cli_cmd_serve(["-f", "--limit", "tasks=1"]) != 2:
+        with_eprint("FAIL GATE-F-1: repeated or missing launch path did not exit 2")
         return false
     if jup_cli_cmd_serve(["--limit", "tasks=10", "--limit", "tasks=20", "-f", scratch ++ "/nope.json"]) != 2:
         with_eprint("FAIL GATE-F-1: duplicate --limit did not exit 2")
@@ -128,8 +162,38 @@ fn jupyter_gate_f_cli_main() -> bool:
     if jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 0:
         with_eprint("FAIL GATE-F-1: `with kernel install --check --prefix` failed")
         return false
+    let spec = installed_dir ++ "/kernel.json"
+    if runtime_read_file(spec) != kjson_text: return false
+    let noise = "{\"language\":\"with\",\"display_name\":\"With\",\"interrupt_mode\":\"message\",\"metadata\":{\"noise\":[\"kernel\",\"{connection_file}\"]},"
+    let exe = jup_json_quote(self_exe.replace("\\", "/"))
+    let valid = "[" ++ exe ++ ",\"kernel\",\"-f\",\"{connection_file}\"]"
+    for argv in ["[]", "{}", "[0]", "[\"with\",\"kernel\",\"-f\",\"{connection_file}\"]", "[" ++ jup_json_quote(sibling_json) ++ ",\"kernel\",\"-f\",\"{connection_file}\"]", "[" ++ exe ++ ",\"kernel\",\"-f\",\"wrong\"]", "[" ++ exe ++ ",\"kernel\",\"-f\",\"{connection_file}\",\"-f\",\"other\"]", valid ++ ",\"argv\":[]"]:
+        let bad = noise ++ "\"argv\":" ++ argv ++ "}"
+        if runtime_write_file(spec, bad) != 0: return false
+        if jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 1 or runtime_read_file(spec) != bad:
+            with_eprint("FAIL GATE-F-1: --check accepted or rewrote invalid argv " ++ argv)
+            return false
+    let limited = noise ++ "\"argv\":[" ++ exe ++ ",\"kernel\",\"-f\",\"{connection_file}\",\"--limit\",\"tasks=10\"]}"
+    if runtime_write_file(spec, limited) != 0 or jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 0 or runtime_read_file(spec) != limited: return false
+    if runtime_write_file(spec, kjson_text) != 0: return false
 
     // `with kernel status` runs live authenticated localhost handshake probe and exits 0
+    // A handshake can succeed even when the first actual cell cannot
+    // materialize. Put a regular file in the work directory's path.
+    let temp_name = if runtime_sysinfo_os() == "Windows": "TMP" else: "TMPDIR"
+    let previous_temp = runtime_getenv(temp_name) ++ ""
+    if runtime_setenv(temp_name, sibling_json) != 0: return false
+    let failed_status = jup_cli_cmd_status([])
+    let failed_probe = jup_cli_kernel_probe()
+    if runtime_setenv(temp_name, previous_temp) != 0: return false
+    if failed_status != 1 or failed_probe != 1 or runtime_read_file(sibling_json) != "{\"display_name\":\"Other\",\"language\":\"other\"}\n":
+        with_eprint("FAIL GATE-F-1: status accepted an unusable work directory or modified the blocking file")
+        return false
+
+    // Recovery requires a fresh handshake, compilation and unwind.
+    if not jup_gate_partial_bind(self_exe):
+        with_eprint("FAIL GATE-F-1: partial listener startup leaked resources or prevented recovery")
+        return false
     if jup_cli_cmd_status([]) != 0:
         with_eprint("FAIL GATE-F-1: `with kernel status` probe failed")
         return false
