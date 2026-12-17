@@ -16918,7 +16918,58 @@ impl Codegen:
             wl_build_br(builder, mir_bb_values[next_bb])
         true
 
-    fn generate_async_trampoline(fn_sym: i32, callee: i64, call_ft: i64, args_struct_ty: i64, arg_types: &List[i64]) -> i64:
+    // Native unwinding cannot cross a scheduler context switch. Install a
+    // handler on each new stack, outside the trampoline and its MIR cleanup.
+    mut fn session_fiber_entry(tramp: i64, ft: i64) -> i64:
+        if not session_entry: return tramp
+        let saved = mir_eh_enter_function()
+        let ctx = context
+        let ptr_ty = wl_ptr_type(ctx)
+        let word = wl_i64_type(ctx)
+        let b = wl_builder_create(ctx)
+        let root = wl_add_function(llmod, "__with_fiber_root", ft)
+        wl_set_linkage(root, wl_internal_linkage())
+        let pers = mir_eh_personality_fn()
+        wl_set_personality_fn(root, pers)
+        let entry = wl_append_bb(ctx, root, "entry")
+        let normal = wl_append_bb(ctx, root, "normal")
+        let handler = wl_append_bb(ctx, root, "handler")
+        wl_position_at_end(b, entry)
+        var args: [2]i64 = [wl_get_param(root, 0), wl_get_param(root, 1)]
+        wl_build_invoke(b, ft, tramp, (&raw mut args) as i64, 2, normal, handler)
+        wl_position_at_end(b, normal)
+        wl_build_ret_void(b)
+        wl_position_at_end(b, handler)
+        var exn = wl_const_int(word, 0, 0)
+        if target_spec_os() == "Windows":
+            let pad_bb = wl_append_bb(ctx, root, "pad")
+            let caught = wl_append_bb(ctx, root, "caught")
+            let cs = wl_build_catch_switch(b, wl_const_null(wl_token_type(ctx)), 0, 1)
+            wl_add_handler(cs, pad_bb)
+            wl_position_at_end(b, pad_bb)
+            var filter: [1]i64 = [wl_const_null(ptr_ty)]
+            let pad = wl_build_catch_pad(b, cs, (&raw mut filter) as i64, 1)
+            wl_build_catch_ret(b, pad, caught)
+            wl_position_at_end(b, caught)
+        else:
+            var fields: [2]i64 = [ptr_ty, wl_i32_type(ctx)]
+            let lp_ty = wl_struct_type(ctx, (&raw mut fields) as i64, 2, 0)
+            let lp = wl_build_landing_pad(b, lp_ty, pers, 1)
+            wl_add_clause(lp, wl_const_null(ptr_ty))
+            exn = wl_build_ptr_to_int(b, wl_extract_value(b, lp, 0), word)
+        var param: [1]i64 = [word]
+        let finish_ty = wl_function_type(wl_void_type(ctx), (&raw mut param) as i64, 1, 0)
+        var finish = wl_get_named_function(llmod, "__with_session_fiber_caught")
+        if finish == 0: finish = wl_add_function(llmod, "__with_session_fiber_caught", finish_ty)
+        var caught_args: [1]i64 = [exn]
+        wl_build_call(b, finish_ty, finish, (&raw mut caught_args) as i64, 1)
+        wl_build_unreachable(b)
+        wl_builder_dispose(b)
+        mir_eh_leave_function(saved)
+        root
+
+    mut fn generate_async_trampoline(fn_sym: i32, callee: i64, call_ft: i64, args_struct_ty: i64, arg_types: &List[i64]) -> i64:
+        let saved_eh = mir_eh_enter_function()
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let void_ty = wl_void_type(ctx)
@@ -16997,7 +17048,8 @@ impl Codegen:
         if saved_bb != 0:
             wl_position_at_end(builder, saved_bb)
 
-        tramp_fn
+        mir_eh_leave_function(saved_eh)
+        session_fiber_entry(tramp_fn, tramp_ft)
 
     // ── Async block codegen ──────────────────────────────────────────
 
@@ -17217,7 +17269,7 @@ impl Codegen:
             spawn_fn = wl_add_function(llmod, "with_fiber_spawn", sft)
         let spawn_ft = wl_global_get_value_type(spawn_fn)
         let spawn_args: List[i64] = []
-        spawn_args.push(tramp_fn)
+        spawn_args.push(session_fiber_entry(tramp_fn, tramp_ft))
         spawn_args.push(env_ptr)
         spawn_args.push(result_buf)
         spawn_args.push(wl_const_int(i32_ty, result_size, 0))

@@ -1585,7 +1585,7 @@ impl Compilation:
         let active_pool = prepared_pool
         let opt_level = config.opt_level
         let nounwind_exports = collect_proved_nounwind_exports()
-        let backend_rc = zcu.compile_to_object_backend(active_pool, opt_level, obj_path, config.debug_info, config.release, not orc_guest, orc_guest)
+        let backend_rc = zcu.compile_to_object_backend(active_pool, opt_level, obj_path, config.debug_info, config.release, not orc_guest, orc_guest, session_entry)
         if backend_rc != 0:
             compilation_remove_file_best_effort(obj_path)
             return ""

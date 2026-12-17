@@ -389,6 +389,7 @@ type Codegen ephemeral {
     current_decl_source_file: str,
     module_object_mode: i32,
     orc_guest: bool,
+    session_entry: bool,
     // D38: module link-name prefixes provided by embedded .wo bundles. A
     // function from such a module is declared under its module link name,
     // never defined, in this unit (wo_bundles.md "Declarations only").
@@ -1249,6 +1250,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         current_decl_source_file: "<unknown>",
         module_object_mode: 0,
         orc_guest: false,
+        session_entry: false,
         bundle_prefixes: embedded_bundle_prefixes(),
         bundle_corpus: "",
         bundle_unlowered_globals: [],

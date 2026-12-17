@@ -515,6 +515,11 @@ fn link_stage_file_prefix_map_root() -> str:
     let eq = mapping.find("=")
     if eq <= 0: "" else: mapping.slice(0, eq)
 
+// Late-bound runtime entries introduced after the bootstrap seed. Keep the
+// symbols alive in the compiler even when its only caller is a JIT object.
+fn link_session_runtime_exports() -> List[str]:
+    ["with_session_set_panic_hook", "with_session_set_root_cookie", "with_net_poll", "with_net_classify_error", "with_net_set_nonblocking"]
+
 fn link_stage_make_darwin_llvm_link_command(llvm_ld: &str, obj_path: &str, bin_path: &str, extras: &List[str], link_libs: &List[str], link_args: &List[str]) -> LinkStageCommand:
     let args: List[str] = []
     let env: List[LinkStageEnvVar] = []
@@ -528,6 +533,10 @@ fn link_stage_make_darwin_llvm_link_command(llvm_ld: &str, obj_path: &str, bin_p
     args.push(with_str_clone_ref(platform_version))
     args.push(platform_version)
     args.push("-dead_strip")
+    if link_stage_is_compiler_link(extras):
+        for sym in link_session_runtime_exports():
+            args.push("-u")
+            args.push("_" ++ sym)
     // The debug map (N_OSO) names every linked object by absolute path, 23
     // checkout paths in the compiler's string table. Under WITH_FILE_PREFIX_MAP
     // the linker drops the mapped root, and dsymutil is told where to look
@@ -598,6 +607,10 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
     // __unw_add_dynamic_eh_frame_section (whole .eh_frame section) with zero
     // dependency on host libgcc_s.so.1.
     if compiler_link:
+        for sym in link_session_runtime_exports():
+            args.push("-u")
+            args.push(sym)
+            args.push("--export-dynamic-symbol=" ++ sym)
         for sym in ["__unw_add_dynamic_eh_frame_section", "__unw_remove_dynamic_eh_frame_section", "_Unwind_RaiseException", "_Unwind_DeleteException", "_Unwind_Resume", "_Unwind_GetIP", "_Unwind_GetRegionStart", "_Unwind_GetLanguageSpecificData", "_Unwind_SetGR", "_Unwind_SetIP"]:
             args.push("-u")
             args.push(sym)
@@ -808,7 +821,7 @@ fn link_stage_windows_lib_is_crt_implicit(name: &str): name == "m" or name == "c
 // that need Visual Studio's static C and C++ runtime (libcmt, libcpmt): that
 // link, with such an SDK, is the only one that still reads Visual Studio or a
 // Windows Kit (WITH_WINDOWS_*_LIBDIR).
-fn link_stage_windows_is_compiler_link(extras: &List[str]) -> bool:
+fn link_stage_is_compiler_link(extras: &List[str]) -> bool:
     for extra in extras:
         if link_stage_is_llvm_bridge_rsp(extra):
             return true
@@ -1017,7 +1030,7 @@ fn link_stage_make_windows_llvm_link_command(llvm_ld: &str, sdk_dir: &str, obj_p
     let env: List[LinkStageEnvVar] = []
     let inputs: List[str] = []
     let outputs: List[str] = []
-    let compiler_link = link_stage_windows_is_compiler_link(extras)
+    let compiler_link = link_stage_is_compiler_link(extras)
     let link_sdk_dir = link_stage_windows_effective_sdk_dir(sdk_dir, extras, compiler_link)
     let arch = link_stage_windows_arch()
     // The SDK recipe covers x86_64, and windows-aarch64 since its SDK is a
@@ -1036,6 +1049,9 @@ fn link_stage_make_windows_llvm_link_command(llvm_ld: &str, sdk_dir: &str, obj_p
             with_eprint("error: the LLVM SDK at " ++ link_sdk_dir ++ " carries no compiler-rt builtins for Windows (" ++ builtins ++ "); build them with `with build :sdk-compiler-rt-builtins` (#1915).")
             return link_stage_empty_command()
     args.push("/nologo")
+    if compiler_link:
+        for sym in link_session_runtime_exports():
+            args.push("/export:" ++ sym)
     // Reproducible PE output: lld-link derives the header timestamp and the
     // PDB GUID from a hash of the image instead of the wall clock, so
     // relinking the same inputs yields the same bytes. Without it every

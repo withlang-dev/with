@@ -2,6 +2,7 @@
 // switching or queue ownership.
 
 extern fn with_fiber_in_fiber() -> i32
+extern fn with_session_check_join_failure(msg: *const u8, size: i32)
 extern fn with_fiber_yield() -> Unit
 extern fn with_runtime_core_init() -> Unit
 extern fn with_install_interrupt_handlers()
@@ -128,6 +129,7 @@ fn fiber_take_detached_completed(fiber_id: i32, result_buf: *mut u8) -> i32:
     if result_buf as i64 != 0:
         with_free(result_buf)
     if panic_msg as i64 != 0 and panic_msg_len > 0:
+        with_session_check_join_failure(panic_msg, panic_msg_len)
         with_ewrite(make_str(panic_msg, panic_msg_len as i64))
         with_ewrite("\n")
         // Propagated fiber panic: terminate with the panic convention (134),
@@ -211,6 +213,7 @@ pub fn with_fiber_await(fiber_id: i32):
             last_await_fiber_id = fiber_id
             last_await_cancelled_return = cancelled_return
             if panic_msg as i64 != 0 and panic_msg_len > 0:
+                with_session_check_join_failure(panic_msg, panic_msg_len)
                 with_ewrite(make_str(panic_msg, panic_msg_len as i64))
                 with_ewrite("\n")
                 // Propagated fiber panic: exit 134 like with_panic, not libc
@@ -245,6 +248,7 @@ pub fn with_fiber_cleanup_await(fiber_id: i32):
             last_await_fiber_id = fiber_id
             last_await_cancelled_return = cancelled_return
             if panic_msg as i64 != 0 and panic_msg_len > 0:
+                with_session_check_join_failure(panic_msg, panic_msg_len)
                 with_ewrite(make_str(panic_msg, panic_msg_len as i64))
                 with_ewrite("\n")
                 // Propagated fiber panic: exit 134 like with_panic, not libc

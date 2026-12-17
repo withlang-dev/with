@@ -219,6 +219,7 @@ fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_hea
 
 type SessionExecContext {
     guest_argv0: str,
+    panic_payload: str,
     root_cookie: u64,
     session_id: i64,
     submission_id: i64,
@@ -253,6 +254,7 @@ fn session_record_event(ctx_addr: i64, kind: i32, code: i32):
 fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
     SessionExecContext {
         guest_argv0: "",
+        panic_payload: "",
         root_cookie: 0x5749544800000001 ^ (session_id as u64),
         session_id: session_id,
         submission_id: submission_id,
@@ -413,6 +415,10 @@ fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
 // Runtime C-ABI entry invoked from JIT-compiled code to raise a session panic
 // through the unified D285 §6.1 guard.
 fn session_jit_raise_panic(ctx_addr: i64):
+    session_claim_panic(ctx_addr)
+    session_raise_claimed_panic(ctx_addr)
+
+fn session_claim_panic(ctx_addr: i64):
     if ctx_addr == 0: session_os_exit(134)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
@@ -430,6 +436,11 @@ fn session_jit_raise_panic(ctx_addr: i64):
         (*ctx).unwind_active = 1
         (*ctx).logical_failure_id = (*ctx).logical_failure_id + 1
         (*ctx).failure_kind = SESSION_FAIL_PANIC
+        (*ctx).panic_payload = ""
+
+fn session_raise_claimed_panic(ctx_addr: i64):
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
         if target_spec_resolved_name().starts_with("windows_"):
             session_raise_native_windows(ctx, SESSION_FAIL_PANIC)
         else:
@@ -1059,17 +1070,69 @@ var g_orc_cell_interrupt_at: i32 = 0
 fn session_orc_trace_cb(digit: i64):
     g_orc_cell_trace = g_orc_cell_trace * 10 + digit
 
+fn session_store_panic(ctx_addr: i64, msg: &str, file: &str, line: i32):
+    let payload = if file.len() == 0: "panic: " ++ msg else if line > 0: f"panic at {file}:{line}: {msg}" else: f"panic at {file}: {msg}"
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).panic_payload = payload
+    session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
+
 fn session_orc_panic_ref_cb(msg: &str, file: &str, line: i32):
     let ctx_addr = g_active_session_ctx
-    if msg.len() > 0:
-        if file.len() > 0 and line > 0:
-            with_eprint(f"panic at {file}:{line}: {msg}")
-        else if file.len() > 0:
-            with_eprint(f"panic at {file}: {msg}")
-        else:
-            with_eprint("panic: " ++ msg)
-    session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
-    session_jit_raise_panic(ctx_addr)
+    session_claim_panic(ctx_addr)
+    session_store_panic(ctx_addr, msg, file, line)
+    session_raise_claimed_panic(ctx_addr)
+
+fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, file_size: i64, line: i32, joined: i32):
+    let ctx_addr = g_active_session_ctx
+    session_claim_panic(ctx_addr)
+    if joined != 0:
+        // fiber_take_completed detached this buffer from the child. Copy
+        // before releasing it and propagate the original diagnostic once.
+        unsafe:
+            let ctx = ctx_addr as *mut SessionExecContext
+            (*ctx).panic_payload = with_str_from_bytes(msg, size)
+            with_free(msg as *mut c_void)
+        session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
+    else:
+        session_store_panic(ctx_addr, with_str_from_bytes(msg, size), with_str_from_bytes(file, file_size), line)
+    session_raise_claimed_panic(ctx_addr)
+
+extern fn with_fiber_panic_capture(msg: *const u8, size: i32)
+
+// Called from the *child* root only after the native catch has completed.
+// No native exception is live when the scheduler switches back to the parent.
+fn session_fiber_caught(exn_addr: i64):
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr == 0 or with_fiber_in_fiber() == 0: session_os_exit(134)
+    if exn_addr != 0: session_jit_delete_exn(ctx_addr, exn_addr)
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).unwind_active = 0
+        (*ctx).native_eh_depth = 0
+        let size = (*ctx).panic_payload.len()
+        if size == 0 or size >= 2147483647: session_os_exit(134)
+        with_fiber_panic_capture((*ctx).panic_payload.as_bytes().as_ptr(), size as i32)
+    session_os_exit(134)
+
+fn session_invoke_root(root_addr: u64) -> i32:
+    let hook = wl_search_symbol("with_session_set_panic_hook")
+    let cookie = wl_search_symbol("with_session_set_root_cookie")
+    let cb: extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit = session_runtime_panic_cb
+    unsafe:
+        let set_hook: extern "C" fn(i64) -> i64 = *(&hook as *const u64 as *const extern "C" fn(i64) -> i64)
+        let set_cookie: extern "C" fn(u64) -> u64 = *(&cookie as *const u64 as *const extern "C" fn(u64) -> u64)
+        let prev_cookie = if cookie != 0: set_cookie(g_session_root_cookie) else: 0 as u64
+        let prev_hook = if hook != 0: set_hook(cb as i64) else: 0 as i64
+        let entry: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        let caught = entry(g_active_session_ctx)
+        if hook != 0: set_hook(prev_hook)
+        if cookie != 0: set_cookie(prev_cookie)
+        let ctx = g_active_session_ctx as *mut SessionExecContext
+        if caught != 0 and (*ctx).panic_payload.len() > 0:
+            with_eprint((*ctx).panic_payload)
+        (*ctx).panic_payload = ""
+        return caught
 
 // Compiler-emitted loop checkpoint debug hook & async interrupt bridge (RUN-005, RUN-006, DBG-004, DBG-005)
 var g_sess_dbg_poll_fn: i64 = 0
@@ -1542,6 +1605,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let ends: extern "C" fn(&str, &str) -> i32 = with_str_ends_with_ref
     let split: extern "C" fn(*mut u8, &str, &str) -> Unit = with_str_split_vec_ref
     let chmod: extern "C" fn(&str, i32) -> i32 = with_fs_chmod
+    let child_catch: extern "C" fn(i64) -> Unit = session_fiber_caught
     let import_with_fmt_buf_write_f64_spec: extern "C" fn(*mut u8, f64, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_f64_spec
     let import_with_str_len: extern "C" fn(&str) -> i64 = with_str_len
     let import_with_i32_to_str: extern "C" fn(i32) -> str = with_i32_to_str
@@ -1683,6 +1747,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_str_ends_with_ref", addr: ends as i64, ret: i, params: [p, p] },
         SessionRuntimeBinding { name: "with_str_split_vec_ref", addr: split as i64, ret: v, params: [p, p, p] },
         SessionRuntimeBinding { name: "with_fs_chmod", addr: chmod as i64, ret: i, params: [p, i] },
+        SessionRuntimeBinding { name: "__with_session_fiber_caught", addr: child_catch as i64, ret: v, params: [n] },
         SessionRuntimeBinding { name: "with_fmt_buf_write_f64_spec", addr: import_with_fmt_buf_write_f64_spec as i64, ret: v, params: [p, d, n, i, i, i] },
         SessionRuntimeBinding { name: "with_str_len", addr: import_with_str_len as i64, ret: n, params: [p] },
         SessionRuntimeBinding { name: "with_i32_to_str", addr: import_with_i32_to_str as i64, ret: v, params: [p, i] },
@@ -2502,10 +2567,7 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
         g_active_session_ctx = ctx_addr
         g_session_root_cookie = root_cookie
         session_record_event(g_active_session_ctx, TT_EV_SUBMIT, wuid as i32)
-        var caught: i32 = 0
-        unsafe:
-            let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-            caught = fn_ptr(g_active_session_ctx)
+        let caught = session_invoke_root(root_addr)
         if caught != 0:
             session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
             unsafe:
@@ -2561,10 +2623,7 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
     g_active_session_ctx = ctx_addr
     g_session_root_cookie = root_cookie
     session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
-    var caught: i32 = 0
-    unsafe:
-        let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-        caught = fn_ptr(g_active_session_ctx)
+    let caught = session_invoke_root(root_addr)
     if caught != 0:
         session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
     g_active_session_ctx = prev_ctx
@@ -2982,10 +3041,7 @@ fn session_compile_materialize_and_run_keep(mut session: OrcSession, self_exe: &
         g_session_root_cookie = root_cookie
         g_sess_stale_triggered = 0
         session_record_event(g_active_session_ctx, TT_EV_SUBMIT, wuid as i32)
-        var caught: i32 = 0
-        unsafe:
-            let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-            caught = fn_ptr(g_active_session_ctx)
+        let caught = session_invoke_root(root_addr)
         if caught != 0:
             session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
             unsafe:
@@ -3076,10 +3132,7 @@ fn session_compile_materialize_and_run_keep(mut session: OrcSession, self_exe: &
     g_session_root_cookie = root_cookie
     g_sess_stale_triggered = 0
     session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
-    var caught: i32 = 0
-    unsafe:
-        let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-        caught = fn_ptr(g_active_session_ctx)
+    let caught = session_invoke_root(root_addr)
     if caught != 0:
         session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
     g_active_session_ctx = prev_ctx

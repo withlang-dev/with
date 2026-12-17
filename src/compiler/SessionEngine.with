@@ -2128,10 +2128,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: wuid, export_addrs: [], compile_error: false, err: "ORC stream capture failed" }
         let t_exec_w0 = with_clock_nanos()
         g_sess_last_compile_ms = if t_exec_w0 >= t_comp_start: (t_exec_w0 - t_comp_start) / 1000000 else: 0
-        var caught: i32 = 0
-        unsafe:
-            let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-            caught = fn_ptr(g_active_session_ctx)
+        let caught = session_invoke_root(root_addr)
         let t_exec_w1 = with_clock_nanos()
         g_sess_last_exec_ms = if t_exec_w1 >= t_exec_w0: (t_exec_w1 - t_exec_w0) / 1000000 else: 0
         if cap_rc_w == 0:
@@ -2239,10 +2236,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: uid1, export_addrs: [], compile_error: false, err: "ORC stream capture failed" }
     let t_exec_p0 = with_clock_nanos()
     g_sess_last_compile_ms = if t_exec_p0 >= t_comp_start: (t_exec_p0 - t_comp_start) / 1000000 else: 0
-    var caught: i32 = 0
-    unsafe:
-        let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-        caught = fn_ptr(g_active_session_ctx)
+    let caught = session_invoke_root(root_addr)
     let t_exec_p1 = with_clock_nanos()
     g_sess_last_exec_ms = if t_exec_p1 >= t_exec_p0: (t_exec_p1 - t_exec_p0) / 1000000 else: 0
     if cap_rc_p == 0:
