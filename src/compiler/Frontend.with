@@ -201,22 +201,28 @@ impl Zcu:
                 // shared declarations across all c_imports in a compilation. A cached
                 // expansion is only reusable when this compilation has exactly one
                 // c_import; otherwise generate in-order so the dedup table is truthful.
-                let fs_cached = if c_import_count == 1: c_import_fs_cache_lookup(cache_key) else: ""
-                if fs_cached.len() > 0:
+                let standalone = c_import_count == 1
+                let remember = standalone and session_header.enabled
+                let reuse = remember and session_header.key == cache_key and session_header.translation.len() > 0 and
+                    c_import_deps_manifest_entries_valid(session_header.dependencies)
+                let previous = if reuse: session_header.translation else if standalone and not remember: c_import_fs_cache_lookup(cache_key) else: ""
+                if previous.len() > 0:
                     if trace_c_import_cache:
-                        runtime_eprint("c_import cache hit (fs)")
+                        runtime_eprint(if reuse: "c_import cache hit (session)" else: "c_import cache hit (fs)")
+                    if reuse: session_header.hits += 1
                     // What the translator printed on the miss, printed again:
                     // a header warns on every build, not only the first (#1465).
-                    let warnings = c_import_fs_cache_warnings(cache_key)
+                    let warnings = if reuse: session_header.warnings else: c_import_fs_cache_warnings(cache_key)
                     if warnings.len() > 0:
                         runtime_eprint(warnings.slice(0, warnings.len() - 1))
-                    synthetic = fs_cached
+                    synthetic = previous
                     c_import_cache_store(cache_key, synthetic)
                     // Populate dedup table so subsequent c_imports don't re-emit these names
                     ci_mark_cached_names(synthetic)
                     // The cached translation depends on every header in its manifest;
                     // track them so incremental builds re-translate on header changes.
-                    let hit_dep_paths = c_import_deps_manifest_paths(c_import_fs_cache_deps_manifest(cache_key))
+                    let manifest = if reuse: session_header.dependencies else: c_import_fs_cache_deps_manifest(cache_key)
+                    let hit_dep_paths = c_import_deps_manifest_paths(manifest)
                     for hit_dep_path in hit_dep_paths:
                         record_frontend_tracked_input(hit_dep_path)
                 else:
@@ -267,9 +273,15 @@ impl Zcu:
                             if diagnostics.has_errors():
                                 continue
                     c_import_cache_store(cache_key, synthetic)
-                    // Store to file-system cache only when the expansion is not shaped
-                    // by another c_import's dedup state.
-                    if synthetic.len() > 0 and c_import_count == 1:
+                    // Another c_import's dedup state may shape the expansion.
+                    // Only retain a standalone translation with its dependencies.
+                    if remember and libclang_result.len() > 0:
+                        session_header.key = cache_key
+                        session_header.translation = synthetic
+                        session_header.dependencies = c_import_build_deps_manifest(c_import_included_files())
+                        session_header.warnings = c_import_warnings()
+                        session_header.loads += 1
+                    else if synthetic.len() > 0 and standalone:
                         c_import_fs_cache_store(cache_key, synthetic, c_import_warnings())
 
             if synthetic.len() == 0:
@@ -840,6 +852,10 @@ impl Zcu:
         let epoch = runtime_getenv("WITH_CIMPORT_CACHE_EPOCH")
         if epoch.len() > 0:
             key = key ++ "\n#epoch:" ++ epoch
+        if session_header.enabled:
+            // Include search order is part of a persistent session's input.
+            for directory in &project_config.c_import_include_paths:
+                key = key ++ f"\n#include:{directory.len()}:" ++ directory
         key
 
 fn c_import_header_content_fingerprint_line(header_spec: &str) -> str:

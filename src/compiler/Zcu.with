@@ -49,6 +49,22 @@ fn zcu_debug_pool_flow_enabled() -> bool:
         return false
     true
 
+// A session can lend its previous standalone Clang translation to a fresh
+// compilation. This is separate from the per-invocation duplicate guard:
+// a hit still needs to inject declarations into the new AST.
+type SessionHeader {
+    enabled: bool,
+    key: str,
+    translation: str,
+    dependencies: str,
+    warnings: str,
+    hits: i64,
+    loads: i64,
+}
+
+fn session_header_empty(enabled: bool) -> SessionHeader:
+    SessionHeader { enabled, key: "", translation: "", dependencies: "", warnings: "", hits: 0, loads: 0 }
+
 // Zig Compilation Unit (ZCU) state for the With compiler.
 //
 // This is the canonical per-compilation owner of interned semantic state,
@@ -80,6 +96,7 @@ type Zcu {
     c_import_omitted_symbols: HashMap[str, str],
     c_import_cache_keys: List[str],
     c_import_cache_values: List[str],
+    session_header: SessionHeader,
     source_dir: str,
     next_file_id: i32,
     current_source_path: str,
@@ -193,6 +210,7 @@ fn Zcu.init -> Zcu:
         c_import_omitted_symbols: [:],
         c_import_cache_keys: zcu_new_list_str(),
         c_import_cache_values: zcu_new_list_str(),
+        session_header: session_header_empty(false),
         source_dir: ".",
         next_file_id: 1,
         current_source_path: "<unknown>",

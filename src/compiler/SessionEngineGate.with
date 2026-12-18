@@ -76,6 +76,38 @@ fn sess_gate_native_priorities(self_exe: &str, level: i32, header: &str, contrac
         assert(session_engine_dispose(eng).len() == 0)
     print(f"PASS JIT-004 (-O{level}): direct, package, runtime order for shared libraries and archives, including a retained provider")
 
+fn sess_gate_session_headers(self_exe: &str, level: i32, library: &str, header: &str, contract_src: &str, parent: &str):
+    // Both header bodies come from the compiler's export emitter. The import
+    // names the outer one and uses the declaration from the nested one.
+    let outer = header ++ ".outer.h"
+    let inner = header ++ ".inner.h"
+    let text = runtime_read_file(header)
+    assert(parent != text and parent.contains("WITH_ARITHMETIC_PARENT_H"))
+    let include = parent.replace("<stdint.h>", "\"" ++ inner ++ "\"").replace("c_lib_add", "c_unused")
+    assert(include.contains(inner) and runtime_write_file(inner, text) == 0 and runtime_write_file(outer, include) == 0)
+    var (eng, why) = session_engine_create(self_exe, "", level)
+    assert(why.len() == 0 and eng.header.loads == 0 and eng.header.hits == 0, why)
+    let first = f"use c_import(\"{outer}\", link: \"{library}\")\n" ++ contract_src ++ "assert(add_pair(12) == 142)"
+    for (i, cell) in [first, "assert(add_pair(13) == 143)", "assert(add_pair(14) == 144)"].enumerate():
+        let result = session_engine_submit(eng, cell, true)
+        eng = result.0
+        assert(result.1.ok and eng.header.loads == 1 and eng.header.hits == i and eng.header.dependencies.contains(inner), result.1.error_message)
+    let before = eng.revision
+    let invalid = text.replace("c_lib_add", "c_lib_sub")
+    assert(invalid != text and invalid.len() == text.len() and runtime_write_file(inner, invalid) == 0)
+    let denied = session_engine_submit(eng, "assert(add_pair(15) == 145)", true)
+    eng = denied.0
+    assert(not denied.1.ok and eng.revision == before and eng.header.loads == 1 and eng.header.hits == 2, denied.1.error_message)
+    assert(runtime_write_file(inner, text ++ "\n") == 0)
+    let changed = session_engine_submit(eng, "assert(add_pair(16) == 146)", true)
+    eng = changed.0
+    assert(changed.1.ok and eng.header.loads == 2 and eng.header.hits == 2, changed.1.error_message)
+    let clean = session_engine_reset(eng)
+    eng = clean.0
+    assert(clean.1.len() == 0 and eng.header.translation.len() == 0 and eng.header.dependencies.len() == 0)
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"PASS JIT-006 (-O{level}): session header reuse, same-size nested change, rollback, reload and reset")
+
 fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &str, contract_src: &str, archive: &str) -> str:
     let mac = target_spec_os() == "Macos"
     let suffix = if mac: ".dylib" else: ".so"
@@ -348,6 +380,9 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         if issue.len() > 0:
             let _closed = session_engine_dispose(eng)
             return (false, "GATE-A-2: " ++ issue)
+        let parent = producer.zcu.last_sema.cheader_generate("WITH_ARITHMETIC_PARENT_H")
+        let suffix = if target_spec_os() == "Macos": ".dylib" else: ".so"
+        sess_gate_session_headers(self_exe, opt_level, c_obj ++ suffix, header, contract_src, parent)
         let linked = sess_gate_linked_import(self_exe, opt_level, eng.work_dir, header, contract_src)
         if linked.len() > 0:
             let _closed = session_engine_dispose(eng)

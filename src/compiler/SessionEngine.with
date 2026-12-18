@@ -39,6 +39,7 @@ use compiler.Link.link_stage_embedded_obj_slice
 use compiler.EmbeddedBundles.*
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use compiler.Compilation.*
+use compiler.Zcu.{SessionHeader, session_header_empty}
 use compiler.ProjectConfig.{project_config_link_matched, project_config_find_root, project_config_absolutize_path}
 use FnAbi.fn_abi_module_link_prefix
 use TargetSpec.*
@@ -293,6 +294,7 @@ type SessionEngine {
     meter: i64,
     self_exe: str,
     project_root: str,
+    header: SessionHeader,
     work_dir: str,
     opt_level: i32,
     state: i32,
@@ -666,9 +668,18 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
 
 var g_sess_engine_seq: i64 = 0
 
+// Semantic queries and materialization see the same committed header.
+// A rejected candidate and a read-only query can change only their copy.
+fn session_compiler(eng: &SessionEngine) -> Compilation:
+    var comp = Compilation.init()
+    comp.configure(eng.opt_level, false, false, true)
+    comp.zcu.session_header = eng.header
+    comp
+
 fn session_engine_closed(opt: i32) -> SessionEngine:
     SessionEngine {
         session_id: 0, meter: 0, self_exe: "", project_root: "", work_dir: "",
+        header: session_header_empty(false),
         opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
         next_submission_id: 1, execution_count: 0,
         next_fn_id: 1, next_type_id: 1,
@@ -712,6 +723,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         session_id: sid, meter,
         self_exe: with_str_clone_ref(self_exe),
         project_root: root,
+        header: session_header_empty(true),
         work_dir: wdir,
         opt_level: opt,
         state: SESSION_STATE_READY,
@@ -1292,6 +1304,7 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     eng.functions = []
     eng.types = []
     eng.imports = []
+    eng.header = session_header_empty(true)
     eng.submissions = []
     eng.submission_bytes = 0
     eng.last_unit_id = 0
@@ -1893,8 +1906,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // We handle that by emitting a direct call or binding dispatch on publish;
     // to support calling same-cell functions through the trampoline, we publish
     // their addresses in a two-step materialize-then-run when parsed.fns.len() > 0!
-    var comp = Compilation.init()
-    comp.configure(eng.opt_level, false, false, true)
+    var comp = session_compiler(eng)
     comp.zcu.session_prior_end = prior_end
     comp.zcu.session_storage_sites = places
     comp.zcu.bind_session_places = true
@@ -1919,6 +1931,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     g_session_debug_engine = previous_engine
     g_session_presentation = previous_output
     eng.orc = mat.session
+    if mat.ok: eng.header = comp.zcu.session_header
     eng.state = SESSION_STATE_READY
 
     // Compile/link failure -> zero user-visible publication! (EXE-002, GATE-B-3)
@@ -3318,8 +3331,7 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
     let probe = prefix ++ f"    let __with_probe_result = {indented}\n"
     let path = eng.work_dir ++ "/result.with"
     let err = eng.work_dir ++ "/result.err"
-    var comp = Compilation.init()
-    comp.configure(eng.opt_level, false, false, true)
+    var comp = session_compiler(eng)
     comp.set_debug_info(false)
     comp.zcu.session_prior_end = prior_end
     for site in sites: comp.zcu.session_storage_sites.push(site)
@@ -3468,8 +3480,7 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
     for helper in &parsed.fns:
         starts.push(probe.len())
         probe = probe ++ helper.raw_text ++ "\n"
-    var comp = Compilation.init()
-    comp.configure(eng.opt_level, false, false, true)
+    var comp = session_compiler(eng)
     comp.set_debug_info(false)
     comp.set_statements_entry(true)
     comp.zcu.session_prior_end = starts[0] as i32
@@ -3572,8 +3583,7 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
     for statement in &parsed.stmts:
         offsets.push(probe.len() + 4)
         probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
-    var comp = Compilation.init()
-    comp.configure(eng.opt_level, false, false, true)
+    var comp = session_compiler(eng)
     comp.set_debug_info(false)
     comp.zcu.record_local_uses = true
     comp.zcu.session_prior_end = split
@@ -3624,8 +3634,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
                 locals.push(FrameLocal { offset: probe.len() + 4, name: binding.name ++ "", slot: ids[li], spelling: facts[li].spelling ++ "", copy: facts[li].copy })
         probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
 
-    var comp = Compilation.init()
-    comp.configure(eng.opt_level, false, false, true)
+    var comp = session_compiler(eng)
     comp.set_debug_info(false)
     comp.zcu.record_local_uses = true
     comp.zcu.session_prior_end = split as i32
@@ -3751,8 +3760,7 @@ fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission) -> (
         probe = probe ++ pl.raw_text ++ "\n"
     for f in &parsed.fns:
         probe = probe ++ f.raw_text ++ "\n"
-    var comp = Compilation.init()
-    comp.configure(eng.opt_level, false, false, true)
+    var comp = session_compiler(eng)
     comp.set_debug_info(false)
     comp.set_statements_entry(true)
     comp.zcu.session_prior_end = first_binding as i32
