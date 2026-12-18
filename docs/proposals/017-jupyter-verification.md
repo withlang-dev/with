@@ -11,6 +11,10 @@ claim for any other platform and changes no language or protocol rule.
 
 ## Reading the evidence
 
+The [interface map](017-jupyter-interfaces.md) identifies the producers,
+consumer paths and fixtures for revision 1. It describes the diagnostic
+record shared by Shell and IOPub.
+
 The [original inventory](017-jupyter-baseline.tsv) describes the starting
 revision. Keep its observations separate from the current run. Each
 requirement and gate has a source line in the [proposal](017-jupyter.md).

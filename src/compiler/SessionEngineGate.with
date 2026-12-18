@@ -680,6 +680,24 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
             let _d = session_engine_dispose(eng)
             return (false, f"GATE-B-1 (-O{opt_level}) slot access in {cell}: {checked.1.error_message}")
 
+    let stable_revision = eng.revision
+    for sample in [
+        ("\nlet z =", "parse", 2, 8),
+        ("\nlet value = missing_name", "sema", 2, 13),
+        ("let y: i64 = \"no\"", "sema", 1, 1),
+        ("fn oops(x: i64) -> i64:\n    x + missing", "sema", 2, 9),
+        ("let v = 100\nv + missing", "sema", 2, 5),
+        ("let city = \"東京\" ++ missing", "sema", 1, 20),
+    ]:
+        let number = eng.next_submission_id
+        let (after, failure) = session_engine_submit(eng, sample.0, false)
+        eng = after
+        let d = &failure.diagnostic
+        if failure.ok or failure.error_kind != SESS_ERR_COMPILE or d.phase != sample.1 or d.line != sample.2 or d.column != sample.3 or failure.submission_id != number or eng.revision != stable_revision or failure.error_message.contains(eng.work_dir):
+            let _d = session_engine_dispose(eng)
+            return (false, f"SES-006 (-O{opt_level}) {d.phase} {d.line}:{d.column} {failure.error_kind} {failure.error_message}")
+    print(f"PASS SES-006 (-O{opt_level}): immutable submission ID, parse and sema spans in original Unicode source")
+
     // ── GATE-B-1: Cross-cell move provenance & rebind ────────────────────────
     for transfer in ["let ticket = \"checked payload\"", "let transferred = move ticket", "assert(transferred == \"checked payload\")"]:
         let sent = session_engine_submit(eng, transfer, true)
@@ -713,7 +731,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         return (false, f"GATE-B-1 (-O{opt_level}) move b failed: {rb1_m.1.error_message}")
     let rb1_use = session_engine_submit(eng, "let b2 = b", true)
     eng = rb1_use.0
-    if rb1_use.1.ok or rb1_use.1.error_kind != SESS_ERR_OWNERSHIP or not rb1_use.1.error_message.contains("moved in cell"):
+    if rb1_use.1.ok or rb1_use.1.error_kind != SESS_ERR_OWNERSHIP or not rb1_use.1.error_message.contains("moved in cell") or rb1_use.1.diagnostic.phase != "ownership" or rb1_use.1.diagnostic.related_submission != rb1_m.1.submission_id or rb1_use.1.diagnostic.related_line == 0:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) use-after-move not rejected with provenance: {rb1_use.1.error_kind} {rb1_use.1.error_message}")
     let rb1_rebind = session_engine_submit(eng, "let b = OwnedBox { v: 9 }", true)

@@ -87,7 +87,6 @@ unsafe fn jup_gate_async_interrupt_worker(_arg: *mut u8) -> i32:
         assert(ok and denied.header.msg_type == "execute_reply", why)
         assert(jup_obj_get_str(denied.content, "ename").1 == "UnsupportedFeature")
         assert(jup_obj_get_str(denied.content, "evalue").1.contains("deadlock"))
-        print("PASS ASY-004: Control refused synchronous reentry without waiting on the active executor")
         let ireq = jup_gate_make_req("sLiveInt", "m_live_int", "interrupt_request", "{}", "{}", g_jup_gate_key)
         let _si = ctl2.send_multipart(ireq)
         let (iok, iframes, _) = ctl2.recv_multipart(3000)
@@ -853,6 +852,20 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     assert(jup_obj_get_str(refusal.content, "evalue").1.contains("compiler-bytes"))
     k.jlim.compiler_bytes = previous_limit
     print("PASS AGT-002: pre-execution ResourceLimit names the exhausted compiler budget")
+    let bad_cell = jup_gate_make_req("sLive", "location", "execute_request", "{\"code\":\"\\nlet value = missing_name\",\"silent\":true,\"stop_on_error\":false}", "{}", key)
+    let expected_id = k.engine.next_submission_id
+    assert(cli_live.send_multipart(bad_cell).len() == 0)
+    jup_gate_step_kernel(k, 2)
+    let location_reply = cli_live.recv_multipart(2000)
+    assert(location_reply.0, location_reply.2)
+    let location = jupyter_decode_wire(location_reply.1, key)
+    assert(location.0 and jup_obj_get_str(location.1.content, "ename").1 == "CompileError")
+    let (has_detail, detail) = jup_obj_get_raw_obj(location.1.content, "with_diagnostic")
+    let metadata = jup_parse_json_obj(detail)
+    assert(has_detail and metadata.ok and jup_obj_get_i64(metadata, "version").1 == 1)
+    assert(jup_obj_get_i64(metadata, "submission_id").1 == expected_id and jup_obj_get_str(metadata, "phase").1 == "sema")
+    assert(jup_obj_get_i64(metadata, "line").1 == 2 and jup_obj_get_i64(metadata, "column").1 == 13)
+    print("PASS SES-006: signed execute_reply carries submission ID, compiler phase and original cell span")
 
     // #4016: Prove live background Heartbeat + Control interrupt_request unwind an infinite With loop!
     g_jup_gate_hb_port = k.cfg.hb_port
@@ -873,6 +886,8 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4016: live async HB/interrupt failed (inf_st={inf_st}, hb_ok={g_jup_gate_async_hb_ok}, int_ok={g_jup_gate_async_int_ok})")
         return false
+    // Print after the worker joined and guest output capture ended.
+    print("PASS ASY-004: Control refused synchronous reentry without waiting on the active executor")
     // Verify kernel recovers cleanly and executes next cell after async interrupt!
     let rec_req = jup_gate_make_req("sLive", "m_rec", "execute_request", "{\"code\":\"40 + 2\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", "{}", key)
     let _srec = cli_live.send_multipart(rec_req)

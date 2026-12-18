@@ -694,7 +694,8 @@ fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
     if not query.ok: return (false, "", query.parse_error)
     if query.lets.len() != 1 or query.stmts.len() != 1 or query.fns.len() != 0 or query.types.len() != 0 or query.imports.len() != 0:
         return (false, "", "expected one expression")
-    let (bindings, issue) = sess_resolve_bindings(eng, query)
+    var diagnostic = sess_diagnostic("sema")
+    let (bindings, issue) = sess_resolve_bindings(eng, query, diagnostic)
     if issue.len() != 0: return (false, "", issue)
     if bindings.len() != 1: return (false, "", "expression has no settled type")
     (true, bindings[0].spelling ++ "", "")

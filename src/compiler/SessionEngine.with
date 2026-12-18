@@ -317,7 +317,59 @@ type SessionCatalogSnapshot {
     type_names: List[str],
 }
 
+// Coordinates are one-based Unicode scalar positions in the immutable
+// submission. A zero coordinate denotes an error outside user source.
+type SessionDiagnostic {
+    phase: str,
+    line: i32,
+    column: i32,
+    related_submission: i64,
+    related_line: i32,
+}
+
+fn sess_diagnostic(phase: &str, line: i32 = 0, column: i32 = 0) -> SessionDiagnostic:
+    SessionDiagnostic { phase: phase.to_owned(), line, column, related_submission: 0, related_line: 0 }
+
+// Each probe splices user text into a synthetic program. Record the
+// offsets at the splice, including indentation added on subsequent lines.
+type SessionSourcePiece { start: isize, end: isize, line: i32, indent: i32 }
+
+fn sess_source_position(probe: &str, piece: &SessionSourcePiece, offset: isize) -> (i32, i32):
+    var row = piece.line
+    var col: i32 = 1
+    for i in piece.start..offset:
+        let b = probe.byte_at(i)
+        if b == 10:
+            row += 1
+            col = 1 - piece.indent
+        else if (b & 192) != 128:
+            col += 1
+    (row, if col < 1: 1 else: col)
+
+fn sess_probe_failure(mut site: SessionDiagnostic, probe: &str, pieces: &List[SessionSourcePiece], diags: &DiagnosticList, path: &str) -> str:
+    var text = ""
+    for d in &diags.items:
+        if d.severity != SEV_ERROR: continue
+        if d.primary.file as i32 != 0: return runtime_read_file(path)
+        let offset = d.primary.start as isize
+        var mapped = false
+        for piece in pieces:
+            if offset < piece.start or offset > piece.end: continue
+            let (row, col) = sess_source_position(probe, piece, offset)
+            if text.len() == 0: site = sess_diagnostic("sema", row, col)
+            else: text ++= "\n"
+            text ++= f"line {row}, column {col}: " ++ d.message
+            for label in &d.labels:
+                if label.message.len() > 0: text ++= "\n" ++ label.message
+            for note in &d.notes: text ++= "\nnote: " ++ note
+            for help in &d.helps: text ++= "\nhelp: " ++ help
+            mapped = true
+            break
+        if not mapped: return runtime_read_file(path)
+    if text.len() == 0: runtime_read_file(path) else: text
+
 type SessionSubmitResult {
+    diagnostic: SessionDiagnostic,
     ok: bool,
     submission_id: i64,
     exec_count: i64,
@@ -573,6 +625,7 @@ type ParsedTopImport {
 type ParsedSubmission {
     ok: bool,
     parse_error: str,
+    parse_offset: isize,
     imports: List[ParsedTopImport],
     types: List[ParsedTopType],
     fns: List[ParsedTopFn],
@@ -678,7 +731,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
             let ln = sess_line_of_offset(source, d0.primary.start as isize)
             err_msg = f"line {ln}: " ++ d0.message
         return ParsedSubmission {
-            ok: false, parse_error: err_msg, result_candidate: false, last_call: "",
+            ok: false, parse_error: err_msg, parse_offset: if diags.count() > 0: diags.items[0].primary.start as isize else: 0, result_candidate: false, last_call: "",
             imports: [], types: [], fns: [], lets: [], stmts: [], stmt_lines: [], nested_lines: [], has_top_await: false,
         }
 
@@ -752,7 +805,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
 
     ParsedSubmission {
         last_call,
-        ok: true, parse_error: "",
+        ok: true, parse_error: "", parse_offset: 0,
         imports, types, fns, lets, stmts, stmt_lines, nested_lines, result_candidate, has_top_await: has_await,
     }
 
@@ -1448,11 +1501,13 @@ fn sess_reject_capacity(mut eng: SessionEngine, sub: i64, source: &str, what: &s
 
 fn sess_reject_change(mut eng: SessionEngine, sub: i64, source: &str, kind: &str, msg: str) -> (SessionEngine, SessionSubmitResult):
     let count = eng.execution_count
+    let diagnostic = sess_diagnostic("admission")
     session_note_submission(eng, SessionSubmission {
         submission_id: sub, exec_count: count, source: source ++ "", published_revision: eng.revision,
         ok: false, error_kind: kind.to_owned(), error_message: msg ++ "", unit_id: 0, stale_callers: [],
     })
     let res = SessionSubmitResult {
+        diagnostic,
         ok: false, submission_id: sub, exec_count: count, published_revision: eng.revision,
         error_kind: kind.to_owned(), error_message: msg,
         stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -1510,11 +1565,13 @@ fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bo
     session_submit_cell(eng, source, store_history, false)
 
 fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool, record: bool, resumed_loop: &str = "") -> (SessionEngine, SessionSubmitResult):
+    var diagnostic = sess_diagnostic("session")
     session_meter_select(eng.meter)
     eng.orc.attempt = orc_attempt(with_clock_nanos())
     g_session_denied = 0
     if eng.state == SESSION_STATE_POISONED:
         let res = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: 0, exec_count: eng.execution_count,
             published_revision: eng.revision, error_kind: SESS_ERR_POISONED,
             error_message: "session is poisoned; restart kernel required",
@@ -1537,6 +1594,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             let kind = if eng.state == SESSION_STATE_POISONED: SESS_ERR_POISONED else: SESS_ERR_OWNERSHIP
             return sess_reject_change(eng, sub_id, source, kind, reset.1)
         let res = SessionSubmitResult {
+            diagnostic,
             ok: true, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_NONE,
             error_message: "", stale_callers: [], caught_unwind: false, output: "session reset", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -1552,6 +1610,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: if gr.0: "" else: with_str_clone_ref(gr.1), unit_id: 0, stale_callers: [],
         })
         let res = SessionSubmitResult {
+            diagnostic,
             ok: gr.0, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
             error_message: if gr.0: "" else: with_str_clone_ref(gr.1),
@@ -1562,6 +1621,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // 1. Parse with real With Lexer + Parser (EXE-001)
     var parsed = sess_parse_submission(source)
     if not parsed.ok:
+        let piece = SessionSourcePiece { start: 0, end: source.len(), line: 1, indent: 0 }
+        let (row, col) = sess_source_position(source, piece, parsed.parse_offset)
+        diagnostic = sess_diagnostic("parse", row, col)
         let msg = f"cell [{exec_cnt}], " ++ parsed.parse_error
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
@@ -1569,6 +1631,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
         })
         let res = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
             error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -1578,7 +1641,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // The ordinary checker applies §29.8 to the proposed bindings below,
     // including the consuming-rebind rule for two names in one cell.
     // 3. Cross-cell moved / view-ended provenance check (OWN-001, OWN-004, SES-006, GATE-B-1, GATE-B-2)
-    let provenance = sess_unavailable_use(eng, parsed, source, exec_cnt)
+    diagnostic = sess_diagnostic("ownership")
+    let provenance = sess_unavailable_use(eng, parsed, source, exec_cnt, diagnostic)
     if provenance.len() > 0:
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
@@ -1586,13 +1650,14 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: with_str_clone_ref(provenance), unit_id: 0, stale_callers: [],
         })
         let res = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
             error_message: provenance, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
 
-    let (facts, issue) = sess_resolve_bindings(eng, parsed)
+    let (facts, issue) = sess_resolve_bindings(eng, parsed, diagnostic)
     if issue.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ issue
         session_note_submission(eng, SessionSubmission {
@@ -1601,6 +1666,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
         })
         let failure = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
             error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -1623,6 +1689,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                         error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
                     })
                     let res = SessionSubmitResult {
+                        diagnostic,
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
                         error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -1638,6 +1705,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                         error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
                     })
                     let res = SessionSubmitResult {
+                        diagnostic,
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
                         error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -1657,6 +1725,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                         error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
                     })
                     let res = SessionSubmitResult {
+                        diagnostic,
                         ok: false, submission_id: sub_id, exec_count: exec_cnt,
                         published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
                         error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -1713,7 +1782,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             })
 
     var helper_uses = List[SessionHelperUses].new()
-    let helper_error = sess_helper_uses(eng, parsed, sub_id, fn_slots, helper_uses)
+    let helper_error = sess_helper_uses(eng, parsed, sub_id, fn_slots, helper_uses, diagnostic)
     if helper_error.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ helper_error
         session_note_submission(eng, SessionSubmission {
@@ -1722,6 +1791,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
         })
         let rejected = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
             error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -1790,20 +1860,22 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     var referenced = List[i64].new()
     var access_plan = SessionAccess { writes: [], handles: [], replacements: [], originals: [] }
-    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, referenced, access_plan)
+    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, referenced, access_plan, diagnostic)
     for slot in &eng.slots:
         if slot.active and slot.is_mut and slot.callable and slot.state == SESS_SLOT_LIVE:
             access_plan.originals.push((slot.slot_id, sess_callable_bytes(slot.slot_id)))
     if access_error.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ access_error
+        let kind = if diagnostic.phase == "sema": SESS_ERR_COMPILE else: SESS_ERR_OWNERSHIP
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
+            published_revision: eng.revision, ok: false, error_kind: kind ++ "",
             error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
         })
         let res = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
+            published_revision: eng.revision, error_kind: kind,
             error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
@@ -1970,7 +2042,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             let is_last_stmt = sti + 1 == parsed.stmts.len()
             unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
             if is_last_stmt and parsed.result_candidate:
-                let ty = sess_result_type(eng, unit_src, st, prior_end, places.offsets, result_error)
+                let ty = sess_result_type(eng, unit_src, st, prior_end, places.offsets, result_error, ln, diagnostic)
                 uses_presenter = ty.present or ty.columns.len() > 0
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st)
             else:
@@ -1996,6 +2068,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
         })
         let failure = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
             error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -2023,6 +2096,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     comp.zcu.session_take_sites = places.takes
     comp.zcu.bind_session_places = true
     let previous_engine = g_session_debug_engine
+    let previous_line = g_sess_dbg_caller_line
+    g_sess_dbg_caller_line = 0
     g_sess_access_clock = 0
     for slot in &eng.slots:
         if slot.active: g_sess_slot_accessed[slot.slot_id] = 0
@@ -2040,6 +2115,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         cand_fn_impl_syms, cand_fn_dispatch_ids,
         comp, "", [], [], [], 0, 0
     )
+    let execution_line = g_sess_dbg_caller_line
+    if previous_engine != 0: g_sess_dbg_caller_line = previous_line
     g_session_debug_engine = previous_engine
     g_session_presentation = previous_output
     eng.orc = mat.session
@@ -2048,6 +2125,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     // Compile/link failure -> zero user-visible publication! (EXE-002, GATE-B-3)
     if not mat.ok:
+        diagnostic = sess_diagnostic(if mat.compile_error: "compile" else: "link")
         let ek = if eng.orc.jit_bytes_denied > 0 or g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
         let msg = f"cell [{exec_cnt}]: " ++ mat.err
         session_note_submission(eng, SessionSubmission {
@@ -2056,6 +2134,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
         })
         let res = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
             error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -2183,6 +2262,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     if rec.2.len() != 0:
         eng.state = SESSION_STATE_POISONED
         return (eng, SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt, published_revision: eng.revision,
             error_kind: SESS_ERR_POISONED, error_message: "JIT reclamation failed: " ++ rec.2,
             stale_callers, caught_unwind: mat.caught != 0, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
@@ -2196,6 +2276,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     // Classify runtime outcome
     if mat.caught != 0 or presentation.issue.len() > 0:
+        diagnostic = sess_diagnostic("execute", execution_line, (execution_line > 0) as i32)
         let ek = if presentation.issue.len() > 0: "DisplayError"
                  else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
                  else if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
@@ -2212,6 +2293,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: with_str_clone_ref(msg), unit_id: mat.cell_unit_id, stale_callers: sess_copy_str_list(stale_callers),
         })
         let res = SessionSubmitResult {
+            diagnostic,
             ok: false, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: ek,
             error_message: msg, stale_callers, caught_unwind: mat.caught != 0, output: raw_cap_out, stderr_output: raw_cap_err, exec_result: "", presentation,
@@ -2223,7 +2305,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         published_revision: eng.revision, ok: true, error_kind: SESS_ERR_NONE,
         error_message: "", unit_id: mat.cell_unit_id, stale_callers: sess_copy_str_list(stale_callers),
     })
+    diagnostic = sess_diagnostic("")
     let res = SessionSubmitResult {
+        diagnostic,
         ok: true, submission_id: sub_id, exec_count: exec_cnt,
         published_revision: eng.revision, error_kind: SESS_ERR_NONE,
         error_message: "", stale_callers, caught_unwind: false, output: raw_cap_out, stderr_output: raw_cap_err, exec_result: displayed, presentation,
@@ -3551,12 +3635,13 @@ fn sess_visible_result_fields(sema: &Sema, id: i32, path: &str) -> List[str]:
 // Ask Sema in the actual lexical environment of the expression. The
 // declaration identity determines traits and visible fields, including
 // structural shapes and instantiated records, before execution starts.
-fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &List[i32], mut issue: str) -> SessionResultInfo:
+fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &List[i32], mut issue: str, line: i32, mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
     var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields: [], columns: [] }
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
     let indented = expression.replace("\n", "\n    ")
-    let probe = prefix ++ f"    let __with_probe_result = {indented}\n"
+    let lead = prefix ++ "    let __with_probe_result = "
+    let probe = lead ++ indented ++ "\n"
     let path = eng.work_dir ++ "/result.with"
     let err = eng.work_dir ++ "/result.err"
     var comp = session_compiler(eng)
@@ -3572,7 +3657,8 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         issue = "cannot restore result diagnostics"
         return result
     if not checked:
-        issue = "result check failed: " ++ runtime_read_file(err)
+        let piece = SessionSourcePiece { start: lead.len(), end: probe.len() - 1, line, indent: 4 }
+        issue = "result check failed: " ++ sess_probe_failure(diagnostic, probe, [piece], comp.zcu.diagnostics, err)
         return result
     var sema = comp.zcu.take_last_sema()
     for i in 1..ast.node_count():
@@ -3694,7 +3780,7 @@ type SessionHelperUses {
 // Submit the proposed bindings and the original helpers to the ordinary
 // script checker. This is the same D184 analysis used by "with run".
 // It is performed before code generation or any user-visible effect.
-fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64, slots: &List[SessionSlot], mut result: List[SessionHelperUses]) -> str:
+fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64, slots: &List[SessionSlot], mut result: List[SessionHelperUses], mut diagnostic: SessionDiagnostic) -> str:
     if parsed.fns.len() == 0: return ""
     var probe = sess_probe_declarations(eng, parsed, true).0
     let stored = List[i32].new()
@@ -3721,7 +3807,11 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
     let ast = comp.compile_entry_source_text(path, probe)
     let checked = not comp.has_errors() and comp.zcu.frontend_sema_completed != 0
     if session_stdio_capture_end() != 0: return "cannot restore helper diagnostic streams"
-    if not checked: return "helper check failed: " ++ runtime_read_file(errors)
+    if not checked:
+        let pieces = List[SessionSourcePiece].new()
+        for (i, f) in parsed.fns.enumerate():
+            pieces.push(SessionSourcePiece { start: starts[i], end: starts[i] + f.raw_text.len(), line: f.line, indent: 0 })
+        return "helper check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors)
     var sema = comp.zcu.take_last_sema()
     for (index, helper) in parsed.fns.enumerate():
         let body = sema.get_sig(sema.pool_lookup_symbol(helper.name))
@@ -3798,7 +3888,7 @@ fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: 
 // A departed binding supplies provenance only for an unresolved use. The
 // lexical prefilter avoids an extra probe when no such name occurs. Sema
 // decides which uses refer to new declarations and which are field names.
-fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: &str, count: i64) -> str:
+fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: &str, count: i64, mut diagnostic: SessionDiagnostic) -> str:
     var needed = false
     for s in &eng.slots:
         if not s.active or (s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_VIEW_ENDED): continue
@@ -3833,10 +3923,16 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
             if not s.active or s.name != name: continue
             var i = offsets.len() - 1
             while i > 0 and offsets[i] > pos: i -= 1
-            let ln = parsed.stmt_lines[i] + sess_line_of_offset(probe.slice(offsets[i], pos), pos - offsets[i]) - 1
+            let piece = SessionSourcePiece { start: offsets[i], end: pos, line: parsed.stmt_lines[i], indent: 4 }
+            let (ln, col) = sess_source_position(probe, piece, pos)
+            diagnostic = sess_diagnostic("ownership", ln, col)
             if s.state == SESS_SLOT_VIEW_ENDED:
+                diagnostic.related_submission = s.origin_submission_id
+                diagnostic.related_line = s.origin_line
                 return f"cell [{count}], line {ln}: view '{s.name}' ended with cell [{s.origin_exec_count}]"
             if s.state == SESS_SLOT_MOVED:
+                diagnostic.related_submission = s.moved_submission_id
+                diagnostic.related_line = s.moved_line
                 return f"cell [{count}], line {ln}: value '{s.name}' moved in cell [{s.moved_exec_count}], line {s.moved_line}"
     ""
 
@@ -3850,7 +3946,7 @@ fn sess_dispatch_name(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sem
         if live.active and sema.get_sig(sema.pool_lookup_symbol(live.name)) == signature: return live.name ++ ""
     ""
 
-fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], mut referenced: List[i64], mut plan: SessionAccess) -> str:
+fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], mut referenced: List[i64], mut plan: SessionAccess, mut diagnostic: SessionDiagnostic) -> str:
     if parsed.stmts.len() == 0: return ""
     if eng.slots.len() == 0 and facts.len() == 0: return ""
     var locals = List[FrameLocal].new()
@@ -3876,7 +3972,12 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
     let ast = comp.compile_entry_source_text(path, probe)
     let checked = not comp.has_errors() and comp.zcu.frontend_sema_completed != 0
     if session_stdio_capture_end() != 0: return "cannot restore ownership diagnostic streams"
-    if not checked: return "ownership check failed: " ++ runtime_read_file(errors)
+    if not checked:
+        let pieces = List[SessionSourcePiece].new()
+        for (i, start) in offsets.enumerate():
+            let end = if i + 1 < offsets.len(): offsets[i + 1] - 5 else: probe.len() - 1
+            pieces.push(SessionSourcePiece { start, end, line: parsed.stmt_lines[i], indent: 4 })
+        return "statement check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors)
     let sema = comp.zcu.take_last_sema()
     let edits = List[FrameEdit].new()
     let transfers = List[(i64, i64)].new()
@@ -3991,7 +4092,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
             break
     ""
 
-fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission) -> (List[SessionBindingFact], str):
+fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic) -> (List[SessionBindingFact], str):
     if parsed.lets.len() == 0: return ([], "")
     var locals = List[FrameLocal].new()
     // D184 resolves captures and inferred results together. A separate
@@ -3999,11 +4100,14 @@ fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission) -> (
     var probe = sess_probe_frame(eng, parsed, locals, true)
     let first_binding = probe.len()
     let storage = List[i32].new()
+    let pieces = List[SessionSourcePiece].new()
     for local in &locals: storage.push(local.offset as i32)
     for pl in &parsed.lets:
+        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + pl.raw_text.len(), line: pl.line, indent: 0 })
         if not pl.is_view: storage.push(probe.len32())
         probe = probe ++ pl.raw_text ++ "\n"
     for f in &parsed.fns:
+        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + f.raw_text.len(), line: f.line, indent: 0 })
         probe = probe ++ f.raw_text ++ "\n"
     var comp = session_compiler(eng)
     comp.set_debug_info(false)
@@ -4017,7 +4121,7 @@ fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission) -> (
     let ast = comp.compile_entry_source_text(path, probe)
     let checked = comp.check_pool(ast, path)
     if session_stdio_capture_end() != 0: return ([], "cannot restore binding diagnostic streams")
-    if not checked: return ([], "binding check failed: " ++ runtime_read_file(errors))
+    if not checked: return ([], "binding check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors))
     var sema = comp.zcu.take_last_sema()
     let facts = List[SessionBindingFact].new()
     let expanded = List[ParsedTopLet].new()

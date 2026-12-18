@@ -525,6 +525,16 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
 // standalone kernels launched outside a source checkout.
 const JUPYTER_HELP_LINKS: str = embed_file("jupyter_help.json")
 
+// The same diagnostic travels on Shell and IOPub. Keep submission
+// identity separate from execution_count, which silent requests reuse.
+fn jup_error_fields(res: &SessionSubmitResult) -> str:
+    let d = &res.diagnostic
+    let coordinates = f"\"line\":{d.line},\"column\":{d.column}"
+    let related = f"\"related_submission_id\":{d.related_submission},\"related_line\":{d.related_line}"
+    let issue = f"{{\"version\":1,\"submission_id\":{res.submission_id},\"execution_count\":{res.exec_count},\"phase\":" ++ jup_json_quote(d.phase) ++ "," ++ coordinates ++ "," ++ related ++ "}"
+    let msg = jup_json_quote(res.error_message)
+    "\"ename\":" ++ jup_json_quote(res.error_kind) ++ ",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ msg ++ "],\"with_diagnostic\":" ++ issue
+
 fn jup_kernel_info_content(debugger_enabled: bool) -> str:
     let feats = if debugger_enabled: "[\"debugger\"]" else: "[]"
     let version = jup_json_quote(jup_compiler_version())
@@ -947,7 +957,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                                 else: jup_result_data(ures.exec_result, ures.presentation.kind == 2)
                             uout ++= "{\"status\":\"ok\",\"data\":" ++ data ++ ",\"metadata\":{}}"
                         else:
-                            uout = uout ++ "{\"status\":\"error\",\"ename\":" ++ jup_json_quote(ures.error_kind) ++ ",\"evalue\":" ++ jup_json_quote(ures.error_message) ++ ",\"traceback\":[]}"
+                            uout = uout ++ "{\"status\":\"error\"," ++ jup_error_fields(ures) ++ "}"
                     uexpr_json = uout ++ "}"
 
                 // User expressions have the same Control, Stdin, and deadline
@@ -971,11 +981,12 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     // request through normal dispatch, one per poll, so that
                     // queries retain FIFO order and Control keeps running.
                     if stop_on_error: k.shell.mark_backlog()
+                    let fields = jup_error_fields(res)
                     if not silent:
                         let er_topic = "kernel." ++ k.session_uuid ++ ".error"
-                        let er_content = "{\"ename\":" ++ jup_json_quote(res.error_kind) ++ ",\"evalue\":" ++ jup_json_quote(res.error_message) ++ ",\"traceback\":[" ++ jup_json_quote(res.error_message) ++ "]}"
+                        let er_content = "{" ++ fields ++ "}"
                         jup_pub_iopub(k, er_topic, "error", parent_str, er_content)
-                    let reply_c = "{\"status\":\"error\"" ++ f",\"execution_count\":{res.exec_count},\"ename\":" ++ jup_json_quote(res.error_kind) ++ ",\"evalue\":" ++ jup_json_quote(res.error_message) ++ ",\"traceback\":[" ++ jup_json_quote(res.error_message) ++ "]}"
+                    let reply_c = f"{{\"status\":\"error\",\"execution_count\":{res.exec_count}," ++ fields ++ "}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
