@@ -21791,7 +21791,7 @@ fn mir_body_fn_refs(body: &MirBody):
 // functions its MIR names; a global's initializer the backends evaluate
 // themselves is lowered here to be read for the functions it names. A unit
 // with no `main` (a library, an object) keeps everything.
-fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mir_mod: &MirModule) -> HashMap[i32, i32, Minted]:
+fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mir_mod: &MirModule, export_roots: &List[i32]) -> HashMap[i32, i32, Minted]:
     let unreached = sema_new_map_i32_i32()
     // The trait impls, as (file, start, end): a method is its impl's by span.
     let impl_spans = []
@@ -21820,7 +21820,7 @@ fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, m
         while not root and s + 2 < impl_spans.len():
             root = impl_spans[s] == ast_pool.state.files[decl] and ast_pool.get_start(decl) >= impl_spans[s + 1] and ast_pool.get_end(decl) <= impl_spans[s + 2]
             s = s + 3
-        if root: pending.push(body_sym) else: unreached.insert(body_sym, 1)
+        if root or export_roots.contains(fn_sym): pending.push(body_sym) else: unreached.insert(body_sym, 1)
     // Every body that is not a declared function's own is a root.
     for sym in mir_mod.body_fn_syms:
         if not unreached.contains(sym): pending.push(sym)
@@ -23394,7 +23394,7 @@ fn mir_optimize_temp_list_reuse(input_sema: Sema, pool: &InternPool, input_mod: 
         bi = bi + 1
     (sema, mir_mod)
 
-fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirLowerResult:
+fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_roots: &List[i32]) -> MirLowerResult:
     var sema = input_sema
     sema.prepare_source_line_offsets()
     // #916: lowering a call reads whether its callee may suspend.
@@ -23499,7 +23499,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirL
     sema = reuse_sema
     mir_mod = reuse_mod
 
-    mir_mod.unreached_fns = mir_unreached_functions(sema, ast_pool, pool, mir_mod)
+    mir_mod.unreached_fns = mir_unreached_functions(sema, ast_pool, pool, mir_mod, export_roots)
 
     mir_mod.validate_generic_call_contracts(sema)
 

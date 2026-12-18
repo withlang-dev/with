@@ -1605,7 +1605,7 @@ impl Compilation:
         if (session_entry or orc_guest) and not session_eh:
             with_eprint("error: session object requested without session unwind lowering")
             return ""
-        let proofs: HashMap[str, i32] = if session_eh and not session_entry and not orc_guest and bundle_manifest_path.len() > 0: session_body_proofs(active_pool) else: [:]
+        let proofs: HashMap[str, i32] = if session_eh and not orc_guest and bundle_manifest_path.len() > 0: session_body_proofs(active_pool) else: [:]
         let backend_rc = zcu.compile_to_object_backend(active_pool, opt_level, obj_path, config.debug_info, config.release, not orc_guest, orc_guest, session_eh)
         if backend_rc != 0:
             compilation_remove_file_best_effort(obj_path)
@@ -1619,7 +1619,7 @@ impl Compilation:
         // but never publishes a .wi. Its C declarations are legal in a cell
         // and remain illegal in a distributable bundle interface.
         if session_entry:
-            if not write_session_entry_manifest(source_path, obj_path, orc_guest, session_eh):
+            if not write_session_entry_manifest(source_path, obj_path, orc_guest, session_eh, proofs):
                 compilation_remove_file_best_effort(obj_path)
                 return ""
             return with_str_clone_ref(obj_path)
@@ -1798,7 +1798,17 @@ impl Compilation:
             else: proofs.insert(link, tier)
         proofs
 
-    mut fn write_session_entry_manifest(source_path: &str, obj_path: &str, guest: bool, session_eh: bool) -> bool:
+    fn session_definitions(target: &str, object_bytes: &str) -> HashMap[str, i32]:
+        let emitted: HashMap[str, i32] = [:]
+        let symbols = if target.starts_with("darwin_"): extract_macho_symbols(object_bytes)
+            else if target.starts_with("windows_"): extract_coff_symbols(object_bytes)
+            else: extract_elf_symbols(object_bytes)
+        for symbol in &symbols:
+            let key = if target.starts_with("darwin_") and symbol.starts_with("_"): symbol.slice(1, symbol.len()) else: symbol
+            emitted.insert(key ++ "", 1)
+        emitted
+
+    mut fn write_session_entry_manifest(source_path: &str, obj_path: &str, guest: bool, session_eh: bool, bodies: &HashMap[str, i32]) -> bool:
         if not session_eh or bundle_manifest_path.len() == 0:
             with_eprint("error: missing session entry proof destination or unwind plan")
             return false
@@ -1808,9 +1818,9 @@ impl Compilation:
         let contracts = object_import_contract_rows(obj_path)
         if contracts == "<failed>": return false
         var metadata = f"abi-sha {abi}\ntarget {target}\nobject {obj}\n"
+        let canonical = bundle_canonical_module_path(source_path)
+        let prefix = if guest: "" else: fn_abi_module_link_prefix(canonical)
         if not guest:
-            let canonical = bundle_canonical_module_path(source_path)
-            let prefix = fn_abi_module_link_prefix(canonical)
             if prefix.len() == 0 or not bundle_corpus_contains(bundle_corpus, canonical):
                 with_eprint("error: unresolved module identity for " ++ source_path)
                 return false
@@ -1820,7 +1830,19 @@ impl Compilation:
         exports.push(if guest: "__with_orc_guest" else: "main")
         for sym in &session_dispatch_exports:
             exports.push(with_str_clone_ref(sym))
-        let digest = bundle_text_sha256(runtime_read_file(obj_path))
+        // The guest wrapper is emitted by codegen itself. Every other
+        // entry needs the checked body of this exact module as well as
+        // a definition in the object whose bytes we are about to bind.
+        let bytes = runtime_read_file(obj_path)
+        let definitions = session_definitions(target, bytes)
+        for (index, name) in exports.enumerate():
+            let link = prefix ++ name
+            let tier = bodies.get(link) ?? SESSION_TIER_D
+            let proved = if guest: index == 0 else: tier == SESSION_TIER_A or tier == SESSION_TIER_B
+            if not proved or not definitions.contains(link):
+                with_eprint("error: unproved session entry: " ++ name ++ " in " ++ obj)
+                return false
+        let digest = bundle_text_sha256(bytes)
         let block = session_proof_for_exports(abi, target, obj, "", "", exports, exports, [], session_eh, digest, bundle_text_sha256(metadata))
         let text = metadata ++ block
         if runtime_write_file(bundle_manifest_path, text) != 0:
@@ -1836,14 +1858,7 @@ impl Compilation:
     // (never inferring cleanup or nounwind from unwind sections).
     fn bundle_session_proof_block(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, model: &BundleInterfaceModel, bodies: &HashMap[str, i32], session_eh: bool, object_bytes: &str, object_sha: &str, metadata_sha: &str) -> str:
         let exports = List[str].new()
-        let emitted: HashMap[str, i32] = [:]
-        if session_eh:
-            let symbols = if target.starts_with("darwin_"): extract_macho_symbols(object_bytes)
-                else if target.starts_with("windows_"): extract_coff_symbols(object_bytes)
-                else: extract_elf_symbols(object_bytes)
-            for symbol in &symbols:
-                let key = if target.starts_with("darwin_") and symbol.starts_with("_"): symbol.slice(1, symbol.len()) else: symbol
-                emitted.insert(key ++ "", 1)
+        let emitted: HashMap[str, i32] = if session_eh: session_definitions(target, object_bytes) else: [:]
         let tiers: HashMap[str, i32] = [:]
         for exp in &model.exports:
             if exp.kind != BX_FN: continue
@@ -2603,7 +2618,20 @@ impl Compilation:
         // the complete module. This makes the phase transfer explicit: no shallow
         // Sema alias survives a List reallocation while generic specializations add
         // their final dependent types.
-        var lowered = lower_module(sema, active_pool, zcu.pool)
+        // A later submission can enter an exported function even when
+        // this main never calls it. Resolve only this cell's declarations,
+        // before the reachability walk closes over their dependencies.
+        let roots = List[i32].new()
+        if session_entry and session_dispatch_exports.len() > 0:
+            for di in 0..active_pool.decl_count():
+                let decl = active_pool.get_decl(di)
+                if active_pool.kind(decl) != NodeKind.NK_FN_DECL: continue
+                let sym = active_pool.get_data0(decl)
+                if not session_dispatch_exports.contains(zcu.pool.resolve(sym as Symbol)): continue
+                let path = bundle_canonical_module_path(zcu.decl_source_path_frontend(di))
+                if bundle_corpus_contains(bundle_corpus, path):
+                    roots.push(sema.fn_decl_semantic_symbol_at(decl as i32, sym, di))
+        var lowered = lower_module(sema, active_pool, zcu.pool, roots)
         sema = move lowered.sema
         let mir_mod = move lowered.mir_module
         sema.freeze_symbols()

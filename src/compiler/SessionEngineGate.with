@@ -468,11 +468,39 @@ fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
     if not complete.ok or g_orc_cell_trace != 7: return (done, f"closure owner drop: {complete.error_message}, trace={g_orc_cell_trace}")
     (done, "")
 
+// A request for a dispatch export is not evidence that the module
+// defines it. Fail during production, before lookup or execution.
+fn sess_gate_missing_entry(eng: &SessionEngine) -> str:
+    let path = eng.work_dir ++ "/no_dispatch"
+    if runtime_write_file(path ++ ".with", "fn main(): print(42)\n") != 0: return "cannot write cell"
+    var comp = session_compiler(eng)
+    comp.session_entry = true
+    comp.bundle_manifest_path = path ++ ".manifest"
+    comp.session_dispatch_exports.push("absent")
+    comp.set_bundle_fingerprint("tree:cell=" ++ eng.work_dir ++ ":no_dispatch.with", "")
+    let prior = runtime_getenv("WITH_SESSION_UNWIND")
+    if runtime_setenv("WITH_SESSION_UNWIND", "1") != 0: return "cannot select session lowering"
+    defer: runtime_setenv("WITH_SESSION_UNWIND", prior)
+    if session_stdio_capture_begin(path ++ ".out", path ++ ".err") != 0: return "cannot capture rejection"
+    let emitted = comp.emit_object_to_path(path ++ ".with", path ++ ".o")
+    let ended = session_stdio_capture_end()
+    let diagnostic = runtime_read_file(path ++ ".err")
+    if ended != 0 or not diagnostic.contains("unproved session entry: absent"):
+        return "expected a missing dispatch diagnostic, got " ++ diagnostic
+    if emitted.len() > 0 or comp.session_object_digest.len() > 0 or comp.session_manifest_digest.len() > 0 or runtime_file_exists(path ++ ".manifest") != 0 or runtime_file_exists(path ++ ".o") != 0:
+        return "published proof or object for missing dispatch"
+    ""
+
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
     let created = session_engine_create(self_exe, "", opt_level)
     var eng = created.0
     if created.1.len() == 0: eng.orc = sess_gate_engine_bindings(eng.orc)
     if created.1.len() > 0: return (false, f"O{opt_level} create: " ++ created.1)
+    let missing = sess_gate_missing_entry(eng)
+    if missing.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-A-4 (-O{opt_level}) " ++ missing)
+    print(f"PASS GATE-A-4 (-O{opt_level}): producer refused a missing cell dispatch before publication")
 
     // ── GATE-A-1 & GATE-E-1: 3 sequential cells, zero replay, TT-030 ledger ──
     g_orc_cell_trace = 0
