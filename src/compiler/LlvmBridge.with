@@ -532,46 +532,41 @@ fn codegen_level(level: i32) -> i32:
     if level == 3: return LLVM_CodeGenLevelAggressive
     LLVM_CodeGenLevelDefault
 
-// Active target triple override, set once by the driver for --target
-// cross builds (§18.5). Fixed buffer because the bridge is compiled as
-// a standalone object (llvm_bridge.o) and stays import-free. Empty =
-// native: keep the historical host-triple behavior.
-var wl_active_triple_buf: [128]u8 = [0 as u8; 128]
-var wl_active_triple_len: i32 = 0
+// The driver selects one target for the compilation. Each emission
+// holds its own snapshot across LLVM calls, including target changes.
+var wl_active_triple: str = ""
 
-fn wl_set_active_target_triple(triple: str) -> Unit:
-    var n = bridge_len(triple) as i32
-    if n > 127:
-        n = 127
-    var i = 0
-    while i < n:
-        wl_active_triple_buf[i] = triple[i]
-        i = i + 1
-    wl_active_triple_buf[n] = 0 as u8
-    wl_active_triple_len = n
+fn wl_set_active_target_triple(triple: &str) -> Unit:
+    let value = with_str_clone_ref(triple)
+    llvm_init_lock()
+    unsafe { wl_active_triple = value }
+    llvm_init_unlock()
 
 // The triple every emission path (target machine, .s assembly, IR
 // compile) targets: the driver's --target override when set, else the
 // host object triple.
-fn llvm_object_triple(default_triple: *mut u8) -> *const u8:
-    if wl_active_triple_len > 0:
-        return &wl_active_triple_buf as *const u8
+fn llvm_object_triple(default_triple: *mut u8) -> str:
+    llvm_init_lock()
+    let active = unsafe { with_str_clone_ref(wl_active_triple) }
+    llvm_init_unlock()
+    if active.len() > 0: return active
     if rt_sysinfo_os() == "Macos" and (rt_sysinfo_arch() == "aarch64"):
-        return c"arm64-apple-macosx11.0.0".ptr as *const u8
+        return "arm64-apple-macosx11.0.0"
     // With's Windows objects target the GNU environment on x86_64 (mingw-w64's
     // UCRT runtime from the SDK, #1915; Eric 2026-09-30), whatever
     // environment the SDK's own LLVM was built for. windows-aarch64 stays
     // MSVC until its slice.
     if rt_sysinfo_os() == "Windows":
         if rt_sysinfo_arch() == "x86_64":
-            return c"x86_64-w64-windows-gnu".ptr as *const u8
-        return c"aarch64-pc-windows-msvc".ptr as *const u8
-    default_triple as *const u8
+            return "x86_64-w64-windows-gnu"
+        return "aarch64-pc-windows-msvc"
+    with_str_from_cstr(default_triple as *const c_char)
 
 fn wl_init_target_machine_mode(mod_ref: i64, level: i32, reloc_mode: i32) -> i64:
     unsafe:
         let default_triple = LLVMGetDefaultTargetTriple()
-        let triple = llvm_object_triple(default_triple)
+        let triple = with_cstr_lend(llvm_object_triple(default_triple))
+        defer: with_cstr_release(triple)
         let target = 0 as *mut u8
         let err = 0 as *mut u8
         if LLVMGetTargetFromTriple(triple, &raw mut target, &raw mut err) != 0:
@@ -1363,18 +1358,46 @@ fn wl_search_symbol(name: &str) -> u64:
     let p = unsafe { LLVMSearchForAddressOfSymbol(cs) }
     p as u64
 
-var g_wl_active_unwind_bb: i64 = 0
-var g_wl_active_funclet_pad: i64 = 0
+// A basic block and a pad are borrowed from one worker's LLVM context.
+// A different worker cannot even query their parent safely. The lock
+// covers the map lookup and update only. Remove the last entry on
+// restore, before a thread ID can be reused.
+type WlCallScope { worker: i64, unwind: i64, funclet: i64 }
+var wl_call_scopes = List[WlCallScope].with_capacity(0)
+var wl_live_scopes: Atomic[i32]
+
+fn wl_call_scope(unwind: bool, install: bool, value: i64) -> (i64, i64):
+    if value == 0 and wl_live_scopes.load(.Acquire) == 0: return (0, 0)
+    let worker = rt_thread_id()
+    llvm_init_lock()
+    defer: llvm_init_unlock()
+    unsafe:
+        var selected = wl_call_scopes.len()
+        for (i, scope) in wl_call_scopes.enumerate():
+            if scope.worker == worker:
+                selected = i
+                break
+        if selected < wl_call_scopes.len():
+            let i = selected
+            let old_bb = wl_call_scopes[i].unwind
+            let old_pad = wl_call_scopes[i].funclet
+            if install:
+                if unwind: wl_call_scopes[i].unwind = value
+                else: wl_call_scopes[i].funclet = value
+                if wl_call_scopes[i].unwind == 0 and wl_call_scopes[i].funclet == 0:
+                    wl_call_scopes.remove(i)
+                    wl_live_scopes.store(wl_call_scopes.len32(), .Release)
+            return (old_bb, old_pad)
+        if install and value != 0:
+            wl_call_scopes.push(WlCallScope { worker, unwind: if unwind: value else: 0, funclet: if unwind: 0 else: value })
+            wl_live_scopes.store(wl_call_scopes.len32(), .Release)
+    (0, 0)
 
 fn wl_set_active_unwind_bb(bb: i64) -> i64:
-    let prev = g_wl_active_unwind_bb
-    g_wl_active_unwind_bb = bb
-    prev
+    wl_call_scope(true, true, bb).0
 
 fn wl_set_active_funclet_pad(pad: i64) -> i64:
-    let prev = g_wl_active_funclet_pad
-    g_wl_active_funclet_pad = pad
-    prev
+    wl_call_scope(false, true, pad).1
 
 fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> i64:
     unsafe:
@@ -1389,26 +1412,27 @@ fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> 
         let is_intrinsic = is_fn and LLVMGetIntrinsicID(fn_val as *mut u8) != 0
         let cur_bb = LLVMGetInsertBlock(b as *mut u8)
         let cur_fn = LLVMGetBasicBlockParent(cur_bb)
-        let unwind_ok = g_wl_active_unwind_bb != 0 and not is_intrinsic and LLVMGetBasicBlockParent(g_wl_active_unwind_bb as *mut u8) == cur_fn
-        let funclet_ok = g_wl_active_funclet_pad != 0 and not is_intrinsic and LLVMGetBasicBlockParent(LLVMGetInstructionParent(g_wl_active_funclet_pad as *mut u8)) == cur_fn
+        let (active_unwind, active_pad) = wl_call_scope(false, false, 0)
+        let unwind_ok = active_unwind != 0 and not is_intrinsic and LLVMGetBasicBlockParent(active_unwind as *mut u8) == cur_fn
+        let funclet_ok = active_pad != 0 and not is_intrinsic and LLVMGetBasicBlockParent(LLVMGetInstructionParent(active_pad as *mut u8)) == cur_fn
         if unwind_ok:
             let ctx = LLVMGetTypeContext(fn_ty as *mut u8)
             let cont_bb = LLVMAppendBasicBlockInContext(ctx, cur_fn, c"inv.ok".ptr as *const u8)
             let inv = if funclet_ok:
-                var pad_ptr = g_wl_active_funclet_pad as *mut u8
+                var pad_ptr = active_pad as *mut u8
                 let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
                 var bundle_ptr = bundle
-                let r = LLVMBuildInvokeWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, cont_bb, g_wl_active_unwind_bb as *mut u8, &raw mut bundle_ptr, 1 as u32, empty_cstr())
+                let r = LLVMBuildInvokeWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, cont_bb, active_unwind as *mut u8, &raw mut bundle_ptr, 1 as u32, empty_cstr())
                 LLVMDisposeOperandBundle(bundle)
                 r
             else:
-                LLVMBuildInvoke2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, cont_bb, g_wl_active_unwind_bb as *mut u8, empty_cstr())
+                LLVMBuildInvoke2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, cont_bb, active_unwind as *mut u8, empty_cstr())
             if is_fn:
                 LLVMSetInstructionCallConv(inv, LLVMGetFunctionCallConv(fn_val as *mut u8))
             LLVMPositionBuilderAtEnd(b as *mut u8, cont_bb)
             return inv as i64
         let call = if funclet_ok:
-            var pad_ptr = g_wl_active_funclet_pad as *mut u8
+            var pad_ptr = active_pad as *mut u8
             let bundle = LLVMCreateOperandBundle(c"funclet".ptr as *const u8, 7 as u64, &raw mut pad_ptr, 1 as u32)
             var bundle_ptr = bundle
             let r = LLVMBuildCallWithOperandBundles(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, cnt as u32, &raw mut bundle_ptr, 1 as u32, empty_cstr())
@@ -2032,9 +2056,8 @@ fn wl_assemble_to_object_for_triple(source_path: &str, output_path: &str, triple
         let ctx = LLVMContextCreate()
         let m = LLVMModuleCreateWithNameInContext("asm\0" as *const u8, ctx)
         let default_triple = LLVMGetDefaultTargetTriple()
-        let native_triple_str = with_cstr_lend(triple_str)
-        defer: with_cstr_release(native_triple_str)
-        let triple = if bridge_len(triple_str) > 0: native_triple_str else: llvm_object_triple(default_triple)
+        let triple = if bridge_len(triple_str) > 0: with_cstr_lend(triple_str) else: with_cstr_lend(llvm_object_triple(default_triple))
+        defer: with_cstr_release(triple)
         LLVMSetTarget(m, triple)
         LLVMSetModuleInlineAsm2(m, asm_ptr, asm_len)
         LLVMDisposeMemoryBuffer(mem_buf)
@@ -2090,8 +2113,10 @@ fn wl_compile_ir_to_object(source_path: &str, output_path: &str) -> i32:
         // correct for cross-target .ll inputs.
         var triple = LLVMGetTarget(m) as *const u8
         if triple as i64 == 0 or *(triple) == 0:
-            triple = llvm_object_triple(default_triple)
-            LLVMSetTarget(m, triple)
+            let selected = with_cstr_lend(llvm_object_triple(default_triple))
+            LLVMSetTarget(m, selected)
+            with_cstr_release(selected)
+            triple = LLVMGetTarget(m) as *const u8
         let target = 0 as *mut u8
         let terr = 0 as *mut u8
         if LLVMGetTargetFromTriple(triple, &raw mut target, &raw mut terr) != 0:

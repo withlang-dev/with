@@ -1,0 +1,19 @@
+//! expect-stdout: ok
+// Changing the driver override cannot invalidate a target already read
+// by another worker, even when that target exceeds the old fixed buffer.
+use compiler.LlvmBridge
+use std.thread
+
+fn select_second() -> i32:
+    wl_set_active_target_triple("second-target")
+    0
+
+fn main:
+    let original = "long-target-".repeat(15)
+    wl_set_active_target_triple(original)
+    let snapshot = llvm_object_triple(null)
+    let other = spawn_os(select_second)
+    assert(join(other) == 0)
+    assert(snapshot == original and llvm_object_triple(null) == "second-target")
+    wl_set_active_target_triple("")
+    print("ok")

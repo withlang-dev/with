@@ -1,0 +1,37 @@
+//! expect-stdout: ok
+// Keep the first worker's codegen scope open while another worker
+// enters and leaves its own. Tokens never reach an LLVM operation.
+use compiler.LlvmBridge
+use std.collections.Atomic
+use std.thread
+
+var stage: Atomic[i32]
+
+fn first() -> i32:
+    assert(wl_set_active_unwind_bb(11) == 0)
+    assert(wl_set_active_funclet_pad(12) == 0)
+    stage.store(1, .Release)
+    while stage.load(.Acquire) != 2: {}
+    let own = wl_set_active_unwind_bb(0)
+    let pad = wl_set_active_funclet_pad(0)
+    stage.store(3, .Release)
+    (own == 11 and pad == 12) as i32
+
+fn second() -> i32:
+    while stage.load(.Acquire) == 0: {}
+    let outer = wl_set_active_unwind_bb(21)
+    let prior = wl_set_active_funclet_pad(22)
+    stage.store(2, .Release)
+    while stage.load(.Acquire) != 3: {}
+    let own = wl_set_active_unwind_bb(0)
+    let pad = wl_set_active_funclet_pad(0)
+    assert(outer == 0 and prior == 0, f"cross-worker unwind={outer} pad={prior}")
+    (own == 21 and pad == 22) as i32
+
+fn main:
+    let one = spawn_os(first)
+    let two = spawn_os(second)
+    let a = join(one)
+    let b = join(two)
+    assert(a == 1 and b == 1)
+    print("ok")
