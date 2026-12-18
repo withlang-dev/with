@@ -294,15 +294,31 @@ fn jupyter_dbg_dump_cell(mut dbg: JupyterDebugger, code: &str) -> str:
     dbg.dumped_paths.push(with_str_clone_ref(path))
     path
 
-fn jup_dbg_line_is_executable(source: &str, line_1based: i32) -> (bool, str):
+type JupStatementMap {
+    lines: List[str],
+    stops: HashSet[i32],
+    diagnostic: str,
+}
+
+fn jup_dbg_statement_map(source: &str) -> JupStatementMap:
+    let parsed = sess_parse_submission(source)
+    let stops = HashSet[i32].new()
+    for line in &parsed.stmt_lines: stops.insert(line)
+    for line in &parsed.nested_lines: stops.insert(line)
+    for function in &parsed.fns:
+        for line in &function.statement_lines: stops.insert(line)
+    JupStatementMap { lines: source.split("\n"), stops, diagnostic: parsed.parse_error }
+
+fn jup_dbg_line_is_executable(sites: &JupStatementMap, line_1based: i32) -> (bool, str):
     if line_1based <= 0: return (false, "line number must be >= 1")
-    let lines = source.split("\n")
-    if (line_1based as isize) > lines.len():
-        return (false, f"line {line_1based} exceeds source length ({lines.len()} lines)")
-    let t = lines[(line_1based - 1) as isize].trim()
+    if (line_1based as isize) > sites.lines.len():
+        return (false, f"line {line_1based} exceeds source length ({sites.lines.len()} lines)")
+    if sites.diagnostic.len() > 0: return (false, sites.diagnostic)
+    if sites.stops.contains(line_1based): return (true, "")
+    let t = sites.lines[(line_1based - 1) as isize].trim()
     if t.len() == 0: return (false, "blank line has no executable statement")
     if t.starts_with("//"): return (false, "comment line has no executable statement")
-    (true, "")
+    (false, f"line {line_1based} has no executable statement")
 
 fn jupyter_dbg_has_breakpoint(dbg: &JupyterDebugger, source_path: &str, line: i32) -> bool:
     if source_path.len() == 0: return false
@@ -1112,11 +1128,11 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
             if bp.source_path != src_path:
                 kept.push(JupBreakpoint { bp_id: bp.bp_id, source_path: with_str_clone_ref(bp.source_path), line: bp.line, verified: bp.verified, reason: with_str_clone_ref(bp.reason) })
         dbg.breakpoints = kept
-        let src_text = runtime_read_file(src_path)
+        let sites = jup_dbg_statement_map(runtime_read_file(src_path))
         var bp_arr = "["
         var first_bp_out = true
         for line_val in &req_lines:
-            let (vok, vreason) = jup_dbg_line_is_executable(src_text, line_val as i32)
+            let (vok, vreason) = jup_dbg_line_is_executable(sites, line_val as i32)
             let bid = dbg.next_bp_id
             dbg.next_bp_id = dbg.next_bp_id + 1
             dbg.breakpoints.push(JupBreakpoint { bp_id: bid, source_path: with_str_clone_ref(src_path), line: line_val as i32, verified: vok, reason: with_str_clone_ref(vreason) })

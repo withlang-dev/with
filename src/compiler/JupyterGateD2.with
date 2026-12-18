@@ -742,6 +742,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         return false
 
     jup_d2_parked_rewind(k, cli, scratch ++ "/parked.txt")
+    jup_d2_statement_sites(k, cli)
 
     // Drive replacement, eviction, a rejected candidate and reset via
     // the real Shell handler while the Control debugger is attached.
@@ -1041,6 +1042,24 @@ fn jup_d2_parked_rewind(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
     assert(rc == 0 and stop > 0 and k.dbg.active_branch_id > before and k.engine.execution_count == count + 1 and writes == "11" and total.contains("park_total: i64 = 11"), f"parked branch: rc={rc}, writes={writes}, total={total}, stop={stop}, branch={k.dbg.active_branch_id}")
     print("PASS DBG-007: live Control stepBack, resumed write, repeated breakpoint, continued result and one input")
 
+
+fn jup_d2_statement_sites(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let source = "type LineBox { units: i64 }\nfn line_add(a: i64, b: i64) -> i64: a + b\nfn line_answer() -> i64:\n    let result = line_add(\n        20,\n        22\n    )\n    result\nvar line_total: i64 = 0\nwhile line_total < 42:\n    line_total += line_answer()\nassert(line_total == 42)"
+    let map = jup_dbg_statement_map(source)
+    for (i, expected) in [false, true, false, true, false, false, false, true, true, true, true, true].enumerate():
+        let (actual, reason) = jup_dbg_line_is_executable(map, i as i32 + 1)
+        assert(actual == expected and (actual or reason.len() > 0), f"source line {i + 1}: {reason}")
+    let before = k.dbg.next_event_id
+    let _done = jup_d2_history_request(k, cli, source, 206)
+    let hits = List[i32].new()
+    for event in &k.dbg.events:
+        if event.event_id < before or event.completed: continue
+        hits.push(event.line)
+    let order: List[i32] = [9, 10, 11, 4, 2, 8, 12]
+    assert(hits.len() == order.len(), f"got {hits.len()} statement stops")
+    for (i, line) in order.enumerate():
+        assert(hits[i] == line, f"stop {i}: line {hits[i]}, expected {line}")
+    print("PASS DBG-004: multiline calls, declarations, nested loop and inline bodies match the actual stops")
 
 fn jup_d2_submission_steps(mut k: JupyterKernel, mut cli: JZmtpConn):
     let prior = jup_d2_history_request(k, cli, "var turns = 0", 1)

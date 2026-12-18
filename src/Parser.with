@@ -89,6 +89,7 @@ type ModuleItem {
     params_start: i32,
     params_end: i32,
     body_start: i32,
+    statement_offsets: List[i32],
 }
 
 type Parser ephemeral {
@@ -173,6 +174,8 @@ type Parser ephemeral {
     top_level_stmts: List[i32],
     explicit_main_decl: i32,
     last_fn_ranges: (i32, i32, i32),
+    collect_statements: bool,
+    statement_offsets: List[i32],
     // §18.5b (D74): the imported module this parse is of, "" for an entry
     // source. A module file holds declarations; a statement at its top
     // level is refused by name.
@@ -295,6 +298,8 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: FileId, inter
         top_level_stmts: [],
         explicit_main_decl: 0,
         last_fn_ranges: (0, 0, 0),
+        collect_statements: false,
+        statement_offsets: [],
         module_label: "",
         interface_mode: 0,
         block_indent: 0,
@@ -1071,6 +1076,7 @@ impl Parser:
 
     // Collect source-order records before synthesizing main.
     mut fn parse_module_items(mut items: List[ModuleItem], collect: bool) -> AstPool:
+        collect_statements = collect
         skip_separators()
         top_level_stmts = []
         explicit_main_decl = 0
@@ -1114,6 +1120,7 @@ impl Parser:
             let before = top_level_stmts.len()
             let first_decl = pool.decl_count()
             let first_node = pool.node_count()
+            if collect: statement_offsets = []
             parse_top_level_item()
             if collect:
                 var end_idx = pos
@@ -1143,6 +1150,7 @@ impl Parser:
                         start: item_start, end: tokens.get_end(end_idx - 1), node, statement,
                         terminated: peek() == TokenKind.TK_SEMICOLON, awaits,
                         params_start: last_fn_ranges.0, params_end: last_fn_ranges.1, body_start: last_fn_ranges.2,
+                        statement_offsets,
                     })
             skip_separators()
 
@@ -9815,9 +9823,19 @@ impl Parser:
         block_indent = saved_block_indent
         body
 
+    // DBG-004: a line stop precedes a statement, never an argument,
+    // delimiter, match pattern or continuation of the previous expression.
+    // Capture the token position before parsing can fold a one-item block.
+    mut fn parse_block_statement() -> NodeId:
+        if collect_statements:
+            let offset = current_start()
+            if column_of(source, offset) == line_indent_of(source, offset):
+                statement_offsets.push(offset)
+        parse_expr()
+
     mut fn parse_indented_block(block_col: i32) -> NodeId:
         let stmts: List[i32] = []
-        var last_expr = parse_expr()
+        var last_expr = parse_block_statement()
 
         while true:
             let cur = peek()
@@ -9829,7 +9847,7 @@ impl Parser:
                 let cur_col = column_of(source, current_start())
                 if cur_col >= block_col and parser_is_stmt_sync_token(cur):
                     stmts.push(last_expr as i32)
-                    last_expr = parse_expr()
+                    last_expr = parse_block_statement()
                     continue
                 // Two names side by side are never an expression (§29.11). The
                 // statement ended at the first: say so here, where it is,
@@ -9871,7 +9889,7 @@ impl Parser:
                 diags.emit(diag)
 
             stmts.push(last_expr as i32)
-            last_expr = parse_expr()
+            last_expr = parse_block_statement()
 
         if stmts.len() == 0:
             return last_expr
@@ -9898,7 +9916,7 @@ impl Parser:
         let saved_block_indent = block_indent
         let stmts: List[i32] = []
         block_indent = line_indent_of(source, current_start())
-        var last_expr = parse_expr()
+        var last_expr = parse_block_statement()
 
         while true:
             let cur = peek()
@@ -9911,7 +9929,7 @@ impl Parser:
                     break
                 stmts.push(last_expr as i32)
                 block_indent = line_indent_of(source, current_start())
-                last_expr = parse_expr()
+                last_expr = parse_block_statement()
                 continue
             break
 
