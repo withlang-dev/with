@@ -333,6 +333,12 @@ type SessionDiagnostic {
 fn sess_diagnostic(phase: &str, line: i32 = 0, column: i32 = 0) -> SessionDiagnostic:
     SessionDiagnostic { phase: phase.to_owned(), line, column, related_submission: 0, related_line: 0 }
 
+fn sess_statement_diagnostic(phase: &str, source: &str, line: i32) -> SessionDiagnostic:
+    if line <= 0: return sess_diagnostic(phase)
+    let lines = source.split("\n")
+    if line > lines.len(): return sess_diagnostic(phase)
+    sess_diagnostic(phase, line, 1 + (sess_leading_ws_len(lines[line - 1]) as i32))
+
 // Each probe splices user text into a synthetic program. Record the
 // offsets at the splice, including indentation added on subsequent lines.
 type SessionSourcePiece { start: isize, end: isize, line: i32, indent: i32 }
@@ -1925,6 +1931,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             if new_ty != old_s.type_str:
                 let blk = sess_check_capture_blockers(eng, pl.name, "retype", new_ty, pl.is_mut)
                 if blk.len() > 0:
+                    diagnostic = sess_statement_diagnostic("ownership", source, pl.line)
+                    diagnostic.related_submission = old_s.origin_submission_id
+                    diagnostic.related_line = old_s.origin_line
                     let msg = f"cell [{exec_cnt}], line {pl.line}: " ++ blk
                     session_note_submission(eng, SessionSubmission {
                         submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
@@ -1941,6 +1950,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             if old_s.is_mut and not pl.is_mut:
                 let blk = sess_check_capture_blockers(eng, pl.name, "downgrade_mut", new_ty, false)
                 if blk.len() > 0:
+                    diagnostic = sess_statement_diagnostic("ownership", source, pl.line)
+                    diagnostic.related_submission = old_s.origin_submission_id
+                    diagnostic.related_line = old_s.origin_line
                     let msg = f"cell [{exec_cnt}], line {pl.line}: " ++ blk
                     session_note_submission(eng, SessionSubmission {
                         submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
@@ -1961,6 +1973,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             if existing_t >= 0:
                 let tblk = sess_check_type_redef_blockers(eng, eng.types[existing_t])
                 if tblk.len() > 0:
+                    diagnostic = sess_statement_diagnostic("ownership", source, pt.line)
+                    diagnostic.related_submission = eng.types[existing_t].submission_id
                     let msg = f"cell [{exec_cnt}], line {pt.line}: " ++ tblk
                     session_note_submission(eng, SessionSubmission {
                         submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
@@ -2159,10 +2173,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
 
     // Include active imports (published + new)
+    let declarations = List[SessionSourcePiece].new()
     for imp in &eng.imports:
         if imp.source.len() > 0:
             unit_src = unit_src ++ imp.source ++ "\n"
     for pi in &parsed.imports:
+        declarations.push(SessionSourcePiece { start: unit_src.len(), end: unit_src.len() + pi.raw_text.len(), line: pi.line, indent: 0 })
         unit_src = unit_src ++ pi.raw_text ++ "\n"
 
     // Include active types (published, excluding any being redefined in this submission, + new)
@@ -2175,6 +2191,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if not shadowed:
             unit_src = unit_src ++ t.source ++ "\n"
     for pt in &parsed.types:
+        declarations.push(SessionSourcePiece { start: unit_src.len(), end: unit_src.len() + pt.raw_text.len(), line: pt.line, indent: 0 })
         unit_src = unit_src ++ pt.raw_text ++ "\n"
 
     // Emit typed slot accessor helpers for all live slots (Copy AND non-Copy!)
@@ -2323,7 +2340,11 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     let cell_name = f"cell_s{sub_id}_r{eng.revision}"
     let ctx_addr = (&raw mut eng.exec_ctx) as i64
     let cookie = eng.exec_ctx.root_cookie
-    eng.exec_ctx.track_tasks = true
+    eng.exec_ctx.interactive = true
+    eng.exec_ctx.submission_id = sub_id
+    eng.exec_ctx.fault_caller = 0
+    eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0 }
+    eng.exec_ctx.last_msg = ""
     eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
 
     // Temporarily populate dispatch table for functions declared in THIS submission
@@ -2357,7 +2378,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         cand_fn_impl_syms, cand_fn_dispatch_ids,
         comp, "", [], [], [], 0, 0
     )
-    let execution_line = g_sess_dbg_caller_line
+    let execution_line = if eng.exec_ctx.fault_caller > 0: eng.exec_ctx.fault_caller else: g_sess_dbg_caller_line
     if previous_engine != 0: g_sess_dbg_caller_line = previous_line
     g_session_debug_engine = previous_engine
     g_session_presentation = previous_output
@@ -2369,7 +2390,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     if not mat.ok:
         diagnostic = sess_diagnostic(if mat.compile_error: "compile" else: "link")
         let ek = if eng.orc.jit_bytes_denied > 0 or g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
-        let msg = f"cell [{exec_cnt}]: " ++ mat.err
+        let explanation = if mat.compile_error and declarations.len() > 0 and comp.zcu.diagnostics.has_errors():
+            let detail = sess_probe_failure(diagnostic, unit_src, declarations, comp.zcu.diagnostics, products ++ "/" ++ cell_name ++ ".err")
+            diagnostic.phase = "compile"
+            detail
+        else: mat.err ++ ""
+        let msg = f"cell [{exec_cnt}]: " ++ explanation
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
             published_revision: eng.revision, ok: false, error_kind: with_str_clone_ref(ek),
@@ -2530,7 +2556,17 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     // Classify runtime outcome
     if mat.caught != 0 or presentation.issue.len() > 0:
-        diagnostic = sess_diagnostic("execute", execution_line, (execution_line > 0) as i32)
+        diagnostic = sess_statement_diagnostic("execute", source, execution_line)
+        let fault = eng.exec_ctx.fault_site
+        var location = f"cell [{exec_cnt}]"
+        if diagnostic.line > 0: location ++= f", line {diagnostic.line}, column {diagnostic.column}"
+        if fault.dispatch > 0:
+            for f in &eng.functions:
+                if f.dispatch_id != fault.dispatch or f.unit_id != fault.unit: continue
+                diagnostic.related_submission = f.submission_id
+                diagnostic.related_line = fault.line
+                location ++= f" in {f.source_name} (cell [{f.source_count}], line {fault.line})"
+                break
         let ek = if presentation.issue.len() > 0: "DisplayError"
                  else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
                  else if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
@@ -2540,7 +2576,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                   else if ek == SESS_ERR_RESOURCE_LIMIT: f"cell [{exec_cnt}]: " ++ session_meter_issue()
                   else if ek == SESS_ERR_STALE_VERSION: f"cell [{exec_cnt}]: stale compiled function invoked after type redefinition (DEF-006)"
                   else if ek == SESS_ERR_INTERRUPTED: f"cell [{exec_cnt}]: interrupted via cooperative checkpoint"
-                  else: f"cell [{exec_cnt}]: runtime panic unwound cleanly; session ready"
+                  else if eng.exec_ctx.last_msg.len() > 0: location ++ ": " ++ eng.exec_ctx.last_msg
+                  else: location ++ ": runtime panic unwound cleanly; session ready"
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
             published_revision: eng.revision, ok: false, error_kind: with_str_clone_ref(ek),

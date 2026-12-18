@@ -73,10 +73,12 @@ parsing the human-readable message.
 | `execution_count` | Execution counter observed by the request |
 | `phase` | Session, admission, parse, sema, ownership, compile, link or execute phase, lowercase |
 | `line`, `column` | One-based position in the submission. Columns count Unicode scalars. A zero indicates unavailable coordinates. |
-| `related_submission_id`, `related_line` | Earlier move or expired view when available, otherwise zero |
+| `related_submission_id`, `related_line` | Origin of a move, expired view, blocked replacement or failing helper. Zero indicates unavailable information. |
 
-The protocol gate checks the record on a signed reply. The session
-gate checks parser positions, non-ASCII text before a failing expression,
-and a move in an earlier submission. The
+For a panic, the primary position identifies the executing statement in
+the submitted cell. When a helper fails, the related position identifies
+its implementation before unwind removes the frame. The protocol gate
+checks the record on a signed reply. The session gate covers parser
+positions, non-ASCII text, imports, moves and nested runtime failures. The
 [verification record](017-jupyter-verification.md) tracks outstanding
 coverage separately from this API description.

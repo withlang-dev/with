@@ -633,7 +633,33 @@ fn sess_gate_missing_entry(eng: &SessionEngine) -> str:
         return "published proof or object for missing dispatch"
     ""
 
+fn sess_gate_fault_spans(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let original = eng.next_submission_id
+    for src in ["fn fault(n: i64) -> i64:\n    if n == 0:\n        panic(\"fault\")\n    n + 1", "fn outer(n: i64) -> i64: fault(n)"]:
+        let (next, definition) = session_engine_submit(eng, src, true)
+        eng = next
+        assert(definition.ok, definition.error_message)
+    for sample in [("\nouter(0)", 2, 1), ("\nif true:\n    panic(\"nested\")", 3, 5)]:
+        let (after, err) = session_engine_submit(eng, sample.0, true)
+        eng = after
+        let d = &err.diagnostic
+        assert(not err.ok and err.error_kind == SESS_ERR_PANIC and err.caught_unwind, err.error_message)
+        assert(d.phase == "execute" and d.line == sample.1 and d.column == sample.2, err.error_message)
+        assert(not err.stderr_output.contains("/tree/cell/"), err.stderr_output)
+        if sample.1 == 2:
+            assert(d.related_submission == original and d.related_line == 3 and err.error_message.contains("fault (cell [1], line 3)"), err.error_message)
+        else:
+            assert(d.related_submission == 0 and d.related_line == 0 and err.error_message.contains("nested"))
+    let (done, result) = session_engine_submit(eng, "outer(41)", true)
+    eng = done
+    assert(result.ok and result.exec_result == "42", result.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"PASS SES-006 runtime (-O{opt}): caller and helper cells, nested panic span and successful continuation")
+
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
+    sess_gate_fault_spans(self_exe, opt_level)
     let created = session_engine_create(self_exe, "", opt_level)
     var eng = created.0
     if created.1.len() == 0: eng.orc = sess_gate_engine_bindings(eng.orc)
@@ -805,6 +831,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
 
     let stable_revision = eng.revision
     for sample in [
+        ("\nuse absent_sibling.*", "compile", 2, 1),
         ("\nlet z =", "parse", 2, 8),
         ("\nlet value = missing_name", "sema", 2, 13),
         ("let y: i64 = \"no\"", "sema", 1, 1),
