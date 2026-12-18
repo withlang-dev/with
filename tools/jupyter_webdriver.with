@@ -1,0 +1,52 @@
+// Optional ChromeDriver launcher for the Linux JupyterLab UAT.
+// Chromium reserves a virtual heap larger than the build's address-space
+// budget. Start the real driver from a separate login process. The build
+// and all its descendants keep their limits. The browser talks directly
+// to Lab and the test talks directly to the driver.
+use std.fs
+use std.process
+use std.time.sleep_secs
+
+fn publish(path: &str, data: &str):
+    let pending = path ++ ".tmp"
+    write_file(pending, data).unwrap()
+    rename_file(pending, path).unwrap()
+
+fn wait_for(path: &str, seconds: i32) -> str:
+    for _ in 0..seconds:
+        if file_exists(path): return read_file(path).unwrap()
+        sleep_secs(1)
+    panic("timed out waiting for " ++ path)
+
+fn driver_port(option: &str) -> i32:
+    assert(option.starts_with("--port="), "expected --port=<number>")
+    let port: i32 = option.slice(7, option.len()).parse().unwrap()
+    assert(port > 0 and port <= 65535 and option == f"--port={port}", "invalid driver port")
+    port
+
+fn main:
+    let dir = env("WITH_WEBDRIVER_DIR")
+    assert(dir.starts_with("/"), "set WITH_WEBDRIVER_DIR to a fresh private directory")
+    let request = dir ++ "/request"
+    let result = dir ++ "/result"
+    let argv = args()
+    if argv.len() == 3 and argv[1] == "serve":
+        assert(not file_exists(request) and not file_exists(result), "WebDriver directory already used")
+        assert(argv[2].starts_with("/") and file_exists(argv[2]), "expected an absolute path to ChromeDriver")
+        publish(dir ++ "/ready", f"{pid()}")
+        let option = wait_for(request, 3600)
+        let port = driver_port(option)
+        let child = run_to_files([argv[2], f"--port={port}"], dir ++ "/stdout", dir ++ "/stderr", 150000)
+        let rc = if child.timed_out: 124 else if child.code < 0: 1 else: child.code
+        print(f"ChromeDriver port={port} exit={rc} peak_rss={child.peak_rss}")
+        publish(result, f"{port} {rc}")
+        exit_code(rc)
+    assert(argv.len() == 2 and file_exists(dir ++ "/ready"), "start the WebDriver launcher first")
+    assert(not file_exists(request) and not file_exists(result), "WebDriver directory already used")
+    let port = driver_port(argv[1])
+    publish(request, argv[1])
+    let reply = wait_for(result, 155).split(" ")
+    assert(reply.len() == 2 and reply[0] == f"{port}", "wrong ChromeDriver response")
+    let rc: i32 = reply[1].parse().unwrap()
+    if rc != 0: eprint(read_file(dir ++ "/stderr") ?? "failed to start ChromeDriver")
+    exit_code(rc)

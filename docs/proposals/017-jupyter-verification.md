@@ -43,3 +43,29 @@ The pinned-seed gate records each Jupyter action separately under
 in addition to the final resource bounds. The battery also runs UAT and
 the remaining compiler checks. Use `tools/verdict.with` and the battery
 status file to determine the outcome.
+
+## Running Chromium on Linux under the battery
+
+The build limits its address space to 64 GiB by default. Chromium on
+this host reserves a larger virtual address range for its Oilpan heap.
+When it inherits the build limit it reports a crashed tab on navigation.
+The same strict scenario can use an independent ChromeDriver through
+its `CHROMEDRIVER` setting. The build, kernel and Lab server keep their
+original limits.
+
+1. Build the launch helper with
+   `with build tools/jupyter_webdriver.with -O1 -o out/bin/jupyter-webdriver`.
+2. Create an empty private directory for this run. Set
+   `WITH_WEBDRIVER_DIR` to its absolute path in two terminals.
+3. In the first terminal run
+   `out/bin/jupyter-webdriver serve /snap/bin/chromium.chromedriver`
+   using the absolute path to the installed driver. Wait for the
+   `ready` file in the private directory.
+4. In the second terminal set `CHROMEDRIVER` to the absolute path of
+   `out/bin/jupyter-webdriver`. Run the normal pinned-seed battery.
+
+The helper accepts one port number. It starts the installed driver
+on that port and returns its exit status. The UAT still issues all
+WebDriver requests directly, checks the Lab kernel ID and both cell
+outputs, and shuts down the driver. The helper records driver output
+in the private directory. Use a new directory for each run.
