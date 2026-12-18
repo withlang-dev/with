@@ -2250,7 +2250,12 @@ fn sess_emit_dispatch_trampoline(name: &str, params_sig: &str, param_names: &Lis
     out = out ++ f"    let __fp = unsafe {{ __with_sess_dispatch_load({dispatch_id}) }}\n"
     out = out ++ "    unsafe:\n"
     out = out ++ f"        let __f: extern \"C\" fn({fn_ty_params}) -> {rt} = *(&__fp as *const u64 as *const extern \"C\" fn({fn_ty_params}) -> {rt})\n"
-    out = out ++ f"        __f({call_args})\n"
+    let kind = sess_resume_kind(rt)
+    if kind == 1 or kind == 2 or kind == 5 or kind == 6:
+        let value = if kind == 1: "__returned" else: "__returned as i64"
+        out ++= f"        let __returned = __f({call_args})\n        __with_sess_dbg_local_i64(\"\", {dispatch_id}, {value})\n        __returned\n"
+    else:
+        out = out ++ f"        __f({call_args})\n"
     out
 
 // Compile a second entry path into the same function. A stop addresses a
@@ -2267,6 +2272,7 @@ type SessionResumeField {
 }
 
 type SessionResumeCall {
+    ty: str,
     name: str,
     start: isize,
     end: isize,
@@ -2274,26 +2280,45 @@ type SessionResumeCall {
     replacement: str,
 }
 
-// Walking down the left operand guarantees that no sibling expression
-// has already run. An assignment receiver must be a simple place.
-fn sess_first_call(pool: &AstPool, root: NodeId) -> NodeId:
+// Retain the source order of eager operands. A completed scalar call
+// contributes a saved value. Unknown preceding expressions, conditional
+// evaluation and effectful assignment receivers require their own image.
+fn sess_operand_sites(pool: &AstPool, node: NodeId, mut sites: List[NodeId]) -> bool:
+    if node == 0: return false
+    let k = pool.kind(node)
+    if k == NodeKind.NK_GROUPED: return sess_operand_sites(pool, pool.get_data0(node) as NodeId, sites)
+    if k == NodeKind.NK_BINARY:
+        if not sess_operand_sites(pool, pool.get_data1(node) as NodeId, sites): return false
+        let op = pool.get_data0(node)
+        if op == BinaryOp.OP_AND or op == BinaryOp.OP_OR: return false
+        return sess_operand_sites(pool, pool.get_data2(node) as NodeId, sites)
+    if k == NodeKind.NK_INT_LIT or k == NodeKind.NK_BOOL_LIT: return true
+    if k != NodeKind.NK_CALL or pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return false
+    sites.push(node)
+    true
+
+fn sess_resume_call(pool: &AstPool, src: &str, root: NodeId) -> List[SessionResumeCall]:
     var node = root
     if node != 0 and pool.kind(node) == NodeKind.NK_RETURN: node = pool.get_data0(node) as NodeId
     if node != 0 and pool.kind(node) == NodeKind.NK_ASSIGN:
-        if pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return 0 as NodeId
+        if pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return []
         node = pool.get_data1(node) as NodeId
-    while node != 0 and pool.kind(node) == NodeKind.NK_BINARY: node = pool.get_data1(node) as NodeId
-    if node == 0 or pool.kind(node) != NodeKind.NK_CALL: return 0 as NodeId
-    if pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return 0 as NodeId
-    node
-
-fn sess_resume_call(pool: &AstPool, src: &str, root: NodeId) -> SessionResumeCall:
-    let node = sess_first_call(pool, root)
-    if node == 0: return SessionResumeCall { name: "", start: 0, end: 0, dispatch: -1, replacement: "" }
-    let callee = pool.get_data0(node) as NodeId
-    let name = src.slice(pool.get_start(callee), pool.get_end(callee))
+    var sites = List[NodeId].new()
+    sess_operand_sites(pool, node, sites)
+    let calls = List[SessionResumeCall].new()
     let base = pool.get_start(root)
-    SessionResumeCall { name, start: pool.get_start(callee) - base, end: pool.get_end(node) - base, dispatch: -1, replacement: "" }
+    for site in &sites:
+        let callee = pool.get_data0(site) as NodeId
+        let name = src.slice(pool.get_start(callee), pool.get_end(callee))
+        // Argument calls also return into this statement. Never
+        // attribute them to a different sibling by their name alone.
+        if sites.len() > 1:
+            for ai in 0..pool.get_data2(site):
+                let arg = pool.get_extra(pool.get_data1(site) + ai) as NodeId
+                let k = pool.kind(arg)
+                if k != NodeKind.NK_IDENT and k != NodeKind.NK_INT_LIT and k != NodeKind.NK_BOOL_LIT: return []
+        calls.push(SessionResumeCall { name, start: pool.get_start(callee) - base, end: pool.get_end(site) - base, dispatch: -1, replacement: "", ty: "" })
+    calls
 
 fn sess_resume_args(dispatch: i64, params: &List[str], types: &List[str]) -> str:
     let args = List[str].new()
@@ -2307,38 +2332,57 @@ fn sess_resume_args(dispatch: i64, params: &List[str], types: &List[str]) -> str
 // The checker resolved the name to a session function. Supply the
 // recorded arguments on return to that call, even if the expression
 // that produced one of them has already performed an external effect.
-fn sess_resume_calls(eng: &SessionEngine, parsed: &ParsedSubmission, uses: &SessionHelperUses, mut points: List[SessionResumePoint]):
-    for (i, point) in points.enumerate():
-        let name = point.call.name ++ ""
+fn sess_resolve_calls(eng: &SessionEngine, parsed: &ParsedSubmission, uses: &SessionHelperUses, mut calls: List[SessionResumeCall]):
+    for (i, call) in calls.enumerate():
+        let name = call.name ++ ""
         if name.len() == 0: continue
         for (ci, called) in uses.names.enumerate():
             if name != called: continue
             let did = uses.dispatch_ids[ci]
             var args = ""
+            var ty = ""
             var here = false
             for f in &parsed.fns:
                 if f.name != called: continue
                 here = true
+                ty = f.ret_type ++ ""
                 if f.ret_type.len() > 0 and not f.is_async: args = sess_resume_args(did, f.param_names, f.param_types)
                 break
             if not here:
                 for f in &eng.functions:
                     if f.active and f.dispatch_id == did and f.ret_type.len() > 0 and not f.is_async:
+                        ty = f.ret_type ++ ""
                         args = sess_resume_args(did, f.param_names, f.param_types)
                         break
             if args.len() == 0: break
-            points[i].call.dispatch = did
-            points[i].call.replacement = name ++ args
+            calls[i].dispatch = did
+            calls[i].replacement = name ++ args
+            calls[i].ty = ty
             break
 
-fn sess_resume_expression(call: &SessionResumeCall, expr: &str) -> str:
-    if call.dispatch < 0: return expr ++ ""
-    let original = expr.slice(call.start, call.end)
-    let pending = f"unsafe {{ __with_sess_resume_value({call.dispatch}, \"\", -10) != 0 }}"
-    expr.slice(0, call.start) ++ "(if " ++ pending ++ ": " ++ call.replacement ++ " else: " ++ original ++ ")" ++ expr.slice(call.end, expr.len())
+fn sess_resume_calls(eng: &SessionEngine, parsed: &ParsedSubmission, uses: &SessionHelperUses, mut points: List[SessionResumePoint]):
+    for (i, point) in points.enumerate():
+        if point.call.len() > 0: sess_resolve_calls(eng, parsed, uses, points[i].call)
+
+fn sess_resume_expression(calls: &List[SessionResumeCall], expr: &str) -> str:
+    var text = ""
+    var from: isize = 0
+    for (i, call) in calls.enumerate():
+        if call.dispatch < 0: break
+        let original = expr.slice(call.start, call.end)
+        let pending = f"unsafe {{ __with_sess_resume_value({call.dispatch}, \"\", -10) != 0 }}"
+        var fragment = if call.replacement.len() == 0: original ++ "" else: "(if " ++ pending ++ ": " ++ call.replacement ++ " else: " ++ original ++ ")"
+        let kind = sess_resume_kind(call.ty)
+        if i + 1 < calls.len() and kind != 0 and kind != 3:
+            let saved = f"__with_sess_resume_value({i}, \"\", -12)"
+            let read = if kind == 2: saved ++ " != 0" else: saved ++ " as " ++ call.ty
+            fragment = f"(if unsafe {{ __with_sess_resume_value({i}, \"\", -11) != 0 }}: unsafe {{ {read} }} else: " ++ fragment ++ ")"
+        text ++= expr.slice(from, call.start) ++ fragment
+        from = call.end
+    text ++ expr.slice(from, expr.len())
 
 type SessionResumePoint {
-    call: SessionResumeCall,
+    call: List[SessionResumeCall],
     line: i32,
     end_line: i32,
     kind: i32,
@@ -2505,7 +2549,7 @@ fn sess_resume_append(tail: &str, stmt: &str, line: i32) -> str:
 // the body of a loop selects an edge, not a request to replay the loop.
 // Once we reach it, subsequent iterations take the ordinary condition
 // and evaluate arguments again. No locals may be guessed on the way in.
-fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, callee: &str, dispatch: i64, args: &str) -> str:
+fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[SessionResumeCall]) -> str:
     let lexer = Lexer.init(stmt, 0)
     let tokens = lexer.tokenize()
     let intern = InternPool.init()
@@ -2533,15 +2577,15 @@ fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, callee: &str, dispat
             body ++= indent ++ "if __with_pc == 0:\n"
             body ++= indent ++ f"    unsafe {{ __with_sess_dbg_line({number}) }}\n"
         if point.kind == NodeKind.NK_WHILE:
-            if number == line and dispatch >= 0: return ""
+            if number == line and chain.len() > 0: return ""
             let cond = stmt.slice(point.value_start, point.value_end)
             body ++= indent ++ sess_resume_while(number, point.end_line, cond)
         else:
             let text = raw.slice(offset, raw.len())
-            if number == line and dispatch >= 0:
-                if point.call.name != callee: return ""
-                let call = SessionResumeCall { name: callee ++ "", start: point.call.start, end: point.call.end, dispatch, replacement: callee ++ args }
-                body ++= indent ++ "    " ++ sess_resume_expression(call, text) ++ "\n"
+            if number == line and chain.len() > 0:
+                let continued = sess_cell_continuation(point.call, text, chain)
+                if continued.len() == 0: return ""
+                body ++= indent ++ "    " ++ continued ++ "\n"
             else:
                 body ++= indent ++ "    " ++ text ++ "\n"
     if not found: return ""
@@ -2550,14 +2594,14 @@ fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, callee: &str, dispat
 fn sess_resume_while(number: i32, last: i32, condition: &str) -> str:
     f"while (__with_pc > {number} and __with_pc <= {last}) or (__with_pc == 0 and ({condition})):\n"
 
-fn sess_resume_nested(parsed: &ParsedSubmission, line: i32, mut resumed_loop: str, callee: &str = "", dispatch: i64 = -1, args: &str = "") -> str:
+fn sess_resume_nested(parsed: &ParsedSubmission, line: i32, mut resumed_loop: str, chain: &List[SessionResumeCall]) -> str:
     var tail = ""
     for (i, statement) in parsed.stmts.enumerate():
         let first = parsed.stmt_lines[i]
         if tail.len() == 0:
             if first >= line: return ""
             if first + sess_line_of_offset(statement, statement.len()) <= line: continue
-            resumed_loop = sess_resume_cell_loop(statement, first, line, callee, dispatch, args)
+            resumed_loop = sess_resume_cell_loop(statement, first, line, chain)
             if resumed_loop.len() == 0: return ""
         tail = sess_resume_append(tail, statement, first)
     tail
@@ -2565,7 +2609,7 @@ fn sess_resume_nested(parsed: &ParsedSubmission, line: i32, mut resumed_loop: st
 fn sess_resume_statements(source: &str, line: i32, mut resumed_loop: str) -> str:
     let parsed = sess_parse_submission(source)
     if not parsed.ok: return ""
-    if parsed.nested_lines.contains(line): return sess_resume_nested(parsed, line, resumed_loop)
+    if parsed.nested_lines.contains(line): return sess_resume_nested(parsed, line, resumed_loop, [])
     var tail = ""
     var found = false
     for (i, stmt) in parsed.stmts.enumerate():
@@ -2575,16 +2619,37 @@ fn sess_resume_statements(source: &str, line: i32, mut resumed_loop: str) -> str
         if found: tail = sess_resume_append(tail, stmt, parsed.stmt_lines[i])
     tail
 
-// The leftmost call has no previously evaluated sibling operands.
-// Pass its recorded parameters. Arguments may have already produced
-// effects and must never execute a second time on return to the caller.
-fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut resumed_loop: str) -> str:
+// Match the completed operands and the currently active call against
+// their exact positions before constructing the returning expression.
+fn sess_cell_continuation(sites: &List[SessionResumeCall], text: &str, chain: &List[SessionResumeCall]) -> str:
+    if sites.len() == 0 or chain.len() == 0: return ""
+    let first = if sites.len() == 1: chain.len() - 1 else: 0
+    if chain.len() - first > sites.len(): return ""
+    let calls = List[SessionResumeCall].new()
+    for i in first..chain.len():
+        let call = &chain[i]
+        let site = &sites[i - first]
+        if site.name != call.name: return ""
+        let kind = sess_resume_kind(call.ty)
+        if i + 1 < chain.len() and (kind == 0 or kind == 3): return ""
+        calls.push(SessionResumeCall { name: call.name ++ "", dispatch: call.dispatch, ty: call.ty ++ "", start: site.start, end: site.end, replacement: call.replacement ++ "" })
+    sess_resume_expression(calls, text)
+
+fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut resumed_loop: str, operands: &List[SessionCallResult], functions: &List[SessionFnDecl], selected: &List[i64]) -> str:
     let parsed = sess_parse_submission(source)
     if not parsed.ok: return ""
     let args = sess_resume_args(function.dispatch_id, function.param_names, function.param_types)
     if args.len() == 0: return ""
+    let chain = List[SessionResumeCall].new()
+    for result in operands:
+        for f in functions:
+            if f.dispatch_id == result.dispatch and selected.contains(f.fn_id):
+                chain.push(SessionResumeCall { name: f.name ++ "", dispatch: f.dispatch_id, ty: f.ret_type ++ "", replacement: "", start: 0, end: 0 })
+                break
+    if chain.len() != operands.len(): return ""
+    chain.push(SessionResumeCall { name: function.name ++ "", dispatch: function.dispatch_id, ty: function.ret_type ++ "", replacement: function.name ++ args, start: 0, end: 0 })
     if parsed.nested_lines.contains(line):
-        return sess_resume_nested(parsed, line, resumed_loop, function.name, function.dispatch_id, args)
+        return sess_resume_nested(parsed, line, resumed_loop, chain)
     var found = false
     var tail = ""
     for (index, statement) in parsed.stmts.enumerate():
@@ -2602,11 +2667,9 @@ fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut res
             let block = pool.get_data1(decl) as NodeId
             if pool.kind(block) != NodeKind.NK_BLOCK: return ""
             let root = if pool.get_data1(block) > 0: pool.get_extra(pool.get_data0(block)) else: pool.get_data2(block)
-            let node = sess_first_call(pool, root as NodeId)
-            if node == 0: return ""
-            let callee = pool.get_data0(node) as NodeId
-            if statement.slice(pool.get_start(callee), pool.get_end(callee)) != function.name: return ""
-            let continued = statement.slice(0, pool.get_end(callee)) ++ args ++ statement.slice(pool.get_end(node), statement.len())
+            let calls = sess_resume_call(pool, statement, root as NodeId)
+            let continued = sess_cell_continuation(calls, statement, chain)
+            if continued.len() == 0: return ""
             tail = sess_resume_append(tail, continued, line)
             found = true
             continue
@@ -3581,7 +3644,7 @@ fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
 // existing typed callees are behind the same dispatch declarations as
 // in the emitted cell. This check never executes a previous initializer.
 fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpers: bool = false) -> (str, bool):
-    var probe = "extern fn __with_cell_trace(d: i64)\nextern fn __with_sess_dispatch_load(id: i64) -> u64\nextern fn __with_sess_unit_pin_enter(id: i64) -> i64\nextern fn __with_sess_unit_pin_exit(id: i64)\nextern fn __with_sess_slot_addr(id: i64) -> i64\n"
+    var probe = "extern fn __with_cell_trace(d: i64)\nextern fn __with_sess_dispatch_load(id: i64) -> u64\nextern fn __with_sess_unit_pin_enter(id: i64) -> i64\nextern fn __with_sess_unit_pin_exit(id: i64)\nextern fn __with_sess_slot_addr(id: i64) -> i64\nextern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
     if g_sess_resume_frame != 0: probe ++= SESS_RESUME_DECL
     for imp in &eng.imports:
         if imp.source.len() > 0: probe = probe ++ imp.source ++ "\n"

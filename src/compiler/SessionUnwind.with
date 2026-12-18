@@ -1462,7 +1462,14 @@ fn session_is_interrupt_pending() -> bool:
 // Live call-stack tracker for in-function statement checkpoints & stepIn/next/stepOut (DBG-004..006)
 // A frame image is owned by the debugger for a single synchronous transfer.
 // Generated functions read it only on the way to their recorded instruction.
+type SessionCallResult {
+    depth: i32,
+    dispatch: i32,
+    value: i64,
+}
+
 type SessionResumeFrame {
+    operands: List[SessionCallResult],
     dispatch: i32,
     line: i32,
     names: List[str],
@@ -1488,6 +1495,14 @@ fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
         let depth = if kind < 0: g_sess_dbg_depth else: g_sess_dbg_depth - 1
         if depth < 0 or depth >= (*stack).frames.len(): return 0
         let frame = &raw mut (*stack).frames[depth]
+        // The caller already evaluated these operands. On a new
+        // branch they remain available at subsequent inner stops.
+        if kind == -11 or kind == -12:
+            if (*frame).entered or dispatch < 0 or dispatch >= (*frame).operands.len(): return 0
+            if kind == -11: return 1
+            let saved = (*frame).operands[dispatch]
+            g_sess_dbg_results.push(saved)
+            return saved.value
         if (*frame).dispatch != dispatch or (*frame).reached: return 0
         if kind == -10: return (not (*frame).entered) as i64
         if kind == 0:
@@ -1518,6 +1533,7 @@ type SessionDebugLocal {
 }
 
 var g_sess_dbg_sites = List[SessionFrameSite].with_capacity(0)
+var g_sess_dbg_results = List[SessionCallResult].with_capacity(0)
 var g_sess_dbg_locals = List[SessionDebugLocal].with_capacity(0)
 var g_sess_dbg_collecting = false
 
@@ -1525,6 +1541,7 @@ fn session_clear_debug_frames():
     g_sess_dbg_depth = 0
     g_sess_dbg_collecting = false
     g_sess_dbg_sites = []
+    g_sess_dbg_results = []
     g_sess_dbg_locals = []
 
 // The generated hooks enumerate the live bindings before each statement.
@@ -1547,6 +1564,12 @@ fn session_rt_dbg_local(name: &str, kind: i32, number: i64, text: &str):
     })
 
 fn session_rt_dbg_local_i64_cb(name: &str, kind: i32, val: i64):
+    // An empty name belongs to the dispatch trampoline. Its result
+    // is an operand on the caller's stack, never an inspectable local.
+    if name.len() == 0:
+        if g_sess_dbg_poll_fn != 0:
+            g_sess_dbg_results.push(SessionCallResult { depth: g_sess_dbg_depth, dispatch: kind, value: val })
+        return
     session_rt_dbg_local(name, kind, val, "")
 
 fn session_rt_dbg_local_str_cb(name: &str, kind: i32, val: &str):
@@ -1558,8 +1581,14 @@ fn session_rt_dbg_enter_cb(fn_id: i32, line: i32):
         g_sess_dbg_sites.push(SessionFrameSite { dispatch: fn_id, unit, line })
     g_sess_dbg_depth += 1
 
+fn session_clear_call_results(depth: i32):
+    while g_sess_dbg_results.len() > 0:
+        if g_sess_dbg_results[g_sess_dbg_results.len() - 1].depth < depth: break
+        let _prior = g_sess_dbg_results.pop()
+
 fn session_rt_dbg_leave_cb():
     if g_sess_dbg_poll_fn != 0:
+        session_clear_call_results(g_sess_dbg_depth)
         session_rt_dbg_clear_scope()
         let _caller = g_sess_dbg_sites.pop()
     if g_sess_dbg_depth > 0: g_sess_dbg_depth -= 1
@@ -1575,6 +1604,7 @@ fn session_rt_dbg_line_cb(line: i32):
                 if (*frame).entered and (*frame).dispatch == g_sess_dbg_sites[d - 1].dispatch and (*frame).line == line:
                     (*frame).reached = true
     if g_sess_dbg_poll_fn != 0:
+        session_clear_call_results(d)
         if d > 0 and d <= g_sess_dbg_sites.len(): g_sess_dbg_sites[d - 1].line = line
         if not g_sess_dbg_collecting: session_rt_dbg_clear_scope()
         g_sess_dbg_collecting = false

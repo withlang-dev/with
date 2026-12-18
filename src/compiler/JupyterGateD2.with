@@ -746,6 +746,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     jup_d2_checked_locals(k, cli)
     jup_d2_cell_loop(k, cli, scratch ++ "/cell-loop.txt")
     jup_d2_cell_return(k, cli, scratch ++ "/cell-caller.txt")
+    jup_d2_sibling_calls(k, cli, scratch ++ "/operands.txt")
     jup_d2_value_image(k, cli)
     jup_d2_expired_park(k, cli)
     assert(not k.dbg.is_started and k.dbg.mode == "Live" and not k.dbg.is_paused)
@@ -1268,6 +1269,25 @@ fn jup_d2_cell_return(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
     let next = jup_dbg_find_event_idx(k.dbg, before)
     assert(next >= 0 and k.dbg.events[next].line == 6 and k.dbg.events[next].parent_event_id == parent and k.dbg.events[next].branch_id == branch)
     print("PASS DBG-007: selected call returned into nested cell loops, first argument restored and later inputs evaluated once")
+
+fn jup_d2_sibling_calls(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    let quoted = jup_json_quote(log)
+    let defs = "fn add_six(n: i64) -> i64:\n    fs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{n}\").unwrap()\n    n + 6\nfn both_sides() -> i64:\n    add_six(4) + add_six(8)"
+    let _defs = jup_d2_history_request(k, cli, defs, 291)
+    for (idx, expression) in ["add_six(4) + add_six(8)", "both_sides()"].enumerate():
+        assert(runtime_write_file(log, "") == 0)
+        let first = k.dbg.next_event_id
+        let _end = jup_d2_history_request(k, cli, expression, 292 + idx as i32)
+        let stops = List[i64].new()
+        for event in &k.dbg.events:
+            if event.event_id >= first and event.call_depth == idx + 1 and event.line == 2: stops.push(event.event_id)
+        assert(stops.len() == 2 and runtime_read_file(log) == "48")
+        let (found, issue) = jupyter_dbg_select_event(k.dbg, stops[1])
+        assert(found, issue)
+        let (resumed, _, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+        let trace = runtime_read_file(log)
+        assert(resumed and trace == "488" and k.dbg.branch_result == "24", f"{expression}: {why}, result={k.dbg.branch_result}, writes={trace}")
+    print("PASS DBG-007: second call restored the first operand without repeating its write in a cell or a compiled caller")
 
 fn jup_d2_expired_worker(port: i32, key: &str, subscriber: JZmtpConn, target: i64) -> i32:
     var events = subscriber

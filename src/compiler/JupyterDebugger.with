@@ -66,6 +66,7 @@ type JupSlotSnap {
 }
 
 type JupRecordedEvent {
+    operands: List[SessionCallResult],
     completed: bool,
     recorded_ms: i64,
     retained_bytes: i64,
@@ -551,11 +552,17 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
             charge = dbg.max_recording_bytes + 1
             break
     let frames = List[SessionFrameSite].new()
+    let operands = List[SessionCallResult].new()
     if call_depth > 0 and call_depth <= g_sess_dbg_sites.len():
+        for operand in &g_sess_dbg_results:
+            if operand.depth < call_depth:
+                operands.push(operand)
+                charge += sizeof[SessionCallResult]() as i64
         for d in 0..call_depth:
             frames.push(g_sess_dbg_sites[d])
             charge += sizeof[SessionFrameSite]() as i64
     let ev = JupRecordedEvent {
+        operands,
         completed,
         recorded_ms: now,
         retained_bytes: charge,
@@ -919,7 +926,10 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
             let depth = level as i32 + 1
             let dispatch = site.dispatch
             let line = site.line
-            var frame = SessionResumeFrame { dispatch, line, names: [], numbers: [], text: [], entered: false, reached: false }
+            let operands = List[SessionCallResult].new()
+            for value in &dbg.events[idx].operands:
+                if value.depth == level: operands.push(value)
+            var frame = SessionResumeFrame { operands, dispatch, line, names: [], numbers: [], text: [], entered: false, reached: false }
             var found = false
             for f in &eng.functions:
                 if not selected.contains(f.fn_id) or f.dispatch_id != dispatch or f.unit_id != site.unit: continue
@@ -928,8 +938,16 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
                         return (false, 0, f"BoundaryError: missing parameter {param} at depth {depth}")
                 for point in &f.resume_points:
                     if point.line == line:
-                        if depth < resume_depth and point.call.dispatch != sites[depth].dispatch:
-                            return (false, 0, f"BoundaryError: missing return position in {f.name} at line {line}")
+                        if depth < resume_depth:
+                            var ordinal: isize = 0
+                            if point.call.len() > 1:
+                                for result in &dbg.events[idx].operands:
+                                    if result.depth != depth: continue
+                                    if ordinal >= point.call.len() or point.call[ordinal].dispatch != result.dispatch:
+                                        return (false, 0, f"BoundaryError: missing operand in {f.name} at line {line}")
+                                    ordinal += 1
+                            if ordinal >= point.call.len() or point.call[ordinal].dispatch != sites[depth].dispatch:
+                                return (false, 0, f"BoundaryError: missing return position in {f.name} at line {line}")
                         found = true
                     if point.local.len() == 0 or point.line >= line: continue
                     for field in &point.fields:
@@ -939,7 +957,7 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
                     // The caller is retained independently of input history.
                     for s in &dbg.sources:
                         if s.submission_id == resume_sub and s.unit_id == resume_unit and s.code_version == resume_ver:
-                            exec_src = sess_resume_caller(s.source_text, dbg.events[idx].caller_line, f, resumed_loop)
+                            exec_src = sess_resume_caller(s.source_text, dbg.events[idx].caller_line, f, resumed_loop, frame.operands, eng.functions, selected)
                             break
                 break
             if not found or exec_src.len() == 0:
