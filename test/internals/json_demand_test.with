@@ -1,0 +1,34 @@
+//! expect-stdout: ok
+// §15.9 permits a codec. D114 warns when a width actually crosses
+// that boundary, including through a field of the serialized record.
+use std.fs
+use std.process
+use std.os.current_dir
+
+fn main:
+    let root = current_dir() ++ f"/out/test-native/json-demand-{pid()}"
+    mkdir_p(root).unwrap()
+    let compiler = env("WITH_TEST_COMPILER")
+    let records = "use std.json\ntype NestedWidth { width: isize }\ntype Envelope { child: NestedWidth }\ntype Tag { id: i32 }\n"
+    for used in [true, false]:
+        let file = root ++ (if used: "/used.with" else: "/unused.with")
+        let arg = if used: "Envelope { child: NestedWidth { width: 1 } }" else: "Tag { id: 3 }"
+        write_file(file, records ++ "fn main:\n    print(to_json(" ++ arg ++ ").unwrap())\n").unwrap()
+        for reverse in [false, true]:
+            let command = [compiler, "check", file]
+            if reverse: command.push("--sema-body-order-reverse")
+            let checked = run_to_files(command, file ++ ".out", file ++ ".err", 120000)
+            let diagnostics = read_file(file ++ ".err").unwrap()
+            assert(checked.code == 0, diagnostics)
+            assert(diagnostics.contains("NestedWidth") == used and diagnostics.contains("D114") == used, diagnostics)
+            command.push("--validate-all")
+            let validated = run_to_files(command, file ++ ".validation", file ++ ".validation-err", 120000)
+            assert(validated.code == 0 and read_file(file ++ ".validation").unwrap().contains("validate-all: ok"), read_file(file ++ ".validation-err").unwrap())
+            command.push("--dump-mir")
+            let dumped = run_to_files(command, file ++ ".mir", file ++ ".dump-err", 120000)
+            assert(dumped.code == 0, read_file(file ++ ".dump-err").unwrap())
+            let bodies = read_file(file ++ ".mir").unwrap()
+            assert(bodies.contains("NestedWidth.Serialize.serialize") == used, "nested serializer demand")
+            assert(bodies.contains("Tag.Serialize.serialize") != used, "top-level serializer demand")
+            assert(not bodies.contains("NestedWidth.Deserialize.deserialize"), "unused decoder materialized")
+    print("ok")

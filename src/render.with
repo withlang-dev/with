@@ -520,7 +520,8 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let out = StringBuilder.new()
         out.push_str(prefix ++ "if " ++ render_expr(pool, intern, (cond) as NodeId, 0) ++ ": " ++ render_expr(pool, intern, (then_body) as NodeId, 0))
         if else_body != 0:
-            out.push_str(" else: " ++ render_expr(pool, intern, (else_body) as NodeId, 0))
+            let arm = if pool.kind(else_body as NodeId) == NodeKind.NK_IF_EXPR: " else " else: " else: "
+            out.push_str(arm ++ render_expr(pool, intern, else_body as NodeId, 0))
         return out.to_str()
 
     if kind == NodeKind.NK_RETURN:

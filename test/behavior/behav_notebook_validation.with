@@ -1,0 +1,39 @@
+//! expect-stdout: ok
+
+// DSP-005. Serialization failures and malformed binary/markup values
+// must be rejected before the kernel publishes any part of a bundle.
+use std.notebook.*
+use std.collections
+use std.json
+
+fn check_error(mut bundle: MimeBundle, key: &str):
+    let (valid, reason) = validate_mime_bundle(bundle, "")
+    assert(not valid and reason.contains("DisplayError") and reason.contains(key), key ++ ": " ++ reason)
+
+fn main:
+    var invalid = mime_json(Json.Float(f64.inf), "not finite")
+    check_error(invalid, "application/json")
+    for data in ["not base64", "AA==", "iVBORw0KGgo=", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"]:
+        var bad_png = mime_png_base64(data, "broken image")
+        check_error(bad_png, "image/png")
+    for data in ["<svg><g></svg>", "<not-svg/>", "<svg unclosed"]:
+        var bad_svg = mime_svg(data, "broken vector")
+        check_error(bad_svg, "image/svg+xml")
+    var unknown = mime_text("x")
+    unknown.insert("missing subtype", Json.String("x"))
+    check_error(unknown, "missing subtype")
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQCqj4DwADjAHyp4EOSQAAAABJRU5ErkJggg=="
+    var png = mime_png_base64(pixel, "pixel")
+    assert(validate_mime_bundle(png, "").0)
+    var corrupt = mime_png_base64(pixel.replace("QVR4nGPQ", "QVR4nGPB"), "bad checksum")
+    check_error(corrupt, "image/png")
+    var unfinished = mime_html("<p title=\"open>", "incomplete")
+    check_error(unfinished, "text/html")
+    var exact = mime_json(from_json[Json]("1.2345678901234567890123456789").unwrap(), "number")
+    assert(validate_mime_bundle(exact, "").0)
+    assert(mime_bundle_to_json(exact).contains("1.2345678901234567890123456789"))
+    var svg = mime_svg("<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0\"/></svg>", "line")
+    assert(validate_mime_bundle(svg, "").0)
+    var html = mime_html("<p>one<br>two</p>", "two lines")
+    assert(validate_mime_bundle(html, "").0)
+    print("ok")

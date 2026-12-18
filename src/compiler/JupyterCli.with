@@ -12,6 +12,8 @@ use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.Runtime
 use std.net
+use std.json
+use std.fs
 use rt.rt_core
 use rt.platform
 
@@ -19,14 +21,15 @@ fn jup_cli_user_jupyter_dir() -> str:
     let override_dir = runtime_getenv("JUPYTER_DATA_DIR")
     if override_dir.len() > 0:
         return override_dir.replace("\\", "/")
+    let os = runtime_sysinfo_os()
     let appdata = runtime_getenv("APPDATA")
-    if appdata.len() > 0:
+    if os == "Windows" and appdata.len() > 0:
         return appdata.replace("\\", "/") ++ "/jupyter"
     let home = runtime_getenv("HOME")
     if home.len() == 0:
         return runtime_temp_dir().replace("\\", "/") ++ "/jupyter"
     // macOS uses ~/Library/Jupyter; Linux uses $XDG_DATA_HOME/jupyter or ~/.local/share/jupyter
-    if runtime_is_dir(home ++ "/Library") != 0:
+    if os == "Macos":
         return home ++ "/Library/Jupyter"
     let xdg = runtime_getenv("XDG_DATA_HOME")
     if xdg.len() > 0:
@@ -70,11 +73,36 @@ fn jup_cli_kernel_json(self_exe: &str) -> str:
     "  }\n" ++
     "}\n"
 
+// Seed-bound until the pinned compiler carries D284. Its JsonDocument
+// parser panics on invalid data. Only that bootstrap generation needs
+// the checked string-array reader. The tree imports the typed codec.
+fn jup_cli_argv[T](read: fn(str) -> T, text: &str) -> List[str]:
+    comptime if T.name() == "JsonDocument":
+        let result = List[str].new()
+        if not text.starts_with("["): return []
+        var pos = jup_skip_ws(text, 1)
+        while pos < text.len():
+            let (ok, value, end) = jup_parse_json_string(text, pos)
+            if not ok: return []
+            result.push(value)
+            pos = jup_skip_ws(text, end)
+            if pos >= text.len(): return []
+            if text[pos] == ']' and pos + 1 == text.len(): return result
+            if text[pos] != ',': return []
+            pos = jup_skip_ws(text, pos + 1)
+        []
+    else:
+        match from_json[List[str]](text):
+            Ok(values) => values
+            Err(_) => []
+
 fn jup_cli_check_kernelspec(kdir: &str) -> (bool, str):
     let kjson_path = kdir ++ "/kernel.json"
     if runtime_file_exists(kjson_path) == 0:
         return (false, "kernelspec not found at " ++ kjson_path)
-    let raw = runtime_read_file(kjson_path)
+    let raw = match fs.read_file(kjson_path):
+        Ok(data) => data
+        Err(_) => return (false, "cannot read kernel.json as UTF-8 at " ++ kjson_path)
     let obj = jup_parse_json_obj(raw)
     if not obj.ok:
         return (false, "invalid kernel.json at " ++ kjson_path ++ ": " ++ obj.err)
@@ -84,19 +112,27 @@ fn jup_cli_check_kernelspec(kdir: &str) -> (bool, str):
     let (ok_im, im) = jup_obj_get_str(obj, "interrupt_mode")
     if not ok_im or im != "message":
         return (false, "kernel.json at " ++ kjson_path ++ " must set interrupt_mode=\"message\"")
-    if not raw.contains("\"kernel\"") or not raw.contains("\"{connection_file}\""):
-        return (false, "kernel.json at " ++ kjson_path ++ " argv missing kernel / {connection_file}")
-    // Verify argv[0] executable path exists on disk (detect stale path)
-    let argv_key = raw.find("\"argv\"")
-    if argv_key >= 0:
-        let lb = raw.slice(argv_key, raw.len()).find("[")
-        if lb >= 0:
-            let q1 = raw.slice(argv_key + lb, raw.len()).find("\"")
-            if q1 >= 0:
-                let pstart = argv_key + lb + q1
-                let (pok, exe_path, _) = jup_parse_json_string(raw, pstart)
-                if pok and exe_path.len() > 0 and runtime_file_exists(exe_path) == 0:
-                    return (false, "stale kernelspec at " ++ kjson_path ++ ": executable not found: " ++ exe_path)
+    let (named, name) = jup_obj_get_str(obj, "display_name")
+    if not named or name.trim().len() == 0:
+        return (false, "kernel.json at " ++ kjson_path ++ " requires a display name")
+    let invalid = "invalid With kernel argv at " ++ kjson_path
+    var launch = ""
+    for field in &obj.entries:
+        if field.key == "argv":
+            if field.kind != 6 or launch.len() > 0: return (false, invalid)
+            launch = field.raw ++ ""
+    let argv = jup_cli_argv(JsonDocument.parse, launch)
+    if argv.len() < 4 or argv[1] != "kernel": return (false, invalid)
+    let path = argv[0].replace("\\", "/")
+    let expected = with_self_exe().replace("\\", "/")
+    let same = if runtime_sysinfo_os() == "Windows": path.to_lower() == expected.to_lower() else: path == expected
+    if not runtime_path_is_absolute(path) or not same or runtime_file_exists(path) == 0:
+        return (false, "stale kernelspec at " ++ kjson_path ++ ": expected executable " ++ expected)
+    let options = List[str].new()
+    for i in 2..argv.len(): options.push(argv[i] ++ "")
+    let (connection, _, problem) = jup_cli_parse_launch(options)
+    if problem.len() > 0 or connection != "{connection_file}":
+        return (false, invalid ++ ": expected -f {connection_file} and valid launch options")
     (true, "ok: valid With kernelspec at " ++ kjson_path)
 
 fn jup_cli_cmd_install(args: &List[str]) -> i32:
@@ -107,11 +143,20 @@ fn jup_cli_cmd_install(args: &List[str]) -> i32:
     while i < args.len():
         let a = args[i]
         if a == "--check":
+            if check_only:
+                with_eprint("usage error: repeated --check")
+                return 2
             check_only = true
         else if a == "--sys-prefix":
+            if use_sys_prefix:
+                with_eprint("usage error: repeated --sys-prefix")
+                return 2
             use_sys_prefix = true
         else if a == "--prefix":
-            if i + 1 >= args.len():
+            if prefix.len() > 0:
+                with_eprint("usage error: repeated --prefix")
+                return 2
+            if i + 1 >= args.len() or args[i + 1].len() == 0 or args[i + 1].starts_with("-"):
                 with_eprint("usage error: --prefix requires a directory argument")
                 return 2
             i = i + 1
@@ -143,9 +188,32 @@ fn jup_cli_cmd_install(args: &List[str]) -> i32:
     if runtime_write_file(kjson_path, jup_cli_kernel_json(self_exe)) != 0:
         with_eprint("error: failed to write " ++ kjson_path)
         return 1
-    let _wl = runtime_write_file(logo_path, jup_cli_logo_svg())
+    if runtime_write_file(logo_path, jup_cli_logo_svg()) != 0:
+        with_eprint("error: failed to write " ++ logo_path)
+        return 1
     print("installed With Jupyter kernelspec at " ++ kdir)
     0
+
+// LLJIT construction alone does not prove executable memory, unwind
+// registration, cleanup or cross-submission dispatch on this target.
+fn jup_cli_probe_session(mut k: JupyterKernel) -> str:
+    let source = "fn status_probe(x: i64) -> i64:\n    defer: print(\"probe cleanup\")\n    if x == 0: panic(\"probe\")\n    x + 1\nstatus_probe(0)"
+    let (probed, raised) = session_engine_submit(k.engine, source, false)
+    k.engine = probed
+    if raised.ok or raised.error_kind != SESS_ERR_PANIC or not raised.caught_unwind or raised.output.trim() != "probe cleanup" or k.engine.state != SESSION_STATE_READY:
+        return "ORC execution or unwind probe failed: " ++ raised.error_message
+    if k.engine.submissions.len() != 1 or k.engine.submissions[0].unit_id <= 0:
+        return "missing compiled submission identity"
+    let unit = k.engine.submissions[0].unit_id
+    let path = jupyter_dbg_register_submission(k.dbg, raised.submission_id, raised.exec_count, unit, raised.published_revision, source)
+    let (found, id, mirror, text) = jupyter_dbg_resolve_unit(k.dbg, unit)
+    if not found or id != raised.submission_id or mirror != path or text != source or runtime_read_file(path) != source:
+        return "debug source registration failed at " ++ path
+    let (recovered, called) = session_engine_submit(k.engine, "status_probe(41)", false)
+    k.engine = recovered
+    if not called.ok or called.exec_result != "42" or called.output.trim() != "probe cleanup":
+        return "call after structured unwind failed: " ++ called.error_message
+    ""
 
 fn jup_cli_cmd_status(args: &List[str]) -> i32:
     if args.len() > 0:
@@ -157,15 +225,43 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
     print("with kernel status")
     print("  executable: " ++ self_exe)
     print("  user_kernelspec_dir: " ++ user_kdir)
+    let (sys, prefix) = jup_cli_sys_prefix()
+    if sys:
+        let env_dir = prefix ++ "/share/jupyter/kernels/with"
+        let (_, report) = jup_cli_check_kernelspec(env_dir)
+        print("  environment_kernelspec: " ++ report)
     print("  kernelspec_check: " ++ ck_msg)
     if not ck_ok:
         print("  note: run `with kernel install` to install the With kernelspec")
 
+    // Isolate executable-memory and unwind probes so a fault returns a
+    // failed status to the invoking shell.
+    let dir = runtime_temp_dir() ++ f"/with_status_{runtime_getpid()}_{rt_clock_ns()}"
+    if runtime_mkdir_p(dir) != 0:
+        with_eprint("cannot create kernel status directory " ++ dir)
+        return 1
+    let rc = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-kernel-probe", dir ++ "/out", dir ++ "/err", 120000)
+    let output = runtime_read_file(dir ++ "/out")
+    let errors = runtime_read_file(dir ++ "/err")
+    let removed = runtime_remove_tree(dir)
+    if errors.len() > 0: with_ewrite(errors)
+    if rc != 0 or not output.contains("authenticated_handshake: ok") or not output.contains("orc_jit_and_unwind: ok") or not output.contains("debugger_source_maps: ok"):
+        with_eprint(f"kernel status probe failed (exit {rc}). Check native runtime, executable memory permissions and unwind registration.")
+        return 1
+    if removed != 0:
+        with_eprint("cannot remove kernel status directory " ++ dir)
+        return 1
+    with_write(output)
+    0
+
+fn jup_cli_kernel_probe() -> bool:
+    let self_exe = with_self_exe()
+    print(f"  kernel_probe_pid: {runtime_getpid()}")
     // 1. Transport bind capability (loopback ephemeral port)
-    let probe_fd = tcp_listen(0)
+    let probe_fd = jzmtp_listen_loopback(0)
     if probe_fd < 0:
         with_eprint("  transport_bind: FAIL (unable to bind loopback TCP socket)")
-        return 1
+        return false
     let probe_port = sock_port(probe_fd)
     let _cl = socket_close(probe_fd)
     print(f"  transport_bind: ok (loopback ephemeral port {probe_port})")
@@ -173,23 +269,23 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
     // 2. Live authenticated localhost kernel handshake probe (NEVER prints secrets, OPS-003!)
     let probe_key = f"probe-ephemeral-{runtime_getpid()}-{rt_clock_ns()}"
     let conn_json = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":" ++ jup_json_quote(probe_key) ++ "}"
-    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json)
+    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json, true)
     if not cok:
         with_eprint("  handshake_probe: FAIL (" ++ cerr ++ ")")
-        return 1
+        return false
     let lim = jupyter_limits_to_zmtp(jupyter_default_limits())
     let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, "", 1, lim)
     if not kok:
         with_eprint("  handshake_probe: FAIL (kernel start: " ++ kerr ++ ")")
-        return 1
+        return false
     var k = k0
     var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("status-probe"), lim, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     if ea.len() == 0: ea = cli.finish_handshake(1000)
     if ea.len() > 0:
         let _d = jupyter_kernel_close(k)
         with_eprint("  handshake_probe: FAIL (ZMTP handshake: " ++ ea ++ ")")
-        return 1
+        return false
     let h = JupyterHeader {
         msg_id: "status-probe-1", session: "status-probe", username: "status",
         date: "2026-12-15T00:00:00Z", msg_type: "kernel_info_request", version: "5.5",
@@ -198,61 +294,88 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
     let _s = cli.send_multipart(wire)
     var step: i32 = 0
     while step < 3:
-        let (k2, _) = jupyter_kernel_poll_once(k, 10)
-        k = k2
+        jupyter_kernel_poll_once(k, 10)
         step = step + 1
     let (rok, rframes, rerr) = cli.recv_multipart(1000)
     cli.close()
-    let shutdown_report = jupyter_kernel_close(k)
     if not rok:
+        let _closed = jupyter_kernel_close(k)
         with_eprint("  handshake_probe: FAIL (recv reply: " ++ rerr ++ ")")
-        return 1
+        return false
     let (dok, rmsg, derr) = jupyter_decode_wire(rframes, probe_key)
     if not dok or rmsg.header.msg_type != "kernel_info_reply":
+        let _closed = jupyter_kernel_close(k)
         with_eprint("  handshake_probe: FAIL (decode reply: " ++ derr ++ ")")
-        return 1
+        return false
+    print("  authenticated_handshake: ok (Protocol 5.5)")
+    print("  native runtime: " ++ k.engine.orc.target_name ++ " " ++ k.engine.orc.provider ++ " " ++ k.engine.orc.eh_convention)
+    let issue = jup_cli_probe_session(k)
+    let shutdown_report = jupyter_kernel_close(k)
+    if issue.len() > 0: with_eprint("  capability_probe: FAIL " ++ issue)
+    if shutdown_report.len() > 0: with_eprint("  shutdown: FAIL " ++ shutdown_report)
+    if issue.len() > 0 or shutdown_report.len() > 0: return false
     print("  orc_jit_and_unwind: ok")
     print("  debugger_source_maps: ok")
-    print("  authenticated_handshake: ok (Protocol 5.5)")
-    if shutdown_report.len() > 0:
-        print("  shutdown_notes: " ++ shutdown_report)
-    0
+    true
 
-fn jup_cli_cmd_serve(args: &List[str]) -> i32:
+// Launch and installation checks must agree on the entire command line.
+fn jup_cli_parse_launch(args: &List[str]) -> (str, JupyterLimits, str):
     var conn_file = ""
     let limit_specs = List[str].new()
     var i: isize = 0
     while i < args.len():
         let a = args[i]
         if a == "-f" or a == "--connection-file":
-            if i + 1 >= args.len():
-                with_eprint("usage error: -f requires a CONNECTION_FILE path")
-                return 2
+            if conn_file.len() > 0:
+                return ("", jupyter_default_limits(), "repeated connection file option")
+            if i + 1 >= args.len() or args[i + 1].len() == 0 or args[i + 1].starts_with("-"):
+                return ("", jupyter_default_limits(), "-f requires a CONNECTION_FILE path")
             i = i + 1
             conn_file = with_str_clone_ref(args[i])
         else if a == "--limit":
             if i + 1 >= args.len():
-                with_eprint("usage error: --limit requires NAME=VALUE")
-                return 2
+                return ("", jupyter_default_limits(), "--limit requires NAME=VALUE")
             i = i + 1
             limit_specs.push(with_str_clone_ref(args[i]))
         else if a.starts_with("--limit="):
             limit_specs.push(a.slice(8, a.len()))
         else:
-            with_eprint("usage error: unknown option for `with kernel`: " ++ a)
-            return 2
+            return ("", jupyter_default_limits(), "unknown launch option: " ++ a)
         i = i + 1
     if conn_file.len() == 0:
-        with_eprint("usage error: `with kernel` requires `-f CONNECTION_FILE` (or subcommand `install` / `status`)")
-        return 2
+        return ("", jupyter_default_limits(), "kernel launch requires -f CONNECTION_FILE")
     let (lok, jlim, lerr) = jupyter_parse_limits(limit_specs)
-    if not lok:
-        with_eprint("usage error: " ++ lerr)
+    if not lok: return ("", jlim, lerr)
+    (conn_file, jlim, "")
+
+fn jup_connection_file_issue(mode: i32, windows: bool) -> str:
+    if mode < 0: return "cannot inspect connection file"
+    if (mode & 0o170000) != 0o100000: return "connection file must be a regular file"
+    // Windows exposes the entry kind, not ACLs, through file_mode.
+    // The read below checks the effective access of this process.
+    if windows: return ""
+    if (mode & 0o444) == 0: return "connection file is not readable"
+    if (mode & 0o022) != 0: return "connection file is writable by others, use mode 0600"
+    ""
+
+fn jup_cli_cmd_serve(args: &List[str]) -> i32:
+    let (conn_file, jlim, issue) = jup_cli_parse_launch(args)
+    if issue.len() > 0:
+        with_eprint("usage error: " ++ issue)
         return 2
-    if runtime_file_exists(conn_file) == 0:
-        with_eprint("error: connection file not found: " ++ conn_file)
+    let windows = runtime_sysinfo_os() == "Windows"
+    let mode = with_fs_file_mode(conn_file)
+    let problem = jup_connection_file_issue(mode, windows)
+    if problem.len() > 0:
+        with_eprint("error: " ++ problem)
         return 1
-    let raw = runtime_read_file(conn_file)
+    if not windows and (mode & 0o044) != 0:
+        with_eprint("warning: connection file is readable by others, use mode 0600")
+    let raw = match fs.read_file(conn_file):
+        Ok(data) => data
+        Err(_) =>
+            with_eprint("error: cannot read connection file as UTF-8")
+            return 1
     let (cok, cfg, cerr) = jupyter_parse_connection_json(raw)
     if not cok:
         with_eprint("error: invalid connection file: " ++ cerr)
@@ -267,13 +390,17 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
         with_eprint("error: failed to start kernel: " ++ kerr)
         return 1
     var k = k0
-    k.jlim = jlim
-    k.dbg.max_recording_events = jlim.recording_events
+    jupyter_kernel_set_limits(k, jlim)
     while k.running:
-        let (k2, _) = jupyter_kernel_poll_once(k, 25)
-        k = k2
+        jupyter_kernel_poll_once(k, 25)
+    jup_cli_finish_kernel(k)
+
+fn jup_cli_finish_kernel(mut k: JupyterKernel) -> i32:
     let was_poisoned = k.poisoned
-    let _disp = jupyter_kernel_close(k)
+    let shutdown_issue = jupyter_kernel_close(k)
+    if shutdown_issue.len() > 0:
+        with_eprint("kernel shutdown failed: " ++ shutdown_issue)
+        return 1
     was_poisoned as i32
 
 fn jupyter_kernel_cli_main(argc: i32) -> i32:
@@ -297,3 +424,106 @@ fn jupyter_kernel_cli_main(argc: i32) -> i32:
     all_args.push(sub)
     for r in &rest: all_args.push(with_str_clone_ref(r))
     jup_cli_cmd_serve(all_args)
+
+// ENG-007: `with notebook <file.with>` executes `// %%`-delimited cells sequentially
+// through the shared persistent SessionEngine (no prior-cell replay), supporting `%` commands.
+fn jupyter_notebook_split_cells(text: &str) -> List[str]:
+    let cells = List[str].new()
+    let lines = text.split("\n")
+    var cur = ""
+    for ln in &lines:
+        if ln.trim().starts_with("// %%"):
+            if cur.trim().len() > 0:
+                cells.push(with_str_clone_ref(cur))
+            cur = ""
+        else:
+            if cur.len() > 0: cur = cur ++ "\n"
+            cur = cur ++ ln
+    if cur.trim().len() > 0:
+        cells.push(cur)
+    cells
+
+fn jup_emit_terminal_output(res: &SessionSubmitResult):
+    var out: isize = 0
+    var err: isize = 0
+    for item in &res.presentation.displays:
+        if out < item.stdout_bytes: with_write(res.output.slice(out, item.stdout_bytes))
+        if err < item.stderr_bytes: with_ewrite(res.stderr_output.slice(err, item.stderr_bytes))
+        out = item.stdout_bytes
+        err = item.stderr_bytes
+        with_println_str(jupyter_mime_plain_text(item.data))
+    if out < res.output.len(): with_write(res.output.slice(out, res.output.len()))
+    if err < res.stderr_output.len(): with_ewrite(res.stderr_output.slice(err, res.stderr_output.len()))
+    if res.presentation.truncated: with_eprint("cell presentation exceeded the output budget")
+    if not res.ok: return
+    if res.presentation.kind == 2: with_println_str(jupyter_mime_plain_text(res.exec_result))
+    else if res.presentation.kind == 1: with_println_str(res.exec_result)
+
+fn jupyter_notebook_cli_main(argc: i32) -> i32:
+    if argc < 3:
+        with_eprint("usage: with notebook <file.with>")
+        return 2
+    let arg = with_arg_at(2)
+    if arg == "--help" or arg == "-h":
+        print("usage: with notebook <file.with>\nRuns `// %%`-delimited With cells sequentially in one persistent SessionEngine.")
+        return 0
+    if runtime_file_exists(arg) == 0:
+        with_eprint("error: notebook file not found: " ++ arg)
+        return 1
+    let src = runtime_read_file(arg)
+    let cells = jupyter_notebook_split_cells(src)
+    let cwd = runtime_getcwd()
+    let self_exe = with_arg_at(0)
+    let created = session_engine_create(self_exe, cwd, 1)
+    var eng = created.0
+    if created.1.len() > 0:
+        with_eprint("error: notebook session init failed: " ++ created.1)
+        return 1
+    var dbg = jupyter_dbg_new(eng.session_id, 1024)
+    if dbg.mirror_dir.len() == 0:
+        with_eprint("cannot create private notebook source directory")
+        let issue = session_engine_dispose(eng)
+        if issue.len() > 0: with_eprint(issue)
+        return 1
+    var rc: i32 = 0
+    for cell in &cells:
+        let trimmed = cell.trim()
+        if trimmed.len() == 0: continue
+        let cmd = jupyter_parse_command(cell)
+        if cmd.is_command and not cmd.timed():
+            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd)
+            if ok_c:
+                if pl_c.len() > 0: print(pl_c)
+            else:
+                if em_c.len() > 0: with_eprint(em_c)
+                rc = 1
+                break
+            continue
+        let program = if cmd.timed(): cmd.source_operand else: cell
+        let (eng2, res, timing) = jupyter_submit_source(eng, program, true, true, cmd.timed())
+        eng = eng2
+        jup_emit_terminal_output(res)
+        if timing.len() > 0: with_write(timing)
+        if res.ok:
+            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, program)
+            if mp.len() == 0:
+                with_eprint("cell executed but could not save private source mirror")
+                rc = 1
+                break
+            jupyter_dbg_record_event(dbg, res.submission_id, eng.last_unit_id, eng.revision, mp, 1, program.trim(), 0, "completed", jupyter_dbg_snapshot_slots(eng, dbg.max_recording_bytes), true)
+            let expired = session_trim_recording(eng, dbg.source_refs)
+            if expired.len() > 0:
+                with_eprint(expired)
+                rc = 1
+                break
+            jup_dbg_sync_sources(dbg, eng)
+        else:
+            if res.error_message.len() > 0: with_eprint(res.error_message)
+            rc = 1
+            break
+    jupyter_dbg_close(dbg)
+    let issue = session_engine_dispose(eng)
+    if issue.len() > 0:
+        with_eprint("session shutdown failed: " ++ issue)
+        return 1
+    rc

@@ -21,6 +21,20 @@ extern fn rt_unwind_set_ip(ctx: *mut u8, ip: u64)
 // converges on the unified panic-entry guard before rendering or allocation.
 var g_session_panic_hook: i64 = 0
 var g_session_active_root_cookie: u64 = 0
+
+// Only a supervised, standalone ORC case arms this descriptor. The
+// alternate-stack handler writes a single byte after checking the fault
+// address against the current fiber's guard. No allocation or unwinding.
+var g_session_fault_fd: i32 = -1
+
+pub fn with_session_set_fault_fd(fd: i32) -> i32:
+    let prev = g_session_fault_fd
+    g_session_fault_fd = fd
+    prev
+
+pub fn with_session_fault_fd() -> i32:
+    g_session_fault_fd
+
 var g_session_checkpoint_hook: i64 = 0
 var g_session_suspending_end_hook: i64 = 0
 var g_session_suspending_reenter_hook: i64 = 0
@@ -209,12 +223,21 @@ fn panic_render(msg: &str, file: &str, line: i32) -> str:
 pub fn with_panic(msg: str, file: str, line: i32) -> Never:
     with_panic_ref(msg, file, line)
 
+// A joined fiber transfers its owned diagnostic. Ordinary panic sites borrow
+// both strings until the hook takes its copy, before native unwinding begins.
+fn session_enter_panic(msg: *const u8, size: i64, file: *const u8, file_size: i64, line: i32, joined: i32) -> Never:
+    unsafe:
+        let hook: extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit = *(&g_session_panic_hook as *const i64 as *const extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit)
+        hook(msg, size, file, file_size, line, joined)
+    rt_libc_exit(134)
+
+pub fn with_session_check_join_failure(msg: *const u8, size: i32):
+    if g_session_panic_hook != 0:
+        session_enter_panic(msg, size as i64, 0 as *const u8, 0, 0, 1)
+
 pub fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never:
     if g_session_panic_hook != 0:
-        unsafe:
-            let hook_fn: extern "C" fn(*const u8, i64, *const u8, i64, i32) -> Unit = *(&g_session_panic_hook as *const i64 as *const extern "C" fn(*const u8, i64, *const u8, i64, i32) -> Unit)
-            hook_fn(str_data(msg), rt_str_len(msg), str_data(file), rt_str_len(file), line)
-        rt_libc_exit(134)
+        session_enter_panic(str_data(msg), rt_str_len(msg), str_data(file), rt_str_len(file), line, 0)
     let rendered = panic_render(msg, file, line)
     if with_fiber_in_fiber() != 0:
         with_fiber_panic_capture(str_data(rendered), rt_str_len(rendered) as i32)

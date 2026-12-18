@@ -9,12 +9,50 @@ use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
 use compiler.JupyterDebugger.*
+use compiler.JupyterDebugObject
+use compiler.Link.link_stage_llvm_ld_path
+use compiler.Link.link_stage_sdk_dir_of
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
 use compiler.Runtime
+use std.fs.list_dir_bytes
 use rt.rt_core
 use rt.platform
+
+// Run only in the verification CLI. Ordinary debugging never spawns a
+// decoder. Read the object of the exact submission that made the stops.
+fn jup_d2_native_frame(eng: &SessionEngine) -> bool:
+    if eng.submissions.len() == 0: return false
+    let sub = &eng.submissions[eng.submissions.len() - 1]
+    if not sub.ok or sub.published_revision != eng.revision: return false
+    let base = session_product_dir(eng) ++ f"/cell_s{sub.submission_id}_r{eng.revision - 1}"
+    let coff = runtime_sysinfo_os() == "Windows"
+    let ld = link_stage_llvm_ld_path()
+    let sdk = if with_arg_count() == 3: with_arg_at(2) else if ld.len() > 0: link_stage_sdk_dir_of(ld) else: ""
+    if sdk.len() == 0:
+        with_eprint("JIT-010: missing pinned SDK path for native debug verification")
+        return false
+    let decoder = if coff: "/bin/llvm-readobj.exe\0--codeview\0--unwind\0" else: "/bin/llvm-dwarfdump\0--debug-info\0--debug-line\0--eh-frame\0"
+    let rc = runtime_exec_argv_capture(sdk ++ decoder ++ base ++ ".o", base ++ ".native", base ++ ".diagnostics", 120000)
+    if rc != 0:
+        with_eprint(f"JIT-010: decoder failed for {base}.o ({rc}) in {sdk}: " ++ runtime_read_file(base ++ ".diagnostics"))
+        return false
+    let source = runtime_read_file(base ++ ".with")
+    let records = runtime_read_file(base ++ ".native")
+    if not jup_loop_frame_available(source, records, coff):
+        with_eprint(f"JIT-010: no usable native location for loop locals and frame at the same checkpoint in {base}.o")
+        return false
+    let without_i = records.replace(if coff: "VarName: i" else: "DW_AT_name\t(\"i\")", "")
+    if not jup_loop_frame_available(source, records, coff, true) or jup_loop_frame_available(source, without_i, coff, true):
+        with_eprint(f"DBG-006: expected a bounded native location gap for i while acc and tag are live in {base}.o")
+        return false
+    with_println_str(f"DBG-006: native i location gap at a loop checkpoint in {base}.o, recorded values checked separately")
+    if jup_loop_frame_available(source, without_i, coff) or jup_loop_frame_available(source, ".debug_info .debug_line .debug$S", coff):
+        with_eprint("JIT-010: missing loop variable accepted")
+        return false
+    with_println_str(f"JIT-010: native frame, unwind, inline, lines and locations (i, acc, tag) in {base}.o")
+    true
 
 fn jup_d2_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, key: &str) -> List[List[u8]]:
     let h = JupyterHeader {
@@ -27,13 +65,11 @@ fn jup_d2_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &s
     }
     jupyter_encode_wire([], jupyter_header_to_json_str(h), "{}", "{}", content_json, [], key)
 
-fn jup_d2_step(mut k: JupyterKernel, n: i32) -> JupyterKernel:
+fn jup_d2_step(mut k: JupyterKernel, n: i32):
     var i: i32 = 0
     while i < n:
-        let (k2, _) = jupyter_kernel_poll_once(k, 10)
-        k = k2
+        jupyter_kernel_poll_once(k, 10)
         i = i + 1
-    k
 
 var g_d2_loop_hits: i64 = 0
 var g_d2_live_ctl_port: i32 = 0
@@ -41,12 +77,12 @@ var g_d2_live_key: str = ""
 var g_d2_live_dap_ok: i32 = 0
 
 unsafe fn jup_d2_live_dap_worker(_arg: *mut u8) -> i32:
-    // Wait up to 3s for main thread to park at breakpoint line 2
+    // Wait up to 30s for main thread to park at breakpoint line 2 (wakes on first 10ms poll)
     var wait_ms: i32 = 0
-    while g_jup_dbg_parked == 0 and wait_ms < 3000:
+    while g_jup_dbg_parked.load(.Acquire) == 0 and wait_ms < 30000:
         with_nanosleep(10000000)
         wait_ms = wait_ms + 10
-    if g_jup_dbg_parked == 0:
+    if g_jup_dbg_parked.load(.Acquire) == 0:
         return 1
     var (ctl2, e2) = jzmtp_begin_dealer(g_d2_live_ctl_port, jzmtp_bytes_from_str("d2-live-ctl"), jzmtp_default_limits(), 2000)
     if e2.len() == 0:
@@ -75,10 +111,10 @@ unsafe fn jup_d2_live_dap_worker(_arg: *mut u8) -> i32:
     let _s3 = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dl3", "debug_request", "{\"seq\":103,\"type\":\"request\",\"command\":\"next\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
     let (_ok3, _f3, _) = ctl2.recv_multipart(2000)
     var w2: i32 = 0
-    while (g_jup_dbg_parked == 0 or g_jup_dbg_stop_line != 3) and w2 < 3000:
+    while (g_jup_dbg_parked.load(.Acquire) == 0 or g_jup_dbg_stop_line != 3) and w2 < 3000:
         with_nanosleep(10000000)
         w2 = w2 + 10
-    if g_jup_dbg_parked == 0 or g_jup_dbg_stop_line != 3:
+    if g_jup_dbg_parked.load(.Acquire) == 0 or g_jup_dbg_stop_line != 3:
         let _sc = ctl2.send_multipart(jup_d2_make_req("sd2-live", "dlc3", "debug_request", "{\"seq\":199,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}", g_d2_live_key))
         ctl2.close()
         return 5
@@ -105,7 +141,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let log_file = scratch ++ "/append_log.txt"
 
     let conn_json = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"gate-d2-secret-key-0123456789abcd\"}"
-    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json)
+    let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json, true)
     if not cok:
         with_eprint(f"FAIL GATE-D-3 (-O{opt_level}): conn parse failed: " ++ cerr)
         return false
@@ -119,18 +155,18 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // Connect Shell, Control, and IOPub
     var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d2-sh"), lim, 1000)
-    k = jupyter_kernel_accept_channel(k, "shell")
+    jupyter_kernel_accept_channel(k, "shell")
     if ea.len() == 0: ea = cli.finish_handshake(1000)
 
     var (ctl, ec) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str("d2-ctl"), lim, 1000)
-    k = jupyter_kernel_accept_channel(k, "control")
+    jupyter_kernel_accept_channel(k, "control")
     if ec.len() == 0: ec = ctl.finish_handshake(1000)
 
     var (sub0, eio) = jzmtp_begin_sub(k.cfg.iopub_port, lim, 1000)
-    k = jupyter_kernel_accept_channel(k, "iopub")
+    jupyter_kernel_accept_channel(k, "iopub")
     var (sub_io, eio2) = jzmtp_finish_sub(sub0, "kernel.", 1000)
     if eio.len() == 0: eio = eio2
-    k = jup_d2_step(k, 2)
+    jup_d2_step(k, 2)
     if ea.len() > 0 or ec.len() > 0 or eio.len() > 0:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL GATE-D-3 (-O{opt_level}): ZMTP connect failed")
@@ -139,7 +175,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     // ── GATE-D-4: kernel_info_reply advertises "debugger" ONLY when enabled ──
     k.debugger_enabled = false
     let _ski0 = ctl.send_multipart(jup_d2_make_req("sd2", "m_ki0", "kernel_info_request", "{}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_ok0, f_ki0, _) = ctl.recv_multipart(1000)
     let (_d0, m_ki0, _) = jupyter_decode_wire(f_ki0, key)
     if jzmtp_str_from_bytes(m_ki0.content_raw).contains("\"debugger\""):
@@ -149,7 +185,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     k.debugger_enabled = true
     let _ski1 = ctl.send_multipart(jup_d2_make_req("sd2", "m_ki1", "kernel_info_request", "{}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_ok1, f_ki1, _) = ctl.recv_multipart(1000)
     let (_d1, m_ki1, _) = jupyter_decode_wire(f_ki1, key)
     if not jzmtp_str_from_bytes(m_ki1.content_raw).contains("\"debugger\""):
@@ -159,16 +195,16 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // ── GATE-D-3: Immutable submission source maps survive edits & redefinition ─
     let _sfn1 = cli.send_multipart(jup_d2_make_req("sd2", "m_fn1", "execute_request", "{\"code\":\"fn calc(x: i64) -> i64:\\n    x + 1\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d2_step(k, 4)
+    jup_d2_step(k, 4)
     let (_o_fn1, _f_fn1, _) = cli.recv_multipart(1000)
     let unit1 = k.dbg.sources[k.dbg.sources.len() - 1].unit_id
     let sub1 = k.dbg.sources[k.dbg.sources.len() - 1].submission_id
 
     // Replace calc(x) with a new definition and retire unit1
     let _sfn2 = cli.send_multipart(jup_d2_make_req("sd2", "m_fn2", "execute_request", "{\"code\":\"fn calc(x: i64) -> i64:\\n    x * 10\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d2_step(k, 4)
+    jup_d2_step(k, 4)
     let (_o_fn2, _f_fn2, _) = cli.recv_multipart(1000)
-    k.dbg = jupyter_dbg_mark_unit_retired(k.dbg, unit1)
+    jupyter_dbg_mark_unit_retired(k.dbg, unit1)
     let (res_ok, res_sub, res_path, res_src) = jupyter_dbg_resolve_unit(k.dbg, unit1)
     if not res_ok or res_sub != sub1 or not res_src.contains("x + 1") or runtime_file_exists(res_path) == 0:
         let _d = jupyter_kernel_close(k)
@@ -177,7 +213,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // ── GATE-D-4: Control-channel DAP protocol + truthful moved/optimized-out ─
     let _sdap1 = ctl.send_multipart(jup_d2_make_req("sd2", "d1", "debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"initialize\",\"arguments\":{}}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_ok_d1, f_d1, _) = ctl.recv_multipart(1000)
     let (_dd1, m_d1, _) = jupyter_decode_wire(f_d1, key)
     if not jzmtp_str_from_bytes(m_d1.content_raw).contains("\"supportsStepBack\":true"):
@@ -187,12 +223,12 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // dumpCell is deterministic for identical source bytes
     let _sdump1 = ctl.send_multipart(jup_d2_make_req("sd2", "d2", "debug_request", "{\"seq\":2,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":\"// comment\\nvar loop_i: i64 = 0\"}}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_ok_dp1, f_dp1, _) = ctl.recv_multipart(1000)
     let (_ddp1, m_dp1, _) = jupyter_decode_wire(f_dp1, key)
     let dp1_raw = jzmtp_str_from_bytes(m_dp1.content_raw)
     let _sdump2 = ctl.send_multipart(jup_d2_make_req("sd2", "d3", "debug_request", "{\"seq\":3,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":\"// comment\\nvar loop_i: i64 = 0\"}}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_ok_dp2, f_dp2, _) = ctl.recv_multipart(1000)
     let (_ddp2, m_dp2, _) = jupyter_decode_wire(f_dp2, key)
     let dp1_body = jup_parse_json_obj(dp1_raw)
@@ -209,7 +245,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     // setBreakpoints: line 1 is a comment -> unverified; line 2 is executable -> verified
     let bp_bad_req = "{\"seq\":4,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(dump_path) ++ "},\"line\":1}}"
     let _sbp1 = ctl.send_multipart(jup_d2_make_req("sd2", "d4", "debug_request", bp_bad_req, key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_obp1, f_bp1, _) = ctl.recv_multipart(1000)
     let (_dbp1, m_bp1, _) = jupyter_decode_wire(f_bp1, key)
     if not jzmtp_str_from_bytes(m_bp1.content_raw).contains("\"verified\":false"):
@@ -219,7 +255,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     let bp_ok_req = "{\"seq\":5,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(dump_path) ++ "},\"breakpoints\":[{\"line\":1},{\"line\":2}]}}"
     let _sbp2 = ctl.send_multipart(jup_d2_make_req("sd2", "d5", "debug_request", bp_ok_req, key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_obp2, f_bp2, _) = ctl.recv_multipart(1000)
     let (_dbp2, m_bp2, _) = jupyter_decode_wire(f_bp2, key)
     let bp2_raw = jzmtp_str_from_bytes(m_bp2.content_raw)
@@ -230,40 +266,56 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // Pause and inspect moved + optimized-out variables truthfully (zero fabrication!)
     let _spause = ctl.send_multipart(jup_d2_make_req("sd2", "d6", "debug_request", "{\"seq\":6,\"type\":\"request\",\"command\":\"pause\",\"arguments\":{}}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_op, _fp, _) = ctl.recv_multipart(1000)
 
-    // Seed a live variable, a moved variable, and an optimized-out variable in a recorded stop
+    // Adapter fixtures check the rendering of each state independently.
+    // The execution tests below check captured state and native locations.
     let _svar = cli.send_multipart(jup_d2_make_req("sd2", "m_v1", "execute_request", "{\"code\":\"var loop_i: i64 = 0\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d2_step(k, 4)
+    jup_d2_step(k, 4)
     let (_ov1, _fv1, _) = cli.recv_multipart(1000)
 
     // Record two loop-body visits at the same breakpoint line (line 2): iter 0 (loop_i=0) and iter 1 (loop_i=1),
     // plus a moved variable (`moved_x`) and an optimized-out variable (`opt_y`) on iter 1!
     var snaps_iter0 = jupyter_dbg_snapshot_slots(k.engine)
-    let (dbg_i0, eid_iter0) = jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, "loop_i = loop_i + 1", 0, "", snaps_iter0)
-    k.dbg = dbg_i0
+    let eid_iter0 = jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, "loop_i = loop_i + 1", 0, "", snaps_iter0)
 
     let log_file_norm = log_file.replace("\\", "/")
-    // Execute loop iteration 1 on live engine (loop_i becomes 1) and also append line 1 to log_file
-    let append_stmt = "use std.fs\nfn __do_append() -> i64:\n    let _wf = fs.write_file(\"" ++ log_file_norm ++ "\", \"tick\\ntick\\n\")\n    1\n__do_append()"
-    let _sapp = cli.send_multipart(jup_d2_make_req("sd2", "m_app", "execute_request", "{\"code\":\"loop_i = 1\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
-    k = jup_d2_step(k, 4)
-    let (_oapp, _fapp, _) = cli.recv_multipart(1000)
-    // Perform first file write via host runtime helper matching the recorded statement
-    let _wfirst = runtime_write_file(log_file, "tick\n")
+    // Each invocation must preserve the previous contents and append exactly
+    // one line. Both effects come from the same compiled user function.
+    if runtime_write_file(log_file, "") != 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL GATE-D-5: cannot initialize effect log")
+        return false
+    let path_literal = jup_json_quote(log_file_norm)
+    let append_stmt = "__do_append()"
+    let first = "use std.fs\nfn __do_append() -> i64:\n    let previous = fs.read_file(" ++ path_literal ++ ").unwrap()\n    fs.write_file(" ++ path_literal ++ ", previous ++ \"tick\\n\").unwrap()\n    1\nloop_i = 1\n" ++ append_stmt
+    let _sapp = cli.send_multipart(jup_d2_make_req("sd2", "m_app", "execute_request", "{\"code\":" ++ jup_json_quote(first) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    jup_d2_step(k, 4)
+    let (oapp, fapp, _) = cli.recv_multipart(1000)
+    let (decoded, app_reply, _) = jupyter_decode_wire(fapp, key)
+    if not oapp or not decoded or not jzmtp_str_from_bytes(app_reply.content_raw).contains("\"status\":\"ok\"") or runtime_read_file(log_file) != "tick\n":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): original cell did not write exactly one line")
+        return false
 
+    // The synthetic availability flags below exercise rendering only.
+    // Continue from the actual pre-call visit, with its real code pin.
+    var before_append: i64 = 0
+    for event in &k.dbg.events:
+        if event.submission_id == k.engine.next_submission_id - 1 and event.call_depth == 0 and event.line == 7:
+            before_append = event.event_id
+    assert(before_append > eid_iter0, jupyter_dbg_timeline_text(k.dbg))
     var snaps_iter1 = jupyter_dbg_snapshot_slots(k.engine)
-    snaps_iter1.push(JupSlotSnap { name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
-    snaps_iter1.push(JupSlotSnap { name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
-    let (dbg_i1, _eid_iter1) = jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, append_stmt, 0, "file-append", snaps_iter1)
-    k.dbg = dbg_i1
+    snaps_iter1.push(JupSlotSnap { values: [], capped: false, depth: 0, name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
+    snaps_iter1.push(JupSlotSnap { values: [], capped: false, depth: 0, name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
+    jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, append_stmt, 0, "file-append", snaps_iter1)
     k.dbg.mode = "History"
     k.dbg.is_paused = true
 
     // Control remains responsive while paused: query variables on iter 1
     let _svars1 = ctl.send_multipart(jup_d2_make_req("sd2", "d7", "debug_request", "{\"seq\":7,\"type\":\"request\",\"command\":\"variables\",\"arguments\":{\"variablesReference\":1}}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_ovars1, f_vars1, _) = ctl.recv_multipart(1000)
     let (_dv1, m_vars1, _) = jupyter_decode_wire(f_vars1, key)
     let v1_raw = jzmtp_str_from_bytes(m_vars1.content_raw)
@@ -274,7 +326,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // ── GATE-D-5: stepBack to earlier loop iteration (loop_i == 0) ───────────
     let _sback = ctl.send_multipart(jup_d2_make_req("sd2", "d8", "debug_request", "{\"seq\":8,\"type\":\"request\",\"command\":\"stepBack\",\"arguments\":{\"threadId\":1}}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_osb, f_sb, _) = ctl.recv_multipart(1000)
     let (_dsb, m_sb, _) = jupyter_decode_wire(f_sb, key)
     if not jzmtp_str_from_bytes(m_sb.content_raw).contains("\"success\":true"):
@@ -284,7 +336,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // Reverse Continue reaches the prior breakpoint at eid_iter0 (loop_i == 0)
     let _src = ctl.send_multipart(jup_d2_make_req("sd2", "d9", "debug_request", "{\"seq\":9,\"type\":\"request\",\"command\":\"reverseContinue\",\"arguments\":{\"threadId\":1}}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_orc, f_rc, _) = ctl.recv_multipart(1000)
     let (_drc, m_rc, _) = jupyter_decode_wire(f_rc, key)
     let rc_raw = jzmtp_str_from_bytes(m_rc.content_raw)
@@ -295,7 +347,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // Inspect iter 0 locals: loop_i MUST be 0 (not 1), and log_file MUST still have only 1 line!
     let _svars0 = ctl.send_multipart(jup_d2_make_req("sd2", "d10", "debug_request", "{\"seq\":10,\"type\":\"request\",\"command\":\"variables\",\"arguments\":{\"variablesReference\":1}}", key))
-    k = jup_d2_step(k, 3)
+    jup_d2_step(k, 3)
     let (_ovars0, f_vars0, _) = ctl.recv_multipart(1000)
     let (_dv0, m_vars0, _) = jupyter_decode_wire(f_vars0, key)
     let v0_raw = jzmtp_str_from_bytes(m_vars0.content_raw)
@@ -306,15 +358,14 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     // ── GATE-D-5: Resume Here forks a new branch and executes a SECOND file write ─
     // Select the append event and run Resume Here via DAP `continue` from History mode!
-    let (dbg_sel, ok_sel, _) = jupyter_dbg_select_event(k.dbg, k.dbg.live_event_id)
-    k.dbg = dbg_sel
+    let (ok_sel, _) = jupyter_dbg_select_event(k.dbg, before_append)
     k.dbg.mode = "History"
     if not ok_sel:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): select event for Resume Here failed")
         return false
     let _scont = ctl.send_multipart(jup_d2_make_req("sd2", "d11", "debug_request", "{\"seq\":11,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}", key))
-    k = jup_d2_step(k, 4)
+    jup_d2_step(k, 4)
     let (_ocont, f_cont, _) = ctl.recv_multipart(1000)
     let (_dcont, m_cont, _) = jupyter_decode_wire(f_cont, key)
     let cont_raw = jzmtp_str_from_bytes(m_cont.content_raw)
@@ -327,20 +378,17 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     // ── GATE-D-5: Boundary & Expiration diagnostics ──────────────────────────
     // Enforce tight recording-events bound (2 events) -> evicts older events -> ExpiredCheckpoint!
     k.dbg.max_recording_events = 2
-    var (dbg_ev1, _) = jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, "loop_i = 2", 0, "", [])
-    let (dbg_ev2, _) = jupyter_dbg_record_event(dbg_ev1, sub1, unit1, 1, dump_path, 2, "loop_i = 3", 0, "", [])
-    k.dbg = dbg_ev2
-    let (dbg_exp, ok_exp, exp_err) = jupyter_dbg_select_event(k.dbg, 1)
-    k.dbg = dbg_exp
+    jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, "loop_i = 2", 0, "", [])
+    jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, "loop_i = 3", 0, "", [])
+    let (ok_exp, exp_err) = jupyter_dbg_select_event(k.dbg, 1)
     if ok_exp or not exp_err.contains("ExpiredCheckpoint"):
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): expired checkpoint diagnostic missing: " ++ exp_err)
         return false
 
     // Stepping back past the eviction boundary returns ExpiredCheckpoint / BoundaryError
-    var (dbg_b1, _, _, _) = jupyter_dbg_step_back(k.dbg)
-    let (dbg_b2, ok_b2, _, err_b2) = jupyter_dbg_step_back(dbg_b1)
-    k.dbg = dbg_b2
+    jupyter_dbg_step_back(k.dbg)
+    let (ok_b2, _, err_b2) = jupyter_dbg_step_back(k.dbg)
     if ok_b2 or (not err_b2.contains("ExpiredCheckpoint") and not err_b2.contains("BoundaryError")):
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL GATE-D-5 (-O{opt_level}): boundary diagnostic missing: " ++ err_b2)
@@ -361,7 +409,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     // ── #4018 DSP-004 / DEC-11 / ASY-001: List[Record] HTML table, Display auto-fallback, and async .await ─
     let (eng_t1, res_t1) = session_engine_submit(k.engine, "type TableRow {\n    id: i64,\n    label: str,\n}\n[TableRow { id: 1, label: \"a<b\" }, TableRow { id: 2, label: \"c&d\" }]", true)
     k.engine = eng_t1
-    if not res_t1.ok or not res_t1.exec_result.starts_with("\x1eMIME:") or not res_t1.exec_result.contains("<table><thead><tr><th>id</th><th>label</th></tr></thead><tbody>") or not res_t1.exec_result.contains("a&lt;b") or not res_t1.exec_result.contains("c&amp;d"):
+    if not res_t1.ok or res_t1.presentation.kind != 2 or not res_t1.exec_result.contains("<table><thead><tr><th>id</th><th>label</th></tr></thead><tbody>") or not res_t1.exec_result.contains("a&lt;b") or not res_t1.exec_result.contains("c&amp;d"):
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4018 DSP-004 (-O{opt_level}): List[Record] HTML table reflection failed (ok={res_t1.ok}, res={res_t1.exec_result}, err={res_t1.error_message})")
         return false
@@ -386,22 +434,303 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL #4018 ASY-001 (-O{opt_level}): top-level .await failed (ok={res_t4.ok}, res={res_t4.exec_result}, err={res_t4.error_message})")
         return false
 
+    // ── #4023 ASY-001/002 GATE-B-9: Cross-cell persistent Task[i64] retention & await ─
+    let (eng_tk1, res_tk1) = session_engine_submit(k.engine, "let saved_task = async_dbl(25)", true)
+    k.engine = eng_tk1
+    if not res_tk1.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4023 ASY-001 (-O{opt_level}): cross-cell Task spawn failed: " ++ res_tk1.error_message)
+        return false
+    let (eng_tk2, res_tk2) = session_engine_submit(k.engine, "saved_task.await", true)
+    k.engine = eng_tk2
+    if not res_tk2.ok or res_tk2.exec_result != "50":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4023 ASY-002 (-O{opt_level}): cross-cell Task.await failed (ok={res_tk2.ok}, res={res_tk2.exec_result}, err={res_tk2.error_message})")
+        return false
+    let (eng_tk3, res_tk3) = session_engine_submit(k.engine, "saved_task.await", false)
+    k.engine = eng_tk3
+    if res_tk3.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4023 ASY-002 (-O{opt_level}): re-awaiting moved Task unexpectedly succeeded")
+        return false
+
+    // ── #4022 DBG-004/007 GATE-D-5: Automatic in-function loop statement recording (no manual inject!) ─
+    k.dbg.max_recording_events = 1024
+    k.dbg.breakpoints = []
+    let ev_before = k.dbg.events.len()
+    k.dbg.is_started = true
+    let _srec_fn = cli.send_multipart(jup_d2_make_req("sd2", "e_rec_fn", "execute_request", "{\"code\":\"fn acc_rec() -> i64:\\n    var acc = 0\\n    let tag = \\\"iter\\\"\\n    var i = 0\\n    while i < 3:\\n        acc = acc + i\\n        i = i + 1\\n    acc\\nacc_rec()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    jup_d2_step(k, 2)
+    let (orfn, f_rfn, _) = cli.recv_multipart(2000)
+    let (_drfn, m_rfn, _) = jupyter_decode_wire(f_rfn, key)
+    let (_hsrfn, rfn_st) = jup_obj_get_str(m_rfn.content, "status")
+    var saw_depth1 = false
+    var saw_local_i0 = false
+    var saw_local_i1 = false
+    var saw_local_i2 = false
+    var saw_local_acc1 = false
+    var saw_local_tag = false
+    var eid_i1: i64 = 0
+    for ev in &k.dbg.events:
+        if ev.call_depth >= 1:
+            saw_depth1 = true
+            for sn in &ev.slots:
+                if sn.name == "i" and sn.has_scalar and sn.scalar_i64 == 0: saw_local_i0 = true
+                if sn.name == "i" and sn.has_scalar and sn.scalar_i64 == 1:
+                    saw_local_i1 = true
+                    if eid_i1 == 0: eid_i1 = ev.event_id
+                if sn.name == "i" and sn.has_scalar and sn.scalar_i64 == 2: saw_local_i2 = true
+                if sn.name == "acc" and sn.has_scalar and sn.scalar_i64 == 1: saw_local_acc1 = true
+                if sn.name == "tag" and sn.str_val == "iter": saw_local_tag = true
+    let native_frame = jup_d2_native_frame(k.engine)
+    if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1 or not native_frame or not saw_local_i0 or not saw_local_i1 or not saw_local_i2 or not saw_local_acc1 or not saw_local_tag or eid_i1 == 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL #4022 DBG-004/006/007/JIT-010 (-O{opt_level}): automatic in-function loop local/debug recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1}, frame={native_frame}, i0={saw_local_i0}, i1={saw_local_i1}, i2={saw_local_i2}, acc1={saw_local_acc1}, tag={saw_local_tag})")
+        return false
+    // History can evict an ordinary cell while its recorded checkpoint
+    // still owns the versioned caller. Resume must survive both evictions.
+    let old_limit = k.jlim.history_entries
+    k.jlim.history_entries = 1
+    let old_submission = k.engine.submissions[k.engine.submissions.len() - 1].submission_id
+    cli.send_multipart(jup_d2_make_req("sd2", "e_evict", "execute_request", "{\"code\":\"17 + 5\",\"store_history\":true}", key))
+    jup_d2_step(k, 2)
+    k.jlim.history_entries = old_limit
+    let (evicted, parts, _) = cli.recv_multipart(2000)
+    let (valid_evict, reply_evict, _) = jupyter_decode_wire(parts, key)
+    if not evicted or not valid_evict or jup_obj_get_str(reply_evict.content, "status").1 != "ok" or k.history.entries.len() != 1 or k.history.entries[0].source != "17 + 5" or k.engine.submissions.len() != 1 or k.engine.submissions[0].submission_id == old_submission:
+        jupyter_kernel_close(k)
+        with_eprint("FAIL DBG-007: history did not evict the recorded submission")
+        return false
+    // Select the earlier loop-iteration event (i == 1) and verify DAP variables reports its exact unannotated + str in-function locals
+    let (ok_sel_fn, _) = jupyter_dbg_select_event(k.dbg, eid_i1)
+    k.dbg.mode = "History"
+    let fn_vars_json = jupyter_dbg_variables_json(k.dbg, k.engine)
+    if not ok_sel_fn or not fn_vars_json.contains("\"name\":\"i\",\"value\":\"1\"") or not fn_vars_json.contains("\"name\":\"tag\",\"value\":\"\\\"iter\\\"\""):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-006/007 (-O{opt_level}): historical in-function local inspection mismatch: " ++ fn_vars_json)
+        return false
+    // Mid-function Resume Here from eid_i1 (call_depth >= 1) forks a new live branch from restored in-function locals!
+    let (ok_mid_res, mid_br, mid_err) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    if not ok_mid_res or mid_br < 3 or k.dbg.branch_result != "3":
+        let actual = k.dbg.branch_result ++ ""
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): mid-function Resume Here failed (ok={ok_mid_res}, result={actual}, branch={mid_br}, err={mid_err})")
+        return false
+
+    // A branch ID alone does not prove that the remaining iterations and
+    // caller ran. Stop after the first iteration, change the caller's result
+    // slot and require the original loop and its caller to finish again.
+    let (eng_seed, state_seed) = session_engine_submit(k.engine, "var branch_starts: i64 = 0\nvar branch_total: i64 = 0", false)
+    k.engine = eng_seed
+    if not state_seed.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL DBG-007: branch state setup: " ++ state_seed.error_message)
+        return false
+    let code_branch = "fn branch_sum() -> i64:\n    branch_starts = branch_starts + 1\n    var total = 0\n    var j = 0\n    while j < 4:\n        total = total + j\n        j = j + 1\n    total\nbranch_total = branch_sum() + 10"
+    let _branch_sent = cli.send_multipart(jup_d2_make_req("sd2", "e_branch", "execute_request", "{\"code\":" ++ jup_json_quote(code_branch) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    jup_d2_step(k, 2)
+    let (received, response, _) = cli.recv_multipart(2000)
+    let (_, branch_reply, _) = jupyter_decode_wire(response, key)
+    let (_, branch_status) = jup_obj_get_str(branch_reply.content, "status")
+    var stop_id: i64 = 0
+    for ev in &k.dbg.events:
+        if ev.call_depth == 1 and ev.line == 6:
+            for sn in &ev.slots:
+                if sn.name == "j" and sn.has_scalar and sn.scalar_i64 == 1: stop_id = ev.event_id
+    let (_, total_before, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    if not received or branch_status != "ok" or stop_id == 0 or not total_before.contains("branch_total: i64 = 16"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007: no live checkpoint, status={branch_status}, stop={stop_id}, value={total_before}, received={received}")
+        return false
+    let (reset_engine, reset_result) = session_engine_submit(k.engine, "branch_total = -1", false)
+    k.engine = reset_engine
+    if not reset_result.ok:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL DBG-007: could not invalidate the previous result")
+        return false
+    let (selected_branch, _) = jupyter_dbg_select_event(k.dbg, stop_id)
+    let (resumed, new_id, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    let (_, total_after, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    let (_, starts_after, _) = jupyter_inspect(k.engine, "branch_starts", 5, 0)
+    if not selected_branch or not resumed or new_id <= mid_br or not total_after.contains("branch_total: i64 = 16") or not starts_after.contains("branch_starts: i64 = 1"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): continuation state: {total_after}, {starts_after}, {why}")
+        return false
+
+    // Both locals are inferred. The record-valued call has an observable
+    // side effect, so repeating the initializer cannot pass this check.
+    let typed_cell = "type LoopDelta { stride: i64, offset: i64 }\nfn make_delta() -> LoopDelta:\n    branch_starts = branch_starts + 1\n    LoopDelta { stride: 2, offset: 4 }\nfn typed_loop() -> i64:\n    let delta = make_delta()\n    var subtotal = delta.offset + 3\n    var turn = 0\n    while turn < 4:\n        subtotal = subtotal + turn * delta.stride + delta.offset\n        turn = turn + 1\n    subtotal\nbranch_total = typed_loop() + 10"
+    let _typed = cli.send_multipart(jup_d2_make_req("sd2", "e_typed", "execute_request", "{\"code\":" ++ jup_json_quote(typed_cell) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    jup_d2_step(k, 2)
+    let (got_typed, typed_frames, _) = cli.recv_multipart(2000)
+    let (_, typed_reply, _) = jupyter_decode_wire(typed_frames, key)
+    let (_, typed_status) = jup_obj_get_str(typed_reply.content, "status")
+    var typed_stop: i64 = 0
+    var fields_ok = false
+    for ev in &k.dbg.events:
+        if ev.call_depth != 1 or ev.line != 10: continue
+        var at_turn = false
+        var subtotal = false
+        var stride = false
+        var offset = false
+        for sn in &ev.slots:
+            if sn.storage_addr != 0 or not sn.has_scalar: continue
+            if sn.name == "turn" and sn.type_str == "isize" and sn.scalar_i64 == 1: at_turn = true
+            if sn.type_str != "i64": continue
+            if sn.name == "subtotal" and sn.scalar_i64 == 11: subtotal = true
+            if sn.name == "delta.stride" and sn.scalar_i64 == 2: stride = true
+            if sn.name == "delta.offset" and sn.scalar_i64 == 4: offset = true
+        if at_turn:
+            typed_stop = ev.event_id
+            fields_ok = subtotal and stride and offset
+    let (_, expected, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    if not got_typed or typed_status != "ok" or not fields_ok or typed_stop == 0 or not expected.contains("branch_total: i64 = 45"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): inferred locals, stop={typed_stop}, fields={fields_ok}, {expected}, " ++ jzmtp_str_from_bytes(typed_reply.content_raw))
+        return false
+    let (cleared, cleared_result) = session_engine_submit(k.engine, "branch_total = -1", false)
+    k.engine = cleared
+    let (picked, _) = jupyter_dbg_select_event(k.dbg, typed_stop)
+    let (continued, typed_branch, reason) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    let (_, sum, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    let (_, calls, _) = jupyter_inspect(k.engine, "branch_starts", 5, 0)
+    if not cleared_result.ok or not picked or not continued or typed_branch <= new_id or not sum.contains("branch_total: i64 = 45") or not calls.contains("branch_starts: i64 = 2"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): record continuation, {sum}, {calls}, {reason}")
+        return false
+    with_println_str(f"DBG-007 (-O{opt_level}): saved record fields and inferred locals, {sum}, {calls}")
+
+    // The caller has a separate submission and a different unit from
+    // typed_loop. Restore a stop from this call, then finish its suffix.
+    let cross = "branch_total = typed_loop() + 71\nbranch_total += 4"
+    let first_cross = k.dbg.next_event_id
+    let _cross = cli.send_multipart(jup_d2_make_req("sd2", "e_cross", "execute_request", "{\"code\":" ++ jup_json_quote(cross) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    jup_d2_step(k, 2)
+    let (got_cross, cross_frames, _) = cli.recv_multipart(2000)
+    let (_, cross_reply, _) = jupyter_decode_wire(cross_frames, key)
+    let (_, cross_status) = jup_obj_get_str(cross_reply.content, "status")
+    var cross_stop: i64 = 0
+    for event in &k.dbg.events:
+        if event.event_id < first_cross or event.call_depth != 1 or event.line != 10: continue
+        let (mapped, _, defined_at, defining_source) = jupyter_dbg_resolve_unit(k.dbg, event.frame_unit)
+        if event.unit_id == event.frame_unit or not mapped or event.source_path != defined_at or defining_source != typed_cell: continue
+        for local in &event.slots:
+            if local.name == "turn" and local.has_scalar and local.scalar_i64 == 2: cross_stop = event.event_id
+    let (_, initial, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    if not got_cross or cross_status != "ok" or cross_stop == 0 or not initial.contains("branch_total: i64 = 110"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): no second caller checkpoint {cross_stop}, {initial}")
+        return false
+    let (dirty, changed) = session_engine_submit(k.engine, "branch_total = -9", false)
+    k.engine = dirty
+    let (selected_cross, _) = jupyter_dbg_select_event(k.dbg, cross_stop)
+    let (resumed_cross, branch_cross, why_cross) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    let (_, result_cross, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    let (_, init_cross, _) = jupyter_inspect(k.engine, "branch_starts", 5, 0)
+    if not changed.ok or not selected_cross or not resumed_cross or branch_cross <= typed_branch or not result_cross.contains("branch_total: i64 = 110") or not init_cross.contains("branch_starts: i64 = 3"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): different caller unit, {result_cross}, {init_cross}, {why_cross}")
+        return false
+    with_println_str(f"DBG-007 (-O{opt_level}): resumed earlier definition into later caller, {result_cross}, {init_cross}")
+
+    // A caller's argument can have an effect. Resume must restore the
+    // callee's parameter without evaluating the argument expression again.
+    let transfer_log = scratch ++ "/continued.txt"
+    let transfer_path = jup_json_quote(transfer_log.replace("\\", "/"))
+    if runtime_write_file(transfer_log, "") != 0:
+        let _d = jupyter_kernel_close(k)
+        with_eprint("FAIL DBG-007: cannot initialize continuation log")
+        return false
+    let record_total = "fn record_total(answer: i64) -> Unit:\n    let previous = fs.read_file(" ++ transfer_path ++ ").unwrap()\n    fs.write_file(" ++ transfer_path ++ ", previous ++ f\"{answer}\\n\").unwrap()\n"
+    let parameterized = "fn choose_stride() -> i64:\n    branch_starts += 1\n    6\n" ++ record_total ++ "fn accumulate(stride: i64) -> i64:\n    var cursor = 0\n    var total = 1\n    while cursor < 4:\n        total = total + stride\n        cursor = cursor + 1\n    record_total(total)\n    total\nbranch_total = accumulate(choose_stride()) + 10\nbranch_total += 3"
+    let first_param = k.dbg.next_event_id
+    let _param_req = cli.send_multipart(jup_d2_make_req("sd2", "e_param", "execute_request", "{\"code\":" ++ jup_json_quote(parameterized) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    jup_d2_step(k, 2)
+    let (got_param, param_frames, _) = cli.recv_multipart(2000)
+    let (_, param_reply, _) = jupyter_decode_wire(param_frames, key)
+    let (_, param_status) = jup_obj_get_str(param_reply.content, "status")
+    var param_stop: i64 = 0
+    for event in &k.dbg.events:
+        if event.event_id < first_param or event.call_depth != 1 or event.line != 11: continue
+        var wanted = false
+        var has_stride = false
+        for local in &event.slots:
+            if local.name == "cursor" and local.has_scalar and local.scalar_i64 == 2: wanted = true
+            if local.name == "stride" and local.type_str == "i64" and local.has_scalar and local.scalar_i64 == 6: has_stride = true
+        if wanted and has_stride: param_stop = event.event_id
+    let (_, before_param, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    if not got_param or param_status != "ok" or param_stop == 0 or not before_param.contains("branch_total: i64 = 38") or runtime_read_file(transfer_log) != "25\n":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): parameter checkpoint {param_stop}: {before_param}, status={param_status}")
+        return false
+    let (overwritten, overwrite) = session_engine_submit(k.engine, "branch_total = -7", false)
+    k.engine = overwritten
+    let (selected_param, _) = jupyter_dbg_select_event(k.dbg, param_stop)
+    let (resumed_param, branch_param, param_error) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    let (_, after_param, _) = jupyter_inspect(k.engine, "branch_total", 5, 0)
+    let (_, starts_param, _) = jupyter_inspect(k.engine, "branch_starts", 5, 0)
+    if not overwrite.ok or not selected_param or not resumed_param or branch_param <= branch_cross or not after_param.contains("branch_total: i64 = 38") or not starts_param.contains("branch_starts: i64 = 4") or runtime_read_file(transfer_log) != "25\n25\n":
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-007 (-O{opt_level}): argument continuation {after_param}, {starts_param}, {param_error}")
+        return false
+    with_println_str(f"DBG-007 (-O{opt_level}): restored parameter, {after_param}, {starts_param}")
+
+    // Stop after a real move but before session publication. The catalog
+    // still describes the previous submission during this callback.
+    let (seeded_move, move_seed) = session_engine_submit(k.engine, "let message_to_move = \"unmoved\"", false)
+    k.engine = seeded_move
+    let move_sub = k.engine.next_submission_id
+    let first_move = k.dbg.next_event_id
+    let moving = "let owner_after_move = move message_to_move\nassert(owner_after_move == \"unmoved\")"
+    let _move_req = cli.send_multipart(jup_d2_make_req("sd2", "e_move", "execute_request", "{\"code\":" ++ jup_json_quote(moving) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
+    jup_d2_step(k, 2)
+    let (got_move, move_frames, _) = cli.recv_multipart(2000)
+    let (_, move_reply, _) = jupyter_decode_wire(move_frames, key)
+    let (_, move_status) = jup_obj_get_str(move_reply.content, "status")
+    var move_stop: i64 = 0
+    var saw_before_move = false
+    for event in &k.dbg.events:
+        if event.event_id < first_move or event.submission_id != move_sub or event.call_depth != 0: continue
+        for snap in &event.slots:
+            if snap.name != "message_to_move": continue
+            if event.line == 1 and snap.state == 1 and snap.str_val == "unmoved": saw_before_move = true
+            if event.line == 2 and snap.state == 2 and snap.moved_submission_id == move_sub and snap.moved_line == 1 and snap.str_val.len() == 0: move_stop = event.event_id
+    let (selected_move, _) = jupyter_dbg_select_event(k.dbg, move_stop)
+    let moved_json = jupyter_dbg_variables_json(k.dbg, k.engine)
+    if not move_seed.ok or not got_move or move_status != "ok" or not saw_before_move or not selected_move or move_stop == 0 or not moved_json.contains(f"<moved at submission #{move_sub}, line 1>"):
+        let _d = jupyter_kernel_close(k)
+        with_eprint(f"FAIL DBG-006 (-O{opt_level}) dynamic move: before={saw_before_move}, stop={move_stop}, status={move_status}, {moved_json}")
+        return false
+    jupyter_dbg_go_live(k.dbg)
+
     // ── #4017 DBG-004/005/006: Live statement-level breakpoint park, stackTrace, variables, next, continue ─
     let live_cell = "let bp_a: i64 = 10\nlet bp_b: i64 = 20\nbp_a + bp_b"
     let _sdl = ctl.send_multipart(jup_d2_make_req("sd2", "d12", "debug_request", "{\"seq\":12,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":" ++ jup_json_quote(live_cell) ++ "}}", key))
-    k = jup_d2_step(k, 3)
-    let (_odl, f_dl, _) = ctl.recv_multipart(1000)
-    let (_ddl, m_dl, _) = jupyter_decode_wire(f_dl, key)
-    let (_hdl, live_path) = jup_obj_get_str(m_dl.content, "sourcePath")
+    jup_d2_step(k, 3)
+    let (odl, f_dl, _) = ctl.recv_multipart(1000)
+    let (ddl, m_dl, _) = jupyter_decode_wire(f_dl, key)
+    let live_body = jup_parse_json_obj(jup_obj_get_raw_obj(m_dl.content, "body").1)
+    let (hdl, live_path) = jup_obj_get_str(live_body, "sourcePath")
+    assert(odl and ddl and hdl and live_path.len() > 0 and runtime_read_file(live_path) == live_cell)
     let _sbl = ctl.send_multipart(jup_d2_make_req("sd2", "d13", "debug_request", "{\"seq\":13,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(live_path) ++ "},\"breakpoints\":[{\"line\":2}]}}", key))
-    k = jup_d2_step(k, 3)
-    let (_obl, _f_bl, _) = ctl.recv_multipart(1000)
+    jup_d2_step(k, 3)
+    let (obl, f_bl, _) = ctl.recv_multipart(1000)
+    let (dbl, m_bl, _) = jupyter_decode_wire(f_bl, key)
+    assert(obl and dbl and jzmtp_str_from_bytes(m_bl.content_raw).contains("\"verified\":true"))
+    let missing = "{\"seq\":14,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{},\"breakpoints\":[{\"line\":2}]}}"
+    let failed = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(missing)).0
+    assert(failed.contains("\"success\":false") and jupyter_dbg_has_breakpoint(k.dbg, live_path, 2), failed)
+    assert(not jupyter_dbg_has_breakpoint(k.dbg, "", 2) and not jupyter_dbg_has_breakpoint(k.dbg, "other.with", 2))
+    for invalid in ["[{\"other\":{\"line\":1}}]", "[{\"line\":1},{\"line\":0}]", "[{\"line\":4294967298}]", "null"]:
+        let bad = "{\"seq\":15,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(live_path) ++ "},\"breakpoints\":" ++ invalid ++ "}}"
+        let rejected = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(bad)).0
+        assert(rejected.contains("\"success\":false") and jupyter_dbg_has_breakpoint(k.dbg, live_path, 2), rejected)
     g_d2_live_ctl_port = k.cfg.control_port
     g_d2_live_key = with_str_clone_ref(key)
     g_d2_live_dap_ok = 0
     let _sex = cli.send_multipart(jup_d2_make_req("sd2", "e_live", "execute_request", "{\"code\":" ++ jup_json_quote(live_cell) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     let dap_th = with_thread_spawn(jup_d2_live_dap_worker as *mut u8, 0 as *mut u8)
-    k = jup_d2_step(k, 2)
+    jup_d2_step(k, 2)
     if dap_th >= 0:
         let _jdap = with_thread_join(dap_th)
     let (oex, f_ex, _) = cli.recv_multipart(2000)
@@ -412,15 +741,705 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         with_eprint(f"FAIL #4017 (-O{opt_level}): live statement breakpoint park/step failed (oex={oex}, st={ex_st}, dap_ok={g_d2_live_dap_ok})")
         return false
 
+    jup_d2_parked_rewind(k, cli, scratch ++ "/parked.txt")
+    jup_d2_statement_sites(k, cli)
+    jup_d2_checked_locals(k, cli)
+    jup_d2_cell_loop(k, cli, scratch ++ "/cell-loop.txt")
+    jup_d2_cell_return(k, cli, scratch ++ "/cell-caller.txt")
+    jup_d2_sibling_calls(k, cli, scratch ++ "/operands.txt")
+    jup_d2_value_image(k, cli)
+    jup_d2_task_order(k, cli)
+    jup_d2_expired_park(k, cli)
+    assert(not k.dbg.is_started and k.dbg.mode == "Live" and not k.dbg.is_paused)
+    let reattached = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj("{\"seq\":240,\"type\":\"request\",\"command\":\"attach\"}"))
+    assert(reattached.0.contains("\"success\":true"), reattached.0)
+
+    // Drive replacement, eviction, a rejected candidate and reset via
+    // the real Shell handler while the Control debugger is attached.
+    assert(k.dbg.is_started)
+    var first_unit: i64 = 0
+    var first_sub: i64 = 0
+    let cases = ["%reset", "fn historical(n: i64) -> i64: n + 1\nhistorical(2)",
+        "fn historical(n: i64) -> i64: n * 10\nhistorical(2)",
+        "let never_committed: i64 = false", "historical(7)", "%reset"]
+    for (n, cell) in cases.enumerate():
+        if n == 4: k.dbg.max_recording_events = 2
+        let request = "{\"code\":" ++ jup_json_quote(cell) ++ ",\"store_history\":true}"
+        cli.send_multipart(jup_d2_make_req("sd2", f"retain{n}", "execute_request", request, key))
+        jup_d2_step(k, 3)
+        let (got_history, packet, _) = cli.recv_multipart(1000)
+        let (valid, reply, _) = jupyter_decode_wire(packet, key)
+        let history_status = if n == 3: "error" else: "ok"
+        assert(got_history and valid and jup_obj_get_str(reply.content, "status").1 == history_status, jzmtp_str_from_bytes(reply.content_raw))
+        if n == 0 or n == 5:
+            assert(k.engine.orc.units.len() == 0 and k.engine.recording_pins.len() == 0)
+            assert(k.dbg.events.len() == 0 and k.dbg.sources.len() == 0 and k.dbg.selected_event_id == 0)
+            assert(k.dbg.recording_bytes == 0 and k.history.entries.len() == 0)
+        else if n == 1:
+            first_unit = k.engine.last_unit_id
+            first_sub = k.engine.next_submission_id - 1
+        else if n == 2:
+            var pinned = false
+            for unit in &k.engine.orc.units:
+                if unit.unit_id == first_unit and unit.pin_reasons.contains(f"recording:{first_sub}"): pinned = true
+            assert(pinned and first_unit != k.engine.last_unit_id and k.engine.orc.units.len() >= 2)
+        else if n == 3:
+            assert(jupyter_dbg_timeline_text(k.dbg).contains("CompileError"))
+        else:
+            for unit in &k.engine.orc.units: assert(unit.unit_id != first_unit)
+            assert(not jupyter_dbg_resolve_unit(k.dbg, first_unit).0)
+    print(f"PASS TT-002, TT-003, OWN-006 (-O{opt_level}): debugger code pins, rejection, eviction and reset")
+
+    k.dbg.max_recording_events = 128
+    var old_stop: i64 = 0
+    let live_versions = ["var total: i64 = 0",
+        "fn bump(n: i64) -> i64:\n    var i: i64 = 0\n    var acc = n\n    while i < 3:\n        acc += 2\n        i += 1\n    acc",
+        "total = bump(4) + 1\ntotal += 90", "fn bump(n: i64) -> i64: n * 10\ntotal = bump(4)", "total += 1"]
+    for (index, source) in live_versions.enumerate():
+        let request = "{\"code\":" ++ jup_json_quote(source) ++ ",\"store_history\":true}"
+        cli.send_multipart(jup_d2_make_req("sd2", f"version{index}", "execute_request", request, key))
+        jup_d2_step(k, 3)
+        let (got, packet, _) = cli.recv_multipart(1000)
+        let (valid, reply, _) = jupyter_decode_wire(packet, key)
+        assert(got and valid and jup_obj_get_str(reply.content, "status").1 == "ok", jzmtp_str_from_bytes(reply.content_raw))
+        if index == 2:
+            for event in &k.dbg.events:
+                if event.call_depth != 1 or event.line != 5: continue
+                for field in &event.slots:
+                    if field.name == "i" and field.scalar_i64 == 1: old_stop = event.event_id
+    let newer = k.dbg.live_event_id
+    assert(jupyter_inspect(k.engine, "total", 2, 0).1.contains("total: i64 = 41"))
+    assert(old_stop > 0 and jupyter_dbg_select_event(k.dbg, old_stop).0)
+    let (restored, old_branch, problem) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(restored and old_branch > 0, problem)
+    var parent = old_stop
+    var repeated = 0
+    var tail_stop: i64 = 0
+    for visit in &k.dbg.events:
+        if visit.branch_id != old_branch: continue
+        assert(visit.parent_event_id == parent and visit.event_id > parent)
+        parent = visit.event_id
+        if visit.completed: continue
+        if visit.call_depth == 0 and visit.line == 2: tail_stop = visit.event_id
+        if visit.call_depth == 1 and visit.line == 5:
+            for local in &visit.slots:
+                if local.name == "i" and local.scalar_i64 == repeated + 1: repeated += 1
+    assert(repeated == 2 and tail_stop > 0)
+    assert(jupyter_dbg_step_back(k.dbg).1 == tail_stop)
+    jupyter_dbg_go_live(k.dbg)
+    assert(jupyter_inspect(k.engine, "total", 2, 0).1.contains("total: i64 = 101"))
+    let (verified, again) = session_engine_submit(k.engine, "assert(bump(2) == 8)", false)
+    k.engine = verified
+    assert(again.ok, again.error_message)
+    assert(jupyter_dbg_select_event(k.dbg, newer).0)
+    let (back, next_branch, latest_issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(back and next_branch > old_branch, latest_issue)
+    let (latest, last) = session_engine_submit(k.engine, "assert(total == 41)\nassert(bump(2) == 20)", false)
+    k.engine = latest
+    assert(last.ok, last.error_message)
+    print(f"PASS TT-011 (-O{opt_level}): resumed replaced loop and caller to 101, then restored 41 without repeating the increment")
+
+    // A nested call and its caller both use 'acc'. The argument has
+    // already changed the session, and the leaf is replaced after the stop.
+    let nested = ["total = 0\nvar charges = 0",
+        "fn credit(n: i64) -> i64:\n    charges += 1\n    n",
+        "fn bump(n: i64) -> i64:\n    var i: i64 = 0\n    var acc = n\n    while i < 3:\n        acc += 2\n        i += 1\n    acc",
+        "fn wrap(n: i64) -> i64:\n    let acc = n + 9\n    let partial = bump(credit(n))\n    partial + acc",
+        "total = wrap(4) + 1\ntotal += 90", "fn bump(n: i64) -> i64: n * 10\ntotal = bump(4)"]
+    var inner: i64 = 0
+    for (n, code) in nested.enumerate():
+        let request = "{\"code\":" ++ jup_json_quote(code) ++ ",\"store_history\":true}"
+        cli.send_multipart(jup_d2_make_req("sd2", f"nested{n}", "execute_request", request, key))
+        jup_d2_step(k, 3)
+        let (got, packet, _) = cli.recv_multipart(1000)
+        let (valid, reply, _) = jupyter_decode_wire(packet, key)
+        assert(got and valid and jup_obj_get_str(reply.content, "status").1 == "ok", jzmtp_str_from_bytes(reply.content_raw))
+        if n != 4: continue
+        for event in &k.dbg.events:
+            if event.submission_id != k.engine.next_submission_id - 1 or event.call_depth != 2 or event.line != 5: continue
+            var correct_outer = false
+            var correct_inner = false
+            for field in &event.slots:
+                if field.name != "acc": continue
+                if field.depth == 1 and field.scalar_i64 == 13: correct_outer = true
+                if field.depth == 2 and field.scalar_i64 == 6: correct_inner = true
+            if correct_outer and correct_inner: inner = event.event_id
+    assert(inner > 0 and jupyter_dbg_select_event(k.dbg, inner).0)
+    let snapshots = List[str].new()
+    for (q, action) in [
+        "\"stackTrace\",\"arguments\":{\"threadId\":1}",
+        "\"scopes\",\"arguments\":{\"frameId\":2}",
+        "\"variables\",\"arguments\":{\"variablesReference\":1}",
+        "\"variables\",\"arguments\":{\"variablesReference\":2}",
+        "\"variables\",\"arguments\":{\"variablesReference\":3}",
+        "\"variables\",\"arguments\":{\"variablesReference\":4}",
+    ].enumerate():
+        let req = "{\"type\":\"request\",\"seq\":" ++ f"{q + 90}" ++ ",\"command\":" ++ action ++ "}"
+        ctl.send_multipart(jup_d2_make_req("sd2", f"nested_dap{q}", "debug_request", req, key))
+        jup_d2_step(k, 3)
+        let (got, frames, _) = ctl.recv_multipart(1500)
+        let (valid, inspection, _) = jupyter_decode_wire(frames, key)
+        assert(got and valid and inspection.header.msg_type == "debug_reply")
+        snapshots.push(jzmtp_str_from_bytes(inspection.content_raw))
+    assert(snapshots[0].contains("\"totalFrames\":3") and snapshots[0].contains("\"name\":\"bump\"") and snapshots[0].contains("\"name\":\"wrap\""), snapshots[0])
+    assert(snapshots[1].contains("\"variablesReference\":2") and snapshots[1].contains("\"variablesReference\":3"), snapshots[1])
+    assert(snapshots[2].contains("\"value\":\"6\"") and not snapshots[2].contains("\"value\":\"13\""), snapshots[2])
+    assert(snapshots[3].contains("\"value\":\"13\"") and not snapshots[3].contains("\"value\":\"6\""), snapshots[3])
+    assert(snapshots[4].contains("\"name\":\"total\"") and not snapshots[4].contains("\"name\":\"acc\""), snapshots[4])
+    assert(snapshots[5].contains("\"success\":false") and snapshots[5].contains("variablesReference"), snapshots[5])
+    print(f"PASS DBG-006 (-O{opt_level}): signed stackTrace and scopes, three distinct recorded frames and invalid reference rejection")
+    let (resumed_inner, inner_branch, issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(resumed_inner and inner_branch > next_branch, issue)
+    let (checked, check) = session_engine_submit(k.engine, "assert(total == 114)\nassert(bump(2) == 8)\nassert(charges == 1)", false)
+    k.engine = checked
+    assert(check.ok, check.error_message)
+    print(f"PASS TT-011 (-O{opt_level}): distinct nested locals, return through two callers, original leaf and exactly one argument effect")
+
+    // Keep complete names and bytes, including distinct locals whose
+    // names have the same long prefix. The restored result reads them.
+    let payload = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    let long_call = "total = measure(\"" ++ payload ++ "\")"
+    let wide = "fn measure(text: str) -> i64:\n    let subtotal_before_adjustment_from_first = 7\n    let subtotal_before_adjustment_from_second = 9\n    var i: i64 = 0\n    while i < 3:\n        i += 1\n    subtotal_before_adjustment_from_first + subtotal_before_adjustment_from_second + i + text.len()"
+    var wide_stop: i64 = 0
+    for (n, code) in [wide, long_call, "total = 0"].enumerate():
+        let request = "{\"code\":" ++ jup_json_quote(code) ++ ",\"store_history\":true}"
+        cli.send_multipart(jup_d2_make_req("sd2", f"wide{n}", "execute_request", request, key))
+        jup_d2_step(k, 3)
+        let (got, packet, _) = cli.recv_multipart(1000)
+        let (valid, reply, _) = jupyter_decode_wire(packet, key)
+        assert(got and valid and jup_obj_get_str(reply.content, "status").1 == "ok", jzmtp_str_from_bytes(reply.content_raw))
+        if n != 1: continue
+        for event in &k.dbg.events:
+            if event.submission_id != k.engine.next_submission_id - 1 or event.call_depth != 1 or event.line != 6: continue
+            for field in &event.slots:
+                if field.name == "text" and field.str_val == payload: wide_stop = event.event_id
+    assert(wide_stop > 0 and jupyter_dbg_select_event(k.dbg, wide_stop).0)
+    let (wide_ok, wide_branch, wide_issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(wide_ok and wide_branch > inner_branch, wide_issue)
+    assert(jupyter_inspect(k.engine, "total", 2, 0).1.contains("total: i64 = 119"))
+    assert(g_sess_dbg_locals.len() == 0 and g_sess_dbg_sites.len() == 0)
+    print(f"PASS TT-010/011 (-O{opt_level}): complete text and long names, returned 119 and released the active frame")
+    jup_d2_submission_steps(k, cli)
+
     cli.close()
     ctl.close()
     sub_io.close()
-    let _disp = jupyter_kernel_close(k)
+    let closed = jupyter_kernel_close(k)
+    assert(closed.len() == 0, closed)
     let _rm = runtime_remove_tree(scratch)
     print(f"PASS GATE-D-3/D-4/D-5 (-O{opt_level}): immutable source maps, Control DAP, truthful variables, stepBack, reverseContinue, Resume Here (2 writes), compiler-emitted loop checkpoints (hits={g_d2_loop_hits}), and expiration/boundary diagnostics verified")
     true
 
+fn jup_d2_history_request(mut k: JupyterKernel, mut cli: JZmtpConn, code: &str, id: i32, expected: &str = "") -> i64:
+    let content = "{\"code\":" ++ jup_json_quote(code) ++ "}"
+    assert(cli.send_multipart(jup_d2_make_req("sd2", f"move-{id}", "execute_request", content, k.cfg.key)).len() == 0)
+    jup_d2_step(k, 3)
+    let (got, wire, _) = cli.recv_multipart(1500)
+    let (auth, reply, _) = jupyter_decode_wire(wire, k.cfg.key)
+    let status = jup_obj_get_str(reply.content, "status").1
+    let raw = jzmtp_str_from_bytes(reply.content_raw)
+    assert(got and auth and jup_obj_get_str(reply.parent_header, "msg_id").1 == f"move-{id}", raw)
+    if expected.len() == 0: assert(status == "ok", raw)
+    else: assert(status == "error" and jup_obj_get_str(reply.content, "ename").1 == expected, raw)
+    k.dbg.selected_event_id
+
+
+// Exercise the Control service while the executor is parked. One statement
+// has already written to disk. Resume Here must perform that effect again
+// without replaying the preceding increment or counting a second input.
+fn jup_d2_park_command(mut control: JZmtpConn, key: &str, seq: i32, command: &str) -> str:
+    let content = f"{{\"seq\":{seq},\"type\":\"request\",\"command\":\"{command}\",\"arguments\":{{\"threadId\":1}}}}"
+    let id = f"rewind-{seq}"
+    let sent = control.send_multipart(jup_d2_make_req("park", id, "debug_request", content, key))
+    assert(sent.len() == 0, sent)
+    let (got, frames, why) = control.recv_multipart(5000)
+    assert(got, why)
+    let (auth, msg, issue) = jupyter_decode_wire(frames, key)
+    assert(auth and msg.header.msg_type == "debug_reply" and jup_obj_get_str(msg.parent_header, "msg_id").1 == id, issue)
+    let raw = jzmtp_str_from_bytes(msg.content_raw)
+    assert(raw.contains("\"success\":true") and jup_obj_get_str(msg.content, "command").1 == command, raw)
+    raw
+
+fn jup_d2_check_parked_info(raw: &str, path: &str, selected: i64, mode: &str):
+    let body = jup_parse_json_obj(jup_obj_get_raw_obj(jup_parse_json_obj(raw), "body").1)
+    assert(body.ok and jup_obj_get_bool(body, "isStarted", false), raw)
+    assert(jup_obj_get_i64(body, "selectedEvent").1 == selected and jup_obj_get_str(body, "mode").1 == mode, raw)
+    var stopped = false
+    var matched = false
+    for field in &body.entries:
+        if field.key == "stoppedThreads": stopped = field.kind == 6 and field.raw == "[1]"
+        if field.key != "breakpoints": continue
+        assert(field.kind == 6, raw)
+        var pos = jup_skip_ws(field.raw, 1)
+        while pos < field.raw.len() and field.raw[pos] != ']':
+            let (ok, kind, item, end) = jup_skip_json_value(field.raw, pos, 1)
+            assert(ok and kind == 5, raw)
+            let source = jup_parse_json_obj(item)
+            if jup_obj_get_str(source, "source").1 == path:
+                assert(not matched, raw)
+                var lines = List[i64].new()
+                assert(jup_dbg_breakpoint_lines(source, lines).len() == 0, raw)
+                assert(lines.len() == 2 and lines[0] == 3 and lines[1] == 5, raw)
+                assert(item.contains("\"line\":3,\"verified\":true") and item.contains("\"line\":5,\"verified\":false"), raw)
+                matched = true
+            pos = jup_skip_ws(field.raw, end)
+            if pos < field.raw.len() and field.raw[pos] == ',': pos = jup_skip_ws(field.raw, pos + 1)
+    assert(matched and stopped, raw)
+
+// Follow the same signed notifications as a frontend. A continue reply
+// acknowledges the request, but only a new stopped event authorizes inspection.
+fn jup_d2_rewind_worker(port: i32, key: &str, subscriber: JZmtpConn, count: i64, path: &str) -> i32:
+    var events = subscriber
+    var (control, err) = jzmtp_begin_dealer(port, jzmtp_bytes_from_str("d2-rewind"), jzmtp_default_limits(), 3000)
+    assert(err.len() == 0 and control.finish_handshake(3000).len() == 0, err)
+    var phase = 0
+    var answer = ""
+    var idle = false
+    var live: i64 = 0
+    var selected: i64 = 0
+    for _ in 0..64:
+        let wait = if phase == 0: 30000 else if phase == 3: 20000 else: 3000
+        let (got, frames, read_issue) = events.recv_multipart(wait)
+        assert(got, read_issue)
+        let (auth, message, decode_issue) = jupyter_decode_wire(frames, key)
+        assert(auth, decode_issue)
+        let parent = jup_obj_get_str(message.parent_header, "msg_id").1
+        let kind = message.header.msg_type
+        if parent == "move-201" and kind == "status" and jup_obj_get_str(message.content, "execution_state").1 == "idle":
+            idle = true
+            break
+        if parent == "move-201" and kind == "execute_result":
+            let data = jup_parse_json_obj(jup_obj_get_raw_obj(message.content, "data").1)
+            assert(phase == 5 and answer.len() == 0 and jup_obj_get_i64(message.content, "execution_count").1 == count + 1)
+            answer = jup_obj_get_str(data, "text/plain").1
+        if kind != "debug_event": continue
+        let event = jup_obj_get_str(message.content, "event").1
+        let body = jup_parse_json_obj(jup_obj_get_raw_obj(message.content, "body").1)
+        let raw = jzmtp_str_from_bytes(message.content_raw)
+        assert(body.ok and jup_obj_get_i64(body, "threadId").1 == 1, raw)
+        if phase == 2 or phase == 4:
+            assert(event == "continued" and parent == (if phase == 2: "rewind-203" else: "rewind-205"), raw)
+        else:
+            let past = phase == 1
+            assert(event == "stopped" and parent == (if past: "rewind-201" else: "move-201"), raw)
+            assert(jup_obj_get_str(body, "reason").1 == (if past: "step" else: "breakpoint"), raw)
+            assert(jup_obj_get_i64(body, "line").1 == (if past: 2 else: 3), raw)
+            assert(jup_obj_get_str(body, "mode").1 == (if past: "History" else: "Live"), raw)
+            let id = jup_obj_get_i64(body, "eventId").1
+            if phase == 0:
+                live = id
+                jup_d2_check_parked_info(jup_d2_park_command(control, key, 210, "debugInfo"), path, id, "Live")
+                let back = jup_d2_park_command(control, key, 201, "stepBack")
+                let reply = jup_parse_json_obj(jup_obj_get_raw_obj(jup_parse_json_obj(back), "body").1)
+                selected = jup_obj_get_i64(reply, "eventId").1
+                assert(selected > 0 and selected < live, back)
+            else if past:
+                assert(id == selected, raw)
+                control.close()
+                let (again, issue) = jzmtp_begin_dealer(port, jzmtp_bytes_from_str("d2-reconnected"), jzmtp_default_limits(), 3000)
+                control = again
+                assert(issue.len() == 0 and control.finish_handshake(3000).len() == 0, issue)
+                jup_d2_check_parked_info(jup_d2_park_command(control, key, 211, "debugInfo"), path, selected, "History")
+                let stack = jup_d2_park_command(control, key, 202, "stackTrace")
+                assert(stack.contains("\"line\":2"), stack)
+                let resumed = jup_d2_park_command(control, key, 203, "continue")
+                assert(resumed.contains("\"resumedHere\":true"), resumed)
+            else:
+                assert(phase == 3 and id > live, raw)
+                let again = jup_d2_park_command(control, key, 204, "stackTrace")
+                assert(again.contains("\"line\":3"), again)
+                let _done = jup_d2_park_command(control, key, 205, "continue")
+        phase += 1
+    events.close()
+    control.close()
+    assert(phase == 5 and idle and answer == "11", f"phase={phase} idle={idle} answer={answer}")
+    0
+
+fn jup_d2_parked_rewind(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    assert(runtime_write_file(log, "") == 0)
+    let quoted = jup_json_quote(log)
+    let _start = jup_d2_history_request(k, cli, "use std.fs\nvar park_total: i64 = 0", 200)
+    let code = "park_total += 1\nfs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{park_total}\").unwrap()\npark_total += 10\npark_total"
+    let path = jupyter_dbg_dump_cell(k.dbg, code)
+    let request = "{\"seq\":200,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(path) ++ "},\"breakpoints\":[{\"line\":3},{\"line\":5}]}}"
+    let (reply, _) = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(request))
+    assert(reply.contains("\"verified\":true"), reply)
+    var (listener, issue) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 2000)
+    assert(issue.len() == 0, issue)
+    jupyter_kernel_accept_channel(k, "iopub")
+    var (events, why) = jzmtp_finish_sub(listener, "kernel.", 2000)
+    assert(why.len() == 0, why)
+    let port = k.cfg.control_port
+    let key = with_str_clone_ref(k.cfg.key)
+    let before = k.dbg.active_branch_id
+    let count = k.engine.execution_count
+    var stop: i64 = 0
+    var rc = -1
+    scope s =>:
+        let peer = s.spawn(() => jup_d2_rewind_worker(port, key, events, count, path))
+        stop = jup_d2_history_request(k, cli, code, 201)
+        rc = peer.join()
+    let writes = runtime_read_file(log)
+    let (_, total, _) = jupyter_inspect(k.engine, "park_total", 5, 0)
+    assert(rc == 0 and stop > 0 and k.dbg.active_branch_id > before and k.engine.execution_count == count + 1 and writes == "11" and total.contains("park_total: i64 = 11"), f"parked branch: rc={rc}, writes={writes}, total={total}, stop={stop}, branch={k.dbg.active_branch_id}")
+    print("PASS DBG-007: live Control stepBack, resumed write, repeated breakpoint, continued result and one input")
+    print("PASS DBG-005: debugInfo before and after reconnect at a paused stop, selected event and grouped breakpoints")
+
+
+fn jup_d2_task_order(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let first = k.dbg.next_event_id
+    let source = "async fn visit(n: i64) -> i64:\n    n + 1\nlet left = visit(11)\nlet right = visit(29)\nassert(left.await + right.await == 42)"
+    let last = jup_d2_history_request(k, cli, source, 451)
+    let tasks = List[i32].new()
+    var choice: i64 = 0
+    for ev in &k.dbg.events:
+        if ev.event_id < first or ev.completed: continue
+        if ev.call_depth == 0:
+            assert(ev.task == 0)
+            continue
+        if ev.line != 2: continue
+        assert(ev.worker >= 0 and ev.task > 0, f"worker={ev.worker}, task={ev.task}")
+        tasks.push(ev.task)
+        choice = ev.event_id
+    assert(tasks.len() == 2 and tasks[0] != tasks[1])
+    let timeline = jupyter_dbg_timeline_text(k.dbg)
+    for id in &tasks: assert(timeline.contains(f"task={id}, worker="))
+    let selected = jupyter_dbg_select_event(k.dbg, choice)
+    assert(selected.0)
+    let revision = k.engine.revision
+    let branch = k.dbg.active_branch_id
+    let response = jup_dbg_continue_parked(k.dbg, k.engine, "continue", 452)
+    assert(not response.1 and response.0.contains("BoundaryError") and response.0.contains("runnable queue"), response.0)
+    let resumed = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(not resumed.0 and resumed.2.contains(f"task {tasks[1]}"))
+    assert(k.engine.revision == revision and k.dbg.active_branch_id == branch and k.dbg.live_event_id == last)
+    jupyter_dbg_go_live(k.dbg)
+    print("PASS DBG-007: distinct scheduled tasks at the same line, missing queue rejected before waking the live stop")
+
+fn jup_d2_checked_locals(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let first = k.dbg.next_event_id
+    let source = "fn seed_size() -> isize:\n    let count = \"four\".len()\n    let matches = count == 4\n    var total: isize = 0\n    if matches:\n        for digit in 0..count:\n            let term = digit + 1\n            total += term\n    total\nassert(seed_size() == 10)"
+    let _end = jup_d2_history_request(k, cli, source, 279)
+    var visits = 0
+    var saw_exit = false
+    for event in &k.dbg.events:
+        if event.completed or event.event_id < first or (event.line != 8 and event.line != 9): continue
+        var count_ok = false
+        var flag_ok = false
+        var index_ok = false
+        var term_ok = false
+        for local in &event.slots:
+            if local.storage_addr != 0: continue
+            if local.name == "count": count_ok = local.has_scalar and local.type_str == "isize" and local.scalar_i64 == 4
+            if local.name == "matches": flag_ok = local.has_scalar and local.type_str == "bool" and local.scalar_i64 == 1
+            if local.name == "digit": index_ok = local.has_scalar and local.scalar_i64 == visits
+            if local.name == "term": term_ok = local.has_scalar and local.scalar_i64 == visits + 1
+        assert(count_ok and flag_ok, f"checker types lost on line {event.line}")
+        if event.line == 8:
+            assert(index_ok and term_ok, f"missing typed loop locals at visit {visits}")
+            visits += 1
+        else:
+            for local in &event.slots:
+                assert(local.storage_addr != 0 or (local.name != "term" and local.name != "digit"), "loop locals visible beyond their block")
+            saw_exit = true
+    assert(visits == 4 and saw_exit, f"checked {visits} iterations, exited={saw_exit}")
+    print("PASS DBG-006: inferred length, predicate and four nested loop visits with lexical scope")
+
+fn jup_d2_statement_sites(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let source = "type LineBox { units: i64 }\nfn line_add(a: i64, b: i64) -> i64: a + b\nfn line_answer() -> i64:\n    let result = line_add(\n        20,\n        22\n    )\n    result\nvar line_total: i64 = 0\nwhile line_total < 42:\n    line_total += line_answer()\nassert(line_total == 42)"
+    let map = jup_dbg_statement_map(source)
+    for (i, expected) in [false, true, false, true, false, false, false, true, true, true, true, true].enumerate():
+        let (actual, reason) = jup_dbg_line_is_executable(map, i as i32 + 1)
+        assert(actual == expected and (actual or reason.len() > 0), f"source line {i + 1}: {reason}")
+    let before = k.dbg.next_event_id
+    let _done = jup_d2_history_request(k, cli, source, 206)
+    let hits = List[i32].new()
+    for event in &k.dbg.events:
+        if event.event_id < before or event.completed: continue
+        hits.push(event.line)
+    let order: List[i32] = [9, 10, 11, 4, 2, 8, 12]
+    assert(hits.len() == order.len(), f"got {hits.len()} statement stops")
+    for (i, line) in order.enumerate():
+        assert(hits[i] == line, f"stop {i}: line {hits[i]}, expected {line}")
+    print("PASS DBG-004: multiline calls, declarations, nested loop and inline bodies match the actual stops")
+
+fn jup_d2_submission_steps(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let prior = jup_d2_history_request(k, cli, "var turns = 0", 1)
+    let latest = jup_d2_history_request(k, cli, "turns += 1\nturns += 2\nturns += 3", 2)
+    assert(prior > 0 and latest > prior + 1)
+    assert(jup_d2_history_request(k, cli, "%back", 3) == prior)
+    assert(jup_d2_history_request(k, cli, f"%back {latest}", 4, "BoundaryError") == prior)
+    assert(jup_d2_history_request(k, cli, f"%forward {prior}", 5, "BoundaryError") == prior)
+    assert(jup_d2_history_request(k, cli, "%forward", 6) == latest)
+    let middle = latest - 1
+    assert(jup_d2_history_request(k, cli, f"%back {middle}", 7) == middle)
+    assert(jup_d2_history_request(k, cli, f"%forward {latest}", 8) == latest)
+    assert(jupyter_inspect(k.engine, "turns", 2, 0).1.contains("var turns: isize = 6\nstate: live"))
+    assert(jup_d2_history_request(k, cli, "%back", 9) == prior)
+    let forked = jup_d2_history_request(k, cli, "%resume", 10)
+    assert(forked > latest and jupyter_inspect(k.engine, "turns", 2, 0).1.contains("var turns: isize = 0\nstate: live"))
+    assert(jup_d2_history_request(k, cli, "%back", 11) == prior)
+    assert(jup_d2_history_request(k, cli, "%forward", 12, "AmbiguousBranch") == prior)
+    assert(jup_d2_history_request(k, cli, f"%forward {latest}", 13) == latest)
+    assert(jup_d2_history_request(k, cli, f"%forward {forked}", 14, "BoundaryError") == latest)
+    assert(jup_d2_history_request(k, cli, "%live", 15) == forked)
+    print("PASS SEM-003: submission boundaries, direction, ambiguous branches and explicit statement selection")
+
+fn jup_d2_private_sources:
+    let sid = runtime_getpid() as i64
+    var dbg = jupyter_dbg_new(sid, 8)
+    var other = jupyter_dbg_new(sid, 8)
+    let dir = with_str_clone_ref(dbg.mirror_dir)
+    let other_dir = with_str_clone_ref(other.mirror_dir)
+    let source = "let café = 42\n"
+    let mirror = jupyter_dbg_register_submission(dbg, 1, 1, 1, 1, source)
+    let path = jupyter_dbg_dump_cell(dbg, source)
+    let dm = with_fs_file_mode(dir)
+    let mm = with_fs_file_mode(mirror)
+    let pm = with_fs_file_mode(path)
+    assert(dir.len() > 0 and mirror.len() > 0 and path.len() > 0)
+    assert(runtime_read_file(mirror) == source and runtime_read_file(path) == source)
+    jupyter_dbg_close(other)
+    let independent = runtime_file_exists(mirror) != 0
+    if independent: assert(runtime_remove_tree(dir) == 0)
+    let failed = jupyter_dbg_dump_cell(dbg, "missing")
+    jupyter_dbg_close(dbg)
+    print(f"DBG-003: directory={dm & 0o777} mirror={mm & 0o777} dump={pm & 0o777} independent={independent} write_failure={failed.len() == 0}")
+    if runtime_sysinfo_os() != "Windows":
+        assert((dm & 0o777) == 0o700 and (mm & 0o777) == 0o600 and (pm & 0o777) == 0o600)
+    assert(dir != other_dir and independent and failed.len() == 0)
+
+fn jup_d2_history_limits:
+    var dbg = jupyter_dbg_new(runtime_getpid() as i64, 3)
+    for i in 1..41:
+        let code = f"var value = {i}"
+        let mirror = jupyter_dbg_register_submission(dbg, i, i, i, i, code)
+        assert(runtime_read_file(mirror) == code)
+        let path = jupyter_dbg_dump_cell(dbg, code)
+        assert(runtime_read_file(path) == code)
+        jupyter_dbg_record_event(dbg, i, i, i, mirror, 1, code, 0, "", [])
+        jupyter_dbg_mark_unit_retired(dbg, i)
+    let files = list_dir_bytes(dbg.mirror_dir).unwrap().len()
+    assert(files == 6 and dbg.sources.len() == 3 and dbg.dumped_paths.len() == 3)
+    let selected = dbg.events[0].event_id
+    let (ok, why) = jupyter_dbg_select_event(dbg, selected)
+    assert(ok, why)
+    jupyter_dbg_record_event(dbg, 41, 41, 41, "latest", 1, "new", 0, "", [])
+    assert(dbg.selected_event_id == selected and dbg.mode == "History")
+    assert(jup_dbg_find_event_idx(dbg, selected) == 0 and jup_dbg_find_event_idx(dbg, selected + 1) < 0)
+    let (kept, _) = jupyter_dbg_select_event(dbg, selected)
+    assert(kept)
+    dbg.max_recording_events = 1
+    let id = jupyter_dbg_record_event(dbg, 42, 42, 42, "latest", 1, "new", 0, "", [])
+    assert(id == 0 and dbg.recording_boundary.contains("recording-events") and dbg.selected_event_id == selected)
+    jupyter_dbg_go_live(dbg)
+    dbg.max_recording_events = 3
+    dbg.max_recording_bytes = dbg.events[0].retained_bytes
+    let accepted = jupyter_dbg_record_event(dbg, 43, 43, 43, "next", 1, "new", 0, "", [])
+    assert(accepted > 0 and dbg.events.len() == 1 and dbg.recording_bytes <= dbg.max_recording_bytes)
+    let rejected = jupyter_dbg_record_event(dbg, 44, 44, 44, "next", 1, "a much longer statement than before", 0, "", [])
+    assert(rejected == 0 and dbg.recording_boundary.contains("recording-bytes") and dbg.events.len() == 1)
+    dbg.max_recording_bytes = 4096
+    dbg.max_recording_ms = 1
+    runtime_nanosleep(2000000)
+    let last = jupyter_dbg_record_event(dbg, 45, 45, 45, "next", 1, "new", 0, "", [])
+    assert(last > 0 and dbg.events.len() == 1 and dbg.events[0].event_id == last)
+    jupyter_dbg_close(dbg)
+    print(f"PASS TT-015: {files} files after 40 versions, selected #{selected} retained, count/bytes/time verified")
+
+fn jup_d2_cell_loop(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    assert(runtime_write_file(log, "") == 0)
+    let quoted = jup_json_quote(log)
+    let _start = jup_d2_history_request(k, cli, "use std.fs\nvar cell_cursor: i64 = 0\nvar cell_sum: i64 = 0\nvar cell_tests: i64 = 0\nfn cell_more() -> bool:\n    cell_tests += 1\n    cell_cursor < 3", 207)
+    let source = "cell_sum = 10\nwhile cell_more():\n    cell_cursor += 1\n    fs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{cell_cursor}\").unwrap()\n    cell_sum += cell_cursor\ncell_sum"
+    let first = k.dbg.next_event_id
+    let _end = jup_d2_history_request(k, cli, source, 208)
+    assert(runtime_read_file(log) == "123")
+    let writes = List[i64].new()
+    for event in &k.dbg.events:
+        if event.event_id >= first and not event.completed and event.call_depth == 0 and event.line == 4: writes.push(event.event_id)
+    assert(writes.len() == 3)
+    let parent = writes[1]
+    let (found, issue) = jupyter_dbg_select_event(k.dbg, parent)
+    assert(found, issue)
+    let before = k.dbg.next_event_id
+    let (resumed, branch, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(resumed, why)
+    let trace = runtime_read_file(log)
+    let (_, tests, _) = jupyter_inspect(k.engine, "cell_tests", 4, 0)
+    let (_, cursor, _) = jupyter_inspect(k.engine, "cell_cursor", 4, 0)
+    assert(branch > 0 and trace == "12323" and k.dbg.branch_result == "16" and tests.contains("cell_tests: i64 = 4") and cursor.contains("cell_cursor: i64 = 3"), f"writes={trace} result={k.dbg.branch_result} {tests} {cursor}")
+    let next = jup_dbg_find_event_idx(k.dbg, before)
+    assert(next >= 0 and k.dbg.events[next].line == 4 and k.dbg.events[next].parent_event_id == parent and k.dbg.events[next].branch_id == branch)
+    print("PASS DBG-007: top-level loop resumed on the second write, condition count and later iterations preserved")
+
+fn jup_d2_cell_return(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    assert(runtime_write_file(log, "") == 0)
+    let quoted = jup_json_quote(log)
+    let _start = jup_d2_history_request(k, cli, "use std.fs\nvar row: i64 = 0\nvar col: i64 = 0\nvar base: i64 = 0\nvar reads: i64 = 0", 209)
+    let defs = "fn cell_input() -> i64:\n    reads += 1\n    col\nfn cell_plus(n: i64) -> i64:\n    let answer = base + n\n    fs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{n}\").unwrap()\n    answer"
+    let _functions = jup_d2_history_request(k, cli, defs, 212)
+    let source = "base = 10\nwhile row < 2:\n    row += 1\n    while col < row * 2:\n        col += 1\n        base = cell_plus(cell_input())\nbase"
+    let first = k.dbg.next_event_id
+    let _end = jup_d2_history_request(k, cli, source, 213)
+    assert(runtime_read_file(log) == "1234")
+    let writes = List[i64].new()
+    for event in &k.dbg.events:
+        if event.event_id >= first and event.call_depth == 1 and event.caller_line == 6 and event.line == 6: writes.push(event.event_id)
+    assert(writes.len() == 4, f"expected four call sites, got {writes.len()}")
+    let parent = writes[1]
+    let (found, issue) = jupyter_dbg_select_event(k.dbg, parent)
+    assert(found, issue)
+    let before = k.dbg.next_event_id
+    let (resumed, branch, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(resumed, why)
+    let trace = runtime_read_file(log)
+    let (_, reads, _) = jupyter_inspect(k.engine, "reads", 3, 0)
+    let (_, row, _) = jupyter_inspect(k.engine, "row", 2, 0)
+    assert(branch > 0 and trace == "1234234" and k.dbg.branch_result == "20" and reads.contains("reads: i64 = 4") and row.contains("row: i64 = 2"), f"writes={trace} result={k.dbg.branch_result} {reads} {row}")
+    let next = jup_dbg_find_event_idx(k.dbg, before)
+    assert(next >= 0 and k.dbg.events[next].line == 6 and k.dbg.events[next].parent_event_id == parent and k.dbg.events[next].branch_id == branch)
+    print("PASS DBG-007: selected call returned into nested cell loops, first argument restored and later inputs evaluated once")
+
+fn jup_d2_sibling_calls(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    let quoted = jup_json_quote(log)
+    let defs = "fn add_six(n: i64) -> i64:\n    fs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{n}\").unwrap()\n    n + 6\nfn both_sides() -> i64:\n    add_six(4) + add_six(8)"
+    let _defs = jup_d2_history_request(k, cli, defs, 291)
+    for (idx, expression) in ["add_six(4) + add_six(8)", "both_sides()"].enumerate():
+        assert(runtime_write_file(log, "") == 0)
+        let first = k.dbg.next_event_id
+        let _end = jup_d2_history_request(k, cli, expression, 292 + idx as i32)
+        let stops = List[i64].new()
+        for event in &k.dbg.events:
+            if event.event_id >= first and event.call_depth == idx + 1 and event.line == 2: stops.push(event.event_id)
+        assert(stops.len() == 2 and runtime_read_file(log) == "48")
+        let (found, issue) = jupyter_dbg_select_event(k.dbg, stops[1])
+        assert(found, issue)
+        let (resumed, _, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+        let trace = runtime_read_file(log)
+        assert(resumed and trace == "488" and k.dbg.branch_result == "24", f"{expression}: {why}, result={k.dbg.branch_result}, writes={trace}")
+    print("PASS DBG-007: second call restored the first operand without repeating its write in a cell or a compiled caller")
+    jup_d2_conditional_calls(k, cli, log)
+
+fn jup_d2_conditional_calls(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    let quoted = jup_json_quote(log)
+    let defs = "fn positive(n: i64) -> bool:\n    fs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{n}\").unwrap()\n    n > 0\nfn both_true() -> bool:\n    positive(4) and positive(8)"
+    let _defs = jup_d2_history_request(k, cli, defs, 294)
+    // An intervening file read has no saved operand. Matching the active
+    // frame to the earlier call would repeat both the read and a write.
+    let read = "fs.read_file(" ++ quoted ++ ").unwrap().len() as i64"
+    let partial = "add_six(4) + ((" ++ read ++ ") + add_six(8))"
+    for (idx, expression) in [partial, "positive(4) and positive(8)", "both_true()"].enumerate():
+        assert(runtime_write_file(log, "") == 0)
+        let first = k.dbg.next_event_id
+        let _end = jup_d2_history_request(k, cli, expression, 295 + idx as i32)
+        let stops = List[i64].new()
+        let depth = if idx == 2: 2 else: 1
+        for event in &k.dbg.events:
+            if event.event_id >= first and event.call_depth == depth and event.line == 2: stops.push(event.event_id)
+        assert(stops.len() == 2 and runtime_read_file(log) == "48")
+        let (found, issue) = jupyter_dbg_select_event(k.dbg, stops[1])
+        assert(found, issue)
+        let before = k.dbg.next_event_id
+        let (resumed, branch, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+        let trace = runtime_read_file(log)
+        if idx == 0:
+            assert(not resumed and branch == 0 and why.contains("BoundaryError") and trace == "48" and k.dbg.next_event_id == before, f"partial expression: {why}, writes={trace}")
+        else:
+            assert(resumed and trace == "488" and k.dbg.branch_result == "true", f"{expression}: {why}, result={k.dbg.branch_result}, writes={trace}")
+    print("PASS DBG-007: short-circuit return restored, incomplete operand image rejected before effects")
+
+fn jup_d2_expired_worker(port: i32, key: &str, subscriber: JZmtpConn, target: i64) -> i32:
+    var events = subscriber
+    var (control, err) = jzmtp_begin_dealer(port, jzmtp_bytes_from_str("d2-stale"), jzmtp_default_limits(), 3000)
+    assert(err.len() == 0 and control.finish_handshake(3000).len() == 0, err)
+    var stopped = false
+    for _ in 0..24:
+        let (got, wire, why) = events.recv_multipart(30000)
+        assert(got, why)
+        let (ok, message, problem) = jupyter_decode_wire(wire, key)
+        assert(ok, problem)
+        if message.header.msg_type != "debug_event": continue
+        let body = jup_parse_json_obj(jup_obj_get_raw_obj(message.content, "body").1)
+        assert(jup_obj_get_str(message.content, "event").1 == "stopped" and jup_obj_get_i64(body, "line").1 == 1)
+        stopped = true
+        break
+    assert(stopped)
+    var selected: i64 = 0
+    for i in 0..6:
+        let back = jup_d2_park_command(control, key, 230 + i, "stepBack")
+        selected = jup_obj_get_i64(jup_parse_json_obj(jup_obj_get_raw_obj(jup_parse_json_obj(back), "body").1), "eventId").1
+        if selected == target: break
+    assert(selected == target)
+    let command = "{\"seq\":237,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}"
+    let sent = control.send_multipart(jup_d2_make_req("park", "expired", "debug_request", command, key))
+    assert(sent.len() == 0, sent)
+    let (got, frames, why) = control.recv_multipart(5000)
+    assert(got, why)
+    let (ok, msg, issue) = jupyter_decode_wire(frames, key)
+    assert(ok and msg.header.msg_type == "debug_reply" and jup_obj_get_str(msg.parent_header, "msg_id").1 == "expired", issue)
+    let failure = jup_obj_get_str(msg.content, "message").1
+    assert(not jup_obj_get_bool(msg.content, "success", true) and failure.contains("ExpiredCheckpoint") and failure.contains("stale_number"), jzmtp_str_from_bytes(msg.content_raw))
+    let info = jup_d2_park_command(control, key, 238, "debugInfo")
+    let status = jup_parse_json_obj(jup_obj_get_raw_obj(jup_parse_json_obj(info), "body").1)
+    assert(info.contains("\"stoppedThreads\":[1]") and jup_obj_get_i64(status, "selectedEvent").1 == target, info)
+    let _disconnected = jup_d2_park_command(control, key, 239, "disconnect")
+    events.close()
+    control.close()
+    0
+
+fn jup_d2_expired_park(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let target = jup_d2_history_request(k, cli, "var stale_number: i64 = 2", 225)
+    let _later = jup_d2_history_request(k, cli, "var stale_number: i64 = 40", 226)
+    let code = "stale_number += 2\nstale_number"
+    let path = jupyter_dbg_dump_cell(k.dbg, code)
+    let request = "{\"seq\":227,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(path) ++ "},\"breakpoints\":[{\"line\":1}]}}"
+    let (reply, _) = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(request))
+    assert(reply.contains("\"verified\":true"), reply)
+    var (listener, issue) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 2000)
+    assert(issue.len() == 0, issue)
+    jupyter_kernel_accept_channel(k, "iopub")
+    var (events, why) = jzmtp_finish_sub(listener, "kernel.", 2000)
+    assert(why.len() == 0, why)
+    let port = k.cfg.control_port
+    let key = with_str_clone_ref(k.cfg.key)
+    let before = k.dbg.active_branch_id
+    var rc = -1
+    scope s =>:
+        let peer = s.spawn(() => jup_d2_expired_worker(port, key, events, target))
+        let _end = jup_d2_history_request(k, cli, code, 228)
+        rc = peer.join()
+    let (_, number, _) = jupyter_inspect(k.engine, "stale_number", 4, 0)
+    assert(rc == 0 and before == k.dbg.active_branch_id and number.contains("stale_number: i64 = 42"), number)
+    print("PASS TT-011: rejected expired generation on Control and kept the original live stop usable")
+
+fn jup_d2_value_image(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let _decl = jup_d2_history_request(k, cli, "type Sampled { sum: i64, label: str }\nvar sampled = Sampled { sum: 30, label: \"seed\" }\nvar lanes = [1, 2, 3, 4]\nvar weight: f64 = 1.25\nvar flags: u16 = 8\nvar fixed: [2]i32 = [3, 4]", 241)
+    let source = "sampled.sum += 12\nsampled.label ++= \"!\"\nlanes[1] += 5\nlanes.push(9)\nweight += 1.5\nflags += 8\nfixed[0] += 5\nsampled.sum"
+    let first = k.dbg.next_event_id
+    let _end = jup_d2_history_request(k, cli, source, 242)
+    let (selected, problem) = jupyter_dbg_select_event(k.dbg, first)
+    assert(selected, problem)
+    let preview = jupyter_dbg_variables_json(k.dbg, k.engine)
+    let (ok, branch, issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(ok and branch > 0, issue)
+    let (_, sample, _) = jupyter_inspect(k.engine, "sampled", 3, 0)
+    let (_, values, _) = jupyter_inspect(k.engine, "lanes", 2, 0)
+    let (_, fraction, _) = jupyter_inspect(k.engine, "weight", 3, 0)
+    let (_, mask, _) = jupyter_inspect(k.engine, "flags", 3, 0)
+    let (_, fixed, _) = jupyter_inspect(k.engine, "fixed", 3, 0)
+    assert(k.dbg.branch_result == "42" and sample.contains("sum: 42") and sample.contains("seed!") and not sample.contains("seed!!") and values.contains("[1, 7, 3, 4, 9]") and fraction.contains("2.75") and mask.contains("16") and fixed.contains("[8, 4]"), f"{sample} {values} {fraction} {mask} {fixed}")
+    assert(preview.contains("sum: 30") and preview.contains("seed") and preview.contains("[1, 2, 3, 4]") and preview.contains("1.25"), preview)
+    let limited = jupyter_dbg_snapshot_slots(k.engine, 1)
+    var capped = false
+    for slot in &limited:
+        if slot.name == "sampled": capped = slot.capped and slot.values.len() == 0
+    assert(capped, "the recording limit must be checked before copying a large value")
+    print("PASS TT-011: record with text, fixed array, growing list, floating point and narrow integer restored before resuming")
+
 fn jupyter_gate_d2_cli_main() -> bool:
+    jup_d2_private_sources()
+    jup_d2_history_limits()
     if not jup_d2_run_for_opt(1): return false
     if not jup_d2_run_for_opt(2): return false
     true

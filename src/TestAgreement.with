@@ -6,19 +6,33 @@ type TestRunResult {
     stderr: str,
 }
 
-fn test_worker_failure(worker: &TestRunResult) -> str:
-    if worker.rc == 124: return "evaluator timeout"
-    if worker.rc != 0: return f"evaluator worker failed ({worker.rc})"
+// Match the command-line spelling CreateProcessW receives from
+// win_build_command_line. Supply the same argument to every engine.
+fn test_program_argv0(path: &str, host: &str) -> str:
+    if host == "Windows": path.replace("/", "\\") else: path ++ ""
+
+fn test_worker_failure(worker: &TestRunResult, engine: &str = "evaluator") -> str:
+    if worker.rc == 124: return engine ++ " timeout"
+    if worker.rc != 0: return f"{engine} worker failed ({worker.rc})"
     if not worker.stdout.starts_with("WITH-CASE-1 ") or not worker.stdout.contains("\n"):
-        return "missing evaluator result"
+        return "missing " ++ engine ++ " result"
     ""
 
 fn test_has_panic(result: &TestRunResult) -> bool:
     result.rc == 134 and (result.stderr.contains("panic at ") or result.stderr.contains("panic: "))
 
-fn test_first_difference(native: &TestRunResult, observed: &TestRunResult, kind: &str, native_ok: bool, eval_ok: bool, variable_stdout: bool, variable_stderr: bool) -> str:
+// A signal, a crash, or a diagnostic without the corresponding runtime
+// event never certifies guest execution. The worker must still succeed.
+fn test_guest_terminal_kind(rc: i32, record: &str, stderr: &str) -> str:
+    if rc != 134: return ""
+    if record == "G" and stderr.ends_with("fatal: fiber stack overflow (pulled generator)\n"): return "exit"
+    if record == "F" and stderr.contains("fatal: fiber stack overflow (fiber #") and stderr.ends_with(")\n"): return "exit"
+    if record == "T" and (stderr.contains("panic at ") or stderr.contains("panic: ")): return "panic"
+    ""
+
+fn test_first_difference(native: &TestRunResult, observed: &TestRunResult, kind: &str, native_ok: bool, observed_ok: bool, variable_stdout: bool, variable_stderr: bool, engine: &str = "evaluator") -> str:
     if native.rc == 124: return "native timeout"
-    if not native_ok or not eval_ok: return f"contract failed (native ok={native_ok}, evaluator ok={eval_ok})"
+    if not native_ok or not observed_ok: return f"contract failed (native ok={native_ok}, {engine} ok={observed_ok})"
     if native.rc != observed.rc: return "exit status"
     let panicked = test_has_panic(native)
     if panicked != (kind == "panic") or (panicked and not test_has_panic(observed)): return "termination kind"

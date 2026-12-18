@@ -1,0 +1,10 @@
+//! expect-check-fail: this use demands `List[str]` of a binding another use demands `List[i64]` of
+// Every specialization observes the same global and must agree on its type.
+var shared = []
+
+fn contribute[T](value: T):
+    shared.push(value)
+
+fn main:
+    contribute(1i64)
+    contribute("two")

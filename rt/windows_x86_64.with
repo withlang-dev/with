@@ -637,7 +637,18 @@ fn win_utf8_argv(argc_out: *mut i32) -> *const *const u8:
 // UTF-8 ones instead (above). Failing to read them is fatal, as the CRT's own
 // startup treats a failed argv (exe_common.inl: __scrt_fastfail); running on
 // the code-page text instead would hand the program the wrong arguments.
+// A hosted test image receives UTF-8 arguments from the test driver.
+var rt_hosted_utf8_args = false
+
+pub fn with_runtime_hosted_utf8_args():
+    rt_hosted_utf8_args = true
+
 pub fn rt_store_args(argc_val: i32, argv_val: *const *const u8):
+    if rt_hosted_utf8_args:
+        rt_hosted_utf8_args = false
+        rt_argc = argc_val
+        rt_argv_raw = argv_val as i64
+        return
     var argc: i32 = 0
     let argv = win_utf8_argv(&raw mut argc)
     if argv as i64 == 0:
@@ -2617,8 +2628,9 @@ pub fn with_net_recv_bytes_out(sock: i32, max_len: i64, out_vec: *mut u8) -> i64
         return 0
     let r = rt_libc_recv(sock as i64, buf, max_len as i32, 0)
     if r < 0:
+        let failure = rt_net_failed()
         with_free(buf)
-        return rt_net_failed() as i64
+        return failure as i64
     if r == 0:
         with_free(buf)
         return 0

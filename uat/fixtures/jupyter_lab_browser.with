@@ -1,0 +1,128 @@
+// UAT for an actual JupyterLab document using the WebDriver HTTP API.
+use std.process
+use std.thread
+use std.fs
+use std.net
+use std.os
+use std.time
+use std.json
+
+fn request(url: &str, verb: &str, data: &str) -> str:
+    let cmd = ["curl", "--silent", "--show-error", "--noproxy", "*", "--max-time", "15", "-X", verb, "-H", "Content-Type: application/json", url]
+    if data.len() > 0:
+        cmd.push("--data-binary")
+        cmd.push(data)
+    if run_to_files(cmd, "response.json", "curl.err", 17000).code != 0: return ""
+    read_file("response.json") ?? ""
+
+fn listen_port() -> i32:
+    let fd = tcp_listen_loopback(0)
+    assert(fd >= 0)
+    let port = sock_port(fd)
+    assert(socket_close(fd) == 0 and port > 0)
+    port
+
+fn ready(url: &str, text: &str) -> bool:
+    for _ in 0..30:
+        if request(url, "GET", "").contains(text): return true
+        sleep_secs(1)
+    false
+
+fn element(session: &str, selector: &str) -> str:
+    let body = "{\"using\":\"css selector\",\"value\":" ++ json_quote(selector) ++ "}"
+    let reply = request(session ++ "/element", "POST", body)
+    let key = "element-6066-11e4-a52e-4f735466cecf"
+    if not reply.contains(key): return ""
+    let doc = JsonDocument.parse(reply).unwrap()
+    let id = doc.root().field("value").unwrap().field(key).unwrap().as_str().unwrap()
+    session ++ "/element/" ++ id
+
+fn visible_text(session: &str, selector: &str) -> str:
+    let el = element(session, selector)
+    if el.len() == 0: return ""
+    let text = request(el ++ "/text", "GET", "")
+    if not text.contains("\"value\"") or text.contains("\"error\""): return ""
+    let doc = JsonDocument.parse(text).unwrap()
+    doc.root().field("value").unwrap().as_str().unwrap().trim().to_owned()
+
+fn run_cell(session: &str, idx: i32) -> str:
+    let sel = f".jp-Notebook .jp-CodeCell:nth-of-type({idx})"
+    let cell = element(session, sel ++ " .jp-InputArea")
+    if cell.len() == 0: return ""
+    if not request(cell ++ "/click", "POST", "{}").contains("\"value\":null"): return ""
+    let button = element(session, ".jp-NotebookPanel [data-command='notebook:run-cell-and-select-next']")
+    if button.len() == 0: return ""
+    if not request(button ++ "/click", "POST", "{}").contains("\"value\":null"): return ""
+    for _ in 0..30:
+        let output = visible_text(session, sel ++ " .jp-OutputArea")
+        if output.len() > 0 and visible_text(session, sel ++ " .jp-InputPrompt").contains(f"[{idx}]"): return output
+        sleep_secs(1)
+    ""
+
+fn run_lab(server: &str, driver: &str, auth: &str) -> bool:
+    if not ready(server ++ "/api/kernelspecs" ++ auth, "\"with\"") or not ready(driver ++ "/status", "\"ready\":true"): return false
+    let caps = "{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"chrome\",\"goog:chromeOptions\":{\"args\":[\"--headless=new\",\"--window-size=1600,1200\",\"--disable-dev-shm-usage\"]}}}}"
+    let created = request(driver ++ "/session", "POST", caps)
+    if not created.contains("\"sessionId\""):
+        eprint(created)
+        return false
+    let doc = JsonDocument.parse(created).unwrap()
+    let sid = doc.root().field("value").unwrap().field("sessionId").unwrap().as_str().unwrap()
+    let session = driver ++ "/session/" ++ sid
+    defer: request(session, "DELETE", "")
+    let page = server ++ "/lab/tree/state.ipynb" ++ auth
+    let nav = request(session ++ "/url", "POST", "{\"url\":" ++ json_quote(page) ++ "}")
+    if not nav.contains("\"value\":null"):
+        eprint(nav)
+        return false
+    let sessions = server ++ "/api/sessions" ++ auth
+    if not ready(sessions, "state.ipynb"): return false
+    let info = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
+    if info.root().len().unwrap() != 1: return false
+    let kernel = info.root().at(0).unwrap().field("kernel").unwrap()
+    let id = kernel.field("id").unwrap().as_str().unwrap()
+    if id.len() == 0 or kernel.field("name").unwrap().as_str().unwrap() != "with": return false
+    let first = run_cell(session, 1)
+    let second = run_cell(session, 2)
+    print(f"Lab kernel {id} cell 1 [{first}] cell 2 [{second}]")
+    let kernel_pid: Option[i32] = first.parse()
+    if (kernel_pid ?? 0) <= 0 or second != first ++ "\n42":
+        write_file("lab-dom.txt", request(session ++ "/source", "GET", "")).unwrap()
+        return false
+    let after = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
+    after.root().len().unwrap() == 1 and after.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() == id
+
+fn server_token(dir: &str) -> str:
+    for _ in 0..30:
+        for name in (list_dir_text(dir) ?? "").split("\n"):
+            if not name.starts_with("jpserver-") or not name.ends_with(".json"): continue
+            let text = read_file(dir ++ "/" ++ name) ?? ""
+            if not text.contains("\"token\""): continue
+            let info = JsonDocument.parse(text).unwrap()
+            return info.root().field("token").unwrap().as_str().unwrap().to_owned()
+        sleep_secs(1)
+    ""
+
+fn main:
+    let lab = listen_port()
+    let port = listen_port()
+    assert(lab != port)
+    let server = f"http://127.0.0.1:{lab}"
+    let driver = f"http://127.0.0.1:{port}"
+    let runtime = current_dir() ++ f"/run-{pid()}"
+    assert(set_env("JUPYTER_RUNTIME_DIR", runtime) == 0)
+    assert(set_env("JUPYTER_PATH", current_dir() ++ "/jp/share/jupyter") == 0)
+    let snap = "/snap/bin/chromium.chromedriver"
+    let exe = if env("CHROMEDRIVER").len() > 0: env("CHROMEDRIVER") else if file_exists(snap): snap else: "chromedriver"
+    let a = spawn_os(move () => run_to_files(["uv", "run", "--with", "jupyterlab", "--with", "jupyter_client", "jupyter-lab", "--no-browser", "--ip=127.0.0.1", f"--port={lab}", "--ServerApp.port_retries=0"], "lab.out", "lab.err", 150000).code)
+    let b = spawn_os(move () => run_to_files([exe, f"--port={port}"], "driver.out", "driver.err", 150000).code)
+    let token = server_token(runtime)
+    let auth = "?token=" ++ token
+    let ok = token.len() > 0 and run_lab(server, driver, auth)
+    request(server ++ "/api/shutdown" ++ auth, "POST", "{}")
+    request(driver ++ "/shutdown", "GET", "")
+    let lab_rc = join(a)
+    let driver_rc = join(b)
+    print(f"lab={lab_rc} driver={driver_rc}")
+    assert(ok and lab_rc == 0 and driver_rc == 0)
+    print("JupyterLab executed both cells in one With kernel")

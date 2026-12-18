@@ -1155,7 +1155,7 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
         output.push_str("extern fn with_alloc(size: i64) -> *mut u8\n")
         output.push_str("extern fn with_alloc_zeroed(count: i64, size: i64) -> *mut u8\n")
         output.push_str("extern fn with_realloc(ptr: *mut u8, old_size: i64, new_size: i64) -> *mut u8\n")
-        output.push_str("extern fn with_free(ptr: *mut u8)\n")
+        output.push_str("extern fn with_free(ptr: " ++ ci_rt_free_ptr() ++ ")\n")
         output.push_str("extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8\n")
         output.push_str("extern fn with_memmove(dst: *mut u8, src: *const u8, n: i64) -> *mut u8\n")
         output.push_str("extern fn with_memset(dst: *mut u8, c: i32, n: i64) -> *mut u8\n")
@@ -11749,7 +11749,7 @@ fn ci_migrate_call_requires_unsafe_wrapper(name: &str) -> bool:
     // safe definition whoever declared it — the shim's preamble or the C
     // source itself (`extern void with_memset(...)`): no wrapper, or the
     // block is vacuous.
-    if ci_translate_in_migrate_mode() and ci_migrate_preamble_declares_runtime_extern(name):
+    if ci_translate_in_migrate_mode() and ci_preamble_runtime_extern(name):
         return false
     ci_migrate_extern_fn_call_requires_unsafe(name) or ci_migrate_preamble_extern_call_requires_unsafe(name)
 
@@ -11777,7 +11777,7 @@ fn ci_migrate_preamble_extern_call_requires_unsafe(name: &str) -> bool:
     // wrapper stays. The variadic pair stays wrapped everywhere: it writes
     // through its list.
     if name == "with_va_start" or name == "with_va_end": return true
-    if ci_migrate_preamble_declares_runtime_extern(name):
+    if ci_preamble_runtime_extern(name):
         return not ci_translate_in_migrate_mode()
     // std.libc models this one as `unsafe fn` (it writes through its pointer).
     if name == "mach_timebase_info": return true
@@ -12643,7 +12643,7 @@ impl CiExprPool:
         if (g_ci_migrating and callee_text == "free") or callee_text == "with_free":
             if arg_ids.len() != 1:
                 return 0
-            let free_ptr_ty = types.named_type_from_text(ci_rt_ptr_mut())
+            let free_ptr_ty = types.named_type_from_text(ci_rt_free_ptr())
             if free_ptr_ty == 0:
                 return 0
             return build_named_call_expr("with_free", [cast(free_ptr_ty, (arg_ids[0]) as CiExprId) as i32])
@@ -22922,7 +22922,7 @@ fn ci_map_libc_call(callee: &str, args: &str) -> str:
     if g_ci_migrating and callee == "malloc":
         return "(" ++ ci_migrate_wrap_call_if_needed("with_alloc", "with_alloc((" ++ args ++ ") as i64)") ++ " as *mut c_void)"
     if g_ci_migrating and callee == "free":
-        return ci_migrate_wrap_call_if_needed("with_free", "with_free((" ++ args ++ ") as " ++ ci_rt_ptr_mut() ++ ")")
+        return ci_migrate_wrap_call_if_needed("with_free", "with_free((" ++ args ++ ") as " ++ ci_rt_free_ptr() ++ ")")
     if g_ci_migrating and callee == "calloc":
         let count_arg = ci_extract_first_arg(args)
         let size_arg = ci_after_first_arg(args)

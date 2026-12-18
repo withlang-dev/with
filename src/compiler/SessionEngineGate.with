@@ -3,15 +3,20 @@
 // executed at both -O1 and -O2 on macOS, Linux, and Windows.
 
 use compiler.SessionEngine.*
+use compiler.Compilation
+use compiler.EmbeddedBundles.*
+use SemaCheck
+use Archive
 use compiler.SessionUnwind.*
 use compiler.OrcSession.*
 use compiler.LlvmBridge.*
 use compiler.Runtime
+use TargetSpec
 use rt.rt_core
 
 // Emit a real native C-ABI object file exporting `c_lib_add(i64, i64) -> i64`
 // returning `a + b + 100` (no host C compiler required, D171) for GATE-A-2.
-fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str) -> str:
+fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str, bias: i64 = 100) -> str:
     let ctx = wl_context_create()
     let m = wl_module_create("gate_a2_c_lib", ctx)
     let tm = wl_init_jit_target_machine(m, opt_level)
@@ -23,7 +28,7 @@ fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str) -> str:
     let bb = wl_append_bb(ctx, f, "entry")
     wl_position_at_end(b, bb)
     let ab = wl_build_add(b, wl_get_param(f, 0), wl_get_param(f, 1))
-    let res = wl_build_add(b, ab, wl_const_int(i64_ty, 100, 0))
+    let res = wl_build_add(b, ab, wl_const_int(i64_ty, bias, 0))
     wl_build_ret(b, res)
     wl_builder_dispose(b)
     let v = wl_verify_module_checked(m)
@@ -40,10 +45,712 @@ fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str) -> str:
     if wrc != 0: return "write c obj failed"
     ""
 
+fn sess_gate_fallback_add(left: i64, right: i64) -> i64: left + right
+
+fn sess_gate_probe_binding(mut session: OrcSession, mut cand: OrcCandidate, paths: List[str]) -> (OrcSession, str):
+    var opened = orc_open_native_libraries(session, cand, paths, ["c_lib_add"], "GATE-A-2")
+    if opened.1.len() > 0: return opened
+    orc_bind_native_libraries(opened.0, cand, OrcNativePaths { paths, packages: [] }, ["c_lib_add"], [], "GATE-A-2")
+
+fn sess_gate_native_priorities(self_exe: &str, level: i32, header: &str, contract_src: &str, first: &str, other: &str, archive: &str):
+    let root = first ++ ".project"
+    assert(runtime_mkdir_p(root) == 0)
+    for (index, dependency) in [other, first, other, archive, other, other].enumerate():
+        let direct = [first, other, archive, other, "", first][index]
+        let project = "[package]\nname = \"ordered\"\n[deps.c.fixture]\nlink = [\"" ++ dependency ++ "\"]\n"
+        assert(runtime_write_file(root ++ "/with.toml", project) == 0)
+        var (eng, err) = session_engine_create(self_exe, root, level)
+        assert(err.len() == 0, err)
+        let fallback: extern "C" fn(i64, i64) -> i64 = sess_gate_fallback_add
+        eng.orc = orc_session_register_approved_symbol(eng.orc, "c_lib_add", fallback as u64)
+        if index == 5:
+            // Load the lower priority provider first in the same session.
+            let preload = session_engine_submit(eng, f"use c_import(\"{header}\")\n" ++ contract_src ++ "assert(add_pair(12) == 242)", true)
+            eng = preload.0
+            assert(preload.1.ok, preload.1.error_message)
+        let link = if direct.len() > 0: ", link: \"" ++ direct ++ "\"" else: ""
+        let cell = f"use c_import(\"{header}\"{link})\n" ++ (if index == 5: "" else: contract_src) ++ "print(add_pair(12))"
+        let result = session_engine_submit(eng, cell, true)
+        eng = result.0
+        let expected = if direct == other or direct.len() == 0: "242" else: "142"
+        assert(result.1.ok and result.1.output.trim() == expected, f"order {index}: " ++ result.1.error_message ++ result.1.output)
+        assert(session_engine_dispose(eng).len() == 0)
+    print(f"PASS JIT-004 (-O{level}): direct, package, runtime order for shared libraries and archives, including a retained provider")
+
+// JIT-013. Exercise the stamped compiler and the actual embedded objects.
+// An entry reviewed for a contained call cannot admit an unguarded import.
+fn sess_gate_engine_edge(symbol: &str, provider: &str):
+    let target = target_spec_resolved_name()
+    let edge = f"import\t{symbol}\tbundle\t{provider}\n"
+    let (no, error) = session_check_object_imports(edge, "entry", target, [], [])
+    assert(no.len() == 0 and error.contains("missing engine adapter") and error.contains(provider ++ ".wo") and error.contains(symbol), error)
+    let (yes, reason) = session_check_object_imports(edge, "entry", target, [symbol], [])
+    assert(reason.len() == 0 and yes.len() > 0, reason)
+    assert(embedded_bundle_name(yes[0]) == provider)
+    if provider == "libspng":
+        assert(yes.len() == 2 and embedded_bundle_name(yes[1]) == "zlib")
+    let unknown = symbol ++ "_unaudited"
+    let (never, denial) = session_check_object_imports(f"import\t{unknown}\tbundle\t{provider}\n", "entry", target, [unknown], [])
+    assert(never.len() == 0 and denial.contains("Tier D") and denial.contains(unknown), denial)
+
+fn sess_gate_engine_closure():
+    sess_gate_engine_edge("__with_mod_n666356195014214741__br_pem_decoder_init", "bearssl")
+    sess_gate_engine_edge("__with_mod_n2678639055424883492__lxb_tag_name_by_id_noi", "lexbor")
+    sess_gate_engine_edge("__with_mod_n8440479008970005494__spng_ctx_new", "libspng")
+    sess_gate_engine_edge("__with_mod_n3910387410954232051__llhttp__internal_s.llhttp_should_keep_alive", "llhttp")
+    sess_gate_engine_edge("__with_mod_n5249249205144458822__mlib_word_tree_get", "mlib")
+    sess_gate_engine_edge("__with_mod_6109349347332770265__pcre2_match_8", "pcre2")
+    sess_gate_engine_edge("__with_mod_n4785174080239100500__cbits_count", "stc")
+    sess_gate_engine_edge("__with_mod_n862127453007055907__tommy_hashdyn_search", "tommyds")
+    sess_gate_engine_edge("__with_mod_1991346504081851557__crc32", "zlib")
+    print("PASS JIT-013: guarded, unguarded and unknown entries across nine engines including libspng -> zlib")
+
+fn sess_gate_engine_bindings(mut session: OrcSession) -> OrcSession:
+    for target in ["linux_x86_64", "linux_aarch64", "darwin_aarch64", "windows_x86_64", "windows_aarch64"]:
+        let windows = target.starts_with("windows_")
+        let mac = target.starts_with("darwin_")
+        assert(orc_engine_runtime_library(target, "dlopen").len() == 0)
+        assert(orc_engine_runtime_library(target, "c_lib_add").len() == 0)
+        assert(orc_engine_runtime_library(target, "ceil") == (if windows: "" else if mac: "/usr/lib/libSystem.B.dylib" else: "libm.so.6"))
+        assert(orc_engine_runtime_library(target, "abort") == (if windows: "" else if mac: "/usr/lib/libSystem.B.dylib" else: "libc.so.6"))
+    if session.provider == "win-pe": return session
+    var source: i32 = -1
+    for index in 0..embedded_bundle_count():
+        if embedded_bundle_for_this_target(index) and embedded_bundle_name(index) == "lexbor": source = index
+    assert(source >= 0)
+    var prepared = orc_candidate_begin(session, 4096)
+    assert(prepared.2.len() == 0, prepared.2)
+    session = prepared.0
+    let status = session_install_engine_imports(session, prepared.1, [source])
+    assert(status.len() == 0, status)
+    let target = target_spec_resolved_name()
+    let bound = &prepared.1.native_imports
+    assert(bound.contains("lexbor.wo -> abort -> " ++ orc_engine_runtime_library(target, "abort")))
+    if target == "linux_x86_64": assert(bound.contains("lexbor.wo -> ceil -> libm.so.6"))
+    let closed = orc_candidate_abort(session, prepared.1)
+    assert(closed.2.len() == 0 and closed.0.native_libraries.len() == 0, closed.2)
+    print("PASS JIT-002/004/013: reviewed engine imports bound to the target C and math libraries")
+    closed.0
+
+fn sess_gate_session_headers(self_exe: &str, level: i32, library: &str, header: &str, contract_src: &str, parent: &str):
+    // Both header bodies come from the compiler's export emitter. The import
+    // names the outer one and uses the declaration from the nested one.
+    let outer = header ++ ".outer.h"
+    let inner = header ++ ".inner.h"
+    let text = runtime_read_file(header)
+    assert(parent != text and parent.contains("WITH_ARITHMETIC_PARENT_H"))
+    let include = parent.replace("<stdint.h>", "\"" ++ inner ++ "\"").replace("c_lib_add", "c_unused")
+    assert(include.contains(inner) and runtime_write_file(inner, text) == 0 and runtime_write_file(outer, include) == 0)
+    var (eng, why) = session_engine_create(self_exe, "", level)
+    assert(why.len() == 0 and eng.header.loads == 0 and eng.header.hits == 0, why)
+    let first = f"use c_import(\"{outer}\", link: \"{library}\")\n" ++ contract_src ++ "assert(add_pair(12) == 142)"
+    for (i, cell) in [first, "assert(add_pair(13) == 143)", "assert(add_pair(14) == 144)"].enumerate():
+        let result = session_engine_submit(eng, cell, true)
+        eng = result.0
+        assert(result.1.ok and eng.header.loads == 1 and eng.header.hits == i and eng.header.dependencies.contains(inner), result.1.error_message)
+    let before = eng.revision
+    let invalid = text.replace("c_lib_add", "c_lib_sub")
+    assert(invalid != text and invalid.len() == text.len() and runtime_write_file(inner, invalid) == 0)
+    let denied = session_engine_submit(eng, "assert(add_pair(15) == 145)", true)
+    eng = denied.0
+    assert(not denied.1.ok and eng.revision == before and eng.header.loads == 1 and eng.header.hits == 2, denied.1.error_message)
+    assert(runtime_write_file(inner, text ++ "\n") == 0)
+    let changed = session_engine_submit(eng, "assert(add_pair(16) == 146)", true)
+    eng = changed.0
+    assert(changed.1.ok and eng.header.loads == 2 and eng.header.hits == 2, changed.1.error_message)
+    let clean = session_engine_reset(eng)
+    eng = clean.0
+    assert(clean.1.len() == 0 and eng.header.translation.len() == 0 and eng.header.dependencies.len() == 0)
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"PASS JIT-006 (-O{level}): session header reuse, same-size nested change, rollback, reload and reset")
+
+fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &str, contract_src: &str, archive: &str) -> str:
+    let mac = target_spec_os() == "Macos"
+    let suffix = if mac: ".dylib" else: ".so"
+    let first = object ++ suffix
+    let other = object ++ ".other" ++ suffix
+    let flags = if mac: "darwin\0-dylib\0-arch\0arm64\0-platform_version\0macos\014.0\014.0\0" else: "gnu\0-shared\0"
+    let alternate = object ++ ".other.o"
+    let issue = sess_gate_emit_c_archive_obj(level, alternate, 200)
+    if issue.len() > 0: return issue
+    for path in [first, other]:
+        let input = if path == first: object else: alternate
+        let cmd = self_exe ++ "\0__ld\0-flavor\0" ++ flags ++ input ++ "\0-o\0" ++ path ++ "\0"
+        if runtime_exec_argv_capture(cmd, path ++ ".out", path ++ ".err", 60000) != 0:
+            return "shared fixture: " ++ runtime_read_file(path ++ ".err")
+    assert(runtime_remove_file(alternate) == 0)
+    sess_gate_native_priorities(self_exe, level, header, contract_src, first, other, archive)
+    let created = session_engine_create(self_exe, "", level)
+    if created.1.len() > 0: return created.1
+    var eng = created.0
+    var prepared = orc_candidate_begin(eng.orc, 4096)
+    eng.orc = prepared.0
+    if prepared.2.len() > 0:
+        let _closed = session_engine_dispose(eng)
+        return prepared.2
+    var collision = sess_gate_probe_binding(eng.orc, prepared.1, [first, other])
+    let aborted = orc_candidate_abort(collision.0, prepared.1)
+    eng.orc = aborted.0
+    if not collision.1.contains("ambiguous") or not collision.1.contains(first) or not collision.1.contains(other) or aborted.2.len() > 0 or eng.orc.native_libraries.len() != 0:
+        let _closed = session_engine_dispose(eng)
+        return "shared provider collision or handle release: " ++ collision.1 ++ aborted.2
+    g_orc_cell_trace = 0
+    let bad = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{first}.missing{suffix}\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(1)) }", true)
+    eng = bad.0
+    if bad.1.ok or not bad.1.error_message.contains("missing") or eng.revision != 0 or g_orc_cell_trace != 0:
+        let _closed = session_engine_dispose(eng)
+        return "bad shared import escaped preparation: " ++ bad.1.error_message
+    let first_call = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{first}\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(12)) }", true)
+    eng = first_call.0
+    if not first_call.1.ok or g_orc_cell_trace != 142:
+        let _closed = session_engine_dispose(eng)
+        return "explicit shared library: " ++ first_call.1.error_message
+    assert(eng.orc.native_libraries.len() == 1 and eng.orc.native_libraries[0].owner == 0)
+    let retained = eng.orc.native_libraries[0].handle
+    for (index, paths) in [List[str].new(), [first, other]].enumerate():
+        var isolated = orc_candidate_begin(eng.orc, 4096)
+        assert(isolated.2.len() == 0, isolated.2)
+        var probe = sess_gate_probe_binding(isolated.0, isolated.1, paths)
+        let discard = orc_candidate_abort(probe.0, isolated.1)
+        eng.orc = discard.0
+        let expected = if index == 0: "missing" else: "ambiguous"
+        assert(probe.1.contains(expected) and discard.2.len() == 0, probe.1 ++ discard.2)
+        assert(eng.orc.native_libraries.len() == 1 and eng.orc.native_libraries[0].handle == retained)
+    g_orc_cell_trace = 0
+    var second_call = session_engine_submit(eng, "unsafe { __with_cell_trace(add_pair(13)) }", true)
+    eng = second_call.0
+    if not second_call.1.ok or g_orc_cell_trace != 143:
+        let _closed = session_engine_dispose(eng)
+        return "shared library binding lost: " ++ second_call.1.error_message
+    for cell in ["assert(add_pair(12) == 142)", "let independent = 42", "assert(add_pair(13) == 143)"]:
+        let (next, response) = session_engine_submit(eng, cell, true)
+        eng = next
+        assert(response.ok, response.error_message)
+        assert(eng.orc.native_libraries.len() == 1 and eng.orc.native_libraries[0].handle == retained)
+        assert(eng.native_units.len() == 0 and eng.orc.units.len() == 0, "retained scalar-only native caller")
+    // Materializing a named caller keeps its own resolved dependencies.
+    let (defined, compiled) = session_engine_submit(eng, "fn imported_add(n: i64) -> i64: add_pair(n)", true)
+    eng = defined
+    assert(compiled.ok, compiled.error_message)
+    var found_import = false
+    for unit in &eng.orc.units:
+        if unit.unit_id != eng.last_unit_id: continue
+        for edge in &unit.native_imports:
+            if edge.starts_with("c_lib_add -> " ++ first) and edge.contains(eng.orc.native_libraries[0].digest): found_import = true
+    assert(found_import, "missing versioned native dependency")
+    let (called, verified) = session_engine_submit(eng, "assert(imported_add(12) == 142)", true)
+    eng = called
+    assert(verified.ok, verified.error_message)
+    for signature in ["-", "(i64:2) -> i64", "(*mut u8:1) -> Unit", "() -> *const u8"]:
+        assert(session_dynamic_may_escape("import\tretain\tforeign\t" ++ signature, []))
+    // A lower-priority platform binding must not hide the library selected
+    // by the session. The two implementations differ by 100.
+    let fallback: extern "C" fn(i64, i64) -> i64 = sess_gate_fallback_add
+    eng.orc = orc_session_register_approved_symbol(eng.orc, "c_lib_add", fallback as u64)
+    let (prioritized, choice) = session_engine_submit(eng, "assert(add_pair(14) == 144)", true)
+    eng = prioritized
+    assert(choice.ok, choice.error_message)
+    let reset = session_engine_reset(eng)
+    eng = reset.0
+    assert(reset.1.len() == 0 and eng.orc.native_libraries.len() == 0, reset.1)
+    print(f"PASS JIT-003/004/007 (-O{level}): one explicit shared import, isolated rollback, scalar cells reclaimed and reset released the handle")
+    session_engine_dispose(eng)
+
+fn sess_gate_linked_import(self_exe: &str, level: i32, dir: &str, header: &str, contract_src: &str) -> str:
+    let root = dir ++ "/link-project"
+    let manifest = "[package]\nname = \"linked\"\n[link]\nsearch_paths = [\"..\"]\n"
+    if runtime_mkdir_p(root) != 0 or runtime_write_file(root ++ "/with.toml", manifest) != 0:
+        return "cannot prepare named native import"
+    var (eng, err) = session_engine_create(self_exe, root, level)
+    if err.len() > 0: return err
+    let first = f"use c_import(\"{header}\", link: \"arithmetic\")\n" ++ contract_src ++ "assert(add_pair(12) == 142)"
+    var retained: i64 = 0
+    for cell in [first, "assert(add_pair(13) == 143)", "assert(add_pair(14) == 144)"]:
+        let (next, response) = session_engine_submit(eng, cell, true)
+        eng = next
+        if not response.ok:
+            let _closed = session_engine_dispose(eng)
+            return response.error_message
+        assert(eng.orc.native_libraries.len() == 1 and eng.native_units.len() == 0)
+        let handle = eng.orc.native_libraries[0].handle
+        assert(handle != 0 and (retained == 0 or retained == handle))
+        retained = handle
+    let path = eng.orc.native_libraries[0].path ++ ""
+    let image = runtime_read_file(path)
+    let staged = root ++ "/replacement"
+    assert(image.len() > 0 and runtime_write_file(staged, image ++ "changed") == 0)
+    assert(session_retain_linked_library(eng.orc, staged, path).contains("still in use"))
+    assert(image == runtime_read_file(path))
+    let (next, response) = session_engine_submit(eng, "assert(add_pair(15) == 145)", true)
+    eng = next
+    assert(response.ok and eng.orc.native_libraries.len() == 1, response.error_message)
+    print(f"PASS JIT-004/005/007 (-O{level}): named library reused across four cells and changed image refused")
+    session_engine_dispose(eng)
+
+fn sess_gate_dispatch_paths(mut eng: SessionEngine) -> (SessionEngine, str):
+    let reset = session_engine_reset(eng)
+    eng = reset.0
+    if reset.1.len() != 0: return (eng, reset.1)
+    for source in [
+        "var tally: i64 = 2",
+        "fn leaf(n: i64) -> i64: tally + n",
+        "fn middle(n: i64) -> i64: leaf(n)",
+        "fn outer() -> i64: middle(40)",
+        "let kept = [leaf]",
+        "fn middle(s: str) -> str: s",
+        "fn leaf(s: str) -> str: s",
+        "assert(outer() == 42)\nassert(kept[0](40) == 42)",
+    ]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, f"{source}: {result.error_message}")
+    for reason in ["kept", "outer"]:
+        let revision = eng.revision
+        g_orc_cell_trace = 0
+        let (after, refused) = session_engine_submit(eng, "unsafe { __with_cell_trace(99) }\nlet tally = \"new\"", true)
+        eng = after
+        if refused.ok or refused.error_kind != SESS_ERR_OWNERSHIP or not refused.error_message.contains(reason) or
+            not refused.error_message.contains("leaf") or (reason == "outer" and not refused.error_message.contains("middle")) or
+            eng.revision != revision or g_orc_cell_trace != 0:
+            return (eng, f"missing capture path via {reason}: {refused.error_message}")
+        let release = if reason == "kept": "let kept = 0\nassert(outer() == 42)" else: "fn outer() -> i64: 99"
+        let (released, result) = session_engine_submit(eng, release, true)
+        eng = released
+        if not result.ok: return (eng, result.error_message)
+    let (free, replacement) = session_engine_submit(eng, "let tally = \"new\"\nassert(outer() == 99)", true)
+    eng = free
+    if not replacement.ok or eng.functions.len() != 3 or eng.orc.units.len() != 3:
+        return (eng, f"after release: versions={eng.functions.len()} units={eng.orc.units.len()} {replacement.error_message}")
+    let (loaded, initial) = session_engine_submit(eng, "var words = [\"one\", \"two\"]", true)
+    eng = loaded
+    if not initial.ok: return (eng, initial.error_message)
+    let before = session_engine_metrics(eng)
+    for _ in 0..4:
+        let (next, read) = session_engine_submit(eng, "words.len()", true)
+        eng = next
+        let after = session_engine_metrics(eng)
+        if not read.ok or read.exec_result != "2" or after.pinned_units != before.pinned_units or after.pinned_bytes != before.pinned_bytes:
+            return (eng, f"mutable read retained code: {after.pinned_units} vs {before.pinned_units}, {read.error_message}")
+    for source in ["words.push(\"three\")", "assert(words[2] == \"three\")", "let words = 0"]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, result.error_message)
+    if eng.orc.units.len() != 3: return (eng, "retained released container")
+    let fresh = session_engine_reset(eng)
+    eng = fresh.0
+    if fresh.1.len() != 0: return (eng, fresh.1)
+    for source in [
+        "var tally: i64 = 2",
+        "fn leaf(n: i64) -> i64: tally + n",
+        "fn make() -> fn(i64) -> i64: leaf",
+        "var stored = make()",
+        "fn make() -> str: \"new\"",
+        "fn leaf(s: str) -> str: s",
+        "fn pure(n: i64) -> i64: n",
+        "if tally == 0:\n    stored = pure\nassert(stored(40) == 42)",
+    ]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, f"factory: {source}: {result.error_message}")
+    let (held, denied) = session_engine_submit(eng, "let tally = \"blocked\"", true)
+    eng = held
+    if denied.ok or denied.error_kind != SESS_ERR_OWNERSHIP or not denied.error_message.contains("stored") or not denied.error_message.contains("leaf"):
+        return (eng, "factory capture lost after untaken assignment: " ++ denied.error_message)
+    for source in ["stored = pure", "assert(stored(40) == 40)", "let tally = \"released\"", "let stored = 0"]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, f"replacing {source}: {result.error_message}")
+    if eng.functions.len() != 3 or eng.orc.units.len() != 3 or eng.handles.len() != 0:
+        return (eng, f"after assignment: versions={eng.functions.len()} units={eng.orc.units.len()} handles={eng.handles.len()}")
+    for source in [
+        "fn step(n: i64) -> i64: n + 2",
+        "let part = step\nlet carried = part",
+        "fn step(s: str) -> str: s",
+        "let part = 0",
+        "assert(carried(40) == 42)",
+        "let carried = 0",
+    ]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        if not result.ok: return (eng, f"intermediate: {source}: {result.error_message}")
+    if eng.functions.len() != 4 or eng.handles.len() != 0: return (eng, "intermediate function survived final release")
+    (eng, "")
+
+// Exercise the actual trampoline's two callbacks across publication.
+// No handle, recording or explicit ORC pin keeps this version resident.
+fn sess_gate_replaced_frame(mut eng: SessionEngine) -> (SessionEngine, str):
+    let (first, initial) = session_engine_submit(eng, "fn read_live(n: i64) -> i64: n + 42", true)
+    eng = first
+    if not initial.ok: return (eng, initial.error_message)
+    let old = sess_find_active_fn(eng.functions, "read_live")
+    let did = eng.functions[old].dispatch_id
+    let uid = eng.functions[old].unit_id
+    let outer = session_rt_unit_pin_enter_cb(did)
+    let inner = session_rt_unit_pin_enter_cb(did)
+    let (next, change) = session_engine_submit(eng, "fn read_live(n: i64) -> i64: n + 99", true)
+    eng = next
+    let nested = session_engine_metrics(eng)
+    session_rt_unit_pin_exit_cb(inner)
+    let (during, called) = session_engine_submit(eng, "read_live(1)", true)
+    eng = during
+    var kept = false
+    for u in &eng.orc.units:
+        if u.unit_id == uid and u.state == ORC_UNIT_RETIRED and u.mapped_bytes > 0 and u.pin_count > 0: kept = true
+    let blocked = session_reset_blocker(eng)
+    session_rt_unit_pin_exit_cb(outer)
+    if not change.ok or not called.ok or called.exec_result != "100" or nested.pinned_units != 1 or not kept or not blocked.contains("active frame"):
+        return (eng, f"superseded unit {uid} kept={kept}, pinned={nested.pinned_units}, blocker={blocked}, replacement={change.error_message}, call={called.exec_result} {called.error_message}")
+    let (after, final) = session_engine_submit(eng, "read_live(2)", true)
+    eng = after
+    for u in &eng.orc.units:
+        if u.unit_id == uid: return (eng, "old frame still mapped after final exit")
+    if not final.ok or final.exec_result != "101" or session_engine_metrics(eng).pinned_units != 0:
+        return (eng, "new version after frame exit: " ++ final.error_message)
+    (eng, "")
+
+// B1, B2, B5 and B8. Keep the binding being tested as the only
+// dependency on its type. A different live root could mask a missing edge.
+fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
+    let idle = with_fiber_live_fibers()
+    for source in ["async fn pending() -> i64: 41\nlet wait = pending()", "let wait = pending()", "let wait = 10", "let wait = pending()", "%reset"]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        let live = with_fiber_live_fibers()
+        let expected = if source.ends_with("pending()"): idle + 1 else: idle
+        if not result.ok or live != expected:
+            return (eng, f"pending task after {source}: live={live}, expected={expected} {result.error_message}")
+        let report = session_engine_metrics(eng)
+        var tasks = 0
+        for pin in &report.pins:
+            if pin.reason == "pending task pending": tasks += pin.count
+            if pin.reason == "active frame pending": return (eng, "a queued task was counted as an executing frame")
+        // Joining the replaced owner can also run its successor to
+        // completion. The handle still owns the result until consumed.
+        var queued = false
+        if live > idle:
+            let (observed, done) = session_engine_submit(eng, "wait.is_done()", false)
+            eng = observed
+            if not done.ok or (done.exec_result != "true" and done.exec_result != "false"):
+                return (eng, f"cannot observe task state after {source}: {done.error_message}")
+            queued = done.exec_result == "false"
+        if source.starts_with("async fn") and not queued: return (eng, "new task ran before its first yield")
+        if tasks != queued as i32: return (eng, f"pending task pin count after {source}: {tasks}, queued={queued}")
+    print("PASS OWN-006: replacement, retype and reset joined each outstanding task")
+    let global = "type Token { id: i32 }\nimpl Drop for Token:\n    move fn drop(): {}\nvar reserved: List[Token] = List.new()\n"
+    if runtime_write_file(eng.work_dir ++ "/storage.with", global) != 0: return (eng, "cannot write session module")
+    let (after_import, denied) = session_engine_submit(eng, "use storage.*\nlet stolen = reserved", true)
+    eng = after_import
+    if denied.ok or not denied.error_message.contains("cannot move out of global") or not denied.error_message.contains("reserved"):
+        return (eng, "D52 move from module storage: " ++ denied.error_message)
+    let cases = [
+        ("use std.collections.HashMap\nlet lookup = HashMap[str, Legacy].new()", "lookup", "HashMap -> Legacy"),
+        ("async fn outstanding() -> List[Legacy]: List[Legacy].new()\nlet waiting = outstanding()", "waiting", "Task -> List -> Legacy"),
+        ("let original = Legacy { n: 3 }\nlet closed = move () => original.n", "closed", "-> Legacy"),
+        ("fn native_reader(record: Legacy) -> i64: record.n", "native_reader", "callback reader context"),
+    ]
+    for (source, name, dependency) in cases:
+        for code in ["%reset", "type Legacy { n: i64 }\nvar untouched = 11", source]:
+            let (next, answer) = session_engine_submit(eng, code, true)
+            eng = next
+            if not answer.ok: return (eng, name ++ " setup: " ++ answer.error_message)
+        var pin: i64 = 0
+        if name == "native_reader":
+            let (registered, id, issue) = session_engine_register_callback_pin(eng, "reader context", name)
+            eng = registered
+            if issue.len() > 0 or id <= 0: return (eng, "register callback: " ++ issue)
+            pin = id
+        if name == "closed":
+            let (rebound, value) = session_engine_submit(eng, "let original = 77\nclosed()", true)
+            eng = rebound
+            if not value.ok or value.exec_result != "3": return (eng, f"lost captured record: {value.exec_result} {value.error_message}")
+        let revision = eng.revision
+        let (checked, refused) = session_engine_submit(eng, "type Legacy { value: str }\nuntouched = 19", true)
+        eng = checked
+        if refused.ok or refused.error_kind != SESS_ERR_OWNERSHIP or eng.revision != revision or not refused.error_message.contains(name) or not refused.error_message.contains(dependency):
+            return (eng, f"{name} did not block incompatible type replacement: {refused.error_message}")
+        let (read, value) = session_engine_submit(eng, "untouched", true)
+        eng = read
+        if not value.ok or value.exec_result != "11": return (eng, "type rejection executed earlier statements")
+        if pin > 0:
+            let (released, _, issue) = session_engine_release_callback_pin(eng, pin)
+            eng = released
+            if issue.len() > 0: return (eng, issue)
+    let (reset, cleared) = session_engine_submit(eng, "%reset", true)
+    eng = reset
+    if not cleared.ok: return (eng, cleared.error_message)
+    let views = [
+        ("let item = 41\nlet add: fn(isize) -> isize = move x => x + item", ""),
+        ("let item = 24\nadd(1)", "42"),
+        ("let observer = () => item + 1\nobserver()", "25"),
+        ("type FnHolder { call: fn() -> isize }\nlet box = FnHolder { call: () => item + 1 }\nbox.call()", "25"),
+    ]
+    for (code, expected) in views:
+        let (next, answer) = session_engine_submit(eng, code, true)
+        eng = next
+        if not answer.ok or answer.exec_result != expected: return (eng, f"closure at {code}: {answer.exec_result} {answer.error_message}")
+    for access in ["observer()", "box.call()"]:
+        let (later, rejected) = session_engine_submit(eng, access, true)
+        eng = later
+        if rejected.ok or rejected.error_kind != SESS_ERR_OWNERSHIP or not rejected.error_message.contains("ended with cell"):
+            return (eng, "escaped closure: " ++ access ++ " " ++ rejected.error_message)
+    let (shadow, changed) = session_engine_submit(eng, "let box = FnHolder { call: move () => item + 2 }\nbox.call()", true)
+    eng = shadow
+    if not changed.ok or changed.exec_result != "26": return (eng, "new closure: " ++ changed.error_message)
+    let (live, captured) = session_engine_submit(eng, "box.call()", true)
+    eng = live
+    if not captured.ok or captured.exec_result != "26": return (eng, "owned closure in record: " ++ captured.error_message)
+    g_orc_cell_trace = 0
+    for code in ["type Ticket { n: i64 }\nimpl Drop for Ticket:\n    move fn drop():\n        unsafe { __with_cell_trace(n) }\nlet ticket = Ticket { n: 7 }", "let read_ticket = move () => ticket.n", "assert(read_ticket() == 7)"]:
+        let (next, result) = session_engine_submit(eng, code, true)
+        eng = next
+        if not result.ok or g_orc_cell_trace != 0: return (eng, f"moving ticket into closure: {code} {result.error_message}, trace={g_orc_cell_trace}")
+    let (later, consumed) = session_engine_submit(eng, "ticket.n", true)
+    eng = later
+    if consumed.ok or consumed.error_kind != SESS_ERR_OWNERSHIP or not consumed.error_message.contains("moved"):
+        return (eng, "missing capture move provenance: " ++ consumed.error_message)
+    let (done, complete) = session_engine_submit(eng, "%reset", true)
+    if not complete.ok or g_orc_cell_trace != 7: return (done, f"closure owner drop: {complete.error_message}, trace={g_orc_cell_trace}")
+    (done, "")
+
+fn sess_gate_specializations(mut eng: SessionEngine) -> (SessionEngine, str):
+    var token_dispatch: i64 = -1
+    for (cell, want) in [
+        ("%reset", ""),
+        ("type Token { x: i64 }", ""),
+        ("fn take_token(t: Token) -> i64: t.x", ""),
+        ("type Token { x: i64 }", ""),
+        ("fn take_token(t: Token) -> i64: t.x + 1", ""),
+        ("take_token(Token { x: 41 })", "42"),
+        ("fn pick[T](a: T, b: T) -> T: a\npick(42, 12)", "42"),
+        ("fn earlier() -> i64: pick(12 as i64, 42 as i64)", ""),
+        ("let handle: fn(i64, i64) -> i64 = pick", ""),
+        ("earlier()", "12"),
+        ("pick(\"before\", \"after\")", "before"),
+        ("fn pick[T](a: T, b: T) -> T: b", ""),
+        ("earlier()", "42"),
+        ("handle(12, 42)", "42"),
+        ("pick(\"before\", \"after\")", "after"),
+        ("pick(false, true)", "true"),
+        ("fn pick[T](left: T, right: T) -> T: left", ""),
+        ("earlier()", "12"),
+        ("fn pick(n: i64) -> i64: n", ""),
+        ("pick(42)", "42"),
+        ("earlier()", "12"),
+        ("fn earlier() -> i64: 42", ""),
+        ("handle(12, 42)", "12"),
+        ("fn pick[T](a: T) -> T: a", ""),
+        ("pick(\"42\")", "42"),
+        ("%reset", ""),
+        ("var k = 42", ""),
+        ("fn captured_value[T](a: T) -> i64: k", ""),
+        ("captured_value(true)", "42"),
+        ("k = 44", ""),
+        ("captured_value(12)", "44"),
+    ]:
+        let (next, result) = session_engine_submit(eng, cell, true)
+        eng = next
+        if not result.ok or result.exec_result != want:
+            return (eng, f"at {cell}: {result.error_message} wanted '{want}', got '{result.exec_result}'")
+        if cell.starts_with("fn take_token"):
+            let index = sess_find_active_fn(eng.functions, "take_token")
+            if index < 0 or eng.functions[index].dispatch_id == token_dispatch:
+                return (eng, "distinct nominal versions shared one dispatch entry")
+            token_dispatch = eng.functions[index].dispatch_id
+        if cell.starts_with("fn pick(n:") and (result.stale_callers.len() != 1 or not result.stale_callers[0].contains("earlier")):
+            return (eng, "missing earlier caller of generic helper")
+    let before = eng.revision
+    let (denied, retyped) = session_engine_submit(eng, "let k = \"x\"", true)
+    eng = denied
+    if retyped.ok or retyped.error_kind != SESS_ERR_OWNERSHIP or eng.revision != before or not retyped.error_message.contains("captured_value (cell") or retyped.error_message.contains("__with_sess_"):
+        return (eng, "missing generic capture provenance: " ++ retyped.error_message)
+    let (after, retained) = session_engine_submit(eng, "captured_value(true)", true)
+    eng = after
+    if not retained.ok or retained.exec_result != "44": return (eng, "failed replacement changed captured slot")
+    (eng, "")
+
+fn sess_gate_async_dispatch(mut eng: SessionEngine) -> (SessionEngine, str):
+    for cell in [
+        "async fn versioned_task(n: i64) -> i64:\n    n + 1",
+        "let saved_async = versioned_task",
+        "fn start_version(n: i64) -> Task[i64]: versioned_task(n)",
+        "saved_async(41).await",
+        "start_version(41).await",
+        "let already_started = saved_async(41)",
+        "async fn versioned_task(n: i64) -> i64:\n    n + 2",
+        "already_started.await",
+        "saved_async(40).await",
+        "start_version(40).await",
+        "versioned_task(40).await",
+    ]:
+        let (next, result) = session_engine_submit(eng, cell, true)
+        eng = next
+        if not result.ok or (cell.ends_with(".await") and result.exec_result != "42"):
+            return (eng, f"at {cell}: {result.error_message} got {result.exec_result}")
+    for f in &eng.functions:
+        if f.name == "versioned_task" and session_rt_frame_active(f.dispatch_id, f.unit_id):
+            return (eng, "finished task kept an active pin")
+    (eng, "")
+
+// Deliver inside the innermost loop after all three defers are armed.
+// Each parent must propagate the same interruption once on its own stack.
+fn sess_gate_async_joins(mut eng: SessionEngine) -> (SessionEngine, str):
+    let code = "async fn interrupted_leaf() -> i64:\n    defer: unsafe { __with_cell_trace(2) }\n    var turn = 0\n    while turn < 100:\n        turn += 1\n    40\nasync fn interrupted_parent() -> i64:\n    defer: unsafe { __with_cell_trace(3) }\n    interrupted_leaf().await + 1\nasync fn interrupted_outer() -> i64:\n    defer: unsafe { __with_cell_trace(4) }\n    interrupted_parent().await + 1\ninterrupted_outer().await"
+    let prior = eng.exec_ctx.logical_failure_id
+    g_orc_cell_trace = 0
+    g_orc_cell_poll_ticks = 0
+    g_orc_cell_interrupt_at = 20
+    let (after, result) = session_engine_submit(eng, code, true)
+    g_orc_cell_interrupt_at = 0
+    eng = after
+    if result.ok or result.error_kind != SESS_ERR_INTERRUPTED or g_orc_cell_trace != 234 or eng.exec_ctx.logical_failure_id != prior + 1 or eng.exec_ctx.failure_kind != SESSION_FAIL_INTERRUPT or eng.exec_ctx.unwind_active != 0 or eng.exec_ctx.native_eh_depth != 0:
+        return (eng, f"interrupt: trace={g_orc_cell_trace}, ticks={g_orc_cell_poll_ticks}, kind={eng.exec_ctx.failure_kind}, id={eng.exec_ctx.logical_failure_id}, prior={prior}, {result.error_message}")
+    g_orc_cell_trace = 0
+    let (next, healthy) = session_engine_submit(eng, "interrupted_outer().await", true)
+    eng = next
+    if not healthy.ok or healthy.exec_result != "42" or g_orc_cell_trace != 234: return (eng, "post-interrupt drive: " ++ healthy.error_message)
+    (eng, "")
+
+// A request for a dispatch export is not evidence that the module
+// defines it. Fail during production, before lookup or execution.
+fn sess_gate_missing_entry(eng: &SessionEngine) -> str:
+    let path = eng.work_dir ++ "/no_dispatch"
+    if runtime_write_file(path ++ ".with", "fn main(): print(42)\n") != 0: return "cannot write cell"
+    var comp = session_compiler(eng)
+    comp.session_entry = true
+    comp.bundle_manifest_path = path ++ ".manifest"
+    comp.session_dispatch_exports.push("absent")
+    comp.set_bundle_fingerprint("tree:cell=" ++ eng.work_dir ++ ":no_dispatch.with", "")
+    let prior = runtime_getenv("WITH_SESSION_UNWIND")
+    if runtime_setenv("WITH_SESSION_UNWIND", "1") != 0: return "cannot select session lowering"
+    defer: runtime_setenv("WITH_SESSION_UNWIND", prior)
+    if session_stdio_capture_begin(path ++ ".out", path ++ ".err") != 0: return "cannot capture rejection"
+    let emitted = comp.emit_object_to_path(path ++ ".with", path ++ ".o")
+    let ended = session_stdio_capture_end()
+    let diagnostic = runtime_read_file(path ++ ".err")
+    if ended != 0 or not diagnostic.contains("unproved session entry: absent"):
+        return "expected a missing dispatch diagnostic, got " ++ diagnostic
+    if emitted.len() > 0 or comp.session_object_digest.len() > 0 or comp.session_manifest_digest.len() > 0 or runtime_file_exists(path ++ ".manifest") != 0 or runtime_file_exists(path ++ ".o") != 0:
+        return "published proof or object for missing dispatch"
+    ""
+
+// DEF-006. A call on Tile and a plain field read on Tile have the
+// same ABI. Only the former depends on the selected implementation.
+fn sess_gate_method_versions(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let method = "fn count(t: Tile) -> i64: t.points()"
+    let change = "impl Points for Tile:\n    fn points(): self.n + 5"
+    for (source, kind, expected) in [
+        ("trait Points:\n    fn points(self: &Self) -> i64\ntype Tile { n: i64 }\nimpl Points for Tile:\n    fn points(): self.n + 1", "", ""),
+        (method ++ "\nfn field(t: Tile) -> i64: t.n", "", ""),
+        ("count(Tile { n: 41 })", "", "42"),
+        ("impl Points for Tile:\n    fn points(): self.n + 2", "", ""),
+        ("Tile { n: 40 }.points()", "", "42"),
+        ("count(Tile { n: 40 })", SESS_ERR_STALE_VERSION, ""),
+        ("field(Tile { n: 42 })", "", "42"),
+        (method, "", ""),
+        ("count(Tile { n: 40 })", "", "42"),
+        ("trait Points:\n    fn points(self: &Self) -> i64\n    fn bonus(self: &Self) -> i64: self.points() + 1", "", ""),
+        ("count(Tile { n: 40 })", SESS_ERR_STALE_VERSION, ""),
+        ("field(Tile { n: 42 })", "", "42"),
+        ("let check_points = () => Tile { n: 40 }.points()", "", ""),
+        ("check_points()", "", "42"),
+        (change, SESS_ERR_OWNERSHIP, ""),
+        ("check_points()", "", "42"),
+        ("let check_points = () => 42", "", ""),
+        (change, "", ""),
+        ("Tile { n: 36 }.bonus()", "", "42"),
+    ]:
+        let before = eng.revision
+        let (next, res) = session_engine_submit(eng, source, true)
+        eng = next
+        assert(res.ok == (kind == "") and res.error_kind == kind and res.exec_result == expected, f"{source} produced {res.exec_result} {res.error_kind} {res.error_message}")
+        if kind == SESS_ERR_OWNERSHIP:
+            assert(eng.revision == before and res.error_message.contains("check_points") and res.error_message.contains("Points for Tile"), res.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"PASS DEF-006 methods (-O{opt}): changed impl and trait invalidate their callers, live closure blocks publication until released")
+
+fn sess_gate_fault_spans(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let original = eng.next_submission_id
+    for src in ["fn fault(n: i64) -> i64:\n    if n == 0:\n        panic(\"fault\")\n    n + 1", "fn outer(n: i64) -> i64: fault(n)"]:
+        let (next, definition) = session_engine_submit(eng, src, true)
+        eng = next
+        assert(definition.ok, definition.error_message)
+    for sample in [("\nouter(0)", 2, 1), ("\nif true:\n    panic(\"nested\")", 3, 5)]:
+        let (after, err) = session_engine_submit(eng, sample.0, true)
+        eng = after
+        let d = &err.diagnostic
+        assert(not err.ok and err.error_kind == SESS_ERR_PANIC and err.caught_unwind, err.error_message)
+        assert(d.phase == "execute" and d.line == sample.1 and d.column == sample.2, err.error_message)
+        assert(not err.stderr_output.contains("/tree/cell/"), err.stderr_output)
+        if sample.1 == 2:
+            assert(d.related_submission == original and d.related_line == 3 and err.error_message.contains("fault (cell [1], line 3)"), err.error_message)
+        else:
+            assert(d.related_submission == 0 and d.related_line == 0 and err.error_message.contains("nested"))
+    let (done, result) = session_engine_submit(eng, "outer(41)", true)
+    eng = done
+    assert(result.ok and result.exec_result == "42", result.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"PASS SES-006 runtime (-O{opt}): caller and helper cells, nested panic span and successful continuation")
+
+fn sess_gate_rebind(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    // §14.2, including rerunning the whole cell with live prior bindings.
+    let code = "let a = 10\nlet b = 20\nlet a = a + 20\nprint(a + b)"
+    for i in 0..2:
+        let (next, result) = session_engine_submit(eng, code, true)
+        eng = next
+        assert(result.ok and result.output.trim() == "50", f"iteration {i}: {result.error_message} {result.output}")
+        let (read, value) = session_engine_submit(eng, "a + b", true)
+        eng = read
+        assert(value.ok and value.exec_result == "50", value.error_message)
+    for source in ["let a = 1\nlet a = 9\nprint(a)", "let b = 1\nif true:\n    let b = b + 2\n    print(b)"]:
+        let rev = eng.revision
+        let (unchanged, denied) = session_engine_submit(eng, source, true)
+        eng = unchanged
+        assert(not denied.ok and denied.error_kind == SESS_ERR_COMPILE and denied.error_message.contains("shadowing is not allowed"), denied.error_message)
+        assert(eng.revision == rev and denied.output.len() == 0)
+    var (final, saved) = session_engine_submit(eng, "a + b", true)
+    assert(saved.ok and saved.exec_result == "50", saved.error_message)
+    assert(session_engine_dispose(final).len() == 0)
+    print(f"PASS GATE-B-12 (-O{opt}): one-cell consuming rebind, repeat publication and rejected shadowing")
+
+fn sess_gate_unknown_name(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    var (started, init) = session_engine_submit(eng, "var count = 0", true)
+    assert(init.ok, init.error_message)
+    let rev = started.revision
+    var (after, error) = session_engine_submit(started, "fn helper(n: i64) -> i64:\n    n + 1\ncount = helper(1)\nprint(missing)", true)
+    assert(not error.ok and error.error_kind == SESS_ERR_COMPILE and rev == after.revision, error.error_message)
+    assert(error.diagnostic.line == 4 and error.diagnostic.column == 7)
+    assert(error.error_message.contains("undefined variable") and error.error_message.contains("'missing'"), error.error_message)
+    var (checked, value) = session_engine_submit(after, "count", true)
+    assert(value.ok and value.exec_result == "0", value.error_message)
+    var (final, absent) = session_engine_submit(checked, "helper(1)", true)
+    assert(not absent.ok and absent.error_kind == SESS_ERR_COMPILE, absent.error_message)
+    var (done, letter) = session_engine_submit(final, "print(v)", true)
+    assert(not letter.ok and letter.error_message.contains("'v'"), letter.error_message)
+    assert(session_engine_dispose(done).len() == 0)
+    print(f"PASS SES-006 (-O{opt}): undefined name, user span and no candidate publication")
+
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
+    sess_gate_unknown_name(self_exe, opt_level)
+    sess_gate_rebind(self_exe, opt_level)
+    sess_gate_fault_spans(self_exe, opt_level)
+    sess_gate_method_versions(self_exe, opt_level)
     let created = session_engine_create(self_exe, "", opt_level)
     var eng = created.0
+    if created.1.len() == 0: eng.orc = sess_gate_engine_bindings(eng.orc)
     if created.1.len() > 0: return (false, f"O{opt_level} create: " ++ created.1)
+    let missing = sess_gate_missing_entry(eng)
+    if missing.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-A-4 (-O{opt_level}) " ++ missing)
+    print(f"PASS GATE-A-4 (-O{opt_level}): producer refused a missing cell dispatch before publication")
 
     // ── GATE-A-1 & GATE-E-1: 3 sequential cells, zero replay, TT-030 ledger ──
     g_orc_cell_trace = 0
@@ -67,20 +774,79 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-E-1 (-O{opt_level}) submission_id ledger mismatch")
 
-    // ── GATE-A-2: Session-scoped C archive object symbol + %get passthrough ──
+    // Each cell published only scalar data. The independent submission
+    // records survive reclamation of the three one-shot entry points.
+    let after_scalar = session_engine_metrics(eng)
+    if after_scalar.live_units != 0 or after_scalar.retired_units != 0 or eng.orc.units.len() != 0 or eng.orc.idle_dylibs.len() != 1:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) retained scalar cells: live={after_scalar.live_units} retired={after_scalar.retired_units}")
+
+    // GATE-A-2. Generate the C declaration with the compiler's public header
+    // emitter. Only the indexed archive is available when the cell runs.
     let c_obj = eng.work_dir ++ "/gate_a2_clib.o"
     let cerr = sess_gate_emit_c_archive_obj(opt_level, c_obj)
     if cerr.len() > 0:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-A-2 (-O{opt_level}) {cerr}")
-    let reg_c = session_engine_register_c_archive(eng, c_obj, ["c_lib_add"], "extern fn c_lib_add(a: i64, b: i64) -> i64")
-    eng = reg_c.0
+    let archive = eng.work_dir.replace("\\", "/") ++ "/libarithmetic.a"
+    let header = eng.work_dir.replace("\\", "/") ++ "/arithmetic.h"
+    var producer = Compilation.init()
+    producer.configure(opt_level, false, false, true)
+    let decl = "@[c_export(\"c_lib_add\")]\nfn c_lib_add(a: i64, b: i64) -> i64:\n    a +% b +% 100\n"
+    let pool = producer.compile_entry_source_text("<arithmetic>", decl)
+    if pool.decl_count() == 0 or producer.has_errors():
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: invalid C export declaration")
+    let text = producer.zcu.last_sema.cheader_generate("WITH_ARITHMETIC_H")
+    if not text.contains("c_lib_add") or runtime_write_file(header, text) != 0 or create_static_archive(archive, [c_obj]) != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: header or archive creation failed")
+    let contract_src = "contract arithmetic:\n    fn c_lib_add\n        rename add_pair\n        param b fixed 30\n"
+    if eng.orc.provider == "jitlink":
+        let issue = sess_gate_shared_import(self_exe, opt_level, c_obj, header, contract_src, archive)
+        if issue.len() > 0:
+            let _closed = session_engine_dispose(eng)
+            return (false, "GATE-A-2: " ++ issue)
+        let parent = producer.zcu.last_sema.cheader_generate("WITH_ARITHMETIC_PARENT_H")
+        let suffix = if target_spec_os() == "Macos": ".dylib" else: ".so"
+        sess_gate_session_headers(self_exe, opt_level, c_obj ++ suffix, header, contract_src, parent)
+        let linked = sess_gate_linked_import(self_exe, opt_level, eng.work_dir, header, contract_src)
+        if linked.len() > 0:
+            let _closed = session_engine_dispose(eng)
+            return (false, "GATE-A-2: " ++ linked)
+    runtime_remove_file(c_obj)
+    if runtime_file_exists(c_obj) != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: loose object remained")
+    let previous = eng.revision
     g_orc_cell_trace = 0
-    let rc_call = session_engine_submit(eng, "let cr: i64 = unsafe { c_lib_add(12, 30) }\nunsafe { __with_cell_trace(cr) }", true)
+    let denied = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{archive}.missing.a\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(12)) }", true)
+    eng = denied.0
+    let failed_link = session_engine_metrics(eng)
+    if denied.1.ok or not denied.1.error_message.contains("missing.a") or previous != eng.revision or g_orc_cell_trace != 0 or
+        failed_link.unresolved_imports.len() != 1 or not failed_link.unresolved_imports[0].contains("missing.a") or
+        failed_link.compile_ns <= 0 or failed_link.materialize_ns <= 0 or failed_link.execute_ns != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-A-2: missing archive before publication, unresolved={failed_link.unresolved_imports.len()} compile={failed_link.compile_ns} materialize={failed_link.materialize_ns} execute={failed_link.execute_ns}: {denied.1.error_message}")
+    let rc_call = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{archive}\")\n" ++ contract_src ++ "let cr = add_pair(12)\nunsafe { __with_cell_trace(cr) }", true)
     eng = rc_call.0
+    let linked = session_engine_metrics(eng)
+    if linked.unresolved_imports.len() != 0 or linked.compile_ns <= 0 or linked.materialize_ns <= 0 or linked.execute_ns <= 0 or linked.frame_bytes < 8 or linked.compiler_bytes <= 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3: unresolved={linked.unresolved_imports.len()} compile={linked.compile_ns} materialize={linked.materialize_ns} execute={linked.execute_ns} frame={linked.frame_bytes} compiler={linked.compiler_bytes}: {rc_call.1.error_message}")
     if not rc_call.1.ok or g_orc_cell_trace != 142:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-A-2 (-O{opt_level}) C archive call failed: trace={g_orc_cell_trace} (want 142) err={rc_call.1.error_message}")
+    g_orc_cell_trace = 0
+    let again = session_engine_submit(eng, "unsafe { __with_cell_trace(add_pair(13)) }", true)
+    eng = again.0
+    if not again.1.ok or g_orc_cell_trace != 143:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-A-2: contract did not survive publication: " ++ again.1.error_message)
+    let after_archive = session_engine_metrics(eng)
+    if after_archive.live_units != 0 or after_archive.retired_units != 0 or eng.orc.units.len() != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) archive outlived scalar users: live={after_archive.live_units} retired={after_archive.retired_units}")
     // %get without with.toml -> clear init diagnostic, zero writes, zero fetches (DEC-10)
     let rget = session_engine_submit(eng, "%get c.sqlite3", true)
     eng = rget.0
@@ -88,27 +854,181 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-A-2 (-O{opt_level}) %get without project did not fail cleanly: {rget.1.error_message}")
 
+    // A live string must neither dangle after its defining unit retires
+    // nor pin a succession of unrelated readers or replacements.
+    for source in ["let title = \"original eager literal\"", "let previous_title = title", "let title = \"new\" ++ \" title\"", "assert(previous_title == \"original eager literal\")", "assert(title == \"new title\")"]:
+        let submitted = session_engine_submit(eng, source, true)
+        eng = submitted.0
+        let metrics = session_engine_metrics(eng)
+        if not submitted.1.ok or metrics.live_units != 0 or metrics.retired_units != 0 or eng.orc.units.len() != 0:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-E-3 (-O{opt_level}) string retained {metrics.live_units} units at {source}: {submitted.1.error_message}")
+
+    // The List retains a drop entry and its literal data. An unrelated
+    // cell must not become another owner of either dependency.
+    let container = session_engine_submit(eng, "let names = [\"Alpha\", \"Beta\"]", true)
+    eng = container.0
+    let baseline = session_engine_metrics(eng)
+    if baseline.heap_bytes <= 0 or baseline.runtime_bytes < baseline.heap_bytes or baseline.frame_bytes <= 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3: heap={baseline.heap_bytes} runtime={baseline.runtime_bytes} frame={baseline.frame_bytes}")
+    if not container.1.ok or baseline.pinned_units != 1 or eng.orc.units.len() != 1:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) missing List pin: {container.1.error_message}")
+    for _ in 0..8:
+        let unrelated = session_engine_submit(eng, "assert(3 + 4 == 7)", true)
+        eng = unrelated.0
+        let metrics = session_engine_metrics(eng)
+        if not unrelated.1.ok or eng.orc.units.len() != 1 or metrics.pinned_bytes != baseline.pinned_bytes or metrics.pinned_units != 1:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-E-3 (-O{opt_level}) unrelated submission retained code: {unrelated.1.error_message}")
+    for code in ["let names_copy = names", "let names = 0", "assert(names_copy[0] == \"Alpha\")", "let names_copy = 0"]:
+        let copied = session_engine_submit(eng, code, true)
+        eng = copied.0
+        if not copied.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-E-3 (-O{opt_level}) transfer at {code}: {copied.1.error_message}")
+    if eng.orc.units.len() != 0 or eng.slot_pins.len() != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) last owner released but retained code")
+
+    // The same binding rules as an ordinary function. A record of bits
+    // is Copy under D120. A user destructor changes that answer.
+    for cell in ["type Boxed { v: i64 }\nlet b = Boxed { v: 7 }", "let _ = b", "let b2 = b\nassert(b2.v == 7)", "let word = \"north\"", "let second = word", "assert(word == second and second == \"north\")", "type Wide { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, last: i64 }\nlet wide = Wide { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, last: 9 }", "assert(wide.last == 9 and wide.a == 1)"]:
+        let value = session_engine_submit(eng, cell, true)
+        eng = value.0
+        if not value.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) value semantics for {cell}: {value.1.error_message}")
+    let wide = sess_find_active_slot(eng.slots, "wide")
+    if wide < 0 or eng.slots[wide].byte_size != 72:
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-B-1: nine i64 fields require 72 bytes")
+    for cell in ["let first_label = 1", "let first_label = \"label \" ++ f\"{first_label}\"", "assert(first_label == \"label 1\")", "var samples = [2, 4, 6]", "assert(samples[1] == 4)", "samples.push(8)", "assert(samples.len() == 4 and samples[3] == 8)"]:
+        let checked = session_engine_submit(eng, cell, true)
+        eng = checked.0
+        if not checked.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) slot access in {cell}: {checked.1.error_message}")
+
+    let stable_revision = eng.revision
+    for sample in [
+        ("\nuse absent_sibling.*", "compile", 2, 1),
+        ("\nlet z =", "parse", 2, 8),
+        ("\nlet value = missing_name", "sema", 2, 13),
+        ("let y: i64 = \"no\"", "sema", 1, 1),
+        ("fn oops(x: i64) -> i64:\n    x + missing", "sema", 2, 9),
+        ("let v = 100\nv + missing", "sema", 2, 5),
+        ("let city = \"東京\" ++ missing", "sema", 1, 20),
+    ]:
+        let number = eng.next_submission_id
+        let (after, failure) = session_engine_submit(eng, sample.0, false)
+        eng = after
+        let d = &failure.diagnostic
+        if failure.ok or failure.error_kind != SESS_ERR_COMPILE or d.phase != sample.1 or d.line != sample.2 or d.column != sample.3 or failure.submission_id != number or eng.revision != stable_revision or failure.error_message.contains(eng.work_dir):
+            let _d = session_engine_dispose(eng)
+            return (false, f"SES-006 (-O{opt_level}) {d.phase} {d.line}:{d.column} {failure.error_kind} {failure.error_message}")
+    print(f"PASS SES-006 (-O{opt_level}): immutable submission ID, parse and sema spans in original Unicode source")
+
     // ── GATE-B-1: Cross-cell move provenance & rebind ────────────────────────
-    let rb1_a = session_engine_submit(eng, "type Boxed { v: i64 }\nlet b = Boxed { v: 7 }", true)
+    for transfer in ["let ticket = \"checked payload\"", "let transferred = move ticket", "assert(transferred == \"checked payload\")"]:
+        let sent = session_engine_submit(eng, transfer, true)
+        eng = sent.0
+        if not sent.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-1: explicit move failed: {sent.1.error_message}")
+    let used = session_engine_submit(eng, "print(ticket)", true)
+    eng = used.0
+    if used.1.ok or used.1.error_kind != SESS_ERR_OWNERSHIP or not used.1.error_message.contains("moved in cell"):
+        let _d = session_engine_dispose(eng)
+        return (false, "GATE-B-1: explicit move of a Copy binding lost its provenance")
+    let rb1_a = session_engine_submit(eng, "type OwnedBox { v: i64 }\nimpl Drop for OwnedBox:\n    move fn drop():\n        unsafe { __with_cell_trace(v) }\nlet b = OwnedBox { v: 7 }", true)
     eng = rb1_a.0
     if not rb1_a.1.ok:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) define Boxed failed: {rb1_a.1.error_message}")
+    g_orc_cell_trace = 0
+    // All three reads must leave the original owner live. The explicit
+    // discard immediately below must remain the only drop of this value.
+    for read in ["assert(b.v == 7)", "fn box_value(box: &OwnedBox) -> i64: box.v\nassert(box_value(&b) == 7)", "assert(box_value(b) == 7)"]:
+        let observed = session_engine_submit(eng, read, true)
+        eng = observed.0
+        if not observed.1.ok or g_orc_cell_trace != 0:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) observation consumed owner at {read}: {observed.1.error_message}")
     let rb1_m = session_engine_submit(eng, "let _ = b", true)
     eng = rb1_m.0
-    if not rb1_m.1.ok:
+    if not rb1_m.1.ok or g_orc_cell_trace != 7:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) move b failed: {rb1_m.1.error_message}")
     let rb1_use = session_engine_submit(eng, "let b2 = b", true)
     eng = rb1_use.0
-    if rb1_use.1.ok or rb1_use.1.error_kind != SESS_ERR_OWNERSHIP or not rb1_use.1.error_message.contains("moved in cell"):
+    if rb1_use.1.ok or rb1_use.1.error_kind != SESS_ERR_OWNERSHIP or not rb1_use.1.error_message.contains("moved in cell") or rb1_use.1.diagnostic.phase != "ownership" or rb1_use.1.diagnostic.related_submission != rb1_m.1.submission_id or rb1_use.1.diagnostic.related_line == 0:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) use-after-move not rejected with provenance: {rb1_use.1.error_kind} {rb1_use.1.error_message}")
-    let rb1_rebind = session_engine_submit(eng, "let b = Boxed { v: 9 }", true)
+    let rb1_rebind = session_engine_submit(eng, "let b = OwnedBox { v: 9 }", true)
     eng = rb1_rebind.0
     if not rb1_rebind.1.ok:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-1 (-O{opt_level}) rebind after move failed: {rb1_rebind.1.error_message}")
+    g_orc_cell_trace = 0
+    let replaced = session_engine_submit(eng, "let b = OwnedBox { v: 11 }", true)
+    eng = replaced.0
+    if not replaced.1.ok or g_orc_cell_trace != 9:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-1: old owner was not dropped exactly once: {g_orc_cell_trace} {replaced.1.error_message}")
+
+    // A consuming argument transfers the previous generation before
+    // the callee can panic. Neither path may drop it twice or revive it.
+    for cell in ["type Item { v: i64 }\nimpl Drop for Item:\n    move fn drop():\n        print(v)\nlet former = Item { v: 41 }", "fn next_item(old: Item) -> Item:\n    Item { v: old.v + 1 }\nlet former = next_item(move former)", "assert(former.v == 42)"]:
+        let transfer = session_engine_submit(eng, cell, true)
+        eng = transfer.0
+        let expected = if cell.starts_with("fn "): "41" else: ""
+        if not transfer.1.ok or transfer.1.output.trim() != expected:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-5 (-O{opt_level}) consuming argument at {cell}: {transfer.1.error_message}, drops={transfer.1.output}")
+    let failed_move = session_engine_submit(eng, "fn fail_item(old: Item) -> Item:\n    let values = [1]\n    Item { v: values[old.v] }\nlet former = fail_item(move former)", true)
+    eng = failed_move.0
+    let after_failure = session_engine_submit(eng, "print(former.v)", true)
+    eng = after_failure.0
+    if failed_move.1.ok or failed_move.1.error_kind != SESS_ERR_PANIC or not failed_move.1.caught_unwind or failed_move.1.output.trim() != "42" or after_failure.1.ok or after_failure.1.error_kind != SESS_ERR_OWNERSHIP or not after_failure.1.error_message.contains("moved in cell"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) failed move: {failed_move.1.error_message}, drops={failed_move.1.output}, after={after_failure.1.error_message}")
+    let fields = session_engine_submit(eng, "type Other { former: i64 }\nlet other = Other { former: 50 }\nassert(other.former == 50)\nprint(\"former\")", true)
+    eng = fields.0
+    if not fields.1.ok or fields.1.output.trim() != "former":
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) field or string mistaken for a moved use: {fields.1.error_message}")
+    let before = session_engine_submit(eng, "print(other.former)\nprint(former.v)\nlet former = 50", true)
+    eng = before.0
+    if before.1.ok or before.1.error_kind != SESS_ERR_OWNERSHIP or before.1.output.len() > 0 or not before.1.error_message.contains("line 2: value 'former' moved in cell"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) pre-binding read lost provenance: {before.1.error_message}")
+    let restarted = session_engine_submit(eng, "let former = 50\nassert(former == 50)", true)
+    eng = restarted.0
+    if not restarted.1.ok or restarted.1.output.trim().len() != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) stale drop after rebind: {restarted.1.error_message}, {restarted.1.output}")
+
+    // A bounds check is an exceptional edge even when no source call
+    // appears before the result, a local binding or a later argument.
+    let edges = [
+        ("fn by_let(old: Item) -> i64:\n    let entries = [42]\n    let next = Item { v: entries[old.v] }\n    next.v\nby_let(Item { v: 7 })", "7"),
+        ("fn take_items(lhs: Item, rhs: Item) -> i64:\n    lhs.v + rhs.v\nfn by_arg(old: Item) -> i64:\n    let entries = [42]\n    take_items(Item { v: 8 }, Item { v: entries[old.v] })\nby_arg(Item { v: 7 })", "8\n7"),
+        ("fn by_scalar(i: i64) -> i64:\n    let entries = [42]\n    defer: print(\"cleanup\")\n    entries[i]\nby_scalar(7)", "cleanup"),
+        ("fn by_inner(old: Item) -> i64:\n    let entries = [42]\n    defer: print(\"cleanup\")\n    let next = Item { v: entries[old.v] }\n    next.v\nby_inner(Item { v: 7 })", "cleanup\n7"),
+    ]
+    for (cell, expected) in &edges:
+        let edge = session_engine_submit(eng, cell, true)
+        eng = edge.0
+        if edge.1.ok or edge.1.error_kind != SESS_ERR_PANIC or not edge.1.caught_unwind or edge.1.output.replace("\r\n", "\n").trim() != expected or eng.state != SESSION_STATE_READY:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-5 (-O{opt_level}) cleanup at {cell}: {edge.1.error_message}, got {edge.1.output}, expected {expected}")
+    let success = session_engine_submit(eng, "by_let(Item { v: 0 })", true)
+    eng = success.0
+    if not success.1.ok or success.1.exec_result != "42" or success.1.output.replace("\r\n", "\n").trim() != "42\n0":
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-5 (-O{opt_level}) successful construction: {success.1.error_message}, got {success.1.output} and {success.1.exec_result}")
 
     // ── GATE-B-2: Cell-lexical views end at submission boundary ──────────────
     let rb2_a = session_engine_submit(eng, "let view_x: &i64 = &x", true)
@@ -165,6 +1085,15 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not rb12_cons.1.ok:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-12 (-O{opt_level}) same-cell consuming rebind failed: {rb12_cons.1.error_message}")
+    let after_cons = session_engine_submit(eng, "let c_result: i64 = c\nassert(c_result == 30)", true)
+    eng = after_cons.0
+    var visible = 0
+    for binding in &eng.slots:
+        if binding.active and binding.name == "c": visible += 1
+    let current_c = sess_find_active_slot(eng.slots, "c")
+    if not after_cons.1.ok or visible != 1 or current_c < 0 or eng.slots[current_c].generation != 2:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-12 (-O{opt_level}) expected one second-generation c, got {visible}: {after_cons.1.error_message}")
 
     // ── GATE-B-6, GATE-B-7, GATE-E-2, GATE-E-3: Versioned dispatch & pins ────
     let rb6_0 = session_engine_submit(eng, "fn compute(x: i64) -> i64:\n    x + 1", true)
@@ -179,6 +1108,11 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-6 (-O{opt_level}) initial compute/caller failed: trace={g_orc_cell_trace} (want 42) err={rb6_1.1.error_message}")
     // Pin compute's v1 OrcUnit before redefining (GATE-E-2)
+    let remember = session_engine_submit(eng, "let saved_compute = compute\nassert(saved_compute(41) == 42)", true)
+    eng = remember.0
+    if not remember.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-6 (-O{opt_level}) saving a callable: {remember.1.error_message}")
     let comp_idx = sess_find_active_fn(eng.functions, "compute")
     let comp_v1_uid = eng.functions[comp_idx].unit_id
     eng = session_engine_pin_unit(eng, comp_v1_uid, "active-frame-test")
@@ -199,9 +1133,14 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-6 (-O{opt_level}) old caller did not observe same-ABI replacement: trace={g_orc_cell_trace} (want 51)")
     // Unpin v1 -> must automatically reclaim! (GATE-E-2 / GATE-E-3)
-    let unp = session_engine_unpin_and_reclaim(eng, comp_v1_uid)
+    let forwarded = session_engine_submit(eng, "fn call_saved(n: i64) -> i64: saved_compute(n)\nassert(saved_compute(41) == 51)\nassert(call_saved(41) == 51)", true)
+    eng = forwarded.0
+    if not forwarded.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-6 (-O{opt_level}) saved callable missed replacement: {forwarded.1.error_message}")
+    let unp = session_engine_unpin_and_reclaim(eng, comp_v1_uid, "active-frame-test")
     eng = unp.0
-    if unp.1 < 1:
+    if unp.1 < 1 or unp.2.len() > 0:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-E-2 (-O{opt_level}) unpinned superseded unit did not reclaim: reclaimed={unp.1}")
 
@@ -218,6 +1157,12 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-7 (-O{opt_level}) old caller + new signature mismatch: trace={g_orc_cell_trace} (want 5142) err={rb7_2.1.error_message}")
 
+    let retained = session_engine_submit(eng, "assert(saved_compute(41) == 51)\nassert(compute(5, 7) == 12)", true)
+    eng = retained.0
+    if not retained.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-7 (-O{opt_level}) lost old callable signature: {retained.1.error_message}")
+
     // ── GATE-B-8: Type redefinition blockers & stale-code StaleVersion ───────
     let rb8_1 = session_engine_submit(eng, "type OldRec { x: i64 }\nfn use_old() -> i64:\n    let o = OldRec { x: 4 }\n    o.x\nlet olds: List[OldRec] = List[OldRec].new()", true)
     eng = rb8_1.0
@@ -229,9 +1174,20 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if rb8_blk.1.ok or rb8_blk.1.error_kind != SESS_ERR_OWNERSHIP or not rb8_blk.1.error_message.contains("olds"):
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-8 (-O{opt_level}) live List[OldRec] blocker not rejected: {rb8_blk.1.error_kind} {rb8_blk.1.error_message}")
-    // Move `olds` out so no live blockers remain -> redefinition succeeds and marks `use_old` stale!
+    // D120 makes this list a value. Discarding a copy must leave the
+    // original live and continue to block incompatible versions.
     let rb8_clear = session_engine_submit(eng, "let _ = olds", true)
     eng = rb8_clear.0
+    let rb8_copy = session_engine_submit(eng, "type OldRec { x: i64, y: i64 }", true)
+    eng = rb8_copy.0
+    if not rb8_clear.1.ok or rb8_copy.1.ok or rb8_copy.1.error_kind != SESS_ERR_OWNERSHIP or not rb8_copy.1.error_message.contains("olds"):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) discarded copy removed a live blocker: {rb8_clear.1.error_message} {rb8_copy.1.error_message}")
+    let release = session_engine_submit(eng, "assert(olds.len() == 0)\nlet olds = 12", true)
+    eng = release.0
+    if not release.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) explicit rebind failed: {release.1.error_message}")
     let rb8_redef = session_engine_submit(eng, "type OldRec { x: i64, y: i64 }", true)
     eng = rb8_redef.0
     if not rb8_redef.1.ok:
@@ -253,8 +1209,32 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         return (false, f"GATE-B-10 (-O{opt_level}) normal-exit Drop panic failed: trace={g_orc_cell_trace} (want 213) kind={rb10.1.error_kind}")
 
     // ── GATE-B-11: Static capture-dependency blocking (OWN-005) ──────────────
+    // Resolve the capture from the bound use, including retained callers
+    // of a superseded signature. Literal text cannot create an edge.
+    g_orc_cell_trace = 0
+    for source in ["let account = 4", "fn label() -> str: \"account\"", "let account = \"other\"", "assert(label() == \"account\")", "let held = OwnedBox { v: 55 }", "fn inspect_held() -> i64: held.v", "fn retained_reader() -> i64: inspect_held()", "assert(retained_reader() == 55)", "assert(inspect_held() == 55)", "fn inspect_held(i: i64) -> i64: i", "assert(retained_reader() == 55)"]:
+        let read = session_engine_submit(eng, source, true)
+        eng = read.0
+        if not read.1.ok or g_orc_cell_trace != 0:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-11 (-O{opt_level}) invalid capture at {source}: {read.1.error_message} trace={g_orc_cell_trace}")
+    let denied_move = session_engine_submit(eng, "unsafe { __with_cell_trace(8) }\nlet _ = held", true)
+    eng = denied_move.0
+    if denied_move.1.ok or denied_move.1.error_kind != SESS_ERR_OWNERSHIP or not denied_move.1.error_message.contains("retained_reader") or not denied_move.1.error_message.contains("inspect_held") or g_orc_cell_trace != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) omitted retained caller: {denied_move.1.error_message}")
+    let end_reader = session_engine_submit(eng, "fn retained_reader() -> i64: 0", true)
+    eng = end_reader.0
+    let released = session_engine_submit(eng, "let _ = held", true)
+    eng = released.0
+    if not end_reader.1.ok or not released.1.ok or g_orc_cell_trace != 55:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) owner after caller replacement: {end_reader.1.error_message} {released.1.error_message} trace={g_orc_cell_trace}")
     let rb11_1 = session_engine_submit(eng, "var cap_n: i64 = 0\nfn bump_cap():\n    cap_n = cap_n + 1", true)
     eng = rb11_1.0
+    if not rb11_1.1.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) declaring captured counter: {rb11_1.1.error_message}")
     g_orc_cell_trace = 0
     let rb11_2 = session_engine_submit(eng, "bump_cap()\nunsafe { __with_cell_trace(cap_n) }", true)
     eng = rb11_2.0
@@ -269,9 +1249,9 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-11 (-O{opt_level}) retype blocker failed: trace={g_orc_cell_trace} err={rb11_retype.1.error_message}")
     // Mutability downgrade must fail naming bump_cap!
-    let rb11_down = session_engine_submit(eng, "let cap_n: i64 = 5", true)
+    let rb11_down = session_engine_submit(eng, "unsafe { __with_cell_trace(8) }\nlet cap_n: i64 = 5", true)
     eng = rb11_down.0
-    if rb11_down.1.ok or rb11_down.1.error_kind != SESS_ERR_OWNERSHIP or not rb11_down.1.error_message.contains("bump_cap"):
+    if rb11_down.1.ok or rb11_down.1.error_kind != SESS_ERR_OWNERSHIP or not rb11_down.1.error_message.contains("bump_cap") or g_orc_cell_trace != 0:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-11 (-O{opt_level}) mutability downgrade not blocked: {rb11_down.1.error_message}")
     // Compatible mutable rebind is visible through bump_cap!
@@ -292,7 +1272,32 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-11 (-O{opt_level}) retype after releasing capture edge failed: {rb11_free.1.error_message}")
 
+    // An unconstrained integer literal resolves to isize. Verify both
+    // inferred and explicit same-signature replacement, then change the
+    // result to i64. Equal widths do not make these types identical.
+    for code in ["var computed = 7", "fn read_value(): computed + 1", "assert(read_value() == 8)", "fn reader() -> i64:\n    read_value()", "assert(reader() == 8)", "fn read_value(): computed + 2", "assert(reader() == 9)", "fn read_value() -> isize:\n    computed + 4", "assert(reader() == 11)", "fn read_value() -> i64:\n    computed + 4", "assert(reader() == 11)", "fn read_value() -> i64:\n    computed + 5", "assert(read_value() == 12)", "assert(reader() == 11)"]:
+        let tested = session_engine_submit(eng, code, true)
+        eng = tested.0
+        if code == "fn read_value() -> i64:\n    computed + 4" and (tested.1.stale_callers.len() != 1 or not tested.1.stale_callers[0].contains("reader")):
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-7 (-O{opt_level}) lost isize caller after i64 redefinition")
+        if not tested.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-6 (-O{opt_level}) inferred helper at {code}: {tested.1.error_message}")
+
     // ── GATE-B-9: Async scope cell unwinds cleanly ───────────────────────────
+    g_orc_cell_trace = 0
+    for code in ["async fn deliver(x: i64) -> i64:\n    unsafe { __with_cell_trace(9) }\n    x * 2", "let saved_task = deliver(25)", "assert(10 + 20 == 30)", "fn deliver(x: i64) -> i64:\n    x * 3", "assert(deliver(25) == 75)"]:
+        let pending_task = session_engine_submit(eng, code, true)
+        eng = pending_task.0
+        if not pending_task.1.ok or g_orc_cell_trace != 0:
+            let _d = session_engine_dispose(eng)
+            return (false, f"GATE-B-9 (-O{opt_level}) pending task at {code}: trace={g_orc_cell_trace} {pending_task.1.error_message}")
+    let awaited = session_engine_submit(eng, "let answer = saved_task.await\nassert(answer == 50)", true)
+    eng = awaited.0
+    if not awaited.1.ok or g_orc_cell_trace != 9:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-B-9 (-O{opt_level}) explicit drive: trace={g_orc_cell_trace} {awaited.1.error_message}")
     g_orc_cell_trace = 0
     let rb9_src = "fn run_scope():\n    let sc = with_scope_create()\n    defer: with_scope_destroy(sc)\n    defer: unsafe { __with_cell_trace(2) }\n    let xs = [1]\n    let _ = xs[99]\nrun_scope()"
     let rb9 = session_engine_submit(eng, rb9_src, true)
@@ -301,6 +1306,19 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-9 (-O{opt_level}) async scope cell unwind failed: trace={g_orc_cell_trace} err={rb9.1.error_message}")
 
+    let (joined, async_issue) = sess_gate_async_joins(eng)
+    eng = joined
+    if async_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-9 (-O{opt_level}) " ++ async_issue)
+    print(f"PASS GATE-B-9 (-O{opt_level}): three async cleanups, one interruption, next call returned 42")
+    let (replaced_task, task_issue) = sess_gate_async_dispatch(eng)
+    eng = replaced_task
+    if task_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-6 (-O{opt_level}) async dispatch " ++ task_issue)
+    print(f"PASS GATE-B-6 (-O{opt_level}): old task finished its version, saved handle and earlier caller used the replacement")
+
     // ── OWN-006 / GATE-E-3: %reset clears bindings & reclaims JIT units ──────
     let r_reset = session_engine_submit(eng, "%reset", true)
     eng = r_reset.0
@@ -308,14 +1326,358 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not r_reset.1.ok or snap_reset.slot_count != 0 or snap_reset.fn_count != 0:
         let _d = session_engine_dispose(eng)
         return (false, f"OWN-006 (-O{opt_level}) %reset did not clear session catalog")
+    if eng.orc.units.len() != 0 or eng.orc.native_libraries.len() != 0 or eng.orc.jit_bytes_resident != 0:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) %reset retained unpinned units or native handles")
 
+    // The capacity limits simultaneous ownership. Each reset must
+    // release both the storage and the allocation-table entries.
+    for _ in 0..5:
+        var batch = ""
+        for item in 0..54: batch = batch ++ f"let item_{item}: i64 = {item}\n"
+        let filled = session_engine_submit(eng, batch ++ "assert(item_53 == 53)", true)
+        eng = filled.0
+        if not filled.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"OWN-006 (-O{opt_level}): leaked slot capacity after reset: {filled.1.error_message}")
+        let reset = session_engine_reset(eng)
+        eng = reset.0
+        if reset.1.len() > 0:
+            session_engine_dispose(eng)
+            return (false, "reset failed: " ++ reset.1)
+    g_orc_cell_trace = 0
+    for code in ["type First { token: i64 }\nimpl Drop for First:\n    move fn drop():\n        unsafe { __with_cell_trace(token) }", "type Second { other: i64 }\nimpl Drop for Second:\n    move fn drop():\n        unsafe { __with_cell_trace(other) }", "let first = First { token: 5 }\nlet second = Second { other: 8 }", "%reset"]:
+        let owners = session_engine_submit(eng, code, true)
+        eng = owners.0
+        if not owners.1.ok:
+            let _d = session_engine_dispose(eng)
+            return (false, f"OWN-006 (-O{opt_level}) independent Drop implementations: {owners.1.error_message}")
+    if g_orc_cell_trace != 85:
+        let _d = session_engine_dispose(eng)
+        return (false, f"OWN-006 (-O{opt_level}) lost a Drop implementation, expected 85, got {g_orc_cell_trace}")
+    // Unit IDs advance across reclamation and may overlap other engines.
+    eng.orc.next_unit_id = SESS_MAX_UNITS * 2 + 3
+    let high = session_engine_submit(eng, "fn read_version() -> i64:\n    81\nassert(read_version() == 81)", true)
+    eng = high.0
+    if not high.1.ok or eng.functions.len() != 1:
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-2 (-O{opt_level}) high unit dispatch failed: {high.1.error_message}")
+    let did_high = eng.functions[0].dispatch_id
+    let uid_high = eng.functions[0].unit_id
+    let outer_pin = session_rt_unit_pin_enter_cb(did_high)
+    let inner_pin = session_rt_unit_pin_enter_cb(did_high)
+    let nested = session_engine_metrics(eng)
+    let while_active = session_engine_reset(eng)
+    eng = while_active.0
+    session_rt_unit_pin_exit_cb(inner_pin)
+    let held = session_rt_frame_active(did_high, uid_high)
+    let other = session_rt_frame_active(did_high + 1, uid_high)
+    session_rt_unit_pin_exit_cb(outer_pin)
+    if uid_high < SESS_MAX_UNITS or not held or other or session_rt_frame_active(did_high, uid_high):
+        let _d = session_engine_dispose(eng)
+        return (false, f"GATE-E-2 (-O{opt_level}) incorrect nested pin lifetime for dispatch {did_high} unit {uid_high}")
+    if not while_active.1.contains("active frame") or nested.pinned_units != 1 or nested.pins.len() != 1 or nested.pins[0].count != 2 or nested.pins[0].unit_id != uid_high:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) active frame count or reset barrier")
+    let register = session_engine_register_callback_pin(eng, "first reader", "read_version")
+    eng = register.0
+    let another = session_engine_register_callback_pin(eng, "second reader", "read_version")
+    eng = another.0
+    let both = session_engine_metrics(eng)
+    let before_reset = eng.revision
+    let denied_reset = session_engine_submit(eng, "%reset", true)
+    eng = denied_reset.0
+    let denied_rebind = session_engine_submit(eng, "fn read_version() -> i64:\n    92", true)
+    eng = denied_rebind.0
+    let unchanged = eng.revision == before_reset
+    let original = session_engine_submit(eng, "assert(read_version() == 81)", true)
+    eng = original.0
+    let released_first = session_engine_release_callback_pin(eng, register.1)
+    eng = released_first.0
+    let remaining = session_engine_metrics(eng)
+    let duplicate = session_engine_release_callback_pin(eng, register.1)
+    eng = duplicate.0
+    let still_held = session_reset_blocker(eng)
+    let last = session_engine_release_callback_pin(eng, another.1)
+    eng = last.0
+    if register.2.len() > 0 or another.2.len() > 0 or both.pinned_units != 1 or both.callback_count != 2 or both.pins.len() != 2 or both.pinned_bytes <= 0 or
+        both.callback_reasons.len() != 2 or not both.callback_reasons.contains("first reader") or not both.callback_reasons.contains("second reader") or
+        remaining.callback_reasons.len() != 1 or remaining.callback_reasons[0] != "second reader" or
+        both.versions.len() != 1 or both.versions[0].unit_id != uid_high or both.versions[0].name != "read_version" or
+        denied_reset.1.ok or denied_rebind.1.ok or not denied_reset.1.error_message.contains("first reader") or not denied_rebind.1.error_message.contains("first reader") or not unchanged or not original.1.ok or
+        released_first.2.len() > 0 or remaining.callback_count != 1 or remaining.pins.len() != 1 or not remaining.pins[0].reason.contains("second reader") or
+        duplicate.2.len() == 0 or not still_held.contains("second reader") or last.2.len() > 0 or session_engine_metrics(eng).pinned_units != 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) callback ownership, rejection atomicity or release order")
+    let cleared = session_engine_submit(eng, "%reset", true)
+    eng = cleared.0
+    if not cleared.1.ok or eng.orc.units.len() != 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-3 (-O{opt_level}) released callback still retains code")
+    let (after_frame, frame_issue) = sess_gate_replaced_frame(eng)
+    eng = after_frame
+    if frame_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-2 (-O{opt_level}) " ++ frame_issue)
+    print(f"PASS GATE-E-2 (-O{opt_level}): nested frames held a retired version through replacement until final exit")
+    // The receiver and assignment target are the actual frame place, even
+    // inside loops and captured helper bodies. Read the writes in later cells.
+    let mutations = [
+        ("let many = List[i64].new()\nfor i in 0..7: many.push(i)\nmany.len()", "7"),
+        ("for j in 7..13:\n    many.push(j)\nassert(many[12] == 12)", ""),
+        ("var total: i64 = 2\nfor value in many: total+=value\ntotal", "80"),
+        ("total*=3\ntotal", "240"),
+        ("fn update_total(n: i64):\n    for j in 0..n: total+=j\nupdate_total(4)\ntotal", "246"),
+        ("type Point { x: i64, y: i64 }\nvar p = Point { x: 1, y: 2 }\np.x += 9\np.x", "10"),
+        ("assert(p.x == 10)\nlet old = p\np.y = 40\nassert(old.y == 2)\np.y", "40"),
+        ("let msg = \"α😀\"\nf\"{msg}: {total}\"", "α😀: 246"),
+    ]
+    for (i, mutation) in mutations.enumerate():
+        let (changed, answer) = session_engine_submit(eng, mutation.0, true)
+        eng = changed
+        if not answer.ok or answer.exec_result != mutation.1:
+            session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) frame mutation {i}, result={answer.exec_result}, expected={mutation.1}: {answer.error_message}")
+    // Preserve parsed item boundaries and checked binding semantics
+    // through publication. A spelling alone never decides a result.
+    let items = [
+        ("fn display(n: i64) -> i64: n + 1\ndisplay(6)", "7"),
+        ("fn defaults(x: i64 = 8, label: str = \"a,b\") -> i64: x + label.len()\ndefaults()", "11"),
+        ("fn\tspaced(x: i64) -> i64: x * 2\nspaced(4)", "8"),
+        ("let\tstore = 50\nstore", "50"),
+        ("store + 1", "51"),
+        ("let root_value = 2\nlet grouped_alias = (&root_value)\n*grouped_alias", "2"),
+        ("let marker = \"x.await\"\nmarker", "x.await"),
+    ]
+    for (source, expected) in items:
+        let parsed = sess_parse_submission(source)
+        let (next, answer) = session_engine_submit(eng, source, true)
+        eng = next
+        if parsed.has_top_await or not answer.ok or answer.exec_result != expected:
+            session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) parsed item {source}: result={answer.exec_result}, expected={expected}: {answer.error_message}")
+    let (after_alias, expired) = session_engine_submit(eng, "*grouped_alias", true)
+    eng = after_alias
+    if expired.ok or not expired.error_message.contains("view 'grouped_alias' ended with cell"):
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-1 (-O{opt_level}) grouped view survived its cell: {expired.error_message}")
+    let (stocked, added) = session_engine_submit(eng, "type Core { n: i64 }\ntype Layer { inner: Core }\ntype Shelf { label: str, row: Layer }\nlet stock = [Shelf { label: \"one\", row: Layer { inner: Core { n: 37 } } }]", true)
+    eng = stocked
+    assert(added.ok, added.error_message)
+    let stock_revision = eng.revision
+    let (blocked, refusal) = session_engine_submit(eng, "type Core { n: i64, label: str }", true)
+    eng = blocked
+    if refusal.ok or refusal.error_kind != SESS_ERR_OWNERSHIP or eng.revision != stock_revision or not refusal.error_message.contains("stock") or not refusal.error_message.contains("Shelf.row -> Layer.inner -> Core"):
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) lost nested blocker: {refusal.error_message}")
+    let definitions = [
+        ("stock[0].row.inner.n", "37"),
+        ("type Parcel[T] { cargo: T, stamp: Core }\nlet parcel = Parcel { cargo: 3, stamp: Core { n: 7 } }", ""),
+        ("parcel.stamp.n", "7"),
+        ("async fn double_parcel(n: i64) -> i64: n * 2", ""),
+        ("let work = double_parcel(21)", ""),
+        ("work.await", "42"),
+        ("type Empty { n: i64 }\nfn literal() -> str: \"Empty\"", ""),
+        ("type Empty { n: i64, word: str }", ""),
+        ("literal()", "Empty"),
+        ("const Epoch = 4\nfn old_epoch() -> i64: Epoch", ""),
+        ("const Epoch = 9", ""),
+        ("old_epoch()", "4"),
+        ("Epoch", "9"),
+        ("type Direct { n: i64 }\nfn read_direct() -> i64: Direct { n: 41 }.n", ""),
+        ("read_direct()", "41"),
+        ("type Direct { n: i64, label: str }", ""),
+    ]
+    for (source, expected) in definitions:
+        let (next, answer) = session_engine_submit(eng, source, true)
+        eng = next
+        if not answer.ok or answer.exec_result != expected:
+            session_engine_dispose(eng)
+            return (false, f"GATE-B-8 (-O{opt_level}) definition {source}: result={answer.exec_result}, expected={expected}: {answer.error_message}")
+    let (guarded, blocked_type) = session_engine_submit(eng, "type Core { text: str }", true)
+    eng = guarded
+    if blocked_type.ok or blocked_type.error_kind != SESS_ERR_OWNERSHIP or not blocked_type.error_message.contains("Parcel.stamp -> Core"):
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) generic field blocker: {blocked_type.error_message}")
+    let (checked, stale) = session_engine_submit(eng, "read_direct()", true)
+    eng = checked
+    if stale.ok or stale.error_kind != SESS_ERR_STALE_VERSION:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-8 (-O{opt_level}) stale projection: {stale.exec_result} {stale.error_kind} {stale.error_message}")
+    print(f"PASS DEF-005/006 (-O{opt_level}): transitive blocker, unchanged revision, old captured constant and stale projection")
+    let patterns = [
+        ("var visits: i64", ""),
+        ("fn once() -> i64:\n    visits += 1\n    5", ""),
+        ("let (left, right) = (once(), 8)\nleft + right", "13"),
+        ("assert(visits == 1)\nright", "8"),
+        ("var (red, blue) = (15, 26)\nred += 3\nblue + red", "44"),
+        ("red", "18"),
+        ("let (left, (_, other)) = (left + 1, (23, \"answer\"))\nleft", "6"),
+        ("other", "answer"),
+        ("let first = 1; let second = 2; second", "2"),
+        ("first + second", "3"),
+        ("var visits: i64\nvisits", "0"),
+    ]
+    for (source, expected) in patterns:
+        let (next, answer) = session_engine_submit(eng, source, true)
+        eng = next
+        if not answer.ok or answer.exec_result != expected:
+            session_engine_dispose(eng)
+            return (false, f"GATE-B-1 (-O{opt_level}) pattern {source}: result={answer.exec_result}, expected={expected}: {answer.error_message}")
+    print(f"PASS OWN-001/002 (-O{opt_level}): pattern and zeroed bindings, one evaluation and cross-cell mutation")
+    let (walked, walk_error) = sess_gate_dispatch_paths(eng)
+    eng = walked
+    if walk_error.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-11 (-O{opt_level}) {walk_error}")
+    print(f"PASS OWN-005/JIT-003 (-O{opt_level}): retained handles, transitive callers and reclamation after final release")
+    let (captured, capture_issue) = sess_gate_frame_captures(eng)
+    eng = captured
+    if capture_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-1/B-2/B-5/B-8 (-O{opt_level}): {capture_issue}")
+    print(f"PASS D52/OWN-004/DEF-005 (-O{opt_level}): imported global, map, pending task, captured record, typed callback, ended views and moved resource")
+    let (specialized, specialization_issue) = sess_gate_specializations(eng)
+    eng = specialized
+    if specialization_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"SES-005 (-O{opt_level}): {specialization_issue}")
+    print(f"PASS SES-005 (-O{opt_level}): distinct nominal versions, generic replacements, retained callers and handles")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)
     (true, f"PASS SessionEngine Gate A/B/E (-O{opt_level}): A1, A2, B1..B12, E1..E3")
 
+// Include rejected, compiled and unwound units. A flat RSS alone cannot
+// detect lost compiler work lists held inside the allocator's mapped pages.
+fn session_engine_allocation_probe():
+    var (eng, problem) = session_engine_create(with_self_exe(), "", 1)
+    assert(problem.len() == 0, problem)
+    for round in 0..2:
+        for item in [("unresolved_name", false), ("let words = [\"one\", \"two\"]", true), ("words.len()", true), ("panic(\"cell\")", false)]:
+            let (next, result) = session_engine_submit(eng, item.0, true)
+            eng = next
+            assert(result.ok == item.1, f"round {round} {item.0}: {result.error_message}")
+    let issue = session_engine_dispose(eng)
+    assert(issue.len() == 0, issue)
+
+// This process models a C owner that has not unregistered its exact-ABI
+// callback. Teardown must preserve both executable memory and its context.
+fn sess_gate_external_callback(exe: &str, level: i32):
+    var (eng, error) = session_engine_create(exe, "", level)
+    assert(error.len() == 0, error)
+    let dir = eng.work_dir ++ ""
+    defer: runtime_remove_tree(dir)
+    let (bound, created) = session_engine_submit(eng, "var offset: i64 = 40\nfn reader(n: i64) -> i64: offset + n", true)
+    eng = bound
+    assert(created.ok, created.error_message)
+    let (pinned, id, issue) = session_engine_register_callback_pin(eng, "foreign reader", "reader")
+    eng = pinned
+    assert(id > 0 and issue.len() == 0, issue)
+    let index = sess_find_active_fn(eng.functions, "reader")
+    let address = eng.functions[index].impl_addr
+    assert(address != 0)
+    let read: extern "C" fn(i64) -> i64 = unsafe *(&address as *const u64 as *const extern "C" fn(i64) -> i64)
+    assert(read(2) == 42)
+    let (next, refused) = session_engine_submit(eng, "fn reader(n: i64) -> i64: 0", true)
+    eng = next
+    assert(not refused.ok and refused.error_message.contains("foreign reader"), refused.error_message)
+    let (changed, updated) = session_engine_submit(eng, "offset += 1", true)
+    eng = changed
+    assert(updated.ok and read(2) == 43)
+    let message = session_engine_dispose(eng)
+    assert(message.contains("foreign reader") and message.contains("kernel process exit required"), message)
+    assert(read(3) == 44)
+    print("PASS JIT-011: callback reached its live context after teardown required process exit")
+
+fn session_engine_check_allocations(self_exe: &str) -> bool:
+    let dir = runtime_temp_dir() ++ f"/with_session_alloc_{runtime_getpid()}_{with_clock_nanos()}"
+    if with_fs_mkdir(dir) != 0:
+        with_eprint("cannot create session allocation probe directory")
+        return false
+    defer: runtime_remove_tree(dir)
+    for level in [1, 2]:
+        let rc = runtime_exec_argv_capture(self_exe ++ f"\0__jupyter-callback-probe\0{level}", dir ++ "/out", dir ++ "/err", 300000)
+        let report = runtime_read_file(dir ++ "/out")
+        if rc != 0 or not report.contains("PASS JIT-011:"):
+            with_eprint(f"FAIL JIT-011 (-O{level}, exit={rc}): " ++ report ++ runtime_read_file(dir ++ "/err"))
+            return false
+        print(f"(-O{level}) " ++ report.trim())
+    // The system allocator recycles uninitialized header words too.
+    // Exercise List copies during lowering in a fresh process, before
+    // the separate debug-allocator leak checks in both lowering modes.
+    let system = runtime_getenv("WITH_ALLOC_SYSTEM")
+    if runtime_setenv("WITH_ALLOC_SYSTEM", "1") != 0:
+        with_eprint("cannot select system allocator for session probe")
+        return false
+    let system_rc = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-alloc-probe", dir ++ "/out", dir ++ "/err", 300000)
+    if runtime_setenv("WITH_ALLOC_SYSTEM", system) != 0:
+        with_eprint("cannot restore allocator choice after session probe")
+        return false
+    if system_rc != 0:
+        with_eprint(f"FAIL system allocator session probe (exit={system_rc}): " ++ runtime_read_file(dir ++ "/err"))
+        return false
+    print("PASS session compilation and disposal with the system allocator")
+    let alloc = runtime_getenv("WITH_DEBUG_ALLOC")
+    let filter = runtime_getenv("WITH_DEBUG_ALLOC_FILTER")
+    let locals = runtime_getenv("WITH_ENABLE_MIR_VALUE_LOCALS")
+    defer: runtime_setenv("WITH_ALLOC_SYSTEM", system)
+    defer: runtime_setenv("WITH_DEBUG_ALLOC", alloc)
+    defer: runtime_setenv("WITH_DEBUG_ALLOC_FILTER", filter)
+    defer: runtime_setenv("WITH_ENABLE_MIR_VALUE_LOCALS", locals)
+    if runtime_setenv("WITH_DEBUG_ALLOC", "1") != 0 or runtime_setenv("WITH_DEBUG_ALLOC_FILTER", "non-root") != 0:
+        with_eprint("cannot enable the debug allocator")
+        return false
+    // System allocations can reuse a former block's address in the
+    // interior of an intern arena. Exercise the ledger on both heaps.
+    for heap in ["default", "system"]:
+        if runtime_setenv("WITH_ALLOC_SYSTEM", if heap == "system": "1" else: "") != 0:
+            with_eprint("cannot select session allocator " ++ heap)
+            return false
+        for mode in ["0", "1"]:
+            if runtime_setenv("WITH_ENABLE_MIR_VALUE_LOCALS", mode) != 0:
+                with_eprint("cannot select MIR value-local mode " ++ mode)
+                return false
+            let rc = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-alloc-probe", dir ++ "/out", dir ++ "/err", 300000)
+            let report = runtime_read_file(dir ++ "/err")
+            if rc != 0 or not report.contains("debug-alloc: leak count=0 allocations=") or report.contains("debug-alloc: LEAK"):
+                with_eprint(f"FAIL session allocation probe (heap={heap}, value locals={mode}, exit={rc}): " ++ report)
+                return false
+            print(f"PASS session disposal (value locals={mode}): zero unrooted allocations on {heap} heap")
+    true
+
+fn sess_gate_retained_outputs(self_exe: &str):
+    // Keep both small and separately mapped outputs alive across more
+    // sessions than there are concurrent allocator account groups.
+    var saved = List[str].new()
+    var large = "0123456789"
+    for _ in 0..10: large = large ++ large
+    let expanded = "print(\"" ++ large ++ "\")"
+    for i in 0..7:
+        var (eng, error) = session_engine_create(self_exe, "", 1)
+        assert(error.len() == 0, error)
+        let index = eng.meter
+        if i == 6:
+            for (n, message) in saved.enumerate():
+                assert(message == (if n % 2 == 0: "table\n" else: large ++ "\n"))
+            let before = g_session_compiler_size[index]
+            saved = []
+            assert(before == g_session_compiler_size[index], "late output drop changed a successor's balance")
+        let (next, response) = session_engine_submit(eng, if i % 2 == 0: "print(\"table\")" else: expanded, true)
+        eng = next
+        assert(response.ok, response.error_message)
+        saved.push(response.output)
+        let closed = session_engine_dispose(eng)
+        assert(closed.len() == 0, closed)
+        assert(g_session_meter_owner[index] == 0 and g_session_compiler_size[index] == 0)
+        assert(g_session_runtime_size[index] == 0 and g_session_heap_size[index] == 0)
+    print("PASS RUN-010: saved results survive seven sessions and late frees leave the next balance intact")
+
 fn session_engine_gate_cli_main() -> bool:
     let self_exe = with_self_exe()
+    sess_gate_engine_closure()
+    if not session_engine_check_allocations(self_exe): return false
+    sess_gate_retained_outputs(self_exe)
     let r1 = session_engine_gate_run_for_opt(self_exe, 1)
     if not r1.0:
         with_eprint("FAIL " ++ r1.1)

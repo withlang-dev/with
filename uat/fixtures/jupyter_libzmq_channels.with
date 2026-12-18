@@ -1,0 +1,156 @@
+// GATE-C-1. An independent libzmq peer speaks Jupyter on all five sockets.
+use contracts.zeromq
+use std.crypto.hmac.hmac_sha256_frames_hex
+use std.fs
+use std.json
+use std.net
+use std.process
+use std.thread
+
+let key = "channel-test"
+let route = "notebook-client"
+let dealer: i32 = 5
+let subscriber: i32 = 2
+let requester: i32 = 3
+
+fn bytes(text: &str) -> List[u8]:
+    let result = List[u8].new()
+    for b in text.bytes(): result.push(b)
+    result
+
+fn option(sock: &ZmqHandle, id: i32, value: i32):
+    let data = [(value & 255) as u8, ((value >> 8) & 255) as u8, ((value >> 16) & 255) as u8, ((value >> 24) & 255) as u8]
+    assert(sock.zmq_setsockopt(id, data) == 0)
+
+fn connect(ctx: &ZmqHandle, kind: i32, port: i32, identity: &str = "") -> ZmqHandle:
+    let Some(sock) = ctx.zmq_socket(kind) else: panic("cannot open socket")
+    option(sock, 17, 0)       // ZMQ_LINGER
+    option(sock, 27, 15000)   // ZMQ_RCVTIMEO
+    option(sock, 28, 15000)   // ZMQ_SNDTIMEO
+    if identity.len() > 0: assert(sock.zmq_setsockopt(5, identity.as_bytes()) == 0)
+    if kind == subscriber: assert(sock.zmq_setsockopt(6, "kernel.".as_bytes()) == 0)
+    assert(sock.zmq_connect(f"tcp://127.0.0.1:{port}") == 0)
+    sock
+
+fn frame(sock: &ZmqHandle, data: &str, more: bool):
+    assert(sock.zmq_send(data.as_bytes(), if more: 2 else: 0) == data.len())
+
+fn read_frame(sock: &ZmqHandle) -> str:
+    var buf: [16384]u8 = [0; 16384]
+    let count = sock.zmq_recv(buf, 0)
+    assert(count >= 0 and count <= buf.len(), f"frame length {count}")
+    str.from_utf8(buf[0..count]).unwrap()
+
+fn signature(header: &str, parent: &str, metadata: &str, content: &str) -> str:
+    hmac_sha256_frames_hex(key.as_bytes(), [bytes(header), bytes(parent), bytes(metadata), bytes(content)])
+
+fn send(sock: &ZmqHandle, id: &str, kind: &str, body: &str, parent: &str = "{}"):
+    let header = f"{{\"msg_id\":\"{id}\",\"session\":\"lab\",\"username\":\"user\",\"date\":\"2026-12-16T12:00:00Z\",\"msg_type\":\"{kind}\",\"version\":\"5.5\"}}"
+    let meta = "{ \"number\" : 9007199254740993 }"
+    frame(sock, "<IDS|MSG>", true)
+    frame(sock, signature(header, parent, meta, body), true)
+    frame(sock, header, true)
+    frame(sock, parent, true)
+    frame(sock, meta, true)
+    frame(sock, body, false)
+
+type Reply { header: str, kind: str, parent: str, body: str }
+
+fn field(doc: &str, name: &str) -> str:
+    let parsed = JsonDocument.parse(doc).unwrap()
+    parsed.root().field(name).unwrap().as_str().unwrap().to_owned()
+
+fn receive(sock: &ZmqHandle) -> Reply:
+    assert(read_frame(sock) == "<IDS|MSG>")
+    let signed = read_frame(sock)
+    let header = read_frame(sock)
+    let parent = read_frame(sock)
+    let metadata = read_frame(sock)
+    let body = read_frame(sock)
+    assert(signed == signature(header, parent, metadata, body))
+    let kind = field(header, "msg_type")
+    Reply { header, kind, parent: field(parent, "msg_id"), body }
+
+fn expect(sock: &ZmqHandle, kind: &str, id: &str) -> Reply:
+    let msg = receive(sock)
+    assert(msg.kind == kind and msg.parent == id, f"{msg.kind} for {msg.parent}")
+    msg
+
+fn kernel() -> i32:
+    let spec = JsonDocument.parse(fs.read_file("kprefix/share/jupyter/kernels/with/kernel.json").unwrap()).unwrap()
+    let exe = spec.root().field("argv").unwrap().at(0).unwrap().as_str().unwrap()
+    process.run_to_files([exe.to_owned(), "kernel", "-f", "channels.json"], "kernel.out", "kernel.err", 60000).code
+
+fn ports() -> List[i32]:
+    let sockets = List[i32].new()
+    let result = List[i32].new()
+    for _ in 0..5:
+        let fd = tcp_listen_loopback(0)
+        assert(fd >= 0)
+        sockets.push(fd)
+        let port = sock_port(fd)
+        assert(port > 0 and not result.contains(port))
+        result.push(port)
+    for fd in sockets: assert(socket_close(fd) == 0)
+    result
+
+fn ping(hb: &ZmqHandle):
+    frame(hb, "alive", false)
+    assert(read_frame(hb) == "alive")
+
+fn main:
+    let p = ports()
+    let cfg = f"{{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":{p[0]},\"iopub_port\":{p[1]},\"stdin_port\":{p[2]},\"control_port\":{p[3]},\"hb_port\":{p[4]},\"signature_scheme\":\"hmac-sha256\",\"key\":\"{key}\"}}"
+    fs.write_file("channels.json", cfg).unwrap()
+    fs.chmod("channels.json", 0o600).unwrap()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let input = connect(ctx, dealer, p[2], route)
+    let output = connect(ctx, subscriber, p[1])
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    send(shell, "ready", "kernel_info_request", "{}")
+    let ready = expect(shell, "kernel_info_reply", "ready")
+    assert(field(ready.body, "protocol_version") == "5.5")
+    let code = "{\"code\":\"use std.io\\nlet answer = io.read_line().unwrap()\\nprint(answer)\",\"allow_stdin\":true}"
+    send(shell, "read", "execute_request", code)
+    let prompt = expect(input, "input_request", "read")
+    assert(field(prompt.body, "prompt") == "")
+    ping(hb)
+    send(control, "during", "kernel_info_request", "{}")
+    let info = expect(control, "kernel_info_reply", "during")
+    assert(field(info.header, "session") == field(ready.header, "session"))
+    send(input, "value", "input_reply", "{\"value\":\"five-channel ✓\"}", prompt.header)
+    assert(field(expect(shell, "execute_reply", "read").body, "status") == "ok")
+    var busy = false
+    var idle = false
+    var text = ""
+    for _ in 0..32:
+        let topic = read_frame(output)
+        assert(topic.starts_with("kernel."), topic)
+        let msg = receive(output)
+        if msg.parent != "read": continue
+        if msg.kind == "status":
+            let state = field(msg.body, "execution_state")
+            if state == "busy": busy = true
+            if state == "idle":
+                idle = true
+                break
+        if msg.kind == "stream":
+            assert(busy and field(msg.body, "name") == "stdout")
+            text ++= field(msg.body, "text")
+    assert(busy and idle and text == "five-channel ✓\n", text)
+    assert(output.zmq_setsockopt(7, "kernel.".as_bytes()) == 0)
+    drop(input)
+    drop(shell)
+    let other = connect(ctx, dealer, p[0], "reconnected")
+    send(other, "after", "execute_request", "{\"code\":\"assert(answer == \\\"five-channel ✓\\\")\"}")
+    let reply = expect(other, "execute_reply", "after")
+    assert(field(reply.body, "status") == "ok", reply.body)
+    send(control, "shutdown", "shutdown_request", "{\"restart\":false}")
+    let stopped = expect(control, "shutdown_reply", "shutdown")
+    assert(field(stopped.body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    print("Verified signed replies, live input, output, control, heartbeat and reconnect through libzmq")

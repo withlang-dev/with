@@ -11,11 +11,120 @@ use compiler.JupyterSemantic.*
 use compiler.JupyterDebugger.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
+use std.fs.list_dir_bytes
 use compiler.Runtime
+use compiler.LlvmBridge.wl_search_symbol
+use compiler.OrcSession.ORC_DEFAULT_JIT_BYTES_LIMIT
+use TargetSpec.target_spec_os
+use rt.compat_runtime
 use rt.rt_core
 use rt.platform
 
+// Count the process resources themselves, including handles outside the JIT.
+// Directory enumeration includes the directory FD in both samples.
+fn jup_soak_descriptors() -> i64:
+    if target_spec_os() == "Windows":
+        let addr = wl_search_symbol("GetProcessHandleCount")
+        if addr == 0: return -1
+        var count: u32 = 0
+        unsafe:
+            let query: extern "C" fn(i64, *mut u32) -> i32 = *(&addr as *const u64 as *const extern "C" fn(i64, *mut u32) -> i32)
+            if query(-1, &raw mut count) == 0: return -1
+        return count as i64
+    let entries = with_fs_list_dir(if target_spec_os() == "Macos": "/dev/fd" else: "/proc/self/fd")
+    if entries.len() == 0: return -1
+    var count: i64 = 0
+    for entry in entries.split("\n"):
+        if entry.len() > 0: count += 1
+    count
+
+const JUP_SOAK_ROUNDS: i64 = 2000
+
+// The hang guard applies between successful, measured windows. Neither
+// compiler output nor a failed round advances the deadline.
+fn jupyter_watch_gate_f(guard_ms: i32) -> i32:
+    let dir = runtime_temp_dir() ++ f"/with_watch_f_{runtime_getpid()}_{with_clock_nanos()}"
+    if with_fs_mkdir(dir) != 0:
+        with_eprint("GATE-F: cannot create private capture directory")
+        return 1
+    defer: runtime_remove_tree(dir)
+    let progress = dir ++ "/progress"
+    let out = dir ++ "/out"
+    let err = dir ++ "/err"
+    let old = runtime_getenv("WITH_JUPYTER_SOAK_PROGRESS")
+    if runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", progress) != 0: return 1
+    let child = with_exec_argv_capture_spawn(with_self_exe() ++ "\0__jupyter-gate-f", out, err)
+    runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", old)
+    if child <= 0:
+        with_eprint("GATE-F: could not start soak")
+        return 1
+    var last = with_clock_nanos()
+    var observed: i64 = 0
+    while true:
+        let rc = with_exec_try_wait(child)
+        let completed: i64 = runtime_read_file(progress).trim().parse() ?? 0
+        if completed > observed and completed <= JUP_SOAK_ROUNDS and completed % 50 == 0:
+            observed = completed
+            last = with_clock_nanos()
+        if rc != -2:
+            with_write(runtime_read_file(out))
+            with_ewrite(runtime_read_file(err))
+            if rc != 0: return rc
+            if observed == JUP_SOAK_ROUNDS: return 0
+            with_eprint(f"GATE-F: incomplete soak at round {observed}")
+            return 1
+        if with_clock_nanos() - last >= guard_ms as i64 * 1000000:
+            let _reaped = with_exec_wait(child, 1)
+            with_ewrite(runtime_read_file(err))
+            with_eprint(f"GATE-F: no verified progress beyond round {observed} in {guard_ms} ms")
+            return 124
+        with_usleep(100000)
+    1
+
+// Reserve Control, so Shell, IOPub and stdin bind before startup fails.
+// A failed constructor must not open another session for its error result.
+fn jup_gate_partial_bind(exe: &str) -> bool:
+    let limits = jzmtp_default_limits()
+    var (occupied, error) = JZmtpRouter.bind(0, limits)
+    if error.len() > 0: return false
+    let config = JupyterConnectionConfig {
+        transport: "tcp", ip: "127.0.0.1", shell_port: 0, iopub_port: 0,
+        stdin_port: 0, control_port: occupied.port, hb_port: 0,
+        signature_scheme: "hmac-sha256", key: "test", empty_key_warning: false,
+    }
+    let before = jup_soak_descriptors()
+    var (ok, failed, issue) = jupyter_kernel_start(config, exe, "", 1, limits)
+    let after = jup_soak_descriptors()
+    occupied.close()
+    if ok:
+        let _closed = jupyter_kernel_close(failed)
+        return false
+    if not issue.contains("bind ROUTER") or before < 0 or after != before: return false
+    if failed.engine.state != SESSION_STATE_CLOSED or failed.engine.orc.lljit != 0 or failed.engine.work_dir.len() != 0 or failed.dbg.mirror_dir.len() != 0: return false
+    if failed.running or failed.shell.listen_fd >= 0 or failed.iopub.listen_fd >= 0 or failed.stdin.listen_fd >= 0 or failed.control.listen_fd >= 0 or failed.hb.listen_fd >= 0: return false
+    var (started, recovered, problem) = jupyter_kernel_start(config, exe, "", 1, limits)
+    if not started or problem.len() > 0: return false
+    let work = recovered.engine.work_dir ++ ""
+    let mirrors = recovered.dbg.mirror_dir ++ ""
+    let closed = jupyter_kernel_close(recovered)
+    closed.len() == 0 and runtime_is_dir(work) == 0 and runtime_is_dir(mirrors) == 0
+
 fn jupyter_gate_f_cli_main() -> bool:
+    for windows in [false, true]:
+        for mode in [-1, 0o040700, 0o120777, 0o010600]:
+            if jup_connection_file_issue(mode, windows) == "":
+                with_eprint("FAIL GATE-F-1: invalid connection file kind")
+                return false
+        for mode in [0o100600, 0o100400, 0o100644]:
+            if jup_connection_file_issue(mode, windows) != "":
+                with_eprint("FAIL GATE-F-1: readable regular connection file rejected")
+                return false
+        for mode in [0o100000, 0o100620, 0o100602, 0o100666]:
+            if (jup_connection_file_issue(mode, windows) == "") != windows:
+                with_eprint("FAIL GATE-F-1: inconsistent connection file permissions")
+                return false
+    let progress = runtime_getenv("WITH_JUPYTER_SOAK_PROGRESS")
+    runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", "")
     let self_exe = with_self_exe()
     let scratch = runtime_temp_dir().replace("\\", "/") ++ f"/with_gate_f_{runtime_getpid()}"
     let _mk = runtime_mkdir_p(scratch)
@@ -29,6 +138,12 @@ fn jupyter_gate_f_cli_main() -> bool:
     // Usage errors MUST exit 2 (OPS-001)
     if jup_cli_cmd_install(["--prefix", prefix_dir, "--sys-prefix"]) != 2:
         with_eprint("FAIL GATE-F-1: --prefix + --sys-prefix did not exit 2")
+        return false
+    if jup_cli_cmd_install(["--check", "--check", "--prefix", prefix_dir]) != 2 or jup_cli_cmd_install(["--check", "--sys-prefix", "--sys-prefix"]) != 2 or jup_cli_cmd_install(["--check", "--prefix", prefix_dir, "--prefix", prefix_dir]) != 2 or jup_cli_cmd_install(["--check", "--prefix", ""]) != 2:
+        with_eprint("FAIL GATE-F-1: repeated or empty installation options did not exit 2")
+        return false
+    if jup_cli_cmd_serve(["-f", sibling_json, "--connection-file", sibling_json]) != 2 or jup_cli_cmd_serve(["-f", "--limit", "tasks=1"]) != 2:
+        with_eprint("FAIL GATE-F-1: repeated or missing launch path did not exit 2")
         return false
     if jup_cli_cmd_serve(["--limit", "tasks=10", "--limit", "tasks=20", "-f", scratch ++ "/nope.json"]) != 2:
         with_eprint("FAIL GATE-F-1: duplicate --limit did not exit 2")
@@ -61,8 +176,46 @@ fn jupyter_gate_f_cli_main() -> bool:
     if jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 0:
         with_eprint("FAIL GATE-F-1: `with kernel install --check --prefix` failed")
         return false
+    let spec = installed_dir ++ "/kernel.json"
+    if runtime_read_file(spec) != kjson_text: return false
+    let noise = "{\"language\":\"with\",\"display_name\":\"With\",\"interrupt_mode\":\"message\",\"metadata\":{\"noise\":[\"kernel\",\"{connection_file}\"]},"
+    let exe = jup_json_quote(self_exe.replace("\\", "/"))
+    let valid = "[" ++ exe ++ ",\"kernel\",\"-f\",\"{connection_file}\"]"
+    for argv in ["[]", "{}", "[0]", "[\"with\",\"kernel\",\"-f\",\"{connection_file}\"]", "[" ++ jup_json_quote(sibling_json) ++ ",\"kernel\",\"-f\",\"{connection_file}\"]", "[" ++ exe ++ ",\"kernel\",\"-f\",\"wrong\"]", "[" ++ exe ++ ",\"kernel\",\"-f\",\"{connection_file}\",\"-f\",\"other\"]", valid ++ ",\"argv\":[]"]:
+        let bad = noise ++ "\"argv\":" ++ argv ++ "}"
+        if runtime_write_file(spec, bad) != 0: return false
+        if jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 1 or runtime_read_file(spec) != bad:
+            with_eprint("FAIL GATE-F-1: --check accepted or rewrote invalid argv " ++ argv)
+            return false
+    let limited = noise ++ "\"argv\":[" ++ exe ++ ",\"kernel\",\"-f\",\"{connection_file}\",\"--limit\",\"tasks=10\"]}"
+    if runtime_write_file(spec, limited) != 0 or jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 0 or runtime_read_file(spec) != limited: return false
+    if runtime_write_file(spec, kjson_text) != 0: return false
 
     // `with kernel status` runs live authenticated localhost handshake probe and exits 0
+    // A handshake can succeed even when the first actual cell cannot
+    // materialize. Put a regular file in the work directory's path.
+    let temp_name = if runtime_sysinfo_os() == "Windows": "TMP" else: "TMPDIR"
+    let previous_temp = runtime_getenv(temp_name) ++ ""
+    if runtime_setenv(temp_name, sibling_json) != 0: return false
+    let failed_status = jup_cli_cmd_status([])
+    let probe_succeeded = jup_cli_kernel_probe()
+    let output = scratch ++ "/bad-probe.out"
+    let diagnostic = scratch ++ "/bad-probe.err"
+    let probe_exit = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-kernel-probe", output, diagnostic, 120000)
+    if runtime_setenv(temp_name, previous_temp) != 0: return false
+    if failed_status != 1 or probe_succeeded or runtime_read_file(sibling_json) != "{\"display_name\":\"Other\",\"language\":\"other\"}\n":
+        with_eprint("FAIL GATE-F-1: status accepted an unusable work directory or modified the blocking file")
+        return false
+    let report = runtime_read_file(output)
+    let failure = runtime_read_file(diagnostic)
+    if probe_exit != 1 or not report.contains("kernel_probe_pid: ") or report.contains(f"kernel_probe_pid: {runtime_getpid()}\n") or not failure.contains("cannot create session work directory"):
+        with_eprint(f"FAIL GATE-F-1: expected a separate failed kernel (exit {probe_exit}): " ++ report ++ failure)
+        return false
+
+    // Recovery requires a fresh handshake, compilation and unwind.
+    if not jup_gate_partial_bind(self_exe):
+        with_eprint("FAIL GATE-F-1: partial listener startup leaked resources or prevented recovery")
+        return false
     if jup_cli_cmd_status([]) != 0:
         with_eprint("FAIL GATE-F-1: `with kernel status` probe failed")
         return false
@@ -76,40 +229,60 @@ fn jupyter_gate_f_cli_main() -> bool:
     var eng = eng0
     var dbg = jupyter_dbg_new(eng.session_id, 16)
 
-    // Seed base local & function
-    let (eng_s, res_s) = session_engine_submit(eng, "var soak_n: i64 = 0\nfn soak_step(v: i64) -> i64:\n    v + 1", true)
+    // Seed base local, function, and async task helper
+    let (eng_s, res_s) = session_engine_submit(eng, "var soak_n: i64 = 0\nfn soak_step(v: i64) -> i64:\n    v + 1\nasync fn soak_async(v: i64) -> i64:\n    v + 1", true)
     eng = eng_s
     if not res_s.ok:
         let _d = session_engine_dispose(eng)
         with_eprint("FAIL GATE-F-3: soak seed failed: " ++ res_s.error_message)
         return false
 
-    // Multi-round soak (15 rounds = 60 cells): same-ABI redefinitions + updates + compile errors + runtime panics
+    // 10,001 submissions including the seed. Each round exercises all five
+    // paths so a task leak cannot hide behind occasional async execution.
+    let soak_rounds = JUP_SOAK_ROUNDS
+    let start_handles = jup_soak_descriptors()
+    let start_rss = with_self_maxrss()
+    var peak_handles = start_handles
+    var peak_rss = start_rss
+    var peak_compile_ms: i64 = 0
+    var window_compile_ms: i64 = 0
+    var first_window_ms: i64 = 0
+    var first_live_bytes: i64 = 0
+    let soak_expected: i64 = (soak_rounds * (soak_rounds + 1)) / 2
     let soak_t0 = with_clock_nanos()
     var round: i64 = 1
-    while round <= 15:
+    var total_subs: i64 = 1
+    var peak_files: isize = 0
+    var async_runs: i64 = 0
+    while round <= soak_rounds:
         // 1. Same-ABI function redefinition (superseded unpinned unit must be reclaimed)
         let (e1, r1) = session_engine_submit(eng, f"fn soak_step(v: i64) -> i64:\n    v + {round}", true)
+        let compile_ms = (e1.orc.attempt.compile_ns + e1.orc.attempt.materialize_ns) / 1000000
+        if compile_ms > peak_compile_ms: peak_compile_ms = compile_ms
+        window_compile_ms += compile_ms
         eng = e1
+        total_subs = total_subs + 1
         if not r1.ok:
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} redef failed: " ++ r1.error_message)
             return false
-        var (dbg1, mp) = jupyter_dbg_register_submission(dbg, r1.submission_id, r1.exec_count, 0, eng.revision, f"redef {round}")
-        let (dbg2, _) = jupyter_dbg_record_event(dbg1, r1.submission_id, 0, eng.revision, mp, 1, f"redef {round}", 0, "", jupyter_dbg_snapshot_slots(eng))
-        dbg = dbg2
+        let mp = jupyter_dbg_register_submission(dbg, r1.submission_id, r1.exec_count, 0, eng.revision, f"redef {round}")
+        jupyter_dbg_record_event(dbg, r1.submission_id, 0, eng.revision, mp, 1, f"redef {round}", 0, "", jupyter_dbg_snapshot_slots(eng))
 
         // 2. Compile error (must publish nothing and leave soak_n untouched)
+        let before_error = eng.revision
         let (e2, r2) = session_engine_submit(eng, "var bad_syntax = (", false)
         eng = e2
-        if r2.ok:
+        total_subs = total_subs + 1
+        if r2.ok or eng.revision != before_error or r2.error_kind != SESS_ERR_COMPILE:
+            with_eprint(f"FAIL GATE-F-3: soak round {round} expected CompileError with unchanged revision, got {r2.error_kind} at revision {eng.revision}")
             let _d = session_engine_dispose(eng)
-            with_eprint(f"FAIL GATE-F-3: soak round {round} compile error unexpectedly succeeded")
             return false
 
         // 3. Runtime panic (must unwind cleanly without poisoning session)
         let (e3, r3) = session_engine_submit(eng, "panic(\"soak recoverable\")", false)
         eng = e3
+        total_subs = total_subs + 1
         if r3.ok or r3.error_kind != "RuntimePanic":
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} panic did not unwind cleanly")
@@ -118,20 +291,85 @@ fn jupyter_gate_f_cli_main() -> bool:
         // 4. Normal state mutation after compile error + panic
         let (e4, r4) = session_engine_submit(eng, "soak_n = soak_step(soak_n)", true)
         eng = e4
+        total_subs = total_subs + 1
         if not r4.ok:
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} mutation failed: " ++ r4.error_message)
             return false
-        let (dbg3, _) = jupyter_dbg_record_event(dbg, r4.submission_id, 0, eng.revision, mp, 1, "soak_n = soak_step(soak_n)", 0, "", jupyter_dbg_snapshot_slots(eng))
-        dbg = dbg3
+        jupyter_dbg_record_event(dbg, r4.submission_id, 0, eng.revision, mp, 1, "soak_n = soak_step(soak_n)", 0, "", jupyter_dbg_snapshot_slots(eng))
+
+        // 5. The task result also observes the mutation and redefinition.
+        let (e5, r5) = session_engine_submit(eng, "soak_async(soak_n).await", true)
+        eng = e5
+        total_subs += 1
+        async_runs += 1
+        let exp_a = ((round * (round + 1)) / 2) + 1
+        if not r5.ok or r5.exec_result != f"{exp_a}":
+            let _d = session_engine_dispose(eng)
+            with_eprint(f"FAIL GATE-F-3: soak round {round} async task failed (ok={r5.ok}, res={r5.exec_result}, want={exp_a}, err={r5.error_message})")
+            return false
+        // The seed still owns soak_async, and the newest redefinition owns
+        // soak_step. The other submissions publish no escaping code or data.
+        // Check each quiescent point, including before the first long window.
+        let after = session_engine_metrics(eng)
+        if round == 1: first_live_bytes = after.live_bytes
+        if after.live_units != 2 or after.retired_units != 0 or after.pinned_units != 0 or after.live_bytes <= 0 or after.live_bytes > first_live_bytes + 65536:
+            with_eprint(f"FAIL GATE-F-3 round={round} live_units={after.live_units} live_bytes={after.live_bytes}/{first_live_bytes} retired={after.retired_units} pinned={after.pinned_units} reclaimed={after.reclaimed_units}")
+            let _d = session_engine_dispose(eng)
+            return false
+        if round % 50 == 0:
+            let root_files = match list_dir_bytes(eng.work_dir):
+                Ok(names) => names.len()
+                Err(_) => -1
+            let products = match list_dir_bytes(session_product_dir(eng)):
+                Ok(names) => names.len()
+                Err(_) => -1
+            let files = root_files + products
+            if files > peak_files: peak_files = files
+            // One seed helper and its original unit plus the current
+            // redefinition. Neither failed cells nor old definitions
+            // should consume growing catalog or temporary storage.
+            if root_files < 0 or products <= 0 or files > 32 or eng.functions.len() > 3 or eng.slots.len() != 1 or
+                eng.submissions.len() > eng.submission_limit or eng.submission_bytes > eng.submission_bytes_limit or
+                eng.submissions.len() == 0 or eng.submissions[eng.submissions.len() - 1].submission_id != total_subs:
+                with_eprint(f"FAIL GATE-F-3 round={round} files={root_files}+{products} functions={eng.functions.len()} slots={eng.slots.len()} ledger={eng.submissions.len()} bytes={eng.submission_bytes}")
+                session_engine_dispose(eng)
+                return false
+            let handles = jup_soak_descriptors()
+            let rss = with_self_maxrss()
+            let sample = session_engine_metrics(eng)
+            if handles > peak_handles: peak_handles = handles
+            if rss > peak_rss: peak_rss = rss
+            if round == 50: first_window_ms = window_compile_ms
+            // Compare equal windows of the same redefinition workload. Allow
+            // 50 ms jitter per compile and a fourfold change under load.
+            let slow = window_compile_ms > first_window_ms * 4 + 2500 or peak_compile_ms > 30000
+            let leaked = handles < 0 or start_handles < 0 or handles > start_handles + 16 or rss <= 0 or start_rss <= 0 or rss > start_rss + 1073741824
+            let retained = sample.live_bytes + sample.retired_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT or sample.pinned_units > 16 or sample.reclaimed_units < round
+            if slow or leaked or retained:
+                with_eprint(f"FAIL GATE-F-3 round={round} descriptors={handles}/{start_handles} rss={rss}/{start_rss} compile_ms={window_compile_ms}/{first_window_ms} peak_ms={peak_compile_ms} live={sample.live_bytes} retired={sample.retired_bytes} pinned={sample.pinned_units} reclaimed={sample.reclaimed_units}")
+                let _d = session_engine_dispose(eng)
+                return false
+            if progress.len() > 0 and runtime_write_file(progress, f"{round}") != 0:
+                with_eprint(f"GATE-F: could not record verified progress through {round}")
+                let _d = session_engine_dispose(eng)
+                return false
+            window_compile_ms = 0
         round = round + 1
 
     let soak_ms = (with_clock_nanos() - soak_t0) / 1000000
-    // Verify soak_n == 1+2+...+15 == 120, recording events bounded <= 16, and ORC metrics bounded
+    print(f"soak peak descriptors={peak_handles} rss={peak_rss} redefinition_compile_ms={peak_compile_ms}")
+    print(f"soak peak files={peak_files} functions={eng.functions.len()} slots={eng.slots.len()} ledger={eng.submissions.len()} bytes={eng.submission_bytes}")
     let (ok_insp, plain_soak, _) = jupyter_inspect(eng, "soak_n", 3, 0)
-    if not ok_insp or not plain_soak.contains("soak_n: i64 = 120"):
+    if not ok_insp or not plain_soak.contains(f"soak_n: i64 = {soak_expected}"):
         let _d = session_engine_dispose(eng)
-        with_eprint("FAIL GATE-F-3: soak_n final value mismatch (expected 120): " ++ plain_soak)
+        with_eprint(f"FAIL GATE-F-3: soak_n final value mismatch (expected {soak_expected}): " ++ plain_soak)
+        return false
+    let mirrors = list_dir_bytes(dbg.mirror_dir).unwrap().len()
+    if mirrors > 16 or dbg.sources.len() > 16 or dbg.recording_bytes > dbg.max_recording_bytes:
+        with_eprint(f"FAIL GATE-F-3: {mirrors} mirrors, {dbg.sources.len()} sources, {dbg.recording_bytes} bytes")
+        jupyter_dbg_close(dbg)
+        session_engine_dispose(eng)
         return false
     if dbg.events.len() > 16:
         let _d = session_engine_dispose(eng)
@@ -142,18 +380,25 @@ fn jupyter_gate_f_cli_main() -> bool:
         let _d = session_engine_dispose(eng)
         with_eprint(f"FAIL GATE-F-3: pinned units grew unbounded: {metrics.pinned_units}")
         return false
-    let _soak_ms_check = soak_ms
+    if metrics.live_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT:
+        let _d = session_engine_dispose(eng)
+        with_eprint(f"FAIL GATE-F-3: live JIT bytes exceeded ceiling: {metrics.live_bytes}")
+        return false
 
     // ── 3. GATE-F-4: Clean shutdown releases mirrors, handles, and JIT units ─
     let dbg_mirror = with_str_clone_ref(dbg.mirror_dir)
     jupyter_dbg_close(dbg)
     let work_dir = with_str_clone_ref(eng.work_dir)
-    let _disp = session_engine_dispose(eng)
+    let dispose_error = session_engine_dispose(eng)
+    if dispose_error.len() != 0:
+        with_eprint("FAIL GATE-F-4: " ++ dispose_error)
+        return false
     if runtime_is_dir(dbg_mirror) != 0 or runtime_is_dir(work_dir) != 0:
         with_eprint("FAIL GATE-F-4: shutdown left debug mirror or session work_dir behind")
         return false
 
-    // ── 4. GATE-C-6: Two-kernel isolation & crash/replace independence ───────
+    // Also check closing one in-process engine leaves its sibling intact.
+    // The process isolation contract is exercised by __jupyter-gate-c6.
     let cfg1 = JupyterConnectionConfig {
         ip: "127.0.0.1", transport: "tcp", signature_scheme: "hmac-sha256",
         key: "iso-key-111111111111111111111111", empty_key_warning: false,
@@ -167,7 +412,7 @@ fn jupyter_gate_f_cli_main() -> bool:
     let (k1_ok, k1_0, k1_err) = jupyter_kernel_start(cfg1, self_exe, "", 1, jzmtp_default_limits())
     let (k2_ok, k2_0, k2_err) = jupyter_kernel_start(cfg2, self_exe, "", 1, jzmtp_default_limits())
     if not k1_ok or not k2_ok:
-        with_eprint("FAIL GATE-C-6: two-kernel start failed: " ++ k1_err ++ " " ++ k2_err)
+        with_eprint("FAIL GATE-F-4: two-kernel start failed: " ++ k1_err ++ " " ++ k2_err)
         return false
     var k1 = k1_0
     var k2 = k2_0
@@ -175,15 +420,354 @@ fn jupyter_gate_f_cli_main() -> bool:
     k1.engine = e1a
     let (e2a, r2a) = session_engine_submit(k2.engine, "var iso_v: i64 = 22", true)
     k2.engine = e2a
+    let idle = session_engine_metrics(k2.engine)
+    let (a1, first) = session_engine_submit(k1.engine, "let saved = [1, 2, 3]", true)
+    k1.engine = a1
+    let unchanged = session_engine_metrics(k2.engine)
+    let (b1, second) = session_engine_submit(k2.engine, "let saved = [4, 5, 6]", true)
+    k2.engine = b1
+    let stored = session_engine_metrics(k2.engine)
     // Destroy kernel 1 and verify kernel 2 remains unaffected and evaluates iso_v + 1 == 23
     let _d1 = jupyter_kernel_close(k1)
+    let alone = session_engine_metrics(k2.engine)
+    let (b2, added) = session_engine_submit(k2.engine, "let more = [7, 8, 9]\nsaved[0] + more[0]", true)
+    k2.engine = b2
+    let grown = session_engine_metrics(k2.engine)
     let (e2b, r2b) = session_engine_submit(k2.engine, "iso_v + 1", true)
     k2.engine = e2b
     let _d2 = jupyter_kernel_close(k2)
+    if _d1.len() > 0 or _d2.len() > 0 or not first.ok or not second.ok or not added.ok or added.exec_result != "11" or
+        idle.heap_bytes != unchanged.heap_bytes or idle.frame_bytes != unchanged.frame_bytes or
+        stored.heap_bytes <= idle.heap_bytes or stored.frame_bytes <= idle.frame_bytes or
+        alone.heap_bytes != stored.heap_bytes or grown.heap_bytes <= alone.heap_bytes or grown.frame_bytes <= alone.frame_bytes:
+        with_eprint(f"FAIL GATE-F-4: heap {idle.heap_bytes}/{unchanged.heap_bytes}/{stored.heap_bytes}/{alone.heap_bytes}/{grown.heap_bytes}, frame {idle.frame_bytes}/{stored.frame_bytes}/{grown.frame_bytes}: {_d1}{_d2} {first.error_message} {second.error_message} {added.error_message}")
+        return false
     if not r1a.ok or not r2a.ok or not r2b.ok or r2b.exec_result != "23":
-        with_eprint(f"FAIL GATE-C-6: two-kernel isolation failed (res={r2b.exec_result})")
+        with_eprint(f"FAIL GATE-F-4: sibling state lost (res={r2b.exec_result})")
         return false
 
     let _rm = runtime_remove_tree(scratch)
-    print(f"PASS GATE-F-3, GATE-F-4 & GATE-C-6: hermetic soak (soak_n=36, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}), two-kernel isolation, and clean shutdown verified")
+    print(f"PASS GATE-F-3, GATE-F-4: hermetic soak (submissions={total_subs}, async_runs={async_runs}, soak_n={soak_expected}, wall_ms={soak_ms}, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}) and clean shutdown verified")
+    true
+
+// GATE-C-6 drives the production CLI. A Windows child token is a wait slot,
+// so obtain the actual process ID and session ID from the running kernel.
+type JupGateProcess {
+    child: i32,
+    key: str,
+    shell: JZmtpConn,
+    control: JZmtpConn,
+    input: JZmtpConn,
+    other_input: JZmtpConn,
+    events: JZmtpConn,
+    session: str,
+    pid_text: str,
+    seq: i64,
+}
+
+fn jup_gate_process() -> JupGateProcess:
+    let lim = jzmtp_default_limits()
+    JupGateProcess {
+        child: -1, key: "", session: "", pid_text: "", seq: 0,
+        shell: JZmtpConn.new(-1, "DEALER", [], lim),
+        control: JZmtpConn.new(-1, "DEALER", [], lim),
+        input: JZmtpConn.new(-1, "DEALER", [], lim),
+        other_input: JZmtpConn.new(-1, "DEALER", [], lim),
+        events: JZmtpConn.new(-1, "SUB", [], lim),
+    }
+
+impl JupGateProcess:
+    mut fn stop(timeout: i32) -> i32:
+        var rc: i32 = -1
+        if child > 0:
+            rc = with_exec_wait(child, timeout)
+            child = -1
+        shell.close()
+        control.close()
+        input.close()
+        other_input.close()
+        events.close()
+        rc
+
+    mut fn start(exe: &str, base: &str) -> bool:
+        let lim = jzmtp_default_limits()
+        let fds = List[i32].new()
+        let ports = List[i32].new()
+        for _i in 0..5:
+            let fd = jzmtp_listen_loopback(0)
+            if fd < 0: break
+            fds.push(fd)
+            ports.push(with_net_sock_port(fd))
+        for fd in &fds: with_net_close(fd)
+        if ports.len() != 5: return false
+        key = f"gate-{runtime_getpid()}-{with_clock_nanos()}"
+        let cfg = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"signature_scheme\":\"hmac-sha256\",\"key\":" ++ jup_json_quote(key) ++
+            f",\"shell_port\":{ports[0]},\"control_port\":{ports[1]},\"iopub_port\":{ports[2]},\"stdin_port\":{ports[3]},\"hb_port\":{ports[4]}" ++ "}"
+        if runtime_write_file(base ++ ".json", cfg) != 0: return false
+        child = with_exec_argv_capture_spawn(exe ++ "\0kernel\0-f\0" ++ base ++ ".json", base ++ ".out", base ++ ".err")
+        if child <= 0: return false
+        session = ""
+        pid_text = ""
+        let until = with_clock_nanos() + 30000000000
+        while with_clock_nanos() < until:
+            let (sh, err) = jzmtp_connect_dealer(ports[0], jzmtp_bytes_from_str("frontend"), lim, 2000)
+            if err.len() > 0:
+                with_usleep(25000)
+                continue
+            shell = sh
+            let (ct, ce) = jzmtp_connect_dealer(ports[1], jzmtp_bytes_from_str("manager"), lim, 3000)
+            if ce.len() > 0: return false
+            control = ct
+            let (front, fe) = jzmtp_connect_dealer(ports[3], jzmtp_bytes_from_str("frontend"), lim, 3000)
+            if fe.len() > 0: return false
+            input = front
+            let (other, oe) = jzmtp_connect_dealer(ports[3], jzmtp_bytes_from_str("other"), lim, 3000)
+            if oe.len() > 0: return false
+            other_input = other
+            let (sub, se) = jzmtp_connect_sub(ports[2], "", lim, 3000)
+            if se.len() > 0: return false
+            events = sub
+            // A round trip on control lets the kernel accept the subscription.
+            if not request_control("kernel_info"): return false
+            let (ok, output) = execute("use std.process\nprint(process.pid())", "ok")
+            pid_text = output.trim().to_owned()
+            if not ok or pid_text.len() == 0 or pid_text == f"{runtime_getpid()}":
+                with_eprint("kernel PID probe failed: " ++ output)
+                return false
+            let pid: i64 = pid_text.parse() ?? 0
+            if pid <= 0 or pid_text != f"{pid}": return false
+            return target_spec_os() == "Windows" or pid_text == f"{child}"
+        false
+
+    mut fn request_control(op: &str, restart: bool = false) -> bool:
+        seq += 1
+        let hdr = jup_next_header("manager", seq, op ++ "_request")
+        let body = if op != "shutdown": "{}" else if restart: "{\"restart\":true}" else: "{\"restart\":false}"
+        if control.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", body, [], key)).len() != 0: return false
+        let (ok, frames, _) = control.recv_multipart(5000)
+        if not ok: return false
+        let (valid, reply, _) = jupyter_decode_wire(frames, key)
+        if not valid or reply.header.msg_type != op ++ "_reply" or jup_obj_get_str(reply.parent_header, "msg_id").1 != f"manager-msg-{seq}": return false
+        if op == "interrupt" and jup_obj_get_str(reply.content, "status").1 != "ok": return false
+        if op == "shutdown" and jup_obj_get_bool(reply.content, "restart", not restart) != restart: return false
+        if session.len() == 0: session = reply.header.session ++ ""
+        session.len() > 0 and session == reply.header.session
+
+    mut fn wait_for_input(code: &str, expressions: &str = "{}") -> bool:
+        seq += 1
+        let hdr = jup_next_header("frontend", seq, "execute_request")
+        let content = "{\"code\":" ++ jup_json_quote(code) ++ ",\"allow_stdin\":true,\"user_expressions\":" ++ expressions ++ "}"
+        if shell.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", content, [], key)).len() != 0: return false
+        let (got, frames, _) = input.recv_multipart(30000)
+        if not got: return false
+        let (ok, msg, _) = jupyter_decode_wire(frames, key)
+        if not ok or msg.header.msg_type != "input_request" or msg.header.session != session: return false
+        if jup_obj_get_str(msg.parent_header, "msg_id").1 != f"frontend-msg-{seq}": return false
+        if jzmtp_fd_readable(other_input.fd, 5) or other_input.available() > 0: return false
+        let parent = jzmtp_str_from_bytes(msg.header_raw)
+        let wrong = jup_next_header("other", seq, "input_reply")
+        if other_input.send_multipart(jupyter_encode_wire([], wrong, parent, "{}", "{\"value\":\"wrong\"}", [], key)).len() != 0: return false
+        not jzmtp_fd_readable(shell.fd, 100) and shell.available() == 0
+
+    mut fn send_code(code: &str) -> bool:
+        seq += 1
+        let content = "{\"code\":" ++ jup_json_quote(code) ++ ",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}"
+        let hdr = jup_next_header("frontend", seq, "execute_request")
+        shell.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", content, [], key)).len() == 0
+
+    mut fn collect(request: i64, status: &str, error_name: &str = "", stdout_only: bool = false) -> (bool, str):
+        let (ok, frames, _) = shell.recv_multipart(30000)
+        if not ok: return (false, "shell timeout")
+        let (valid, reply, _) = jupyter_decode_wire(frames, key)
+        let mid = f"frontend-msg-{request}"
+        if not valid or reply.header.session != session or reply.header.msg_type != "execute_reply" or jup_obj_get_str(reply.parent_header, "msg_id").1 != mid or jup_obj_get_str(reply.content, "status").1 != status:
+            return (false, jzmtp_str_from_bytes(reply.content_raw))
+        if error_name.len() > 0 and jup_obj_get_str(reply.content, "ename").1 != error_name:
+            return (false, jzmtp_str_from_bytes(reply.content_raw))
+        var output = ""
+        for _i in 0..64:
+            let (recv, parts, _) = events.recv_multipart(3000)
+            if not recv: break
+            let (good, event, _) = jupyter_decode_wire(parts, key)
+            if not good or event.header.session != session: return (false, "unexpected session")
+            if jup_obj_get_str(event.parent_header, "msg_id").1 != mid: continue
+            if event.header.msg_type == "stream":
+                if stdout_only and jup_obj_get_str(event.content, "name").1 != "stdout":
+                    return (false, "expected stdout stream")
+                output = output ++ jup_obj_get_str(event.content, "text").1
+            if event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle":
+                return (true, output)
+        (false, "missing idle")
+
+    mut fn native_timeout(request: i64) -> bool:
+        let mid = f"frontend-msg-{request}"
+        let deadline = with_clock_nanos() + 10000000000
+        while with_clock_nanos() < deadline:
+            let (ok, parts, _) = events.recv_multipart(4000)
+            if not ok: return false
+            let (valid, event, _) = jupyter_decode_wire(parts, key)
+            if not valid or event.header.session != session: return false
+            if jup_obj_get_str(event.parent_header, "msg_id").1 != mid: continue
+            if event.header.msg_type == "error":
+                return jup_obj_get_str(event.content, "ename").1 == "UninterruptibleNativeCall"
+            if event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle": return false
+        false
+
+    mut fn execute(code: &str, status: &str) -> (bool, str):
+        if not send_code(code): return (false, "send failed")
+        collect(seq, status)
+
+    mut fn expect_output(code: &str, expected: &str) -> bool:
+        let (ok, output) = execute(code, "ok")
+        if ok and output.trim() == expected: return true
+        with_eprint(f"GATE-C-6 expected [{expected}], observed [{output}]")
+        false
+
+    mut fn start_blocked(marker: &str, body: &str) -> bool:
+        let code = "use std.fs\nuse std.time\nfn hold():\n    fs.write_file(" ++ jup_json_quote(marker) ++ ", \"started\").unwrap()\n    " ++ body ++ "\nhold()"
+        if not send_code(code): return false
+        let until = with_clock_nanos() + 30000000000
+        while with_clock_nanos() < until:
+            if runtime_read_file(marker) == "started": return true
+            with_usleep(20000)
+        false
+
+// The frontend document survives, including a cell with an observable
+// effect. Replacing a kernel must never cause that cell to run by itself.
+type JupIsolation {
+    a: JupGateProcess,
+    b: JupGateProcess,
+}
+
+impl JupIsolation:
+    mut fn exercise(exe: &str, dir: &str) -> str:
+        if not a.start(exe, dir ++ "/a"): return "first kernel startup"
+        if not b.start(exe, dir ++ "/b"): return "second kernel startup"
+        if a.session == b.session or a.pid_text == b.pid_text: return "shared session or process"
+        let original = a.session ++ ""
+        let first_pid = a.pid_text ++ ""
+        let doc = dir ++ "/document.with"
+        let effect = dir ++ "/effects"
+        if runtime_write_file(effect, "") != 0: return "effect file creation"
+        let path = jup_json_quote(effect)
+        let cell = "use std.fs\nvar iso_v: i64 = 11\nfn mark() -> i64:\n    let prev = fs.read_file(" ++ path ++ ").unwrap()\n    fs.write_file(" ++ path ++ ", prev ++ \"tick\").unwrap()\n    1\nmark()\nprint(iso_v)"
+        if runtime_write_file(doc, cell) != 0: return "document creation"
+        if not a.expect_output(cell, "11") or not b.expect_output("use std.fs\nvar iso_v: i64 = 22\nprint(iso_v)", "22"): return "conflicting bindings"
+        if runtime_read_file(effect) != "tick": return "initial effect"
+        // GATE-C-5. A native stdio buffer can outlive an ordinary
+        // With print. Require the exact signed stream on this request.
+        let native = "use c_import(\"stdio.h\")\nlet written = unsafe { printf(\"C stream %d\\n\", iso_v as i32) }\nassert(written == 12)"
+        if not a.send_code(native): return "native printf send"
+        let (delivered, stream) = a.collect(a.seq, "ok", "", true)
+        if not delivered or stream != "C stream 11\n": return "native printf stream: " ++ stream
+        print("PASS GATE-C-5: C printf reached the signed IOPub stdout stream before idle")
+        if not a.start_blocked(dir ++ "/loop", "var i: i64 = 0\n    while true:\n        i += 1"): return "loop did not start"
+        let loop_request = a.seq
+        if not b.expect_output("print(iso_v + 1)", "23"): return "peer stalled during loop"
+        if not a.request_control("interrupt"): return "interrupt acknowledgement"
+        let (interrupted, detail) = a.collect(loop_request, "error", "Interrupted")
+        if not interrupted: return "interrupt outcome: " ++ detail
+        if not a.expect_output("print(iso_v)", "11"): return "post-interrupt state"
+        if not a.send_code("fn fatal():\n    defer: panic(\"cleanup failure\")\n    panic(\"original failure\")\nfatal()"): return "crash request"
+        let crash = a.stop(30000)
+        if crash != 134: return f"double panic exit {crash}"
+        if not b.expect_output("print(iso_v + 2)", "24"): return "peer after crash"
+        if not a.start(exe, dir ++ "/replacement"): return "replacement startup"
+        if a.session == original or a.session == b.session or a.pid_text == first_pid or a.pid_text == b.pid_text: return "replacement reused identity"
+        if not a.send_code("print(iso_v)"): return "replacement lookup"
+        let (missing, _) = a.collect(a.seq, "error", "CompileError")
+        if not missing or runtime_read_file(doc) != cell or runtime_read_file(effect) != "tick": return "document loss or automatic replay"
+        if not a.start_blocked(dir ++ "/native", "time.sleep_secs(120)"): return "native wait did not start"
+        let wait_request = a.seq
+        if not b.expect_output("print(iso_v + 3)", "25"): return "peer stalled during native wait"
+        if not a.request_control("interrupt") or not a.native_timeout(wait_request): return "native wait interrupt and grace timeout"
+        if a.stop(100) != 124: return "manager termination"
+        if not b.expect_output("print(iso_v + 4)", "26"): return "peer after forced termination"
+        if not b.wait_for_input("use std.io\nprint(io.read_line().unwrap())"): return "stdin routing"
+        let input_request = b.seq
+        if not b.request_control("interrupt"): return "interrupt during input"
+        let (input_ok, input_detail) = b.collect(input_request, "error", "Interrupted")
+        if not input_ok: return "blocked input outcome: " ++ input_detail
+        if not b.expect_output("print(iso_v)", "22"): return "state after blocked input"
+        if not b.wait_for_input("%time print(io.read_line().unwrap())"): return "command did not request input"
+        let timed_request = b.seq
+        if not b.request_control("interrupt"): return "command interrupt acknowledgement"
+        let timed = b.collect(timed_request, "error", "Interrupted")
+        if not timed.0: return "command interrupt outcome: " ++ timed.1
+        if not b.wait_for_input("print(io.read_line().unwrap())"): return "repeat input routing"
+        let answer = jup_next_header("frontend", b.seq, "input_reply")
+        var value = "xx"
+        for _ in 0..11: value = value ++ value
+        value = value.slice(0, 4094) ++ "🌊"
+        let reply = "{\"value\":" ++ jup_json_quote(value) ++ "}"
+        if b.input.send_multipart(jupyter_encode_wire([], answer, "{}", "{}", reply, [], b.key)).len() != 0: return "reply to input"
+        let (read_ok, read_text) = b.collect(b.seq, "ok")
+        if not read_ok or read_text.trim() != value: return "wrong or truncated input"
+        if not b.wait_for_input("iso_v", "{\"prompt\":\"io.read_line().unwrap()\"}"): return "user expression input routing"
+        let old_session = b.session ++ ""
+        let old_pid = b.pid_text ++ ""
+        if not b.request_control("shutdown", true): return "restart during blocked input"
+        if b.stop(10000) != 0: return "blocked input prevented shutdown"
+        if not b.start(exe, dir ++ "/restart"): return "restart handshake"
+        if old_session == b.session or old_pid == b.pid_text: return "restart reused identity"
+        if not b.send_code("print(iso_v)"): return "restart lookup"
+        if not b.collect(b.seq, "error", "CompileError").0: return "restart retained old binding"
+        if not b.request_control("shutdown") or b.stop(10000) != 0: return "clean peer shutdown"
+        ""
+
+// Run in a separate process. Once the invariant fails neither the guest
+// destructor nor the native teardown sequence may run in this process.
+fn jup_gate_poison_probe() -> i32:
+    let limits = jzmtp_default_limits()
+    let config = JupyterConnectionConfig {
+        transport: "tcp", ip: "127.0.0.1", shell_port: 0, iopub_port: 0,
+        stdin_port: 0, control_port: 0, hb_port: 0,
+        signature_scheme: "hmac-sha256", key: "poison-probe", empty_key_warning: false,
+    }
+    var (ok, k, issue) = jupyter_kernel_start(config, with_self_exe(), "", 1, limits)
+    if not ok:
+        with_eprint(issue)
+        return 2
+    let dir = k.engine.work_dir ++ ""
+    defer: runtime_remove_tree(dir)
+    var (peer, error) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str("manager"), limits, 1000)
+    jupyter_kernel_accept_channel(k, "control")
+    if error.len() > 0 or peer.finish_handshake(1000).len() != 0: return 2
+    let code = "type Last { name: str }\nimpl Drop for Last:\n    move fn drop(): print(name)\nlet live = Last { name: \"guest dropped\" }"
+    let (updated, cell) = session_engine_submit(k.engine, code, true)
+    k.engine = updated
+    if not cell.ok or k.engine.slots.len() != 1:
+        with_eprint(cell.error_message)
+        return 2
+    k.engine.state = SESSION_STATE_POISONED
+    let start = with_clock_nanos()
+    jupyter_kernel_poll_once(k, 25)
+    if k.running or not k.poisoned or with_clock_nanos() - start > 1000000000: return 2
+    let (received, frames, _) = peer.recv_multipart(1000)
+    peer.close()
+    if not received: return 2
+    let (decoded, msg, _) = jupyter_decode_wire(frames, k.cfg.key)
+    if not decoded or msg.header.msg_type != "error" or jup_obj_get_str(msg.content, "ename").1 != SESS_ERR_POISONED: return 2
+    print("received PoisonedSession on control")
+    jup_cli_finish_kernel(k)
+
+fn jupyter_gate_c6_cli_main() -> bool:
+    let dir = runtime_temp_dir().replace("\\", "/") ++ f"/with_c6_{runtime_getpid()}_{with_clock_nanos()}"
+    if runtime_mkdir_p(dir) != 0: return false
+    let status = runtime_exec_argv_capture(with_self_exe() ++ "\0__jupyter-poison-probe", dir ++ "/poison.out", dir ++ "/poison.err", 60000)
+    let report = runtime_read_file(dir ++ "/poison.out")
+    let reason = runtime_read_file(dir ++ "/poison.err")
+    if status != 1 or report.trim() != "received PoisonedSession on control" or not reason.contains("PoisonedSession") or not reason.contains("process exit required"):
+        with_eprint(f"FAIL RUN-009: exit={status} stdout={report} stderr={reason} (logs in {dir})")
+        return false
+    print("PASS RUN-009: bounded signed control notice, no guest destructor, process exited 1")
+    var pair = JupIsolation { a: jup_gate_process(), b: jup_gate_process() }
+    let problem = pair.exercise(with_self_exe(), dir)
+    let _first = pair.a.stop(50)
+    let _second = pair.b.stop(50)
+    if problem.len() > 0:
+        with_eprint("FAIL GATE-C-6: " ++ problem ++ " (child logs in " ++ dir ++ ")")
+        return false
+    let _rm = runtime_remove_tree(dir)
+    print("PASS GATE-C-6: independent processes, interrupt, crash, replacement, no replay, forced termination, stdin routing and restart during input")
     true

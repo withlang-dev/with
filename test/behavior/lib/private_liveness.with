@@ -1,0 +1,11 @@
+type AddressField { address: *const i64 }
+type ValueField { n: i64 }
+
+pub type NamedGuard[T] { owner: AddressField }
+pub type TupleGuard[T] { data: (AddressField, ValueField) }
+
+impl[T] Drop for NamedGuard[T]:
+    move fn drop(): print("named")
+
+impl[T] Drop for TupleGuard[T]:
+    move fn drop(): print("tuple")

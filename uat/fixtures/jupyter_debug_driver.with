@@ -1,0 +1,87 @@
+use channels.*
+use contracts.zeromq
+use std.fs
+use std.json
+use std.thread
+
+fn dap(control: &ZmqHandle, seq: i64, command: &str, arguments: &str) -> str:
+    let id = f"debug-{seq}"
+    send(control, id, "debug_request", f"{{\"type\":\"request\",\"seq\":{seq},\"command\":\"{command}\",\"arguments\":" ++ arguments ++ "}")
+    let reply = expect(control, "debug_reply", id)
+    let doc = JsonDocument.parse(reply.body).unwrap()
+    assert(doc.root().field("request_seq").unwrap().as_i64().unwrap() == seq)
+    assert(doc.root().field("success").unwrap().as_bool().unwrap(), reply.body)
+    assert(field(reply.body, "command") == command)
+    reply.body
+
+fn event(output: &ZmqHandle, parent: &str, kind: &str) -> str:
+    for _ in 0..64:
+        let topic = read_frame(output)
+        assert(topic.starts_with("kernel."), topic)
+        let msg = receive(output)
+        if msg.parent == parent and msg.kind == kind: return msg.body
+    panic(f"missing {kind} for {parent}")
+
+fn execute(shell: &ZmqHandle, id: &str, code: &str):
+    send(shell, id, "execute_request", "{\"code\":" ++ json_quote(code) ++ ",\"allow_stdin\":true,\"stop_on_error\":false}")
+
+fn result(shell: &ZmqHandle, id: &str, status: &str) -> str:
+    let reply = expect(shell, "execute_reply", id)
+    assert(field(reply.body, "status") == status, reply.body)
+    reply.body
+
+fn assert_answer(output: &ZmqHandle, id: &str):
+    let doc = JsonDocument.parse(event(output, id, "execute_result")).unwrap()
+    assert(doc.root().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() == "42")
+
+fn main:
+    let cells = fs.read_file("session.with").unwrap().split("// %%\n")
+    assert(cells.len() == 5)
+    let p = ports()
+    let cfg = f"{{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":{p[0]},\"iopub_port\":{p[1]},\"stdin_port\":{p[2]},\"control_port\":{p[3]},\"hb_port\":{p[4]},\"signature_scheme\":\"hmac-sha256\",\"key\":\"{key}\"}}"
+    fs.write_file("channels.json", cfg).unwrap()
+    fs.chmod("channels.json", 0o600).unwrap()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let input = connect(ctx, dealer, p[2], route)
+    let output = connect(ctx, subscriber, p[1])
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let init = dap(control, 1, "initialize", "{}")
+    assert(init.contains("\"supportsStepBack\":true"), init)
+    let dump = JsonDocument.parse(dap(control, 2, "dumpCell", "{\"code\":" ++ json_quote(cells[0]) ++ "}")).unwrap()
+    let path = dump.root().field("body").unwrap().field("sourcePath").unwrap().as_str().unwrap()
+    assert(fs.read_file(path).unwrap() == cells[0])
+    let points = dap(control, 3, "setBreakpoints", "{\"source\":{\"path\":" ++ json_quote(path) ++ "},\"breakpoints\":[{\"line\":2}]}")
+    assert(points.contains("\"verified\":true"), points)
+    execute(shell, "source", cells[0])
+    assert(field(event(output, "source", "debug_event"), "event") == "stopped")
+    ping(hb)
+    let trace = JsonDocument.parse(dap(control, 4, "stackTrace", "{\"threadId\":1}")).unwrap()
+    let top = trace.root().field("body").unwrap().field("stackFrames").unwrap().at(0).unwrap()
+    assert(top.field("line").unwrap().as_i64().unwrap() == 2)
+    assert(top.field("source").unwrap().field("path").unwrap().as_str().unwrap() == path)
+    dap(control, 5, "continue", "{\"threadId\":1}")
+    result(shell, "source", "ok")
+    assert_answer(output, "source")
+    dap(control, 6, "disconnect", "{}")
+    execute(shell, "pending", cells[1])
+    result(shell, "pending", "ok")
+    execute(shell, "wait", cells[2])
+    expect(input, "input_request", "wait")
+    ping(hb)
+    send(control, "stop", "interrupt_request", "{}")
+    assert(field(expect(control, "interrupt_reply", "stop").body, "status") == "ok")
+    assert(field(result(shell, "wait", "error"), "ename") == "Interrupted")
+    execute(shell, "finish", cells[3])
+    result(shell, "finish", "ok")
+    assert_answer(output, "finish")
+    execute(shell, "spent", cells[4])
+    let spent = result(shell, "spent", "error")
+    assert(field(spent, "ename") == "OwnershipError" and spent.contains("moved"), spent)
+    send(control, "close", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "close").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    print("Verified a live source breakpoint, interrupted input and an independently owned task")

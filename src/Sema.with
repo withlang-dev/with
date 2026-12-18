@@ -872,6 +872,7 @@ type Sema {
     script_slot_muts: HashMap[i32, i32, Minted],
     script_slot_syms: List[i32],
     script_capture_records: List[i32],
+    script_capture_writes: List[(i32, i32)],
     script_nonescaping_helpers: HashMap[i32, i32, Minted],
     script_fn_value_uses: List[i32],
     script_async_blocks: List[i32],
@@ -1067,6 +1068,9 @@ type Sema {
     // binding at the type decided (literal_decisions; its layout is
     // literal_decisions_from_demands's).
     literal_demands: List[i32],
+    // A concrete body's local demands have no meaning in a second
+    // specialization of that syntax. Each body consumes its own suffix.
+    instance_literal_demands: List[i32],
     // The latest literal binding of each name in each function, keyed
     // function signature * 2^32 + name: a return is judged after the body's
     // scopes have closed, and a generic callee's body is checked in the
@@ -1085,10 +1089,10 @@ type Sema {
     implicit_ok_tail_sigs: HashMap[i32, i32, Minted],
     literal_decisions: List[i32],
     // #3099: a literal binding's type decided within its own body's settle
-    // loop (let node → type id), consulted before literal_decisions. A
+    // loop ((specialization, let node) → type id), consulted before literal_decisions. A
     // body-local `let xs = []` whose first push names the element type is
     // decided by re-checking that body, not by a second Sema over the module.
-    literal_body_decisions: HashMap[i32, i32, Minted],
+    literal_body_decisions: HashMap[i64, i32, Minted],
     // literal_decisions by `let`: the offset of each binding's entry, built
     // at the first lookup (one walk, not one per binding).
     literal_decision_at: HashMap[i32, i32, Minted],
@@ -2498,6 +2502,27 @@ type Sema {
     // parameter is `Option[&U]`, so its payload is borrowed, not moved.
     facade_userdata_ctor: i32,
     typed_binding_names: HashMap[i32, i32, Minted],
+    // A session reuses these decisions when lowering a persistent frame.
+    // The use and its declaration identify the binding across shadowing.
+    record_local_uses: bool,
+    session_prior_end: i32,
+    session_storage_sites: List[i32],
+    session_take_sites: List[(i32, str)],
+    session_place_takes: HashMap[i32, i32, Minted],
+    session_lexical_bindings: List[i32],
+    session_capture_moves: List[(i32, i32, i32)],
+    // A pattern's names share an initializer but have separate types
+    // and ownership. Only the outer declaration publishes them.
+    session_pattern_site: i32,
+    session_pattern_bindings: List[(i32, i32, i32, bool)],
+    bind_session_places: bool,
+    session_place_bindings: HashMap[i32, i32, Minted],
+    local_use_decl: HashMap[i32, i32, Minted],
+    local_use_move: HashMap[i32, i32, Minted],
+    // Declaration, binding symbol and write site. A pattern may introduce
+    // several places at the same declaration.
+    local_write_sites: List[(i32, i32, i32)],
+    unresolved_local_uses: List[i32],
     typed_binding_muts: HashMap[i32, i32, Minted],
     ephemeral_task_binding_nodes: HashMap[i32, i32, Minted],
     // Whole-var assignment target being re-checked: a moved binding is a
@@ -2903,6 +2928,11 @@ type Sema {
     // their body decides (#1473), declaration index by name symbol, with
     // same-name declarations chained through body_typed_next.
     body_order_state: List[i32],
+    // Automatic JSON methods have complete signatures. Materialize their
+    // bodies like specializations, only for uses the checker has resolved.
+    // This records unused declaration indices (method and synthetic impl)
+    // after checking all of the transitive dependencies.
+    unused_json_decls: HashMap[i32, i32, Minted],
     body_order_lower: List[i32],
     // §9.5 (#1930): the struct or union declaration whose fields are in scope
     // by bare name in the body being checked (AstPool.receiver_field_owner),
@@ -4123,6 +4153,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         script_slot_muts: sema_new_map_i32_i32(),
         script_slot_syms: [],
         script_capture_records: [],
+        script_capture_writes: [],
         script_nonescaping_helpers: sema_new_map_i32_i32(),
         script_fn_value_uses: [],
         script_async_blocks: [],
@@ -4203,6 +4234,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         field_demand_uses: [],
         field_decisions: [],
         literal_demands: [],
+        instance_literal_demands: [],
         fn_literal_lets: [:],
         module_literal_lets: [:],
         fn_int_literal_lets: [:],
@@ -4913,6 +4945,21 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         allow_retired_regex_u: 0,
         facade_userdata_ctor: 0,
         typed_binding_names,
+        record_local_uses: false,
+        session_prior_end: 0,
+        session_storage_sites: [],
+        session_take_sites: [],
+        session_place_takes: sema_new_map_i32_i32(),
+        session_lexical_bindings: [],
+        session_capture_moves: [],
+        session_pattern_site: 0,
+        session_pattern_bindings: [],
+        bind_session_places: false,
+        session_place_bindings: sema_new_map_i32_i32(),
+        local_use_decl: sema_new_map_i32_i32(),
+        local_use_move: sema_new_map_i32_i32(),
+        local_write_sites: [],
+        unresolved_local_uses: [],
         typed_binding_muts,
         ephemeral_task_binding_nodes,
         assign_target_revive_sym: 0,
@@ -5099,6 +5146,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         callable_field_may_suspend: [:],
         discarded_stmt_node: 0,
         body_order_state: [],
+        unused_json_decls: [:],
         body_order_lower: [],
         receiver_field_owner: 0,
         self_name_cache_path: "",
@@ -9465,6 +9513,10 @@ impl Sema:
     mut fn scope_put_at(sym: i32, tid: i32, is_mut: i32, node: i32):
         if is_discard_binding_symbol(sym):
             return
+        if session_pattern_site != 0 and session_replaces_local(sym, session_pattern_site):
+            if scope_put_consuming_rebind_at(sym, tid, is_mut, session_pattern_site) != 0:
+                binding_decl_nodes.insert(sym, session_pattern_site)
+            return
         let existing = scope_name_map.get(sym)
         if existing.is_some():
             let idx = existing.unwrap()
@@ -9539,6 +9591,28 @@ impl Sema:
         shadowed_global_indices.push(global_idx)
         scope_insert_at(sym, tid, is_mut)
 
+    // D286. Only an actual publication site can replace a local from
+    // the preceding frame. A declaration from this cell, a nested let
+    // or a binding in an imported file still follows ordinary §29.8.
+    fn session_storage_binding(node: i32) -> bool:
+        if session_prior_end <= 0 or local_file_id as i32 != 0 or node <= 0: return false
+        let kind = ast.kind(node as NodeId)
+        (kind == NodeKind.NK_LET_BINDING or kind == NodeKind.NK_LET_ELSE) and session_storage_sites.contains(ast.get_start(node as NodeId))
+
+    fn session_replaces_local(sym: i32, node: i32) -> bool:
+        if not session_storage_binding(node) or ast.get_start(node as NodeId) < session_prior_end: return false
+        let previous = binding_decl_node(sym)
+        if not session_storage_binding(previous): return false
+        if ast.get_start(previous as NodeId) < session_prior_end: return true
+        // The original initializer passed §29.8 before lowering. In the
+        // generated cell it now feeds a temporary and setter. The new
+        // projection no longer contains the use that consumed the old
+        // name. Both places must come from the frame emitter.
+        if not bind_session_places or not session_place_bindings.contains(previous): return false
+        for site in &session_take_sites:
+            if site.0 == ast.get_start(node as NodeId): return true
+        false
+
     mut fn scope_put_consuming_rebind_at(sym: i32, tid: i32, is_mut: i32, node: i32) -> i32:
         if is_discard_binding_symbol(sym):
             return 1
@@ -9567,7 +9641,7 @@ impl Sema:
             if params_depth < 0 and start == current_fn_bind_start: params_depth = at
             at += 1
         let rebinds_param = depth >= 2 and params_depth == depth - 2 and idx >= current_fn_bind_start and idx < current_start
-        if (idx < current_start and not rebinds_param) or bind_states[idx] != VarState.MOVED:
+        if (idx < current_start and not rebinds_param) or (bind_states[idx] != VarState.MOVED and not session_replaces_local(sym, node)):
             let name = with_str_clone_ref(pool_resolve(sym))
             emit_error("shadowing is not allowed for '" ++ name ++ "'" ++ shadowed_binding_origin_note(sym, if existing.is_some(): existing.unwrap() else: -1), node)
             return 0
@@ -9984,6 +10058,14 @@ impl Sema:
                 emit_error("a helper does not own the script binding `" ++ pool_resolve(sym) ++ "`: it observes or mutates it, never consumes it; clone it, or move it inside main (§29.15, D184)", site)
                 return
             if state == VarState.MOVED:
+                if record_local_uses and move_site_node > 0:
+                    let site = move_site_node as NodeId
+                    let use_id = if ast.kind(site) == NodeKind.NK_MOVE_ARG: ast.get_data0(site) else: move_site_node
+                    // check_expr records the explicit wrapper first.
+                    // The argument consumption walk then visits its inner
+                    // identifier. Preserve the full source range to replace.
+                    if use_id != move_site_node or not local_use_move.contains(use_id):
+                        local_use_move.insert(use_id, move_site_node)
                 check_live_views_for_origin(sym, move_site_node)
                 clear_moved_fields_for_binding(sym)
                 if opt.unwrap() < local_scope_base():
@@ -10970,7 +11052,10 @@ impl Sema:
             // Every primitive is live at zero (a number) or droppable (str).
             if primitive_type_by_sym(sym) != 0:
                 return false
-            let named = lookup_named_type_visible(sym)
+            // The cached liveness byte is part of the declaring module's
+            // layout. Its fields can name private types or collide with
+            // unrelated declarations in the module asking for the size.
+            let named = resolve_type_expr_in_owner_module(node)
             if named == 0:
                 return false
             return type_zero_is_sentinel(named)
@@ -11004,7 +11089,7 @@ impl Sema:
             let prim = primitive_type_by_sym(sym)
             if prim != 0:
                 return get_type_kind(resolve_alias(prim as TypeId)) == TypeKind.TY_STR
-            let named = lookup_named_type_visible(sym)
+            let named = resolve_type_expr_in_owner_module(node)
             if named == 0:
                 return true
             return type_needs_drop(named) != 0

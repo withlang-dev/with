@@ -42,6 +42,29 @@ fn link_stage_plan_fail() -> LinkStagePlan:
 fn link_stage_plan_for_command(command: LinkStageCommand) -> LinkStagePlan:
     LinkStagePlan { ok: true, command }
 
+// Windows has no process-image replacement. Relink the exact native
+// test object and runtime as a separate PE image for the
+// agreement worker. The executable stays available for direct reruns.
+fn link_stage_windows_pid_image(native: &LinkStageCommand) -> bool:
+    let args = ["/dll", "/entry:DllMainCRTStartup", "/noimplib", "/export:main", "/export:with_runtime_hosted_utf8_args"]
+    var have_output = false
+    for arg in &native.args:
+        if arg == "/entry:mainCRTStartup": continue
+        if arg.ends_with("/crt2.o") or arg.ends_with("\\crt2.o"):
+            args.push(link_stage_dirname(arg) ++ "/dllcrt2.o")
+            continue
+        if arg.starts_with("/pdb:") or arg.starts_with("/pdbaltpath:") or arg == "/debug": continue
+        if arg.starts_with("/out:"):
+            args.push(arg ++ ".native.dll")
+            have_output = true
+        else:
+            args.push(arg ++ "")
+    if not have_output: return false
+    let env = List[LinkStageEnvVar].new()
+    for pair in &native.env: env.push(LinkStageEnvVar { name: pair.name ++ "", value: pair.value ++ "" })
+    let command = LinkStageCommand { linker: native.linker ++ "", args, cwd: native.cwd ++ "", env, inputs: [], outputs: [], cleanup_files: [] }
+    command.run() == 0
+
 fn link_stage_result_for_command(command: LinkStageCommand) -> LinkStageResult:
     let rc = command.run()
     link_stage_cleanup_files(command.cleanup_files)
@@ -515,6 +538,11 @@ fn link_stage_file_prefix_map_root() -> str:
     let eq = mapping.find("=")
     if eq <= 0: "" else: mapping.slice(0, eq)
 
+// Late-bound runtime entries introduced after the bootstrap seed. Keep the
+// symbols alive in the compiler even when its only caller is a JIT object.
+fn link_session_runtime_exports() -> List[str]:
+    ["with_session_set_panic_hook", "with_session_set_root_cookie", "with_session_guest_trace", "with_session_set_fault_fd", "with_session_set_meter", "with_session_retire_accounts", "with_net_poll", "with_net_classify_error", "with_net_set_nonblocking", "with_net_tcp_listen_loopback"]
+
 fn link_stage_make_darwin_llvm_link_command(llvm_ld: &str, obj_path: &str, bin_path: &str, extras: &List[str], link_libs: &List[str], link_args: &List[str]) -> LinkStageCommand:
     let args: List[str] = []
     let env: List[LinkStageEnvVar] = []
@@ -528,6 +556,12 @@ fn link_stage_make_darwin_llvm_link_command(llvm_ld: &str, obj_path: &str, bin_p
     args.push(with_str_clone_ref(platform_version))
     args.push(platform_version)
     args.push("-dead_strip")
+    if link_stage_is_compiler_link(extras):
+        args.push("-u")
+        args.push("___isPlatformVersionAtLeast")
+        for sym in link_session_runtime_exports():
+            args.push("-u")
+            args.push("_" ++ sym)
     // The debug map (N_OSO) names every linked object by absolute path, 23
     // checkout paths in the compiler's string table. Under WITH_FILE_PREFIX_MAP
     // the linker drops the mapped root, and dsymutil is told where to look
@@ -598,6 +632,17 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
     // __unw_add_dynamic_eh_frame_section (whole .eh_frame section) with zero
     // dependency on host libgcc_s.so.1.
     if compiler_link:
+        if link_stage_linux_arch() == "x86_64":
+            args.push("--wrap=mmap")
+            args.push("--defsym=__wrap_mmap=with_session_mmap")
+            for sym in ["with_session_mmap", "with_session_set_low_maps"]:
+                args.push("-u")
+                args.push(sym)
+            args.push("--export-dynamic-symbol=with_session_set_low_maps")
+        for sym in link_session_runtime_exports():
+            args.push("-u")
+            args.push(sym)
+            args.push("--export-dynamic-symbol=" ++ sym)
         for sym in ["__unw_add_dynamic_eh_frame_section", "__unw_remove_dynamic_eh_frame_section", "_Unwind_RaiseException", "_Unwind_DeleteException", "_Unwind_Resume", "_Unwind_GetIP", "_Unwind_GetRegionStart", "_Unwind_GetLanguageSpecificData", "_Unwind_SetGR", "_Unwind_SetIP"]:
             args.push("-u")
             args.push(sym)
@@ -656,6 +701,16 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
     args.push("-lpthread")
     args.push("-ldl")
     args.push("-lc")
+    if runtime_getenv("WITH_SESSION_UNWIND") == "1":
+        if link_stage_file_exists(lib ++ "/libunwind.a"):
+            args.push(lib ++ "/libunwind.a")
+            inputs.push(lib ++ "/libunwind.a")
+        else:
+            let g1 = if link_stage_linux_arch() == "aarch64": "/lib/aarch64-linux-gnu/libgcc_s.so.1" else: "/lib/x86_64-linux-gnu/libgcc_s.so.1"
+            let g2 = "/usr/lib64/libgcc_s.so.1"
+            if link_stage_file_exists(g1): args.push(g1)
+            else if link_stage_file_exists(g2): args.push(g2)
+            else: args.push("-lgcc_s")
     for rt in ["libclang_rt.builtins.a", "clang_rt.crtend.o", "crtn.o"]:
         args.push(lib ++ "/" ++ rt)
         inputs.push(lib ++ "/" ++ rt)
@@ -798,7 +853,7 @@ fn link_stage_windows_lib_is_crt_implicit(name: &str): name == "m" or name == "c
 // that need Visual Studio's static C and C++ runtime (libcmt, libcpmt): that
 // link, with such an SDK, is the only one that still reads Visual Studio or a
 // Windows Kit (WITH_WINDOWS_*_LIBDIR).
-fn link_stage_windows_is_compiler_link(extras: &List[str]) -> bool:
+fn link_stage_is_compiler_link(extras: &List[str]) -> bool:
     for extra in extras:
         if link_stage_is_llvm_bridge_rsp(extra):
             return true
@@ -1007,7 +1062,7 @@ fn link_stage_make_windows_llvm_link_command(llvm_ld: &str, sdk_dir: &str, obj_p
     let env: List[LinkStageEnvVar] = []
     let inputs: List[str] = []
     let outputs: List[str] = []
-    let compiler_link = link_stage_windows_is_compiler_link(extras)
+    let compiler_link = link_stage_is_compiler_link(extras)
     let link_sdk_dir = link_stage_windows_effective_sdk_dir(sdk_dir, extras, compiler_link)
     let arch = link_stage_windows_arch()
     // The SDK recipe covers x86_64, and windows-aarch64 since its SDK is a
@@ -1026,6 +1081,9 @@ fn link_stage_make_windows_llvm_link_command(llvm_ld: &str, sdk_dir: &str, obj_p
             with_eprint("error: the LLVM SDK at " ++ link_sdk_dir ++ " carries no compiler-rt builtins for Windows (" ++ builtins ++ "); build them with `with build :sdk-compiler-rt-builtins` (#1915).")
             return link_stage_empty_command()
     args.push("/nologo")
+    if compiler_link:
+        for sym in link_session_runtime_exports():
+            args.push("/export:" ++ sym)
     // Reproducible PE output: lld-link derives the header timestamp and the
     // PDB GUID from a hash of the image instead of the wall clock, so
     // relinking the same inputs yields the same bytes. Without it every
@@ -1949,24 +2007,38 @@ fn link_stage_object_format(obj_path: &str) -> str:
 // bundle `.o`: the union of every member object's undefined external symbols
 // minus every symbol defined by any member of the archive.
 fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
+    link_stage_scan_archive(data, false).0
+
+type LinkArchiveMember {
+    name: str,
+    data: str,
+    definitions: List[str],
+    imports: str,
+}
+
+// The JIT needs the same per-object edges before deciding which members
+// enter a candidate. Keep member names entirely out of filesystem paths.
+fn link_stage_scan_archive(data: &str, retain: bool) -> (str, List[LinkArchiveMember]):
+    let members = List[LinkArchiveMember].new()
     if not data.starts_with("!<arch>\n"):
-        return "<not-archive>"
+        return ("<not-archive>", [])
     var long_names = ""
     var at: i64 = 8
     var defined: HashMap[str, i32] = [:]
     let all_undefs = List[str].with_capacity(0)
     var seen_undef: HashMap[str, i32] = [:]
     while at + 60 <= data.len():
+        if runtime_raw_slice(data, at + 58, at + 60) != "`\n": return ("<probe-failed>", [])
         var name = runtime_raw_slice(data, at, at + 16).trim().to_owned()
         let size = ar_parse_decimal(runtime_raw_slice(data, at + 48, at + 58))
         var body = at + 60
         var body_len = size
-        if size < 0 or body + size > data.len():
-            return "<probe-failed>"
+        if size < 0 or size > data.len() - body:
+            return ("<probe-failed>", [])
         if name.starts_with("#1/"):
             let name_len = ar_parse_decimal(name.slice(3, name.len()))
             if name_len < 0 or name_len > size:
-                return "<probe-failed>"
+                return ("<probe-failed>", [])
             let raw = runtime_raw_slice(data, body, body + name_len)
             let nul = raw.find("\0")
             name = (if nul >= 0: raw.slice(0, nul) else: raw).to_owned()
@@ -1979,6 +2051,7 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
             name = ""
         else if name.starts_with("/"):
             let offset = ar_parse_decimal(name.slice(1, name.len()))
+            if offset < 0 or offset >= long_names.len(): return ("<probe-failed>", [])
             let rest = long_names.slice(offset, long_names.len())
             let end = rest.find("/\n")
             name = (if end >= 0: rest.slice(0, end) else: rest.trim()).to_owned()
@@ -2000,13 +2073,15 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
                     member_undef = link_stage_coff_undefined_symbols_bytes(member)
                     member_defs = extract_coff_symbols(member)
             if member_undef == "<probe-failed>" or member_undef == "<not-elf>":
-                return "<probe-failed>"
-            for def_sym in member_defs:
-                defined.insert(def_sym, 1)
+                return ("<probe-failed>", [])
+            for def_sym in &member_defs:
+                defined.insert(def_sym ++ "", 1)
             for sym in member_undef.split("\n"):
                 if sym.len() > 0 and not seen_undef.contains(sym):
                     seen_undef.insert(sym, 1)
                     all_undefs.push(sym)
+            if retain:
+                members.push(LinkArchiveMember { name, data: member, definitions: member_defs, imports: member_undef })
         at = at + 60 + size + (size % 2)
         while at % 8 != 0 and at + 60 <= data.len() and runtime_raw_slice(data, at + 58, at + 60) != "`\n":
             at = at + 2
@@ -2015,7 +2090,8 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
         if not defined.contains(sym):
             out.push_str(sym)
             out.push_str("\n")
-    out.to_str()
+    if retain and at != data.len(): return ("<probe-failed>", [])
+    (out.to_str(), members)
 
 fn link_stage_undefined_symbols_for_object(obj_path: &str) -> str:
     // Every object is read in-process by the reader its own header names,

@@ -687,7 +687,8 @@ let RT_OWNED_PAGE_SHIFT: i64 = 12
 let RT_OWNED_TABLE_MIN: i64 = 4096
 var rt_owned_base: i64 = 0
 var rt_owned_cap: i64 = 0
-// Occupied slots (the load a probe sees), and the pages that are slabs now.
+// Occupied slots and live keys. The process uses either slab pages or
+// individual system allocator blocks, never both.
 var rt_owned_count: i64 = 0
 var rt_owned_live: i64 = 0
 
@@ -711,16 +712,12 @@ fn rt_owned_put(base: i64, cap: i64, key: i64, start: i64) -> bool:
     unsafe *((base + i * 16 + 8) as *mut i64) = start
     fresh
 
-// Index every page of a slab. Grows the table first when the new pages
-// would push it past half load.
-fn rt_owned_record_slab(start: i64, size: i64):
-    let pages = size >> (RT_OWNED_PAGE_SHIFT as u32)
-    if (rt_owned_count + pages) * 2 > rt_owned_cap:
-        // Sized by the pages that are slabs now: the slots of released
-        // slabs (#685) are left behind, so a program that maps and releases
-        // in turn rebuilds a table no larger than its live slabs need.
+// Rebuild past half load. Released keys keep their probe chains intact
+// until a rebuild, whose size only depends on live entries (#685).
+fn rt_owned_reserve(entries: i64):
+    if (rt_owned_count + entries) * 2 > rt_owned_cap:
         var new_cap = RT_OWNED_TABLE_MIN
-        while (rt_owned_live + pages) * 4 > new_cap:
+        while (rt_owned_live + entries) * 4 > new_cap:
             new_cap = new_cap * 2
         let new_base = rt_mmap(new_cap * 16) as i64
         if new_base == 0:
@@ -736,6 +733,11 @@ fn rt_owned_record_slab(start: i64, size: i64):
         rt_owned_base = new_base
         rt_owned_cap = new_cap
         rt_owned_count = rt_owned_live
+
+// Index every page of a slab.
+fn rt_owned_record_slab(start: i64, size: i64):
+    let pages = size >> (RT_OWNED_PAGE_SHIFT as u32)
+    rt_owned_reserve(pages)
     var page: i64 = 0
     while page < pages:
         if rt_owned_put(rt_owned_base, rt_owned_cap, (start >> (RT_OWNED_PAGE_SHIFT as u32)) + page, start): rt_owned_count = rt_owned_count + 1
@@ -754,9 +756,11 @@ fn rt_owned_forget_slab(start: i64, size: i64):
 
 // The slab holding `header`, or 0.
 fn rt_owned_slab_start(header: i64) -> i64:
+    rt_owned_lookup(header >> (RT_OWNED_PAGE_SHIFT as u32))
+
+fn rt_owned_lookup(key: i64) -> i64:
     if rt_owned_cap == 0:
         return 0
-    let key = header >> (RT_OWNED_PAGE_SHIFT as u32)
     var i = rt_owned_hash(key, rt_owned_cap)
     while true:
         let found = rt_owned_key_at(rt_owned_base, i)
@@ -916,11 +920,70 @@ fn alloc_header_ptr(ptr: *const u8) -> *mut u8:
     (ptr as i64 - RT_ALLOC_HEADER_SIZE) as *mut u8
 
 fn alloc_payload_size(ptr: *const u8) -> i64:
-    unsafe *(alloc_header_ptr(ptr) as *const i64)
+    (unsafe *(alloc_header_ptr(ptr) as *const i64)) & (-16)
 
-// The header's second word is a str buffer's holder count (D111, see
-// with_str_retain); a recycled block's count starts over at zero.
-fn alloc_store_small_header(block: i64, size: i64):
+// RUN-010. Sizes are multiples of 16. Store the allocation's account
+// in the size word's low bits so that later frees (including drops from
+// a different cell) credit its original owner. Leave the holder count
+// untouched. The optional observer is non-allocating under this lock.
+var rt_session_meter: i64 = 0
+
+pub fn with_session_set_meter(hook: i64) -> i64:
+    rt_allocator_lock()
+    let previous = rt_session_meter
+    rt_session_meter = hook
+    rt_allocator_unlock()
+    previous
+
+fn rt_session_adjust(delta: i64, account: i64, origin: i64) -> i64:
+    if rt_session_meter == 0: return 0
+    let cb: extern "C" fn(i64, i64, i64) -> i64 = unsafe *(&rt_session_meter as *const i64 as *const extern "C" fn(i64, i64, i64) -> i64)
+    cb(delta, account, origin)
+
+// A result (or shared compiler cache) can outlive the session that
+// allocated it. A closed session no longer owns its charges. Detach
+// only that session's tags before reusing them. The bytes and holder
+// counts stay live and the debug allocator still observes their frees.
+fn rt_detach_session_block(block: i64, first: i64, last: i64):
+    let word = unsafe *(block as *const i64)
+    let account = word & 15
+    if account < first or account > last: return
+    let size = word & (-16)
+    rt_session_adjust(-size, account, 0)
+    unsafe *(block as *mut i64) = size
+
+pub fn with_session_retire_accounts(first: i64, last: i64) -> i64:
+    if first < 1 or last > 15 or last < first: return -1
+    rt_allocator_lock()
+    for i in 0..rt_slab_range_count:
+        let slab = rt_range_start(rt_slab_range_base, i)
+        var byte: i64 = RT_SLAB_MAP_BYTES / RT_ALLOC_HEADER_SIZE / 8
+        while byte < RT_SLAB_MAP_BYTES:
+            var mask: i32 = unsafe *((slab + byte) as *const u8)
+            var unit = byte * 8
+            while mask != 0:
+                if mask & 1 != 0:
+                    rt_detach_session_block(slab + unit * RT_ALLOC_HEADER_SIZE, first, last)
+                mask = mask >> 1
+                unit += 1
+            byte += 1
+    for i in 0..rt_large_range_count:
+        rt_detach_session_block(rt_range_start(rt_large_range_base, i), first, last)
+    if alloc_system_on() != 0:
+        for i in 0..rt_owned_cap:
+            let block = rt_owned_start_at(rt_owned_base, i)
+            if block != 0: rt_detach_session_block(block, first, last)
+    rt_allocator_unlock()
+    0
+
+fn rt_session_denied() -> Never:
+    // Panic entry itself can allocate and may unwind this frame.
+    rt_allocator_unlock()
+    with_panic_ref("session allocation limit", "", 0)
+
+// Lists and strings count additional holders in the second header word.
+// A recycled block starts with one owner, even if malloc left dirty bytes.
+fn alloc_store_header(block: i64, size: i64):
     unsafe *(block as *mut i64) = size
     unsafe *((block + 8) as *mut i64) = 0
 
@@ -1069,6 +1132,13 @@ fn rt_payload_start_is_owned(ptr: *const u8) -> i32:
     if payload % RT_ALLOC_HEADER_SIZE != 0:
         return 0
     let header = payload - RT_ALLOC_HEADER_SIZE
+    if alloc_system_on() != 0:
+        // malloc can place unrelated blocks on the same page. Match
+        // exactly, without reading a header before a literal or a view.
+        rt_allocator_lock()
+        let found = rt_owned_lookup(header)
+        rt_allocator_unlock()
+        return (found != 0) as i32
     // The page index names the slab in O(1); every slab is RT_PAGE_SIZE.
     let start = rt_owned_slab_start(header)
     if start != 0:
@@ -1095,7 +1165,9 @@ fn rt_payload_start_is_owned(ptr: *const u8) -> i32:
 
 fn rt_payload_start_can_be_owned(ptr: *const u8) -> i32:
     if alloc_system_on() != 0:
-        return 1
+        // The allocation and free paths already hold the lock.
+        if ptr as i64 < RT_ALLOC_HEADER_SIZE: return 0
+        return (rt_owned_lookup(ptr as i64 - RT_ALLOC_HEADER_SIZE) != 0) as i32
     if rt_payload_start_is_owned(ptr) != 0:
         return 1
     0
@@ -1108,8 +1180,8 @@ var alloc_system_state: i32 = 0     // DIAGNOSTIC: 0=unread,1=off,2=on
 // MallocStackLogging/malloc_history allocation stacks, and Instruments. The
 // production freelist over rt_mmap is invisible to all of them (they enumerate
 // malloc zones only). Committed-bytes accounting and the memory ceiling still
-// apply; the freelist ownership tables are not maintained in this mode, so the
-// payload-start check stands down and the system tools own heap validation.
+// apply. The ownership index records each live block for string and
+// list lifetime checks, including those that span session boundaries.
 fn alloc_system_on() -> i32:
     if alloc_system_state == 0:
         let v = rt_getenv(c"WITH_ALLOC_SYSTEM".ptr)
@@ -1359,6 +1431,7 @@ var dbg_alloc_total: i64 = 0       // allocations recorded this run (the exit re
 // Logical allocation requests, including buffers freed before exit. This gate
 // is independent of the leak ledger and is read under the allocator lock.
 var dbg_trace_state = 0
+var dbg_session_saved_trace = 0
 
 fn dbg_trace_on:
     if dbg_trace_state == 0:
@@ -1906,6 +1979,32 @@ fn dbg_report_peak():
 fn dbg_entry_addr(slot: i64) -> i64:
     dbg_base + slot * DBG_ENTRY_WORDS * 8
 
+// A larger allocation can cover a freed block's start. A str view into
+// the new buffer is then legal at this address, even when the arena drops
+// before its views. Preserve the old free sites and keep rejecting raw
+// frees of the old block. Only a new allocation at the exact start can
+// make it a live owning pointer again.
+let DBG_FREED: i64 = 1
+let DBG_REUSED_INTERIOR: i64 = 2
+
+fn dbg_record_interior_reuse(addr: i64, size: i64):
+    if size <= RT_ALLOC_HEADER_SIZE: return
+    // Payload starts are aligned. Bound the work for huge mappings by
+    // scanning the ledger if it is smaller than the set of possible starts.
+    if size / RT_ALLOC_HEADER_SIZE > dbg_cap:
+        for slot in 0..dbg_cap:
+            let e = dbg_entry_addr(slot)
+            let a = unsafe *(e as *const i64)
+            if a > addr and a - addr < size and (unsafe *((e + 16) as *const i64)) == DBG_FREED:
+                unsafe *((e + 16) as *mut i64) = DBG_REUSED_INTERIOR
+        return
+    var offset = RT_ALLOC_HEADER_SIZE
+    while offset < size:
+        let e = dbg_ledger_entry(addr + offset)
+        if e != 0 and (unsafe *((e + 16) as *const i64)) == DBG_FREED:
+            unsafe *((e + 16) as *mut i64) = DBG_REUSED_INTERIOR
+        offset += RT_ALLOC_HEADER_SIZE
+
 // Record (or reset, on address reuse) a live allocation.
 fn dbg_record_alloc(addr: i64, size: i64, origin: i64):
     dbg_alloc_total = dbg_alloc_total + 1
@@ -1916,6 +2015,7 @@ fn dbg_record_alloc(addr: i64, size: i64, origin: i64):
     // #703: the table stays at most half full, so a probe is short however
     // many addresses a run uses.
     if (dbg_count + 1) * 2 > dbg_cap: dbg_ledger_grow()
+    dbg_record_interior_reuse(addr, size)
     var slot = dbg_slot_of(addr, dbg_cap)
     var probes: i64 = 0
     while probes < dbg_cap:
@@ -1997,7 +2097,7 @@ fn dbg_mark_free(addr: i64, drop_origin_ptr: i64, drop_origin_len: i64) -> i32:
     if e == 0: return 0                  // untracked address
     if (unsafe *((e + 16) as *const i64)) != 0: return 1
     dbg_account_free(unsafe *((e + 8) as *const i64), unsafe *((e + 24) as *const i64))
-    unsafe *((e + 16) as *mut i64) = 1
+    unsafe *((e + 16) as *mut i64) = DBG_FREED
     unsafe *((e + 32) as *mut i64) = drop_origin_ptr
     unsafe *((e + 40) as *mut i64) = drop_origin_len
     dbg_capture_site(e + DBG_SITE_OFFSET, DBG_SITE_FRAMES)
@@ -2021,7 +2121,7 @@ fn dbg_ledger_first_drop_len(addr: i64) -> i64: dbg_entry_word(addr, 40)
 
 // Whether the ledger holds `addr` as an allocation that was freed and not
 // reused since. Read-only; the caller holds the allocator lock.
-fn dbg_ledger_freed(addr: i64) -> i32: (dbg_entry_word(addr, 16) != 0) as i32
+fn dbg_ledger_freed(addr: i64) -> i32: (dbg_entry_word(addr, 16) == DBG_FREED) as i32
 
 fn dbg_mark_root(addr: i64, reason_ptr: i64, reason_len: i64):
     let e = dbg_ledger_entry(addr)
@@ -2171,7 +2271,10 @@ fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
         if p as i64 == 0:
             rt_alloc_release_mmap_bytes(total)
             rt_alloc_report_out_of_memory(total)
-        unsafe *(p as *mut i64) = size
+        alloc_store_header(p as i64, size)
+        rt_owned_reserve(1)
+        if rt_owned_put(rt_owned_base, rt_owned_cap, p as i64, p as i64): rt_owned_count += 1
+        rt_owned_live += 1
         let payload = (p as i64 + RT_ALLOC_HEADER_SIZE) as *mut u8
         rt_memset(payload, 0, size)
         return payload
@@ -2183,7 +2286,7 @@ fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
         let total = size + RT_ALLOC_HEADER_SIZE
         let cached = large_cache_take(total)
         if cached != 0:
-            unsafe *(cached as *mut i64) = size
+            alloc_store_header(cached, size)
             rt_zero_aligned(cached + RT_ALLOC_HEADER_SIZE, size)
             return (cached + RT_ALLOC_HEADER_SIZE) as *mut u8
         let map_size = large_map_size(total)
@@ -2192,7 +2295,7 @@ fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
         if p as i64 == 0:
             rt_alloc_release_mmap_bytes(map_size)
             rt_alloc_report_out_of_memory(map_size)
-        unsafe *(p as *mut i64) = size
+        alloc_store_header(p as i64, size)
         rt_record_large_range(p as i64, map_size)
         return (p as i64 + RT_ALLOC_HEADER_SIZE) as *mut u8
 
@@ -2208,7 +2311,7 @@ fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
         set_freelist(idx, next)
         rt_slab_mark_block(rt_owned_slab_start(head), head)
         rt_small_free_blocks = rt_small_free_blocks - 1
-        alloc_store_small_header(head, cls_size)
+        alloc_store_header(head, cls_size)
         let ptr = small_block_ptr(head)
         rt_zero_aligned(ptr as i64, if alloc_zero_class_on() != 0: cls_size else: size)
         return ptr
@@ -2232,12 +2335,21 @@ fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
     slab_ptr = slab_ptr + block_size
     slab_remaining = slab_remaining - block_size
     rt_slab_mark_block(slab_base, block)
-    alloc_store_small_header(block, cls_size)
+    alloc_store_header(block, cls_size)
     small_block_ptr(block)
 
 fn rt_alloc_with_origin(size_arg: i64, origin: i64):
     rt_allocator_lock()
+    var account: i64 = 0
+    if rt_session_meter != 0:
+        let aligned = alloc_align_size(size_arg)
+        let charge = if aligned <= RT_LARGE_THRESHOLD and alloc_system_on() == 0: size_class_size(size_class_index(aligned)) else: aligned
+        account = rt_session_adjust(charge, 0, (origin == DBG_ORIGIN_FIBER) as i64)
+        if account < 0: rt_session_denied()
     let ptr = rt_alloc_unlocked(size_arg)
+    if account != 0:
+        let header = alloc_header_ptr(ptr) as *mut i64
+        unsafe { *header = *header | account }
     if dbg_trace_on(): dbg_trace_allocation(size_arg, ptr as i64, origin)
     if dbg_on() != 0 and ptr != 0:
         dbg_record_alloc(ptr as i64, alloc_payload_size(ptr), origin)
@@ -2341,8 +2453,14 @@ fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, dro
         dbg_invalid_free_forensics(ptr as i64)
         with_panic_core("invalid free: pointer is not an allocated payload start", "", 0)
     let block = alloc_header_ptr(ptr as *const u8) as i64
-    let size = unsafe *(block as *const i64)
+    let word = unsafe *(block as *const i64)
+    let size = word & (-16)
+    if word != size:
+        rt_session_adjust(-size, word & 15, 0)
+        unsafe *(block as *mut i64) = size
     if alloc_system_on() != 0:
+        rt_owned_put(rt_owned_base, rt_owned_cap, block, 0)
+        rt_owned_live -= 1
         rt_alloc_release_mmap_bytes(size + RT_ALLOC_HEADER_SIZE)
         rt_libc_free(block as *mut u8)
         return
@@ -2460,9 +2578,15 @@ fn rt_realloc(ptr: *mut u8, old_size: i64, new_size: i64) -> *mut u8:
     if stored_old_size > RT_LARGE_THRESHOLD and new_aligned > RT_LARGE_THRESHOLD and alloc_system_on() == 0 and dbg_on() == 0:
         let old_map = large_map_size(stored_old_size + RT_ALLOC_HEADER_SIZE)
         if old_map <= RT_LARGE_CACHE_MAX and large_map_size(new_aligned + RT_ALLOC_HEADER_SIZE) == old_map:
+            let header = alloc_header_ptr(ptr as *const u8) as *mut i64
+            rt_allocator_lock()
+            let account = (unsafe *header) & 15
+            if account != 0:
+                if rt_session_adjust(new_aligned - stored_old_size, account, 0) < 0: rt_session_denied()
             if new_aligned > stored_old_size:
                 rt_zero_aligned(ptr as i64 + stored_old_size, new_aligned - stored_old_size)
-            unsafe *(alloc_header_ptr(ptr as *const u8) as *mut i64) = new_aligned
+            unsafe *header = new_aligned | account
+            rt_allocator_unlock()
             return ptr
 
     let new_ptr = rt_alloc(new_size)
@@ -2681,6 +2805,13 @@ pub fn with_print_str(s: &str):
     let n = str_length(s)
     if p as i64 != 0 and n > 0:
         write_all(1, p, n)
+
+// Keep the standalone display format for terminal programs. In a session,
+// the runtime binding delivers the bundle directly to the host.
+pub fn with_notebook_display(data: &str, valid: i32):
+    if valid == 0: with_panic_ref(data, "", 0)
+    with_print_str("\x1eWITH_DISPLAY_DATA:")
+    with_println_str(data)
 
 pub fn with_println_str(s: &str):
     let p = str_data(s)
@@ -4675,12 +4806,11 @@ pub fn with_vec_free_buffer_drop_origin_at(p0: *mut u8, cap0: i64, es: i64, star
 // payload is owned — literals (static), views (interior pointers), and
 // blanked moved-from strs all fail the check, and retain and release are
 // no-ops for them. The allocation header's second word counts the buffer's
-// holders beyond the first (alloc_store_small_header zeroes it): a copy is a
+// holders beyond the first (alloc_store_header zeroes it): a copy is a
 // retain, a drop a release, and the release that finds no other holder
 // frees. The count is atomic: a str is Send, and two threads may hold copies
-// of one buffer through shared state. Under WITH_ALLOC_SYSTEM=1 the range
-// tables don't track, so strs leak there — the safe direction for a
-// diagnostic mode.
+// of one buffer through shared state. The system allocator records exact
+// block starts so this rule applies under WITH_ALLOC_SYSTEM as well.
 fn str_holders(p: *const u8) -> *mut Atomic[i64]: (p as i64 - 8) as *mut Atomic[i64]
 
 // #2773: the platform's text for an OS error code (std.fs IoError): an
@@ -5336,6 +5466,37 @@ fn hm_trace_put_ratio(slots: i64, lookups: i64):
     dbg_puts(".")
     if hundredths % 100 < 10: dbg_puts("0")
     dbg_put_i64(hundredths % 100)
+
+// The agreement worker owns a single guest. Its compiler lookups must not
+// contribute to the guest's counters. Finish the report while the guest's
+// stderr is still captured, before the worker serializes the outcome.
+pub fn with_session_guest_trace(entering: i32):
+    if entering == 0:
+        hm_trace_report()
+        dbg_trace_state = dbg_session_saved_trace
+        return
+    // The driver has already allocated before it parses --trace-alloc.
+    // Let the guest sample its own environment on first allocation.
+    dbg_session_saved_trace = dbg_trace_state
+    dbg_trace_state = 0
+    if hm_trace_state != 2:
+        hm_trace_state = 0
+        return
+    hm_trace_lookups = 0
+    hm_trace_slots = 0
+    hm_trace_maps_unheld = 0
+    for bucket in 0..8:
+        hm_trace_hist[bucket] = 0
+    for kind in 0..4:
+        hm_trace_kind_lookups[kind] = 0
+        hm_trace_kind_slots[kind] = 0
+        hm_trace_freed_maps[kind] = 0
+        hm_trace_freed_lookups[kind] = 0
+        hm_trace_freed_slots[kind] = 0
+    for row in 0..HM_TRACE_MAPS:
+        hm_trace_map_addr[row] = 0
+        hm_trace_map_lookups[row] = 0
+        hm_trace_map_slots[row] = 0
 
 fn hm_trace_report():
     if hm_trace_state != 2: return
@@ -6671,6 +6832,7 @@ pub fn with_system_info() -> SysInfo:
 // Async entry layout: [fiber_id: i32, pad: i32, result_buf: *mut u8]
 
 extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
+extern fn with_session_check_join_failure(msg: *const u8, size: i32)
 extern fn with_fiber_await(fiber_id: i32) -> Unit
 extern fn with_fiber_cleanup_await(fiber_id: i32) -> Unit
 extern fn with_fiber_cancel(fiber_id: i32) -> i32
@@ -6806,6 +6968,10 @@ pub fn with_scope_await_all(handle: i64):
         if rbuf as i64 != 0:
             rt_free(rbuf)
     if first_panic_msg as i64 != 0 and first_panic_len > 0:
+        // This edge cannot reach the normal destroy following await_all.
+        // The first failure owns its buffer independently of the scope.
+        with_scope_destroy(handle)
+        with_session_check_join_failure(first_panic_msg, first_panic_len)
         with_ewrite(make_str(first_panic_msg, first_panic_len as i64))
         with_ewrite("\n")
         rt_exit(134)

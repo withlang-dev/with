@@ -1,0 +1,130 @@
+// Inspect the pinned SDK's decoded records for the recording gate. The
+// debugger event log is deliberately not an input to this check.
+fn jup_debug_hex(value: &str) -> i64:
+    let raw = value.trim()
+    var pos: isize = if raw.starts_with("0x"): 2 else: 0
+    if pos == raw.len(): return -1
+    var result: i64 = 0
+    while pos < raw.len():
+        let ch = raw.byte_at(pos) as i64
+        if result > 0x07ffffffffffffff: return -1
+        if ch >= 48 and ch <= 57: result = result * 16 + ch - 48
+        else if ch >= 65 and ch <= 70: result = result * 16 + ch - 55
+        else if ch >= 97 and ch <= 102: result = result * 16 + ch - 87
+        else: return -1
+        pos += 1
+    result
+
+fn jup_debug_between(s: &str, before: &str, after: &str) -> str:
+    let start = s.find(before)
+    if start < 0: return ""
+    let rest = s.slice(start + before.len(), s.len())
+    let end = rest.find(after)
+    if end < 0: return ""
+    rest.slice(0, end).to_owned()
+
+// A missing DIE, stripped symbol or bad range is not proof of optimization.
+// Require a location on both sides of a gap in the same variable's lifetime.
+fn jup_dwarf_local_at(body: &str, name: &str, pc: i64, gap: bool = false) -> bool:
+    for die in body.split("DW_TAG_variable"):
+        let variable = die.split("DW_TAG_")[0]
+        if not variable.contains("DW_AT_name\t(\"" ++ name ++ "\")"): continue
+        if not variable.contains("DW_AT_location\t"): return false
+        if variable.contains("DW_AT_location\t(DW_OP_"): return not gap
+        if variable.contains("DW_AT_const_value"): return false
+        var before = false
+        var after = false
+        for row in variable.split("\n"):
+            if not row.contains("): DW_OP_"): continue
+            let lo = jup_debug_hex(jup_debug_between(row, "[", ","))
+            let hi = jup_debug_hex(jup_debug_between(row, ",", ")"))
+            if lo < 0 or hi <= lo: return false
+            if lo <= pc and pc < hi: return not gap
+            if hi <= pc: before = true
+            if lo > pc: after = true
+        return gap and before and after
+    false
+
+fn jup_dwarf_frame(dump: &str, checkpoints: &List[i64], gap: bool) -> bool:
+    if not dump.contains("version = 0x0005") or not dump.contains("DW_TAG_inlined_subroutine"): return false
+    for body in dump.split("DW_TAG_subprogram"):
+        if not body.contains("DW_AT_name\t(\"__with_sess_fn_impl_acc_rec_v"): continue
+        if not body.contains("DW_AT_frame_base\t(DW_OP_"): return false
+        let lo = jup_debug_hex(jup_debug_between(body, "DW_AT_low_pc\t(", ")"))
+        let hi = jup_debug_hex(jup_debug_between(body, "DW_AT_high_pc\t(", ")"))
+        if lo < 0 or hi <= lo: return false
+        var unwind = false
+        for fde in dump.split(" FDE cie="):
+            let first = fde.split("\n")[0]
+            let start = jup_debug_hex(jup_debug_between(first, "pc=", "..."))
+            let end = jup_debug_hex(jup_debug_between(first ++ "\n", "...", "\n"))
+            if start == lo and end == hi and fde.contains("DW_CFA_"): unwind = true
+        if not unwind: return false
+        for row in dump.split("\n"):
+            if not row.starts_with("0x") or not row.contains("is_stmt"): continue
+            let columns = row.fields()
+            if columns.len() < 3: continue
+            let line: i64 = columns[1].parse() ?? -1
+            if not checkpoints.contains(line): continue
+            let pc = jup_debug_hex(columns[0])
+            if pc >= lo and pc < hi and jup_dwarf_local_at(body, "i", pc, gap) and jup_dwarf_local_at(body, "acc", pc) and jup_dwarf_local_at(body, "tag", pc):
+                return true
+    false
+
+fn jup_codeview_local_at(body: &str, name: &str, pc: i64, want_gap: bool = false) -> bool:
+    for local in body.split("LocalSym {"):
+        if not local.contains("VarName: " ++ name ++ "\n"): continue
+        var before = false
+        var after = false
+        for span in local.split("Kind: S_DEFRANGE_"):
+            if not span.contains("OffsetStart: "): continue
+            let lo = jup_debug_hex(jup_debug_between(span, "OffsetStart: .text+", "\n"))
+            let length = jup_debug_hex(jup_debug_between(span, "Range: ", "\n"))
+            if lo < 0 or length <= 0: return false
+            if pc < lo:
+                after = true
+                continue
+            if pc - lo >= length:
+                before = true
+                continue
+            var gap = false
+            for entry in span.split("LocalVariableAddrGap ["):
+                if not entry.contains("GapStartOffset: "): continue
+                let start = jup_debug_hex(jup_debug_between(entry, "GapStartOffset: ", "\n"))
+                let size = jup_debug_hex(jup_debug_between(entry, "Range: ", "\n"))
+                if start < 0 or size <= 0 or size > length or start > length - size: return false
+                if pc - lo >= start and pc - lo - start < size:
+                    gap = true
+                    if start > 0: before = true
+                    if start < length - size: after = true
+            if not gap: return not want_gap
+        return want_gap and before and after
+    false
+
+fn jup_codeview_frame(dump: &str, checkpoints: &List[i64], gap: bool) -> bool:
+    for proc in dump.split("Subsection ["):
+        if not proc.contains("DisplayName: __with_sess_fn_impl_acc_rec_v"): continue
+        let sym = jup_debug_between(proc, "LinkageName: ", "\n")
+        if sym.len() == 0 or not proc.contains("Kind: S_FRAMEPROC ") or not proc.contains("Kind: S_INLINESITE "): return false
+        if not dump.contains("StartAddress: " ++ sym ++ " ("): return false
+        for table in dump.split("FunctionLineTable ["):
+            if not table.trim().starts_with("LinkageName: " ++ sym ++ "\n"): continue
+            for record in table.split("+0x"):
+                let number = jup_debug_between(record, "LineNumberStart: ", "\n")
+                let line: i64 = number.parse() ?? -1
+                if not checkpoints.contains(line): continue
+                let pc = jup_debug_hex(record.split(" [")[0])
+                if pc >= 0 and jup_codeview_local_at(proc, "i", pc, gap) and jup_codeview_local_at(proc, "acc", pc) and jup_codeview_local_at(proc, "tag", pc):
+                    return true
+    false
+
+fn jup_loop_frame_available(source: &str, text: &str, coff: bool, gap: bool = false) -> bool:
+    let checkpoints = List[i64].new()
+    var line: i64 = 0
+    for row in source.split("\n"):
+        line += 1
+        if row.contains("__with_sess_dbg_line(5)") or row.contains("__with_sess_dbg_line(6)") or row.contains("__with_sess_dbg_line(7)"):
+            checkpoints.push(line)
+    if checkpoints.len() < 3: return false
+    let dump = text.replace("\r\n", "\n")
+    if coff: jup_codeview_frame(dump, checkpoints, gap) else: jup_dwarf_frame(dump, checkpoints, gap)

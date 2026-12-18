@@ -1,0 +1,13 @@
+//! expect-stdout: ok
+// Public fields retain the same JSON permissions across module boundaries.
+use std.cfg.stackify
+use std.json
+
+type Plan { graph: StackifyGraph }
+
+fn main:
+    let graph = StackifyGraph.new(7)
+    let data = to_json(Plan { graph }).unwrap()
+    let loaded = from_json[Plan](data).unwrap()
+    assert(loaded.graph.entry == 7 and loaded.graph.blocks.len() == 0)
+    print("ok")

@@ -127,6 +127,7 @@ type MirBuilder ephemeral {
     body: MirBody,
     anonymous_bodies: List[MirBody],
     cur_bb: BlockId,
+    session_unwind: bool,
     in_session_eh_cleanup: bool,
 
     // Drop scope stack (flat storage + per-scope start offsets).
@@ -224,7 +225,8 @@ type MirBuilder ephemeral {
     with_cleanup_sigs: List[i32],
     with_cleanup_mono_syms: List[i32],
 
-    // Lexical local bindings (sym -> local id), scoped.
+    // Lexical local bindings. The maps point at the binding's stack
+    // index, so §29.8 rebindings can be ordered against place aliases.
     bind_syms: List[i32],
     bind_local_ids: List[i32],
     bind_prev_sym_local: List[i32],
@@ -241,6 +243,7 @@ type MirBuilder ephemeral {
     alias_syms: List[i32],
     alias_places: List[i32],
     alias_types: List[i32],
+    alias_bind_depths: List[i32],
     alias_scope_starts: List[isize],
 
     // §2.4. Both kinds share one stack of declaration nodes, so a scope
@@ -363,6 +366,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         body,
         anonymous_bodies: [],
         cur_bb: entry,
+        session_unwind: mir_session_unwind_enabled(),
         in_session_eh_cleanup: false,
         drop_local_ids: [],
         drop_kinds: [],
@@ -423,6 +427,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         alias_syms: [],
         alias_places: [],
         alias_types: [],
+        alias_bind_depths: [],
         alias_scope_starts: [],
         defer_nodes: [],
         defer_scope_starts: [],
@@ -567,7 +572,7 @@ impl MirBuilder:
     // session-unwind mode. Never marks cleanup blocks; leaves AOT untouched.
     mut fn maybe_mark_session_checkpoint(bb: i32):
         if in_session_eh_cleanup: return
-        if with_getenv_str("WITH_SESSION_UNWIND").len() == 0: return
+        if not session_unwind: return
         if body.bb_is_cleanup[bb] != 0: return
         body.set_bb_checkpoint_safe(bb, 1)
 
@@ -577,7 +582,7 @@ impl MirBuilder:
     // block with live obligations. Ordinary AOT builds leave bb_unwind_target = -1.
     mut fn maybe_attach_session_unwind(call_bb: i32, span: i32):
         if in_session_eh_cleanup: return
-        if with_getenv_str("WITH_SESSION_UNWIND").len() == 0: return
+        if not session_unwind: return
         if body.bb_is_cleanup[call_bb] != 0: return
         if body.bb_unwind_target_at(call_bb) >= 0: return
         if drop_local_ids.len() == 0 and defer_nodes.len() == 0 and stmt_temp_locals.len() == 0 and pending_reset_locals.len() == 0: return
@@ -633,6 +638,7 @@ impl MirBuilder:
         defer_scope_starts.push(defer_nodes.len())
 
     mut fn schedule_drop(local_id: i32, drop_kind: i32):
+        if drop_kind != DropKind.DK_STORAGE: finish_session_cleanup_region()
         if drop_kind_owns_value(drop_kind):
             body.owned_cleanup_locals.push(local_id)
         if drop_kind_owns_value(drop_kind) and local_value_moved(local_id):
@@ -1196,6 +1202,7 @@ impl MirBuilder:
             return
         if stmt_temp_needs_drop(type_id) == false:
             return
+        finish_session_cleanup_region()
         stmt_temp_locals.push(local_id)
         stmt_temp_drop_depths.push(drop_local_ids.len())
 
@@ -1267,6 +1274,12 @@ impl MirBuilder:
         if base_local < 0 or base_local >= body.local_type_ids.len():
             return false
         let base_ty = body.local_type_ids[base_local] as i32
+        // The generated pointer locates a session local. Reading that
+        // binding is a typed copy, including its normal D111/D120 hold.
+        // The projection itself and explicit raw reads still take bits.
+        if sema.bind_session_places:
+            for (index, binding) in body.let_binding_places.enumerate():
+                if binding == place and sema.session_place_bindings.contains(body.let_binding_nodes[index]): return false
         base_ty > 0 and sema.get_type_kind(sema.resolve_alias(base_ty as TypeId)) == TypeKind.TY_PTR
 
     mut fn retain_consumed_copy(operand_id: i32):
@@ -1651,14 +1664,30 @@ impl MirBuilder:
     mut fn finish_stmt_temp_frame(frame_depth: isize):
         while stmt_temp_starts.len() > frame_depth:
             flush_stmt_temp_frame()
-        // D285 (§5.1): in session-unwind mode, split basic blocks at statement
-        // boundaries so a panicking statement (bounds/overflow check) never
-        // shares a landing pad with a subsequent statement's ownership moves.
-        if not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0:
-            if body.bb_term_kinds[cur_bb] == TermKind.TK_UNREACHABLE and body.bb_is_cleanup[cur_bb] == 0 and body.bb_stmt_counts[cur_bb] > 0:
-                let split_bb = new_block()
-                terminate(TermKind.TK_GOTO, split_bb, 0, 0, 0)
-                switch_to(split_bb)
+        finish_session_cleanup_region()
+
+    // D285. All panicking instructions in one block share its cleanup.
+    // Close the block with the obligations in force during evaluation,
+    // before arming a new drop or disarming a defer. A statement can
+    // cross several such boundaries while constructing its arguments.
+    mut fn finish_session_cleanup_region():
+        if not session_unwind or in_session_eh_cleanup: return
+        if body.bb_is_cleanup[cur_bb] != 0 or body.bb_stmt_counts[cur_bb] == 0: return
+        if body.bb_term_kinds[cur_bb] != TermKind.TK_UNREACHABLE: return
+        // Parameter declarations cannot unwind. Keep their StorageLive
+        // markers in the entry block with the first instruction. Structural
+        // optimizations (including ListIntoIter drains) rely on that form.
+        var executable = body.bb_checkpoint_safe_at(cur_bb) != 0
+        let start = body.bb_stmt_starts[cur_bb]
+        for i in 0..body.bb_stmt_counts[cur_bb]:
+            let kind = body.stmt_kind(start + i)
+            if kind != StmtKind.StorageLive and kind != StmtKind.Nop:
+                executable = true
+                break
+        if not executable: return
+        let split_bb = new_block()
+        terminate(TermKind.TK_GOTO, split_bb, 0, 0, 0)
+        switch_to(split_bb)
 
     // A switch reads its operand after the condition's temporaries drop.
     // Copy a projected flag first when the frame owns its backing record.
@@ -1790,7 +1819,7 @@ impl MirBuilder:
 
         let scope_idx = drop_scope_starts.len() - 1
         let drop_start = drop_scope_starts[scope_idx]
-        let session_eh = not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0
+        let session_eh = not in_session_eh_cleanup and session_unwind
         while drop_local_ids.len() > drop_start:
             if session_eh:
                 let drop_bb = new_block()
@@ -1818,6 +1847,7 @@ impl MirBuilder:
             alias_syms.pop()
             alias_places.pop()
             alias_types.pop()
+            alias_bind_depths.pop()
         alias_scope_starts.pop()
 
     mut fn emit_drops_for_break(loop_info: LoopInfo):
@@ -1843,6 +1873,7 @@ impl MirBuilder:
             if not on_error and ast.kind(stmt) == NodeKind.NK_ERRDEFER:
                 i -= 1
                 continue
+            finish_session_cleanup_region()
             let ran: List[i32] = []
             while defer_nodes.len() > i:
                 ran.push(defer_nodes.remove(defer_nodes.len() - 1))
@@ -1852,7 +1883,7 @@ impl MirBuilder:
             i = i - 1
 
     mut fn emit_drops_for_range(start: isize, end: isize):
-        let session_eh = not in_session_eh_cleanup and with_getenv_str("WITH_SESSION_UNWIND").len() > 0
+        let session_eh = not in_session_eh_cleanup and session_unwind
         if not session_eh:
             var i = end - 1
             while i >= start:
@@ -2213,16 +2244,17 @@ impl MirBuilder:
         }
 
     mut fn bind_local(sym: i32, local_id: i32) -> Unit:
+        let binding = bind_syms.len32()
         bind_syms.push(sym)
         bind_local_ids.push(local_id)
         let prev_sym = bind_by_sym.get(sym) ?? -1
         bind_prev_sym_local.push(prev_sym)
-        bind_by_sym.insert(sym, local_id)
+        bind_by_sym.insert(sym, binding)
         let text = symbol_text(sym)
         if text.len() > 0:
             let prev_text = bind_by_text.get(text) ?? -1
             bind_prev_text_local.push(prev_text)
-            bind_by_text.insert(text, local_id)
+            bind_by_text.insert(text, binding)
         else:
             bind_prev_text_local.push(-1)
 
@@ -2247,6 +2279,7 @@ impl MirBuilder:
         alias_syms.push(sym)
         alias_places.push(place)
         alias_types.push(ty)
+        alias_bind_depths.push(bind_syms.len32())
 
     fn symbol_text(sym: i32) -> &str:
         let pool_text: &str = pool.resolve_symbol(sym as Symbol)
@@ -2271,14 +2304,26 @@ impl MirBuilder:
             return sema_sym
         sym
 
-    fn lookup_local(sym: i32) -> i32:
+    // The latest visible binding wins, independent of its representation.
+    // Earlier locals remain on the stack for their own cleanup and for
+    // restoring the surrounding scope.
+    fn lexical_binding(sym: i32) -> (i32, i32):
+        var binding: i32 = -1
         if bind_syms.len() > 0:
-            if let Some(lid) = bind_by_sym.get(sym):
-                return lid
-            let text: &str = symbol_text(sym)
-            if text.len() > 0:
-                if let Some(lid) = bind_by_text.get(text):
-                    return lid
+            binding = bind_by_sym.get(sym) ?? -1
+            if binding < 0:
+                let text: &str = symbol_text(sym)
+                if text.len() > 0: binding = bind_by_text.get(text) ?? -1
+        var ai = alias_syms.len32() - 1
+        while ai >= 0 and alias_bind_depths[ai] > binding:
+            if symbols_match(alias_syms[ai], sym): return (-1, ai)
+            ai -= 1
+        if binding < 0: return (-1, -1)
+        (bind_local_ids[binding], -1)
+
+    fn lookup_local(sym: i32) -> i32:
+        let (local, alias) = lexical_binding(sym)
+        if local >= 0 or alias >= 0: return local
         var p = global_proxy_syms.len() - 1
         while p >= 0:
             if symbols_match(global_proxy_syms[p], sym):
@@ -2287,20 +2332,12 @@ impl MirBuilder:
         -1
 
     fn lookup_alias_place(sym: i32) -> i32:
-        var i = alias_syms.len() - 1
-        while i >= 0:
-            if symbols_match(alias_syms[i], sym):
-                return alias_places[i]
-            i = i - 1
-        -1
+        let index = lexical_binding(sym).1
+        if index < 0: -1 else: alias_places[index]
 
     fn lookup_alias_type(sym: i32) -> i32:
-        var i = alias_syms.len() - 1
-        while i >= 0:
-            if symbols_match(alias_syms[i], sym):
-                return alias_types[i]
-            i = i - 1
-        0
+        let index = lexical_binding(sym).1
+        if index < 0: 0 else: alias_types[index]
 
     mut fn concrete_type(type_id: i32) -> i32:
         if type_id <= 0:
@@ -3519,6 +3556,7 @@ impl MirBuilder:
         let saved_alias_syms = move self.alias_syms
         let saved_alias_places = move self.alias_places
         let saved_alias_types = move self.alias_types
+        let saved_alias_depths = move self.alias_bind_depths
         bind_syms = []
         bind_local_ids = []
         bind_prev_sym_local = []
@@ -3528,6 +3566,7 @@ impl MirBuilder:
         alias_syms = []
         alias_places = []
         alias_types = []
+        alias_bind_depths = []
         let value = lower_call_arg(default_node, sig_idx, callable_fn_tid, param_idx)
         bind_syms = saved_bind_syms
         bind_local_ids = saved_bind_local_ids
@@ -3538,6 +3577,7 @@ impl MirBuilder:
         alias_syms = saved_alias_syms
         alias_places = saved_alias_places
         alias_types = saved_alias_types
+        alias_bind_depths = saved_alias_depths
         value
 
     mut fn lower_regex_literal(node: i32) -> i32:
@@ -7286,8 +7326,17 @@ impl MirBuilder:
                 emit_drop_place_respecting_moved_fields(place, dest_ty)
                 assign_operand_to_place(place, stored, ast.get_start(place_expr as NodeId))
                 return stored
-        assign_operand_to_place(place, rhs, ast.get_start(place_expr as NodeId))
-        rhs
+        // Sema gives a numeric assignment its destination type. Make the
+        // conversion once, before the store, so the enclosing expression
+        // receives that same value without loading the destination again.
+        let span = ast.get_start(place_expr as NodeId)
+        var value = rhs
+        if dest_ty > 0 and sema.is_plain_numeric_type(dest_ty):
+            let actual = operand_type(rhs)
+            if actual > 0 and actual != dest_ty and sema.is_plain_numeric_type(actual):
+                value = lower_value_cast(rhs, actual, dest_ty, span)
+        assign_operand_to_place(place, value, span)
+        value
 
     // Lowers the store of `place_expr = rhs_expr`. `read_back` is the §9.1
     // value the assignment yields — 1 at a body's tail (D60: a read of the
@@ -7357,7 +7406,7 @@ impl MirBuilder:
                     ip_get_args.push(index_place_borrowed_receiver(ip_recv_place, ip_recv_expr_ty, ip_get_sig, ast.get_start(place_expr as NodeId)))
                     ip_get_args.push(body.new_operand(OperandKind.OK_COPY, ip_idx_place))
                     let ip_cur_val = lower_resolved_call_with_operand_args_contract(ip_get_fn, ip_get_args, ip_cur_ty, place_expr, ip_get_sig, ip_get_mono)
-                    if ip_is_compound:
+                    if ip_is_compound and not is_string_concat_node(rhs_expr):
                         let ip_ca_op = ast.get_data0(rhs_expr as NodeId)
                         let ip_inc_val = lower_expr(ast.get_data2(rhs_expr as NodeId))
                         ip_val_op = lower_bin_op_operand(ip_ca_op, ip_cur_val, ip_inc_val, ip_cur_ty, ast.get_start(place_expr as NodeId))
@@ -7390,7 +7439,12 @@ impl MirBuilder:
         if append_place >= 0:
             return if read_back != 0: read_assigned_place(place_expr, append_place, read_back) else: -1
 
-        if ast.kind(rhs_expr as NodeId) == NodeKind.NK_BINARY and ast.get_data1(rhs_expr as NodeId) == place_expr:
+        // A string append which could not take its first buffer still
+        // observes all its parts (D111). Preserve the normal concat
+        // lowering and overwrite cleanup, with one evaluation of the
+        // destination, including an indexed or projected destination.
+        let compound = ast.kind(rhs_expr as NodeId) == NodeKind.NK_BINARY and ast.get_data1(rhs_expr as NodeId) == place_expr
+        if compound and not is_string_concat_node(rhs_expr):
             let ca_op = ast.get_data0(rhs_expr as NodeId)
             let ca_inc_expr = ast.get_data2(rhs_expr as NodeId)
             let ca_place = lower_expr_place(place_expr)
@@ -7412,7 +7466,7 @@ impl MirBuilder:
         if dest_ty != 0 and dest_ty != sema.ty_void:
             expected_type = dest_ty
         // `x .= f(args)`: the call's receiver is this place, evaluated above.
-        let rhs = if is_method_assign(place_expr, rhs_expr): lower_expr_reading_place(place_expr, place, rhs_expr) else: lower_expr(rhs_expr)
+        let rhs = if compound or is_method_assign(place_expr, rhs_expr): lower_expr_reading_place(place_expr, place, rhs_expr) else: lower_expr(rhs_expr)
         expected_type = saved_expected
         finish_assignment_to_place(place_expr, place, dest_ty, rhs, rhs_reset_mark)
         if read_back != 0: read_assigned_place(place_expr, place, read_back) else: -1
@@ -7546,8 +7600,11 @@ impl MirBuilder:
                 return p
             if is_runtime_pair_multi_index(node):
                 return lower_multi_index_read(node)
-            // A user IndexPlace subscript is its `get`'s value, not a place in
-            // the receiver (#2560): materialize the read into a temp.
+            // Materialize a user getter exactly once. A by-value getter's
+            // temporary is the place. A getter returning &T already supplies
+            // the address of the D27 element place, just like a built-in
+            // index. Borrowing the reference temporary would yield &&T
+            // where Sema typed &T, including for a raw address of the element.
             var ip_pl_base_ty = expr_type(ast.get_data0(node as NodeId))
             while ip_pl_base_ty > 0 and sema.get_type_kind(sema.resolve_alias(ip_pl_base_ty as TypeId)) == TypeKind.TY_REF:
                 ip_pl_base_ty = sema.get_type_d0(sema.resolve_alias(ip_pl_base_ty as TypeId))
@@ -7558,6 +7615,7 @@ impl MirBuilder:
                 let p = place_for_local(tmp)
                 assign_operand_to_place(p, op, ast.get_start(node as NodeId))
                 register_stmt_temp(tmp, ty)
+                if place_holds_reference(p): return new_deref_place(p)
                 return p
             return lower_index(node)
 
@@ -7620,6 +7678,15 @@ impl MirBuilder:
         let mutable = flags % 2
         let is_discard_binding = name_sym != 0 and sema.sym_is_discard(sema_symbol_for_ast_symbol(name_sym))
         let bind_ty = binding_type(node)
+        // The session owns this storage across calls and cells. The same
+        // place participates in reads, stores, method receivers and captures.
+        // It must never acquire a second local drop obligation.
+        let frame_projection = sema.session_place_bindings.get(node) ?? 0
+        if frame_projection != 0:
+            let frame_place = lower_expr_place(frame_projection)
+            bind_alias_place(name_sym, frame_place, bind_ty)
+            body.note_let_binding(node, frame_place)
+            return
         if mutable == 0:
             // §2.4: a drop-body self-field let CONSUMES — never the alias
             // path (an alias left the field glue skipping a field nobody
@@ -7942,6 +8009,11 @@ impl MirBuilder:
             lower_match(ast.get_data0(node as NodeId), ast.get_data1(node as NodeId), ast.get_data2(node as NodeId), node, 0)
         else if kind == NodeKind.NK_FOR and sema.for_carrier_matches.contains(node):
             lower_for_carrier(node, 0)
+        else if kind == NodeKind.NK_COMPTIME:
+            // Generic comptime branches are selected by Sema after the
+            // AST transform. A statement stays discarded through that
+            // wrapper, including a one-sided if at the end of its arm.
+            lower_expr_discard(sema.comptime_selected_branches.get(node) ?? ast.get_data0(node as NodeId))
         else if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_UNSAFE_BLOCK:
             lower_expr_discard(ast.get_data0(node as NodeId))
         else if kind == NodeKind.NK_NO_SUSPEND:
@@ -12591,6 +12663,7 @@ impl MirBuilder:
                     alias_syms.pop()
                     alias_places.pop()
                     alias_types.pop()
+                    alias_bind_depths.pop()
             if pi == 0:
                 for b in bound: first.push(b)
                 bind_end = bind_syms.len()
@@ -15674,6 +15747,12 @@ impl MirBuilder:
         if err_idx < 0:
             mark_unsupported()
             return
+        // D234: a return has already discharged its entire cleanup stack.
+        // Formatting Err and leaving the guest must not attach those pads
+        // again. Sibling paths still need the builder's original records.
+        let cleaning = in_session_eh_cleanup
+        if not propagating:
+            in_session_eh_cleanup = true
         let err_downcast = body.new_downcast_place(value_place, err_idx)
         let err_payload_place = body.new_field_place(err_downcast, 0, err_ty)
         let err_op = body.new_operand(carrier_read_kind(err_ty, local_type(place_base_local(err_payload_place))), err_payload_place)
@@ -15691,6 +15770,10 @@ impl MirBuilder:
         if propagating:
             emit_pending_resets_since(0, 0, 0)
             emit_defers_for_return(on_error: true)
+        // An implicit main still has live drops at this point. Its exit
+        // may unwind to the session root, but its defers have run too.
+        let saved_defers = defer_nodes
+        defer_nodes = []
         let exit_op = const_operand(ConstKind.CK_FN, pool.intern("with_main_error_exit"), sema.ty_void)
         let args: List[i32] = []
         args.push(msg)
@@ -15700,6 +15783,8 @@ impl MirBuilder:
         terminate(TermKind.TK_CALL, exit_op, args_id, tmp_place, unreachable_bb)
         switch_to(unreachable_bb)
         terminate(TermKind.TK_UNREACHABLE, 0, 0, 0, 0)
+        defer_nodes = saved_defers
+        in_session_eh_cleanup = cleaning
 
 
     mut fn lower_question_mark_value(value_op: i32, value_ty: i32, result_ty_hint: i32, node: i32, span_node: i32, cleanup_task_ops: &List[i32], cleanup_start_idx: isize) -> i32:
@@ -17518,9 +17603,13 @@ impl MirBuilder:
     mut fn closure_capture_source(sym: i32, node: i32, index: isize) -> ClosureCaptureSource:
         let local = lookup_local(sym)
         if local >= 0:
-            return ClosureCaptureSource { local, capture_ty: local_type(local), value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
-        let alias_place = lookup_alias_place(sym)
-        let alias_ty = lookup_alias_type(sym)
+            let ty = local_type(local)
+            // §12.4: an owned environment takes its source slot. For a
+            // Copy value with drop glue it must take a separate holder.
+            if sema.type_needs_drop_frozen(ty) == 0 or sema.is_copy_frozen(ty as TypeId) == 0 or sema.closure_capture_by_place(node, index):
+                return ClosureCaptureSource { local, capture_ty: ty, value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
+        let alias_place = if local >= 0: place_for_local(local) else: lookup_alias_place(sym)
+        let alias_ty = if local >= 0: local_type(local) else: lookup_alias_type(sym)
         if alias_place < 0 or alias_ty == 0:
             sema_phase_bug(f"BUG: closure capture names no local or place: node={node} symbol={sym}")
         // A capture Sema has the closure take by value (`move ||`, D62)
@@ -17528,6 +17617,18 @@ impl MirBuilder:
         // frame, which the closure takes.
         if not sema.closure_capture_by_place(node, index):
             if sema.is_copy_frozen(alias_ty as TypeId) == 0:
+                // D286. An interactive place aliases the owning slot.
+                // Invoke its checked take at creation, so even a later panic
+                // sees the move. The environment takes the returned owner.
+                for (bi, place) in body.let_binding_places.enumerate():
+                    if place != alias_place: continue
+                    let sig = sema.session_place_takes.get(body.let_binding_nodes[bi]) ?? -1
+                    if sig < 0: continue
+                    let take = pool.intern(sema.pool_resolve(sema.sig_names[sig])) as i32
+                    let result = lower_resolved_call_with_operand_args_contract(take, [], alias_ty, node, sig, 0)
+                    let holder = mir_place_plain_local(body, body.operand_d0[result])
+                    body.mark_local_ever_moved(holder)
+                    return ClosureCaptureSource { local: holder, capture_ty: alias_ty, value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
                 sema_phase_bug(f"BUG: a move closure captures a non-Copy view binding by value: node={node} symbol={sym}")
             let copy_local = new_temp(alias_ty)
             let copy_place = place_for_local(copy_local)
@@ -17617,12 +17718,12 @@ impl MirBuilder:
                 let consumed_local = lookup_local(captures[ci])
                 if consumed_local < 0 or sema.type_needs_drop_frozen(local_type(consumed_local)) == 0:
                     continue
-                // D63: `move ||` takes the value at creation — codegen resets
-                // the outer slot — so its drop keeps the guard too.
+                // D63: taking a non-Copy capture resets the outer slot.
+                // A Copy capture transfers a snapshot instead.
                 if is_async:
                     if sema.closure_capture_consumes(node, ci):
                         body.mark_local_ever_moved(consumed_local)
-                else if not sema.closure_capture_by_place(node, ci) or sema.closure_capture_consumes(node, ci):
+                else if sema.is_copy_frozen(local_type(consumed_local) as TypeId) == 0 and (not sema.closure_capture_by_place(node, ci) or sema.closure_capture_consumes(node, ci)):
                     body.mark_local_ever_moved(consumed_local)
         let capture_sources: List[ClosureCaptureSource] = []
         if not is_async:
@@ -18004,6 +18105,11 @@ impl MirBuilder:
                     sema_ty = pipeline_iter_source_type
                 else if node == copy_out_arm_node:
                     sema_ty = contextual_copy_adjustment(copy_out_adjustment_node).exact_source_type
+                // An inner if/match is itself the result of the enclosing
+                // adjustment. Its leaves have already copied out of the
+                // views before their statement temporaries were dropped.
+                else if node == copy_out_join_node:
+                    sema_ty = contextual_copy_adjustment(copy_out_adjustment_node).target_type
                 // A field arm of a join Sema made a view (`f(if c: t.a
                 // else: t.b)` into a `&T` parameter) is lowered at the view
                 // type Sema recorded for it; the audit read the field's own
@@ -18399,9 +18505,7 @@ impl MirBuilder:
             let append_place = try_lower_string_self_concat_assign(target, rhs_node)
             if append_place >= 0:
                 return body.new_operand(OperandKind.OK_COPY, append_place)
-            // Lower the RHS first so we have its value available, then perform the
-            // assignment. The expression value of `lhs = rhs` is `rhs` per C/With
-            // semantics — NOT a re-load of `*lhs`. The previous code did
+            // Lower the RHS first and return its assigned value. The previous code did
             // `lower_assign(target, rhs); lower_expr_place(target); OK_COPY`,
             // which emitted an unconditional load through `*lhs` after the store.
             // For `*lengthptr = *lengthptr + length`, that meant a third
@@ -21687,7 +21791,7 @@ fn mir_body_fn_refs(body: &MirBody):
 // functions its MIR names; a global's initializer the backends evaluate
 // themselves is lowered here to be read for the functions it names. A unit
 // with no `main` (a library, an object) keeps everything.
-fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mir_mod: &MirModule) -> HashMap[i32, i32, Minted]:
+fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mir_mod: &MirModule, export_roots: &List[i32]) -> HashMap[i32, i32, Minted]:
     let unreached = sema_new_map_i32_i32()
     // The trait impls, as (file, start, end): a method is its impl's by span.
     let impl_spans = []
@@ -21716,7 +21820,7 @@ fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, m
         while not root and s + 2 < impl_spans.len():
             root = impl_spans[s] == ast_pool.state.files[decl] and ast_pool.get_start(decl) >= impl_spans[s + 1] and ast_pool.get_end(decl) <= impl_spans[s + 2]
             s = s + 3
-        if root: pending.push(body_sym) else: unreached.insert(body_sym, 1)
+        if root or export_roots.contains(fn_sym): pending.push(body_sym) else: unreached.insert(body_sym, 1)
     // Every body that is not a declared function's own is a root.
     for sym in mir_mod.body_fn_syms:
         if not unreached.contains(sym): pending.push(sym)
@@ -21992,7 +22096,7 @@ fn mir_temp_list_elem_ty(sema: &Sema, tid: i32) -> i32:
     sema.get_generic_inst_arg(res, 0)
 
 fn mir_is_pure_list_iter_ctor(sema: &Sema, body: &MirBody) -> bool:
-    if body.n_params != 1 or body.block_count() != 1:
+    if body.n_params != 1 or body.block_count() == 0:
         return false
     if sema.std_generic_of(body.local_type_ids[0]) != StdGeneric.ListIter:
         return false
@@ -22001,8 +22105,15 @@ fn mir_is_pure_list_iter_ctor(sema: &Sema, body: &MirBody) -> bool:
         return false
     if sema.std_generic_of(sema.get_type_d0(p1_res)) != StdGeneric.List:
         return false
-    if body.term_kind(0) != TermKind.TK_RETURN:
-        return false
+    // finish_stmt_temp_frame can split the final return away from the
+    // aggregate. Only an empty, unconditional return is equivalent here.
+    if body.block_count() == 1:
+        if body.term_kind(0) != TermKind.TK_RETURN: return false
+    else:
+        if body.block_count() != 2 or body.term_kind(0) != TermKind.TK_GOTO or body.term_data0(0) != 1:
+            return false
+        if body.bb_is_cleanup[1] != 0 or body.bb_stmt_counts[1] != 0 or body.term_kind(1) != TermKind.TK_RETURN:
+            return false
     var agg_local: i32 = -1
     var ret_ok = false
     let s0 = body.bb_stmt_starts[0]
@@ -22182,46 +22293,56 @@ fn mir_detect_from_gen_identity_drain(sema: &Sema, mir_mod: &MirModule, body: &M
     if not mir_call_is_list_new(sema, body, new_cid):
         return 0
     let new_tmp = suspend_direct_place_local(body, body.term_data2(0))
-    let bb1 = body.term_data3(0)
+    var bb1 = body.term_data3(0)
     if new_tmp <= 1 or bb1 <= 0 or bb1 >= body.block_count():
         return 0
+    // Session lowering splits at statement boundaries. Follow only a
+    // straight-line normal path and validate every intervening statement.
     // bb1 moves new_tmp into out_local, binds closure_local = const closure(child),
     // and calls each(_1, closure_local).
     var out_local: i32 = new_tmp
     var closure_local: i32 = -1
     var child_sym: i32 = 0
-    let s1 = body.bb_stmt_starts[bb1]
-    let c1 = body.bb_stmt_counts[bb1]
-    for si in 0..c1:
-        let st = s1 + si
-        let sk = body.stmt_kind(st)
-        if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
-            continue
-        if sk != StmtKind.Assign:
+    var visited = 0
+    while true:
+        if visited >= body.block_count() or body.bb_is_cleanup[bb1] != 0 or preds[bb1].len() != 1:
             return 0
-        let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
-        let rv = body.stmt_data1(st)
-        if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
-            return 0
-        let op = body.rval_d0[rv]
-        let ok = body.operand_kinds[op]
-        if ok == OperandKind.OK_MOVE or ok == OperandKind.OK_COPY:
-            let src = suspend_direct_place_local(body, body.operand_d0[op])
-            if src == out_local:
-                out_local = lhs
+        visited += 1
+        let s1 = body.bb_stmt_starts[bb1]
+        let c1 = body.bb_stmt_counts[bb1]
+        for si in 0..c1:
+            let st = s1 + si
+            let sk = body.stmt_kind(st)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
                 continue
+            if sk != StmtKind.Assign:
+                return 0
+            let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+            let rv = body.stmt_data1(st)
+            if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+                return 0
+            let op = body.rval_d0[rv]
+            let ok = body.operand_kinds[op]
+            if ok == OperandKind.OK_MOVE or ok == OperandKind.OK_COPY:
+                let src = suspend_direct_place_local(body, body.operand_d0[op])
+                if src == out_local:
+                    out_local = lhs
+                    continue
+                return 0
+            if ok == OperandKind.OK_CONSTANT:
+                let cid = body.operand_d0[op]
+                if cid >= 0 and cid < body.const_kinds.len():
+                    let ck = body.const_kinds[cid]
+                    if ck == ConstKind.CK_ZERO_SIZED or ck == ConstKind.CK_INT or ck == ConstKind.CK_INT_EXACT:
+                        continue
+                    if ck == ConstKind.CK_CLOSURE:
+                        closure_local = lhs
+                        child_sym = body.const_d1[cid]
+                        continue
             return 0
-        if ok == OperandKind.OK_CONSTANT:
-            let cid = body.operand_d0[op]
-            if cid >= 0 and cid < body.const_kinds.len():
-                let ck = body.const_kinds[cid]
-                if ck == ConstKind.CK_ZERO_SIZED or ck == ConstKind.CK_INT or ck == ConstKind.CK_INT_EXACT:
-                    continue
-                if ck == ConstKind.CK_CLOSURE:
-                    closure_local = lhs
-                    child_sym = body.const_d1[cid]
-                    continue
-        return 0
+        if body.term_kind(bb1) != TermKind.TK_GOTO: break
+        bb1 = body.term_data0(bb1)
+        if bb1 <= 0 or bb1 >= body.block_count(): return 0
     if closure_local < 0 or child_sym == 0:
         return 0
     if body.term_kind(bb1) != TermKind.TK_CALL:
@@ -22427,7 +22548,7 @@ fn mir_detect_direct_loop_drain(sema: &Sema, body: &MirBody) -> TempLoopMatch:
     if body.term_kind(0) != TermKind.TK_CALL or not mir_call_is_list_new(sema, body, body.term_data1(0)):
         return no
     let new_tmp = suspend_direct_place_local(body, body.term_data2(0))
-    let bb1 = body.term_data3(0)
+    var bb1 = body.term_data3(0)
     if new_tmp <= body.n_params or bb1 <= 0 or bb1 >= body.block_count() or body.term_kind(bb1) != TermKind.TK_GOTO:
         return no
     let out_elem = mir_temp_list_elem_ty(sema, body.local_type_ids[new_tmp])
@@ -22436,35 +22557,48 @@ fn mir_detect_direct_loop_drain(sema: &Sema, body: &MirBody) -> TempLoopMatch:
     var out_local = new_tmp
     var iter_param: i32 = 0
     var iter_local: i32 = -1
-    let s1 = body.bb_stmt_starts[bb1]
-    let c1 = body.bb_stmt_counts[bb1]
-    for si in 0..c1:
-        let st = s1 + si
-        let sk = body.stmt_kind(st)
-        if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
-            continue
-        if sk != StmtKind.Assign:
+    // A statement boundary may separate the empty output from the
+    // iterator binding. Prove the same prefix across single-entry blocks.
+    var visited = 0
+    while iter_param == 0:
+        if bb1 <= 0 or bb1 >= body.block_count() or visited >= body.block_count():
             return no
-        let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
-        let rv = body.stmt_data1(st)
-        if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+        if body.bb_is_cleanup[bb1] != 0 or preds[bb1].len() != 1 or body.term_kind(bb1) != TermKind.TK_GOTO:
             return no
-        let op = body.rval_d0[rv]
-        let ok = body.operand_kinds[op]
-        if ok == OperandKind.OK_CONSTANT:
-            let cid = body.operand_d0[op]
-            if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED:
+        visited += 1
+        let s1 = body.bb_stmt_starts[bb1]
+        let c1 = body.bb_stmt_counts[bb1]
+        for si in 0..c1:
+            let st = s1 + si
+            let sk = body.stmt_kind(st)
+            if sk == StmtKind.StorageLive or sk == StmtKind.StorageDead or sk == StmtKind.Nop:
+                continue
+            if sk != StmtKind.Assign:
+                return no
+            let lhs = suspend_direct_place_local(body, body.stmt_data0(st))
+            let rv = body.stmt_data1(st)
+            if lhs <= 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE:
+                return no
+            let op = body.rval_d0[rv]
+            let ok = body.operand_kinds[op]
+            if ok == OperandKind.OK_CONSTANT:
+                let cid = body.operand_d0[op]
+                if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_ZERO_SIZED:
+                    continue
+                return no
+            if ok != OperandKind.OK_COPY and ok != OperandKind.OK_MOVE:
+                return no
+            let src = suspend_direct_place_local(body, body.operand_d0[op])
+            if src == out_local:
+                out_local = lhs
+                continue
+            if src >= 1 and src <= body.n_params and iter_param == 0:
+                iter_param = src
+                iter_local = lhs
                 continue
             return no
-        let src = suspend_direct_place_local(body, body.operand_d0[op])
-        if src == out_local:
-            out_local = lhs
-            continue
-        if src >= 1 and src <= body.n_params and iter_param == 0:
-            iter_param = src
-            iter_local = lhs
-            continue
-        return no
+        if iter_param == 0:
+            bb1 = body.term_data0(bb1)
     if iter_param <= 0 or iter_local <= 0:
         return no
     let unwrap = mir_unwrap_temp_iter_type(sema, body.local_type_ids[iter_param])
@@ -23260,7 +23394,7 @@ fn mir_optimize_temp_list_reuse(input_sema: Sema, pool: &InternPool, input_mod: 
         bi = bi + 1
     (sema, mir_mod)
 
-fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirLowerResult:
+fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_roots: &List[i32]) -> MirLowerResult:
     var sema = input_sema
     sema.prepare_source_line_offsets()
     // #916: lowering a call reads whether its callee may suspend.
@@ -23273,7 +23407,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirL
             continue
         // D39: an interface declaration has no body to lower; the bundle's
         // object defines it.
-        if ast_pool.fn_decl_body_is_interface(decl):
+        if ast_pool.fn_decl_body_is_interface(decl) or sema.unused_json_decls.contains(di):
             continue
 
         let fn_sym = sema.fn_decl_semantic_symbol_at(decl as i32, ast_pool.get_data0(decl), di)
@@ -23365,7 +23499,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirL
     sema = reuse_sema
     mir_mod = reuse_mod
 
-    mir_mod.unreached_fns = mir_unreached_functions(sema, ast_pool, pool, mir_mod)
+    mir_mod.unreached_fns = mir_unreached_functions(sema, ast_pool, pool, mir_mod, export_roots)
 
     mir_mod.validate_generic_call_contracts(sema)
 

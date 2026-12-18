@@ -1,0 +1,11 @@
+//! expect-stdout: ok
+// An unused type with a nominal field does not request a codec for it.
+use std.json
+
+type Label = distinct i32
+type Pending { label: Label, prior: List[Label] }
+type Ready { text: str }
+
+fn main:
+    let wire = to_json(Ready { text: "ok" }).unwrap()
+    print(from_json[Ready](wire).unwrap().text)

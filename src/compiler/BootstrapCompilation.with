@@ -208,7 +208,7 @@ impl BootstrapCompilation:
             zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
             return
 
-        var lowered = lower_module(sema, pool, zcu.pool)
+        var lowered = lower_module(sema, pool, zcu.pool, [])
         sema = lowered.take_sema()
         let mir_mod = lowered.take_mir_module()
         sema.freeze_symbols()

@@ -77,6 +77,21 @@ type LoopFrame { user_label: i32, product: i32, break_used: bool, continue_used:
 // One `PATTERN in EXPR` of a `for` header.
 type ForClause { binding: i32, is_pat: bool, index: i32, iterable: i32 }
 
+// Byte ranges are relative to the same immutable source as the AST.
+// Preserve the node even for a statement terminated with a semicolon.
+type ModuleItem {
+    start: i32,
+    end: i32,
+    node: NodeId,
+    statement: bool,
+    terminated: bool,
+    awaits: bool,
+    params_start: i32,
+    params_end: i32,
+    body_start: i32,
+    statement_offsets: List[i32],
+}
+
 type Parser ephemeral {
     tokens: TokenList,
     pos: i32,
@@ -158,6 +173,9 @@ type Parser ephemeral {
     implicit_main_has_exec_stmt: bool,
     top_level_stmts: List[i32],
     explicit_main_decl: i32,
+    last_fn_ranges: (i32, i32, i32),
+    collect_statements: bool,
+    statement_offsets: List[i32],
     // §18.5b (D74): the imported module this parse is of, "" for an entry
     // source. A module file holds declarations; a statement at its top
     // level is refused by name.
@@ -279,6 +297,9 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: FileId, inter
         implicit_main_has_exec_stmt: false,
         top_level_stmts: [],
         explicit_main_decl: 0,
+        last_fn_ranges: (0, 0, 0),
+        collect_statements: false,
+        statement_offsets: [],
         module_label: "",
         interface_mode: 0,
         block_indent: 0,
@@ -1050,6 +1071,12 @@ impl Parser:
     // ── Module parsing ───────────────────────────────────────────────
 
     mut fn parse_module() -> AstPool:
+        var items = List[ModuleItem].new()
+        parse_module_items(items, false)
+
+    // Collect source-order records before synthesizing main.
+    mut fn parse_module_items(mut items: List[ModuleItem], collect: bool) -> AstPool:
+        collect_statements = collect
         skip_separators()
         top_level_stmts = []
         explicit_main_decl = 0
@@ -1085,11 +1112,46 @@ impl Parser:
 
         while peek() != TokenKind.TK_EOF:
             skip_separators()
+            let item_start = current_start()
             skip_attributes()
             skip_separators()
             if peek() == TokenKind.TK_EOF:
                 break
+            let before = top_level_stmts.len()
+            let first_decl = pool.decl_count()
+            let first_node = pool.node_count()
+            if collect: statement_offsets = []
             parse_top_level_item()
+            if collect:
+                var end_idx = pos
+                while end_idx > 0:
+                    let tag = tokens.get_tag(end_idx - 1)
+                    if tag != TokenKind.TK_NEWLINE and tag != TokenKind.TK_DEDENT and tag != TokenKind.TK_COMMENT and tag != TokenKind.TK_SEMICOLON: break
+                    end_idx = end_idx - 1
+                let statement = before < top_level_stmts.len()
+                var node = 0 as NodeId
+                var awaits = false
+                if statement:
+                    node = top_level_stmts[before] as NodeId
+                    for n in first_node..pool.node_count():
+                        if pool.kind(n as NodeId) == NodeKind.NK_AWAIT:
+                            awaits = true
+                            break
+                else if first_decl < pool.decl_count():
+                    node = pool.get_decl(first_decl)
+                    // An impl's methods precede the enclosing declaration.
+                    for d in first_decl..pool.decl_count():
+                        let decl = pool.get_decl(d)
+                        if pool.kind(decl) == NodeKind.NK_IMPL_DECL or pool.kind(decl) == NodeKind.NK_TRAIT_DECL:
+                            node = decl
+                            break
+                if node != 0 and end_idx > 0 and tokens.get_end(end_idx - 1) > item_start:
+                    items.push(ModuleItem {
+                        start: item_start, end: tokens.get_end(end_idx - 1), node, statement,
+                        terminated: peek() == TokenKind.TK_SEMICOLON, awaits,
+                        params_start: last_fn_ranges.0, params_end: last_fn_ranges.1, body_start: last_fn_ranges.2,
+                        statement_offsets,
+                    })
             skip_separators()
 
         synthesize_implicit_main()
@@ -1790,8 +1852,11 @@ impl Parser:
         last_param_pattern_start = pool.fn_param_patterns_len()
         last_param_pattern_count = 0
         let pending_capability_param_count = pending_comptime_with_names.len()
+        var params_from = current_start()
+        var params_to = params_from
         if peek() == TokenKind.TK_L_PAREN:
             advance()
+            params_from = prev_end()
             free_fn_params = pending_receiver_mode == 0
             param_count = parse_param_list()
             required_param_count = last_param_required_count
@@ -1801,6 +1866,7 @@ impl Parser:
             if peek() == TokenKind.TK_DOT_DOT_DOT:
                 is_variadic = 1
                 advance()
+            params_to = current_start()
             if expect(TokenKind.TK_R_PAREN) == 0:
                 return poisoned_expr()
         else if pending_capability_param_count > 0:
@@ -1832,6 +1898,7 @@ impl Parser:
         // Body (D39: an interface declaration's slot holds NK_INTERFACE_BODY)
         if interface_mode == 0 and brace_starts_record():
             emit_error("this brace opens the function's body; use a colon before the record or put the record inside the body braces")
+        let body_from = current_start()
         let body = if interface_mode != 0: parse_interface_body(tp_count, is_async, is_gen, is_comptime) else: parse_body()
         if body == 0:
             return poisoned_expr()
@@ -1881,6 +1948,7 @@ impl Parser:
         if pending_compiler_hook_phase != 0:
             pool.mark_compiler_hook_fn(fn_node, pending_compiler_hook_phase)
             pending_compiler_hook_phase = 0
+        last_fn_ranges = (params_from, params_to, body_from)
         fn_node
 
     // ── extern fn ────────────────────────────────────────────────────
@@ -4250,7 +4318,9 @@ impl Parser:
                 if pos + 1 < tokens.len():
                     if tokens.get_tag(pos + 1) == TokenKind.TK_FAT_ARROW:
                         let node = parse_fat_arrow_single()
-                        if node != 0: pool.mark_move_closure(node)
+                        if node != 0:
+                            pool.set_start(node, move_kw_start)
+                            pool.mark_move_closure(node)
                         return node
             // move (params) => expr
             if peek() == TokenKind.TK_L_PAREN:
@@ -4267,7 +4337,9 @@ impl Parser:
                 pos = save
                 if is_closure:
                     let node = parse_fat_arrow_paren_closure()
-                    if node != 0: pool.mark_move_closure(node)
+                    if node != 0:
+                        pool.set_start(node, move_kw_start)
+                        pool.mark_move_closure(node)
                     return node
                 let sym = intern.intern("move")
                 let call_node = pool.add_node(NodeKind.NK_IDENT, move_kw_start, move_kw_end, sym, 0, 0)
@@ -7176,7 +7248,14 @@ impl Parser:
         if peek() == TokenKind.TK_KW_UNSAFE and pos + 1 < tokens.len():
             let after_unsafe = tokens.get_tag(pos + 1)
             starts_unsafe_fn_type = after_unsafe == TokenKind.TK_KW_EXTERN or after_unsafe == TokenKind.TK_KW_FN
-        if peek() == TokenKind.TK_KW_EXTERN or peek() == TokenKind.TK_KW_FN or starts_ptr_type or starts_unsafe_fn_type:
+        // A layout argument beginning with '[' can be a fixed array such as
+        // [4][2]i32. Parsing it as a value consumes [4][2] and strands i32.
+        // Outside a layout query, keep e.g. xs[[1][0]] an ordinary subscript.
+        var layout_array = false
+        if peek() == TokenKind.TK_L_BRACKET and pool.kind(lhs as NodeId) == NodeKind.NK_IDENT:
+            let name = intern.resolve(pool.get_data0(lhs as NodeId) as Symbol)
+            layout_array = name == "sizeof" or name == "alignof" or name == "size_of" or name == "align_of"
+        if peek() == TokenKind.TK_KW_EXTERN or peek() == TokenKind.TK_KW_FN or starts_ptr_type or starts_unsafe_fn_type or layout_array:
             let ty = parse_type_expr()
             skip_newlines()
             expect(TokenKind.TK_R_BRACKET)
@@ -7562,7 +7641,13 @@ impl Parser:
     mut fn parse_if_else_body(chain_col: i32, chain_is_stmt: i32) -> NodeId:
         if peek() == TokenKind.TK_KW_IF:
             return parse_if_chain_arm(chain_col, chain_is_stmt)
-        parse_body()
+        let body = parse_body()
+        // A single expression normally needs no block node. Here the
+        // boundary distinguishes an 'else if' cascade (§17) from an
+        // independent runtime choice inside 'else:' or 'else { ... }'.
+        if pool.kind(body) == NodeKind.NK_IF_EXPR:
+            return pool.add_node(NodeKind.NK_BLOCK, pool.get_start(body), pool.get_end(body), 0, 0, body)
+        body
 
     mut fn parse_if_expr() -> NodeId:
         // Entry for a fresh if (statement or expression position). The whole
@@ -9742,9 +9827,19 @@ impl Parser:
         block_indent = saved_block_indent
         body
 
+    // DBG-004: a line stop precedes a statement, never an argument,
+    // delimiter, match pattern or continuation of the previous expression.
+    // Capture the token position before parsing can fold a one-item block.
+    mut fn parse_block_statement() -> NodeId:
+        if collect_statements:
+            let offset = current_start()
+            if column_of(source, offset) == line_indent_of(source, offset):
+                statement_offsets.push(offset)
+        parse_expr()
+
     mut fn parse_indented_block(block_col: i32) -> NodeId:
         let stmts: List[i32] = []
-        var last_expr = parse_expr()
+        var last_expr = parse_block_statement()
 
         while true:
             let cur = peek()
@@ -9756,7 +9851,7 @@ impl Parser:
                 let cur_col = column_of(source, current_start())
                 if cur_col >= block_col and parser_is_stmt_sync_token(cur):
                     stmts.push(last_expr as i32)
-                    last_expr = parse_expr()
+                    last_expr = parse_block_statement()
                     continue
                 // Two names side by side are never an expression (§29.11). The
                 // statement ended at the first: say so here, where it is,
@@ -9798,7 +9893,7 @@ impl Parser:
                 diags.emit(diag)
 
             stmts.push(last_expr as i32)
-            last_expr = parse_expr()
+            last_expr = parse_block_statement()
 
         if stmts.len() == 0:
             return last_expr
@@ -9825,7 +9920,7 @@ impl Parser:
         let saved_block_indent = block_indent
         let stmts: List[i32] = []
         block_indent = line_indent_of(source, current_start())
-        var last_expr = parse_expr()
+        var last_expr = parse_block_statement()
 
         while true:
             let cur = peek()
@@ -9838,7 +9933,7 @@ impl Parser:
                     break
                 stmts.push(last_expr as i32)
                 block_indent = line_indent_of(source, current_start())
-                last_expr = parse_expr()
+                last_expr = parse_block_statement()
                 continue
             break
 

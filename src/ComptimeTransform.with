@@ -747,15 +747,23 @@ impl Sema:
         0
 
 impl AstPool:
-    fn ct_struct_lit_field_value(node: i32, field: i32) -> i32:
-        if node == 0 or kind(node as NodeId) != NodeKind.NK_STRUCT_LIT:
-            return 0
-        let extra_start = get_data1(node as NodeId)
-        let field_count = get_data2(node as NodeId)
+    // Only the substituted comptime-for item is an evaluated value. A
+    // record in the template is an expression whose other initializers
+    // still require type checking, evaluation and destruction.
+    fn ct_item_projection(node: i32, binding: i32, item: i32) -> i32:
+        let k = kind(node as NodeId)
+        if k == NodeKind.NK_IDENT and get_data0(node as NodeId) == binding: return item
+        if k == NodeKind.NK_GROUPED: return ct_item_projection(get_data0(node as NodeId), binding, item)
+        if k != NodeKind.NK_FIELD_ACCESS: return 0
+        let base = ct_item_projection(get_data0(node as NodeId), binding, item)
+        if base == 0 or kind(base as NodeId) != NodeKind.NK_STRUCT_LIT: return 0
+        let field = get_data1(node as NodeId)
+        let extra_start = get_data1(base as NodeId)
+        let field_count = get_data2(base as NodeId)
         for fi in 0..field_count:
-            let base = extra_start + fi * 2
-            if get_extra(base) == field:
-                return get_extra(base + 1)
+            let offset = extra_start + fi * 2
+            if get_extra(offset) == field:
+                return get_extra(offset + 1)
         0
 
 impl Sema:
@@ -818,6 +826,7 @@ impl Sema:
 // Shared 3-bit slot mask (bit 0 = data0, bit 1 = data1, bit 2 = data2) for
 // expression kinds whose comptime clone and transform walk only simple slots.
 fn ct_simple_expr_child_mask(kind: i32) -> i32:
+    if kind == NodeKind.NK_FIELD_ACCESS: return 1
     if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_LOOP or kind == NodeKind.NK_BREAK or kind == NodeKind.NK_CAST:
         return 1
     if kind == NodeKind.NK_UNARY or kind == NodeKind.NK_LABEL or kind == NodeKind.NK_ASYNC_SCOPE or kind == NodeKind.NK_SCOPE:
@@ -856,6 +865,10 @@ impl AstPool:
         if kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT or kind == NodeKind.NK_STRING_LIT or kind == NodeKind.NK_C_STRING_LIT or kind == NodeKind.NK_BOOL_LIT or kind == NodeKind.NK_NULL_LIT or kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_INFERRED or kind == NodeKind.NK_COMPTIME_ERROR or kind == NodeKind.NK_PAT_WILDCARD or kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_INT or kind == NodeKind.NK_PAT_BOOL or kind == NodeKind.NK_PAT_STRING or kind == NodeKind.NK_PAT_TYPED_BIND or kind == NodeKind.NK_GOTO:
             return ct_clone_leaf(node)
 
+        if kind == NodeKind.NK_FIELD_ACCESS and subst_sym != 0:
+            let value = ct_item_projection(node, subst_sym, subst_node)
+            if value != 0: return ct_clone_tree_with_subst(value, 0, 0, 0, 0)
+
         let simple_mask =
             if kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS: 3
             else if kind == NodeKind.NK_MATCH_ARM: 7
@@ -865,13 +878,6 @@ impl AstPool:
             let d1 = if (simple_mask & 2) != 0: ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node) else: get_data1(node as NodeId)
             let d2 = if (simple_mask & 4) != 0: ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node) else: get_data2(node as NodeId)
             return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), d0, d1, d2, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_FIELD_ACCESS:
-            let base = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let folded_value = ct_struct_lit_field_value(base, get_data1(node as NodeId))
-            if folded_value != 0:
-                return ct_clone_tree_with_subst(folded_value, 0, 0, 0, 0)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), base, get_data1(node as NodeId), 0, literal_suffix(node as NodeId))
 
         if kind == NodeKind.NK_CALL or kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT or kind == NodeKind.NK_PAT_TUPLE or kind == NodeKind.NK_PAT_OR:
             let extra_start = if kind == NodeKind.NK_CALL: get_data1(node as NodeId) else: get_data0(node as NodeId)
@@ -1204,14 +1210,6 @@ impl Sema:
             pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
             ct_transform_extra_nodes(pool, intern, pool.get_data1(node as NodeId), pool.get_data2(node as NodeId))
             return ct_try_fold_type_call(pool, intern, node)
-
-        if kind == NodeKind.NK_FIELD_ACCESS:
-            let base = ct_transform_expr(pool, intern, pool.get_data0(node as NodeId))
-            pool.set_data0(node as NodeId, base)
-            let folded_value = pool.ct_struct_lit_field_value(base, pool.get_data1(node as NodeId))
-            if folded_value != 0:
-                return pool.ct_clone_tree_with_subst(folded_value, 0, 0, 0, 0)
-            return node
 
         if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS:
             let base = ct_transform_expr(pool, intern, pool.get_data0(node as NodeId))
@@ -2639,7 +2637,12 @@ impl Sema:
         if decl != 0 and type_decl_has_derive(decl, trait_sym): return true
         if select_trait_impl_for_type(t, trait_sym) != 0: return true
         if kind != TypeKind.TY_STRUCT or type_is_resource_tid(t) or type_has_drop_impl(t) or type_is_ephemeral_decl_tid(t): return false
-        if decl == 0 and not type_is_shape(t): return false
+        // Use the same declaration rule for a field as for the outer
+        // record. A distinct type has a synthetic storage field in Sema,
+        // but does not declare a record or grant an automatic codec.
+        if not type_is_shape(t):
+            if decl == 0 or ast.kind(decl as NodeId) != NodeKind.NK_TYPE_DECL: return false
+            if type_decl_sub_kind(ast.get_data2(decl as NodeId)) != TypeDeclKind.Struct: return false
         if visiting.contains(t): return false
         let children = sema_clone_i32_list(visiting)
         children.push(t)
@@ -2991,17 +2994,18 @@ impl Sema:
         let json_shapes = []
         var buf = CtDeclOrderBuf { decls: [], paths: [], file_ids: [], is_c_import: [], generated_local_count: 0 }
         let base_decl_count = out.decl_count()
-        // A derive diagnostic is rendered against the declaring file, not
-        // whichever file the pre-sema last checked (it pointed a module's
-        // derive error at a `use` line of the importer).
+        // A derive resolves its target and any existing impl in the
+        // declaring module. In an imports-only root the last module
+        // seen by pre-sema need not be able to name that target.
         let saved_file_id = local_file_id
+        let saved_path = current_module_path
+        let saved_ci = current_module_has_ci
 
         for di in 0..base_decl_count:
             let decl = out.get_decl(di)
             let decl_path = ct_decl_source_path(di)
             let decl_file_id = ct_decl_source_file_id(di)
             let decl_ci = ct_decl_is_c_import(di)
-            local_file_id = decl_file_id
             // A derived impl's nodes carry the declaring type's spans, so
             // they carry its file too (AstPool.file) — not whichever file the
             // clone above stamped last. Codegen names a function's DWARF file
@@ -3014,6 +3018,7 @@ impl Sema:
                 continue
             if out.kind(decl) != NodeKind.NK_TYPE_DECL or decl_is_lazy_skipped(di):
                 continue
+            update_decl_source_context(di)
             let is_local = ct_source_decl_is_local(source_ast, di)
             if type_decl_has_derive(decl as i32, copy_trait_sym):
                 buf.push_generated(ct_generate_copy_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
@@ -3035,7 +3040,9 @@ impl Sema:
                 buf.push_generated(ct_generate_builder_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, soa_trait_sym):
                 buf.push_generated(ct_generate_soa_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            var automatic = json and decl_ci == 0 and not sema_tier_path_is_std_implementation(decl_path)
+            // §15.9 permissions depend on the declaration, including
+            // public records reached through a standard-library import.
+            var automatic = json and decl_ci == 0
             let tid = if automatic: type_decl_tids.get(decl as i32) ?? 0 else: 0
             if automatic and type_is_shape(tid):
                 let shape = resolve_alias(tid as TypeId) as i32
@@ -3055,6 +3062,8 @@ impl Sema:
                 buf.push_generated(ct_generate_component_id_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             buf.push_generated(ct_generate_user_defined_derives(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
         local_file_id = saved_file_id
+        current_module_path = saved_path
+        current_module_has_ci = saved_ci
         buf.apply_to(self, out, source_ast.local_decl_count())
 
         let transform_pool = intern

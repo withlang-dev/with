@@ -62,7 +62,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "gen-embedded",
         "out/gen",
-        "compiler/EmbeddedStdlibData.with,compiler/EmbeddedRuntimeData.with,compiler/EmbeddedBundlesData.with,compiler/EmbeddedClangResourceData.with",
+        "compiler/EmbeddedStdlibData.with,compiler/EmbeddedRuntimeData.with,compiler/EmbeddedBundlesData.with,compiler/EmbeddedClangResourceData.with,compiler/EmbeddedJupyterData.with",
         "",
     ))
     layers.push(cl_layer(
@@ -149,7 +149,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "driver",
         "src",
-        "CeremonyFix.with,ComptimeWorkspaceNative.with,Lsp.with,ReceiverMigration.with,TestAgreement.with,TestObjectPairs.with,compiler/Backend.with,compiler/Compilation.with,compiler/JupyterCli.with,compiler/JupyterDebugger.with,compiler/JupyterGateD1.with,compiler/JupyterGateD2.with,compiler/JupyterGateF.with,compiler/JupyterKernel.with,compiler/JupyterProtocol.with,compiler/JupyterProtocolGate.with,compiler/JupyterSemantic.with,compiler/JupyterZmtp.with,compiler/SessionEngine.with,compiler/SessionEngineGate.with",
+        "CeremonyFix.with,ComptimeWorkspaceNative.with,Lsp.with,ReceiverMigration.with,TestAgreement.with,TestObjectPairs.with,compiler/Backend.with,compiler/Compilation.with,compiler/JupyterCli.with,compiler/JupyterDebugObject.with,compiler/JupyterDebugger.with,compiler/JupyterGateD1.with,compiler/JupyterGateD2.with,compiler/JupyterGateF.with,compiler/JupyterKernel.with,compiler/JupyterProtocol.with,compiler/JupyterProtocolGate.with,compiler/JupyterSemantic.with,compiler/JupyterZmtp.with,compiler/SessionEngine.with,compiler/SessionEngineGate.with",
         "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,cimport,sema,mir,sema-ext,codegen-llvm,codegen-c,frontend",
     ))
     layers
@@ -219,13 +219,18 @@ pub fn run_compiler_layer_roots_action(ctx: ActionCtx) -> i32:
         return cl_fail(ctx, "could not write " ++ stamp)
     0
 
-fn cl_run(ctx: &ActionCtx, label: &str, argv: &List[str], runtime_root: &str) -> ToolProcessResult:
+fn cl_run(ctx: &ActionCtx, label: &str, argv: &List[str], runtime_root: &str, seed: bool) -> ToolProcessResult:
     let root = ctx.project_info().project_root()
     let capture_dir = "out/command/" ++ ctx.target_name()
     var env = process_env()
     env = env.set("WITH_OUT_DIR", cl_abs(root, "out"))
     env = env.set("WITH_FILE_PREFIX_MAP", compiler_file_prefix_map(root))
     env = env.set("WITH_NO_PACKAGE_BUNDLES", "1")
+    // v0.16.1 promotes private helpers using only their plan index.
+    // Independent layer plans can therefore export the same symbol.
+    // Keep each seed-built layer private in one object. The stage1
+    // compiler qualifies promoted names by bundle in subsequent stages.
+    if seed: env = env.set("WITH_CODEGEN_UNITS", "1")
     if runtime_root.len() > 0:
         env = env.set("WITH_RUNTIME_ROOT", cl_abs(root, runtime_root))
     ctx.process_runner().run_capture_cwd_with_env(argv, cl_abs(root, capture_dir ++ "/" ++ label ++ ".stdout"), cl_abs(root, capture_dir ++ "/" ++ label ++ ".stderr"), ctx.timeout(), root, env)
@@ -307,7 +312,7 @@ pub fn run_compiler_layer_build_action(ctx: ActionCtx) -> i32:
     argv.push("-O1")
     argv.push("-o")
     argv.push(cl_abs(root, tmp_obj))
-    let built = cl_run(ctx, "build", &argv, runtime_root)
+    let built = cl_run(ctx, "build", &argv, runtime_root, compiler == "seed")
     if built.rc != 0:
         let _clean = fs.remove_tree(tmp_dir)
         return cl_fail(ctx, f"layer '{name}' build failed with exit code {built.rc}; captures under {capture_dir}\n" ++ built.stderr)

@@ -1,0 +1,19 @@
+//! expect-stdout: ok
+
+// A name returned as str must survive the context that owns the LLVM
+// spelling. Exercise reuse by building independent, equally sized names.
+use compiler.LlvmBridge
+
+fn read_name(name: &str) -> str:
+    let context = wl_context_create()
+    let ty = wl_struct_create_named(context, name)
+    let result = wl_get_struct_name(ty)
+    wl_context_dispose(context)
+    result
+
+fn main:
+    let names = List[str].new()
+    for i in 100..164: names.push(read_name(f"Frame{i}"))
+    for (index, name) in names.enumerate():
+        assert(name == f"Frame{index + 100}", name)
+    print("ok")

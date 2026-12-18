@@ -1,0 +1,11 @@
+//! expect-check-fail: this use demands `List[str]` of a binding another use demands `List[i64]` of
+// Two contradictory uses in the same instance still name both sites.
+fn labels(values: &List[str]): values.len()
+
+fn collect_one[T](element: T):
+    let values = []
+    values.push(element)
+    print(labels(values))
+
+fn main:
+    collect_one(22i64)

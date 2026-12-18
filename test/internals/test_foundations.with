@@ -13,6 +13,9 @@ fn result(rc: i32, stdout: str, stderr: str) -> TestRunResult:
     TestRunResult { rc, stdout, stderr }
 
 fn observations:
+    assert(test_program_argv0("out/with test/a.exe", "Windows") == "out\\with test\\a.exe")
+    assert(test_program_argv0("out/a", "Linux") == "out/a")
+    assert(test_program_argv0("out/a", "Macos") == "out/a")
     let ok = result(0, "42\n", "")
     let wrong = result(0, "43\n", "")
     let code = result(1, "42\n", "")
@@ -22,6 +25,7 @@ fn observations:
     assert(test_first_difference(ok, code, "exit", true, true, false, false) == "exit status")
     assert(test_first_difference(ok, err, "exit", true, true, false, false) == "stderr")
     assert(test_first_difference(wrong, wrong, "exit", false, false, false, false).contains("contract failed"))
+    assert(test_first_difference(ok, wrong, "exit", true, false, false, false, "ORC") == "contract failed (native ok=true, ORC ok=false)")
     let guest = result(134, "", "panic: intentional\n")
     assert(test_first_difference(guest, guest, "panic", true, true, false, false) == "")
     assert(test_first_difference(guest, guest, "exit", true, true, false, false) == "termination kind")
@@ -29,6 +33,17 @@ fn observations:
     assert(test_worker_failure(result(124, "", "")).contains("timeout"))
     assert(test_worker_failure(result(1, "", "forbidden")).contains("failed"))
     assert(test_worker_failure(result(0, "", "")).contains("missing"))
+    assert(test_worker_failure(result(139, "WITH-CASE-1 exit 0 0 0\n", ""), "ORC") == "ORC worker failed (139)")
+    assert(test_worker_failure(result(0, "pass *\n", ""), "ORC") == "missing ORC result")
+    let guard = "fatal: fiber stack overflow (pulled generator)\n"
+    assert(test_guest_terminal_kind(134, "", guard) == "")
+    assert(test_guest_terminal_kind(139, "G", guard) == "")
+    assert(test_guest_terminal_kind(134, "F", guard) == "")
+    assert(test_guest_terminal_kind(134, "GG", guard) == "")
+    assert(test_guest_terminal_kind(134, "G", "panic: wrong guest\n") == "")
+    assert(test_guest_terminal_kind(134, "G", guard) == "exit")
+    assert(test_guest_terminal_kind(134, "T", "panic: worker\n") == "panic")
+    assert(test_guest_terminal_kind(134, "T", "") == "")
     assert(build_graph_agreement_failures("a\nb", "pass a\npass b\n") == 0)
     assert(build_graph_agreement_failures("a\nb", "pass a\n") == 1)
     assert(build_graph_agreement_failures("a\nb", "pass a\npass c\n") == 1)
@@ -41,10 +56,10 @@ fn objects:
     assert(test_object_first_difference("mapped", "mapped!") == 6)
     assert(test_object_first_difference("/a/project", "/b/project") == 1)
 
-fn run_fixture(dir: &str, source: &str, selected: &str, expected: i32, diagnostic: &str):
+fn run_fixture(dir: &str, source: &str, selected: &str, expected: i32, diagnostic: &str, mode: &str = "--agreement"):
     let path = dir ++ "/fixture.with"
     write_file(path, source).unwrap()
-    let command = [env("WITH_TEST_COMPILER"), "test", "--agreement", "--quiet", "--filter=" ++ selected, path]
+    let command = [env("WITH_TEST_COMPILER"), "test", mode ++ "", "--quiet", "--filter=" ++ selected, path]
     let run = run_to_files(command, dir ++ "/fixture.out", dir ++ "/err", 120000)
     let message = read_file(dir ++ "/err").unwrap()
     assert(run.code == expected, message)
@@ -84,6 +99,8 @@ fn inventory_and_reuse(dir: &str):
     assert(key != build_cache_test_verdict_key(dir, lane, "compiler-a", "quiet", file))
     suite(dir, "--agreement", 0, "1 restricted")
     suite(dir, "--agreement", 0, "3 reused")
+    suite(dir, "--orc-agreement", 0, "native/ORC: 3 eligible, 3 fresh, 0 reused, 0 failed cases")
+    suite(dir, "--orc-agreement", 0, "native/ORC: 3 eligible, 0 fresh, 3 reused, 0 failed cases")
     write_file(imported, "pub fn answer: 43\n").unwrap()
     suite(dir, "--agreement", 0, "3 fresh")
     write_file(fixtures ++ "/second.with", "fn test_a: print(1)\nfn test_b: panic(\"second failed\")\n").unwrap()
@@ -146,10 +163,28 @@ fn main:
     run_fixture(dir, "//! expect-stdout: -1 1 2 3\n//! expect-stdout: ok 7 1\nuse std.collections.BTreeSet\nvar calls: i32 = 0\nfn note() -> str:\n    calls += 1\n    \"unused\"\nfn main:\n    var values: BTreeSet[i32] = [3, -1, 3, 1]\n    values.insert(2)\n    values.insert(3)\n    var line = \"\"\n    for n in values: line = if line.len() == 0: f\"{n}\" else: f\"{line} {n}\"\n    print(line)\n    let r: Result[i32, str] = Ok(7)\n    let n = r.expect(note())\n    print(f\"ok {n} {calls}\")\n", "", 0, "")
     run_fixture(dir, "//! expect-stdout: 0 0\n@[repr(C)]\ntype P { left: i32, right: i32 }\n@[repr(C)]\ntype Data { items: [P; 2] }\nfn main:\n    let data = Data.zeroed()\n    print(f\"{data.items[0].left} {data.items[1].right}\")\n", "", 0, "")
     run_fixture(dir, "//! expect-stdout: 42\nfn main:\n    print(\"43\")\n", "", 1, "native ok=false, evaluator ok=false")
+    run_fixture(dir, "//! expect-stdout: 42\nfn main:\n    print(\"43\")\n", "", 1, "native ok=false, ORC ok=false", "--orc-agreement")
+    let display = "//! expect-stdout: before\n//! expect-stdout: \x1eWITH_DISPLAY_DATA:{\"text/plain\":\"terminal\"}\n//! expect-stdout: after\n" ++
+        "use std.notebook.*\nfn main:\n    print(\"before\")\n    display(\"terminal\")\n    print(\"after\")\n"
+    run_fixture(dir, display, "", 0, "", "--orc-agreement")
     run_fixture(dir, "//! expect-exit: 134\n//! expect-stderr: intentional\nfn main:\n    panic(\"intentional\")\n", "", 0, "")
     let named = "fn test_good:\n    print(\"one\")\nfn test_bad:\n    panic(\"bad\")\n"
     run_fixture(dir, named, "test_good", 0, "")
     run_fixture(dir, named, "test_bad", 1, "test_bad")
+    run_fixture(dir, named, "test_good", 0, "", "--orc-agreement")
+    assert(read_file(dir ++ "/fixture.out").unwrap() == "pass test_good\n")
+    run_fixture(dir, named, "test_bad", 1, "test_bad", "--orc-agreement")
+    assert(read_file(dir ++ "/fixture.out").unwrap() == "fail test_bad\n")
+    // A guest sees its binary's name, never the worker's compiler command.
+    run_fixture(dir, "use std.process\nfn main:\n    let argv = args()\n    assert(argv.len() == 1)\n    print(argv[0])\n", "", 0, "", "--orc-agreement")
+    run_fixture(dir, "//! expect-exit: 7\nfn main() -> i32: 7\n", "", 0, "", "--orc-agreement")
+    // Process identity is a real input, including inside a diagnostic.
+    run_fixture(dir, "use std.process\nfn main:\n    print(pid())\n    eprint(f\"root-{pid()}\")\n    assert(env(\"WITH_PAIR_DIRTY\").len() == 0)\n    assert(set_env(\"WITH_PAIR_DIRTY\", \"1\") == 0)\n", "", 0, "", "--orc-agreement")
+    // Header helpers and compiler-inserted drops share one runtime ABI.
+    // A warm synthetic header must pass the same object contract checks.
+    let imported_header = "//! expect-stdout: owned true\nuse c_import(\"char *getenv(const char *with_session_variable);\\n\")\nfn main:\n    let s = getenv(\"PATH\").map(v => v.to_owned())\n    print(f\"owned {s.is_some()}\")\n"
+    run_fixture(dir, imported_header, "", 0, "", "--orc-agreement")
+    run_fixture(dir, imported_header, "", 0, "", "--orc-agreement")
     run_fixture(dir, "//! evaluator-exclusion: \nfn main: print(1)\n", "", 1, "capability: reason")
     run_fixture(dir, "//! evaluator-exclusion: fibers: needs scheduler\nfn main: print(1)\n", "", 1, "inventory review")
     run_fixture(dir, "use std.process\nfn main:\n    print(env(\"HOME\"))\n", "", 1, "undeclared environment")

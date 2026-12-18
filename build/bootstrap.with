@@ -871,6 +871,7 @@ fn bs_seed_bootstrap_cold(ctx: &ActionCtx, cache_dir: &str, host_key: &str, expe
         "out/gen/compiler/EmbeddedStdlibData.with",
         "out/gen/compiler/EmbeddedRuntimeData.with",
         "out/gen/compiler/EmbeddedBundlesData.with",
+        "out/gen/compiler/EmbeddedJupyterData.with",
         "out/gen/compiler/EmbeddedClangResourceData.with",
         "out/seed-bootstrap/llvm_link.rsp",
         "out/bootstrap-lib/fiber_asm.o",

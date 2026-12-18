@@ -1,0 +1,27 @@
+//! expect-stdout: ok
+
+// The formatted part of ++= may read the old destination. Its
+// temporary belongs to the statement and must be released exactly once.
+use pre_d_build_runner
+
+fn main:
+    let dir = p7_prepare_case("concat_temporary", "concat_temporary")
+    let body = "fn label(n: isize) -> str: f\"η{n}\"\n" ++
+        "fn main:\n" ++
+        "    var text = \"\"\n" ++
+        "    for n in 0..4:\n" ++
+        "        text ++= f\"[{n}]\"\n" ++
+        "        text ++= label(n)\n" ++
+        "    let previous = text\n" ++
+        "    text ++= f\"/{text}\"\n" ++
+        "    assert(previous == \"[0]η0[1]η1[2]η2[3]η3\")\n" ++
+        "    assert(text == previous ++ \"/\" ++ previous)\n" ++
+        "    print(\"ok\")\n"
+    p7_write(dir, "src/append.with", body)
+    let ran = p7_run(dir, "append_run", "run\0src/append.with\0")
+    p7_assert_success(ran, "the old destination remains readable")
+    assert(ran.stdout.trim() == "ok")
+    let checked = p7_run(dir, "append_audit", "analyze\0src/append.with\0audit:all\0")
+    p7_assert_success(checked, "formatted compound append owns each temporary once")
+    assert(checked.stdout.contains("violations=0"))
+    print("ok")

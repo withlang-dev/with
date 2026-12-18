@@ -1,0 +1,84 @@
+# Jupyter session interfaces, revision 1
+
+This is the implementation map for [proposal 017, section 13](017-jupyter.md#13-interface-ownership-and-conformance).
+The proposal, D285 and D286 govern behavior. This map identifies the
+implementations and fixtures that have to change together. It describes
+the Linux x86-64 implementation under review in PR #4026.
+
+## Execution
+
+`session_engine_create` selects the executable, project and optimization
+level. Submit one complete UTF-8 source with `session_engine_submit` and
+keep the returned engine even on failure. `SessionSubmitResult` reports
+the internal submission ID, execution count, published revision, output,
+result and error. History can be disabled. The execution count can repeat.
+Never use it to look up a source version.
+
+Read `session_engine_snapshot` for the catalog and `session_engine_metrics`
+for JIT resources. One executor owns publication. A rejected candidate
+leaves the previous revision usable. After a caught panic, consult the
+returned state before proceeding. After poisoning, discard the process.
+A refusal from `session_engine_dispose` can indicate a retained native
+callback. Freeing the context or unmapping its trampoline then would
+leave the native caller with a dangling address.
+
+| Producer and consumer | Positive and adversarial fixtures |
+| --- | --- |
+| SessionEngine passes a catalog and typed slots to the inspector and debugger | SessionEngineGate uses a saved binding, moves it, checks the original move site, rebinds it and counts its destructors. |
+| SessionEngine and OrcSession publish versioned function addresses | `session_replaced_frame_test.with` replaces a callee during its native invocation. SessionEngineGate covers retained callers of an incompatible signature and release of the old version. |
+| MIR and SessionUnwind transfer cleanup obligations, interrupt epochs and logical failure IDs | `__d285-gate-a4` checks real cleanup at both optimization levels and process termination on contained panic. SessionEngineGate interrupts three nested async frames. |
+| Compilation supplies entry proofs to SessionAdmission before ORC publication | The A4 fixtures use real object bytes and tamper with their identities. The session gate requests an absent entry and checks that no candidate is published. |
+| The C bridge and session linker resolve exact providers and adapters | The session gate changes a provider, exercises a retained callback and checks static and shared selection. See [native imports](../toolchain/session-native-imports.md) for the per-engine status channels. |
+
+## Client interfaces
+
+Editors use the same kernel requests as other frontends. Submit cells
+on Shell. Use `complete_request`, `inspect_request` and
+`is_complete_request` against that session. Use Control for debugging,
+interrupt and shutdown. A synchronous execution request on Control
+during a cell could wait for the very executor servicing that cell.
+The kernel rejects it with `UnsupportedFeature`. An ordinary editor
+document has no implicit execution rights in a running session.
+
+| Producer and consumer | Positive and adversarial fixtures |
+| --- | --- |
+| std.net and ZMTP return normalized readiness, multipart frames or a transport error | The network fixtures cover EINTR, descriptor reuse and late fragments. JupyterProtocolGate fills a subscriber socket and checks delivery to a second peer. |
+| JupyterProtocol and JupyterKernel exchange signed Jupyter 5.5 envelopes | The protocol gate checks the signed lifecycle, rejects altered frames and verifies IO routing. The libzmq channel and browser UATs exercise independent clients. |
+| The runtime supplies MIME bundles to the kernel. Inspection reads bounded snapshots | JupyterGateD1 renders tables, catches formatter panics and rejects malformed images. |
+| JupyterDebugger maps submitted source and recorded events to Control DAP | JupyterGateD2 checks stepping, branch results, repeat file writes and rejected restoration. The debug session UAT checks actual breakpoint position, continuation, interruption and an independent task. |
+| The kernel installer and platform probe serve the CLI and JupyterLab | `kernel status` probes transport, authentication, ORC unwind and source maps. JupyterGateF checks stale installations and a clean retry. The browser UAT uses a private prefix. |
+
+## Errors
+
+Use the [AGT-002 taxonomy](017-jupyter.md#13-interface-ownership-and-conformance).
+`CompileError` and `LinkError` distinguish checking and materialization.
+`OwnershipError` reports an invalidated binding or a blocked transition.
+`RuntimePanic` and `Interrupted` indicate different unwind outcomes.
+`UninterruptibleNativeCall` reports an expired grace period.
+`UnsupportedFeature`, `StaleVersion` and `ResourceLimit` distinguish an
+unavailable operation, an obsolete definition and a resource bound.
+`ProtocolError` and `SecurityError` distinguish malformed input from
+failed authentication. An invalid signature does not authorize a reply.
+`PoisonedSession` requires a replacement process.
+
+For a failed session submission, the Shell error reply and non-silent
+IOPub error share `ename`, `evalue`, `traceback` and `with_diagnostic`.
+The latter is a JSON object. The client can use these fields without
+parsing the human-readable message.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Integer 1 for this record format |
+| `submission_id` | Internal source identity in this session |
+| `execution_count` | Execution counter observed by the request |
+| `phase` | Session, admission, parse, sema, ownership, compile, link or execute phase, lowercase |
+| `line`, `column` | One-based position in the submission. Columns count Unicode scalars. A zero indicates unavailable coordinates. |
+| `related_submission_id`, `related_line` | Origin of a move, expired view, blocked replacement or failing helper. Zero indicates unavailable information. |
+
+For a panic, the primary position identifies the executing statement in
+the submitted cell. When a helper fails, the related position identifies
+its implementation before unwind removes the frame. The protocol gate
+checks the record on a signed reply. The session gate covers parser
+positions, non-ASCII text, imports, moves and nested runtime failures. The
+[verification record](017-jupyter-verification.md) tracks outstanding
+coverage separately from this API description.

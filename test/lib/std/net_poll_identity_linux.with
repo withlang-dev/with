@@ -1,0 +1,41 @@
+//! expect-stdout: ok
+//! only-on: linux-x86_64
+// Exercise Linux SO_COOKIE with the lowest available descriptor.
+// The replacement is readable. A wait that started with the old listener
+// must only report its invalidation, even when the kernel reuses its fd.
+use std.net.*
+use std.collections.Atomic
+use std.thread
+
+var first: Atomic[i32]
+var pending: Atomic[i32]
+var port: Atomic[i32]
+
+fn replace_socket() -> i32:
+    let old = first.load(.Acquire)
+    let (timeout, _) = poll_sockets([old], [NET_POLL_READ], 100)
+    assert(timeout == 0 and socket_close(old) == 0)
+    let next = tcp_accept(pending.load(.Acquire))
+    assert(next == old)
+    let sender = tcp_connect("127.0.0.1", port.load(.Acquire))
+    assert(sender >= 0 and socket_close(sender) == 0)
+    next
+
+fn main:
+    let listener = tcp_listen_loopback(0)
+    let replacement = tcp_listen_loopback(0)
+    let wake = tcp_listen_loopback(0)
+    let writer = tcp_connect("127.0.0.1", sock_port(replacement))
+    assert(listener >= 0 and replacement >= 0 and wake >= 0 and writer >= 0)
+    assert(send(writer, "r") == 1)
+    first.store(listener, .Release)
+    pending.store(replacement, .Release)
+    port.store(sock_port(wake), .Release)
+    let worker = thread.spawn_os(replace_socket)
+    let (count, events) = poll_sockets([listener, wake], [NET_POLL_READ, NET_POLL_READ], 3000)
+    let current = thread.join(worker)
+    assert(count == 2 and events[0] == NET_POLL_NVAL and events[1] == NET_POLL_READ, f"count {count}, old {events[0]}, wake {events[1]}")
+    let (ready, fresh) = poll_sockets([current], [NET_POLL_READ], 100)
+    assert(ready == 1 and fresh[0] == NET_POLL_READ)
+    for socket in [current, writer, replacement, wake]: assert(socket_close(socket) == 0)
+    print("ok")

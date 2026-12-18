@@ -1102,7 +1102,7 @@ fn target_with_compiler_c_export_audit_inputs(target: Target, ctx: &BuildCtx) ->
     out
 
 fn target_with_compiler_source_inputs(target: Target, ctx: &BuildCtx) -> Target:
-    var out = target
+    var out = target.input("src/compiler/jupyter_help.json")
     // #679/#1665: only compiler self-compiles inherit this regression budget.
     // Use the wire spelling until the pinned seed includes Target.rss_limit.
     // 2 GiB (2026-10-14): the 1 GiB budget went unenforced from #702 on (a
@@ -1132,6 +1132,7 @@ fn target_with_compiler_source_inputs(target: Target, ctx: &BuildCtx) -> Target:
     out = out.input("out/gen/compiler/EmbeddedStdlibData.with")
     out = out.input("out/gen/compiler/EmbeddedRuntimeData.with")
     out = out.input("out/gen/compiler/EmbeddedBundlesData.with")
+    out = out.input("out/gen/compiler/EmbeddedJupyterData.with")
     out = out.input("out/gen/compiler/EmbeddedClangResourceData.with")
     out
 
@@ -1967,7 +1968,7 @@ fn build_replace_once(text: &str, needle: &str, replacement: &str) -> str:
 fn build_copy_generated_compiler_modules(fs: &ToolFs, repo_copy: &str) -> str:
     if fs.mkdir_all(build_project_join(repo_copy, "out/gen/compiler")) != 0:
         return "could not create embedded gen directory"
-    let names = "EmbeddedStdlibData EmbeddedRuntimeData EmbeddedClangResourceData EmbeddedBundlesData"
+    let names = "EmbeddedStdlibData EmbeddedRuntimeData EmbeddedClangResourceData EmbeddedBundlesData EmbeddedJupyterData"
     for name in names.split(" "):
         let rel = "out/gen/compiler/" ++ name ++ ".with"
         if fs.write_text(build_project_join(repo_copy, rel), fs.read_text(rel)) != 0:
@@ -3789,6 +3790,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // an arg here and carried as blobs by the embedded-objects targets (an
     // unfilled slot carries zero-length blobs).
     compat_runtime = compat_runtime.extra_output("out/gen/compiler/EmbeddedBundlesData.with")
+    compat_runtime = compat_runtime.extra_output("out/gen/compiler/EmbeddedJupyterData.with")
     for pi in 0..corpus_plans.len():
         compat_runtime = compat_runtime.arg(build_owned_text(corpus_plans[pi].name))
     for carried in carried_bundle_tags():
@@ -3801,6 +3803,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // ...and the corpus directories the embedded stdlib leaves out.
     compat_runtime = corpora_exclude_args(compat_runtime)
     compat_runtime = compat_runtime.input(build_owned_text(host_runtime.compat_source))
+    compat_runtime = compat_runtime.input("src/compiler/jupyter_help.json")
     compat_runtime = target_with_embedded_stdlib_inputs(compat_runtime, ctx)
     compat_runtime = target_with_embedded_runtime_inputs(compat_runtime, ctx)
     compat_runtime.action = generate_compat_runtime_action
@@ -4955,7 +4958,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     behavior_tests = behavior_tests.arg("compiler=" ++ release_compiler_bin("with"))
     behavior_tests = behavior_tests.dep("build")
     out = out.add_target(behavior_tests)
-    for name in ["evaluator-agreement", "object-pairs", "object-pairs-full"]:
+    for name in ["evaluator-agreement", "object-pairs", "object-pairs-full", "orc-agreement-full"]:
         let dir = "out/" ++ name
         var foundation = test_lane(.Action, name, "").output(dir).timeout(7200000)
         foundation.action = run_foundation_action
@@ -4963,6 +4966,8 @@ pub fn build(ctx: BuildCtx) -> Build:
         foundation = foundation.write_scope(dir)
         if name == "evaluator-agreement":
             foundation = foundation.input("test/foundations/agreement.tsv").arg("--agreement").arg("test/behavior")
+        else if name == "orc-agreement-full":
+            foundation = foundation.arg("--orc-agreement").arg("test/behavior")
         else:
             foundation = foundation.arg("--object-pairs")
             if name == "object-pairs-full":
@@ -5363,6 +5368,11 @@ pub fn build(ctx: BuildCtx) -> Build:
     internals_tests = internals_tests.dep("build")
     out = out.add_target(links_compiler_bundle(internals_tests))
 
+    // §18.3. Tests of modules internal to std are members of its test tree.
+    var std_internal_tests = test_lane(.Test, "std-internal-tests", "test/lib/std/*.with")
+    std_internal_tests = std_internal_tests.arg("compiler=" ++ release_compiler_bin("with"))
+    out = out.add_target(std_internal_tests.dep("build"))
+
     // The tests that reach deep into the compiler. Each once compiled all of
     // the compiler (#3231: 106 s alone, past the per-file guard on a 3-core
     // runner) and so ran last, one at a time; linking the bundle, the lane
@@ -5391,10 +5401,14 @@ pub fn build(ctx: BuildCtx) -> Build:
     cli_selfhost_smoke_tests = cli_selfhost_smoke_tests.dep("build")
     out = out.add_target(cli_selfhost_smoke_tests)
 
-    var jupyter_gates = test_lane(.Action, "jupyter-gates", "").output("out/test-graph/jupyter-gates")
+    // The soak has its own progress watchdog. Bound the combined action as well.
+    var jupyter_gates = test_lane(.Action, "jupyter-gates", "").output("out/test-graph/jupyter-gates").timeout(18000000)
     jupyter_gates = jupyter_gates.allow_parallel()
     jupyter_gates.action = run_jupyter_gates_action
     jupyter_gates = jupyter_gates.input(release_compiler_bin("with"))
+    jupyter_gates = jupyter_gates.input("docs/spec").input("docs/guide")
+    jupyter_gates = jupyter_gates.input("test/behavior")
+    jupyter_gates = jupyter_gates.input("test/foundations/agreement.tsv")
     jupyter_gates = jupyter_gates.dep("build")
     out = out.add_target(jupyter_gates)
 
@@ -5737,9 +5751,12 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("behavior-tests")
     tests = tests.dep("object-pairs")
     tests = tests.dep("evaluator-agreement")
-    if test_full: tests = tests.dep("object-pairs-full")
+    tests = tests.dep("orc-agreement-full")
+    if test_full:
+        tests = tests.dep("object-pairs-full")
     tests = tests.dep("native-compile-error-tests")
     tests = tests.dep("internals-tests")
+    tests = tests.dep("std-internal-tests")
     tests = tests.dep("runtime-tests")
     tests = tests.dep(if test_full: "d-acceptance-tests-full" else: "d-acceptance-tests")
     tests = tests.dep("native-codegen-tests")

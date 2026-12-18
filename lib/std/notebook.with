@@ -8,6 +8,9 @@ use std.collections
 use std.json
 use std.traits
 use std.string.StringBuilder
+use std.encoding.base64.base64_decode
+use std.encoding.xml.XmlDocument
+use rt.rt_core
 
 pub type MimeBundle = HashMap[str, Json]
 
@@ -59,13 +62,15 @@ pub fn mime_markdown(md: &str) -> MimeBundle:
     m
 
 /// Construct an HTML MimeBundle with an explicit plain-text fallback.
+/// The author supplies trusted markup. Escape external text with
+/// html_escape before interpolating it. Validation is not a sanitizer.
 pub fn mime_html(html: &str, plain_fallback: &str) -> MimeBundle:
     var m = HashMap[str, Json].new()
     m.insert("text/html", Json.String(html ++ ""))
     m.insert("text/plain", Json.String(plain_fallback ++ ""))
     m
 
-/// Construct an SVG MimeBundle.
+/// Construct an SVG MimeBundle from trusted author-supplied markup.
 pub fn mime_svg(svg: &str, plain_fallback: &str) -> MimeBundle:
     var m = HashMap[str, Json].new()
     m.insert("image/svg+xml", Json.String(svg ++ ""))
@@ -86,6 +91,112 @@ pub fn mime_json(val: Json, plain_fallback: &str) -> MimeBundle:
     m.insert("text/plain", Json.String(plain_fallback ++ ""))
     m
 
+fn nb_mime_key(key: &str) -> bool:
+    var slash = false
+    var first = true
+    for b in key.bytes():
+        if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57):
+            first = false
+            continue
+        if first: return false
+        if b == 47:
+            if slash: return false
+            slash = true
+            first = true
+        else:
+            var allowed = false
+            for punctuation in "!#+        else if b != 33 and b != 35 and b != 36 and b != 38 and b != 94 and b != 95 and b != 46 and b != 43 and b != 45: return false^_.+-".bytes():
+                if b == punctuation: allowed = true
+            if not allowed: return false
+    slash and not first
+
+fn nb_be32(data: &List[u8], start: isize) -> i64:
+    var word: i64 = 0
+    for n in start..start + 4: word = (word << 8) | (data[n] as i64)
+    word
+
+// Check canonical base64 and the complete PNG framing, including
+// checksums. A suffix following IEND cannot be image data.
+fn nb_png(source: &str) -> bool:
+    let data = match base64_decode(source):
+        Ok(bytes) => bytes
+        Err(_) => return false
+    if data.len() < 57 or nb_be32(data, 0) != 0x89504e47 or nb_be32(data, 4) != 0x0d0a1a0a: return false
+    let table = List[i64].new()
+    for n in 0..256:
+        var c = n as i64
+        for _ in 0..8:
+            c = if c % 2 == 1: 0xedb88320 ^ (c >> 1) else: c >> 1
+        table.push(c)
+    var pos: isize = 8
+    var bytes: isize = 0
+    var ended = false
+    while data.len() - pos >= 12:
+        let size = nb_be32(data, pos)
+        if size > data.len() - pos - 12: return false
+        let tag = nb_be32(data, pos + 4)
+        let end = pos + 8 + size
+        var crc: i64 = 0xffffffff
+        for i in pos + 4..end:
+            crc = table[(crc ^ (data[i] as i64)) & 255] ^ (crc >> 8)
+        if (crc ^ 0xffffffff) != nb_be32(data, end): return false
+        if pos == 8:
+            if tag != 0x49484452 or size != 13: return false
+            for axis in [16, 20]:
+                let value = nb_be32(data, axis)
+                if value == 0 or value > 0x7fffffff: return false
+            if data[26] != 0 or data[27] != 0 or data[28] > 1: return false
+        else if tag == 0x49484452: return false
+        else if tag == 0x49444154:
+            if ended: return false
+            bytes += size
+        else if tag == 0x49454e44:
+            return bytes > 0 and size == 0 and end + 4 == data.len()
+        else if bytes > 0: ended = true
+        pos = end + 4
+    false
+
+fn nb_svg(source: &str) -> bool:
+    match XmlDocument.parse(source.to_owned()):
+        Ok(doc) =>
+            if doc.root.name != "svg": return false
+            match doc.root.attr("xmlns"):
+                Some(uri) => uri == "http://www.w3.org/2000/svg"
+                None => true
+        Err(_) => false
+
+// HTML fragments permit void elements, optional end tags and literal
+// less-than signs. Detect truncated markup without assuming XHTML.
+fn nb_html(source: &str) -> bool:
+    if source.contains("\0"): return false
+    var at: isize = 0
+    while at < source.len():
+        let ch = source.byte_at(at)
+        at += 1
+        if ch != 60: continue
+        if at == source.len(): return false
+        let head = source.byte_at(at)
+        if head == 33 and at + 3 <= source.len() and source.slice(at, at + 3) == "!--":
+            let end = source.slice(at + 3, source.len()).find("-->")
+            if end < 0: return false
+            at += end + 6
+            continue
+        if not ((head >= 65 and head <= 90) or (head >= 97 and head <= 122) or head == 33 or head == 47 or head == 63): continue
+        var quote: i32 = 0
+        var closed = false
+        while at < source.len():
+            let b = source.byte_at(at)
+            at += 1
+            if quote != 0:
+                if b == quote: quote = 0
+            else if b == 34 or b == 39: quote = b
+            else if b == 60: return false
+            else if b == 62:
+                closed = true
+                break
+        if not closed: return false
+    true
+
 /// Ensure a MimeBundle satisfies DSP-001 / DSP-005 invariants:
 /// - Must contain `text/plain` (filling from `fallback_plain` if provided and non-empty).
 /// - Rejects non-string values for text/* and image/* MIME types.
@@ -97,21 +208,29 @@ pub fn validate_mime_bundle(mut bundle: MimeBundle, fallback_plain: &str) -> (bo
             bundle.insert("text/plain", Json.String(fallback_plain ++ ""))
         else:
             return (false, "DisplayError: MimeBundle missing required 'text/plain' entry and no Display/Debug fallback available")
-    var total_bytes: isize = 0
+    var total_bytes: isize = 2
     for k in bundle.keys():
-        let is_str_mime = k.starts_with("text/") or k.starts_with("image/")
+        if not nb_mime_key(k): return (false, "DisplayError: invalid MIME type " ++ k)
+        let name = k.lower()
+        let is_str_mime = name.starts_with("text/") or name.starts_with("image/")
+        if total_bytes > 2: total_bytes += 1
+        total_bytes += k.len() + 3
         match bundle.get(k):
             Option.Some(v) =>
                 if is_str_mime:
                     match v:
                         Json.String(sv) =>
-                            total_bytes = total_bytes + sv.len()
+                            if sv.len() > NOTEBOOK_MAX_MIME_BYTES - total_bytes:
+                                return (false, "DisplayError: ResourceLimit(output-bytes) at " ++ k)
+                            if name == "image/png" and not nb_png(sv): return (false, "DisplayError: malformed " ++ k)
+                            if name == "image/svg+xml" and not nb_svg(sv): return (false, "DisplayError: malformed " ++ k)
+                            if name == "text/html" and not nb_html(sv): return (false, "DisplayError: malformed " ++ k)
                         _ =>
                             return (false, f"DisplayError: MIME type '{k}' requires Json.String value")
-                else:
-                    let js = to_json(v).unwrap_or("null")
-                    total_bytes = total_bytes + js.len()
-            Option.None => {}
+                match to_json(v):
+                    Ok(encoded) => total_bytes += encoded.len()
+                    Err(_) => return (false, "DisplayError: invalid JSON value at " ++ k)
+            Option.None => return (false, "DisplayError: missing value at " ++ k)
     if total_bytes > NOTEBOOK_MAX_MIME_BYTES:
         return (false, f"DisplayError: ResourceLimit(output-bytes): {total_bytes} > {NOTEBOOK_MAX_MIME_BYTES}")
     (true, "")
@@ -119,8 +238,13 @@ pub fn validate_mime_bundle(mut bundle: MimeBundle, fallback_plain: &str) -> (bo
 /// Present a tabular dataset (columns + stringified rows) with HTML escaping,
 /// plain-text retention, and 100-row truncation + total-count notice (DSP-004).
 pub fn present_table(columns: &List[str], rows: &List[List[str]]) -> MimeBundle:
-    let total_rows = rows.len()
+    present_table_preview(columns, rows, rows.len())
+
+/// Present the materialized prefix of a larger table without formatting
+/// inaccessible rows or losing the total count.
+pub fn present_table_preview(columns: &List[str], rows: &List[List[str]], total_rows: isize) -> MimeBundle:
     let shown = if total_rows > NOTEBOOK_TABLE_MAX_ROWS: NOTEBOOK_TABLE_MAX_ROWS else: total_rows
+    if shown < 0 or rows.len() < shown or total_rows < rows.len(): panic("DisplayError: inconsistent table row count")
 
     // Plain-text table
     var plain = StringBuilder.with_capacity(256)
@@ -210,8 +334,12 @@ impl Present for bool:
 
 impl Present for Json:
     fn present() -> MimeBundle:
-        let s = to_json(self).unwrap_or("null")
-        mime_json(from_json[Json](s).unwrap_or(Json.Null), s)
+        let text = match to_json(self):
+            Ok(s) => s
+            Err(_) => panic("DisplayError: invalid application/json value")
+        match from_json[Json](text):
+            Ok(value) => mime_json(value, text)
+            Err(_) => panic("DisplayError: could not round-trip application/json")
 
 /// Automatic text/plain fallback from Display (DEC-11, DSP-001).
 pub fn present_from_display[T: Display](value: &T) -> MimeBundle:
@@ -233,19 +361,45 @@ pub fn mime_bundle_to_json(bundle: &MimeBundle) -> str:
                 first = false
                 sb.push_str(json_quote(k))
                 sb.push_str(":")
-                sb.push_str(to_json(v).unwrap_or("null"))
-            Option.None => {}
+                match to_json(v):
+                    Ok(encoded) => sb.push_str(encoded)
+                    Err(_) => panic("DisplayError: invalid JSON value at " ++ k)
+            Option.None => panic("DisplayError: missing value at " ++ k)
     sb.push_str("}")
     sb.to_str()
 
-/// Publish one `display_data` for `value` (DSP-001).
-/// Obtains the bundle exactly once, validates invariants, and emits a
-/// structured Jupyter display marker on stdout (routed by the kernel host
-/// into a `display_data` IOPub message).
-pub fn display[T: Present](value: &T):
-    var bundle = value.present()
+/// Validate once before crossing the presentation boundary. The error
+/// channel distinguishes a rejected bundle from a panic in user code.
+pub fn checked_mime_bundle_json(mut bundle: MimeBundle) -> str:
     let (ok, err) = validate_mime_bundle(bundle, "")
     if not ok:
+        with_notebook_display(err, 0)
         panic(err)
-    let j = mime_bundle_to_json(bundle)
-    print("\x1eWITH_DISPLAY_DATA:" ++ j)
+    mime_bundle_to_json(bundle)
+
+/// Render once. Only a missing entry authorizes a fallback call. An
+/// intentionally empty plain string is still a complete presentation.
+pub fn checked_presentation_json[T: Present](value: &T) -> str:
+    var bundle = value.present()
+    if not bundle.contains("text/plain"):
+        comptime if T.implements(Display):
+            bundle.insert("text/plain", Json.String(value.to_str()))
+        else if T.implements(Debug):
+            bundle.insert("text/plain", Json.String(value.debug_str()))
+    checked_mime_bundle_json(bundle)
+
+/// Publish one `display_data` for `value` (DSP-001).
+/// Obtain and validate one bundle. The session keeps its position
+/// relative to both output streams for the IOPub display_data message.
+pub fn display[T: Present](value: &T):
+    with_notebook_display(checked_presentation_json(value), 1)
+
+/// Publish one `display_data` for a `Display` value when no explicit `Present` impl exists (DEC-11, DSP-001).
+pub fn display_from_display[T: Display](value: &T):
+    var bundle = present_from_display(value)
+    with_notebook_display(checked_mime_bundle_json(bundle), 1)
+
+/// Publish one `display_data` for a `Debug` value when neither `Present` nor `Display` exists (DEC-11, DSP-001).
+pub fn display_from_debug[T: Debug](value: &T):
+    var bundle = present_from_debug(value)
+    with_notebook_display(checked_mime_bundle_json(bundle), 1)

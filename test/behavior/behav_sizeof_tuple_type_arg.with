@@ -1,0 +1,12 @@
+//! expect-stdout: ok
+
+// A layout query takes one type, even when that type is a nested tuple
+// written in an expression's subscript.
+type Boxed { small: u8, key: i64, note: str }
+
+fn main:
+    assert(sizeof[(Boxed, i64)]() == sizeof[Boxed]() + 8)
+    assert(alignof[(Boxed, i64)]() == alignof[Boxed]())
+    assert(sizeof[((i32, i32), i64)]() == 16)
+    assert(alignof[((i32, i32), i64)]() == alignof[i64]())
+    print("ok")

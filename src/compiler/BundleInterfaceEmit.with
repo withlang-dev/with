@@ -1329,6 +1329,10 @@ impl BundleEmitter:
     mut fn emit_one_impl(sema: &Sema, idi: i32, type_sym: i32, type_name: &str):
         let ast = sema.ast
         let impl_node = ast.get_decl(idi) as i32
+        // §15.9. Importers generate codecs from the declaration. Printing
+        // one as a user-written impl changes its visibility requirements
+        // and, for a generic, would copy the wrong source span.
+        if ast.state.generated_json_nodes.contains(impl_node): return
         let mod_path = with_str_clone_ref(decl_modules[idi])
         let trait_sym = ast.get_data2(impl_node as NodeId)
         let trait_name = if trait_sym != 0: with_str_clone_ref(sema.pool_resolve(trait_sym)) else: ""
@@ -1479,6 +1483,16 @@ impl BundleEmitter:
             return
         var attrs = ""
         var flags_row = ""
+        if type_meta >= 0:
+            var derives = ""
+            for i in 0..ast.type_meta_derive_count(type_meta):
+                let sym = ast.get_extra(ast.type_meta_derive_start(type_meta) + i)
+                let trait_name = sema.pool_resolve(sym)
+                if trait_name != "Serialize" and trait_name != "Deserialize": continue
+                if derives.len() > 0: derives = derives ++ ", "
+                derives = derives ++ trait_name
+                flags_row = flags_row ++ "derive-" ++ trait_name ++ ","
+            if derives.len() > 0: attrs = attrs ++ "@[derive(" ++ derives ++ ")]\n"
         let pack_cap = type_decl_pack_cap(packed)
         if type_decl_is_repr_c(packed) != 0 and type_decl_is_packed(packed) == 0 and pack_cap == 0:
             attrs = attrs ++ "@[repr(C)]\n"
@@ -1532,6 +1546,11 @@ impl BundleEmitter:
                         return
                 if fi > 0:
                     fields = fields ++ ", "
+                let key = ast.json_field_name(ast.get_extra(extra_start + 1 + fi * 3 + 1))
+                if key != 0:
+                    let text = literal_text(sema, key, false)
+                    fields = fields ++ "@[json(name = " ++ text ++ ")] "
+                    fields_row = fields_row ++ "json:" ++ bundle_text_sha256(text) ++ ":"
                 if f_align > 0:
                     fields = fields ++ f"@[align({f_align})] "
                 // D100 (§18.3): an exported field stays exported to the

@@ -1,0 +1,12 @@
+//! expect-stdout: ok
+//! expect-stdout: 42
+//! expect-stdout: next
+use std.json
+
+fn main:
+    let labels = from_json[List[str]]("[\"ok\"]").unwrap()
+    let numbers = from_json[List[i64]]("[42]").unwrap()
+    let other = from_json[List[str]]("[\"next\"]").unwrap()
+    print(labels[0])
+    print(numbers[0])
+    print(other[0])

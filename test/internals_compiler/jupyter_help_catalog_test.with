@@ -1,0 +1,18 @@
+//! expect-stdout: ok
+
+// Consumers of the compiler bundle must see the same kernel catalog as
+// the driver, even though the test has its own package root.
+use compiler.JupyterKernel.jup_kernel_info_content
+use compiler.JupyterZmtp.jup_parse_json_obj
+use std.fs.read_file
+
+fn main:
+    let catalog = read_file("src/compiler/jupyter_help.json").unwrap().trim()
+    let info = jup_parse_json_obj(jup_kernel_info_content(true))
+    assert(info.ok)
+    for item in &info.entries:
+        if item.key == "help_links":
+            assert(item.kind == 6 and item.raw == catalog)
+            print("ok")
+            return
+    panic("kernel_info_reply omitted help_links")

@@ -342,6 +342,7 @@ type MirBody {
 }
 
 type MirModule {
+    session_unwind: bool,
     bodies: List[MirBody],
     body_fn_syms: List[i32],
     body_index_by_fn_sym: HashMap[i32, i32, Minted],
@@ -429,8 +430,12 @@ impl Copy for MirCallableClass
 
 // ── MirModule helpers ────────────────────────────────────────────
 
+fn mir_session_unwind_enabled() -> bool:
+    with_getenv_str("WITH_SESSION_UNWIND") == "1"
+
 fn MirModule.init -> MirModule:
     MirModule {
+        session_unwind: mir_session_unwind_enabled(),
         bodies: [],
         body_fn_syms: [],
         body_index_by_fn_sym: [:],
@@ -1628,6 +1633,13 @@ impl MirDropStateMap:
         else if kind == StmtKind.Drop:
             mark_place(keys, body, d0, MirDropState.Uninit)
 
+    // Taking the arguments precedes transfer of control to the callee.
+    // Only a normal return initializes the result place.
+    mut fn transfer_call_inputs(keys: &MirDropStateKeys, body: &MirBody, bb: i32):
+        note_operand(keys, body, body.term_data0(bb))
+        note_call_args(keys, body, body.term_data1(bb))
+        promote_reset_children_after_call(keys, body, body.term_data1(bb))
+
     mut fn transfer_term(keys: &MirDropStateKeys, body: &MirBody, bb: i32):
         let kind = body.term_kind(bb)
         let d0 = body.term_data0(bb)
@@ -1636,9 +1648,7 @@ impl MirDropStateMap:
         if kind == TermKind.TK_SWITCH_INT:
             note_operand(keys, body, d0)
         else if kind == TermKind.TK_CALL:
-            note_operand(keys, body, d0)
-            note_call_args(keys, body, d1)
-            promote_reset_children_after_call(keys, body, d1)
+            transfer_call_inputs(keys, body, bb)
             mark_place(keys, body, d2, MirDropState.Init)
         else if kind == TermKind.TK_DROP_AND_GOTO:
             mark_place(keys, body, d0, MirDropState.Uninit)
@@ -1821,7 +1831,38 @@ fn mir_place_variant_under(body: &MirBody, place: i32, tested: i32) -> i32:
         return -1
     body.proj_d0[from + depth]
 
+fn mir_checked_index(body: &MirBody, place: i32) -> bool:
+    if place < 0 or place >= body.place_proj_starts.len(): return false
+    let start = body.place_proj_starts[place]
+    for i in 0..body.place_proj_counts[place]:
+        if body.proj_kinds[start + i] == ProjKind.PK_INDEX: return true
+    false
+
+// D285. Codegen can branch to the landing pad before storing a checked
+// result. The checks also apply when forming a reference to an element.
+fn mir_checked_assignment(body: &MirBody, stmt: i32) -> bool:
+    if body.stmt_kind(stmt) != StmtKind.Assign: return false
+    if mir_checked_index(body, body.stmt_data0(stmt)): return true
+    let rv = body.stmt_data1(stmt)
+    if rv < 0 or rv >= body.rval_kinds.len(): return false
+    let kind = body.rval_kinds[rv]
+    if kind == RvalueKind.RK_BIN_OP or kind == RvalueKind.RK_UN_OP or kind == RvalueKind.RK_SLICE: return true
+    if kind == RvalueKind.RK_REF or kind == RvalueKind.RK_ADDR_OF:
+        return mir_checked_index(body, body.rval_d1[rv])
+    for op in mir_rvalue_operands(body, rv):
+        if mir_checked_index(body, mir_operand_place(body, op)): return true
+    false
+
+fn mir_drop_state_unwind_target(body: &MirBody, bb: i32) -> i32:
+    let target = body.bb_unwind_target_at(bb)
+    if target < 0 or target >= body.block_count(): return -1
+    if body.bb_checkpoint_safe_at(bb) != 0 or body.term_kind(bb) == TermKind.TK_CALL: return target
+    for i in 0..body.bb_stmt_counts[bb]:
+        if mir_checked_assignment(body, body.bb_stmt_starts[bb] + i): return target
+    -1
+
 fn mir_drop_state_block_has_successor(body: &MirBody, pred: i32, target: i32) -> bool:
+    if target >= 0 and mir_drop_state_unwind_target(body, pred) == target: return true
     if body.term_kind(pred) == TermKind.TK_SWITCH_INT:
         let chosen = mir_drop_state_constant_switch_target(body, pred)
         if chosen >= 0:
@@ -1902,6 +1943,10 @@ fn mir_term_successors(body: &MirBody, bb: i32):
 type MirDropStateBlocks {
     keys: MirDropStateKeys,
     rows: List[i32],
+    // A second, sparse out-state for the exceptional successor. Store
+    // only the rows for blocks that can actually enter a landing pad.
+    unwind_targets: List[i32],
+    unwind_bases: List[isize],
     // The entry state's stored chunk ids (keys.initial, interned once: an
     // unreachable block reads it too, and rebuilding it per read cost a
     // full key-width pass each time).
@@ -1935,11 +1980,17 @@ impl MirDropStateBlocks:
 
     // The stored out-state of `bb`, sharing the stored chunks.
     fn load_block(bb: i32) -> MirDropStateMap:
+        load_row(bb * width())
+
+    fn load_row(base: isize) -> MirDropStateMap:
         let refs: List[i32] = []
-        let base = bb * width()
         for c in 0..width():
             refs.push(rows[base + c])
         MirDropStateMap { refs, own: [] }
+
+    fn load_successor_state(pred: i32, next: i32) -> MirDropStateMap:
+        if unwind_targets[pred] == next: return load_row(unwind_bases[pred])
+        load_block(pred)
 
     // Whether `bb` has an input this sweep: the entry block always does; any
     // other block needs at least one computed predecessor. Feeding an
@@ -1973,8 +2024,9 @@ impl MirDropStateBlocks:
                 let pred: i32 = preds[i]
                 if computed[pred] == 0:
                     continue
-                let base = pred * width
-                let refined = switch_key_starts[pred] < switch_key_starts[pred + 1]
+                let exceptional = unwind_targets[pred] == bb
+                let base = if exceptional: unwind_bases[pred] else: pred * width
+                let refined = not exceptional and switch_key_starts[pred] < switch_key_starts[pred + 1]
                 if refined: load_edge(pred, bb)
                 if not seen:
                     for c in 0..width:
@@ -2006,16 +2058,43 @@ impl MirDropStateBlocks:
         load_input(bb)
         MirDropStateMap { refs: scratch.refs.clone(), own: [] }
 
+    // The block shares one pad. Join the actual states at its poll,
+    // checked assignments and call, without admitting a later result.
+    mut fn join_unwind_site(mut joined: List[i32]):
+        let first = joined.len() == 0
+        for c in 0..width():
+            let r = scratch.refs[c]
+            let id = if r >= 0: r else: keys.intern_chunk(scratch.own, (-r - 1) * keys.chunk)
+            if first: joined.push(id)
+            else: joined[c] = keys.join_chunks(joined[c], id)
+
     // Recompute the out-state of `bb` in `scratch`; store it and return true
     // when it differs from the stored one (or none was stored yet).
     mut fn visit(body: &MirBody, bb: i32) -> bool:
         load_input(bb)
         let stmt_start: i32 = body.bb_stmt_starts[bb]
         let stmt_count: i32 = body.bb_stmt_counts[bb]
+        let unwinds = unwind_targets[bb] >= 0
+        var joined = List[i32].new()
+        if unwinds and body.bb_checkpoint_safe_at(bb) != 0: join_unwind_site(joined)
         for si in 0..stmt_count:
+            if unwinds and mir_checked_assignment(body, stmt_start + si):
+                join_unwind_site(joined)
             scratch.transfer_stmt(keys, body, stmt_start + si)
-        scratch.transfer_term(keys, body, bb)
-        if computed[bb] != 0 and scratch_is_stored(bb):
+        if unwinds and body.term_kind(bb) == TermKind.TK_CALL:
+            scratch.transfer_call_inputs(keys, body, bb)
+            join_unwind_site(joined)
+            scratch.mark_place(keys, body, body.term_data2(bb), MirDropState.Init)
+        else:
+            scratch.transfer_term(keys, body, bb)
+        var changed = false
+        if unwinds:
+            let offset = unwind_bases[bb]
+            for c in 0..width():
+                if rows[offset + c] != joined[c]:
+                    rows[offset + c] = joined[c]
+                    changed = true
+        if computed[bb] != 0 and not changed and scratch_is_stored(bb):
             return false
         computed[bb] = 1
         let base = bb * width()
@@ -2065,8 +2144,17 @@ fn mir_drop_state_blocks_new(body: &MirBody) -> MirDropStateBlocks:
     // then filling (two passes, O(blocks + edges)).
     let succ_starts: List[isize] = []
     let succs: List[i32] = []
+    let unwind_targets = List[i32].new()
+    let unwind_bases = List[isize].new()
     for bb in 0..bb_count:
         succ_starts.push(succs.len())
+        let pad = mir_drop_state_unwind_target(body, bb)
+        unwind_targets.push(pad)
+        unwind_bases.push(rows.len())
+        if pad >= 0:
+            for _ in 0..keys.chunk_count(): rows.push(absent_id)
+            succs.push(pad)
+            pred_counts[pad] += 1
         let targets = mir_drop_state_block_successors(body, bb)
         for target in targets:
             let s = target
@@ -2112,7 +2200,7 @@ fn mir_drop_state_blocks_new(body: &MirBody) -> MirDropStateBlocks:
             switch_keys.push(key)
             switch_key_targets.push(mir_switch_target(body, bb, variant))
     switch_key_starts.push(switch_keys.len())
-    MirDropStateBlocks { keys, rows, entry, scratch, computed, pred_starts, preds, succ_starts, succs, switch_key_starts, switch_keys, switch_key_targets, edge: [] }
+    MirDropStateBlocks { keys, rows, unwind_targets, unwind_bases, entry, scratch, computed, pred_starts, preds, succ_starts, succs, switch_key_starts, switch_keys, switch_key_targets, edge: [] }
 
 // Every block's out-state at the dataflow fixpoint. One sweep in block order is
 // not enough: a block's input joins ALL its predecessors, some of which are
@@ -3557,7 +3645,7 @@ fn validate_mir_body(body: &MirBody) -> str:
         if owned >= 0 and owned < local_count and body.local_is_caller_place[owned] != 0:
             return f"local _{owned} is the caller's place and has a value drop scheduled in this body"
 
-    let bb_count = body.bb_stmt_starts.len()
+    let bb_count = body.bb_stmt_starts.len32()
     if bb_count <= 0:
         return "missing basic blocks"
     if bb_count != body.bb_stmt_counts.len():
@@ -4570,7 +4658,9 @@ pub const MIR_CAPTURE_PROTOCOL: i32 = 3
 
 // #1647 (D62/D65): one closure capture's MIR materialization against
 // Sema's capture mode. "" when they agree.
-fn mir_capture_verdict(mir_kind: i32, sema_by_place: bool) -> str:
+fn mir_capture_verdict(mir_kind: i32, sema_by_place: bool, copy_with_drop: bool = false) -> str:
+    if mir_kind == MIR_CAPTURE_LOCAL and not sema_by_place and copy_with_drop:
+        return "MIR transfers the original holder of a Copy capture instead of a snapshot"
     if mir_kind == MIR_CAPTURE_SNAPSHOT and sema_by_place:
         return "MIR snapshots a capture Sema holds by place: the closure reads a copy the creating frame never sees written"
     if mir_kind == MIR_CAPTURE_PLACE_REF and not sema_by_place:

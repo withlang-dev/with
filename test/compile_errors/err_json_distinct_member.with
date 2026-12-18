@@ -1,0 +1,5 @@
+//! expect-check-fail: type 'Pending' does not implement trait 'Serialize' required by bound 'T: Serialize'
+use std.json
+type Label = distinct i32
+type Pending { label: Label }
+fn bad(record: &Pending): to_json(record)

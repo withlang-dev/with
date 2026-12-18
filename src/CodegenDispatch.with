@@ -567,114 +567,37 @@ fn mir_scan_list_fill(count: i32, value: i32):
     out
 
 
-// Worklist handle for the block-reachability walk: copies share state by
-// design (AstPool pattern, truthfully Copy) so the successor helpers can
-// push through plain parameters under spec §3.8.
-type MirBlockStackState {
-    xs: List[i32],
+// LLVM values and active call destinations belong to one function. Emitting a
+// generic drop, closure or initializer may recursively enter another body.
+type MirEhState {
+    pad: i64,
+    slot: i64,
+    owner: i64,
+    ty: i64,
+    suspended: bool,
+    unwind: i64,
+    funclet: i64,
 }
 
-type MirBlockStack {
-    state: *mut MirBlockStackState,
-}
-impl Copy for MirBlockStack
-
-fn MirBlockStack.new -> MirBlockStack:
-    // One List header; allocate generously like the other handle states.
-    let ptr = with_alloc(64) as *mut MirBlockStackState
-    unsafe *ptr = MirBlockStackState { xs: [] }
-    MirBlockStack { state: ptr }
-
-impl MirBlockStack:
-    fn push(value: i32):
-        let st = state
-        unsafe { st.xs.push(value) }
-
-    fn len() -> i64:
-        let st = state
-        unsafe { st.xs.len() }
-
-    fn pop_top() -> i32:
-        let st = state
-        unsafe {
-            let top: i32 = st.xs[st.xs.len() - 1]
-            st.xs.pop()
-            top
-        }
-
-// Value-local scan state handle: copies share state by design (AstPool
-// pattern, truthfully Copy) so the scan helpers can mutate the per-local
-// tables through plain parameters under spec §3.8.
-type MirValueScanState {
+// Only a single read can stay in SSA. The work tables live for this scan.
+type MirValueScan {
     blockers: List[i32],
     read_counts: List[i32],
     first_read_bb: List[i32],
     first_read_order: List[i32],
-    second_read_bb: List[i32],
-    second_read_order: List[i32],
 }
-
-type MirValueScan {
-    state: *mut MirValueScanState,
-}
-impl Copy for MirValueScan
 
 fn MirValueScan.new(local_count: i32) -> MirValueScan:
-    // Six List headers; allocate generously like the other handle states
-    // (InternPool uses 256 for a 7-field state).
-    let ptr = with_alloc(256) as *mut MirValueScanState
-    unsafe *ptr = MirValueScanState {
+    MirValueScan {
         blockers: mir_scan_list_fill(local_count, 0),
         read_counts: mir_scan_list_fill(local_count, 0),
         first_read_bb: mir_scan_list_fill(local_count, -1),
         first_read_order: mir_scan_list_fill(local_count, -1),
-        second_read_bb: mir_scan_list_fill(local_count, -1),
-        second_read_order: mir_scan_list_fill(local_count, -1),
     }
-    MirValueScan { state: ptr }
 
 impl MirValueScan:
-    fn local_limit() -> i32:
-        let st = state
-        (unsafe { st.blockers.len() }) as i32
-
-    fn block_local(local_id: i32):
-        let st = state
-        unsafe { st.blockers[local_id] = 1 }
-
-    fn local_blocked(local_id: i32) -> i32:
-        let st = state
-        unsafe { st.blockers[local_id] }
-
-    fn read_count(local_id: i32) -> i32:
-        let st = state
-        unsafe { st.read_counts[local_id] }
-
-    fn set_read_count(local_id: i32, value: i32):
-        let st = state
-        unsafe { st.read_counts[local_id] = value }
-
-    fn set_first_read(local_id: i32, use_bb: i32, use_order: i32):
-        let st = state
-        unsafe {
-            st.first_read_bb[local_id] = use_bb
-            st.first_read_order[local_id] = use_order
-        }
-
-    fn set_second_read(local_id: i32, use_bb: i32, use_order: i32):
-        let st = state
-        unsafe {
-            st.second_read_bb[local_id] = use_bb
-            st.second_read_order[local_id] = use_order
-        }
-
-    fn first_read_bb_of(local_id: i32) -> i32:
-        let st = state
-        unsafe { st.first_read_bb[local_id] }
-
-    fn first_read_order_of(local_id: i32) -> i32:
-        let st = state
-        unsafe { st.first_read_order[local_id] }
+    mut fn block_local(local_id: i32):
+        blockers[local_id] = 1
 
 impl Codegen:
     fn mir_place_direct_local(body: &MirBody, place_id: i32) -> i32:
@@ -698,14 +621,14 @@ impl Codegen:
             return -1
         stmt_id - body.bb_stmt_starts[bb]
 
-    fn mir_add_successor(body: &MirBody, stack: MirBlockStack, visited: &List[i32], succ: i32):
+    fn mir_add_successor(body: &MirBody, mut stack: List[i32], visited: &List[i32], succ: i32):
         if succ < 0 or succ >= body.block_count():
             return
         if visited[succ] != 0:
             return
         stack.push(succ)
 
-    fn mir_push_successors(body: &MirBody, bb: i32, stack: MirBlockStack, visited: &List[i32]):
+    fn mir_push_successors(body: &MirBody, bb: i32, mut stack: List[i32], visited: &List[i32]):
         if bb < 0 or bb >= body.block_count():
             return
         let kind = body.term_kind(bb)
@@ -735,11 +658,11 @@ impl Codegen:
 
     fn mir_reachable_blocks(body: &MirBody) -> List[i32]:
         let visited = mir_i32_list_fill(body.block_count(), 0)
-        let stack = MirBlockStack.new()
+        var stack = List[i32].new()
         if body.block_count() > 0:
             stack.push(0)
         while stack.len() > 0:
-            let cur = stack.pop_top()
+            let cur = stack.pop().unwrap()
             if cur < 0 or cur >= body.block_count():
                 continue
             if visited[cur] != 0:
@@ -813,10 +736,10 @@ impl Codegen:
         if avoid_bb == 0:
             return false
         let visited = mir_i32_list_fill(body.block_count(), 0)
-        let stack = MirBlockStack.new()
+        var stack = List[i32].new()
         stack.push(0)
         while stack.len() > 0:
-            let cur = stack.pop_top()
+            let cur = stack.pop().unwrap()
             if cur < 0 or cur >= body.block_count():
                 continue
             if cur == avoid_bb:
@@ -838,17 +761,16 @@ impl Codegen:
             return def_order >= 0 and def_order < use_order
         not mir_reaches_block_avoiding(body, use_bb, def_bb)
 
-    fn mir_record_value_local_read(body: &MirBody, local_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
-        if local_id < 0 or local_id >= scan.local_limit():
+    fn mir_record_value_local_read(body: &MirBody, local_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
+        if local_id < 0 or local_id >= scan.blockers.len32():
             return
-        let count = scan.read_count(local_id)
+        let count = scan.read_counts[local_id]
         if count == 0:
-            scan.set_first_read(local_id, use_bb, use_order)
-        else if count == 1:
-            scan.set_second_read(local_id, use_bb, use_order)
-        scan.set_read_count(local_id, count + 1)
+            scan.first_read_bb[local_id] = use_bb
+            scan.first_read_order[local_id] = use_order
+        scan.read_counts[local_id] = count + 1
 
-    fn mir_scan_operand_for_value_local(body: &MirBody, operand_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
+    fn mir_scan_operand_for_value_local(body: &MirBody, operand_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
         if operand_id < 0 or operand_id >= body.operand_kinds.len():
             return
         let kind = body.operand_kinds[operand_id]
@@ -859,12 +781,12 @@ impl Codegen:
             return
         let local_id = body.place_locals[place_id]
         if body.place_proj_counts[place_id] != 0:
-            if local_id >= 0 and local_id < scan.local_limit():
+            if local_id >= 0 and local_id < scan.blockers.len32():
                 scan.block_local(local_id)
             return
         mir_record_value_local_read(body, local_id, use_bb, use_order, scan)
 
-    fn mir_scan_call_args_for_value_local(body: &MirBody, args_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
+    fn mir_scan_call_args_for_value_local(body: &MirBody, args_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
         if args_id < 0 or args_id >= body.call_arg_starts.len():
             return
         let start = body.call_arg_starts[args_id]
@@ -898,7 +820,7 @@ impl Codegen:
         let param_start = pool.fn_meta_param_start(meta)
         fn_param_is_ref_self(pool.fn_param_flags(param_start, 0)) != 0
 
-    mut fn mir_mark_generic_ref_self_receiver_memory(body: &MirBody, callee_operand: i32, args_id: i32, scan: MirValueScan):
+    mut fn mir_mark_generic_ref_self_receiver_memory(body: &MirBody, callee_operand: i32, args_id: i32, mut scan: MirValueScan):
         if not mir_call_has_generic_ref_self_param0(body, callee_operand, args_id):
             return
         let start = body.call_arg_starts[args_id]
@@ -912,10 +834,10 @@ impl Codegen:
         mir_mark_memory_local_for_place(body, recv_place)
         if recv_place >= 0 and recv_place < body.place_locals.len():
             let recv_local = body.place_locals[recv_place]
-            if recv_local >= 0 and recv_local < scan.local_limit():
+            if recv_local >= 0 and recv_local < scan.blockers.len32():
                 scan.block_local(recv_local)
 
-    fn mir_scan_aggregate_for_value_local(body: &MirBody, field_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
+    fn mir_scan_aggregate_for_value_local(body: &MirBody, field_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
         if field_id < 0 or field_id >= body.agg_field_starts.len():
             return
         let start = body.agg_field_starts[field_id]
@@ -923,7 +845,7 @@ impl Codegen:
         for fi in 0..count:
             mir_scan_operand_for_value_local(body, body.agg_field_operands[(start + fi)], use_bb, use_order, scan)
 
-    mut fn mir_scan_rvalue_for_value_local(body: &MirBody, rval_id: i32, use_bb: i32, use_order: i32, scan: MirValueScan):
+    mut fn mir_scan_rvalue_for_value_local(body: &MirBody, rval_id: i32, use_bb: i32, use_order: i32, mut scan: MirValueScan):
         if rval_id < 0 or rval_id >= body.rval_kinds.len():
             return
         let kind = body.rval_kinds[rval_id]
@@ -952,7 +874,7 @@ impl Codegen:
                             mir_mark_memory_local_for_place(body, cast_place)
                             if cast_place >= 0 and cast_place < body.place_locals.len():
                                 let cast_local = body.place_locals[cast_place]
-                                if cast_local >= 0 and cast_local < scan.local_limit():
+                                if cast_local >= 0 and cast_local < scan.blockers.len32():
                                     scan.block_local(cast_local)
                             return
             mir_scan_operand_for_value_local(body, d0, use_bb, use_order, scan)
@@ -969,7 +891,7 @@ impl Codegen:
         if kind == RvalueKind.RK_REF or kind == RvalueKind.RK_ADDR_OF or kind == RvalueKind.RK_DISCRIMINANT or kind == RvalueKind.RK_LEN:
             mir_mark_memory_local_for_place(body, d0)
             let local_id = if d0 >= 0 and d0 < body.place_locals.len(): body.place_locals[d0] else: -1
-            if local_id >= 0 and local_id < scan.local_limit():
+            if local_id >= 0 and local_id < scan.blockers.len32():
                 scan.block_local(local_id)
 
     mut fn mir_scan_memory_locals(body: &MirBody):
@@ -979,7 +901,7 @@ impl Codegen:
             for all_li in 0..local_count:
                 mir_memory_locals.insert(all_li, 1)
             return
-        let scan = MirValueScan.new(local_count)
+        var scan = MirValueScan.new(local_count)
         let def_counts = mir_i32_list_fill(local_count, 0)
         let def_stmts = mir_i32_list_fill(local_count, -1)
 
@@ -1055,7 +977,7 @@ impl Codegen:
                         scan.block_local(drop_local)
 
         for li in 0..local_count:
-            var force_memory = scan.local_blocked(li) != 0
+            var force_memory = scan.blockers[li] != 0
             let sema_ty = body.local_type_ids[li]
             if not mir_sema_type_can_live_in_value(sema_ty):
                 force_memory = true
@@ -1069,14 +991,14 @@ impl Codegen:
                 force_memory = true
             if not force_memory:
                 let def_stmt = def_stmts[li]
-                let reads = scan.read_count(li)
+                let reads = scan.read_counts[li]
                 let def_bb = mir_stmt_block(body, def_stmt)
                 let def_order = mir_stmt_order_in_block(body, def_stmt)
                 if reads != 1:
                     force_memory = true
-                else if def_bb != scan.first_read_bb_of(li):
+                else if def_bb != scan.first_read_bb[li]:
                     force_memory = true
-                else if def_order < 0 or def_order >= scan.first_read_order_of(li):
+                else if def_order < 0 or def_order >= scan.first_read_order[li]:
                     force_memory = true
             if force_memory:
                 mir_memory_locals.insert(li, 1)
@@ -13907,6 +13829,7 @@ impl Codegen:
 
         if tk == TermKind.TK_RESUME:
             if target_spec_os() == "Windows":
+                if mir_cur_eh_pad_val == 0: return false
                 wl_build_cleanup_ret(builder, mir_cur_eh_pad_val, 0)
             else if mir_eh_suspended_in_cleanup:
                 // ASY-005 phase 2: native EH was ended before child join;
@@ -13918,11 +13841,35 @@ impl Codegen:
                 wl_build_call(builder, re_ty, re_fn, 0, 0)
                 wl_build_unreachable(builder)
             else:
-                let exn_val = if mir_eh_pad_slot != 0 and mir_eh_pad_owner_fn == current_function and mir_eh_pad_ty != 0: wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot) else: mir_cur_eh_pad_val
+                if mir_eh_pad_slot == 0 or mir_eh_pad_owner_fn != current_function or mir_eh_pad_ty == 0:
+                    return false
+                let exn_val = wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot)
                 wl_build_resume(builder, exn_val)
             return true
 
         false
+
+    mut fn mir_eh_enter_function() -> MirEhState:
+        let saved = MirEhState {
+            pad: mir_cur_eh_pad_val, slot: mir_eh_pad_slot, owner: mir_eh_pad_owner_fn,
+            ty: mir_eh_pad_ty, suspended: mir_eh_suspended_in_cleanup,
+            unwind: wl_set_active_unwind_bb(0), funclet: wl_set_active_funclet_pad(0),
+        }
+        mir_cur_eh_pad_val = 0
+        mir_eh_pad_slot = 0
+        mir_eh_pad_owner_fn = 0
+        mir_eh_pad_ty = 0
+        mir_eh_suspended_in_cleanup = false
+        saved
+
+    mut fn mir_eh_leave_function(saved: &MirEhState):
+        mir_cur_eh_pad_val = saved.pad
+        mir_eh_pad_slot = saved.slot
+        mir_eh_pad_owner_fn = saved.owner
+        mir_eh_pad_ty = saved.ty
+        mir_eh_suspended_in_cleanup = saved.suspended
+        wl_set_active_unwind_bb(saved.unwind)
+        wl_set_active_funclet_pad(saved.funclet)
 
     mut fn mir_eh_personality_fn() -> i64:
         let pname = if target_spec_os() == "Windows": "__C_specific_handler" else: "with_session_personality_v0"
@@ -13946,6 +13893,7 @@ impl Codegen:
         if body.bb_is_cleanup[bb] == 0:
             mir_cur_eh_pad_val = 0
         if mir_bb_is_eh_pad(body, bb):
+            mir_eh_suspended_in_cleanup = false
             let pfn = mir_eh_personality_fn()
             wl_set_personality_fn(current_function, pfn)
             if target_spec_os() == "Windows":
@@ -14160,8 +14108,13 @@ impl Codegen:
         for pi in 0..n_params:
             let fptr = wl_build_struct_gep(builder, frame_ty, frame_alloca, pi)
             wl_build_store(builder, wl_get_param(outer_fn, pi as isize), fptr)
-        let run_args = [tramp_fn, frame_alloca]
+        let run_args = [session_fiber_entry(tramp_fn, tramp_ft, true), frame_alloca]
         wl_build_call(builder, run_ft, run_fn, list_data_i64(run_args), 2)
+        if session_entry:
+            let check_ty = wl_function_type(void_ty, 0, 0, 0)
+            var check = wl_get_named_function(llmod, "__with_session_ffi_return")
+            if check == 0: check = wl_add_function(llmod, "__with_session_ffi_return", check_ty)
+            wl_build_call(builder, check_ty, check, 0, 0)
         if not ret_is_void:
             let ret_ptr = wl_build_struct_gep(builder, frame_ty, frame_alloca, n_params)
             let ret_val = wl_build_load(builder, ret_ty, ret_ptr)
@@ -14220,6 +14173,7 @@ impl Codegen:
     // Single canonical MIR function-body emitter shared by top-level functions
     // (`gen_function_mir`) and re-entrant monomorphizations (`gen_function_mir_mono`).
     mut fn gen_function_mir_body(fn_sym: i32, fn_node: i32, body: &MirBody, name_str: &str, function: i64, fn_type: i64, outer_fn: i64, is_ffi_stack: bool, is_mono: bool):
+        let outer_eh = mir_eh_enter_function()
         current_ret_type = wl_get_return_type(fn_type)
         current_body_owner_sym = fn_sym
         set_mono_type_bindings(fn_sym)
@@ -14464,16 +14418,12 @@ impl Codegen:
             mir_eh_leave_block(eh_saved)
 
         di_current_scope = saved_fn_scope
-        mir_eh_pad_slot = 0
-        mir_eh_pad_owner_fn = 0
-        mir_eh_pad_ty = 0
-        mir_cur_eh_pad_val = 0
-        mir_eh_suspended_in_cleanup = false
         mir_terminate_default_unreachable()
         debug_declare_mir_locals(body, function, 1, param_count)
         run_mir_cleanup_passes(function, name_str)
         if is_ffi_stack:
             emit_ffi_stack_wrapper(outer_fn, function, fn_type, name_str)
+        mir_eh_leave_function(outer_eh)
 
     mut fn gen_function_mir(fn_node: i32, body: &MirBody):
         let name_sym = body.fn_sym
@@ -15533,6 +15483,7 @@ impl Codegen:
         local_muts = fresh_closure_muts
         reset_loop_state()
         // Build closure body
+        let outer_eh = mir_eh_enter_function()
         current_function = closure_fn
         current_ret_type = ret_ty
         // Return lowering reads this closure's descriptor, never the enclosing
@@ -15725,14 +15676,19 @@ impl Codegen:
 
         // Emit MIR statements and terminators
         let closure_scope = di_current_scope
-        for cl_bb in 0..closure_body.block_count():
+        let reachable = mir_reachable_blocks(closure_body)
+        for cl_bb in mir_emit_order(closure_body):
             if cl_bb < 0 or cl_bb >= mir_bb_values.len():
                 continue
             let cl_llbb = mir_bb_values[cl_bb]
             wl_position_at_end(builder, cl_llbb)
+            if reachable[cl_bb] == 0:
+                wl_build_unreachable(builder)
+                continue
             let cl_stmt_start = closure_body.bb_stmt_starts[cl_bb]
             let cl_stmt_count = closure_body.bb_stmt_counts[cl_bb]
             debug_enter_mir_block(closure_body, cl_bb, closure_scope)
+            let eh_saved = mir_eh_enter_block(closure_body, cl_bb)
             for cl_si in 0..cl_stmt_count:
                 let cl_stmt_id = cl_stmt_start + cl_si
                 if closure_body.stmt_spans[cl_stmt_id] > 0:
@@ -15746,6 +15702,8 @@ impl Codegen:
                     debug_set_location(closure_body.bb_term_spans[cl_bb])
                 if not mir_emit_term(closure_body, cl_bb):
                     mir_emit_failed(f"the terminator of bb{cl_bb}", closure_name, node, closure_body.bb_term_spans[cl_bb])
+            mir_eh_leave_block(eh_saved)
+        mir_eh_leave_function(outer_eh)
         di_current_scope = closure_scope
 
         mir_terminate_default_unreachable()
@@ -16698,7 +16656,17 @@ impl Codegen:
 
     // ── Async function spawn codegen ──────────────────────────────────
 
+    // All spawn forms share the session's live-task limit. Check on
+    // the executor before allocating an environment or a result buffer.
+    mut fn session_admit_task():
+        if not session_entry: return
+        let ft = wl_function_type(wl_void_type(context), 0, 0, 0)
+        var admit = wl_get_named_function(llmod, "__with_sess_admit_task")
+        if admit == 0: admit = wl_add_function(llmod, "__with_sess_admit_task", ft)
+        wl_build_call(builder, ft, admit, 0, 0)
+
     mut fn emit_async_fn_spawn_task_value(fn_sym: i32, callee: i64, call_ft: i64, args: &List[i64], task_ty: i64) -> i64:
+        session_admit_task()
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let i32_ty = wl_i32_type(ctx)
@@ -16775,6 +16743,7 @@ impl Codegen:
         task_value
 
     mut fn emit_async_fn_spawn(fn_sym: i32, callee: i64, call_ft: i64, args: &List[i64], dest_place: i32, body: &MirBody, next_bb: i32) -> bool:
+        session_admit_task()
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let i32_ty = wl_i32_type(ctx)
@@ -16875,7 +16844,60 @@ impl Codegen:
             wl_build_br(builder, mir_bb_values[next_bb])
         true
 
-    fn generate_async_trampoline(fn_sym: i32, callee: i64, call_ft: i64, args_struct_ty: i64, arg_types: &List[i64]) -> i64:
+    // Native unwinding cannot cross a scheduler context switch. Install a
+    // handler on each new stack, outside the trampoline and its MIR cleanup.
+    mut fn session_fiber_entry(tramp: i64, ft: i64, ffi_stack: bool = false) -> i64:
+        if not session_entry: return tramp
+        let saved = mir_eh_enter_function()
+        let ctx = context
+        let ptr_ty = wl_ptr_type(ctx)
+        let word = wl_i64_type(ctx)
+        let b = wl_builder_create(ctx)
+        let root = wl_add_function(llmod, "__with_fiber_root", ft)
+        wl_set_linkage(root, wl_internal_linkage())
+        let pers = mir_eh_personality_fn()
+        wl_set_personality_fn(root, pers)
+        let entry = wl_append_bb(ctx, root, "entry")
+        let normal = wl_append_bb(ctx, root, "normal")
+        let handler = wl_append_bb(ctx, root, "handler")
+        wl_position_at_end(b, entry)
+        var args: [2]i64 = [wl_get_param(root, 0), wl_get_param(root, 1)]
+        wl_build_invoke(b, ft, tramp, (&raw mut args) as i64, 2, normal, handler)
+        wl_position_at_end(b, normal)
+        wl_build_ret_void(b)
+        wl_position_at_end(b, handler)
+        var exn = wl_const_int(word, 0, 0)
+        if target_spec_os() == "Windows":
+            let pad_bb = wl_append_bb(ctx, root, "pad")
+            let caught = wl_append_bb(ctx, root, "caught")
+            let cs = wl_build_catch_switch(b, wl_const_null(wl_token_type(ctx)), 0, 1)
+            wl_add_handler(cs, pad_bb)
+            wl_position_at_end(b, pad_bb)
+            var filter: [1]i64 = [wl_const_null(ptr_ty)]
+            let pad = wl_build_catch_pad(b, cs, (&raw mut filter) as i64, 1)
+            wl_build_catch_ret(b, pad, caught)
+            wl_position_at_end(b, caught)
+        else:
+            var fields: [2]i64 = [ptr_ty, wl_i32_type(ctx)]
+            let lp_ty = wl_struct_type(ctx, (&raw mut fields) as i64, 2, 0)
+            let lp = wl_build_landing_pad(b, lp_ty, pers, 1)
+            wl_add_clause(lp, wl_const_null(ptr_ty))
+            exn = wl_build_ptr_to_int(b, wl_extract_value(b, lp, 0), word)
+        var param: [1]i64 = [word]
+        let finish_ty = wl_function_type(wl_void_type(ctx), (&raw mut param) as i64, 1, 0)
+        let finish_name = if ffi_stack: "__with_session_ffi_caught" else: "__with_session_fiber_caught"
+        var finish = wl_get_named_function(llmod, finish_name)
+        if finish == 0: finish = wl_add_function(llmod, finish_name, finish_ty)
+        var caught_args: [1]i64 = [exn]
+        wl_build_call(b, finish_ty, finish, (&raw mut caught_args) as i64, 1)
+        if ffi_stack: wl_build_ret_void(b)
+        else: wl_build_unreachable(b)
+        wl_builder_dispose(b)
+        mir_eh_leave_function(saved)
+        root
+
+    mut fn generate_async_trampoline(fn_sym: i32, callee: i64, call_ft: i64, args_struct_ty: i64, arg_types: &List[i64]) -> i64:
+        let saved_eh = mir_eh_enter_function()
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let void_ty = wl_void_type(ctx)
@@ -16954,11 +16976,13 @@ impl Codegen:
         if saved_bb != 0:
             wl_position_at_end(builder, saved_bb)
 
-        tramp_fn
+        mir_eh_leave_function(saved_eh)
+        session_fiber_entry(tramp_fn, tramp_ft)
 
     // ── Async block codegen ──────────────────────────────────────────
 
     mut fn gen_async_block(node: i32, parent: &MirBody, body_sym: i32 = 0) -> i64:
+        session_admit_task()
         let ab_body = prepared_anonymous_body(parent, node, ConstKind.CK_ASYNC_BLOCK, body_sym)
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
@@ -17017,6 +17041,7 @@ impl Codegen:
         let saved_mir_bbs = move self.mir_bb_values
 
         // 5. Fresh context for trampoline body
+        let outer_eh = mir_eh_enter_function()
         current_function = tramp_fn
         current_ret_type = ret_ty
         local_allocas = [:]
@@ -17098,9 +17123,10 @@ impl Codegen:
         // Emit MIR statements and terminators. A statement's result was
         // ignored here (a failed one left its block half-built and the
         // program compiled); TK_RETURN's intercept stores into rbuf.
-        for bi in 0..bb_count:
+        for bi in mir_emit_order(ab_body):
             wl_position_at_end(builder, mir_bb_values[bi])
             mir_emit_block_or_report(ab_body, bi, ab_name, node)
+        mir_eh_leave_function(outer_eh)
 
         // 7. Restore codegen state
         async_block_rbuf = saved_async_rbuf
@@ -17172,7 +17198,7 @@ impl Codegen:
             spawn_fn = wl_add_function(llmod, "with_fiber_spawn", sft)
         let spawn_ft = wl_global_get_value_type(spawn_fn)
         let spawn_args: List[i64] = []
-        spawn_args.push(tramp_fn)
+        spawn_args.push(session_fiber_entry(tramp_fn, tramp_ft))
         spawn_args.push(env_ptr)
         spawn_args.push(result_buf)
         spawn_args.push(wl_const_int(i32_ty, result_size, 0))

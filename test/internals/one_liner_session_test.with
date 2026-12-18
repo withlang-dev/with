@@ -1,0 +1,20 @@
+//! expect-stdout: ok
+
+// ENG-007. The driver embeds its own PID in the per-invocation identity.
+// The executing program must see that PID and no linked executable.
+use std.fs
+use std.process
+use std.os.current_dir
+
+fn main:
+    let dir = current_dir() ++ f"/out/test-native/cli-session-{pid()}"
+    mkdir_p(dir).unwrap()
+    defer: remove_tree(dir).unwrap()
+    let source = "use std.process; print(process.pid()); print(process.args()[0])"
+    let result = run_to_files([env("WITH_TEST_COMPILER"), "-e", source], dir ++ "/out", dir ++ "/err", 120000)
+    assert(result.code == 0, read_file(dir ++ "/err").unwrap())
+    let lines = read_file(dir ++ "/out").unwrap().trim().split("\n")
+    assert(lines.len() == 2)
+    let child: i32 = lines[0].parse().unwrap()
+    assert(child > 0 and lines[1].contains(f"with-cli-one-liner-{child}-"), lines.join(" "))
+    print("ok")

@@ -1,0 +1,12 @@
+scenario: With notebook runs native raylib via %get c.raylib (ENG-004, JIT-005, GATE-F-2)
+requires: network
+platforms: darwin, linux-x86_64
+
+new directory
+env WITH_GET_CMAKE_RAYLIB=PLATFORM=Memory;OPENGL_VERSION=Software;USE_EXTERNAL_GLFW=OFF
+run: with init .
+expect exit: 0
+write nb_raylib.with from jupyter_raylib.with
+run: with notebook nb_raylib.with
+expect exit: 0
+expect stdout contains: raylib notebook ok: 120x80

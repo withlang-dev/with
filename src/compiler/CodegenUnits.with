@@ -9,7 +9,9 @@
 //
 // Cross-unit resolution: would-be-internal planned functions are promoted
 // to external under the reserved "__wcu$<plan-index>$" prefix at declare
-// time in every unit; non-private global definitions live in unit 0 only;
+// time in every unit. Bundle objects additionally qualify these names with
+// their relocatable "__wcb$<digest>$" prefix to separate independent plans.
+// Non-private global definitions live in unit 0 only;
 // private globals stay everywhere (GlobalDCE strips the unused copies);
 // appending-linkage globals (llvm.global_ctors, llvm.used) live in unit 0
 // only. Unit 0 owns the canonical object path; unit k >= 1 emits

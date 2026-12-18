@@ -2241,9 +2241,9 @@ const FRONTEND_FN_DISPLACE = 2
 // it bound them to the other module's function — a user `fn is_digit(u8)`
 // silently became std.string's is_alnum's callee, and std.engines.pcre2's own
 // `is_digit` call became "not visible". A same-module duplicate, an extern
-// (one global C symbol in every tier), an interface decl (displaced by the
-// on-demand interface merge instead: displace_colliding_interface_fns,
-// #1362) and a c_export fn (one exported C name) keep the drop.
+// (one global C symbol in every tier) and a c_export fn (one exported C
+// name) keep the drop. Same-tier With functions can also come from an
+// eagerly loaded interface (see #3351 below).
 fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool, intern: &InternPool, idx: isize, higher_names: &List[i32]) -> i32:
     let current = tier[idx]
     let current_kind = pool.kind(current as NodeId)
@@ -2303,15 +2303,13 @@ fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool,
                 j = j + 1
                 continue
             let other_rank = frontend_fn_decl_rank(jk)
-            // #3351: two modules of one interface that declare one name (a
-            // tree bundle's `span_zero` in `Span` and `compiler.foundation.Span`)
-            // read whole, as the interface's own check reads them: each is its
-            // module's, as two source functions are (#1350) and as the
-            // on-demand merge makes them (displace_colliding_interface_fns).
-            // The earlier was dropped, and its fingerprint row with it.
-            let interface_twins = current_kind == NodeKind.NK_FN_DECL and jk == NodeKind.NK_FN_DECL and pool.fn_decl_body_is_interface(current as NodeId) and pool.fn_decl_body_is_interface(jd as NodeId) and not codegen_is_runtime_abi_symbol(intern.resolve(iname as Symbol))
+            // #3351: an interface function keeps its module identity whether
+            // the other module comes from the same bundle or from source
+            // (e.g. Lsp.json_find and std.json.json_find). Dropping the
+            // earlier declaration loses a row from the bundle fingerprint.
+            let interface_fn = current_kind == NodeKind.NK_FN_DECL and jk == NodeKind.NK_FN_DECL and pool.fn_decl_body_is_interface(current as NodeId) and not frontend_fn_decl_is_c_export(pool, intern, current) and not codegen_is_runtime_abi_symbol(intern.resolve(iname as Symbol))
             if other_rank >= current_rank:
-                return if (displaceable or interface_twins) and paths[idx] != paths[j]: FRONTEND_FN_DISPLACE else: FRONTEND_FN_DROP
+                return if (displaceable or interface_fn) and paths[idx] != paths[j]: FRONTEND_FN_DISPLACE else: FRONTEND_FN_DROP
         j = j + 1
     FRONTEND_FN_KEEP
 
@@ -2418,21 +2416,10 @@ impl Zcu:
                 return mod.module_id
         -1
 
-type DepOrderAccumState {
+type DepOrderAccum {
     order: List[str],
     seen: HashMap[str, i32],
 }
-
-type DepOrderAccum {
-    state: *mut DepOrderAccumState,
-}
-impl Copy for DepOrderAccum
-
-fn DepOrderAccum.new() -> DepOrderAccum:
-    let ptr = with_alloc(64) as *mut DepOrderAccumState
-    unsafe:
-        *ptr = DepOrderAccumState { order: [], seen: [:] }
-    DepOrderAccum { state: ptr }
 
 type ReorderedTier {
     decls: List[i32],
@@ -2463,12 +2450,12 @@ impl ReorderedTier:
         taken
 
 impl Zcu:
-    fn collect_module_dependency_order_frontend(path: &str, wanted_paths: &HashMap[str, i32], accum: DepOrderAccum):
+    fn collect_module_dependency_order_frontend(path: &str, wanted_paths: &HashMap[str, i32], mut accum: DepOrderAccum):
         if path.len() == 0:
             return
-        if accum.state.seen.contains(path):
+        if accum.seen.contains(path):
             return
-        accum.state.seen.insert(frontend_owned_text(path), 1)
+        accum.seen.insert(frontend_owned_text(path), 1)
         let module_id = find_module_id_by_path_frontend(path)
         if module_id >= 0:
             let mod = last_resolved.modules[module_id]
@@ -2479,7 +2466,7 @@ impl Zcu:
                 let dep = last_resolved.modules[imp.target_module]
                 if wanted_paths.contains(with_str_clone_ref(dep.path)):
                     collect_module_dependency_order_frontend(dep.path, wanted_paths, accum)
-        accum.state.order.push(frontend_owned_text(path))
+        accum.order.push(frontend_owned_text(path))
 
     fn reorder_import_tier_frontend(decls: &List[i32], paths: &List[str], file_ids: &List[FileId], ci_flags: &List[i32]) -> ReorderedTier:
         let wanted_paths: HashMap[str, i32] = [:]
@@ -2492,16 +2479,15 @@ impl Zcu:
             wanted_paths.insert(frontend_owned_text(path), 1)
             first_seen_paths.push(frontend_owned_text(path))
 
-        let accum = DepOrderAccum.new()
+        var accum = DepOrderAccum { order: [], seen: [:] }
         for first_seen_path in first_seen_paths:
             collect_module_dependency_order_frontend(first_seen_path, wanted_paths, accum)
 
-        let module_order = accum.state.order
         let out_decls = []
         let out_paths = frontend_new_list_str()
         let out_file_ids = []
         let out_c_import = []
-        for module_order_item in module_order:
+        for module_order_item in accum.order:
             let module_path = module_order_item
             var di: isize = 0
             while di < decls.len():

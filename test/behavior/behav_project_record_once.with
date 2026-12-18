@@ -1,0 +1,18 @@
+//! expect-stdout: 1
+//! expect-stdout: 2
+//! expect-stdout: 42
+//! expect-stdout: 3
+//! expect-stdout: 4
+//! expect-stdout: 44
+
+// A projection still constructs the whole record in source order.
+type Reading { stamp: i64, count: i64 }
+
+fn observe(id: i64) -> i64:
+    print(id)
+    id + 40
+
+fn main:
+    print(Reading { stamp: observe(1), count: observe(2) }.count)
+    comptime for id in [3]:
+        print(Reading { stamp: observe(id), count: observe(id + 1) }.count)

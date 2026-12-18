@@ -1,0 +1,58 @@
+//! expect-stdout: ok
+
+// §15.9. Compiler-generated permissions cross a tree interface with the
+// declaration. Importing an unrelated type never requires importing its codec.
+use std.fs
+use std.process
+use std.os.current_dir
+
+fn checked(command: &List[str], path: &str):
+    let status = run_to_files(command, path ++ ".out", path ++ ".err", 120000)
+    assert(status.code == 0, read_file(path ++ ".err").unwrap())
+
+fn main:
+    let root = current_dir() ++ f"/out/test-native/json-interface-{pid()}"
+    mkdir_p(root).unwrap()
+    let compiler = env("WITH_TEST_COMPILER")
+    let prefix = root ++ "/codec"
+    write_file(root ++ "/records.with", "pub type Reading {\n    @[json(name = \"user/id~\")]\n    pub id: i64,\n}\npub fn reading() -> Reading: Reading { id: 4 }\n").unwrap()
+    let api = root ++ "/api.with"
+    write_file(api, "use records\nuse std.json\n@[derive(Serialize, Deserialize)]\npub type Envelope { private_id: i64 }\npub fn encoded() -> str: to_json(reading()).unwrap()\n").unwrap()
+    checked([compiler, "build", api, "--emit-obj", "-O1", "--bundle-corpus",
+             "tree:codec=" ++ root ++ ":records.with,api.with",
+             "--emit-bundle-interface", prefix ++ ".wi", "--emit-bundle-manifest",
+             prefix ++ ".manifest", "-o", prefix ++ ".o"], prefix)
+    consumers(root, compiler, [prefix])
+
+    // The first layer has no reason to generate a serializer. The
+    // second layer must define the one it uses, even in module mode.
+    let records = root ++ "/record-types"
+    checked([compiler, "build", root ++ "/records.with", "--emit-obj", "-O1",
+             "--bundle-corpus", "tree:types=" ++ root ++ ":records.with",
+             "--emit-bundle-interface", records ++ ".wi", "--emit-bundle-manifest",
+             records ++ ".manifest", "-o", records ++ ".o"], records)
+    let second = root ++ "/record-codec"
+    checked([compiler, "build", api, "--emit-obj", "-O1", "--bundle-corpus",
+             "tree:second=" ++ root ++ ":api.with", "--link-bundle", root ++ "=" ++ records,
+             "--emit-bundle-interface", second ++ ".wi", "--emit-bundle-manifest",
+             second ++ ".manifest", "-o", second ++ ".o"], second)
+    consumers(root, compiler, [records, second])
+    print("ok")
+
+fn consumers(root: &str, compiler: &str, bundles: &List[str]):
+    for name in ["plain", "typed"]:
+        let path = root ++ "/" ++ name ++ bundles.len().to_str()
+        let common = "use records\nuse api\n"
+        let code = if name == "plain":
+            "fn main:\n    assert(reading().id == 4)\n    print(encoded())\n"
+        else:
+            "use std.json\nfn main:\n    let value = from_json_strict[Reading](encoded()).unwrap()\n    assert(value.id == 4)\n    let box = from_json[Envelope](\"{\\\"private_id\\\":4}\").unwrap()\n    assert(to_json(box).unwrap() == \"{\\\"private_id\\\":4}\")\n    print(to_json(value).unwrap())\n"
+        write_file(path ++ ".with", common ++ code).unwrap()
+        let exe = path ++ ".exe"
+        let command = [compiler.to_owned(), "build", path ++ ".with", "-O1", "-o", exe]
+        for bundle in bundles:
+            command.push("--link-bundle")
+            command.push(root ++ "=" ++ bundle)
+        checked(command, path ++ "-build")
+        checked([exe], path)
+        assert(read_file(path ++ ".out").unwrap().trim() == "{\"user/id~\":4}")

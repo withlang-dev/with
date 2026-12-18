@@ -153,6 +153,12 @@ fn project_config_find_root(start_dir: &str) -> str:
 fn project_config_load_for_source(source_path_raw: &str) -> ProjectConfig:
     let source_path = project_config_absolutize_path(source_path_raw)
     let root = project_config_find_root(resolve_dirname(source_path))
+    project_config_read_manifest(root, true)
+
+// Listing a project's declared dependencies does not consume their
+// artifacts. Compilation still resolves each dependency and diagnoses
+// missing metadata. Both paths validate the same manifest entries.
+fn project_config_read_manifest(root: &str, resolve_deps: bool) -> ProjectConfig:
     if root.len() == 0:
         return project_config_default()
 
@@ -160,7 +166,7 @@ fn project_config_load_for_source(source_path_raw: &str) -> ProjectConfig:
     let text = runtime_read_file(manifest_path)
 
     var cfg = project_config_default()
-    cfg.root_dir = root
+    cfg.root_dir = root.to_owned()
     cfg.manifest_path = manifest_path
     if text.len() == 0:
         return cfg
@@ -182,7 +188,7 @@ fn project_config_load_for_source(source_path_raw: &str) -> ProjectConfig:
                         pending_value = pending_value ++ " "
                     pending_value = pending_value ++ line
                     if project_config_value_complete(pending_value):
-                        cfg = project_config_apply_manifest_entry(cfg, section, pending_key, pending_value)
+                        cfg = project_config_apply_manifest_entry(cfg, section, pending_key, pending_value, resolve_deps)
                         pending_key = ""
                         pending_value = ""
                 else if line[0] == 91 and line[line.len() - 1] == 93:
@@ -197,7 +203,7 @@ fn project_config_load_for_source(source_path_raw: &str) -> ProjectConfig:
                             cfg.manifest_error = forbidden
                         if project_config_wants_key(section, key):
                             if project_config_value_complete(value):
-                                cfg = project_config_apply_manifest_entry(cfg, section, key, value)
+                                cfg = project_config_apply_manifest_entry(cfg, section, key, value, resolve_deps)
                             else:
                                 pending_key = key
                                 pending_value = value
@@ -205,20 +211,20 @@ fn project_config_load_for_source(source_path_raw: &str) -> ProjectConfig:
         i = i + 1
 
     if pending_key.len() > 0 and project_config_value_complete(pending_value):
-        cfg = project_config_apply_manifest_entry(cfg, section, pending_key, pending_value)
+        cfg = project_config_apply_manifest_entry(cfg, section, pending_key, pending_value, resolve_deps)
 
     cfg
 
-fn project_config_apply_manifest_entry(cfg: ProjectConfig, section: &str, key: &str, value: &str) -> ProjectConfig:
+fn project_config_apply_manifest_entry(cfg: ProjectConfig, section: &str, key: &str, value: &str, resolve_deps: bool) -> ProjectConfig:
     let option_c_dep = project_config_c_dep_options_name(section)
     if option_c_dep.len() > 0:
         return project_config_apply_c_dep_option_entry(cfg, option_c_dep, key, value)
     let manual_c_dep = project_config_manual_c_dep_name(section)
     if manual_c_dep.len() > 0:
         return project_config_apply_manual_c_dep_entry(cfg, manual_c_dep, key, value)
-    project_config_apply_entry(cfg, section, key, value)
+    project_config_apply_entry(cfg, section, key, value, resolve_deps)
 
-fn project_config_apply_entry(cfg: ProjectConfig, section: &str, key: &str, value: &str):
+fn project_config_apply_entry(cfg: ProjectConfig, section: &str, key: &str, value: &str, resolve_deps: bool):
     var out = cfg
     if (section == "project" or section == "package") and key == "name":
         out.package_name = project_config_strip_quotes(value)
@@ -340,8 +346,8 @@ fn project_config_apply_entry(cfg: ProjectConfig, section: &str, key: &str, valu
                     else:
                         if not project_config_list_contains(out.c_dep_metadata_names, pkg_name):
                             out.c_dep_metadata_names.push(with_str_clone_ref(pkg_name))
-                        out = project_config_load_dep_metadata(out, pkg_name, constraint)
-            else:
+                        if resolve_deps: out = project_config_load_dep_metadata(out, pkg_name, constraint)
+            else if resolve_deps:
                 let dep_dir = resolve_fetched_with_dep_dir(out.root_dir, key, constraint)
                 if dep_dir.len() == 0 and out.manifest_error.len() == 0:
                     out.manifest_error = "With package dependency '" ++ key ++ "' is declared in with.toml but the With package registry is not available yet; remove it or use a C package (c.<name>)"

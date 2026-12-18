@@ -15,17 +15,23 @@
 
 use compiler.LlvmBridge.*
 use compiler.OrcSession.*
+use compiler.SessionAdmission.*
+use compiler.AbiStamp.compiler_abi_sha
 use compiler.Runtime
+use FnAbi.fn_abi_module_link_prefix
 use TargetSpec
 use rt.rt_core
+use rt.compat_runtime
 use rt.platform
 use std.internal.str_abi
+use std.collections.{Order, Atomic}
 
 let SESSION_FAIL_NONE: i32 = 0
 let SESSION_FAIL_PANIC: i32 = 1
 let SESSION_FAIL_INTERRUPT: i32 = 2
 let SESSION_FAIL_DOUBLE_PANIC: i32 = 3
 let SESSION_FAIL_CONTAINED_PANIC: i32 = 4
+let SESSION_FAIL_MAIN_ERROR: i32 = 5
 
 // TT-030 non-allocating event kinds (D285 §6.5)
 let TT_EV_SUBMIT: i32 = 1
@@ -87,6 +93,30 @@ fn session_resolve_unwind_syms():
         g_unwind_get_lsda_addr = wl_search_symbol("_Unwind_GetLanguageSpecificData")
         g_unwind_set_gr_addr = wl_search_symbol("_Unwind_SetGR")
         g_unwind_set_ip_addr = wl_search_symbol("_Unwind_SetIP")
+
+// A bootstrap linker can keep libunwind in the compiler without exporting
+// it to the JIT. Validate the complete boundary before opening a session.
+fn session_unwind_capability() -> str:
+    // Standalone sessions arrive before either the transport or LLJIT
+    // has initialized LLVM's handle for this executable.
+    if not wl_open_process_symbols(): return "cannot open compiler exports for native session"
+    session_resolve_unwind_syms()
+    let missing = List[str].new()
+    if target_spec_resolved_name().starts_with("windows_"):
+        if g_win_raise_addr == 0: missing.push("RaiseException")
+    else:
+        if g_unwind_raise_addr == 0: missing.push("_Unwind_RaiseException")
+        if g_unwind_delete_addr == 0: missing.push("_Unwind_DeleteException")
+        if g_unwind_resume_addr == 0: missing.push("_Unwind_Resume")
+        if g_unwind_get_ip_addr == 0: missing.push("_Unwind_GetIP")
+        if g_unwind_get_region_start_addr == 0: missing.push("_Unwind_GetRegionStart")
+        if g_unwind_get_lsda_addr == 0: missing.push("_Unwind_GetLanguageSpecificData")
+        if g_unwind_set_gr_addr == 0: missing.push("_Unwind_SetGR")
+        if g_unwind_set_ip_addr == 0: missing.push("_Unwind_SetIP")
+    for name in ["with_session_set_panic_hook", "with_session_set_root_cookie"]:
+        if wl_search_symbol(name) == 0: missing.push(name ++ "")
+    if missing.len() == 0: return ""
+    "native session unavailable on " ++ target_spec_resolved_name() ++ ": missing compiler exports " ++ missing.join(", ") ++ ". Use a compiler linked with session support (stage2 or later when bootstrapping)."
 
 unsafe fn sess_lsda_read_uleb128(start: i64) -> (u64, i64):
     var p = start
@@ -215,7 +245,21 @@ fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_hea
                 return 7
     8
 
+type SessionEngineBoundary {
+    thread: i64,
+    token: i64,
+}
+
 type SessionExecContext {
+    fault_caller: i32,
+    fault_site: SessionFrameSite,
+    interactive: bool,
+    task_ids: List[i32],
+    guest_argv0: str,
+    panic_payload: str,
+    fiber_outcome: List[u8],
+    failure_sequence: i64,
+    ffi_pending: bool,
     root_cookie: u64,
     session_id: i64,
     submission_id: i64,
@@ -224,6 +268,8 @@ type SessionExecContext {
     unwind_active: i32,
     native_eh_depth: i32,
     containment_depth: i32,
+    engine_serial: i64,
+    engine_stack: List[SessionEngineBoundary],
     interrupt_requested_epoch: i64,
     poisoned: i32,
     logical_failure_id: i64,
@@ -249,6 +295,13 @@ fn session_record_event(ctx_addr: i64, kind: i32, code: i32):
 
 fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
     SessionExecContext {
+        fault_caller: 0, fault_site: SessionFrameSite { dispatch: 0, unit: 0, line: 0 },
+        interactive: false, task_ids: [],
+        guest_argv0: "",
+        panic_payload: "",
+        fiber_outcome: [],
+        failure_sequence: 0,
+        ffi_pending: false,
         root_cookie: 0x5749544800000001 ^ (session_id as u64),
         session_id: session_id,
         submission_id: submission_id,
@@ -257,6 +310,8 @@ fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> 
         unwind_active: 0,
         native_eh_depth: 0,
         containment_depth: 0,
+        engine_serial: 0,
+        engine_stack: [],
         interrupt_requested_epoch: 0,
         poisoned: 0,
         logical_failure_id: 0,
@@ -335,7 +390,7 @@ fn session_eh_foreign_rejection_ok() -> bool:
 fn session_panic_classify(ctx: &SessionExecContext) -> i32:
     if ctx.poisoned != 0: return SESSION_FAIL_DOUBLE_PANIC
     if ctx.unwind_active != 0: return SESSION_FAIL_DOUBLE_PANIC
-    if ctx.containment_depth > 0: return SESSION_FAIL_CONTAINED_PANIC
+    if session_is_contained(ctx): return SESSION_FAIL_CONTAINED_PANIC
     SESSION_FAIL_PANIC
 
 fn session_cleanup_enter(ctx_addr: i64):
@@ -349,6 +404,54 @@ fn session_cleanup_exit(ctx_addr: i64):
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).cleanup_depth > 0: (*ctx).cleanup_depth = (*ctx).cleanup_depth - 1
+
+// Synchronous callback nesting is local to the calling thread. Only
+// protect the records. A call can block waiting for another worker.
+var g_engine_lock: Atomic[i32]
+
+fn session_engine_lock():
+    while g_engine_lock.swap(1, .Acquire) != 0: {}
+
+fn session_engine_top(ctx: &SessionExecContext, thread: i64) -> i64:
+    var i = ctx.engine_stack.len()
+    while i > 0:
+        i -= 1
+        if ctx.engine_stack[i].thread == thread: return i
+    -1
+
+fn session_is_contained(ctx: &SessionExecContext) -> bool:
+    if ctx.containment_depth > 0: return true
+    session_engine_lock()
+    defer: g_engine_lock.store(0, .Release)
+    session_engine_top(ctx, rt_thread_id()) >= 0
+
+fn session_engine_boundary_enter() -> i64:
+    let addr = g_active_session_ctx
+    if addr == 0: session_os_exit(134)
+    session_engine_lock()
+    defer: g_engine_lock.store(0, .Release)
+    unsafe:
+        let ctx = addr as *mut SessionExecContext
+        if (*ctx).poisoned != 0: session_os_exit(134)
+        (*ctx).engine_serial += 1
+        let token = (*ctx).engine_serial
+        (*ctx).engine_stack.push(SessionEngineBoundary { thread: rt_thread_id(), token })
+        token
+
+fn session_engine_boundary_exit(token: i64):
+    let addr = g_active_session_ctx
+    if addr == 0: session_os_exit(134)
+    session_engine_lock()
+    defer: g_engine_lock.store(0, .Release)
+    unsafe:
+        let ctx = addr as *mut SessionExecContext
+        let i = session_engine_top(*ctx, rt_thread_id())
+        if token <= 0 or i < 0 or (*ctx).engine_stack[i].token != token:
+            (*ctx).poisoned = 1
+            session_os_exit(134)
+        let _closed = (*ctx).engine_stack.remove(i)
+        // The caller must own its result before the next MIR checkpoint
+        // can deliver an interrupt. Never raise from the return adapter.
 
 fn session_containment_enter(ctx_addr: i64):
     if ctx_addr == 0: return
@@ -403,12 +506,16 @@ fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
     if ctx.poisoned != 0: return false
     if ctx.cleanup_depth > 0: return false
     if ctx.unwind_active != 0: return false
-    if ctx.containment_depth > 0: return false
+    if session_is_contained(ctx): return false
     ctx.interrupt_requested_epoch != 0 and ctx.interrupt_requested_epoch == ctx.epoch
 
 // Runtime C-ABI entry invoked from JIT-compiled code to raise a session panic
 // through the unified D285 §6.1 guard.
 fn session_jit_raise_panic(ctx_addr: i64):
+    session_claim_panic(ctx_addr)
+    session_raise_claimed_panic(ctx_addr)
+
+fn session_claim_panic(ctx_addr: i64, transferred: i64 = 0):
     if ctx_addr == 0: session_os_exit(134)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
@@ -418,18 +525,24 @@ fn session_jit_raise_panic(ctx_addr: i64):
             (*ctx).poisoned = 1
             (*ctx).failure_kind = SESSION_FAIL_DOUBLE_PANIC
             session_os_exit(134)
-        if (*ctx).containment_depth > 0:
+        if session_is_contained(*ctx):
             // Contained panic (RUN-011): poison immediately with ZERO native raises.
             (*ctx).poisoned = 1
             (*ctx).failure_kind = SESSION_FAIL_CONTAINED_PANIC
             session_os_exit(134)
         (*ctx).unwind_active = 1
-        (*ctx).logical_failure_id = (*ctx).logical_failure_id + 1
+        if transferred == 0: (*ctx).failure_sequence += 1
+        (*ctx).logical_failure_id = if transferred == 0: (*ctx).failure_sequence else: transferred
         (*ctx).failure_kind = SESSION_FAIL_PANIC
+        (*ctx).panic_payload = ""
+
+fn session_raise_claimed_panic(ctx_addr: i64):
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
         if target_spec_resolved_name().starts_with("windows_"):
-            session_raise_native_windows(ctx, SESSION_FAIL_PANIC)
+            session_raise_native_windows(ctx, (*ctx).failure_kind)
         else:
-            session_raise_native_itanium(ctx, SESSION_FAIL_PANIC)
+            session_raise_native_itanium(ctx, (*ctx).failure_kind)
 
 fn session_jit_delete_exn(ctx_addr: i64, exn_addr: i64):
     session_delete_itanium_exn(exn_addr)
@@ -463,6 +576,8 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
         reclaimed_units: 0,
         detail: "",
     }
+    out.detail = session_unwind_capability()
+    if out.detail.len() > 0: return out
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0:
@@ -743,8 +858,8 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
         let fn_ptr: extern "C" fn(i64, *mut i64) -> Unit = *(&outer_addr as *const u64 as *const extern "C" fn(i64, *mut i64) -> Unit)
         fn_ptr((&raw mut exec_ctx) as i64, &raw mut trace)
     g_session_root_cookie = prev_cookie
-    session = orc_unit_unpin(session, uid2)
-    session = orc_unit_unpin(session, uid1)
+    session = orc_unit_unpin(session, uid2, "eh-exec")
+    session = orc_unit_unpin(session, uid1, "eh-exec")
     session = orc_unit_retire(session, uid2)
     session = orc_unit_retire(session, uid1)
     let rec = orc_reclaim_quiescent(session)
@@ -840,6 +955,8 @@ fn session_jit_suspending_join_cb(ctx_addr: i64, exn_addr: i64, trace_addr: i64)
     session_suspending_reenter_native_eh(ctx_addr)
 
 fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
+    let issue = session_unwind_capability()
+    if issue.len() > 0: return (false, issue)
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0: return (false, "create: " ++ created.1)
@@ -1013,7 +1130,7 @@ fn session_eh_pin_and_budget_probe() -> (bool, str):
         orc_session_dispose(session)
         return (false, "expected ResourceLimit(jit-bytes), got: " ++ over.2)
     // Unpin: now must reclaim cleanly
-    session = orc_unit_unpin(session, uid)
+    session = orc_unit_unpin(session, uid, "active-frame")
     let rec2 = orc_reclaim_quiescent(session)
     session = rec2.0
     let derr = orc_session_dispose(session)
@@ -1032,6 +1149,16 @@ fn session_subproc_poison_test(mode: &str) -> bool:
         ctx.containment_depth = 1
         session_jit_raise_panic((&raw mut ctx) as i64)
         return true
+    if mode == "engine-callback" or mode == "engine-out-of-order":
+        g_active_session_ctx = (&raw mut ctx) as i64
+        let outer = session_engine_boundary_enter()
+        let inner = session_engine_boundary_enter()
+        if mode == "engine-out-of-order":
+            session_engine_boundary_exit(outer)
+        else:
+            session_engine_boundary_exit(inner)
+            session_jit_raise_panic(g_active_session_ctx)
+        return false
     false
 
 // ── Tier C mechanical containment wrapper (D285 §6.4, #3987) ────
@@ -1055,35 +1182,316 @@ var g_orc_cell_interrupt_at: i32 = 0
 fn session_orc_trace_cb(digit: i64):
     g_orc_cell_trace = g_orc_cell_trace * 10 + digit
 
-fn session_orc_panic_ref_cb(msg_ptr: i64, msg_len: i64, file_ptr: i64, file_len: i64, line: i32):
-    if msg_ptr == -1 and msg_len == -1 and file_ptr == -1 and file_len == -1 and line == -1: return
-    let ctx_addr = g_active_session_ctx
+fn session_panic_text(msg: &str, file: &str, line: i32) -> str:
+    if file.len() == 0: "panic: " ++ msg else if line > 0: f"panic at {file}:{line}: {msg}" else: f"panic at {file}: {msg}"
+
+fn session_store_panic(ctx_addr: i64, msg: &str, file: &str, line: i32):
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        // Record the fault before defers pop the helper stack or run
+        // another statement. The cell reports its own source coordinates.
+        let interactive = (*ctx).interactive
+        if interactive:
+            (*ctx).fault_caller = g_sess_dbg_caller_line
+            (*ctx).last_msg = with_str_clone_ref(msg)
+            let depth = g_sess_dbg_sites.len()
+            if depth > 0: (*ctx).fault_site = g_sess_dbg_sites[depth - 1]
+        (*ctx).panic_payload = if interactive and file.starts_with("/tree/cell/"): session_panic_text(msg, "", 0) else: session_panic_text(msg, file, line)
     session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
-    session_jit_raise_panic(ctx_addr)
+
+// Like a native executable, a standalone guest terminates on an uncaught
+// panic on an OS thread. Never raise into a different thread's root or
+// mutate its exception state. Fibers have their own join protocol.
+var g_guest_fault_fd: i32 = -1
+var g_guest_main_thread: i64 = 0
+
+fn session_guest_thread_panic(msg: &str, file: &str, line: i32):
+    if g_guest_fault_fd < 0 or g_guest_main_thread == 0 or g_active_session_ctx == 0: return
+    if rt_thread_id() == g_guest_main_thread or with_fiber_in_fiber() != 0: return
+    with_eprint(session_panic_text(msg, file, line))
+    let event: u8 = 'T'
+    let _written = with_libc_write(g_guest_fault_fd, &raw const event, 1)
+    session_os_exit(134)
+
+fn session_orc_panic_ref_cb(msg: &str, file: &str, line: i32):
+    session_guest_thread_panic(msg, file, line)
+    let ctx_addr = g_active_session_ctx
+    session_claim_panic(ctx_addr)
+    session_store_panic(ctx_addr, msg, file, line)
+    session_raise_claimed_panic(ctx_addr)
+
+// The runtime owns the byte ranges until this hook runs. A join transfers
+// the buffer with a one-byte failure kind and eight-byte big-endian ID.
+let SESSION_FIBER_HEADER = 9
+
+unsafe fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, file_size: i64, line: i32, joined: i32):
+    if g_guest_fault_fd >= 0 and joined == 0 and rt_thread_id() != g_guest_main_thread:
+        session_guest_thread_panic(with_str_from_bytes(msg, size), with_str_from_bytes(file, file_size), line)
+    let ctx_addr = g_active_session_ctx
+    if joined != 0:
+        // A child has already finished unwinding. Recover its typed
+        // outcome before releasing the buffer detached by the join.
+        if size < SESSION_FIBER_HEADER or msg == null: session_os_exit(134)
+        let kind = (*msg) as i32
+        var id: i64 = 0
+        for i in 0..8: id = (id << 8) | (*(msg + (i + 1) as u64)) as i64
+        if id <= 0 or (kind != SESSION_FAIL_INTERRUPT and kind != SESSION_FAIL_PANIC and kind != SESSION_FAIL_MAIN_ERROR): session_os_exit(134)
+        session_claim_panic(ctx_addr, id)
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).failure_kind = kind
+        if kind != SESSION_FAIL_INTERRUPT:
+            (*ctx).panic_payload = with_str_from_bytes(msg + SESSION_FIBER_HEADER as u64, size - SESSION_FIBER_HEADER)
+        with_free(msg as *mut c_void)
+    else:
+        session_claim_panic(ctx_addr)
+        session_store_panic(ctx_addr, with_str_from_bytes(msg, size), with_str_from_bytes(file, file_size), line)
+    session_raise_claimed_panic(ctx_addr)
+
+extern fn with_fiber_panic_capture(msg: *const u8, size: i32)
+
+// Called from the *child* root only after the native catch has completed.
+// No native exception is live when the scheduler switches back to the parent.
+fn session_fiber_caught(exn_addr: i64):
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr == 0 or with_fiber_in_fiber() == 0: session_os_exit(134)
+    if exn_addr != 0: session_jit_delete_exn(ctx_addr, exn_addr)
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).unwind_active = 0
+        (*ctx).native_eh_depth = 0
+        // The runtime copies these bytes into the completed fiber. Keep
+        // scratch storage on the execution context because the switch
+        // never returns here to drop a local buffer. Interrupts have no
+        // diagnostic. Their epoch must not fire a second time on a parent.
+        let kind = (*ctx).failure_kind
+        if kind == SESSION_FAIL_INTERRUPT: (*ctx).interrupt_requested_epoch = 0
+        let size = if kind == SESSION_FAIL_INTERRUPT: 0 else: (*ctx).panic_payload.len()
+        if size >= 2147483647 - SESSION_FIBER_HEADER: session_os_exit(134)
+        (*ctx).fiber_outcome = List[u8].with_capacity(size + SESSION_FIBER_HEADER)
+        (*ctx).fiber_outcome.push(kind as u8)
+        for i in 0..8: (*ctx).fiber_outcome.push(((*ctx).logical_failure_id >> (56 - 8 * i)) as u8)
+        if size > 0:
+            for byte in (*ctx).panic_payload.bytes(): (*ctx).fiber_outcome.push(byte)
+        with_fiber_panic_capture((*ctx).fiber_outcome.as_ptr(), (size + SESSION_FIBER_HEADER) as i32)
+    session_os_exit(134)
+
+// A switched FFI stack has its own native unwind chain. Finish that
+// exception before returning through the switch, then propagate the same
+// logical failure on the caller's stack before reading the result slot.
+fn session_ffi_caught(exn: i64):
+    if g_active_session_ctx == 0: session_os_exit(134)
+    if exn != 0: session_delete_itanium_exn(exn)
+    unsafe:
+        let ctx = g_active_session_ctx as *mut SessionExecContext
+        (*ctx).native_eh_depth = 0
+        (*ctx).ffi_pending = true
+
+fn session_ffi_return():
+    if g_active_session_ctx == 0: session_os_exit(134)
+    unsafe:
+        let ctx = g_active_session_ctx as *mut SessionExecContext
+        if not (*ctx).ffi_pending: return
+        (*ctx).ffi_pending = false
+    session_raise_claimed_panic(g_active_session_ctx)
+
+// One kernel owns the execution thread. The transport thread is outside
+// guest accounting. Charges follow the allocation across cell boundaries.
+// Allocation callbacks run inside the allocator lock: never format a
+// diagnostic, allocate, or initiate unwinding in this callback.
+let SESSION_ALLOC_COMPILER: i64 = 1
+let SESSION_ALLOC_RUNTIME: i64 = 2
+let SESSION_ALLOC_HEAP: i64 = 3
+let SESSION_TASK_LIMIT: i64 = 4
+// Account zero is unmetered. The four header bits in rt_core hold
+// three origins per meter. ENG-003 needs one in production. Tests also
+// interleave engines, and their allocations may outlive their engine.
+// A tag cannot be reused until the last original owner has freed it.
+let SESSION_DEFAULT_COMPILER_BYTES: i64 = 2147483648
+let SESSION_DEFAULT_RUNTIME_BYTES: i64 = 2147483648
+let SESSION_DEFAULT_HEAP_BYTES: i64 = 1073741824
+let SESSION_DEFAULT_TASKS: i64 = 1024
+var g_session_meter_thread: i64 = 0
+var g_session_meter_execution = false
+var g_session_current_meter: i64 = 0
+var g_session_meter_owner: [6]i64 = [0; 6]
+var g_session_task_limit: [6]i64 = [0; 6]
+var g_session_compiler_limit: [6]i64 = [0; 6]
+var g_session_runtime_limit: [6]i64 = [0; 6]
+var g_session_heap_limit: [6]i64 = [0; 6]
+var g_session_compiler_size: [6]i64 = [0; 6]
+var g_session_runtime_size: [6]i64 = [0; 6]
+var g_session_heap_size: [6]i64 = [0; 6]
+var g_session_denied: i64 = 0
+var g_session_denied_current: i64 = 0
+var g_session_denied_request: i64 = 0
+var g_session_denied_limit: i64 = 0
+
+fn session_budget_denied(kind: i64, current: i64, requested: i64, limit: i64):
+    if g_session_denied != 0: return
+    g_session_denied = kind
+    g_session_denied_current = current
+    g_session_denied_request = requested
+    g_session_denied_limit = limit
+
+fn session_check_task_limit():
+    let limit = g_session_task_limit[g_session_current_meter]
+    if g_session_meter_thread == 0 or limit == 0: return
+    let current = with_fiber_live_fibers() as i64
+    if current >= limit:
+        session_budget_denied(SESSION_TASK_LIMIT, current, 1, limit)
+        session_orc_panic_ref_cb("session task limit", "", 0)
+
+fn session_adjust_allocation(delta: i64, original: i64, infrastructure: i64) -> i64:
+    if original == 0 and (g_session_current_meter == 0 or rt_thread_id() != g_session_meter_thread): return 0
+    let owner = if original == 0: g_session_current_meter else: (original + 2) / 3
+    let account = if original != 0: original - (owner - 1) * 3 else if not g_session_meter_execution: SESSION_ALLOC_COMPILER
+        else if infrastructure != 0: SESSION_ALLOC_RUNTIME else: SESSION_ALLOC_HEAP
+    let tag = (owner - 1) * 3 + account
+    if account == SESSION_ALLOC_COMPILER:
+        if delta > 0 and owner == g_session_current_meter and delta > g_session_compiler_limit[owner] - g_session_compiler_size[owner]:
+            session_budget_denied(account, g_session_compiler_size[owner], delta, g_session_compiler_limit[owner])
+        g_session_compiler_size[owner] += delta
+        return tag
+    // Guest data counts against the enclosing runtime budget as well.
+    if delta > 0 and g_session_denied == 0 and g_session_meter_execution:
+        if account == SESSION_ALLOC_HEAP and delta > g_session_heap_limit[owner] - g_session_heap_size[owner]:
+            session_budget_denied(account, g_session_heap_size[owner], delta, g_session_heap_limit[owner])
+            return -1
+        if delta > g_session_runtime_limit[owner] - g_session_runtime_size[owner]:
+            session_budget_denied(SESSION_ALLOC_RUNTIME, g_session_runtime_size[owner], delta, g_session_runtime_limit[owner])
+            return -1
+    if account == SESSION_ALLOC_HEAP: g_session_heap_size[owner] += delta
+    g_session_runtime_size[owner] += delta
+    tag
+
+fn session_meter_limits(index: i64, compiler: i64, runtime: i64, heap: i64, tasks: i64):
+    g_session_compiler_limit[index] = compiler
+    g_session_runtime_limit[index] = runtime
+    g_session_heap_limit[index] = heap
+    g_session_task_limit[index] = tasks
+
+fn session_meter_select(index: i64):
+    if index == g_session_current_meter: return
+    g_session_current_meter = index
+    g_session_meter_thread = if index == 0: 0 else: rt_thread_id()
+    g_session_denied = 0
+
+fn session_meter_start(session_id: i64) -> (i64, str):
+    let addr = wl_search_symbol("with_session_set_meter")
+    if addr == 0 or wl_search_symbol("with_session_retire_accounts") == 0:
+        return (0, "session allocator accounting missing from runtime")
+    let install: extern "C" fn(i64) -> i64 = unsafe *(&addr as *const u64 as *const extern "C" fn(i64) -> i64)
+    let meter: extern "C" fn(i64, i64, i64) -> i64 = session_adjust_allocation
+    for index in 1..6:
+        if g_session_meter_owner[index] != 0 or g_session_compiler_size[index] != 0 or g_session_runtime_size[index] != 0 or g_session_heap_size[index] != 0: continue
+        g_session_meter_owner[index] = session_id
+        session_meter_limits(index, SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS)
+        session_meter_select(index)
+        install(meter as i64)
+        return (index, "")
+    (0, "ResourceLimit(session meters): all allocator tags still have live owners")
+
+fn session_meter_close(index: i64) -> str:
+    if g_session_current_meter == index: session_meter_select(0)
+    let address = wl_search_symbol("with_session_retire_accounts")
+    if address == 0: return "session allocator retirement missing from runtime"
+    let retire: extern "C" fn(i64, i64) -> i64 = unsafe *(&address as *const u64 as *const extern "C" fn(i64, i64) -> i64)
+    if retire((index - 1) * 3 + 1, index * 3) != 0: return "invalid session allocator account range"
+    if g_session_compiler_size[index] != 0 or g_session_runtime_size[index] != 0 or g_session_heap_size[index] != 0:
+        return f"unbalanced session accounting: compiler={g_session_compiler_size[index]}, runtime={g_session_runtime_size[index]}, heap={g_session_heap_size[index]}"
+    g_session_meter_owner[index] = 0
+    ""
+
+fn session_meter_issue() -> str:
+    if g_session_denied == 0: return ""
+    let name = if g_session_denied == SESSION_ALLOC_COMPILER: "compiler-bytes" else if g_session_denied == SESSION_ALLOC_RUNTIME: "runtime-bytes" else if g_session_denied == SESSION_TASK_LIMIT: "tasks" else: "heap-bytes"
+    f"ResourceLimit({name}): current={g_session_denied_current}, requested={g_session_denied_request}, bound={g_session_denied_limit}"
+
+fn session_invoke_root(root_addr: u64) -> i32:
+    let hook = wl_search_symbol("with_session_set_panic_hook")
+    let cookie = wl_search_symbol("with_session_set_root_cookie")
+    let trace = if session_guest_arg_count() != 0: wl_search_symbol("with_session_guest_trace") else: 0 as u64
+    let cb: unsafe extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit = session_runtime_panic_cb
+    unsafe:
+        let set_hook: extern "C" fn(i64) -> i64 = *(&hook as *const u64 as *const extern "C" fn(i64) -> i64)
+        let set_cookie: extern "C" fn(u64) -> u64 = *(&cookie as *const u64 as *const extern "C" fn(u64) -> u64)
+        let prev_cookie = if cookie != 0: set_cookie(g_session_root_cookie) else: 0 as u64
+        let prev_hook = if hook != 0: set_hook(cb as i64) else: 0 as i64
+        let entry: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        let guest_trace: extern "C" fn(i32) -> Unit = *(&trace as *const u64 as *const extern "C" fn(i32) -> Unit)
+        let setter = if session_guest_arg_count() != 0: wl_search_symbol("with_session_set_fault_fd") else: 0 as u64
+        let arm: extern "C" fn(i32) -> i32 = *(&setter as *const u64 as *const extern "C" fn(i32) -> i32)
+        let previous_fd = if setter != 0: arm(g_guest_fault_fd) else: -1
+        if g_guest_fault_fd >= 0: g_guest_main_thread = rt_thread_id()
+        if trace != 0: guest_trace(1)
+        g_session_meter_execution = true
+        session_clock_resume()
+        let caught = entry(g_active_session_ctx)
+        session_clock_pause()
+        g_session_meter_execution = false
+        if setter != 0: let _old = arm(previous_fd)
+        g_guest_main_thread = 0
+        if trace != 0: guest_trace(0)
+        if hook != 0: set_hook(prev_hook)
+        if cookie != 0: set_cookie(prev_cookie)
+        let ctx = g_active_session_ctx as *mut SessionExecContext
+        // A rejected bundle travels through the normal cleanup path,
+        // including the fiber join diagnostic. The adapter reports it
+        // once as DisplayError. Leave all preceding guest stderr intact.
+        let rejected = g_session_presentation != 0 and (*(g_session_presentation as *const SessionPresentation)).rejected
+        if caught != 0 and not rejected and (*ctx).panic_payload.len() > 0:
+            with_eprint((*ctx).panic_payload)
+        (*ctx).panic_payload = ""
+        (*ctx).fiber_outcome = []
+        return caught
 
 // Compiler-emitted loop checkpoint debug hook & async interrupt bridge (RUN-005, RUN-006, DBG-004, DBG-005)
 var g_sess_dbg_poll_fn: i64 = 0
 var g_sess_dbg_poll_ctx: i64 = 0
-var g_session_pending_interrupt: i32 = 0
+var g_session_pending_interrupt: Atomic[i32]
+
+// RUN-010 counts the intervals in guest code, including subsequent
+// expressions in this request. The executor is the sole clock writer.
+// Publishing an adjusted start allows Control to check one atomic value,
+// even while the executor is inside an outstanding native call.
+var g_session_execution_ms: i64 = 0
+var g_session_elapsed_ns: i64 = 0
+var g_session_running_since: Atomic[i64]
+
+fn session_clock_reset(limit_ms: i64):
+    g_session_execution_ms = limit_ms
+    g_session_elapsed_ns = 0
+    g_session_running_since.store(0, .Release)
+
+fn session_clock_resume():
+    if g_session_execution_ms != 0:
+        g_session_running_since.store(with_clock_nanos() - g_session_elapsed_ns, .Release)
+
+fn session_clock_pause():
+    if g_session_execution_ms == 0: return
+    let start = g_session_running_since.swap(0)
+    if start > 0: g_session_elapsed_ns = with_clock_nanos() - start
+
+fn session_clock_expired() -> bool:
+    if g_session_execution_ms == 0: return false
+    let start = g_session_running_since.load(.Acquire)
+    start > 0 and (with_clock_nanos() - start) / 1000000 >= g_session_execution_ms
 
 fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
+    if fn_addr == 0: session_clear_debug_frames()
     g_sess_dbg_poll_fn = fn_addr
     g_sess_dbg_poll_ctx = ctx
 
 fn session_request_active_interrupt():
-    g_session_pending_interrupt = 1
-    let ctx_addr = g_active_session_ctx
-    if ctx_addr != 0:
-        unsafe:
-            let ctx = ctx_addr as *mut SessionExecContext
-            (*ctx).interrupt_requested_epoch = (*ctx).epoch
-            session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
+    // The Control thread has no borrow of the executor's current
+    // context. Its epoch and event log belong to the executor.
+    g_session_pending_interrupt.store(1, .Release)
 
 fn session_clear_pending_interrupt():
-    g_session_pending_interrupt = 0
+    g_session_pending_interrupt.store(0, .Release)
 
 fn session_is_interrupt_pending() -> bool:
-    if g_session_pending_interrupt != 0: return true
+    if g_session_pending_interrupt.load(.Acquire) != 0: return true
     let ctx_addr = g_active_session_ctx
     if ctx_addr != 0:
         unsafe:
@@ -1091,13 +1499,190 @@ fn session_is_interrupt_pending() -> bool:
             return (*ctx).interrupt_requested_epoch == (*ctx).epoch and (*ctx).epoch > 0
     false
 
-fn session_rt_dbg_line_cb(line: i32):
+// Live call-stack tracker for in-function statement checkpoints & stepIn/next/stepOut (DBG-004..006)
+// A frame image is owned by the debugger for a single synchronous transfer.
+// Generated functions read it only on the way to their recorded instruction.
+type SessionCallResult {
+    depth: i32,
+    dispatch: i32,
+    value: i64,
+}
+
+type SessionResumeFrame {
+    operands: List[SessionCallResult],
+    dispatch: i32,
+    line: i32,
+    names: List[str],
+    numbers: List[i64],
+    text: List[str],
+    entered: bool,
+    reached: bool,
+}
+
+type SessionResumeStack {
+    frames: List[SessionResumeFrame],
+}
+
+var g_sess_resume_frame: i64 = 0
+
+// A positive kind reads a local of the function whose entry just ran.
+// Negative kinds read the *next* frame's parameters before entering it.
+// Use depth as well as dispatch so recursion cannot alias two activations.
+fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
+    if g_sess_resume_frame == 0: return 0
+    unsafe:
+        let stack = g_sess_resume_frame as *mut SessionResumeStack
+        let depth = if kind < 0: g_sess_dbg_depth else: g_sess_dbg_depth - 1
+        if depth < 0 or depth >= (*stack).frames.len(): return 0
+        let frame = &raw mut (*stack).frames[depth]
+        // The caller already evaluated these operands. On a new
+        // branch they remain available at subsequent inner stops.
+        if kind == -11 or kind == -12:
+            if (*frame).entered or dispatch < 0 or dispatch >= (*frame).operands.len(): return 0
+            if kind == -11: return 1
+            let saved = (*frame).operands[dispatch]
+            g_sess_dbg_results.push(saved)
+            return saved.value
+        if (*frame).dispatch != dispatch or (*frame).reached: return 0
+        if kind == -10: return (not (*frame).entered) as i64
+        if kind == 0:
+            if (*frame).entered: return 0
+            (*frame).entered = true
+            return (*frame).line as i64
+        for (index, saved_name) in (*frame).names.enumerate():
+            if saved_name == name:
+                if kind == 3 or kind == -3: return (&raw const (*frame).text[index]) as i64
+                return (*frame).numbers[index]
+    session_orc_panic_ref_cb("missing checkpoint local", "<debugger>", 0)
+    0
+
+var g_sess_dbg_depth: i32 = 0
+var g_sess_dbg_caller_line: i32 = 0
+type SessionFrameSite {
+    dispatch: i32,
+    unit: i64,
+    line: i32,
+}
+
+type SessionDebugLocal {
+    depth: i32,
+    name: str,
+    kind: i32,
+    number: i64,
+    text: str,
+}
+
+var g_sess_dbg_sites = List[SessionFrameSite].with_capacity(0)
+var g_sess_dbg_results = List[SessionCallResult].with_capacity(0)
+var g_sess_dbg_locals = List[SessionDebugLocal].with_capacity(0)
+var g_sess_dbg_collecting = false
+
+fn session_clear_debug_frames():
+    g_sess_dbg_depth = 0
+    g_sess_dbg_collecting = false
+    g_sess_dbg_sites = []
+    g_sess_dbg_results = []
+    g_sess_dbg_locals = []
+
+// The generated hooks enumerate the live bindings before each statement.
+// Replace the entire current scope, including an empty one. Parent frames
+// stay intact until the corresponding return. Clone text while it is
+// valid and charge its actual bytes when it enters the recording.
+fn session_rt_dbg_clear_scope():
+    while g_sess_dbg_locals.len() > 0:
+        if g_sess_dbg_locals[g_sess_dbg_locals.len() - 1].depth < g_sess_dbg_depth: break
+        let _prior = g_sess_dbg_locals.pop()
+
+fn session_rt_dbg_local(name: &str, kind: i32, number: i64, text: &str):
+    if g_sess_dbg_poll_fn == 0 or name.len() == 0: return
+    if not g_sess_dbg_collecting:
+        session_rt_dbg_clear_scope()
+        g_sess_dbg_collecting = true
+    g_sess_dbg_locals.push(SessionDebugLocal {
+        depth: g_sess_dbg_depth, name: with_str_clone_ref(name), kind,
+        number, text: with_str_clone_ref(text),
+    })
+
+fn session_rt_dbg_local_i64_cb(name: &str, kind: i32, val: i64):
+    // An empty name belongs to the dispatch trampoline. Its result
+    // is an operand on the caller's stack, never an inspectable local.
+    if name.len() == 0:
+        if g_sess_dbg_poll_fn != 0:
+            g_sess_dbg_results.push(SessionCallResult { depth: g_sess_dbg_depth, dispatch: kind, value: val })
+        return
+    session_rt_dbg_local(name, kind, val, "")
+
+fn session_rt_dbg_local_str_cb(name: &str, kind: i32, val: &str):
+    session_rt_dbg_local(name, kind, 0, val)
+
+fn session_rt_dbg_enter_cb(fn_id: i32, line: i32):
+    // The call site also supplies SES-006 when no debugger is attached.
+    let unit = if fn_id >= 0 and (fn_id as i64) < SESS_MAX_DISPATCH: g_sess_dispatch_units[fn_id] else: 0
+    g_sess_dbg_sites.push(SessionFrameSite { dispatch: fn_id, unit, line })
+    g_sess_dbg_depth += 1
+
+fn session_clear_call_results(depth: i32):
+    while g_sess_dbg_results.len() > 0:
+        if g_sess_dbg_results[g_sess_dbg_results.len() - 1].depth < depth: break
+        let _prior = g_sess_dbg_results.pop()
+
+fn session_rt_dbg_leave_cb():
     if g_sess_dbg_poll_fn != 0:
+        session_clear_call_results(g_sess_dbg_depth)
+        session_rt_dbg_clear_scope()
+    if g_sess_dbg_depth > 0:
+        let _caller = g_sess_dbg_sites.pop()
+        g_sess_dbg_depth -= 1
+        if g_sess_dbg_depth == 0 and g_sess_dbg_poll_fn == 0: g_sess_dbg_sites = []
+
+fn session_rt_dbg_line_cb(line: i32):
+    let d = g_sess_dbg_depth
+    if d == 0: g_sess_dbg_caller_line = line
+    if d > 0 and d <= g_sess_dbg_sites.len(): g_sess_dbg_sites[d - 1].line = line
+    if g_sess_resume_frame != 0 and d > 0 and d <= g_sess_dbg_sites.len():
+        unsafe:
+            let stack = g_sess_resume_frame as *mut SessionResumeStack
+            if d <= (*stack).frames.len():
+                let frame = &raw mut (*stack).frames[d - 1]
+                if (*frame).entered and (*frame).dispatch == g_sess_dbg_sites[d - 1].dispatch and (*frame).line == line:
+                    (*frame).reached = true
+    if g_sess_dbg_poll_fn != 0:
+        session_clear_call_results(d)
+        if not g_sess_dbg_collecting: session_rt_dbg_clear_scope()
+        g_sess_dbg_collecting = false
         unsafe:
             let f: extern "C" fn(i64, i64) -> Unit = *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
             f(g_sess_dbg_poll_ctx, -(line as i64))
-    if g_session_pending_interrupt != 0:
+    if g_session_pending_interrupt.load(.Acquire) != 0:
         session_orc_checkpoint_poll_cb()
+
+// Session task handles carry the scheduler's generation as well as its
+// slot. Retain only live handles, including tasks started before attach.
+// A scheduler slot reused by a new task must never alias an older stop.
+fn session_spawn_task(entry: *const u8, arg: *mut u8, result: *mut u8, size: i32, stack: i32) -> i32:
+    let id = with_fiber_spawn(entry, arg, result, size, stack)
+    if id <= 0 or g_active_session_ctx == 0: return id
+    unsafe:
+        let ctx = g_active_session_ctx as *mut SessionExecContext
+        if not (*ctx).interactive: return id
+        var i = (*ctx).task_ids.len()
+        while i > 0:
+            i -= 1
+            if with_runtime_fiber_is_live((*ctx).task_ids[i]) == 0: (*ctx).task_ids.remove(i)
+        (*ctx).task_ids.push(id)
+    id
+
+// Zero denotes execution on the root stack. A fiber started by a
+// foreign adapter may have no session handle. Keep that distinction.
+fn session_current_task() -> i32:
+    if with_fiber_in_fiber() == 0: return 0
+    if g_active_session_ctx == 0: return -1
+    let worker = with_fiber_current_worker_index()
+    unsafe:
+        let ctx = g_active_session_ctx as *const SessionExecContext
+        for id in &(*ctx).task_ids:
+            if with_runtime_fiber_running_worker(id) == worker: return id
+    -1
 
 fn session_orc_checkpoint_poll_cb():
     let ctx_addr = g_active_session_ctx
@@ -1108,9 +1693,9 @@ fn session_orc_checkpoint_poll_cb():
         cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
-        if g_session_pending_interrupt != 0:
+        if session_clock_expired(): session_request_active_interrupt()
+        if g_session_pending_interrupt.load(.Acquire) != 0 and g_session_pending_interrupt.swap(0) != 0:
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
-            g_session_pending_interrupt = 0
             session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
         if g_orc_cell_interrupt_at > 0 and g_orc_cell_poll_ticks == g_orc_cell_interrupt_at:
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
@@ -1118,7 +1703,8 @@ fn session_orc_checkpoint_poll_cb():
         if session_interrupt_should_deliver(ctx):
             session_record_event(ctx_addr, TT_EV_INTERRUPT_DELIVER, g_orc_cell_poll_ticks)
             (*ctx).unwind_active = 1
-            (*ctx).logical_failure_id = (*ctx).logical_failure_id + 1
+            (*ctx).failure_sequence += 1
+            (*ctx).logical_failure_id = (*ctx).failure_sequence
             (*ctx).failure_kind = SESSION_FAIL_INTERRUPT
             if target_spec_resolved_name().starts_with("windows_"):
                 session_raise_native_windows(ctx, SESSION_FAIL_INTERRUPT)
@@ -1162,14 +1748,15 @@ fn session_orc_parked_wait_cb():
         session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, 1)
 
 // D285: pure-With rt_value_is_zero helper for guarded Drop checks in ORC cells
+fn session_orc_value_is_zero(ptr: *const u8, size: i64) -> bool:
+    if ptr == null: return true
+    for i in 0..size:
+        if unsafe { *(ptr + i as u64) } != 0: return false
+    true
+
+// The exported runtime predicate returns a C integer.
 fn session_orc_value_is_zero_cb(ptr: *const u8, size: i64) -> i32:
-    if ptr == null or size <= 0: return 1
-    var i: i64 = 0
-    while i < size:
-        let b = unsafe { *(ptr + i as u64) }
-        if b != 0: return 0
-        i = i + 1
-    1
+    session_orc_value_is_zero(ptr, size) as i32
 
 // Interactive stdin hook for Jupyter kernels (JUP-013, GATE-C-5)
 var g_sess_stdin_hook_fn: i64 = 0
@@ -1181,75 +1768,202 @@ fn session_set_stdin_hook(fn_addr: i64, ctx: i64):
 
 fn session_orc_read_line_stdin_cb() -> str:
     if g_sess_stdin_hook_fn != 0:
-        var buf: [4096]u8 = [0 as u8; 4096]
-        let cb: extern "C" fn(i64, *mut u8, i64) -> i64 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8, i64) -> i64)
-        let n = cb(g_sess_stdin_hook_ctx, (&raw mut buf) as *mut [4096]u8 as *mut u8, 4095)
-        if n == -4 or n == -13:
-            session_orc_panic_ref_cb(0, 0, 0, 0, 0)
+        var bytes = List[u8].new()
+        let status = session_orc_read_line_bytes_stdin_out_cb(&raw mut bytes as *mut u8)
+        if status == -4: return ""
+        if status < 0:
+            let issue = if status == -13: "stdin disabled by allow_stdin=false" else: "frontend input unavailable"
+            session_orc_panic_ref_cb(issue, "", 0)
             return ""
-        if n <= 0:
-            return ""
-        return with_str_from_bytes((&raw const buf) as *const [4096]u8 as *const u8, n)
+        if bytes.len() == 0: return ""
+        return with_str_from_bytes(bytes.as_ptr(), bytes.len())
     with_read_line_stdin()
 
 fn session_orc_read_line_bytes_stdin_out_cb(out_vec: *mut u8) -> i32:
     if g_sess_stdin_hook_fn != 0:
-        var buf: [4096]u8 = [0 as u8; 4096]
-        let cb: extern "C" fn(i64, *mut u8, i64) -> i64 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8, i64) -> i64)
-        let n = cb(g_sess_stdin_hook_ctx, (&raw mut buf) as *mut [4096]u8 as *mut u8, 4095)
-        if n == -4:
-            session_orc_panic_ref_cb(0, 0, 0, 0, 0)
-            return -4
-        if n == -13:
-            return -13
-        if n < 0:
-            return n as i32
-        let s = with_str_from_bytes((&raw const buf) as *const [4096]u8 as *const u8, n)
-        with_vec_append_bytes(out_vec, s)
-        return 0
+        let cb: extern "C" fn(i64, *mut u8) -> i32 = unsafe *(&g_sess_stdin_hook_fn as *const i64 as *const extern "C" fn(i64, *mut u8) -> i32)
+        let status = cb(g_sess_stdin_hook_ctx, out_vec)
+        if status == -4: session_orc_checkpoint_poll_cb()
+        return status
     with_read_line_bytes_stdin_out(out_vec)
 
+// A kernel's standard input belongs to the transport. Only whole
+// programs may consume raw bytes from the inherited descriptor.
+fn session_orc_read_bytes(count: i32, out_vec: *mut u8) -> i32:
+    if g_sess_stdin_hook_fn != 0: return -13
+    with_read_bytes_stdin_out(count, out_vec)
+
+fn session_orc_read_all_bytes(out_vec: *mut u8) -> i32:
+    if g_sess_stdin_hook_fn != 0: return -13
+    with_read_all_bytes_stdin_out(out_vec)
+
 // Seed-compatible cross-platform stdio capture (RUN-008, GATE-C-5)
+// Standard streams are arbitrary bytes. A presentation records both
+// stream positions, so a display never consumes a line of user output.
+type SessionDisplay {
+    stdout_bytes: i64,
+    stderr_bytes: i64,
+    data: str,
+}
+
+type SessionPresentation {
+    displays: List[SessionDisplay],
+    kind: i32,
+    value: str,
+    issue: str,
+    rejected: bool,
+    available: i64,
+    truncated: bool,
+}
+
+fn session_presentation(bytes: i64 = 0) -> SessionPresentation:
+    SessionPresentation { displays: [], kind: 0, value: "", issue: "", rejected: false, available: bytes, truncated: false }
+
+var g_session_presentation: i64 = 0
+var g_session_present_lock: Atomic[i32]
+
+fn session_rt_display(json: &str, valid: i32):
+    if valid == 0:
+        if g_session_presentation != 0:
+            while g_session_present_lock.swap(1, .Acquire) != 0: {}
+            unsafe:
+                let p = g_session_presentation as *mut SessionPresentation
+                (*p).issue = with_str_clone_ref(json)
+                (*p).rejected = true
+            g_session_present_lock.store(0, .Release)
+        session_orc_panic_ref_cb(json, "", 0)
+        return
+    if g_session_presentation == 0:
+        // Match rt_core.with's terminal display ABI even when the host
+        // compiler was linked with a runtime predating that entry point.
+        with_print_str("\x1eWITH_DISPLAY_DATA:")
+        with_println_str(json)
+        return
+    let out = with_libc_lseek(1, 0, 1)
+    let err = with_libc_lseek(2, 0, 1)
+    while g_session_present_lock.swap(1, .Acquire) != 0: {}
+    defer: g_session_present_lock.store(0, .Release)
+    unsafe:
+        let p = g_session_presentation as *mut SessionPresentation
+        if out < 0 or err < 0:
+            (*p).issue = "cannot measure output at display"
+            return
+        if (*p).truncated: return
+        if json.len() > (*p).available:
+            (*p).truncated = true
+            return
+        (*p).available -= json.len()
+        (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: with_str_clone_ref(json) })
+
+fn session_rt_result(kind: i32, value: &str):
+    assert(g_session_presentation != 0, "no active submission for expression result")
+    unsafe:
+        let p = g_session_presentation as *mut SessionPresentation
+        if (*p).kind != 0 or (kind != 1 and kind != 2):
+            (*p).issue = "invalid expression result"
+            return
+        if (*p).truncated or value.len() > (*p).available:
+            (*p).truncated = true
+            return
+        (*p).kind = kind
+        (*p).value = with_str_clone_ref(value)
+        (*p).available -= value.len()
+
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
 var g_su_cap_saved_err: i64 = -1
-var g_su_cap_win_out: i64 = 0
-var g_su_cap_win_err: i64 = 0
+// The PE image and the host share the SDK's UCRT. Resolve its descriptors
+// explicitly, since a different CRT loaded by a dependency has its own table.
+fn session_ucrt_symbol(name: &str) -> u64:
+    let mod_addr = wl_search_symbol("GetModuleHandleA")
+    let proc_addr = wl_search_symbol("GetProcAddress")
+    if mod_addr == 0 or proc_addr == 0: return 0
+    unsafe:
+        let module: extern "C" fn(*const u8) -> i64 = *(&mod_addr as *const u64 as *const extern "C" fn(*const u8) -> i64)
+        let proc: extern "C" fn(i64, *const u8) -> u64 = *(&proc_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
+        let dll = str_copy_bytes("ucrtbase.dll")
+        let handle = module(dll)
+        str_free_bytes(dll)
+        if handle == 0: return 0
+        let symbol = str_copy_bytes(name)
+        let addr = proc(handle, symbol)
+        str_free_bytes(symbol)
+        addr
+
+// _dup2 replaces the CRT descriptor and closes its previous OS handle.
+// Always publish the new handle to Win32, including during rollback.
+fn session_win_swap_fd(src: i32, dest: i32) -> bool:
+    let dup_addr = session_ucrt_symbol("_dup2")
+    let handle_addr = session_ucrt_symbol("_get_osfhandle")
+    let set_addr = wl_search_symbol("SetStdHandle")
+    if dup_addr == 0 or handle_addr == 0 or set_addr == 0: return false
+    unsafe:
+        let duplicate: extern "C" fn(i32, i32) -> i32 = *(&dup_addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+        let handle: extern "C" fn(i32) -> i64 = *(&handle_addr as *const u64 as *const extern "C" fn(i32) -> i64)
+        let publish: extern "C" fn(i32, i64) -> i32 = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> i32)
+        if duplicate(src, dest) != 0: return false
+        let h = handle(dest)
+        h != -1 and publish(-10 - dest, h) != 0
+
+fn session_win_flush() -> bool:
+    let addr = session_ucrt_symbol("fflush")
+    if addr == 0: return false
+    unsafe:
+        let flush: extern "C" fn(i64) -> i32 = *(&addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        flush(0) == 0
+
+fn session_win_redirect(path: &str, dest: i32) -> i32:
+    let create_addr = wl_search_symbol("CreateFileA")
+    let release_addr = wl_search_symbol("CloseHandle")
+    let open_addr = session_ucrt_symbol("_open_osfhandle")
+    let dup_addr = session_ucrt_symbol("_dup")
+    let close_addr = session_ucrt_symbol("_close")
+    if create_addr == 0 or release_addr == 0 or open_addr == 0 or dup_addr == 0 or close_addr == 0: return -1
+    unsafe:
+        let create: extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64 = *(&create_addr as *const u64 as *const extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64)
+        let release: extern "C" fn(i64) -> i32 = *(&release_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        let adopt: extern "C" fn(i64, i32) -> i32 = *(&open_addr as *const u64 as *const extern "C" fn(i64, i32) -> i32)
+        let duplicate: extern "C" fn(i32) -> i32 = *(&dup_addr as *const u64 as *const extern "C" fn(i32) -> i32)
+        let close_fd: extern "C" fn(i32) -> i32 = *(&close_addr as *const u64 as *const extern "C" fn(i32) -> i32)
+        let bytes = str_copy_bytes(path)
+        let h = create(bytes, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
+        str_free_bytes(bytes)
+        if h == 0 or h == -1: return -1
+        // _O_TEXT matches native printf's newline handling. Direct With
+        // writes still use the shared Win32 file handle byte for byte.
+        let fd = adopt(h, 0x4001)
+        if fd < 0:
+            let _release = release(h)
+            return -1
+        defer: let _close = close_fd(fd)
+        let saved = duplicate(dest)
+        if saved < 0: return -1
+        if not session_win_swap_fd(fd, dest):
+            let _restore = session_win_swap_fd(saved, dest)
+            let _drop = close_fd(saved)
+            return -1
+        saved
+
+fn session_win_restore_fd(saved: i64, dest: i32) -> bool:
+    let close_addr = session_ucrt_symbol("_close")
+    if saved < 0 or close_addr == 0: return false
+    let restored = session_win_swap_fd(saved as i32, dest)
+    unsafe:
+        let close_fd: extern "C" fn(i32) -> i32 = *(&close_addr as *const u64 as *const extern "C" fn(i32) -> i32)
+        close_fd(saved as i32) == 0 and restored
 
 fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
     if g_su_cap_active != 0: return -1
     if target_spec_resolved_name().starts_with("windows_"):
-        let p_get = wl_search_symbol("GetStdHandle")
-        let p_set = wl_search_symbol("SetStdHandle")
-        let p_create = wl_search_symbol("CreateFileA")
-        let p_close = wl_search_symbol("CloseHandle")
-        let p_fflush = wl_search_symbol("fflush")
-        if p_get == 0 or p_set == 0 or p_create == 0 or p_close == 0: return -1
-        unsafe:
-            if p_fflush != 0:
-                let f_fl: extern "C" fn(i64) -> i32 = *(&p_fflush as *const u64 as *const extern "C" fn(i64) -> i32)
-                let _fl = f_fl(0)
-            let f_get: extern "C" fn(i32) -> i64 = *(&p_get as *const u64 as *const extern "C" fn(i32) -> i64)
-            let f_set: extern "C" fn(i32, i64) -> i32 = *(&p_set as *const u64 as *const extern "C" fn(i32, i64) -> i32)
-            let f_cr: extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64 = *(&p_create as *const u64 as *const extern "C" fn(*const u8, u32, u32, i64, u32, u32, i64) -> i64)
-            let f_cl: extern "C" fn(i64) -> i32 = *(&p_close as *const u64 as *const extern "C" fn(i64) -> i32)
-            let op = str_copy_bytes(out_path)
-            let ep = str_copy_bytes(err_path)
-            let hout = f_cr(op, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
-            let herr = f_cr(ep, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
-            str_free_bytes(op)
-            str_free_bytes(ep)
-            if hout == 0 or hout == -1 or herr == 0 or herr == -1:
-                if hout != 0 and hout != -1: let _c1 = f_cl(hout)
-                if herr != 0 and herr != -1: let _c2 = f_cl(herr)
-                return -1
-            g_su_cap_saved_out = f_get(-11)
-            g_su_cap_saved_err = f_get(-12)
-            g_su_cap_win_out = hout
-            g_su_cap_win_err = herr
-            let _s1 = f_set(-11, hout)
-            let _s2 = f_set(-12, herr)
-            g_su_cap_active = 1
+        if not session_win_flush(): return -1
+        g_su_cap_saved_out = session_win_redirect(out_path, 1) as i64
+        if g_su_cap_saved_out < 0: return -1
+        g_su_cap_saved_err = session_win_redirect(err_path, 2) as i64
+        if g_su_cap_saved_err < 0:
+            let _rollback = session_win_restore_fd(g_su_cap_saved_out, 1)
+            g_su_cap_saved_out = -1
+            return -1
+        g_su_cap_active = 1
         return 0
     let p_dup = wl_search_symbol("dup")
     let p_dup2 = wl_search_symbol("dup2")
@@ -1295,24 +2009,13 @@ fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
 fn session_stdio_capture_end() -> i32:
     if g_su_cap_active == 0: return -1
     if target_spec_resolved_name().starts_with("windows_"):
-        let p_set = wl_search_symbol("SetStdHandle")
-        let p_close = wl_search_symbol("CloseHandle")
-        let p_fflush = wl_search_symbol("fflush")
-        unsafe:
-            if p_fflush != 0:
-                let f_fl: extern "C" fn(i64) -> i32 = *(&p_fflush as *const u64 as *const extern "C" fn(i64) -> i32)
-                let _fl = f_fl(0)
-            if p_set != 0:
-                let f_set: extern "C" fn(i32, i64) -> i32 = *(&p_set as *const u64 as *const extern "C" fn(i32, i64) -> i32)
-                let _s1 = f_set(-11, g_su_cap_saved_out)
-                let _s2 = f_set(-12, g_su_cap_saved_err)
-            if p_close != 0:
-                let f_cl: extern "C" fn(i64) -> i32 = *(&p_close as *const u64 as *const extern "C" fn(i64) -> i32)
-                if g_su_cap_win_out != 0 and g_su_cap_win_out != -1: let _c1 = f_cl(g_su_cap_win_out)
-                if g_su_cap_win_err != 0 and g_su_cap_win_err != -1: let _c2 = f_cl(g_su_cap_win_err)
-        g_su_cap_win_out = 0
-        g_su_cap_win_err = 0
+        let flushed = session_win_flush()
+        let out_ok = session_win_restore_fd(g_su_cap_saved_out, 1)
+        let err_ok = session_win_restore_fd(g_su_cap_saved_err, 2)
+        g_su_cap_saved_out = -1
+        g_su_cap_saved_err = -1
         g_su_cap_active = 0
+        if not flushed or not out_ok or not err_ok: return -1
         return 0
     let p_dup2 = wl_search_symbol("dup2")
     let p_close = wl_search_symbol("close")
@@ -1335,9 +2038,519 @@ fn session_stdio_capture_end() -> i32:
     g_su_cap_active = 0
     0
 
+fn session_orc_std_panic_cb(msg: &str, loc: &str):
+    session_orc_panic_ref_cb(msg, loc, 0)
+
+extern fn with_runtime_run()
+extern fn __udivti3(a: u128, b: u128) -> u128
+
+// Never change the compiler process's argv. It resolves its own SDK and
+// runtime from argv[0], and Windows takes argv from the OS command line.
+fn session_guest_arg_count() -> i32:
+    if g_active_session_ctx == 0: return 0
+    let ctx = g_active_session_ctx as *const SessionExecContext
+    unsafe { ((*ctx).guest_argv0.len() > 0) as i32 }
+
+fn session_guest_arg_at(idx: isize) -> str:
+    if idx != 0 or session_guest_arg_count() == 0: return ""
+    let ctx = g_active_session_ctx as *const SessionExecContext
+    unsafe { with_str_clone_ref((*ctx).guest_argv0) }
+
+// D190. MIR has already run main's error defers. Return to the host
+// through the session root with an exit outcome and the guest diagnostic.
+fn session_guest_main_error(msg: str):
+    let ctx_addr = g_active_session_ctx
+    session_claim_panic(ctx_addr)
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).failure_kind = SESSION_FAIL_MAIN_ERROR
+        (*ctx).panic_payload = "error: " ++ msg
+    session_raise_claimed_panic(ctx_addr)
+
+fn session_guest_arg_bytes_out(idx: isize, out: *mut u8) -> i32:
+    let present = idx == 0 and session_guest_arg_count() > 0
+    if present:
+        let ctx = g_active_session_ctx as *const SessionExecContext
+        unsafe { with_vec_append_bytes(out, (*ctx).guest_argv0) }
+    present as i32
+
+// Keep a direct reference to each implementation. Symbols reached only by
+// JIT code can be dead-stripped or absent from the process export table.
+// The PE thunks and the bare JITDylib consume the same address list.
+type SessionRuntimeBinding {
+    name: str,
+    addr: i64,
+    ret: i64,
+    params: List[i64],
+}
+
+fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 = 0) -> List[SessionRuntimeBinding]:
+    let admit: extern "C" fn() -> Unit = session_check_task_limit
+    let aligned: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_aligned
+    let release: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_free_drop_origin
+    let lend: extern "C" fn(&str) -> *mut u8 = with_cstr_lend
+    let unlend: extern "C" fn(*mut u8) -> Unit = with_cstr_release
+    let insert: extern "C" fn(*mut u8, *const u8, *const u8, i64) -> Unit = with_hashmap_insert
+    let contains: extern "C" fn(*mut u8, *const u8, i64) -> i32 = with_hashmap_contains
+    let getenv: extern "C" fn(&str, *mut u8) -> i32 = with_getenv_bytes_out
+    let argc: extern "C" fn() -> i32 = session_guest_arg_count
+    let arg_at: extern "C" fn(isize) -> str = session_guest_arg_at
+    let main_error: extern "C" fn(str) -> Unit = session_guest_main_error
+    let arg: extern "C" fn(isize, *mut u8) -> i32 = session_guest_arg_bytes_out
+    let ends: extern "C" fn(&str, &str) -> i32 = with_str_ends_with_ref
+    let split: extern "C" fn(*mut u8, &str, &str) -> Unit = with_str_split_vec_ref
+    let chmod: extern "C" fn(&str, i32) -> i32 = with_fs_chmod
+    let import_with_fs_read_file_status: extern "C" fn(&str, *mut i32) -> str = with_fs_read_file_status
+    let import_with_fs_read_file: extern "C" fn(&str) -> str = with_fs_read_file
+    let import_with_fs_is_dir: extern "C" fn(&str) -> i32 = with_fs_is_dir
+    let import_with_fs_file_stamp: extern "C" fn(&str) -> str = with_fs_file_stamp
+    let import_with_fs_file_mode: extern "C" fn(&str) -> i32 = with_fs_file_mode
+    let import_with_fs_readlink: extern "C" fn(&str) -> str = with_fs_readlink
+    let import_with_fs_list_files: extern "C" fn(&str) -> str = with_fs_list_files
+    let import_with_fs_list_dir: extern "C" fn(&str) -> str = with_fs_list_dir
+    let child_catch: extern "C" fn(i64) -> Unit = session_fiber_caught
+    let ffi_catch: extern "C" fn(i64) -> Unit = session_ffi_caught
+    let ffi_return: extern "C" fn() -> Unit = session_ffi_return
+    let engine_enter: extern "C" fn() -> i64 = session_engine_boundary_enter
+    let engine_exit: extern "C" fn(i64) -> Unit = session_engine_boundary_exit
+    let import_with_fmt_buf_write_f64_spec: extern "C" fn(*mut u8, f64, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_f64_spec
+    let import_with_str_len: extern "C" fn(&str) -> i64 = with_str_len
+    let import_with_i32_to_str: extern "C" fn(i32) -> str = with_i32_to_str
+    let import_with_bool_to_str: extern "C" fn(bool) -> str = with_bool_to_str
+    let import_with_getenv_str: extern "C" fn(&str) -> str = with_getenv_str
+    let import_with_arena_high_water: extern "C" fn(*mut u8) -> i64 = with_arena_high_water
+    let import_with_vec_shrink_to_fit_es: extern "C" fn(*mut u8, i64) -> Unit = with_vec_shrink_to_fit_es
+    let import_with_vec_extend_bits_es: extern "C" fn(*mut u8, *const u8, i64, i64) -> Unit = with_vec_extend_bits_es
+    let import_with_vec_extend_str: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_vec_extend_str
+    let import_with_vec_take_into_es: extern "C" fn(*mut u8, *mut u8, i64) -> Unit = with_vec_take_into_es
+    let import_with_ptr_get_i32: extern "C" fn(*const u8, i64) -> i32 = with_ptr_get_i32
+    let import_with_slotmap_contains: extern "C" fn(*mut u8, u32, u32) -> i32 = with_slotmap_contains
+    let import_with_libc_open: extern "C" fn(*const c_char, i32, i32) -> i32 = with_libc_open
+    let import_with_libc_read: extern "C" fn(i32, *mut u8, u64) -> i64 = with_libc_read
+    let import_with_libc_errno: extern "C" fn() -> *mut i32 = with_libc_errno
+    let import_with_libc_stderr: extern "C" fn() -> *mut c_void = with_libc_stderr
+    let import_with_libc_fseek: extern "C" fn(*mut c_void, i64, i32) -> i32 = with_libc_fseek
+    let import_with_libc_ftell: extern "C" fn(*mut c_void) -> i64 = with_libc_ftell
+    let import_with_libc_strtol: extern "C" fn(*const c_char, *mut *mut c_char, i32) -> i64 = with_libc_strtol
+    let import_with_libc_strtoul: extern "C" fn(*const c_char, *mut *mut c_char, i32) -> u64 = with_libc_strtoul
+    let import_with_wall_clock_nanos: extern "C" fn() -> i64 = with_wall_clock_nanos
+    let import_with_libc_write: extern "C" fn(i32, *const u8, u64) -> i64 = with_libc_write
+    let import_with_libc_close: extern "C" fn(i32) -> i32 = with_libc_close
+    let import_with_libc_lseek: extern "C" fn(i32, i64, i32) -> i64 = with_libc_lseek
+    let import_with_libc_fcntl: extern "C" fn(i32, i32, i32) -> i32 = with_libc_fcntl
+    let import_with_libc_strtof: extern "C" fn(*const c_char, *mut *mut c_char) -> f32 = with_libc_strtof
+    let import_with_fs_rename_file: extern "C" fn(&str, &str) -> i32 = with_fs_rename_file
+    let import_with_fs_create_dir: extern "C" fn(&str) -> i32 = with_fs_create_dir
+    let import_with_fs_remove_dir: extern "C" fn(&str) -> i32 = with_fs_remove_dir
+    let import_with_fs_copy_tree: extern "C" fn(&str, &str) -> i32 = with_fs_copy_tree
+    let import_with_lines_out_ref: extern "C" fn(*mut u8, &str) -> Unit = with_lines_out_ref
+    let import_with_process_alive: extern "C" fn(i32) -> i32 = with_process_alive
+    let import_with_sysinfo_hostname: extern "C" fn() -> str = with_sysinfo_hostname
+    let import_with_system_info: extern "C" fn() -> SysInfo = with_system_info
+    let import_with_net_udp_connect: extern "C" fn(&str, i32) -> i32 = with_net_udp_connect
+    let import_with_net_udp_bind: extern "C" fn(i32) -> i32 = with_net_udp_bind
+    let import_with_exec_argv_capture_input: extern "C" fn(&str, &str, &str, i32, &str) -> i32 = with_exec_argv_capture_input
+    let import_with_alloc_committed_bytes: extern "C" fn() -> i64 = with_alloc_committed_bytes
+    let import_with_thread_spawn: extern "C" fn(*mut u8, *mut u8) -> i64 = with_thread_spawn
+    let import_with_thread_join: extern "C" fn(i64) -> i32 = with_thread_join
+    let import_with_println_i32: extern "C" fn(i32) -> Unit = with_println_i32
+    let import_with_println_bool: extern "C" fn(bool) -> Unit = with_println_bool
+    let import_with_fmt_buf_write_i64_spec: extern "C" fn(*mut u8, i64, i32, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_i64_spec
+    let import_with_fmt_int_spec: extern "C" fn(i64, i32, i64, i32, i32, i32) -> str = with_fmt_int_spec
+    let import_with_fmt_int128: extern "C" fn(u64, u64, i32) -> str = with_fmt_int128
+    let import_with_fmt_buf_write_int128_spec: extern "C" fn(*mut u8, u64, u64, i32, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_int128_spec
+    let import_with_fmt_f64_spec: extern "C" fn(f64, i64, i32, i32, i32) -> str = with_fmt_f64_spec
+    let import_with_str_byte_at_ref: extern "C" fn(&str, i64) -> i32 = with_str_byte_at_ref
+    let import_with_str_repeat_ref: extern "C" fn(&str, i64) -> str = with_str_repeat_ref
+    let import_with_str_from_cstr: extern "C" fn(*const c_char) -> str = with_str_from_cstr
+    let import_with_vec_new_with_capacity_out: extern "C" fn(*mut u8, i64, i64) -> Unit = with_vec_new_with_capacity_out
+    let import_with_arena_new: extern "C" fn(i32) -> *mut u8 = with_arena_new
+    let import_with_arena_alloc_aligned: extern "C" fn(*mut u8, i64, i64) -> *mut u8 = with_arena_alloc_aligned
+    let import_with_arena_alloc_zeroed: extern "C" fn(*mut u8, i32, i32) -> *mut u8 = with_arena_alloc_zeroed
+    let import_with_arena_mark: extern "C" fn(*mut u8) -> i64 = with_arena_mark
+    let import_with_arena_reset_to: extern "C" fn(*mut u8, i64) -> Unit = with_arena_reset_to
+    let import_with_arena_reset_frame: extern "C" fn(*mut u8) -> Unit = with_arena_reset_frame
+    let import_with_arena_free: extern "C" fn(*mut u8) -> Unit = with_arena_free
+    let import_with_vec_new_in_arena: extern "C" fn(*mut u8, i64, *mut u8, i64) -> Unit = with_vec_new_in_arena
+    let import_with_vec_take_front_es: extern "C" fn(*mut u8, i64) -> Unit = with_vec_take_front_es
+    let import_with_vec_restore_front_es: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_vec_restore_front_es
+    let import_with_vec_append_raw_bytes: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_vec_append_raw_bytes
+    let import_with_vec_clear: extern "C" fn(*mut u8) -> Unit = with_vec_clear
+    let import_with_os_error_text: extern "C" fn(i32) -> str = with_os_error_text
+    let import_with_slotmap_new: extern "C" fn(i64) -> *mut u8 = with_slotmap_new
+    let import_with_slotmap_insert_out: extern "C" fn(*mut u8, *const u8, *mut u8) -> Unit = with_slotmap_insert_out
+    let import_with_slotmap_get_ptr: extern "C" fn(*mut u8, u32, u32) -> *mut u8 = with_slotmap_get_ptr
+    let import_with_slotmap_len: extern "C" fn(*mut u8) -> i64 = with_slotmap_len
+    let import_with_slotmap_capacity: extern "C" fn(*mut u8) -> i64 = with_slotmap_capacity
+    let import_with_slotmap_slot_occupied: extern "C" fn(*mut u8, i64) -> i32 = with_slotmap_slot_occupied
+    let import_with_slotmap_value_ptr_at: extern "C" fn(*mut u8, i64) -> *mut u8 = with_slotmap_value_ptr_at
+    let import_with_slotmap_free: extern "C" fn(*mut u8) -> Unit = with_slotmap_free
+    let import_with_slotmap_remove: extern "C" fn(*mut u8, u32, u32, *mut u8) -> i32 = with_slotmap_remove
+    let import_with_hasher_init: extern "C" fn(*mut u8) -> Unit = with_hasher_init
+    let import_with_hasher_write: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_hasher_write
+    let import_with_hasher_write_str: extern "C" fn(*mut u8, &str) -> Unit = with_hasher_write_str
+    let import_with_hasher_finish: extern "C" fn(*mut u8) -> i64 = with_hasher_finish
+    let import_with_hashmap_clear: extern "C" fn(*mut u8) -> Unit = with_hashmap_clear
+    let import_with_hashmap_take_at: extern "C" fn(*mut u8, i64, *mut u8, *mut u8) -> i32 = with_hashmap_take_at
+    let import_with_hashmap_retain: extern "C" fn(*mut u8) -> Unit = with_hashmap_retain
+    let import_with_hashmap_make_unique: extern "C" fn(*mut *mut u8) -> i64 = with_hashmap_make_unique
+    let import_with_fs_write_bytes: extern "C" fn(&str, *const u8, i64) -> i32 = with_fs_write_bytes
+    let import_with_fs_remove_file: extern "C" fn(&str) -> i32 = with_fs_remove_file
+    let import_with_libc_unlink: extern "C" fn(*const c_char) -> i32 = with_libc_unlink
+    let import_with_libc_strtold: extern "C" fn(*const c_char, *mut *mut c_char) -> f64 = with_libc_strtold
+    let import_with_libc_cpu_time_ns: extern "C" fn() -> i64 = with_libc_cpu_time_ns
+    let import_with_fs_symlink: extern "C" fn(&str, &str) -> i32 = with_fs_symlink
+    let import_with_fs_list_files_raw: extern "C" fn(&str, *mut u8) -> i32 = with_fs_list_files_raw
+    let import_with_fs_list_dir_raw: extern "C" fn(&str, *mut u8) -> i32 = with_fs_list_dir_raw
+    let import_with_vec_str_join: extern "C" fn(*mut u8, &str) -> str = with_vec_str_join
+    let import_with_time_now: extern "C" fn() -> i64 = with_time_now
+    let import_with_current_dir: extern "C" fn() -> str = with_current_dir
+    let import_with_fill_random: extern "C" fn(*mut u8, i64) -> Unit = with_fill_random
+    let import_with_sysinfo_arch: extern "C" fn() -> str = with_sysinfo_arch
+    let import_with_tls_load_windows_roots: extern "C" fn(*mut u8, i32, *mut i32, *mut i32, i32) -> i32 = with_tls_load_windows_roots
+    let import_with_tls_windows_complete_chain: extern "C" fn(*const u8, *const i32, *const i32, i32) -> i32 = with_tls_windows_complete_chain
+    let import_with_thread_scope_create: extern "C" fn() -> i64 = with_thread_scope_create
+    let import_with_thread_scope_track: extern "C" fn(i64, i64) -> i32 = with_thread_scope_track
+    let import_with_thread_scope_join: extern "C" fn(i64, i32, i64) -> i32 = with_thread_scope_join
+    let import_with_thread_scope_join_all: extern "C" fn(i64) -> Unit = with_thread_scope_join_all
+    let import_with_thread_scope_destroy: extern "C" fn(i64) -> Unit = with_thread_scope_destroy
+    let import_rt_getcwd: extern "C" fn(*mut u8, i64) -> i32 = rt_getcwd
+    let import_with_net_tcp_connect: extern "C" fn(&str, i32) -> i32 = with_net_tcp_connect
+    let import_with_net_tcp_connect_timeout: extern "C" fn(&str, i32, i32) -> i32 = with_net_tcp_connect_timeout
+    let import_with_net_set_timeout: extern "C" fn(i32, i32) -> i32 = with_net_set_timeout
+    let import_with_net_tcp_accept: extern "C" fn(i32) -> i32 = with_net_tcp_accept
+    let import_with_net_sock_port: extern "C" fn(i32) -> i32 = with_net_sock_port
+    let import_with_net_recv_bytes_out: extern "C" fn(i32, i64, *mut u8) -> i64 = with_net_recv_bytes_out
+    let import_with_channel_create: extern "C" fn(i32, i32, *const fn(*mut u8) -> Unit) -> i64 = with_channel_create
+    let import_with_channel_send: extern "C" fn(i64, *const u8) -> Unit = with_channel_send
+    let import_with_channel_recv: extern "C" fn(i64, *mut u8) -> i32 = with_channel_recv
+    let import_with_channel_close: extern "C" fn(i64) -> Unit = with_channel_close
+    let import_with_channel_retain_sender: extern "C" fn(i64) -> Unit = with_channel_retain_sender
+    let import_with_channel_release_sender: extern "C" fn(i64) -> Unit = with_channel_release_sender
+    let import_with_channel_release_receiver: extern "C" fn(i64) -> Unit = with_channel_release_receiver
+    let import_with_runtime_has_fibers: extern "C" fn() -> i32 = with_runtime_has_fibers
+    let import_with_runtime_run_one_step: extern "C" fn() -> Unit = with_runtime_run_one_step
+    let import_with_fiber_select_mode: unsafe extern "C" fn(*const i32, i32, i32, *mut i32) -> Unit = with_fiber_select_mode
+    let import_with_fiber_detach: extern "C" fn(i32, *mut u8) -> i32 = with_fiber_detach
+    let import_with_fiber_detach_cancel: extern "C" fn(i32, *mut u8) -> i32 = with_fiber_detach_cancel
+    let import_with_fiber_in_fiber: extern "C" fn() -> i32 = with_fiber_in_fiber
+    let import_with_fiber_sleep_until: extern "C" fn(i64) -> i32 = with_fiber_sleep_until
+    let import_with_fiber_coro_new: extern "C" fn(*const u8, *mut u8) -> i64 = with_fiber_coro_new
+    let import_with_fiber_coro_resume: extern "C" fn(i64) -> Unit = with_fiber_coro_resume
+    let import_with_fiber_coro_suspend: extern "C" fn(i64) -> Unit = with_fiber_coro_suspend
+    let import_with_fiber_coro_finish: extern "C" fn(i64) -> Unit = with_fiber_coro_finish
+    let import_with_fiber_coro_free: extern "C" fn(i64) -> Unit = with_fiber_coro_free
+    let import_with_runtime_fiber_is_completed: extern "C" fn(i32) -> i32 = with_runtime_fiber_is_completed
+    let import_with_runtime_fiber_completion_sequence: extern "C" fn(i32) -> i64 = with_runtime_fiber_completion_sequence
+    let import_with_fiber_pool_reuses: extern "C" fn() -> i64 = with_fiber_pool_reuses
+    let import_with_fiber_pool_allocs: extern "C" fn() -> i64 = with_fiber_pool_allocs
+    let import_with_fiber_pool_free_count: extern "C" fn() -> i32 = with_fiber_pool_free_count
+    let import_with_fiber_run_on_ffi_stack: extern "C" fn(*const u8, *mut u8) -> Unit = with_fiber_run_on_ffi_stack
+    let import_with_exec_argv: extern "C" fn(&str) -> i32 = with_exec_argv
+    let import_with_exec_argv_capture: extern "C" fn(&str, &str, &str, i32) -> i32 = with_exec_argv_capture
+    let import_with_alloc_zeroed: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_zeroed
+    let import_with_alloc_origin: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_origin
+    let import_with_realloc: extern "C" fn(*mut u8, i64, i64) -> *mut u8 = with_realloc
+    let import_with_memcpy: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_memcpy
+    let import_with_memmove: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_memmove
+    let import_with_memset: extern "C" fn(*mut u8, i32, i64) -> *mut u8 = with_memset
+    let import_with_memcmp: extern "C" fn(*const u8, *const u8, i64) -> i32 = with_memcmp
+    let import_with_write: extern "C" fn(&str) -> Unit = with_write
+    let import_with_ewrite: extern "C" fn(&str) -> Unit = with_ewrite
+    let import_with_str_clone_ref: extern "C" fn(&str) -> str = with_str_clone_ref
+    let os_name: extern "C" fn() -> str = with_sysinfo_os
+    let import_with_str_free: extern "C" fn(*mut u8) -> Unit = with_str_free
+    let import_with_str_retain: extern "C" fn(*const u8) -> Unit = with_str_retain
+    let import_with_str_from_bytes: extern "C" fn(*const u8, i64) -> str = with_str_from_bytes
+    let import_with_str_own_view: extern "C" fn(&str) -> str = with_str_own_view
+    let import_with_str_index_of_ref: extern "C" fn(&str, &str) -> i64 = with_str_index_of_ref
+    let import_with_str_cmp_ref: extern "C" fn(&str, &str) -> i32 = with_str_cmp_ref
+    let import_with_str_starts_with_ref: extern "C" fn(&str, &str) -> i32 = with_str_starts_with_ref
+    let import_with_str_slice_ref: extern "C" fn(&str, i64, i64) -> str = with_str_slice_ref
+    let import_with_str_contains_ref: extern "C" fn(&str, &str) -> i32 = with_str_contains_ref
+    let import_with_str_to_upper_ref: extern "C" fn(&str) -> str = with_str_to_upper_ref
+    let import_with_str_to_lower_ref: extern "C" fn(&str) -> str = with_str_to_lower_ref
+    let import_with_vec_make_unique_bits: extern "C" fn(*mut u8, i64) -> i64 = with_vec_make_unique_bits
+    let import_with_vec_remove_es: extern "C" fn(*mut u8, i64, i64) -> Unit = with_vec_remove_es
+    let import_with_fs_read_bytes_out: extern "C" fn(&str, *mut u8) -> i32 = with_fs_read_bytes_out
+    let import_with_fs_remove_tree: extern "C" fn(&str) -> i32 = with_fs_remove_tree
+    let import_with_fs_mkdir_p: extern "C" fn(&str) -> i32 = with_fs_mkdir_p
+    let import_with_fs_file_exists: extern "C" fn(&str) -> i32 = with_fs_file_exists
+    let import_with_exit: extern "C" fn(i32) -> Never = with_exit
+    let import_with_fmt_buf_write_str_spec_ref: extern "C" fn(*mut u8, &str, i64, i32, i32) -> Unit = with_fmt_buf_write_str_spec_ref
+    let import_with_fmt_str_debug_ref: extern "C" fn(&str) -> str = with_fmt_str_debug_ref
+    let import_with_clock_nanos: extern "C" fn() -> i64 = with_clock_nanos
+    let import_with_nanosleep: extern "C" fn(i64) -> i32 = with_nanosleep
+    let import_with_getpid: extern "C" fn() -> i32 = with_getpid
+    let import_with_setenv_str: extern "C" fn(&str, &str) -> i32 = with_setenv_str
+    let import_with_exec_wait: extern "C" fn(i32, i32) -> i32 = with_exec_wait
+    let import_with_exec_try_wait: extern "C" fn(i32) -> i32 = with_exec_try_wait
+    let import_with_exec_child_maxrss: extern "C" fn() -> i64 = with_exec_child_maxrss
+    let import_with_exec_argv_capture_spawn: extern "C" fn(&str, &str, &str) -> i32 = with_exec_argv_capture_spawn
+    let import_with_exec_argv_capture_cwd: extern "C" fn(&str, &str, &str, i32, &str) -> i32 = with_exec_argv_capture_cwd
+    let import_with_net_tcp_listen: extern "C" fn(i32, i32) -> i32 = with_net_tcp_listen
+    let import_with_net_send_bytes: extern "C" fn(i32, *const u8, i64) -> i64 = with_net_send_bytes
+    let import_with_net_close: extern "C" fn(i32) -> i32 = with_net_close
+    let import_with_fiber_wait_cancelled: extern "C" fn() -> i32 = with_fiber_wait_cancelled
+    let import_with_fiber_live_fibers: extern "C" fn() -> i32 = with_fiber_live_fibers
+    let import_with_vec_is_unique: extern "C" fn(*mut u8, i64) -> i64 = with_vec_is_unique
+    let restore: extern "C" fn(i32, &str, i32) -> i64 = session_rt_resume_value
+    let display: extern "C" fn(&str, i32) -> Unit = session_rt_display
+    let result: extern "C" fn(i32, &str) -> Unit = session_rt_result
+    let storage: extern "C" fn(i64, i64, i64, i64) -> i64 = session_rt_alloc_slot_storage
+    let put_text: extern "C" fn(i64, &str) -> Unit = session_rt_store_text
+    let read_some: extern "C" fn(i32, *mut u8) -> i32 = session_orc_read_bytes
+    let read_rest: extern "C" fn(*mut u8) -> i32 = session_orc_read_all_bytes
+    let write_bytes: extern "C" fn(*const u8, i64) -> Unit = with_write_stdout_bytes
+    let flush: extern "C" fn() -> Unit = with_flush_stdout
+    let bindings = [
+        SessionRuntimeBinding { name: "with_read_bytes_stdin_out", addr: read_some as i64, ret: i, params: [i, p] },
+        SessionRuntimeBinding { name: "with_read_all_bytes_stdin_out", addr: read_rest as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_write_stdout_bytes", addr: write_bytes as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_flush_stdout", addr: flush as i64, ret: v, params: [] },
+        SessionRuntimeBinding { name: "__with_sess_slot_storage", addr: storage as i64, ret: n, params: [n, n, n, n] },
+        SessionRuntimeBinding { name: "__with_sess_store_text", addr: put_text as i64, ret: v, params: [n, p] },
+        SessionRuntimeBinding { name: "__with_sess_resume_value", addr: restore as i64, ret: n, params: [i, p, i] },
+        SessionRuntimeBinding { name: "with_notebook_display", addr: display as i64, ret: v, params: [p, i] },
+        SessionRuntimeBinding { name: "__with_sess_result", addr: result as i64, ret: v, params: [i, p] },
+        SessionRuntimeBinding { name: "__with_sess_admit_task", addr: admit as i64, ret: v, params: [] },
+        SessionRuntimeBinding { name: "with_alloc_zeroed", addr: import_with_alloc_zeroed as i64, ret: p, params: [n, n] },
+        SessionRuntimeBinding { name: "with_alloc_origin", addr: import_with_alloc_origin as i64, ret: p, params: [n, n] },
+        SessionRuntimeBinding { name: "with_realloc", addr: import_with_realloc as i64, ret: p, params: [p, n, n] },
+        SessionRuntimeBinding { name: "with_memcpy", addr: import_with_memcpy as i64, ret: p, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_memmove", addr: import_with_memmove as i64, ret: p, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_memset", addr: import_with_memset as i64, ret: p, params: [p, i, n] },
+        SessionRuntimeBinding { name: "with_memcmp", addr: import_with_memcmp as i64, ret: i, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_write", addr: import_with_write as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_ewrite", addr: import_with_ewrite as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_str_clone_ref", addr: import_with_str_clone_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_free", addr: import_with_str_free as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_str_retain", addr: import_with_str_retain as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_str_from_bytes", addr: import_with_str_from_bytes as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_str_own_view", addr: import_with_str_own_view as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_index_of_ref", addr: import_with_str_index_of_ref as i64, ret: n, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_cmp_ref", addr: import_with_str_cmp_ref as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_starts_with_ref", addr: import_with_str_starts_with_ref as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_slice_ref", addr: import_with_str_slice_ref as i64, ret: v, params: [p, p, n, n] },
+        SessionRuntimeBinding { name: "with_str_contains_ref", addr: import_with_str_contains_ref as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_to_upper_ref", addr: import_with_str_to_upper_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_to_lower_ref", addr: import_with_str_to_lower_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_vec_make_unique_bits", addr: import_with_vec_make_unique_bits as i64, ret: n, params: [p, n] },
+        SessionRuntimeBinding { name: "with_vec_remove_es", addr: import_with_vec_remove_es as i64, ret: v, params: [p, n, n] },
+        SessionRuntimeBinding { name: "with_fs_read_bytes_out", addr: import_with_fs_read_bytes_out as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_remove_tree", addr: import_with_fs_remove_tree as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_mkdir_p", addr: import_with_fs_mkdir_p as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_file_exists", addr: import_with_fs_file_exists as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_exit", addr: import_with_exit as i64, ret: v, params: [i] },
+        SessionRuntimeBinding { name: "with_fmt_buf_write_str_spec_ref", addr: import_with_fmt_buf_write_str_spec_ref as i64, ret: v, params: [p, p, n, i, i] },
+        SessionRuntimeBinding { name: "with_fmt_str_debug_ref", addr: import_with_fmt_str_debug_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_clock_nanos", addr: import_with_clock_nanos as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_nanosleep", addr: import_with_nanosleep as i64, ret: i, params: [n] },
+        SessionRuntimeBinding { name: "with_getpid", addr: import_with_getpid as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_setenv_str", addr: import_with_setenv_str as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_exec_wait", addr: import_with_exec_wait as i64, ret: i, params: [i, i] },
+        SessionRuntimeBinding { name: "with_exec_try_wait", addr: import_with_exec_try_wait as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_exec_child_maxrss", addr: import_with_exec_child_maxrss as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_exec_argv_capture_spawn", addr: import_with_exec_argv_capture_spawn as i64, ret: i, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_exec_argv_capture_cwd", addr: import_with_exec_argv_capture_cwd as i64, ret: i, params: [p, p, p, i, p] },
+        SessionRuntimeBinding { name: "with_net_tcp_listen", addr: import_with_net_tcp_listen as i64, ret: i, params: [i, i] },
+        SessionRuntimeBinding { name: "with_net_send_bytes", addr: import_with_net_send_bytes as i64, ret: n, params: [i, p, n] },
+        SessionRuntimeBinding { name: "with_net_close", addr: import_with_net_close as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_fiber_wait_cancelled", addr: import_with_fiber_wait_cancelled as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_live_fibers", addr: import_with_fiber_live_fibers as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_vec_is_unique", addr: import_with_vec_is_unique as i64, ret: n, params: [p, n] },
+        SessionRuntimeBinding { name: "with_alloc_aligned", addr: aligned as i64, ret: p, params: [n, n] },
+        SessionRuntimeBinding { name: "with_free_drop_origin", addr: release as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_cstr_lend", addr: lend as i64, ret: p, params: [p] },
+        SessionRuntimeBinding { name: "with_cstr_release", addr: unlend as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_hashmap_insert", addr: insert as i64, ret: v, params: [p, p, p, n] },
+        SessionRuntimeBinding { name: "with_hashmap_contains", addr: contains as i64, ret: i, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_getenv_bytes_out", addr: getenv as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_arg_count", addr: argc as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_arg_at", addr: arg_at as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_main_error_exit", addr: main_error as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_sysinfo_os", addr: os_name as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_arg_bytes_out", addr: arg as i64, ret: i, params: [n, p] },
+        SessionRuntimeBinding { name: "with_str_ends_with_ref", addr: ends as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_str_split_vec_ref", addr: split as i64, ret: v, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_fs_chmod", addr: chmod as i64, ret: i, params: [p, i] },
+        SessionRuntimeBinding { name: "with_fs_read_file_status", addr: import_with_fs_read_file_status as i64, ret: v, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_fs_read_file", addr: import_with_fs_read_file as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_is_dir", addr: import_with_fs_is_dir as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_file_stamp", addr: import_with_fs_file_stamp as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_file_mode", addr: import_with_fs_file_mode as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_readlink", addr: import_with_fs_readlink as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_list_files", addr: import_with_fs_list_files as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_list_dir", addr: import_with_fs_list_dir as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "__with_session_fiber_caught", addr: child_catch as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "__with_session_ffi_caught", addr: ffi_catch as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "__with_session_ffi_return", addr: ffi_return as i64, ret: v, params: [] },
+        SessionRuntimeBinding { name: "__with_engine_enter", addr: engine_enter as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "__with_engine_exit", addr: engine_exit as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_fmt_buf_write_f64_spec", addr: import_with_fmt_buf_write_f64_spec as i64, ret: v, params: [p, d, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_str_len", addr: import_with_str_len as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_i32_to_str", addr: import_with_i32_to_str as i64, ret: v, params: [p, i] },
+        SessionRuntimeBinding { name: "with_bool_to_str", addr: import_with_bool_to_str as i64, ret: v, params: [p, i] },
+        SessionRuntimeBinding { name: "with_getenv_str", addr: import_with_getenv_str as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_arena_high_water", addr: import_with_arena_high_water as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_vec_shrink_to_fit_es", addr: import_with_vec_shrink_to_fit_es as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_vec_extend_bits_es", addr: import_with_vec_extend_bits_es as i64, ret: v, params: [p, p, n, n] },
+        SessionRuntimeBinding { name: "with_vec_extend_str", addr: import_with_vec_extend_str as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_vec_take_into_es", addr: import_with_vec_take_into_es as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_ptr_get_i32", addr: import_with_ptr_get_i32 as i64, ret: i, params: [p, n] },
+        SessionRuntimeBinding { name: "with_slotmap_contains", addr: import_with_slotmap_contains as i64, ret: i, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_libc_open", addr: import_with_libc_open as i64, ret: i, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_libc_read", addr: import_with_libc_read as i64, ret: n, params: [i, p, n] },
+        SessionRuntimeBinding { name: "with_libc_errno", addr: import_with_libc_errno as i64, ret: p, params: [] },
+        SessionRuntimeBinding { name: "with_libc_stderr", addr: import_with_libc_stderr as i64, ret: p, params: [] },
+        SessionRuntimeBinding { name: "with_libc_fseek", addr: import_with_libc_fseek as i64, ret: i, params: [p, n, i] },
+        SessionRuntimeBinding { name: "with_libc_ftell", addr: import_with_libc_ftell as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_libc_strtol", addr: import_with_libc_strtol as i64, ret: n, params: [p, p, i] },
+        SessionRuntimeBinding { name: "with_libc_strtoul", addr: import_with_libc_strtoul as i64, ret: n, params: [p, p, i] },
+        SessionRuntimeBinding { name: "with_wall_clock_nanos", addr: import_with_wall_clock_nanos as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_libc_write", addr: import_with_libc_write as i64, ret: n, params: [i, p, n] },
+        SessionRuntimeBinding { name: "with_libc_close", addr: import_with_libc_close as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_libc_lseek", addr: import_with_libc_lseek as i64, ret: n, params: [i, n, i] },
+        SessionRuntimeBinding { name: "with_libc_fcntl", addr: import_with_libc_fcntl as i64, ret: i, params: [i, i, i] },
+        SessionRuntimeBinding { name: "with_libc_strtof", addr: import_with_libc_strtof as i64, ret: f, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_rename_file", addr: import_with_fs_rename_file as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_create_dir", addr: import_with_fs_create_dir as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_remove_dir", addr: import_with_fs_remove_dir as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_copy_tree", addr: import_with_fs_copy_tree as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_lines_out_ref", addr: import_with_lines_out_ref as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_process_alive", addr: import_with_process_alive as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_sysinfo_hostname", addr: import_with_sysinfo_hostname as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_system_info", addr: import_with_system_info as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_net_udp_connect", addr: import_with_net_udp_connect as i64, ret: i, params: [p, i] },
+        SessionRuntimeBinding { name: "with_net_udp_bind", addr: import_with_net_udp_bind as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_exec_argv_capture_input", addr: import_with_exec_argv_capture_input as i64, ret: i, params: [p, p, p, i, p] },
+        SessionRuntimeBinding { name: "with_alloc_committed_bytes", addr: import_with_alloc_committed_bytes as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_thread_spawn", addr: import_with_thread_spawn as i64, ret: n, params: [p, p] },
+        SessionRuntimeBinding { name: "with_thread_join", addr: import_with_thread_join as i64, ret: i, params: [n] },
+        SessionRuntimeBinding { name: "with_println_i32", addr: import_with_println_i32 as i64, ret: v, params: [i] },
+        SessionRuntimeBinding { name: "with_println_bool", addr: import_with_println_bool as i64, ret: v, params: [i] },
+        SessionRuntimeBinding { name: "with_fmt_buf_write_i64_spec", addr: import_with_fmt_buf_write_i64_spec as i64, ret: v, params: [p, n, i, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_fmt_int_spec", addr: import_with_fmt_int_spec as i64, ret: v, params: [p, n, i, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_fmt_int128", addr: import_with_fmt_int128 as i64, ret: v, params: [p, n, n, i] },
+        SessionRuntimeBinding { name: "with_fmt_buf_write_int128_spec", addr: import_with_fmt_buf_write_int128_spec as i64, ret: v, params: [p, n, n, i, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_fmt_f64_spec", addr: import_with_fmt_f64_spec as i64, ret: v, params: [p, d, n, i, i, i] },
+        SessionRuntimeBinding { name: "with_str_byte_at_ref", addr: import_with_str_byte_at_ref as i64, ret: i, params: [p, n] },
+        SessionRuntimeBinding { name: "with_str_repeat_ref", addr: import_with_str_repeat_ref as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_str_from_cstr", addr: import_with_str_from_cstr as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_vec_new_with_capacity_out", addr: import_with_vec_new_with_capacity_out as i64, ret: v, params: [p, n, n] },
+        SessionRuntimeBinding { name: "with_arena_new", addr: import_with_arena_new as i64, ret: p, params: [i] },
+        SessionRuntimeBinding { name: "with_arena_alloc_aligned", addr: import_with_arena_alloc_aligned as i64, ret: p, params: [p, n, n] },
+        SessionRuntimeBinding { name: "with_arena_alloc_zeroed", addr: import_with_arena_alloc_zeroed as i64, ret: p, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_arena_mark", addr: import_with_arena_mark as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_arena_reset_to", addr: import_with_arena_reset_to as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_arena_reset_frame", addr: import_with_arena_reset_frame as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_arena_free", addr: import_with_arena_free as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_vec_new_in_arena", addr: import_with_vec_new_in_arena as i64, ret: v, params: [p, n, p, n] },
+        SessionRuntimeBinding { name: "with_vec_take_front_es", addr: import_with_vec_take_front_es as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_vec_restore_front_es", addr: import_with_vec_restore_front_es as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_vec_append_raw_bytes", addr: import_with_vec_append_raw_bytes as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_vec_clear", addr: import_with_vec_clear as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_os_error_text", addr: import_with_os_error_text as i64, ret: v, params: [p, i] },
+        SessionRuntimeBinding { name: "with_slotmap_new", addr: import_with_slotmap_new as i64, ret: p, params: [n] },
+        SessionRuntimeBinding { name: "with_slotmap_insert_out", addr: import_with_slotmap_insert_out as i64, ret: v, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_slotmap_get_ptr", addr: import_with_slotmap_get_ptr as i64, ret: p, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_slotmap_len", addr: import_with_slotmap_len as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_slotmap_capacity", addr: import_with_slotmap_capacity as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_slotmap_slot_occupied", addr: import_with_slotmap_slot_occupied as i64, ret: i, params: [p, n] },
+        SessionRuntimeBinding { name: "with_slotmap_value_ptr_at", addr: import_with_slotmap_value_ptr_at as i64, ret: p, params: [p, n] },
+        SessionRuntimeBinding { name: "with_slotmap_free", addr: import_with_slotmap_free as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_slotmap_remove", addr: import_with_slotmap_remove as i64, ret: i, params: [p, i, i, p] },
+        SessionRuntimeBinding { name: "with_hasher_init", addr: import_with_hasher_init as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_hasher_write", addr: import_with_hasher_write as i64, ret: v, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_hasher_write_str", addr: import_with_hasher_write_str as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_hasher_finish", addr: import_with_hasher_finish as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_hashmap_clear", addr: import_with_hashmap_clear as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_hashmap_take_at", addr: import_with_hashmap_take_at as i64, ret: i, params: [p, n, p, p] },
+        SessionRuntimeBinding { name: "with_hashmap_retain", addr: import_with_hashmap_retain as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_hashmap_make_unique", addr: import_with_hashmap_make_unique as i64, ret: n, params: [p] },
+        SessionRuntimeBinding { name: "with_fs_write_bytes", addr: import_with_fs_write_bytes as i64, ret: i, params: [p, p, n] },
+        SessionRuntimeBinding { name: "with_fs_remove_file", addr: import_with_fs_remove_file as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_libc_unlink", addr: import_with_libc_unlink as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_libc_strtold", addr: import_with_libc_strtold as i64, ret: d, params: [p, p] },
+        SessionRuntimeBinding { name: "with_libc_cpu_time_ns", addr: import_with_libc_cpu_time_ns as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_fs_symlink", addr: import_with_fs_symlink as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_list_files_raw", addr: import_with_fs_list_files_raw as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fs_list_dir_raw", addr: import_with_fs_list_dir_raw as i64, ret: i, params: [p, p] },
+        SessionRuntimeBinding { name: "with_vec_str_join", addr: import_with_vec_str_join as i64, ret: v, params: [p, p, p] },
+        SessionRuntimeBinding { name: "with_time_now", addr: import_with_time_now as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_current_dir", addr: import_with_current_dir as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_fill_random", addr: import_with_fill_random as i64, ret: v, params: [p, n] },
+        SessionRuntimeBinding { name: "with_sysinfo_arch", addr: import_with_sysinfo_arch as i64, ret: v, params: [p] },
+        SessionRuntimeBinding { name: "with_tls_load_windows_roots", addr: import_with_tls_load_windows_roots as i64, ret: i, params: [p, i, p, p, i] },
+        SessionRuntimeBinding { name: "with_tls_windows_complete_chain", addr: import_with_tls_windows_complete_chain as i64, ret: i, params: [p, p, p, i] },
+        SessionRuntimeBinding { name: "with_thread_scope_create", addr: import_with_thread_scope_create as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_thread_scope_track", addr: import_with_thread_scope_track as i64, ret: i, params: [n, n] },
+        SessionRuntimeBinding { name: "with_thread_scope_join", addr: import_with_thread_scope_join as i64, ret: i, params: [n, i, n] },
+        SessionRuntimeBinding { name: "with_thread_scope_join_all", addr: import_with_thread_scope_join_all as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_thread_scope_destroy", addr: import_with_thread_scope_destroy as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "rt_getcwd", addr: import_rt_getcwd as i64, ret: i, params: [p, n] },
+        SessionRuntimeBinding { name: "with_net_tcp_connect", addr: import_with_net_tcp_connect as i64, ret: i, params: [p, i] },
+        SessionRuntimeBinding { name: "with_net_tcp_connect_timeout", addr: import_with_net_tcp_connect_timeout as i64, ret: i, params: [p, i, i] },
+        SessionRuntimeBinding { name: "with_net_set_timeout", addr: import_with_net_set_timeout as i64, ret: i, params: [i, i] },
+        SessionRuntimeBinding { name: "with_net_tcp_accept", addr: import_with_net_tcp_accept as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_net_sock_port", addr: import_with_net_sock_port as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_net_recv_bytes_out", addr: import_with_net_recv_bytes_out as i64, ret: n, params: [i, n, p] },
+        SessionRuntimeBinding { name: "with_channel_create", addr: import_with_channel_create as i64, ret: n, params: [i, i, p] },
+        SessionRuntimeBinding { name: "with_channel_send", addr: import_with_channel_send as i64, ret: v, params: [n, p] },
+        SessionRuntimeBinding { name: "with_channel_recv", addr: import_with_channel_recv as i64, ret: i, params: [n, p] },
+        SessionRuntimeBinding { name: "with_channel_close", addr: import_with_channel_close as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_channel_retain_sender", addr: import_with_channel_retain_sender as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_channel_release_sender", addr: import_with_channel_release_sender as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_channel_release_receiver", addr: import_with_channel_release_receiver as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_runtime_has_fibers", addr: import_with_runtime_has_fibers as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_runtime_run_one_step", addr: import_with_runtime_run_one_step as i64, ret: v, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_select_mode", addr: import_with_fiber_select_mode as i64, ret: v, params: [p, i, i, p] },
+        SessionRuntimeBinding { name: "with_fiber_detach", addr: import_with_fiber_detach as i64, ret: i, params: [i, p] },
+        SessionRuntimeBinding { name: "with_fiber_detach_cancel", addr: import_with_fiber_detach_cancel as i64, ret: i, params: [i, p] },
+        SessionRuntimeBinding { name: "with_fiber_in_fiber", addr: import_with_fiber_in_fiber as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_sleep_until", addr: import_with_fiber_sleep_until as i64, ret: i, params: [n] },
+        SessionRuntimeBinding { name: "with_fiber_coro_new", addr: import_with_fiber_coro_new as i64, ret: n, params: [p, p] },
+        SessionRuntimeBinding { name: "with_fiber_coro_resume", addr: import_with_fiber_coro_resume as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_fiber_coro_suspend", addr: import_with_fiber_coro_suspend as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_fiber_coro_finish", addr: import_with_fiber_coro_finish as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_fiber_coro_free", addr: import_with_fiber_coro_free as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "with_runtime_fiber_is_completed", addr: import_with_runtime_fiber_is_completed as i64, ret: i, params: [i] },
+        SessionRuntimeBinding { name: "with_runtime_fiber_completion_sequence", addr: import_with_runtime_fiber_completion_sequence as i64, ret: n, params: [i] },
+        SessionRuntimeBinding { name: "with_fiber_pool_reuses", addr: import_with_fiber_pool_reuses as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_pool_allocs", addr: import_with_fiber_pool_allocs as i64, ret: n, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_pool_free_count", addr: import_with_fiber_pool_free_count as i64, ret: i, params: [] },
+        SessionRuntimeBinding { name: "with_fiber_run_on_ffi_stack", addr: import_with_fiber_run_on_ffi_stack as i64, ret: v, params: [p, p] },
+        SessionRuntimeBinding { name: "with_exec_argv", addr: import_with_exec_argv as i64, ret: i, params: [p] },
+        SessionRuntimeBinding { name: "with_exec_argv_capture", addr: import_with_exec_argv_capture as i64, ret: i, params: [p, p, p, i] },
+    ]
+    // Seed-bound until the pinned runtime includes the network extensions.
+    // An older runtime must leave this relocation unresolved, never bind null.
+    let loopback = wl_search_symbol("with_net_tcp_listen_loopback")
+    if loopback != 0:
+        bindings.push(SessionRuntimeBinding { name: "with_net_tcp_listen_loopback", addr: loopback as i64, ret: i, params: [i, i] })
+    let nonblocking = wl_search_symbol("with_net_set_nonblocking")
+    if nonblocking != 0:
+        bindings.push(SessionRuntimeBinding { name: "with_net_set_nonblocking", addr: nonblocking as i64, ret: i, params: [i, i] })
+    let poll = wl_search_symbol("with_net_poll")
+    if poll != 0:
+        bindings.push(SessionRuntimeBinding { name: "with_net_poll", addr: poll as i64, ret: i, params: [p, p, p, i, i] })
+    let classify = wl_search_symbol("with_net_classify_error")
+    if classify != 0:
+        bindings.push(SessionRuntimeBinding { name: "with_net_classify_error", addr: classify as i64, ret: i, params: [n] })
+    bindings
+
 fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
+    for binding in session_runtime_bindings(0, 0, 0, 0):
+        session = orc_session_register_approved_symbol(session, binding.name, binding.addr as u64)
+    let drain: extern "C" fn() -> Unit = with_runtime_run
+    session = orc_session_register_approved_symbol(session, "with_runtime_run", drain as u64)
+    // The compiler-rt archive marks its division helper hidden on ELF.
+    // Take the actual SDK address, independent of dynamic symbol visibility.
+    let div128: extern "C" fn(u128, u128) -> u128 = __udivti3
+    session = orc_session_register_approved_symbol(session, "__udivti3", div128 as u64)
     session_resolve_unwind_syms()
-    let panic_cb: extern "C" fn(i64, i64, i64, i64, i32) -> Unit = session_orc_panic_ref_cb
+    let panic_cb: extern "C" fn(&str, &str, i32) -> Unit = session_orc_panic_ref_cb
+    let std_panic_cb: extern "C" fn(&str, &str) -> Unit = session_orc_std_panic_cb
     let poll_cb: extern "C" fn() -> Unit = session_orc_checkpoint_poll_cb
     let end_cb: extern "C" fn(i64) -> Unit = session_orc_suspending_end_cb
     let reenter_cb: extern "C" fn() -> Unit = session_orc_suspending_reenter_cb
@@ -1359,6 +2572,9 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let pers_cb: extern "C" fn(i32, i32, u64, *mut u8, *mut u8) -> i32 = session_jit_personality_v0
     session = orc_session_register_approved_symbol(session, "with_panic_ref", panic_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_panic", panic_cb as u64)
+    let std_panic_sym = fn_abi_module_link_prefix("<embedded-std>/std/builtins.with") ++ "panic"
+    if std_panic_sym.len() > 5:
+        session = orc_session_register_approved_symbol(session, std_panic_sym, std_panic_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_session_checkpoint_poll", poll_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_session_suspending_end_eh", end_cb as u64)
     session = orc_session_register_approved_symbol(session, "with_session_suspending_reenter_eh", reenter_cb as u64)
@@ -1458,7 +2674,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_str_catnm: extern "C" fn(*const str, i64) -> str = with_str_concat_n_move_first
     let f_dbg_line: extern "C" fn(i32) -> Unit = session_rt_dbg_line_cb
     let f_str_rep: extern "C" fn(&str, &str, &str) -> str = with_str_replace_ref
-    let f_fib_spawn: extern "C" fn(*const u8, *mut u8, *mut u8, i32, i32) -> i32 = with_fiber_spawn
+    let f_fib_spawn: extern "C" fn(*const u8, *mut u8, *mut u8, i32, i32) -> i32 = session_spawn_task
     let f_fib_await: extern "C" fn(i32) -> Unit = with_fiber_await
     let f_fib_cawait: extern "C" fn(i32) -> Unit = with_fiber_cleanup_await
     let f_fib_cancel: extern "C" fn(i32) -> i32 = with_fiber_cancel
@@ -1469,6 +2685,25 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_fib_bfin: extern "C" fn() -> Unit = with_fiber_bootstrap_finish
     let f_rt_creq: extern "C" fn() -> i32 = with_runtime_current_cancel_requested
     let f_vec_ret: extern "C" fn(*mut u8, i64) -> Unit = with_vec_retain
+    let f_dbg_ent: extern "C" fn(i32, i32) -> Unit = session_rt_dbg_enter_cb
+    let f_dbg_lv: extern "C" fn() -> Unit = session_rt_dbg_leave_cb
+    let f_dbg_loc: extern "C" fn(&str, i32, i64) -> Unit = session_rt_dbg_local_i64_cb
+    let f_dbg_locs: extern "C" fn(&str, i32, &str) -> Unit = session_rt_dbg_local_str_cb
+    let f_i64_str: extern "C" fn(i64) -> str = with_i64_to_str
+    let f_hm_newk: extern "C" fn(i64, i64, i64, MapKeyHashFn, MapKeyEqFn) -> *mut u8 = with_hashmap_new_keyed
+    let f_hm_getp: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_hashmap_get_ptr
+    let f_hm_occ: extern "C" fn(*mut u8, i64) -> i32 = with_hashmap_slot_occupied
+    let f_hm_insne: extern "C" fn(*mut u8, *const u8, *const u8, i64) -> i64 = with_hashmap_insert_new_entry
+    let f_hm_cap: extern "C" fn(*mut u8) -> i64 = with_hashmap_capacity
+    let f_hm_kp: extern "C" fn(*mut u8, i64) -> *mut u8 = with_hashmap_key_ptr_at
+    let f_hm_vp: extern "C" fn(*mut u8, i64) -> *mut u8 = with_hashmap_value_ptr_at
+    let f_hm_free: extern "C" fn(*mut u8) -> Unit = with_hashmap_free
+    let f_hm_rel: extern "C" fn(*mut u8) -> i64 = with_hashmap_release_last
+    let f_hm_fe: extern "C" fn(*mut u8, *const u8, i64) -> i64 = with_hashmap_find_entry
+    let f_hm_fs: extern "C" fn(*mut u8, *const u8, i64) -> i64 = with_hashmap_find_slot
+    let f_hm_se: extern "C" fn(*mut u8, i64) -> i64 = with_hashmap_slot_entry
+    let f_hm_rs: extern "C" fn(*mut u8, i64) -> Unit = with_hashmap_remove_slot
+    let f_hm_len: extern "C" fn(*mut u8) -> i64 = with_hashmap_len
     session = orc_session_register_approved_symbol(session, "with_str_concat_n", f_str_catn as u64)
     session = orc_session_register_approved_symbol(session, "with_str_concat_n_move_first", f_str_catnm as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_line", f_dbg_line as u64)
@@ -1484,24 +2719,81 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_fiber_bootstrap_finish", f_fib_bfin as u64)
     session = orc_session_register_approved_symbol(session, "with_runtime_current_cancel_requested", f_rt_creq as u64)
     session = orc_session_register_approved_symbol(session, "with_vec_retain", f_vec_ret as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dbg_enter", f_dbg_ent as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dbg_leave", f_dbg_lv as u64)
+    session = orc_session_register_approved_symbol(session, "with_i64_to_str", f_i64_str as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_new_keyed", f_hm_newk as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_get_ptr", f_hm_getp as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_slot_occupied", f_hm_occ as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_insert_new_entry", f_hm_insne as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_capacity", f_hm_cap as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_key_ptr_at", f_hm_kp as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_value_ptr_at", f_hm_vp as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_free", f_hm_free as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_release_last", f_hm_rel as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_find_entry", f_hm_fe as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_find_slot", f_hm_fs as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_slot_entry", f_hm_se as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_remove_slot", f_hm_rs as u64)
+    session = orc_session_register_approved_symbol(session, "with_hashmap_len", f_hm_len as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_i64", f_dbg_loc as u64)
+    session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_str", f_dbg_locs as u64)
+    // These names can also be emitted implicitly by the compiler. No
+    // library selected for a source declaration may replace them.
+    let required = [
+        "memcpy", "memmove", "memset", "memcmp", "bzero",
+        "_setjmp", "_longjmp", "__isPlatformVersionAtLeast", "_availability_version_check",
+        "_simd_cos_d2", "_simd_cos_f4",
+        "with_str_concat", "with_str_clone", "with_vec_grow", "with_panic_bounds",
+    ]
+    let target = target_spec_resolved_name()
+    for s in &required:
+        if session.approved_names.contains(s): continue
+        let library = orc_engine_runtime_library(target, s)
+        let addr = if library.len() == 0: wl_search_symbol(s) else: orc_runtime_address(s, library)
+        if addr != 0: session = orc_session_register_approved_symbol(session, s, addr)
+    session.required_bindings = session.approved_names.len()
     let rt_syms = [
-        "with_alloc_zeroed", "with_alloc_origin", "with_realloc",
-        "with_memcpy", "with_memmove", "with_memset", "with_memcmp",
-        "with_write", "with_ewrite", "with_str_concat", "with_str_concat_ref", "with_str_concat_n", "with_str_clone",
-        "with_str_retain", "with_str_from_bytes", "with_str_from_vec_u8", "with_vec_append_bytes", "with_fs_read_bytes_out",
-        "with_i64_to_str", "with_vec_grow", "with_panic_bounds", "with_exit",
-        "with_fmt_buf_new", "with_fmt_buf_write_str_ref", "with_fmt_buf_write_i64", "with_fmt_buf_finish",
-        "with_fiber_spawn", "with_fiber_await", "with_fiber_cleanup_await", "with_fiber_yield",
-        "with_fiber_cancel", "with_fiber_is_cancelled", "with_fiber_set_cancelled_return",
-        "with_fiber_was_cancelled_return", "with_fiber_live_fibers", "with_fiber_bootstrap_finish",
+        "malloc", "calloc", "realloc", "free", "malloc_size", "memchr",
+        "getcwd", "getenv", "environ", "localeconv", "atoi", "strtol",
+        "strcmp", "strlen", "strchr", "strdup", "strndup", "strerror",
+        "printf", "snprintf", "fopen", "fdopen", "fileno", "fgets", "fwrite", "fclose",
+        "tmpfile", "rewind", "rename", "remove", "unlink", "dup", "close",
+        "opendir", "closedir", "dirfd", "readdir", "rewinddir", "telldir",
+        "cabs", "cabsf", "carg", "cargf", "cexp", "cexpf", "clog", "clogf",
+        "cpow", "cpowf", "csqrt", "csqrtf", "cbrt", "hypot", "jn",
+        "strtod", "tanh",
+        "write", "open", "dup2", "isatty", "getpid", "getpgrp", "vsnprintf",
+        "grantpt", "posix_openpt", "ptsname", "unlockpt",
     ]
     for s in &rt_syms:
-        let addr = wl_search_symbol(s)
+        if session.approved_names.contains(s): continue
+        let library = orc_engine_runtime_library(target, s)
+        let addr = if library.len() == 0: wl_search_symbol(s) else: orc_runtime_address(s, library)
         if addr != 0:
             session = orc_session_register_approved_symbol(session, s, addr)
     session
 
-fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str) -> (i64, str):
+// A cell has a void entry. A standalone program instead uses the compiler's
+// argc/argv wrapper and returns its exit status independently of a caught
+// exception. The worker keeps both addresses live until the session closes.
+fn session_emit_root_invoke(ctx: i64, m: i64, b: i64, cell_entry: &str, ok: i64, unwind: i64, argv_addr: i64, status_addr: i64):
+    if argv_addr == 0:
+        let ty = wl_function_type(wl_void_type(ctx), 0, 0, 0)
+        wl_build_invoke(b, ty, wl_add_function(m, cell_entry, ty), 0, 0, ok, unwind)
+        wl_position_at_end(b, ok)
+        return
+    let int_ty = wl_i32_type(ctx)
+    let ptr_ty = wl_ptr_type(ctx)
+    var params: [2]i64 = [int_ty, ptr_ty]
+    let ty = wl_function_type(int_ty, (&raw mut params) as i64, 2, 0)
+    let argv = wl_const_int_to_ptr(wl_const_int(wl_i64_type(ctx), argv_addr, 0), ptr_ty)
+    var args: [2]i64 = [wl_const_int(int_ty, 1, 0), argv]
+    let status = wl_build_invoke(b, ty, wl_add_function(m, cell_entry, ty), (&raw mut args) as i64, 2, ok, unwind)
+    wl_position_at_end(b, ok)
+    wl_build_store(b, status, wl_const_int_to_ptr(wl_const_int(wl_i64_type(ctx), status_addr, 0), ptr_ty))
+
+fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str, argv_addr: i64 = 0, status_addr: i64 = 0) -> (i64, str):
     let ctx = wl_context_create()
     let m = wl_module_create("d285_cell_root", ctx)
     let tm = wl_init_jit_target_machine(m, opt_level)
@@ -1511,8 +2803,6 @@ fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str) -> (i64, str):
     let void_ty = wl_void_type(ctx)
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
     let pers = wl_add_function(m, "with_session_personality_v0", pers_ty)
-    let entry_ty = wl_function_type(void_ty, 0, 0, 0)
-    let entry_decl = wl_add_function(m, cell_entry, entry_ty)
     var del_p: [2]i64 = [i64_ty, i64_ty]
     let del_ty = wl_function_type(void_ty, (&raw mut del_p) as i64, 2, 0)
     let del_decl = wl_add_function(m, "__with_session_delete_exn", del_ty)
@@ -1525,8 +2815,7 @@ fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str) -> (i64, str):
     let bb_ok = wl_append_bb(ctx, root_fn, "ok")
     let bb_catch = wl_append_bb(ctx, root_fn, "catch")
     wl_position_at_end(b, bb_entry)
-    wl_build_invoke(b, entry_ty, entry_decl, 0, 0, bb_ok, bb_catch)
-    wl_position_at_end(b, bb_ok)
+    session_emit_root_invoke(ctx, m, b, cell_entry, bb_ok, bb_catch, argv_addr, status_addr)
     wl_build_ret(b, wl_const_int(i32_ty, 0, 0))
     wl_position_at_end(b, bb_catch)
     var lp_f: [2]i64 = [i8p, i32_ty]
@@ -1579,7 +2868,7 @@ fn session_win_emit_thunk(ctx: i64, m: i64, tbl: i64, tbl_ty: i64, idx: i32, nam
 
 // D285 §4.2 step 3: Windows entryless-PE typed local thunks + non-executable
 // import table populated from the checked link plan + SEH __C_specific_handler root.
-fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) -> (i64, str):
+fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str, argv_addr: i64 = 0, status_addr: i64 = 0) -> (i64, str):
     let ctx = wl_context_create()
     let m = wl_module_create("d285_win_cell_root", ctx)
     let tm = wl_init_jit_target_machine(m, opt_level)
@@ -1588,7 +2877,8 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let i64_ty = wl_i64_type(ctx)
     let void_ty = wl_void_type(ctx)
     let tok_ty = wl_token_type(ctx)
-    let tbl_ty = wl_array_type(i64_ty, 70)
+    let bindings = session_runtime_bindings(i8p, i32_ty, i64_ty, void_ty, wl_f64_type(ctx), wl_f32_type(ctx))
+    let tbl_ty = wl_array_type(i64_ty, 90 + bindings.len())
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
@@ -1677,12 +2967,34 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 67, "with_fiber_bootstrap_finish", void_ty, [], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 68, "with_runtime_current_cancel_requested", i32_ty, [], false)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 69, "with_vec_retain", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 70, "__with_sess_dbg_enter", void_ty, [i32_ty, i32_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 71, "__with_sess_dbg_leave", void_ty, [], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 72, "with_i64_to_str", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 73, "with_hashmap_new_keyed", i8p, [i64_ty, i64_ty, i64_ty, i8p, i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 74, "with_hashmap_get_ptr", i8p, [i8p, i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 75, "with_hashmap_slot_occupied", i32_ty, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 76, "with_hashmap_insert_new_entry", i64_ty, [i8p, i8p, i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 77, "with_hashmap_capacity", i64_ty, [i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 78, "with_hashmap_key_ptr_at", i8p, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 79, "with_hashmap_value_ptr_at", i8p, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 80, "with_hashmap_free", void_ty, [i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 81, "with_hashmap_release_last", i64_ty, [i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 82, "with_hashmap_find_entry", i64_ty, [i8p, i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 83, "with_hashmap_find_slot", i64_ty, [i8p, i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 84, "with_hashmap_slot_entry", i64_ty, [i8p, i64_ty], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 85, "with_hashmap_remove_slot", void_ty, [i8p, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 86, "with_hashmap_len", i64_ty, [i8p], false)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 87, "__with_sess_dbg_local_i64", void_ty, [i8p, i32_ty, i64_ty], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 88, "__with_sess_dbg_local_str", void_ty, [i8p, i32_ty, i8p], true)
+    session_win_emit_thunk(ctx, m, tbl, tbl_ty, 89, "with_runtime_run", void_ty, [], true)
+    var next: i32 = 90
+    for binding in &bindings:
+        session_win_emit_thunk(ctx, m, tbl, tbl_ty, next, binding.name, binding.ret, binding.params, binding.ret == void_ty)
+        next += 1
 
     // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
     let pers = wl_add_function(m, "__C_specific_handler", pers_ty)
-    let entry_ty = wl_function_type(void_ty, 0, 0, 0)
-    let entry_decl = wl_add_function(m, cell_entry, entry_ty)
     var root_p: [1]i64 = [i64_ty]
     let root_ty = wl_function_type(i32_ty, (&raw mut root_p) as i64, 1, 0)
     let root_fn = wl_add_function(m, "__with_orc_cell_root", root_ty)
@@ -1694,8 +3006,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     let bb_cp = wl_append_bb(ctx, root_fn, "cpad")
     let bb_caught = wl_append_bb(ctx, root_fn, "caught")
     wl_position_at_end(b, bb_entry)
-    wl_build_invoke(b, entry_ty, entry_decl, 0, 0, bb_ok, bb_sw)
-    wl_position_at_end(b, bb_ok)
+    session_emit_root_invoke(ctx, m, b, cell_entry, bb_ok, bb_sw, argv_addr, status_addr)
     wl_build_ret(b, wl_const_int(i32_ty, 0, 0))
     wl_position_at_end(b, bb_sw)
     let csw = wl_build_catch_switch(b, wl_const_null(tok_ty), 0, 1)
@@ -1716,7 +3027,7 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str) 
     em
 
 fn session_win_populate_imports(set_addr: u64):
-    let panic_cb: extern "C" fn(i64, i64, i64, i64, i32) -> Unit = session_orc_panic_ref_cb
+    let panic_cb: extern "C" fn(&str, &str, i32) -> Unit = session_orc_panic_ref_cb
     let poll_cb: extern "C" fn() -> Unit = session_orc_checkpoint_poll_cb
     let end_cb: extern "C" fn(i64) -> Unit = session_orc_suspending_end_cb
     let reenter_cb: extern "C" fn() -> Unit = session_orc_suspending_reenter_cb
@@ -1774,7 +3085,7 @@ fn session_win_populate_imports(set_addr: u64):
     let f_str_eq: extern "C" fn(&str, &str) -> i32 = with_str_eq_ref
     let f_dbg_line: extern "C" fn(i32) -> Unit = session_rt_dbg_line_cb
     let f_str_rep: extern "C" fn(&str, &str, &str) -> str = with_str_replace_ref
-    let f_fib_spawn: extern "C" fn(*const u8, *mut u8, *mut u8, i32, i32) -> i32 = with_fiber_spawn
+    let f_fib_spawn: extern "C" fn(*const u8, *mut u8, *mut u8, i32, i32) -> i32 = session_spawn_task
     let f_fib_await: extern "C" fn(i32) -> Unit = with_fiber_await
     let f_fib_cawait: extern "C" fn(i32) -> Unit = with_fiber_cleanup_await
     let f_fib_cancel: extern "C" fn(i32) -> i32 = with_fiber_cancel
@@ -1785,7 +3096,27 @@ fn session_win_populate_imports(set_addr: u64):
     let f_fib_bfin: extern "C" fn() -> Unit = with_fiber_bootstrap_finish
     let f_rt_creq: extern "C" fn() -> i32 = with_runtime_current_cancel_requested
     let f_vec_ret: extern "C" fn(*mut u8, i64) -> Unit = with_vec_retain
-    let addrs: [70]i64 = [
+    let f_dbg_ent: extern "C" fn(i32, i32) -> Unit = session_rt_dbg_enter_cb
+    let f_dbg_lv: extern "C" fn() -> Unit = session_rt_dbg_leave_cb
+    let f_dbg_loc: extern "C" fn(&str, i32, i64) -> Unit = session_rt_dbg_local_i64_cb
+    let f_dbg_locs: extern "C" fn(&str, i32, &str) -> Unit = session_rt_dbg_local_str_cb
+    let f_i64_str: extern "C" fn(i64) -> str = with_i64_to_str
+    let f_hm_newk: extern "C" fn(i64, i64, i64, MapKeyHashFn, MapKeyEqFn) -> *mut u8 = with_hashmap_new_keyed
+    let f_hm_getp: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_hashmap_get_ptr
+    let f_hm_occ: extern "C" fn(*mut u8, i64) -> i32 = with_hashmap_slot_occupied
+    let f_hm_insne: extern "C" fn(*mut u8, *const u8, *const u8, i64) -> i64 = with_hashmap_insert_new_entry
+    let f_hm_cap: extern "C" fn(*mut u8) -> i64 = with_hashmap_capacity
+    let f_hm_kp: extern "C" fn(*mut u8, i64) -> *mut u8 = with_hashmap_key_ptr_at
+    let f_hm_vp: extern "C" fn(*mut u8, i64) -> *mut u8 = with_hashmap_value_ptr_at
+    let f_hm_free: extern "C" fn(*mut u8) -> Unit = with_hashmap_free
+    let f_hm_rel: extern "C" fn(*mut u8) -> i64 = with_hashmap_release_last
+    let f_hm_fe: extern "C" fn(*mut u8, *const u8, i64) -> i64 = with_hashmap_find_entry
+    let f_hm_fs: extern "C" fn(*mut u8, *const u8, i64) -> i64 = with_hashmap_find_slot
+    let f_hm_se: extern "C" fn(*mut u8, i64) -> i64 = with_hashmap_slot_entry
+    let f_hm_rs: extern "C" fn(*mut u8, i64) -> Unit = with_hashmap_remove_slot
+    let f_hm_len: extern "C" fn(*mut u8) -> i64 = with_hashmap_len
+    let drain: extern "C" fn() -> Unit = with_runtime_run
+    let addrs: [90]i64 = [
         panic_cb as i64, poll_cb as i64, end_cb as i64, reenter_cb as i64,
         trace_cb as i64, tierc_cb as i64, ctramp_cb as i64,
         f_alloc as i64, f_free as i64, f_vec_new as i64, f_vec_push as i64,
@@ -1806,15 +3137,24 @@ fn session_win_populate_imports(set_addr: u64):
         f_fib_spawn as i64, f_fib_await as i64, f_fib_cawait as i64, f_fib_cancel as i64,
         f_fib_iscanc as i64, f_fib_setcr as i64, f_fib_wascr as i64, f_fib_yield as i64,
         f_fib_bfin as i64, f_rt_creq as i64, f_vec_ret as i64,
+        f_dbg_ent as i64, f_dbg_lv as i64,
+        f_i64_str as i64, f_hm_newk as i64, f_hm_getp as i64, f_hm_occ as i64,
+        f_hm_insne as i64, f_hm_cap as i64, f_hm_kp as i64, f_hm_vp as i64,
+        f_hm_free as i64, f_hm_rel as i64, f_hm_fe as i64, f_hm_fs as i64,
+        f_hm_se as i64, f_hm_rs as i64, f_hm_len as i64, f_dbg_loc as i64, f_dbg_locs as i64,
+        drain as i64,
     ]
     unsafe:
         let setter: extern "C" fn(i32, i64) -> Unit = *(&set_addr as *const u64 as *const extern "C" fn(i32, i64) -> Unit)
         var i: i32 = 0
-        while i < 70:
+        while i < addrs.len():
             setter(i, addrs[i])
             i = i + 1
+        for binding in session_runtime_bindings(0, 0, 0, 0):
+            setter(i, binding.addr)
+            i += 1
 
-fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64) -> (OrcSession, i32, str):
+fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, audit_bundle: bool = false) -> (OrcSession, i32, str):
     let src_path = work_dir ++ "/" ++ name ++ ".with"
     let obj_path = work_dir ++ "/" ++ name ++ ".o"
     let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
@@ -1825,6 +3165,9 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
     let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
     let opt_flag = if opt_level >= 2: "-O2" else: "-O1"
     var packed = self_exe ++ "\0build\0" ++ src_path ++ "\0--emit-obj\0--bundle-corpus\0" ++ corpus_arg ++ "\0--emit-bundle-manifest\0" ++ mf_path ++ "\0" ++ opt_flag ++ "\0-o\0" ++ obj_path ++ "\0"
+    let wi = work_dir ++ "/" ++ name ++ ".wi"
+    let fp = work_dir ++ "/" ++ name ++ ".fp"
+    if audit_bundle: packed ++= "--emit-bundle-interface\0" ++ wi ++ "\0--bundle-fingerprint\0" ++ fp ++ "\0"
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
     runtime_setenv("WITH_SESSION_UNWIND", "1")
     let rc = runtime_exec_argv_capture(packed, out_log, err_log, 60000)
@@ -1845,6 +3188,27 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
     let obj_str = runtime_read_file(obj_path)
     if obj_str.len() == 0:
         return (session, -1, f"empty object for {name}")
+    let m = session_parse_proof_manifest(mf_text)
+    let target = target_spec_resolved_name()
+    let interface_sha = if audit_bundle: session_digest(runtime_read_file(wi)) else: ""
+    let fingerprint = if audit_bundle: session_digest(runtime_read_file(fp ++ ".tsv")) else: ""
+    if audit_bundle and (runtime_read_file(wi).len() == 0 or runtime_read_file(fp).trim() != fingerprint):
+        return (session, -1, name ++ ": interface or fingerprint missing")
+    let object_sha = session_digest(obj_str)
+    let admission = session_check_fresh_cell(m, target, compiler_abi_sha(), name ++ ".o", [], "main", mf_text, object_sha, interface_sha, fingerprint)
+    if admission.len() != 0: return (session, -1, name ++ ": " ++ admission)
+    if audit_bundle:
+        let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
+        for (entry, tier) in [("pure", SESSION_TIER_B), ("checked", SESSION_TIER_A), ("identity", SESSION_TIER_D)]:
+            let v = session_admit_bundle_entry(name, m, entry, convention, false, false)
+            if v.tier != tier or v.admitted != (tier != SESSION_TIER_D):
+                return (session, -1, f"{name}: {entry} expected tier {tier}, got {v.tier}: {v.reason}")
+        var explicit = false
+        for e in &m.entries:
+            if e.entry_hex == session_hex_encode_bytes("identity") and e.capability == "unproved": explicit = true
+        if not explicit: return (session, -1, "missing unproved generic")
+        let reject = session_check_fresh_cell(m, target, compiler_abi_sha(), name ++ ".o", ["identity"], "main", mf_text, object_sha, interface_sha, fingerprint)
+        if not reject.contains("identity"): return (session, -1, "unproved dispatch was not rejected")
 
     // Windows entryless-PE path (§4.2 step 3): link cell + typed local thunks + SEH root
     if session.provider == "win-pe":
@@ -1882,10 +3246,7 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
         g_active_session_ctx = ctx_addr
         g_session_root_cookie = root_cookie
         session_record_event(g_active_session_ctx, TT_EV_SUBMIT, wuid as i32)
-        var caught: i32 = 0
-        unsafe:
-            let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-            caught = fn_ptr(g_active_session_ctx)
+        let caught = session_invoke_root(root_addr)
         if caught != 0:
             session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
             unsafe:
@@ -1941,10 +3302,7 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
     g_active_session_ctx = ctx_addr
     g_session_root_cookie = root_cookie
     session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
-    var caught: i32 = 0
-    unsafe:
-        let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-        caught = fn_ptr(g_active_session_ctx)
+    let caught = session_invoke_root(root_addr)
     if caught != 0:
         session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
     g_active_session_ctx = prev_ctx
@@ -1959,6 +3317,8 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
 // Real compiled With cell proofs for A4-03..A4-12 at opt_level (-O1 / -O2)
 // on macOS/Linux (JITLink) and Windows (entryless PE with typed local thunks).
 fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, str):
+    let issue = session_unwind_capability()
+    if issue.len() > 0: return (false, issue)
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
     if created.1.len() > 0: return (false, "create: " ++ created.1)
@@ -2051,6 +3411,15 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         runtime_remove_tree(work_dir)
         orc_session_dispose(session)
         return (false, f"real A4-10 (-O{opt_level}) next cell mismatch: trace={g_orc_cell_trace} (want 219) caught={r4_next.1} err={r4_next.2}")
+
+    let mix = "extern fn __with_cell_trace(d: i64)\npub fn identity[T](n: T) -> T: n\npub fn pure(n: i64) -> i64: n\npub fn checked(n: i64) -> i64: 42 / n\nfn main:\n    unsafe { __with_cell_trace(checked(pure(1))) }\n"
+    g_orc_cell_trace = 0
+    let mixed = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_08", mix, opt_level, ctx_addr, cookie, true)
+    session = mixed.0
+    if mixed.2.len() > 0 or mixed.1 != 0 or g_orc_cell_trace != 42:
+        runtime_remove_tree(work_dir)
+        return (false, f"A4-08 (-O{opt_level}): mixed producer trace={g_orc_cell_trace} caught={mixed.1} {mixed.2}")
+    print(f"PASS A4-08 (-O{opt_level}): checked object, interface and dependency identities, cleanup and nounwind returned 42, generic unproved")
 
     // 7. Real A4-12 + A4-08 mixed bundle: pure leaf nounwind fn + non-contained C callback status handoff
     let src_a4_12 = "extern fn __with_cell_trace(d: i64)\nextern fn __with_c_trampoline(cb: i64) -> i32\nfn leaf_add(a: i64, b: i64) -> i64:\n    a + b\nfn cb_status() -> i32:\n    77\nfn main():\n    let s = leaf_add(3, 4)\n    let cb: extern \"C\" fn() -> i32 = cb_status\n    let rc = unsafe { __with_c_trampoline(cb as i64) }\n    if s == 7 and rc == 77:\n        unsafe { __with_cell_trace(5) }\n"
@@ -2147,32 +3516,6 @@ fn session_inventory_format(records: &List[SessionVerdictRecord]) -> str:
         out = out ++ r.case_id ++ "\t" ++ r.variant ++ "\t" ++ r.target ++ "\t" ++ r.opt_level ++ "\t" ++ r.signing_profile ++ "\t" ++ r.provider ++ "\t" ++ r.expected ++ "\t" ++ r.observed ++ "\t" ++ f"{r.failure_id}\t{r.native_raises}\t{r.pin_balance}\t" ++ r.pe_audit ++ "\t" ++ r.exit_reason ++ "\t" ++ next_s ++ "\n"
     out
 
-// ── GATE-A-5: In-process ORC behavior test runner for WITH_ORC_AGREEMENT=1 ──
-// Returns (ran_in_orc, rc, err). If the test imports external corpus symbols
-// not in the bare session allowlist, ran_in_orc=false so the caller falls back
-// to session-unwind AOT parity without silently skipping agreement.
-fn session_run_behavior_test_in_orc(self_exe: &str, src_path: &str) -> (bool, i32, str):
-    let src = runtime_read_file(src_path)
-    if src.len() == 0: return (false, -1, "empty test source")
-    let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
-    var session = created.0
-    if created.1.len() > 0: return (false, -1, created.1)
-    session = session_register_approved_rt_symbols(session)
-    let work_dir = runtime_temp_dir() ++ f"/d285_orc_agree_{runtime_getpid()}"
-    if runtime_mkdir_p(work_dir) != 0:
-        orc_session_dispose(session)
-        return (false, -1, "mkdir failed")
-    var exec_ctx = session_exec_context_new(99, 1, 1)
-    let r = session_compile_and_run_cell(session, self_exe, work_dir, "orc_test", src, 1, (&raw mut exec_ctx) as i64, exec_ctx.root_cookie)
-    session = r.0
-    runtime_remove_tree(work_dir)
-    orc_session_dispose(session)
-    if r.2.len() > 0:
-        if r.2.contains("Symbols not found") or r.2.contains("Failed to materialize"):
-            return (false, 0, r.2)
-        return (true, 1, r.2)
-    (true, if r.1 != 0: 134 else: 0, "")
-
 // ── Persistent Session Runtime Bridge (D286 / 017-jupyter.md) ────────────────
 // Single-writer process-wide tables owned by the active SessionEngine (SES-008).
 let SESS_MAX_SLOTS: i64 = 256
@@ -2187,26 +3530,33 @@ let SESS_SLOT_DROPPED: i32 = 3
 let SESS_SLOT_VIEW_ENDED: i32 = 4
 
 var g_sess_slot_addrs: [256]i64 = [0; 256]
+var g_sess_slot_bases: [256]i64 = [0; 256]
+var g_sess_slot_sizes: [256]i64 = [0; 256]
+var g_sess_slot_written: [256]i64 = [0; 256]
+var g_sess_slot_accessed: [256]i64 = [0; 256]
+var g_sess_dispatch_called: [256]i64 = [0; 256]
+var g_sess_slot_installed: [256]i64 = [0; 256]
+var g_sess_access_clock: i64 = 0
+var g_sess_slot_drops: [256]i64 = [0; 256]
 var g_sess_slot_states: [256]i32 = [0; 256]
 var g_sess_slot_lines: [256]i32 = [0; 256]
 var g_sess_dispatch_addrs: [256]u64 = [0; 256]
 var g_sess_dispatch_units: [256]i64 = [0; 256]
 var g_sess_dispatch_stale: [256]i32 = [0; 256]
 var g_sess_unit_active_pins: [512]i32 = [0; 512]
+var g_sess_pin_dispatch: [512]i64 = [0; 512]
+var g_sess_pin_unit: [512]i64 = [0; 512]
+var g_sess_pin_extent: i64 = 0
 var g_sess_c_sym_addrs: [128]u64 = [0; 128]
 var g_sess_stale_triggered: i32 = 0
 var g_sess_stale_dispatch_id: i64 = -1
 var g_sess_current_unit_id: i64 = 0
 
 fn session_rt_reset_tables():
+    g_sess_pin_extent = 0
     var i: i64 = 0
     while i < SESS_MAX_SLOTS:
-        if g_sess_slot_addrs[i] != 0:
-            unsafe:
-                with_free(g_sess_slot_addrs[i] as *mut c_void)
-            g_sess_slot_addrs[i] = 0
-        g_sess_slot_states[i] = SESS_SLOT_UNINIT
-        g_sess_slot_lines[i] = 0
+        session_rt_release_slot(i)
         i = i + 1
     i = 0
     while i < SESS_MAX_DISPATCH:
@@ -2225,23 +3575,74 @@ fn session_rt_reset_tables():
     g_sess_stale_triggered = 0
     g_sess_stale_dispatch_id = -1
 
-fn session_rt_alloc_slot_storage(slot_id: i64, byte_size: i64) -> i64:
-    if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return 0
-    let sz = if byte_size < 64: 64 else: byte_size
-    if g_sess_slot_addrs[slot_id] == 0:
+// A literal can refer to the defining object's read-only section.
+// Own its bytes in the frame and keep its drop entry in the runtime.
+fn session_rt_drop_text(address: i64):
+    with_str_free(address as *mut u8)
+
+fn session_rt_replace_text(address: i64, value: &str):
+    let text = with_str_clone_ref(value)
+    session_rt_drop_text(address)
+    unsafe:
+        *(address as *mut str) = text
+
+fn session_rt_store_text(id: i64, value: &str):
+    let release: extern "C" fn(i64) -> Unit = session_rt_drop_text
+    let address = session_rt_alloc_slot_storage(id, sizeof[str](), alignof[str](), release as i64)
+    if g_sess_slot_states[id] == SESS_SLOT_LIVE:
+        session_rt_replace_text(address, value)
+    else:
+        let text = with_str_clone_ref(value)
         unsafe:
-            let p = with_alloc(sz)
-            with_memset(p, 0, sz)
-            g_sess_slot_addrs[slot_id] = p as i64
-    g_sess_slot_addrs[slot_id]
+            *(address as *mut str) = text
+    session_rt_slot_set_state_cb(id, SESS_SLOT_LIVE, 0)
+
+fn session_rt_release_slot(id: i64):
+    if id < 0 or id >= SESS_MAX_SLOTS: session_os_exit(134)
+    let destructor = g_sess_slot_drops[id]
+    if g_sess_slot_states[id] == SESS_SLOT_LIVE and destructor != 0:
+        g_sess_slot_states[id] = SESS_SLOT_DROPPED
+        let destroy: extern "C" fn(i64) -> Unit = unsafe { *(&destructor as *const i64 as *const extern "C" fn(i64) -> Unit) }
+        destroy(g_sess_slot_addrs[id])
+    if g_sess_slot_bases[id] != 0: with_free(g_sess_slot_bases[id] as *mut c_void)
+    g_sess_slot_bases[id] = 0
+    g_sess_slot_addrs[id] = 0
+    g_sess_slot_sizes[id] = 0
+    g_sess_slot_written[id] = 0
+    g_sess_slot_drops[id] = 0
+    g_sess_slot_states[id] = SESS_SLOT_UNINIT
+    g_sess_slot_lines[id] = 0
+
+// Size and alignment are target expressions in the generated setter.
+// The returned address may be interior. Only the allocation base is freed.
+fn session_rt_alloc_slot_storage(id: i64, size: i64, alignment: i64, destructor: i64) -> i64:
+    if id < 0 or id >= SESS_MAX_SLOTS or size < 0 or alignment <= 0: session_os_exit(134)
+    if (alignment & (alignment - 1)) != 0 or size > 9223372036854775807 - alignment: session_os_exit(134)
+    if g_sess_slot_addrs[id] == 0:
+        let base = with_alloc(size + alignment) as i64
+        if base == 0: session_os_exit(134)
+        g_sess_slot_bases[id] = base
+        g_sess_slot_sizes[id] = size
+        g_sess_slot_addrs[id] = (base + alignment - 1) & (0 - alignment)
+    if size != g_sess_slot_sizes[id] or g_sess_slot_addrs[id] % alignment != 0: session_os_exit(134)
+    g_sess_slot_drops[id] = destructor
+    g_sess_slot_addrs[id]
 
 fn session_rt_slot_addr_cb(slot_id: i64) -> i64:
     if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return 0
+    if g_sess_slot_states[slot_id] != SESS_SLOT_DROPPED and g_sess_slot_accessed[slot_id] == 0:
+        g_sess_access_clock += 1
+        g_sess_slot_accessed[slot_id] = g_sess_access_clock
     g_sess_slot_addrs[slot_id]
 
 fn session_rt_slot_set_state_cb(slot_id: i64, state: i32, line: i32):
     if slot_id < 0 or slot_id >= SESS_MAX_SLOTS: return
     g_sess_slot_states[slot_id] = state
+    if state == SESS_SLOT_LIVE:
+        g_sess_slot_written[slot_id] = g_sess_current_unit_id
+        g_sess_access_clock += 1
+        g_sess_slot_installed[slot_id] = g_sess_access_clock
+    if state == SESS_SLOT_MOVED: g_sess_slot_lines[slot_id] = g_sess_dbg_caller_line
     if line > 0:
         g_sess_slot_lines[slot_id] = line
 
@@ -2250,22 +3651,52 @@ fn session_rt_slot_get_state_cb(slot_id: i64) -> i32:
     g_sess_slot_states[slot_id]
 
 fn session_rt_dispatch_load_cb(dispatch_id: i64) -> u64:
-    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: return 0
-    if g_sess_dispatch_stale[dispatch_id] != 0:
+    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH or
+        g_sess_dispatch_stale[dispatch_id] != 0 or g_sess_dispatch_addrs[dispatch_id] == 0:
         session_rt_stale_trap_cb(dispatch_id)
         return 0
     g_sess_dispatch_addrs[dispatch_id]
 
-fn session_rt_unit_pin_enter_cb(dispatch_id: i64) -> i64:
-    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: return 0
-    let uid = g_sess_dispatch_units[dispatch_id]
-    if uid >= 0 and uid < SESS_MAX_UNITS:
-        g_sess_unit_active_pins[uid] = g_sess_unit_active_pins[uid] + 1
-    uid
+// A unit ID is monotonic within an engine, never an array index.
+// A frame retains the version it entered even after dispatch changes.
+fn session_rt_frame_active(dispatch_id: i64, uid: i64) -> bool:
+    session_rt_frame_count(dispatch_id, uid) > 0 or session_rt_frame_count(-dispatch_id, uid) > 0
 
-fn session_rt_unit_pin_exit_cb(unit_id: i64):
-    if unit_id >= 0 and unit_id < SESS_MAX_UNITS and g_sess_unit_active_pins[unit_id] > 0:
-        g_sess_unit_active_pins[unit_id] = g_sess_unit_active_pins[unit_id] - 1
+fn session_rt_frame_count(dispatch_id: i64, uid: i64) -> i32:
+    for i in 0..g_sess_pin_extent:
+        if g_sess_unit_active_pins[i] > 0 and g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid: return g_sess_unit_active_pins[i]
+    0
+
+// Dispatch ids start at one. A negative key is an owned Task guard.
+// It keeps the same version resident but can be drained by a slot drop.
+fn session_rt_unit_pin_enter_cb(key: i64) -> i64:
+    if key <= -SESS_MAX_DISPATCH or key >= SESS_MAX_DISPATCH: session_os_exit(134)
+    let dispatch_id = if key < 0: -key else: key
+    if g_sess_dispatch_called[dispatch_id] == 0:
+        g_sess_access_clock += 1
+        g_sess_dispatch_called[dispatch_id] = g_sess_access_clock
+    let uid = g_sess_dispatch_units[dispatch_id]
+    var free = g_sess_pin_extent
+    for i in 0..g_sess_pin_extent:
+        if g_sess_unit_active_pins[i] == 0:
+            if free == g_sess_pin_extent: free = i
+        else if g_sess_pin_dispatch[i] == key and g_sess_pin_unit[i] == uid:
+            g_sess_unit_active_pins[i] += 1
+            return i
+    if free >= SESS_MAX_UNITS:
+        with_eprint("ResourceLimit: session frame pin table exhausted")
+        if g_active_session_ctx != 0: session_jit_raise_panic(g_active_session_ctx)
+        session_os_exit(134)
+    if free == g_sess_pin_extent: g_sess_pin_extent += 1
+    g_sess_pin_dispatch[free] = key
+    g_sess_pin_unit[free] = uid
+    g_sess_unit_active_pins[free] = 1
+    free
+
+fn session_rt_unit_pin_exit_cb(token: i64):
+    if token < 0 or token >= SESS_MAX_UNITS or g_sess_unit_active_pins[token] <= 0: session_os_exit(134)
+    g_sess_unit_active_pins[token] -= 1
+    while g_sess_pin_extent > 0 and g_sess_unit_active_pins[g_sess_pin_extent - 1] == 0: g_sess_pin_extent -= 1
 
 fn session_rt_stale_trap_cb(dispatch_id: i64):
     g_sess_stale_triggered = 1
@@ -2283,12 +3714,11 @@ fn session_rt_dispatch_bind_cb(dispatch_id: i64, addr: u64):
     g_sess_dispatch_units[dispatch_id] = g_sess_current_unit_id
     g_sess_dispatch_stale[dispatch_id] = 0
 
-// Compile a cell to an object file, verify D285 session-proof manifest,
-// materialize into OrcSession (plus any extra C archive/object paths),
-// resolve extra exported symbols, run the cell entry under D285 structured
-// session unwinding, and KEEP the cell OrcUnit live for subsequent cells!
+// Materialization and admission belong to SessionEngine. Successful
+// units stay live until the last dependent binding or frame is gone.
 type SessionMatResult {
     session: OrcSession,
+    native_may_escape: bool = false,
     ok: bool,
     caught: i32,
     cell_unit_id: i64,
@@ -2296,202 +3726,3 @@ type SessionMatResult {
     compile_error: bool,
     err: str,
 }
-
-fn session_compile_materialize_and_run_keep(mut session: OrcSession, self_exe: &str, work_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, extra_exports: &List[str], extra_obj_paths: &List[str], extra_c_exports: &List[str]) -> SessionMatResult:
-    let src_path = work_dir ++ "/" ++ name ++ ".with"
-    let obj_path = work_dir ++ "/" ++ name ++ ".o"
-    let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
-    let out_log = work_dir ++ "/" ++ name ++ ".out"
-    let err_log = work_dir ++ "/" ++ name ++ ".err"
-    if runtime_write_file(src_path, src) != 0:
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
-    let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
-    let opt_flag = if opt_level >= 2: "-O2" else: "-O1"
-    var packed = self_exe ++ "\0build\0" ++ src_path ++ "\0--emit-obj\0--bundle-corpus\0" ++ corpus_arg ++ "\0--emit-bundle-manifest\0" ++ mf_path ++ "\0" ++ opt_flag ++ "\0-o\0" ++ obj_path ++ "\0"
-    let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
-    runtime_setenv("WITH_SESSION_UNWIND", "1")
-    let rc = runtime_exec_argv_capture(packed, out_log, err_log, 60000)
-    runtime_setenv("WITH_SESSION_UNWIND", prev_su)
-    if rc != 0:
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
-    let mf_text = runtime_read_file(mf_path)
-    if not mf_text.contains("session-proof-version 1") or (not mf_text.contains("\tcleanup\t") and not mf_text.contains("\tnounwind\t")):
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"manifest for {name} missing session-proof rows" }
-    var main_sym = "__with_main"
-    let mf_lines = mf_text.split("\n")
-    for ml in &mf_lines:
-        if ml.starts_with("prefix "):
-            let rest = ml.slice(7, ml.len())
-            let sp = rest.find(" ")
-            if sp > 0:
-                main_sym = rest.slice(0, sp) ++ "main"
-    let obj_str = runtime_read_file(obj_path)
-    if obj_str.len() == 0:
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: f"empty object for {name}" }
-
-    // Build full list of exports to force-resolve
-    let cell_exports = List[str].new()
-    cell_exports.push(with_str_clone_ref(main_sym))
-    for ex in extra_exports:
-        cell_exports.push(with_str_clone_ref(ex))
-
-    if session.provider == "win-pe":
-        let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, main_sym)
-        if wroot_em.1.len() > 0 or wroot_em.0 == 0:
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win root emit: " ++ wroot_em.1 }
-        let root_obj_path = work_dir ++ "/" ++ name ++ "_root.o"
-        let rsz = wl_mem_buf_size(wroot_em.0)
-        let rptr = wl_mem_buf_start(wroot_em.0)
-        let wrc = runtime_write_file(root_obj_path, with_str_from_bytes(rptr as *const u8, rsz))
-        wl_mem_buf_dispose(wroot_em.0)
-        if wrc != 0:
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win write root obj failed" }
-        let win_objs = List[str].new()
-        win_objs.push(with_str_clone_ref(obj_path))
-        for eo in extra_obj_paths:
-            win_objs.push(with_str_clone_ref(eo))
-        win_objs.push(with_str_clone_ref(root_obj_path))
-        let win_exps = List[str].new()
-        win_exps.push("__with_orc_cell_root")
-        win_exps.push("__with_orc_set_import")
-        for ex in extra_exports:
-            win_exps.push(with_str_clone_ref(ex))
-        for cex in extra_c_exports:
-            win_exps.push(with_str_clone_ref(cex))
-        let beg = orc_candidate_begin(session, obj_str.len() + rsz)
-        session = beg.0
-        var cand0 = beg.1
-        if beg.2.len() > 0:
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win begin: " ++ beg.2 }
-        let mat = orc_win_pe_materialize_objects(session, cand0, win_objs, win_exps, "__with_orc_cell_root")
-        session = mat.0
-        var cand1 = mat.1
-        let wuid = mat.2
-        if mat.3.len() > 0:
-            let ab = orc_candidate_abort(session, cand1)
-            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"win pe {name}: " ++ mat.3 }
-        let pub_r = orc_candidate_publish(session, cand1)
-        session = pub_r.0
-        if pub_r.2.len() > 0:
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win publish: " ++ pub_r.2 }
-        let set_addr = orc_unit_lookup_export(session, wuid, "__with_orc_set_import")
-        let root_addr = orc_unit_lookup_export(session, wuid, "__with_orc_cell_root")
-        session_win_populate_imports(set_addr)
-        let resolved_addrs = List[u64].new()
-        for ex in extra_exports:
-            resolved_addrs.push(orc_unit_lookup_export(session, wuid, ex))
-        for cex in extra_c_exports:
-            resolved_addrs.push(orc_unit_lookup_export(session, wuid, cex))
-        let prev_ctx = g_active_session_ctx
-        let prev_cookie = g_session_root_cookie
-        g_active_session_ctx = ctx_addr
-        g_session_root_cookie = root_cookie
-        g_sess_stale_triggered = 0
-        session_record_event(g_active_session_ctx, TT_EV_SUBMIT, wuid as i32)
-        var caught: i32 = 0
-        unsafe:
-            let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-            caught = fn_ptr(g_active_session_ctx)
-        if caught != 0:
-            session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
-            unsafe:
-                let cptr = ctx_addr as *mut SessionExecContext
-                (*cptr).unwind_active = 0
-                (*cptr).native_eh_depth = 0
-        g_active_session_ctx = prev_ctx
-        g_session_root_cookie = prev_cookie
-        return SessionMatResult { session, ok: true, caught, cell_unit_id: wuid, export_addrs: resolved_addrs, compile_error: false, err: "" }
-
-    // Mach-O / ELF JITLink path
-    var obj_buf: i64 = 0
-    unsafe:
-        let raw_bytes = str_copy_bytes(obj_str)
-        obj_buf = wl_mem_buf_copy_from_bytes(raw_bytes as i64, obj_str.len(), name)
-        str_free_bytes(raw_bytes)
-    let root_em = session_build_cell_root_obj(opt_level, main_sym)
-    if root_em.1.len() > 0 or root_em.0 == 0:
-        wl_mem_buf_dispose(obj_buf)
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "root emit: " ++ root_em.1 }
-    var total_bytes = wl_mem_buf_size(obj_buf) + wl_mem_buf_size(root_em.0)
-    let extra_bufs = List[i64].new()
-    for eo in extra_obj_paths:
-        let eo_str = runtime_read_file(eo)
-        if eo_str.len() == 0:
-            wl_mem_buf_dispose(obj_buf)
-            wl_mem_buf_dispose(root_em.0)
-            for eb in &extra_bufs: wl_mem_buf_dispose(eb)
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "missing extra object: " ++ eo }
-        var eb: i64 = 0
-        unsafe:
-            let rb = str_copy_bytes(eo_str)
-            eb = wl_mem_buf_copy_from_bytes(rb as i64, eo_str.len(), eo)
-            str_free_bytes(rb)
-        total_bytes = total_bytes + wl_mem_buf_size(eb)
-        extra_bufs.push(eb)
-    let beg = orc_candidate_begin(session, total_bytes)
-    session = beg.0
-    var cand = beg.1
-    if beg.2.len() > 0:
-        wl_mem_buf_dispose(obj_buf)
-        wl_mem_buf_dispose(root_em.0)
-        for eb in &extra_bufs: wl_mem_buf_dispose(eb)
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "begin: " ++ beg.2 }
-    // Materialize extra C/archive object files first so cell object resolves them
-    var c_uid: i64 = 0
-    var ei: isize = 0
-    for eb in &extra_bufs:
-        let c_exps = if ei == 0: extra_c_exports else: []
-        let ae = orc_candidate_add_object_buf(session, cand, eb, c_exps)
-        session = ae.0
-        cand = ae.1
-        if ei == 0: c_uid = ae.2
-        if ae.3.len() > 0:
-            wl_mem_buf_dispose(obj_buf)
-            wl_mem_buf_dispose(root_em.0)
-            let ab = orc_candidate_abort(session, cand)
-            return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add c obj: " ++ ae.3 }
-        ei = ei + 1
-    let a1 = orc_candidate_add_object_buf(session, cand, obj_buf, cell_exports)
-    session = a1.0
-    cand = a1.1
-    let uid1 = a1.2
-    if a1.3.len() > 0:
-        wl_mem_buf_dispose(root_em.0)
-        let ab = orc_candidate_abort(session, cand)
-        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add {name}: " ++ a1.3 }
-    let a2 = orc_candidate_add_object_buf(session, cand, root_em.0, ["__with_orc_cell_root"])
-    session = a2.0
-    cand = a2.1
-    let uid2 = a2.2
-    if a2.3.len() > 0:
-        let ab = orc_candidate_abort(session, cand)
-        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"add root {name}: " ++ a2.3 }
-    let pub_r = orc_candidate_publish(session, cand)
-    session = pub_r.0
-    if pub_r.2.len() > 0:
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "publish: " ++ pub_r.2 }
-    let root_addr = orc_unit_lookup_export(session, uid2, "__with_orc_cell_root")
-    let resolved_addrs = List[u64].new()
-    for ex in extra_exports:
-        resolved_addrs.push(orc_unit_lookup_export(session, uid1, ex))
-    for cex in extra_c_exports:
-        resolved_addrs.push(orc_unit_lookup_export(session, c_uid, cex))
-    let prev_ctx = g_active_session_ctx
-    let prev_cookie = g_session_root_cookie
-    g_active_session_ctx = ctx_addr
-    g_session_root_cookie = root_cookie
-    g_sess_stale_triggered = 0
-    session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
-    var caught: i32 = 0
-    unsafe:
-        let fn_ptr: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-        caught = fn_ptr(g_active_session_ctx)
-    if caught != 0:
-        session_record_event(g_active_session_ctx, TT_EV_CATCH, caught)
-    g_active_session_ctx = prev_ctx
-    g_session_root_cookie = prev_cookie
-    // Retire the temporary root wrapper unit; KEEP uid1 alive for persistent functions/slots!
-    session = orc_unit_retire(session, uid2)
-    let rec = orc_reclaim_quiescent(session)
-    session = rec.0
-    SessionMatResult { session, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }

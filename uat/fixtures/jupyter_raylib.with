@@ -1,0 +1,16 @@
+%get c.raylib
+// %%
+use c_import("raylib.h")
+InitWindow(120, 80, "with jupyter raylib")
+if not IsWindowReady():
+    panic("raylib window not ready")
+let bg = Color { r: 14, g: 16, b: 26, a: 255 }
+let fg = Color { r: 240, g: 200, b: 80, a: 255 }
+BeginDrawing()
+ClearBackground(bg)
+DrawCircle(60, 40, 20.0 as f32, fg)
+EndDrawing()
+let w = GetScreenWidth()
+let h = GetScreenHeight()
+CloseWindow()
+print(f"raylib notebook ok: {w}x{h}")

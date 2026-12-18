@@ -1,0 +1,32 @@
+//! expect-stdout: ok
+// §15.9. An imported module can read its own record. Its importer
+// neither names the private type nor needs to import the codec.
+use std.fs
+use std.process
+use std.os.current_dir
+
+fn main:
+    let root = current_dir() ++ f"/out/test-native/json-module-{pid()}"
+    mkdir_p(root).unwrap()
+    let compiler = env("WITH_TEST_COMPILER")
+    let module = root ++ "/messages.with"
+    let entry = root ++ "/main.with"
+    let record = "use std.json\ntype Request { code: str, silent: Option[bool] }\n"
+    let body = "pub fn echo(text: &str) -> str:\n    let req = from_json[Request](text).unwrap()\n    to_json(req).unwrap()\n"
+    write_file(module, record ++ body).unwrap()
+    // A compiler layer has an imports-only root with no declarations.
+    let layer = root ++ "/layer.with"
+    write_file(layer, "use messages\n").unwrap()
+    let layer_status = run_to_files([compiler, "check", layer], layer ++ ".out", layer ++ ".err", 120000)
+    assert(layer_status.code == 0, read_file(layer ++ ".err").unwrap())
+    write_file(entry, "use messages\nfn main:\n    print(echo(\"{\\\"code\\\":\\\"ok\\\",\\\"silent\\\":false}\"))\n").unwrap()
+    for reverse in [false, true]:
+        let exe = root ++ "/read.exe"
+        let command = [compiler, "build", entry, "-O1", "-o", exe]
+        if reverse: command.push("--sema-body-order-reverse")
+        let built = run_to_files(command, exe ++ ".out", exe ++ ".err", 120000)
+        assert(built.code == 0, read_file(exe ++ ".err").unwrap())
+        let ran = run_to_files([exe], exe ++ ".out", exe ++ ".err", 120000)
+        assert(ran.code == 0, read_file(exe ++ ".err").unwrap())
+        assert(read_file(exe ++ ".out").unwrap().trim() == "{\"code\":\"ok\",\"silent\":false}")
+    print("ok")

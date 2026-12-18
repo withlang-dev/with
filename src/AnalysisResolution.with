@@ -555,7 +555,9 @@ fn resolution_audit_captures(mut report: AnalysisReport, sema: &Sema, mir_mod: &
             for k in 0..sema_count:
                 if k >= child.anonymous_capture_kinds.len(): break
                 checked = checked + 1
-                let verdict = mir_capture_verdict(child.anonymous_capture_kinds[k], sema.closure_capture_by_place(node, k))
+                let ty = child.local_type_ids[k + 1]
+                let copy_with_drop = sema.type_needs_drop_frozen(ty) != 0 and sema.is_copy_frozen(ty as TypeId) != 0
+                let verdict = mir_capture_verdict(child.anonymous_capture_kinds[k], sema.closure_capture_by_place(node, k), copy_with_drop)
                 if verdict.len() > 0:
                     report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: capture {k} `{sema.pool_resolve(sema.closure_capture_summary_sym(node, k))}`: {verdict}")
     checked

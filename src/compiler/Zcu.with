@@ -49,6 +49,22 @@ fn zcu_debug_pool_flow_enabled() -> bool:
         return false
     true
 
+// A session can lend its previous standalone Clang translation to a fresh
+// compilation. This is separate from the per-invocation duplicate guard:
+// a hit still needs to inject declarations into the new AST.
+type SessionHeader {
+    enabled: bool,
+    key: str,
+    translation: str,
+    dependencies: str,
+    warnings: str,
+    hits: i64,
+    loads: i64,
+}
+
+fn session_header_empty(enabled: bool) -> SessionHeader:
+    SessionHeader { enabled, key: "", translation: "", dependencies: "", warnings: "", hits: 0, loads: 0 }
+
 // Zig Compilation Unit (ZCU) state for the With compiler.
 //
 // This is the canonical per-compilation owner of interned semantic state,
@@ -80,6 +96,7 @@ type Zcu {
     c_import_omitted_symbols: HashMap[str, str],
     c_import_cache_keys: List[str],
     c_import_cache_values: List[str],
+    session_header: SessionHeader,
     source_dir: str,
     next_file_id: i32,
     current_source_path: str,
@@ -131,6 +148,8 @@ type Zcu {
     // D138: the non-corpus modules the last bundle object carries copies
     // of (Codegen.bundle_carried_paths), for the manifest's `carried` lines.
     last_bundle_carried_paths: List[str],
+    session_guarded_functions: List[str],
+    session_imported_data: List[str],
     project_config: ProjectConfig,
     trace_c_import_cache: bool,
     // Analysis commands preserve diagnostics but may continue past preliminary
@@ -148,6 +167,11 @@ type Zcu {
     // POSITIVE evidence — a pipeline that stops before sema must never map
     // to exit 0, whatever state produced the stop.
     frontend_sema_completed: i32,
+    record_local_uses: bool,
+    session_prior_end: i32,
+    session_storage_sites: List[i32],
+    session_take_sites: List[(i32, str)],
+    bind_session_places: bool,
     prelude_mode: i32,
     cli_diag_gen_starts: List[isize],
     cli_diag_gen_ends: List[isize],
@@ -187,6 +211,7 @@ fn Zcu.init -> Zcu:
         c_import_omitted_symbols: [:],
         c_import_cache_keys: zcu_new_list_str(),
         c_import_cache_values: zcu_new_list_str(),
+        session_header: session_header_empty(false),
         source_dir: ".",
         next_file_id: 1,
         current_source_path: "<unknown>",
@@ -221,12 +246,19 @@ fn Zcu.init -> Zcu:
         import_path_memo: [:],
         last_bundle_unlowered_globals: zcu_new_list_str(),
         last_bundle_carried_paths: zcu_new_list_str(),
+        session_guarded_functions: [],
+        session_imported_data: [],
         project_config: project_config_default(),
         trace_c_import_cache: false,
         analysis_partial_semantics: 0,
         allow_legacy_explicit_self: 0,
         allow_retired_regex_u: 0,
         frontend_sema_completed: 0,
+        record_local_uses: false,
+        session_prior_end: 0,
+        session_storage_sites: [],
+        session_take_sites: [],
+        bind_session_places: false,
         prelude_mode: PRELUDE_FULL(),
         cli_diag_gen_starts: [],
         cli_diag_gen_ends: [],
@@ -515,6 +547,11 @@ impl Zcu:
         source_dir
 
     fn configure_tracked_input_sema(sema: Sema) -> Sema:
+        sema.record_local_uses = record_local_uses
+        sema.session_prior_end = session_prior_end
+        sema.session_storage_sites = session_storage_sites
+        sema.session_take_sites = session_take_sites
+        sema.bind_session_places = bind_session_places
         sema.set_tracked_input_context(tracked_input_root(), tracked_input_paths)
         sema.bundle_corpus = with_str_clone_ref(bundle_corpus)
         sema.interface_eager = (interface_eager or (bundle_corpus.len() > 0 and not bundle_corpus_is_tree(bundle_corpus))) as i32

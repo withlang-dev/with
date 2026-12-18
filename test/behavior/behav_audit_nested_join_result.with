@@ -1,0 +1,31 @@
+//! expect-stdout: ok
+
+// D179. Each leaf yields a view. Both the inner and the outer join
+// produce the value copied in the chosen arm.
+use pre_d_build_runner
+
+fn main:
+    let dir = p7_prepare_case("audit_nested_join_result", "audit_nested_join_result")
+    let text = "type Usage { compiler: i64, heap: i64, runtime: i64 }\n" ++
+        "fn pick(compiler: bool, heap: bool) -> i64:\n" ++
+        "    let u = Usage { compiler: 10, heap: 20, runtime: 30 }\n" ++
+        "    let a = if compiler: u.compiler else if heap: u.heap else: u.runtime\n" ++
+        "    let b = match compiler:\n" ++
+        "        true => u.compiler\n" ++
+        "        false => match heap:\n" ++
+        "            true => u.heap\n" ++
+        "            false => u.runtime\n" ++
+        "    a + b\n\n" ++
+        "fn main:\n" ++
+        "    assert(pick(true, false) == 20)\n" ++
+        "    assert(pick(false, true) == 40)\n" ++
+        "    assert(pick(false, false) == 60)\n" ++
+        "    print(\"ok\")\n"
+    p7_write(dir, "src/pick.with", text)
+    let ran = p7_run(dir, "pick_run", "run\0src/pick.with\0")
+    p7_assert_success(ran, "both nested joins run")
+    assert(ran.stdout.trim() == "ok")
+    let audited = p7_run(dir, "pick_audit", "analyze\0src/pick.with\0audit:resolution\0")
+    p7_assert_success(audited, "inspect every nested join and leaf operand")
+    assert(audited.stdout.contains("violations=0"))
+    print("ok")

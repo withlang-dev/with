@@ -1,0 +1,68 @@
+//! expect-stdout: ok
+// ZMQ-001..003. Exercise the library implementation on real TCP sockets.
+use std.net
+use std.internal.zmtp
+
+fn subscriber(port: i32, limits: ZmtpLimits) -> ZmtpConn:
+    let fd = tcp_connect_timeout("127.0.0.1", port, 1000)
+    assert(fd >= 0 and set_nonblocking(fd, true) == 0)
+    var conn = ZmtpConn.new(fd, "SUB", [], limits)
+    assert(conn.send_multipart([[1, 42]]).len() > 0)
+    assert(conn.begin_handshake() == "")
+    conn
+
+fn ready_properties():
+    let case_variant: List[u8] = [5, 82, 69, 65, 68, 89, 11, 115, 79, 99, 107, 69, 116, 45, 84, 121, 112, 101, 0, 0, 0, 6, 68, 69, 65, 76, 69, 82]
+    let (ok, role, _, why) = zmtp_parse_ready(case_variant)
+    let encoded = zmtp_encode_ready("DEALER", [88, 0, 255])
+    let body = List[u8].new()
+    for i in 2..encoded.len(): body.push(encoded[i])
+    let (valid, kind, ident, reason) = zmtp_parse_ready(body)
+    assert(valid and kind == "DEALER" and zmtp_bytes_eq(ident, [88, 0, 255]), reason)
+    let duplicate = zmtp_copy_bytes(body)
+    for i in 6..body.len(): duplicate.push(body[i])
+    let repeated = zmtp_parse_ready(duplicate)
+    let unnamed = zmtp_copy_bytes(body)
+    for _ in 0..5: unnamed.push(0)
+    let empty_name = zmtp_parse_ready(unnamed)
+    let long_id = List[u8].new()
+    for i in 0..256: long_id.push(i as u8)
+    let packet = zmtp_encode_ready("REQ", long_id)
+    let message = List[u8].new()
+    for i in 9..packet.len(): message.push(packet[i])
+    let over = zmtp_parse_ready(message)
+    assert(ok and role == "DEALER" and not repeated.0 and not empty_name.0 and not over.0, f"mixed case={why} repeat={repeated.0} empty={empty_name.0} overlong={over.0}")
+
+fn main:
+    ready_properties()
+    let lim = ZmtpLimits { max_frame_bytes: 96, max_message_bytes: 96, max_frames: 2 }
+    var (router, err) = ZmtpRouter.bind(0, lim)
+    assert(err == "", err)
+    var invalid = subscriber(router.port, lim)
+    assert(router.accept_pending(500) == 0 and router.peers.len() == 0)
+    invalid.close()
+    router.close()
+    var (publisher, issue) = ZmtpXpub.bind(0, lim)
+    assert(issue == "", issue)
+    var sub = subscriber(publisher.port, lim)
+    publisher.poll_peers(500)
+    assert(publisher.peers.len() == 1 and sub.finish_handshake(500) == "")
+    let peer = publisher.peers[0].conn.fd
+    for state in [1u8, 1u8, 0u8, 0u8, 1u8]:
+        assert(sub.send_multipart([[state, 0, 99]]) == "")
+        assert(poll_sockets([peer], [NET_POLL_READ], 1000).0 == 1)
+        publisher.poll_peers(500)
+        assert(publisher.peers[0].subs.len() == state as isize)
+    publisher.publish([[0, 99, 42]])
+    let (got, frames, problem) = sub.recv_multipart(500)
+    assert(got and frames.len() == 1 and zmtp_bytes_eq(frames[0], [0, 99, 42]), problem)
+    let extra = List[u8].new()
+    extra.push(1)
+    for i in 0..95: extra.push(i as u8)
+    assert(sub.send_multipart([extra]) == "")
+    assert(poll_sockets([peer], [NET_POLL_READ], 1000).0 == 1)
+    publisher.poll_peers(500)
+    assert(publisher.peers[0].conn.closed and publisher.peers[0].subs.len() == 0)
+    sub.close()
+    publisher.close()
+    print("ok")

@@ -1,0 +1,19 @@
+# GATE-F-2, GATE-B-9 and GATE-D-3. A fetched libzmq frontend controls
+# the installed kernel through a real breakpoint and interrupt.
+scenario: Notebook source maps, interruption and independent task ownership
+requires: network
+platforms: linux-x86_64
+
+new directory
+run: with init .
+run: with get c.zeromq
+expect stderr contains: facade zeromq:
+run: with kernel install --prefix ./kprefix
+run: with kernel install --check --prefix ./kprefix
+expect stdout contains: valid With kernelspec
+write src/channels.with from jupyter_libzmq_channels.with
+write src/main.with from jupyter_debug_driver.with
+write session.with from jupyter_debug_cells.with
+run: with run
+expect exit: 0
+expect stdout contains: Verified a live source breakpoint, interrupted input and an independently owned task

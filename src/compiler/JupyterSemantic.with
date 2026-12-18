@@ -4,8 +4,12 @@
 // (DEC-11, GATE-D-1, GATE-D-2, GATE-D-6, GATE-D-7).
 
 use compiler.SessionEngine.*
+use compiler.ProjectConfig.project_config_read_manifest
+use compiler.SessionUnwind.{SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS}
 use compiler.JupyterZmtp.*
 use compiler.Runtime
+use std.collections
+use std.json.json_quote
 use Lexer
 use Parser
 use Token
@@ -40,11 +44,11 @@ type JupyterLimits {
 
 fn jupyter_default_limits() -> JupyterLimits:
     JupyterLimits {
-        compiler_bytes: 2147483648,
-        runtime_bytes: 2147483648,
+        compiler_bytes: SESSION_DEFAULT_COMPILER_BYTES,
+        runtime_bytes: SESSION_DEFAULT_RUNTIME_BYTES,
         jit_bytes: 536870912,
-        heap_bytes: 1073741824,
-        tasks: 1024,
+        heap_bytes: SESSION_DEFAULT_HEAP_BYTES,
+        tasks: SESSION_DEFAULT_TASKS,
         frame_bytes: 67108864,
         message_bytes: 134217728,
         frames: 256,
@@ -69,15 +73,10 @@ fn jupyter_limits_to_zmtp(lim: &JupyterLimits) -> JZmtpLimits:
     }
 
 fn jup_parse_nonneg_i64(s: &str) -> (bool, i64):
-    if s.len() == 0: return (false, 0)
-    var val: i64 = 0
-    var i: isize = 0
-    while i < s.len():
-        let b = s.byte_at(i)
-        if b < 48 or b > 57: return (false, 0)
-        val = val * 10 + (b - 48) as i64
-        i = i + 1
-    (true, val)
+    if s.len() == 0 or jup_digits(s, 0) != s.len(): return (false, 0)
+    let parsed: Option[i64] = s.parse()
+    if let Some(value) = parsed: return (true, value)
+    (false, 0)
 
 fn jupyter_parse_limits(specs: &List[str]) -> (bool, JupyterLimits, str):
     var lim = jupyter_default_limits()
@@ -123,6 +122,18 @@ fn jupyter_parse_limits(specs: &List[str]) -> (bool, JupyterLimits, str):
 fn jupyter_format_resource_limit(name: &str, current: i64, requested: i64, bound: i64) -> str:
     f"ResourceLimit({name}): current={current}, requested={requested}, bound={bound}"
 
+type JupHistoryInput {
+    hist_access_type: Option[str],
+    n: Option[i64],
+    output: Option[bool],
+    raw: Option[bool],
+    session: Option[i64],
+    start: Option[i64],
+    stop: Option[i64],
+    pattern: Option[str],
+    unique: Option[bool],
+}
+
 // ── Unicode code-point cursor conversion (JUP-011, GATE-D-1) ─────────────────
 
 fn jup_utf8_seq_len(lead: i32) -> isize:
@@ -153,7 +164,7 @@ fn jup_byte_to_cp(s: &str, byte_off: isize) -> isize:
         cur_cp = cur_cp + 1
     cur_cp
 
-// ── HTML escaping & bounded DSP-004 table presenter ──────────────────────────
+// ── HTML escaping for read-only previews ─────────────────────────────────────
 
 fn jup_html_escape(s: &str) -> str:
     var out = ""
@@ -171,39 +182,6 @@ fn jup_html_escape(s: &str) -> str:
         i = end
     out
 
-fn jup_present_table(columns: &List[str], rows: &List[List[str]]) -> (str, str):
-    let total = rows.len()
-    let shown = if total > 100: 100 else: total
-    var plain = ""
-    var ci: isize = 0
-    while ci < columns.len():
-        if ci > 0: plain = plain ++ " | "
-        plain = plain ++ columns[ci]
-        ci = ci + 1
-    plain = plain ++ "\n"
-    var html = "<table><thead><tr>"
-    for col in columns:
-        html = html ++ "<th>" ++ jup_html_escape(col) ++ "</th>"
-    html = html ++ "</tr></thead><tbody>"
-    var ri: isize = 0
-    while ri < shown:
-        let row = &rows[ri]
-        html = html ++ "<tr>"
-        var j: isize = 0
-        while j < row.len():
-            if j > 0: plain = plain ++ " | "
-            plain = plain ++ row[j]
-            html = html ++ "<td>" ++ jup_html_escape(row[j]) ++ "</td>"
-            j = j + 1
-        plain = plain ++ "\n"
-        html = html ++ "</tr>"
-        ri = ri + 1
-    html = html ++ "</tbody></table>"
-    if total > shown:
-        plain = plain ++ f"... ({total - shown} more rows; {total} total rows)\n"
-        html = html ++ f"<p><em>Showing first {shown} of {total} rows (truncated).</em></p>"
-    (plain, html)
-
 // ── SEM-002: Interactive command grammar & parser ────────────────────────────
 
 type JupCommand {
@@ -216,71 +194,6 @@ type JupCommand {
     event_id: i64,
     err: str,
 }
-
-fn jup_parse_quoted_words(s: &str) -> (bool, List[str], str):
-    let words = List[str].new()
-    var i: isize = 0
-    let n = s.len()
-    while i < n:
-        while i < n and (s.byte_at(i) == 32 or s.byte_at(i) == 9):
-            i = i + 1
-        if i >= n: break
-        var word = ""
-        while i < n:
-            let b = s.byte_at(i)
-            if b == 32 or b == 9: break
-            if b == 39:
-                // Single-quoted literal span (no backslash escapes inside)
-                i = i + 1
-                var closed = false
-                while i < n:
-                    let c = s.byte_at(i)
-                    if c == 39:
-                        closed = true
-                        i = i + 1
-                        break
-                    let step = jup_utf8_seq_len(c)
-                    let end = if i + step <= n: i + step else: n
-                    word = word ++ s.slice(i, end)
-                    i = end
-                if not closed: return (false, [], "unterminated single quote in command arguments")
-            else if b == 34:
-                // Double-quoted span (backslash quotes next char)
-                i = i + 1
-                var closed = false
-                while i < n:
-                    let c = s.byte_at(i)
-                    if c == 34:
-                        closed = true
-                        i = i + 1
-                        break
-                    if c == 92:
-                        i = i + 1
-                        if i >= n: return (false, [], "trailing backslash in double-quoted argument")
-                        let step = jup_utf8_seq_len(s.byte_at(i))
-                        let end = if i + step <= n: i + step else: n
-                        word = word ++ s.slice(i, end)
-                        i = end
-                    else:
-                        let step = jup_utf8_seq_len(c)
-                        let end = if i + step <= n: i + step else: n
-                        word = word ++ s.slice(i, end)
-                        i = end
-                if not closed: return (false, [], "unterminated double quote in command arguments")
-            else if b == 92:
-                i = i + 1
-                if i >= n: return (false, [], "trailing backslash in command arguments")
-                let step = jup_utf8_seq_len(s.byte_at(i))
-                let end = if i + step <= n: i + step else: n
-                word = word ++ s.slice(i, end)
-                i = end
-            else:
-                let step = jup_utf8_seq_len(b)
-                let end = if i + step <= n: i + step else: n
-                word = word ++ s.slice(i, end)
-                i = end
-        words.push(word)
-    (true, words, "")
 
 fn jupyter_parse_command(code: &str) -> JupCommand:
     let empty = JupCommand {
@@ -314,7 +227,8 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     let rest_trim = rest_raw.trim()
 
     // Zero-operand commands
-    if name == "%deps" or name == "%reset" or name == "%who" or name == "%help" or name == "%timeline" or name == "%live" or name == "%resume":
+    for (command, operand, _) in jup_command_catalog():
+        if name != command or operand.len() != 0: continue
         if rest_trim.len() > 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: " ++ name ++ " takes no arguments" }
         return JupCommand { is_command: true, ok: true, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "" }
@@ -323,7 +237,7 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     if name == "%get":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %get requires at least one package argument" }
-        let (wok, words, werr) = jup_parse_quoted_words(rest_trim)
+        let (wok, words, werr) = session_package_words(rest_trim)
         if not wok or words.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: " ++ werr }
         return JupCommand { is_command: true, ok: true, name, args: words, source_operand: rest_trim, has_event: false, event_id: 0, err: "" }
@@ -332,7 +246,7 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     if name == "%remove":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %remove requires exactly one package name" }
-        let (wok, words, werr) = jup_parse_quoted_words(rest_trim)
+        let (wok, words, werr) = session_package_words(rest_trim)
         if not wok:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: " ++ werr }
         if words.len() != 1:
@@ -343,15 +257,18 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     if name == "%time":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %time requires a With source operand" }
+        if rest_trim.starts_with("%"):
+            return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %time accepts With source, not another command" }
         return JupCommand { is_command: true, ok: true, name, args: [], source_operand: rest_raw, has_event: false, event_id: 0, err: "" }
 
-    // %type ws expression (single expression, no newlines/multiple statements)
+    // %type ws expression
     if name == "%type":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %type requires a single expression operand" }
-        if rest_trim.contains("\n") or rest_trim.contains(";"):
-            return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %type accepts exactly one expression" }
-        return JupCommand { is_command: true, ok: true, name, args: [], source_operand: rest_trim, has_event: false, event_id: 0, err: "" }
+        let (status, operand) = jup_source_syntax(rest_trim, true)
+        if status != "complete":
+            return JupCommand { is_command: true, ok: false, name, args: [], source_operand: rest_trim, has_event: false, event_id: 0, err: "usage error: %type accepts exactly one expression" }
+        return JupCommand { is_command: true, ok: true, name, args: [], source_operand: operand, has_event: false, event_id: 0, err: "" }
 
     // %back [ws event] | %forward [ws event]
     if name == "%back" or name == "%forward":
@@ -366,83 +283,83 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
 
     JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "unknown command '" ++ name ++ "'; run %help for available commands" }
 
+// SEM-003. Usage, zero-operand validation and completion share one table.
+fn jup_command_catalog() -> List[(str, str, str)]:
+    [
+        ("%get", "<args>", "Install packages using `with get` in the nearest project"),
+        ("%remove", "<package>", "Remove a project dependency"),
+        ("%deps", "", "List project dependencies"),
+        ("%who", "", "Show locals with type, state, generation and provenance"),
+        ("%type", "<expression>", "Check the type without evaluating the expression"),
+        ("%time", "<source>", "Execute once and report compilation and execution times"),
+        ("%reset", "", "Release session state and start a new session"),
+        ("%timeline", "", "List recorded execution events and branches"),
+        ("%back", "[event]", "Select the previous submission boundary or an earlier event"),
+        ("%forward", "[event]", "Select the next submission boundary or a later event"),
+        ("%live", "", "Select the current live stop"),
+        ("%resume", "", "Continue from the selected stop on a new branch"),
+        ("%help", "", "Show these commands"),
+    ]
+
 fn jupyter_help_text() -> str:
-    "With Jupyter Kernel Commands (SEM-002):\n" ++
-    "  %get <args>         Install or update packages via `with get` in nearest with.toml\n" ++
-    "  %remove <package>   Remove a dependency from nearest with.toml\n" ++
-    "  %deps               List dependencies in nearest with.toml\n" ++
-    "  %who                Show session locals with type, state, generation, and provenance\n" ++
-    "  %type <expr>        Inspect static type of an expression without evaluating it\n" ++
-    "  %time <source>      Compile and execute a submission once, reporting timing\n" ++
-    "  %reset              Reset session locals and bindings (OWN-006)\n" ++
-    "  %timeline           List recorded execution events and branches\n" ++
-    "  %back [event]       Select preceding recorded stop (or specific event)\n" ++
-    "  %forward [event]    Select following recorded stop (or specific event)\n" ++
-    "  %live               Select the current live stop\n" ++
-    "  %resume             Resume live execution from the selected stop on a new branch\n" ++
-    "  %help               Display this command reference"
-
-// ── RUN-004 / GATE-D-7: Nearest with.toml manifest discovery ─────────────────
-
-fn jup_parent_dir(path: &str) -> str:
-    var end = path.len()
-    while end > 1 and (path.byte_at(end - 1) == 47 or path.byte_at(end - 1) == 92):
-        end = end - 1
-    var i = end - 1
-    while i >= 0:
-        let b = path.byte_at(i)
-        if b == 47 or b == 92:
-            if i == 0: return "/"
-            return path.slice(0, i)
-        i = i - 1
-    ""
-
-fn jupyter_find_nearest_manifest(start_dir: &str) -> (bool, str):
-    if start_dir.len() == 0: return (false, "")
-    var cur = with_str_clone_ref(start_dir)
-    var depth: i32 = 0
-    while cur.len() > 0 and depth < 64:
-        let cand = cur ++ "/with.toml"
-        if runtime_file_exists(cand) != 0:
-            return (true, cur)
-        let parent = jup_parent_dir(cur)
-        if parent.len() == 0 or parent == cur: break
-        cur = parent
-        depth = depth + 1
-    (false, "")
+    var out = "With Jupyter kernel commands"
+    for (name, operand, description) in jup_command_catalog():
+        var usage = name ++ (if operand.len() > 0: " " ++ operand else: "")
+        while usage.len() < 22: usage ++= " "
+        out ++= "\n  " ++ usage ++ description
+    out
 
 // ── Read-only semantic queries (JUP-011, SEM-001, DSP-003, GATE-D-1) ─────────
 
-fn jupyter_is_complete(code: &str) -> (str, str):
-    let trimmed = code.trim()
-    if trimmed.len() == 0: return ("complete", "")
-    let cmd = jupyter_parse_command(code)
-    if cmd.is_command:
-        if cmd.ok: return ("complete", "")
-        if cmd.err.contains("unterminated"): return ("incomplete", "")
-        return ("invalid", "")
-
-    // Use the real With Lexer and Parser (JUP-011: never bracket-counting heuristics)
+// Use the parser's item ranges for both completeness and %type. An EOF
+// diagnostic can ask for another line. A bad token before EOF is an
+// error even when parser recovery later asks for a closing delimiter.
+fn jup_source_syntax(code: &str, expression: bool) -> (str, str):
     let intern = InternPool.init()
     let lexer = Lexer.init(code, 0)
     let tokens = lexer.tokenize()
+    var last = tokens.len()
+    while last > 0:
+        let kind = tokens.get_tag(last - 1)
+        if kind != TokenKind.TK_EOF and kind != TokenKind.TK_NEWLINE: break
+        last -= 1
+    let end = if last > 0: tokens.get_end(last - 1) else: 0
     var parser = Parser.init(tokens, code, 0, intern, DiagnosticList.init())
     parser.enable_statement_main_mode()
-    let _pool = parser.parse_module()
+    var items = List[ModuleItem].new()
+    let pool = parser.parse_module_items(items, true)
     let diags = parser.take_diags()
-    if not diags.has_errors():
-        return ("complete", "")
+    if diags.has_errors():
+        for d in &diags.items:
+            if d.severity != DiagSeverity.Error: continue
+            if d.primary.start == code.len32(): continue
+            if d.primary.end == code.len32() and d.message.starts_with("unterminated "): continue
+            // Missing indentation points to the introducer, not EOF.
+            // A following sibling at the wrong indent already decides it.
+            if d.primary.end == end and d.message.starts_with("expected an indented block after "): continue
+            return ("invalid", "")
+        return ("incomplete", "")
+    if not expression: return ("complete", "")
+    if items.len() != 1: return ("invalid", "")
+    let item = &items[0]
+    if not item.statement or item.terminated or not sess_result_candidate(pool, item.node): return ("invalid", "")
+    ("complete", code.slice(item.start, item.end))
 
-    // If parser reported errors at EOF / missing block body / unclosed delimiter -> incomplete
-    if trimmed.ends_with(":") or trimmed.ends_with("(") or trimmed.ends_with("[") or trimmed.ends_with("{") or trimmed.ends_with(","):
-        return ("incomplete", "    ")
-    var di: isize = 0
-    while di < diags.count():
-        let msg = diags.items[di].message
-        if msg.contains("EOF") or msg.contains("end of file") or msg.contains("unterminated") or msg.contains("expected indent") or msg.contains("expected body") or msg.contains("expected ')'") or msg.contains("expected ']'") or msg.contains("expected '}'"):
-            return ("incomplete", "    ")
-        di = di + 1
-    ("invalid", "")
+fn jupyter_is_complete(code: &str) -> (str, str):
+    if code.trim().len() == 0: return ("complete", "")
+    let cmd = jupyter_parse_command(code)
+    var status = ""
+    if not cmd.is_command:
+        status = jup_source_syntax(code, false).0
+    else if cmd.timed():
+        status = jup_source_syntax(cmd.source_operand, false).0
+    else if cmd.name == "%type" and not cmd.ok and cmd.source_operand.len() > 0:
+        status = jup_source_syntax(cmd.source_operand, true).0
+    else if cmd.ok: return ("complete", "")
+    else if cmd.err.contains("unterminated"): return ("incomplete", "")
+    else: return ("invalid", "")
+    let indent = if status == "incomplete": "    " else: ""
+    (status, indent)
 
 fn jup_is_word_byte(b: i32) -> bool:
     (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95 or b == 37
@@ -456,8 +373,7 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
     let matches = List[str].new()
 
     if prefix.starts_with("%"):
-        let cmds = ["%get", "%remove", "%deps", "%reset", "%who", "%help", "%time", "%type", "%timeline", "%back", "%forward", "%live", "%resume"]
-        for c in &cmds:
+        for (c, _, _) in jup_command_catalog():
             if c.starts_with(prefix):
                 matches.push(with_str_clone_ref(c))
         return (matches, jup_byte_to_cp(code, byte_start), jup_byte_to_cp(code, byte_end))
@@ -469,11 +385,13 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
 
     // Active session functions
     for f in &eng.functions:
-        if f.active and f.name.starts_with(prefix):
+        if f.active and f.source_name == f.name and f.name.starts_with(prefix):
             var dup = false
             for m in &matches:
                 if m == f.name: dup = true
             if not dup: matches.push(with_str_clone_ref(f.name))
+    for family in &eng.templates:
+        if family.name.starts_with(prefix) and not matches.contains(family.name): matches.push(family.name ++ "")
 
     // Active session types
     for t in &eng.types:
@@ -494,34 +412,148 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
 
     (matches, jup_byte_to_cp(code, byte_start), jup_byte_to_cp(code, byte_end))
 
+// Inspection is bounded separately from frame recording. A continuation
+// must retain all its data, even when only a prefix fits in the UI.
+fn jup_bound_preview(value: &str, budget: isize = 4096) -> str:
+    if value.len() <= budget: return with_str_clone_ref(value)
+    let mark = "... (truncated)"
+    var end = budget - mark.len()
+    if end <= 0: return mark
+    while end > 0 and (value.byte_at(end) & 192) == 128: end -= 1
+    value.slice(0, end) ++ mark
+
+fn jup_preview_text(value: &str) -> str:
+    jup_bound_preview(json_quote(jup_bound_preview(value)))
+
+fn jup_inspection_result(value: &str) -> (bool, str, str):
+    // Keep both representations complete. Shorten the raw source before
+    // escaping so the HTML cannot end in the middle of an entity.
+    let plain = jup_bound_preview(value)
+    let rendered = jup_html_escape(plain)
+    let budget: isize = 4096 - "<pre></pre>".len()
+    if rendered.len() <= budget: return (true, plain, "<pre>" ++ rendered ++ "</pre>")
+    let mark = "... (truncated)"
+    var end: isize = 0
+    var remaining = budget - mark.len()
+    while end < plain.len():
+        let lead = plain.byte_at(end)
+        let step = jup_utf8_seq_len(lead)
+        let width = if lead == 38 or lead == 39: 5 else if lead == 60 or lead == 62: 4 else if lead == 34: 6 else: step
+        if remaining < width: break
+        end += step
+        remaining -= width
+    (true, plain, "<pre>" ++ jup_html_escape(plain.slice(0, end)) ++ mark ++ "</pre>")
+
 fn jup_slot_state_label(slot: &SessionSlot) -> str:
     if slot.state == 0: return "uninitialized"
     if slot.state == 1: return "live"
     if slot.state == 2: return f"moved (submission #{slot.moved_submission_id}, line {slot.moved_line})"
     if slot.state == 3: return "dropped"
+    if slot.state == 4: return "view ended"
     "inaccessible"
 
+fn jup_scalar_preview(ty: &str, address: i64, size: i64) -> str:
+    if ty.starts_with("*"): return f"<opaque pointer {ty}>"
+    if address == 0: return "<inaccessible>"
+    if ty == "str" and size == sizeof[str]():
+        return unsafe { jup_preview_text(*(address as *const str)) }
+    if ty == "bool" and size == sizeof[bool]():
+        let value = unsafe { *(address as *const u8) }
+        return if value != 0: "true" else: "false"
+    if ty == "i8" and size == sizeof[i8]():
+        let value = unsafe { *(address as *const i8) }
+        return f"{value}"
+    if ty == "i16" and size == sizeof[i16]():
+        let value = unsafe { *(address as *const i16) }
+        return f"{value}"
+    if ty == "i32" and size == sizeof[i32]():
+        let value = unsafe { *(address as *const i32) }
+        return f"{value}"
+    if ty == "i64" and size == sizeof[i64]():
+        let value = unsafe { *(address as *const i64) }
+        return f"{value}"
+    if ty == "isize" and size == sizeof[isize]():
+        let value = unsafe { *(address as *const isize) }
+        return f"{value}"
+    if ty == "u8" and size == sizeof[u8]():
+        let value = unsafe { *(address as *const u8) }
+        return f"{value}"
+    if ty == "u16" and size == sizeof[u16]():
+        let value = unsafe { *(address as *const u16) }
+        return f"{value}"
+    if ty == "u32" and size == sizeof[u32]():
+        let value = unsafe { *(address as *const u32) }
+        return f"{value}"
+    if ty == "u64" and size == sizeof[u64]():
+        let value = unsafe { *(address as *const u64) }
+        return f"{value}"
+    if ty == "usize" and size == sizeof[usize]():
+        let value = unsafe { *(address as *const usize) }
+        return f"{value}"
+    if ty == "f32" and size == sizeof[f32]():
+        let value = unsafe { *(address as *const f32) }
+        return f"{value}"
+    if ty == "f64" and size == sizeof[f64]():
+        let value = unsafe { *(address as *const f64) }
+        return f"{value}"
+    f"<{ty} at {address}>"
+
+fn jup_variant_name(part: &SessionPreviewPart, address: i64) -> str:
+    let width = part.tag_size
+    if width <= 0 or width > part.size or address % width != 0: return "<inaccessible>"
+    let tag = if width == 1: unsafe { *(address as *const u8) as i64 }
+        else if width == 2: unsafe { *(address as *const u16) as i64 }
+        else if width == 4: unsafe { *(address as *const u32) as i64 }
+        else if width == 8: unsafe { *(address as *const i64) }
+        else: return "<inaccessible>"
+    for item in &part.variants:
+        let expected = if width == 1: item.tag & 255 else if width == 2: item.tag & 65535 else if width == 4: item.tag & 4294967295 else: item.tag
+        if expected == tag: return part.spelling ++ "." ++ item.name
+    "<unavailable variant>"
+
+fn jup_preview_part(parts: &List[SessionPreviewPart], index: isize, base: i64, available: i64) -> str:
+    let part = &parts[index]
+    if base == 0 or part.offset < 0 or part.offset > available or part.size < 0 or part.size > available - part.offset:
+        return "<inaccessible>"
+    let address = base + part.offset
+    let form = part.form
+    if form == SessionPreviewForm.Scalar:
+        return jup_scalar_preview(part.spelling, address, part.size)
+    if form == SessionPreviewForm.Tagged: return jup_variant_name(part, address)
+    let record = form == SessionPreviewForm.Record
+    let fields = List[str].new()
+    var bytes: isize = 0
+    for (i, child) in parts.enumerate():
+        if child.parent != index: continue
+        let value = jup_preview_part(parts, i, address, part.size)
+        let field = if record: child.name ++ ": " ++ value else: value
+        bytes += field.len()
+        fields.push(field)
+        if bytes >= 4096: break
+    if part.truncated: fields.push("... (truncated)")
+    if fields.len() == 0: return f"<{part.spelling} at {address}>"
+    let body = fields.join(", ")
+    if record: return jup_bound_preview(part.spelling ++ " { " ++ body ++ " }")
+    if form == SessionPreviewForm.Array: return jup_bound_preview("[" ++ body ++ "]")
+    jup_bound_preview("(" ++ body ++ ")")
+
 fn jup_read_slot_scalar_preview(slot: &SessionSlot) -> str:
-    // DSP-003: closed compiler-provided read-only formatter.
-    // Reads ONLY initialized copy scalars by compiler layout; NEVER calls user code.
     if slot.state != 1 or slot.storage_addr == 0:
         return "<" ++ jup_slot_state_label(slot) ++ ">"
-    let ty = slot.type_str.trim()
-    if ty == "i64" or ty == "isize":
-        let v = unsafe { *(slot.storage_addr as *const i64) }
-        return f"{v}"
-    if ty == "i32":
-        let v = unsafe { *(slot.storage_addr as *const i32) }
-        return f"{v}"
-    if ty == "bool":
-        let v = unsafe { *(slot.storage_addr as *const i64) }
-        return if v != 0: "true" else: "false"
-    if ty == "f64":
-        let v = unsafe { *(slot.storage_addr as *const f64) }
-        return f"{v}"
-    if ty.starts_with("*"):
-        return f"<opaque pointer {ty}>"
-    f"<{ty} at 0x{slot.storage_addr}>"
+    if slot.storage.len() == 1 and slot.storage[0].kind == SessionStorageKind.NumericList and slot.storage[0].element.len() > 0:
+        let part = &slot.storage[0]
+        let values = List[str].new()
+        let list = slot.storage_addr as *mut u8
+        let length = with_vec_len(list)
+        var index: i64 = 0
+        while index < length and index < 32:
+            let address = with_vec_get_ptr_es(list, index, part.stride) as i64
+            values.push(jup_scalar_preview(part.element, address, part.stride))
+            index += 1
+        if index < length: values.push("... (truncated)")
+        return jup_bound_preview("[" ++ values.join(", ") ++ "]")
+    if slot.preview.len() == 0: return "<inaccessible>"
+    jup_preview_part(slot.preview, 0, slot.storage_addr, slot.byte_size)
 
 fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail_level: i32) -> (bool, str, str):
     let byte_pos = jup_cp_to_byte(code, cursor_pos_cp)
@@ -543,118 +575,153 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
             var plain = f"{mut_kw} {slot.name}: {slot.type_str} = {preview}\nstate: {st_label}\ngeneration: {slot.generation}\norigin: submission #{slot.origin_submission_id}"
             if detail_level > 0:
                 plain = plain ++ f" (exec_count={slot.origin_exec_count}, line={slot.origin_line})"
-            if plain.len() > 4096:
-                plain = plain.slice(0, 4080) ++ "\n... (truncated)"
-            let html = "<pre>" ++ jup_html_escape(plain) ++ "</pre>"
-            return (true, plain, html)
+            return jup_inspection_result(plain)
 
     // 2. Check session functions
+    for family in &eng.templates:
+        if family.name == ident:
+            return jup_inspection_result(f"{family.header}\nsubmission: #{family.submission_id}")
     for f in &eng.functions:
-        if f.active and f.name == ident:
+        if f.active and f.source_name == f.name and f.name == ident:
             let stale_tag = if f.stale: " [stale]" else: ""
             let plain = f"fn {f.name}({f.params_sig}) -> {f.ret_type}{stale_tag}\nversion: {f.version}\nsubmission: #{f.submission_id}"
-            let html = "<pre>" ++ jup_html_escape(plain) ++ "</pre>"
-            return (true, plain, html)
+            return jup_inspection_result(plain)
 
     // 3. Check session types
     for t in &eng.types:
         if t.active and t.name == ident:
-            var src_preview = with_str_clone_ref(t.source)
-            if src_preview.len() > 3800:
-                src_preview = src_preview.slice(0, 3800) ++ "\n... (truncated)"
+            let src_preview = jup_bound_preview(t.source)
             let plain = f"{t.kind} {t.name} (v{t.version}, submission #{t.submission_id})\n{src_preview}"
-            let html = "<pre>" ++ jup_html_escape(plain) ++ "</pre>"
-            return (true, plain, html)
+            return jup_inspection_result(plain)
 
     (false, "", "")
 
-fn jupyter_history_json(eng: &SessionEngine, n: i64, include_output: bool) -> str:
-    let total = eng.submissions.len()
-    var start: isize = 0
-    if n > 0 and total > n as isize:
-        start = total - (n as isize)
-    var out = "{\"status\":\"ok\",\"history\":["
-    var first = true
-    var i = start
-    while i < total:
-        let sub = &eng.submissions[i]
-        if not first: out = out ++ ","
-        first = false
-        if include_output:
-            let o = if sub.ok: "null" else: jup_json_quote(sub.error_message)
-            out = out ++ f"[{eng.session_id},{sub.exec_count},[" ++ jup_json_quote(sub.source) ++ "," ++ o ++ "]]"
-        else:
-            out = out ++ f"[{eng.session_id},{sub.exec_count}," ++ jup_json_quote(sub.source) ++ "]"
-        i = i + 1
-    out ++ "]}"
+// The debugger tracks every submission, including non-storing evaluations.
+// Protocol history is a separate, bounded projection of execute requests.
+// It owns no code or source pins. With has no transformed input syntax,
+// so both values of 'raw' return the original submitted cell.
+type JupHistoryEntry { count: i64, source: str, result: str }
+type JupHistory { entries: List[JupHistoryEntry], bytes: i64 }
+
+fn jup_empty_history() -> JupHistory: JupHistory { entries: [], bytes: 0 }
+
+// Match a history glob one Unicode scalar at a time. Only a star can
+// consume variable amounts of input. Remember its last position instead
+// of recursively branching for each possible match.
+fn jup_history_matches(pattern: &str, text: &str) -> bool:
+    var p: isize = 0
+    var t: isize = 0
+    var star: isize = -1
+    var retry: isize = 0
+    while t < text.len():
+        if p < pattern.len() and pattern.byte_at(p) == 42:
+            p += 1
+            star = p
+            retry = t
+            continue
+        let width = jup_utf8_seq_len(text.byte_at(t))
+        if p < pattern.len():
+            let step = jup_utf8_seq_len(pattern.byte_at(p))
+            if pattern.byte_at(p) == 63 or (step == width and pattern.slice(p, p + step) == text.slice(t, t + width)):
+                p += step
+                t += width
+                continue
+        if star < 0: return false
+        retry += jup_utf8_seq_len(text.byte_at(retry))
+        t = retry
+        p = star
+    while p < pattern.len() and pattern.byte_at(p) == 42: p += 1
+    p == pattern.len()
+
+impl JupHistory:
+    mut fn append(count: i64, source: &str, result: &str, lim: &JupyterLimits):
+        let charge = source.len() + result.len()
+        while entries.len() > 0 and (entries.len() >= lim.history_entries or charge > lim.history_bytes - bytes):
+            let old = entries.remove(0)
+            bytes -= old.source.len() + old.result.len()
+        if charge > lim.history_bytes: return
+        entries.push(JupHistoryEntry { count, source: source.to_owned(), result: result.to_owned() })
+        bytes += charge
+
+    fn reply(session_id: i64, query: &JupHistoryInput) -> str:
+        let mode = query.hist_access_type ?? "tail"
+        let target = query.session ?? 0
+        let start = query.start ?? 1
+        let stop = query.stop ?? i64.max
+        let n = if mode == "range": i64.max else: query.n ?? 100
+        let output = query.output ?? false
+        let unique = query.unique ?? false
+        let pattern = query.pattern ?? ""
+        let seen = HashMap[str, bool].new()
+        let rows = List[str].new()
+        var i = entries.len()
+        while i > 0 and rows.len() < n:
+            i -= 1
+            let entry = &entries[i]
+            if mode == "range":
+                if target != 0 and target != session_id: break
+                if entry.count < start or entry.count >= stop: continue
+            if mode == "search":
+                if not jup_history_matches(pattern, entry.source): continue
+                if unique:
+                    if seen.contains(entry.source): continue
+                    seen.insert(entry.source, true)
+            let code = jup_json_quote(entry.source)
+            let result = if entry.result.len() == 0: "null" else: jup_json_quote(entry.result)
+            let value = if output: "[" ++ code ++ "," ++ result ++ "]" else: code
+            rows.push(f"[{session_id},{entry.count}," ++ value ++ "]")
+        let ordered = List[str].new()
+        while rows.len() > 0: ordered.push(rows.remove(rows.len() - 1))
+        "{\"status\":\"ok\",\"history\":[" ++ ordered.join(",") ++ "]}"
 
 // ── DSP-002: Last-expression classification ──────────────────────────────────
 
 fn jupyter_classify_last_expr(source: &str) -> (bool, str):
-    let lines = source.split("\n")
-    var idx = lines.len() - 1
-    while idx >= 0:
-        let t = lines[idx].trim()
-        if t.len() == 0 or t.starts_with("//"):
-            idx = idx - 1
-            continue
-        break
-    if idx < 0: return (false, "")
-    let last_line = lines[idx]
-    // Indented line belongs to a compound block (fn, if, while, for, impl, type), not a top-level expression
-    if last_line.len() > 0 and (last_line.byte_at(0) == 32 or last_line.byte_at(0) == 9):
-        return (false, "")
-    let t = last_line.trim()
-    if t.starts_with("let ") or t.starts_with("var ") or t.starts_with("fn ") or t.starts_with("pub ") or t.starts_with("type ") or t.starts_with("enum ") or t.starts_with("trait ") or t.starts_with("impl ") or t.starts_with("use ") or t.starts_with("const ") or t.starts_with("extern "):
-        return (false, "")
-    if t.starts_with("for ") or t.starts_with("while ") or t.starts_with("loop") or t.starts_with("return") or t.starts_with("break") or t.starts_with("continue") or t.starts_with("defer "):
-        return (false, "")
-    if t.starts_with("display(") or t.starts_with("print(") or t.starts_with("println(") or t.starts_with("assert("):
-        return (false, "")
-    if t.ends_with(":"): return (false, "")
-    // Check for top-level assignment '=' (excluding ==, !=, <=, >=, =>)
-    var i: isize = 0
-    var depth: i32 = 0
-    while i < t.len():
-        let b = t.byte_at(i)
-        if b == 40 or b == 91 or b == 123: depth = depth + 1
-        else if b == 41 or b == 93 or b == 125: depth = depth - 1
-        else if b == 61 and depth == 0:
-            let prev = if i > 0: t.byte_at(i - 1) else: 0
-            let next = if i + 1 < t.len(): t.byte_at(i + 1) else: 0
-            if prev != 61 and prev != 33 and prev != 60 and prev != 62 and next != 61 and next != 62:
-                return (false, "")
-        i = i + 1
-    (true, t)
+    let parsed = sess_parse_submission(source)
+    if not parsed.ok or not parsed.result_candidate: return (false, "")
+    // Syntax-only preview assumes the standard display unless shadowed.
+    // Execution always uses the checked return type.
+    if parsed.last_call == "display":
+        var shadowed = false
+        for f in &parsed.fns:
+            if f.name == parsed.last_call: shadowed = true
+        if not shadowed: return (false, "")
+    (true, with_str_clone_ref(parsed.stmts[parsed.stmts.len() - 1]))
 
 // ── Read-only static type inference for %type <expr> (GATE-D-7) ──────────────
 
 fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
-    let t = expr.trim()
-    if t.len() == 0: return (false, "", "empty expression")
-    // 1. Direct active local lookup
-    for slot in &eng.slots:
-        if slot.active and slot.name == t:
-            return (true, with_str_clone_ref(slot.type_str), "")
-    // 2. Direct function call `foo(...)` -> active function's return type (NO execution!)
-    let lp = t.find("(")
-    if lp > 0 and t.ends_with(")"):
-        let fname = t.slice(0, lp).trim()
-        for f in &eng.functions:
-            if f.active and f.name == fname:
-                return (true, with_str_clone_ref(f.ret_type), "")
-    // 3. Direct function reference `foo`
-    for f in &eng.functions:
-        if f.active and f.name == t:
-            return (true, f"fn({f.params_sig}) -> {f.ret_type}", "")
-    // 4. Literals and simple expressions
-    if t == "true" or t == "false": return (true, "bool", "")
-    if t.starts_with("\"") and t.ends_with("\""): return (true, "str", "")
-    let inferred = sess_infer_simple_expr_type(t)
-    if inferred.len() > 0: return (true, inferred, "")
-    (false, "", "cannot determine type of expression: " ++ t)
+    let (syntax, t) = jup_source_syntax(expr, true)
+    if syntax != "complete": return (false, "", "expected one expression")
+    // Use the binding checker on the same catalog as a real submission.
+    // The check produces no object and has no access to live slot storage.
+    var query = sess_parse_submission("let __with_query_type = (" ++ t ++ ")")
+    if not query.ok: return (false, "", query.parse_error)
+    if query.lets.len() != 1 or query.stmts.len() != 1 or query.fns.len() != 0 or query.types.len() != 0 or query.imports.len() != 0:
+        return (false, "", "expected one expression")
+    var diagnostic = sess_diagnostic("sema")
+    let (bindings, issue) = sess_resolve_bindings(eng, query, diagnostic)
+    if issue.len() != 0: return (false, "", issue)
+    if bindings.len() != 1: return (false, "", "expression has no settled type")
+    (true, bindings[0].spelling ++ "", "")
 
 // ── SEM-003: Command execution dispatcher ────────────────────────────────────
+
+impl JupCommand:
+    fn timed() -> bool:
+        is_command and ok and name == "%time"
+
+// A timed cell uses the frontend's ordinary submission and output paths.
+// Snapshot the attempt before evaluating user expressions can replace it.
+fn jupyter_submit_source(mut eng: SessionEngine, source: &str, store_history: bool, record: bool, timed: bool) -> (SessionEngine, SessionSubmitResult, str):
+    let t0 = if timed: rt_clock_ns() else: 0
+    let (next, res) = session_submit_cell(eng, source, store_history, record)
+    if not timed: return (next, res, "")
+    let t1 = rt_clock_ns()
+    let elapsed = if t1 >= t0: (t1 - t0) / 1000000 else: 0
+    let timing = &next.orc.attempt
+    let msg = f"compile: {timing.compile_ns / 1000000} ms, materialize: {timing.materialize_ns / 1000000} ms, exec: {timing.execute_ns / 1000000} ms, wall: {elapsed} ms\n"
+    (next, res, msg)
 
 fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEngine, bool, str, str, str):
     if not cmd.ok:
@@ -675,7 +742,11 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         return (eng, true, out, "", "")
 
     if cmd.name == "%reset":
-        eng = session_engine_reset(eng)
+        let reset = session_engine_reset(eng)
+        eng = reset.0
+        if reset.1.len() > 0:
+            let kind = if eng.state == SESSION_STATE_POISONED: SESS_ERR_POISONED else: SESS_ERR_OWNERSHIP
+            return (eng, false, "", kind, reset.1)
         return (eng, true, "session reset", "", "")
 
     if cmd.name == "%type":
@@ -684,51 +755,25 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
             return (eng, false, "", "TypeError", terr)
         return (eng, true, ty, "", "")
 
-    if cmd.name == "%time":
-        let t0 = rt_clock_ns()
-        let (eng2, res) = session_engine_submit(eng, cmd.source_operand, false)
-        let t1 = rt_clock_ns()
-        let elapsed = if t1 >= t0: (t1 - t0) / 1000000 else: 0
-        if not res.ok:
-            return (eng2, false, "", with_str_clone_ref(res.error_kind), with_str_clone_ref(res.error_message))
-        var msg = f"wall: {elapsed} ms"
-        if res.output.len() > 0:
-            msg = res.output ++ "\n" ++ msg
-        return (eng2, true, msg, "", "")
-
     if cmd.name == "%get" or cmd.name == "%remove" or cmd.name == "%deps":
-        let (has_m, mdir) = jupyter_find_nearest_manifest(eng.project_root)
-        if not has_m:
+        let root = session_project_root(eng.project_root)
+        if root.len() == 0:
             return (eng, false, "", "NoProjectError", "no with.toml found in project hierarchy; run `with init` before " ++ cmd.name)
+        let path = root ++ "/with.toml"
         if cmd.name == "%deps":
-            let content = runtime_read_file(mdir ++ "/with.toml")
-            return (eng, true, f"manifest: {mdir}/with.toml\n{content}", "", "")
-        if cmd.name == "%get":
-            var sub_eng = eng
-            let prev_root = with_str_clone_ref(sub_eng.project_root)
-            sub_eng.project_root = mdir
-            let (gok, gout) = session_engine_exec_percent_get(sub_eng, cmd.source_operand)
-            sub_eng.project_root = prev_root
-            if not gok:
-                return (sub_eng, false, "", "PackageError", gout)
-            return (sub_eng, true, f"manifest: {mdir}/with.toml\n{gout}", "", "")
-        // %remove <package>
-        let pkg = cmd.args[0]
-        let mpath = mdir ++ "/with.toml"
-        let content = runtime_read_file(mpath)
-        if not content.contains(pkg):
-            return (eng, false, "", "PackageError", f"package '{pkg}' not found in {mpath}")
-        return (eng, true, f"checked {mpath}: '{pkg}' marked for removal (pinned native code remains loaded)", "", "")
-
-    if cmd.name == "%timeline":
-        var out = f"submissions: {eng.submissions.len()}, revision: {eng.revision}\n"
-        for sub in &eng.submissions:
-            let st = if sub.ok: "ok" else: sub.error_kind
-            out = out ++ f"  #{sub.submission_id} (exec={sub.exec_count}): {st}\n"
-        return (eng, true, out, "", "")
-
-    if cmd.name == "%back" or cmd.name == "%forward" or cmd.name == "%live" or cmd.name == "%resume":
-        return (eng, true, cmd.name ++ ": no recorded checkpoints yet (enable debug recording for time-travel stops)", "", "")
+            let config = project_config_read_manifest(root, false)
+            if config.manifest_error.len() > 0: return (eng, false, "", "PackageError", config.manifest_error)
+            var report = f"manifest: {path}\npackage: {config.package_name}\n"
+            for (i, dep) in config.dep_names.enumerate():
+                report ++= dep ++ " = " ++ config.dep_constraints[i] ++ "\n"
+            for manual in &config.manual_c_dep_names: report ++= "c." ++ manual ++ " (manual)\n"
+            return (eng, true, report, "", "")
+        // Both commands use the ordinary package driver in the saved
+        // project. Removing a dependency cannot unpin published units.
+        let operation = if cmd.name == "%get": "get" else: "remove"
+        let (ok, message) = session_package_exec(eng, root, operation, cmd.args)
+        if not ok: return (eng, false, "", "PackageError", message)
+        return (eng, true, f"manifest: {path}\n{message}", "", "")
 
     (eng, false, "", "UsageError", "unhandled command: " ++ cmd.name)
 

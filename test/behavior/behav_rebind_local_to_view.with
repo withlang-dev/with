@@ -1,0 +1,16 @@
+//! expect-stdout: 42
+//! expect-stdout: 43
+
+// The last read of the local selects the view. Subsequent accesses
+// through the same name refer to that view (§29.8).
+type Row { values: List[i64] }
+
+fn main:
+    let rows = [Row { values: [11] }, Row { values: [42] }]
+    let row = 1
+    let row = rows[row].values
+    print(row[0])
+    var values = [1]
+    let next = 42
+    let next = (values = [next + 1])
+    print(next[0])

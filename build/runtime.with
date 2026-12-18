@@ -339,8 +339,8 @@ fn br_generate_embedded_runtime(ctx: &ActionCtx, files: &List[str]) -> str:
 pub fn generate_compat_runtime_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()
     let outputs = ctx.outputs()
-    if inputs.len() == 0 or outputs.len() < 4:
-        return br_fail(ctx, "requires compat source, primary output, embedded stdlib output, embedded runtime output, and embedded bundles output")
+    if inputs.len() < 2 or outputs.len() < 5:
+        return br_fail(ctx, "requires compat source, Jupyter catalog and outputs for compat, stdlib, runtime, bundles and Jupyter")
 
     let fs = ctx.fs()
     let compat_source = inputs[0]
@@ -379,6 +379,14 @@ pub fn generate_compat_runtime_action(ctx: ActionCtx) -> i32:
     let embedded_bundles_output = outputs[3]
     if fs.write_text(embedded_bundles_output, br_generate_embedded_bundles(bundle_names)) != 0:
         return br_fail(ctx, "could not write: " ++ embedded_bundles_output)
+    // JUP-001. The compiler build owns the catalog. A consumer of the
+    // compiler bundle cannot read outside its own package to embed it.
+    let catalog = fs.read_text(inputs[1]).trim()
+    if catalog.len() == 0:
+        return br_fail(ctx, "missing or empty Jupyter help catalog: " ++ inputs[1])
+    let module = "fn embedded_jupyter_help_data() -> str: " ++ br_raw_string_literal(catalog) ++ "\n"
+    if fs.write_text(outputs[4], module) != 0:
+        return br_fail(ctx, "could not write: " ++ outputs[4])
     if fs.write_text(compat_output, fs.read_text(compat_source)) != 0:
         return br_fail(ctx, "could not write: " ++ compat_output)
     0

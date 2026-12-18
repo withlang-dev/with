@@ -3236,6 +3236,17 @@ impl Sema:
         let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_TYPE_TUPLE:
             return resolve_type_expr_frozen(node) as i32
+        // Match resolve_type_level_arg_expr for a tuple in subscript
+        // position. Checking interned the tuple, so only look it up here.
+        if kind == NodeKind.NK_TUPLE:
+            let start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
+            let parts = []
+            for i in 0..count:
+                let part = resolve_type_level_arg_expr_frozen(ast.get_extra(start + i))
+                if part == 0: return 0
+                parts.push(part)
+            return find_tuple_type(parts, count) as i32
         if kind == NodeKind.NK_STRUCT_LIT and ast.get_data0(node as NodeId) == 0:
             return typed_expr_types.get(node) ?? 0
         if kind == NodeKind.NK_GROUPED:
@@ -3481,6 +3492,70 @@ impl Sema:
     // read by its callers, and checking every unannotated function first put
     // `bad` ahead of std.thread.spawn_os and lost "escaping closure cannot
     // capture ephemeral references".
+    // §15.9 gives a record permission to use JSON. Importing std.json
+    // alone is no use of every record in every imported interface. In
+    // particular it must not cause a D114 width warning in a field of a
+    // record no code serializes. Keep the signatures for trait selection.
+    // Explicit derives and generic templates keep their usual checks.
+    fn automatic_json_methods() -> HashMap[i32, i32, Minted]:
+        let automatic = sema_new_map_i32_i32()
+        for node in ast.state.generated_json_nodes:
+            if ast.kind(node as NodeId) != NodeKind.NK_FN_DECL: continue
+            let di = find_decl_index(node)
+            if di < 0: continue
+            let impl_node = method_decl_impl_nodes.get(di) ?? 0
+            if impl_node == 0: continue
+            let tid = impl_decl_target_types.get(impl_node) ?? 0
+            if tid == 0 or get_type_kind(tid as TypeId) != TypeKind.TY_STRUCT: continue
+            let owner = type_decl_node_of(tid)
+            if owner == 0 or not ast.state.implicit_json_records.contains(owner): continue
+            if type_tid_decl_tp_count(tid) != 0: continue
+            automatic.insert(di, impl_node)
+        automatic
+
+    mut fn check_automatic_json_methods(automatic: &HashMap[i32, i32, Minted]):
+        if automatic.len() == 0: return
+        // The resolved edge list includes function values and every
+        // specialization of a generic call site. Checking a writer may
+        // in turn demand field writers. The bound and the method call
+        // carry distinct evidence (a caller may select the bound alone).
+        let calls = sema_new_map_i32_i32()
+        let bounds: HashMap[i64, i32, Minted] = [:]
+        let dynamic = sema_new_map_i32_i32()
+        var edge: isize = 0
+        var bound: isize = 0
+        var ty: isize = 0
+        loop:
+            while edge < race_edges.len():
+                calls.insert(race_edges[edge].to, 1)
+                edge += 1
+            while bound < obligation_type_syms.len():
+                bounds.insert(sema_pair_key(obligation_type_syms[bound], obligation_trait_syms[bound]), 1)
+                bound += 1
+            while ty < type_kinds.len():
+                if type_kinds[ty] == TypeKind.TY_TRAIT_OBJ:
+                    dynamic.insert(trait_object_identity_symbol(ty as i32), 1)
+                ty += 1
+            var progressed = false
+            // Check in declaration order, independent of hash iteration.
+            for node in ast.state.generated_json_nodes:
+                let di = find_decl_index(node)
+                if di < 0 or body_order_state[di] != 0: continue
+                let impl_node = automatic.get(di) ?? 0
+                if impl_node == 0: continue
+                let sym = fn_decl_semantic_symbol_at(node, ast.get_data0(node as NodeId), di)
+                let tid = impl_decl_target_types.get(impl_node).unwrap()
+                let key = sema_pair_key(type_symbol_for_bounds(tid), ast.get_data2(impl_node as NodeId))
+                let idx = trait_idx_for_impl(impl_node)
+                if calls.contains(sym) or bounds.contains(key) or (idx >= 0 and dynamic.contains(trait_identity_symbol(idx))):
+                    check_decl_body_in_order(di)
+                    progressed = true
+            if not progressed: break
+        for (di, impl_node) in automatic:
+            if body_order_state[di] != 0: continue
+            unused_json_decls.insert(di, 1)
+            unused_json_decls.insert(find_decl_index(impl_node), 1)
+
     mut fn check_bodies():
         let count = ast.decl_count()
         // Prepared before the global initializers (check_module), whose
@@ -3500,8 +3575,11 @@ impl Sema:
                 let decl = ast.get_decl(di)
                 if ast.kind(decl) == NodeKind.NK_FN_DECL and ast.get_data0(decl) == main_sym and not decl_is_lazy_skipped(di):
                     check_decl_body_in_order(di)
+        let automatic = automatic_json_methods()
         for di in 0..count:
-            check_decl_body_in_order(if reverse: count - 1 - di else: di)
+            let index = if reverse: count - 1 - di else: di
+            if not automatic.contains(index): check_decl_body_in_order(index)
+        check_automatic_json_methods(automatic)
         resolve_allocating_callees()
         // A call typed before its callee's body was: wrong only if that body
         // turned out to produce a value.
@@ -4359,6 +4437,18 @@ impl Sema:
         let root = place_root_sym(place_node)
         if root == 0:
             return
+        if record_local_uses and local_file_id as i32 == 0:
+            let binding = binding_decl_node(root)
+            if binding > 0: local_write_sites.push((binding, root, report_node))
+        // D184 captures are mutable places in main's frame. The
+        // module-global race check below deliberately excludes them.
+        if script_capture_indices.len() > 0:
+            let idx = scope_name_map.get(root) ?? -1
+            if idx >= 0 and script_capture_indices.contains(idx):
+                let body = global_effect_body()
+                script_capture_writes.push((body, root))
+                if current_fn_sig_idx >= 0 and body != current_fn_sig_idx:
+                    script_capture_writes.push((current_fn_sig_idx, root))
         record_global_data_race_access(root, report_node, GLOBAL_RACE_ACCESS_WRITE)
 
     // #1819 (§9.1c, §21.1 rule 1): the body a write or a call is in — the
@@ -6824,6 +6914,44 @@ impl Sema:
     // the scope at level 0 for a helper's body; returns how many. Main is
     // checked first so the types are the ones its uses settled; a helper
     // reached from main mid-check sees the types settled so far.
+    fn script_helper_writes(body: i32, sym: i32) -> bool:
+        for write in &script_capture_writes:
+            if write.0 == body and write.1 == sym: return true
+        false
+
+    // A named function value can be invoked after the initializer has
+    // returned. Calls inside a closure are deferred in the same way.
+    // Keep source nodes and settled signatures, including the distinction
+    // between a module function and a local callable of the same name.
+    fn script_function_values(first: isize, end: isize) -> List[(i32, i32)]:
+        let uses = List[(i32, i32)].new()
+        for n in 1..ast.node_count():
+            let node = n as NodeId
+            if ast.file(node) as i32 != 0 or ast.get_start(node) < first or ast.get_start(node) >= end: continue
+            let sig = fn_value_ident_sigs.get(n) ?? -1
+            if sig >= 0: uses.push((n, sig))
+        for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
+            let base = ci * GLOBAL_CALL_STRIDE
+            if global_calls[base] >= -1: continue
+            let call = global_calls[base + 1] as NodeId
+            if call == 0 or ast.file(call) as i32 != 0 or ast.get_start(call) < first or ast.get_start(call) >= end: continue
+            let start = global_calls[base + 3]
+            for ti in start..(start + global_calls[base + 4]):
+                let target = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
+                if target >= 0 and target < sig_names.len(): uses.push((call as i32, target))
+        uses
+
+    fn script_helper_calls(body: i32, target: i32) -> bool:
+        if body < 0 or target < 0: return false
+        for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
+            let base = ci * GLOBAL_CALL_STRIDE
+            if global_calls[base] != body: continue
+            let start = global_calls[base + 3]
+            let count = global_calls[base + 4]
+            for ti in start..(start + count):
+                if global_call_targets[ti * GLOBAL_TARGET_STRIDE] == target: return true
+        false
+
     mut fn inject_script_captures(helper_decl: i32) -> i32:
         if helper_decl <= 0 or not ast.is_script_helper(helper_decl as NodeId) or ast.script_binding_count() == 0:
             return 0
@@ -6893,7 +7021,7 @@ impl Sema:
             let bound: i32 = typed_binding_types.get(let_node) ?? 0
             if bound != 0 and resolve_alias(want as TypeId) == resolve_alias(bound as TypeId): continue
             let weak = use_node < 0
-            let prior = literal_body_decisions.get(let_node)
+            let prior = literal_body_decisions.get(let_node as i64)
             if prior.is_some():
                 if resolve_alias(prior.unwrap() as TypeId) == resolve_alias(want as TypeId): continue
                 // Two typed demands that disagree: the module round's error.
@@ -6914,7 +7042,7 @@ impl Sema:
                 j = j + 3
             if typed_elsewhere: continue
             if contradicted: return false
-            literal_body_decisions.insert(let_node, want)
+            literal_body_decisions.insert(let_node as i64, want)
             decided_any = true
         if decided_any:
             while literal_demands.len() > start: literal_demands.pop()
@@ -6927,6 +7055,7 @@ impl Sema:
         var passes = 0
         // #3099: the literal demands this body records are settled here too.
         let literal_start = literal_demands.len()
+        let instance_start = instance_literal_demands.len()
         // The `it` moves are this body's: a generic instance checked inside
         // it (`map`'s std body) settles its own and leaves these alone.
         let outer_it_moves = move self.it_closure_moves
@@ -6940,6 +7069,7 @@ impl Sema:
             // is checked again over the moved tree, its suppressed pass dropped.
             if it_closure_moves.len() > 0 and passes < 64:
                 apply_it_closure_moves()
+                while instance_literal_demands.len() > instance_start: instance_literal_demands.pop()
                 while int_local_demands.len() > demands_start: int_local_demands.pop()
                 while diags.items.len() > diags_start: diags.items.pop()
                 passes += 1
@@ -6953,7 +7083,11 @@ impl Sema:
             // `xs.push(x)`) is decided now and the body checked again, instead
             // of the module in a second Sema. The pass's errors go with its
             // diagnostics: the call on the untyped binding is one of them.
-            if literal_demands.len() > literal_start and passes < 64 and settle_literal_demands_in_body(literal_start):
+            let instance_changed = instance_literal_demands.len() > instance_start and settle_instance_literals(instance_start)
+            if instance_changed and passes >= 64:
+                emit_error("BUG: the literal types of this generic instance did not settle in 64 checks (§4.3c)", node)
+                break
+            if instance_changed or (literal_demands.len() > literal_start and passes < 64 and settle_literal_demands_in_body(literal_start)):
                 while int_local_demands.len() > demands_start: int_local_demands.pop()
                 while diags.items.len() > diags_start: diags.items.pop()
                 passes += 1
@@ -6981,6 +7115,7 @@ impl Sema:
             if passes == 0: int_local_recheck_names.push(pool_resolve(ast.get_data0(node as NodeId)))
             passes += 1
             int_local_rechecking += 1
+        while instance_literal_demands.len() > instance_start: instance_literal_demands.pop()
         while passes > 0:
             int_local_rechecking -= 1
             passes -= 1
@@ -12954,7 +13089,7 @@ impl Sema:
         if pointee == 0 or get_type_kind(pointee as TypeId) != TypeKind.TY_STRUCT:
             return false
         let state_name = pool_resolve(get_type_d0(pointee as TypeId))
-        if state_name == "AstPoolState" or state_name == "InternPoolState" or state_name == "DepOrderAccumState":
+        if state_name == "AstPoolState" or state_name == "InternPoolState":
             return true
         if state_name == "CiGotoCfgContextState" or state_name == "CiGotoSwitchCaseState":
             return true
@@ -14827,6 +14962,44 @@ impl Sema:
         ceremony_sites.insert(node, 6)
         ceremony_let_paths.insert(node, ceremony_node_path(node))
 
+    // Direct calls resolve their callee without checking a separate expression.
+    // Both routes must record the same local use and script capture (D184).
+    mut fn note_binding_read(sym: i32, node: i32, tid: i32, is_local: bool):
+        if tid < 0: return
+        if is_local:
+            if record_local_uses:
+                let decl = binding_decl_node(sym)
+                if decl != 0: local_use_decl.insert(node, decl)
+            return
+        if script_capture_indices.len() == 0: return
+        // D184 (§29.15): a helper's read of a script binding is a capture: it
+        // observes (never a second owner, Law 5), and a view captured makes
+        // the helper non-escaping.
+        let capture_idx = scope_name_map.get(sym) ?? -1
+        if capture_idx >= 0 and script_capture_indices.contains(capture_idx):
+            if not script_slot_types.contains(sym):
+                script_slot_types.insert(sym, tid)
+                script_slot_muts.insert(sym, bind_muts[capture_idx])
+                script_slot_syms.push(sym)
+            global_value_ident_nodes.insert(node, sym)
+            script_capture_records.push(global_effect_body())
+            script_capture_records.push(sym)
+            script_capture_records.push(node)
+            script_capture_records.push(local_file_id as i32)
+            if current_fn_sig_idx >= 0 and global_effect_body() != current_fn_sig_idx:
+                script_capture_records.push(current_fn_sig_idx)
+                script_capture_records.push(sym)
+                script_capture_records.push(node)
+                script_capture_records.push(local_file_id as i32)
+            if type_is_ephemeral_value(tid): script_nonescaping_helpers.insert(current_fn_decl_node, 1)
+            // D128 meets D184: the helper's read is a use of an integer-literal
+            // binding and settles its width when main has not; a later use in
+            // main that disagrees names both sites. A helper that only shadows
+            // the name settles nothing.
+            let binding = ast.script_binding_node(sym)
+            if binding != 0 and not int_local_decisions.contains(binding) and script_binding_is_int_literal(binding):
+                int_local_decisions.insert(binding, (tid as i64) * 4294967296 + current_fn_decl_node as i64)
+
     mut fn check_ident(ident_sym: i32, node: i32) -> i32:
         // D70 / #1757: `ns.T` names the import's type by identity, whatever
         // the short name resolves to here.
@@ -14859,33 +15032,7 @@ impl Sema:
         // a top-level `let ptr` broke every imported function with a `ptr`
         // parameter.
         let is_local = scope_binding_is_local(sym)
-        // D184 (§29.15): a helper's read of a script binding is a capture: it
-        // observes (never a second owner, Law 5), and a view captured makes
-        // the helper non-escaping.
-        let capture_idx = scope_name_map.get(sym) ?? -1
-        if tid >= 0 and not is_local and capture_idx >= 0 and script_capture_indices.contains(capture_idx):
-            if not script_slot_types.contains(sym):
-                script_slot_types.insert(sym, tid)
-                script_slot_muts.insert(sym, bind_muts[capture_idx])
-                script_slot_syms.push(sym)
-            global_value_ident_nodes.insert(node, sym)
-            script_capture_records.push(global_effect_body())
-            script_capture_records.push(sym)
-            script_capture_records.push(node)
-            script_capture_records.push(local_file_id as i32)
-            if current_fn_sig_idx >= 0 and global_effect_body() != current_fn_sig_idx:
-                script_capture_records.push(current_fn_sig_idx)
-                script_capture_records.push(sym)
-                script_capture_records.push(node)
-                script_capture_records.push(local_file_id as i32)
-            if type_is_ephemeral_value(tid): script_nonescaping_helpers.insert(current_fn_decl_node, 1)
-            // D128 meets D184: the helper's read is a use of an integer-literal
-            // binding and settles its width when main has not; a later use in
-            // main that disagrees names both sites. A helper that only shadows
-            // the name settles nothing.
-            let binding = ast.script_binding_node(sym)
-            if binding != 0 and not int_local_decisions.contains(binding) and script_binding_is_int_literal(binding):
-                int_local_decisions.insert(binding, (tid as i64) * 4294967296 + current_fn_decl_node as i64)
+        note_binding_read(sym, node, tid, is_local)
         // A global read by another's initializer is checked first, so it is
         // typed whatever the declaration order; its own initializer is refused.
         // A `const` too: it has no order (§9.1c), but an untyped one's slot is
@@ -15115,6 +15262,8 @@ impl Sema:
 
         // Unknown identifier — an import-gated std name gets its exact use
         // line (D29 #750); otherwise suggest close matches.
+        if record_local_uses and local_file_id as i32 == 0 and ast.kind(node as NodeId) == NodeKind.NK_IDENT:
+            unresolved_local_uses.push(node)
         let ident_gate_note = std_gated_import_note(sym)
         if ident_gate_note.len() > 0:
             emit_error("'" ++ target_name ++ "' requires an explicit import (§18.1)" ++ ident_gate_note, node)
@@ -18449,12 +18598,10 @@ impl Sema:
             return operand as i32
         if op == UnaryOp.UOP_NOT:
             warn_negated_membership_lint(node, operand_node)
-            // D177 (§4.2a): `not n` on an integer tests it; the result is bool.
-            if resolve_alias(operand) != ty_bool and record_truth_test(operand_node, operand as i32):
-                return ty_bool as i32
-            let not_pointee = shared_copy_pointee(operand as i32)
-            if not_pointee != 0:
-                record_contextual_copy_adjustment(operand_node, ty_bool as i32, operand as i32)
+            // D177 (§4.2a). A successful view read or integer test
+            // records the adjustment MIR needs before it negates the value.
+            if bool_test_type(operand_node, operand) == 0:
+                emit_error("operand of `not` must be bool or an integer", operand_node)
             return ty_bool as i32
         if op == UnaryOp.UOP_MUT_REF:
             emit_error("`&mut` is not part of safe With (§3.1); use `&raw mut` for FFI or mutating receiver methods", node)
@@ -18727,6 +18874,8 @@ impl Sema:
         diags.emit(diag)
 
     mut fn check_task_statement_disposition(stmt: i32):
+        if ast.kind(stmt as NodeId) == NodeKind.NK_ASSIGN:
+            return
         if expr_is_task_value(stmt) == 0 or expr_is_scoped_task_value(stmt):
             return
         if task_statement_is_creation(stmt) == 0:
@@ -19683,9 +19832,7 @@ impl Sema:
             decided = ensure_generic_inst_type(syms.list, elem_args, 1) as i32
         else if kind != TypeKind.TY_ARRAY:
             return
-        literal_demands.push(let_node)
-        literal_demands.push(decided)
-        literal_demands.push(if kind == TypeKind.TY_SLICE: -use_node else: use_node)
+        record_literal_demand(let_node, decided, if kind == TypeKind.TY_SLICE: -use_node else: use_node)
 
     // A method called on `recv_expr` that exactly one of the collections a
     // literal builds has (`push` demands a `List`). The element type is the
@@ -19719,8 +19866,21 @@ impl Sema:
                 count = count + 1
         if count != 1:
             return
+        record_literal_demand(let_node, found, use_node)
+
+    mut fn record_literal_demand(let_node: i32, want: i32, use_node: i32):
+        // A use of a module binding still constrains the whole module,
+        // even inside a generic. Only a local belongs to this instance.
+        if current_specialization_sym != 0:
+            let name = ast.get_data0(let_node as NodeId)
+            let key = sema_pair_key(current_fn_sig_idx, name)
+            if (fn_literal_lets.get(key) ?? 0) == let_node:
+                instance_literal_demands.push(let_node)
+                instance_literal_demands.push(want)
+                instance_literal_demands.push(use_node)
+                return
         literal_demands.push(let_node)
-        literal_demands.push(found)
+        literal_demands.push(want)
         literal_demands.push(use_node)
 
     // A type in a form the second check can read. The two checks are two
@@ -19872,18 +20032,18 @@ impl Sema:
     // demand, so a view of one and the value itself are one demand.
     fn literal_demand_is_value(tid: i32) -> bool: tid == ty_str as i32 or tid == ty_bool as i32 or is_plain_numeric_type(tid)
 
-    fn literal_decisions_from_demands() -> List[i32]:
+    fn group_literal_demands(demands: &List[i32], start: isize) -> (List[i32], List[isize], List[i32]):
         // (let, type, second type or 0, use, second use), in this check's ids.
         let found: List[i32] = []
         let found_at: HashMap[i32, isize, Minted] = [:]
         // Every strong demand that differs from the first: (entry, type).
         let other_at = []
         let other_want = []
-        var i = 0
-        while i + 2 < literal_demands.len():
-            let let_node: i32 = literal_demands[i]
-            let want: i32 = literal_demands[i + 1]
-            let use_node: i32 = literal_demands[i + 2]
+        var i = start
+        while i + 2 < demands.len():
+            let let_node: i32 = demands[i]
+            let want: i32 = demands[i + 1]
+            let use_node: i32 = demands[i + 2]
             i = i + 3
             let at = found_at.get(let_node) ?? -1
             // A negative use is a weak demand (a literal pushed: `xs.push(1)`,
@@ -19905,16 +20065,49 @@ impl Sema:
                 if found[at + 2] != 0: continue
                 found[at + 2] = want
                 found[at + 4] = use_node
+        (found, other_at, other_want)
+
+    fn joined_literal_demand(found: &List[i32], f: isize, other_at: &List[isize], other_want: &List[i32]) -> List[i32]:
+        let wants = [found[f + 1]]
+        for (o, at) in other_at.enumerate():
+            if at == f: wants.push(other_want[o])
+        literal_join_demands(wants)
+
+    // Use the same weak/strong rule and value/view join as a module
+    // round. Instance types already belong to this Sema and can be used
+    // directly, including types created after the module watermark.
+    mut fn settle_instance_literals(start: isize) -> bool:
+        let (found, other_at, other_want) = group_literal_demands(instance_literal_demands, start)
+        while instance_literal_demands.len() > start: instance_literal_demands.pop()
+        var changed = false
+        var f = 0
+        while f + 4 < found.len():
+            let binding = found[f]
+            var want = found[f + 1]
+            if found[f + 2] != 0:
+                let joined = joined_literal_demand(found, f, other_at, other_want)
+                if joined.len() == 0:
+                    report_literal_conflict(want, found[f + 2], found[f + 3], found[f + 4])
+                    return false
+                else:
+                    want = (literal_type_decode(joined, 0) / 4294967296) as i32
+            let key = sema_pair_key(current_specialization_sym, binding)
+            let prior = literal_body_decisions.get(key) ?? typed_binding_types.get(binding) ?? 0
+            if want != 0 and (prior == 0 or resolve_alias(want as TypeId) != resolve_alias(prior as TypeId)):
+                literal_body_decisions.insert(key, want)
+                changed = true
+            f += 5
+        changed
+
+    fn literal_decisions_from_demands() -> List[i32]:
+        let (found, other_at, other_want) = group_literal_demands(literal_demands, 0)
         let out: List[i32] = []
         var f = 0
         while f + 4 < found.len():
             var first = literal_type_encode(found[f + 1])
             // #3340: demands that are one demand are no conflict.
             if found[f + 2] != 0:
-                let wants = [found[f + 1]]
-                for (o, at) in other_at.enumerate():
-                    if at == f: wants.push(other_want[o])
-                let joined = literal_join_demands(wants)
+                let joined = joined_literal_demand(found, f, other_at, other_want)
                 if joined.len() > 0:
                     first = joined
                     found[f + 2] = 0
@@ -19935,7 +20128,7 @@ impl Sema:
     // Two demanded types are an error at the second use (§4.3c).
     mut fn literal_decision(let_node: i32) -> i32:
         // #3099: decided within this body's own settle loop.
-        let in_body = literal_body_decisions.get(let_node)
+        let in_body = literal_body_decisions.get(sema_pair_key(current_specialization_sym, let_node))
         if in_body.is_some(): return in_body.unwrap()
         if literal_decision_at.len() == 0:
             var walk: i32 = 0
@@ -19958,8 +20151,11 @@ impl Sema:
             let other = (literal_type_decode(codes, k + 5 + first_len) / 4294967296) as i32
             // Both sites: the uses may sit in two functions of the module (#3194).
             let first_use: i32 = literal_decisions[k + 1]
-            emit_error_with_help(f"this use demands `{type_name(other)}` of a binding another use demands `{type_name(decided)}` of (§4.3c); the other use is at {node_module_path_view(first_use)}:{node_line(first_use)}", literal_decisions[k + 2], "write the binding's type")
+            report_literal_conflict(decided, other, first_use, literal_decisions[k + 2])
         decided
+
+    mut fn report_literal_conflict(decided: i32, other: i32, first_use: i32, second_use: i32):
+        emit_error_with_help(f"this use demands `{type_name(other)}` of a binding another use demands `{type_name(decided)}` of (§4.3c); the other use is at {node_module_path_view(first_use)}:{node_line(first_use)}", second_use, "write the binding's type")
 
     // The generic type a bare name in an annotation names (`List`, `Option`,
     // a user `Pair`), or 0: a name with arguments, a non-generic type, or
@@ -20067,10 +20263,15 @@ impl Sema:
                 emit_error("var without initializer requires type annotation", node)
                 return ty_void as i32
             reject_opaque_value_type(ann_type as i32, ann_type_node, "create")
-            scope_put_at(name, ann_type as i32, is_mut, node)
+            if session_replaces_local(name, node):
+                if scope_put_consuming_rebind_at(name, ann_type as i32, is_mut, node) == 0: return ty_void as i32
+            else:
+                scope_put_at(name, ann_type as i32, is_mut, node)
             binding_decl_nodes.insert(name, node)
             binding_value_nodes.remove(name)
             typed_binding_types.insert(node, ann_type as i32)
+            typed_binding_names.insert(node, name)
+            typed_binding_muts.insert(node, is_mut)
             scope_set_is_ephemeral_value(name, type_is_ephemeral_value(ann_type as i32))
             return ty_void as i32
 
@@ -20233,6 +20434,27 @@ impl Sema:
         typed_binding_types.insert(node, bind_type as i32)
         typed_binding_names.insert(node, name)
         typed_binding_muts.insert(node, is_mut)
+        // Generated frame bindings have ordinary local types and lexical
+        // rules. Only the session emitter can supply these exact declaration
+        // offsets. Its analysis probes and ordinary programs own their lets.
+        if bind_session_places and session_storage_binding(node):
+            var place = value as NodeId
+            if ast.kind(place) == NodeKind.NK_UNSAFE_BLOCK: place = ast.get_data0(place) as NodeId
+            if ast.kind(place) == NodeKind.NK_BLOCK and ast.get_data1(place) == 0: place = ast.get_data2(place) as NodeId
+            if ast.kind(place) != NodeKind.NK_UNARY or ast.get_data0(place) != UnaryOp.UOP_DEREF:
+                emit_error("invalid session storage projection", node)
+            else:
+                session_place_bindings.insert(node, place as i32)
+                // A move capture is a transfer from this exact projection.
+                // Resolve its generated accessor before MIR sees the alias.
+                for take in &session_take_sites:
+                    if take.0 != ast.get_start(node as NodeId): continue
+                    let sig = get_sig(pool_lookup_symbol(take.1))
+                    if sig < 0 or sig_param_counts[sig] != 0 or sig_return_type(sig) != bind_type as i32:
+                        emit_error("invalid session transfer for " ++ pool_resolve(name), node)
+                    else:
+                        session_place_takes.insert(node, sig)
+                    break
         if ann_type == 0 and had_binding == 0:
             register_pending_generic_binding(name, node, value, bind_type as i32)
         var is_task_val = expr_is_task_value(value)
@@ -20245,10 +20467,21 @@ impl Sema:
         scope_set_is_scoped_task(name, is_scoped_task_val)
         let is_ephemeral_task = expr_is_ephemeral_task(value)
         scope_set_is_ephemeral_task(name, is_ephemeral_task)
+        // The setter commits a persistent handle to the session frame.
+        // A scoped or borrowed task cannot outlive this submission.
+        if is_task_val and session_storage_binding(node):
+            if is_scoped_task_val or is_ephemeral_task:
+                emit_error("a task bound to this scope cannot enter the session frame", node)
+            else:
+                scope_mark_task_used(name)
         let is_non_send_task = (is_task_val != 0 and (type_is_send(bind_type as i32) == false or expr_creates_non_send_task(value))) as i32
         scope_set_is_non_send_task(name, is_non_send_task)
         let is_ephemeral_value = (not has_detaching_contextual_copy(value) and expr_is_ephemeral_value(value)) or type_is_ephemeral_value(bind_type as i32)
         scope_set_is_ephemeral_value(name, is_ephemeral_value)
+        // D63, D286. A value can carry a view even when the type itself
+        // has no borrow, as with a closure capturing a local by place.
+        if is_ephemeral_value and not is_task_val and session_storage_binding(node):
+            session_lexical_bindings.push(node)
         scope_set_effect_dep_sym(name, expr_transmute_source_param_sym(value))
         if is_task_val != 0 and is_ephemeral_task != 0:
             ephemeral_task_binding_nodes.insert(node, 1)
@@ -20259,7 +20492,11 @@ impl Sema:
         else:
             binding_closure_nodes.remove(name)
         let bind_kind = get_type_kind(resolve_alias(bind_type))
-        if bind_kind == TypeKind.TY_REF or view_projection_exprs.contains(value) or view_projection_exprs.contains(value_core) or field_view_let != 0:
+        if session_place_bindings.contains(node):
+            // Storage belongs to the enclosing session, while access
+            // and mutability are those of an ordinary local binding.
+            view_bound_let_nodes.insert(node, 2)
+        else if bind_kind == TypeKind.TY_REF or view_projection_exprs.contains(value) or view_projection_exprs.contains(value_core) or field_view_let != 0:
             scope_set_is_view_bound(name)
             view_bound_let_nodes.insert(node, if bind_kind == TypeKind.TY_REF: 1 else: 2)
         else:
@@ -20329,6 +20566,15 @@ impl Sema:
             return ast.get_data2(node as NodeId) > 0
         kind == NodeKind.NK_INT_LIT and is_soft_numeric_literal(node) != 0
 
+    mut fn bool_test_type(node: i32, t: TypeId) -> TypeId:
+        let resolved = resolve_alias(t)
+        if resolved == ty_bool or get_type_kind(resolved) == TypeKind.TY_NEVER: return t
+        // D22 (#1472) reads a bool view. D177 keeps an integer's
+        // type and records a comparison against zero.
+        if record_contextual_copy_adjustment(node, ty_bool as i32, t as i32) != 0 or record_truth_test(node, t as i32):
+            return ty_bool
+        0
+
     mut fn check_bool_condition(cond: i32, what: &str) -> TypeId:
         // A condition is a value wherever its `if` or loop stands: checked in
         // the enclosing statement's context, an `if` or `match` expression
@@ -20338,20 +20584,8 @@ impl Sema:
         let t = if cond_is_soft_literal_join(cond): check_expr_with_expected(cond, ty_i32) else: check_expr_value_context(cond)
         if t == 0:
             return t
-        let resolved = resolve_alias(t as TypeId)
-        if get_type_kind(resolved) == TypeKind.TY_NEVER:
-            return t
-        if resolved == ty_bool:
-            return t
-        // D22 contextual Copy (#1472): a condition is an owned `bool` demand,
-        // so a `&bool` element or field view (`if v[i]:`, `if d.flags[i]:`)
-        // materializes its pointee the way `let b: bool = v[i]` does.
-        if record_contextual_copy_adjustment(cond, ty_bool as i32, t as i32) != 0:
-            return ty_bool
-        // D177 (§4.2a): an integer is a boolean test, nonzero true. Its type
-        // is unchanged (no `bool` demand reaches a literal); MIR compares.
-        if record_truth_test(cond, t as i32):
-            return ty_bool
+        let tested = bool_test_type(cond, t)
+        if tested != 0: return tested
         if is_mask_type(t as i32):
             emit_error(f"{what} condition must be bool: a comparison of vectors yields a mask (`{type_name(t as i32)}`); reduce it with `.all()` or `.any()` (§4.3d)", cond)
             return t
@@ -20547,7 +20781,10 @@ impl Sema:
         // §16.4: a union's last-written field is not known on all paths after a
         // branch — conservatively mark tracked unions unknown.
         union_clear_last_written()
-        if result_type != 0 and result_type != ty_void:
+        // A missing else contributes Unit on the false edge. Keep that
+        // checked join even when the only explicit arm returns Never.
+        // Otherwise MIR falls back to the type of the then arm alone.
+        if result_type != 0:
             typed_expr_types.insert(node, result_type as i32)
         result_type as i32
 
@@ -31121,6 +31358,10 @@ impl Sema:
                     if not binding_index_is_global(ci, cap_sym) and expr_uses_symbol(body, cap_sym) != 0:
                         let cap_ty: i32 = bind_types[ci]
                         if is_copy(cap_ty as TypeId) == 0:
+                            if record_local_uses and local_file_id as i32 == 0:
+                                let decl = binding_decl_node(cap_sym)
+                                if session_storage_binding(decl):
+                                    session_capture_moves.push((node, decl, cap_sym))
                             scope_set_state(cap_sym, VarState.MOVED)
                             effect_note_origin_node = node
                             // D63: the owned environment may leave this frame
@@ -32257,6 +32498,28 @@ impl Sema:
         for_iter_next_fns.remove(arg_key)
         arg_ty
 
+    // DEC-11, DSP-001. Resolve the standard display operation before
+    // checking its concrete generic call. Its three implementations have
+    // the same borrowing mode. A user function named display and helpers
+    // declared outside std.notebook are never candidates.
+    mut fn notebook_display_fallback(selected: i32, args: &List[i32]) -> i32:
+        if selected == 0 or args.len() != 1 or args[0] <= 0: return 0
+        if pool_resolve(ast.get_data0(selected as NodeId)) != "display": return 0
+        let path = node_module_path(selected)
+        if not sema_path_is_std_module_file(path, "notebook.with"): return 0
+        var ty = resolve_alias(args[0] as TypeId)
+        if get_type_kind(ty) == TypeKind.TY_REF:
+            ty = resolve_alias(get_type_d0(ty) as TypeId)
+        let tid = ty as i32
+        if type_implements_trait(tid, pool_lookup_symbol("Present")): return 0
+        let helper = if type_implements_trait(tid, syms.display_trait): "display_from_display"
+            else if type_implements_trait(tid, syms.debug_trait): "display_from_debug"
+            else: ""
+        if helper.len() == 0: return 0
+        let target = decl_node_of(pool_lookup_symbol(helper), path)
+        if target == 0: sema_phase_bug("missing std.notebook presenter " ++ helper)
+        target
+
     mut fn check_generic_pipeline_call(node: i32, lhs: i32, lhs_ty: i32, rhs: i32) -> i32:
         var callee = rhs
         var args_start = -1
@@ -32274,7 +32537,7 @@ impl Sema:
             callee = ast.get_data0(orig_callee as NodeId)
         if callee == 0 or ast.kind(callee as NodeId) != NodeKind.NK_IDENT:
             return -1
-        let fn_sym = resolve_displaced_fn_ident(ast.get_data0(callee as NodeId), callee)
+        var fn_sym = resolve_displaced_fn_ident(ast.get_data0(callee as NodeId), callee)
         let generic_fn_node = generic_fn_node_for_symbol(fn_sym)
         if generic_fn_node == 0:
             return -1
@@ -32299,9 +32562,13 @@ impl Sema:
                 arg_types.push(0)
             else:
                 arg_types.push(check_expr_value_context(arg_node) as i32)
-        let fn_node = select_generic_fn_node(fn_sym, arg_types, args_count + 1, node)
+        var fn_node = select_generic_fn_node(fn_sym, arg_types, args_count + 1, node)
         if fn_node == 0:
             return 0
+        let presenter = notebook_display_fallback(fn_node, arg_types)
+        if presenter != 0:
+            fn_node = presenter
+            fn_sym = fn_decl_semantic_symbol(presenter, ast.get_data0(presenter as NodeId))
         // §9.6 Step 4 / §13.5 (C.1, D267): observe the piped value (ai == 0) and
         // any non-Iter argument in an `Iter`-constrained parameter position.
         let iter_bound_sym = generic_fn_first_param_iter_bound_sym(fn_node)
@@ -33162,7 +33429,11 @@ impl Sema:
         // §9.7: `var PATTERN = ...` binds every name it introduces mutably (#1354).
         let saved_bind_mut = pattern_bind_mut
         pattern_bind_mut = ast.let_pattern_is_mut(node)
+        let outer_pattern = session_pattern_site
+        let publication = session_storage_binding(node)
+        session_pattern_site = if publication: node else: 0
         check_pattern(pattern, val_type as i32)
+        session_pattern_site = outer_pattern
         if val_type != 0:
             typed_binding_types.insert(node, val_type as i32)
         pattern_bind_mut = saved_bind_mut
@@ -33176,6 +33447,13 @@ impl Sema:
                 d179_detached_bindings.remove(psym)
                 d179_detached_decl_nodes.remove(psym)
         record_pattern_view_bindings(pattern, value)
+        if publication:
+            let recorded = List[i32].new()
+            for sym in pattern_binding_syms(pattern):
+                if sym == 0 or is_discard_binding_symbol(sym) or recorded.contains(sym): continue
+                recorded.push(sym)
+                binding_decl_nodes.insert(sym, node)
+                session_pattern_bindings.push((node, sym, scope_lookup(sym), scope_is_view_bound(sym) != 0 or scope_lookup_is_ephemeral_value(sym)))
         // #782 arm 2: a pattern let over an owned subject EXTRACTS by value —
         // MIR moves the bound elements out, so a later use of the subject
         // (`t.1` after `let (a, b) = t`) reads blanked storage.
@@ -33380,24 +33658,27 @@ impl Sema:
         mark_moved_if_consumed(value)
         ty_void as i32
 
+    // D109, D147. Constant evaluation may ask before check_call has
+    // recorded the builtin. Both routes must accept the same spellings.
+    fn layout_query_builtin(name: &str) -> CallBuiltin:
+        if name == "sizeof" or name == "size_of": return CallBuiltin.SizeOf
+        if name == "alignof" or name == "align_of": return CallBuiltin.AlignOf
+        if name == "offsetof" or name == "offset_of": return CallBuiltin.OffsetOf
+        CallBuiltin.None
+
     fn is_sizeof_or_alignof(callee: i32) -> bool:
         let kind = ast.kind(callee as NodeId)
         if kind != NodeKind.NK_TYPE_GENERIC and kind != NodeKind.NK_INDEX:
             return false
-        let gi_name = generic_builtin_callee_name(callee)
-        if gi_name == "sizeof" or gi_name == "size_of":
-            return true
-        if gi_name == "alignof" or gi_name == "align_of":
-            return true
-        false
+        let query = layout_query_builtin(generic_builtin_callee_name(callee))
+        query == CallBuiltin.SizeOf or query == CallBuiltin.AlignOf
 
     // D109: `offsetof[T](field)`.
     fn is_offsetof_call(callee: i32) -> bool:
         let kind = ast.kind(callee as NodeId)
         if kind != NodeKind.NK_TYPE_GENERIC and kind != NodeKind.NK_INDEX:
             return false
-        let gi_name = generic_builtin_callee_name(callee)
-        if gi_name == "offsetof" or gi_name == "offset_of": true else: false
+        layout_query_builtin(generic_builtin_callee_name(callee)) == CallBuiltin.OffsetOf
 
     fn generic_builtin_callee_name(callee: i32) -> str:
         let kind = ast.kind(callee as NodeId)
@@ -33463,8 +33744,7 @@ impl Sema:
         ty_i64 as i32
 
     fn sizeof_alignof_name(callee: i32) -> str:
-        let name = generic_builtin_callee_name(callee)
-        if name == "alignof" or name == "align_of":
+        if layout_query_builtin(generic_builtin_callee_name(callee)) == CallBuiltin.AlignOf:
             return "alignof"
         "sizeof"
 
@@ -34355,12 +34635,11 @@ impl Sema:
         if is_sizeof_or_alignof(callee) or is_nameof_call(callee) or is_transmute_call(callee) or is_chan_call(callee) or is_key_hash_call(callee) or is_offsetof_call(callee):
             note_call_callee(node, CallCalleeKind.TypeLevelBuiltin)
             let tl_name = generic_builtin_callee_name(callee)
-            let tl_builtin = if tl_name == "sizeof" or tl_name == "size_of": CallBuiltin.SizeOf
-                else if tl_name == "alignof" or tl_name == "align_of": CallBuiltin.AlignOf
+            let query = layout_query_builtin(tl_name)
+            let tl_builtin = if query != CallBuiltin.None: query
                 else if tl_name == "nameof" or tl_name == "type_name": CallBuiltin.NameOf
                 else if tl_name == "transmute": CallBuiltin.Transmute
                 else if tl_name == "with_key_hash": CallBuiltin.KeyHash
-                else if tl_name == "offsetof" or tl_name == "offset_of": CallBuiltin.OffsetOf
                 else: CallBuiltin.Chan
             call_builtins.insert(node, tl_builtin as i32)
         if is_offsetof_call(callee):
@@ -34434,6 +34713,15 @@ impl Sema:
             if qualified_extension_ret >= 0:
                 if qualified_extension_ret != 0:
                     typed_expr_types.insert(node, qualified_extension_ret)
+                else if record_local_uses and local_file_id as i32 == 0:
+                    // A failed module lookup can consume the entire call
+                    // before check_ident sees its root. Keep the site for
+                    // session provenance without shadowing valid modules.
+                    var root = recv_expr
+                    while root != 0 and ast.kind(root as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                        root = ast.get_data0(root as NodeId)
+                    if root != 0 and ast.kind(root as NodeId) == NodeKind.NK_IDENT:
+                        unresolved_local_uses.push(root)
                 return qualified_extension_ret
             let qualified_trait_ret = check_qualified_trait_call(recv_expr, recv_field, extra_start, arg_count, node)
             if qualified_trait_ret >= 0:
@@ -34598,6 +34886,8 @@ impl Sema:
                 local_tid = -1
             if local_tid >= 0:
                 callable_value_tid = callable_any_fn_type(local_tid as TypeId)
+                if callable_value_tid != 0:
+                    note_binding_read(fn_sym, direct_callee_ident, local_tid, scope_binding_is_local(fn_sym))
                 // D63: `fn(A) -> R` is not Copy — `let g = f` or passing `f`
                 // moved it; a later call is a use of the moved value. The
                 // callee ident is resolved here, not through check_expr, so
@@ -35256,9 +35546,13 @@ impl Sema:
         // Generic function
         let generic_fn_node = generic_fn_node_for_symbol(fn_sym)
         if generic_fn_node != 0:
-            let fn_node = if preselected_generic_fn_node != 0: preselected_generic_fn_node else: select_generic_fn_node(fn_sym, arg_types, resolved_arg_count, node)
+            var fn_node = if preselected_generic_fn_node != 0: preselected_generic_fn_node else: select_generic_fn_node(fn_sym, arg_types, resolved_arg_count, node)
             if fn_node == 0:
                 return 0
+            let presenter = notebook_display_fallback(fn_node, arg_types)
+            if presenter != 0:
+                fn_node = presenter
+                fn_sym = fn_decl_semantic_symbol(presenter, ast.get_data0(presenter as NodeId))
             if deferred_closure_args.len() > 0:
                 arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, deferred_closure_args, arg_types, checked_arg_nodes, node)
             resolved_generic_call_nodes.insert(node, fn_node)
@@ -46673,23 +46967,25 @@ impl Sema:
     // §18.3 (D100): a field without `pub` is visible throughout its package.
     // A distinct type's `.value` is the language's unwrap, not a declared
     // field; a C type's fields are C's, which has no privacy.
-    mut fn check_field_visible(owner: i32, field: i32, node: i32):
+    fn private_field_origin(owner: i32, field: i32, reader: &str) -> str:
         // A field read through a Box is its payload's field (field access
         // looks through Box): judge the type that declares it.
         let owner_res = resolve_alias(owner as TypeId) as i32
         if struct_field_decl_index(owner_res, field) < 0 and type_is_std_box_inst(owner_res):
-            check_field_visible(get_generic_inst_arg(owner_res, 0), field, node)
-            return
+            return private_field_origin(get_generic_inst_arg(owner_res, 0), field, reader)
         let decl = type_decl_node_of(owner)
-        if decl == 0 or pub_field_keys.contains(sema_field_key(decl, field)): return
+        if decl == 0 or pub_field_keys.contains(sema_field_key(decl, field)): return ""
         let resolved = resolve_alias(owner as TypeId) as i32
-        if get_type_kind(resolved as TypeId) == TypeKind.TY_STRUCT and type_is_distinct(resolved as i32): return
+        if get_type_kind(resolved as TypeId) == TypeKind.TY_STRUCT and type_is_distinct(resolved as i32): return ""
         let di = find_decl_index(decl)
-        if di < 0 or di >= decl_source_paths.len(): return
-        if di < decl_is_c_import.len() and decl_is_c_import[di] != 0: return
+        if di < 0 or di >= decl_source_paths.len(): return ""
+        if di < decl_is_c_import.len() and decl_is_c_import[di] != 0: return ""
         let path = decl_source_paths[di]
-        if package_of(path) == package_of(current_module_path): return
-        if suppress_errors != 0: return
+        if package_of(path) == package_of(reader): "" else: path ++ ""
+
+    mut fn check_field_visible(owner: i32, field: i32, node: i32):
+        let path = private_field_origin(owner, field, current_module_path)
+        if path.len() == 0 or suppress_errors != 0: return
         let type_name = type_name(owner)
         let field_name = pool_resolve(field)
         emit_error_with_help(f"field '{type_name}.{field_name}' is private to its package (declared in '{path}', §18.3)", node, "mark the field `pub` to export it from its package")
