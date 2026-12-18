@@ -900,6 +900,44 @@ fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (Or
     cand.committed = true
     (session, cand, "")
 
+// These are the foreign ABI edges of the reviewed Tier C manifests.
+// A symbol in a different loaded image never supplies a missing edge.
+// Windows resolves imports through its PE import table and pinned SDK.
+fn orc_engine_runtime_library(target: &str, name: &str) -> str:
+    let math = name == "ceil" or name == "pow" or name == "log"
+    if not math and not [
+        "abort", "exit", "clock", "time", "strftime", "rand", "srand",
+        "memset", "memcpy", "bzero", "memchr", "strlen", "strcmp", "strstr", "strchr",
+        "strerror", "strtof", "strtod", "strtoll", "strtoull", "toupper", "tolower",
+        "isalnum", "isalpha", "iscntrl", "isgraph", "isprint", "ispunct", "isspace",
+        "isxdigit", "isupper", "islower", "fopen", "fclose", "rewind", "fread", "feof",
+        "fwrite", "ferror", "fgetc", "fprintf", "snprintf", "vprintf", "vsnprintf",
+        "putchar", "remove", "_setjmp", "_longjmp",
+    ].contains(name): return ""
+    if target.starts_with("darwin_"): return "/usr/lib/libSystem.B.dylib"
+    if target.starts_with("linux_"): return if math: "libm.so.6" else: "libc.so.6"
+    ""
+
+// Only borrow images already linked by the compiler and runtime. Balance
+// the temporary reference after resolving the function against that image.
+fn orc_runtime_address(name: &str, library: &str) -> u64:
+    if library.len() == 0: return 0
+    let o = wl_search_symbol("dlopen")
+    let s = wl_search_symbol("dlsym")
+    let c = wl_search_symbol("dlclose")
+    if o == 0 or s == 0 or c == 0: return 0
+    unsafe:
+        let open: extern "C" fn(*const u8, i32) -> i64 = *(&o as *const u64 as *const extern "C" fn(*const u8, i32) -> i64)
+        let lookup: extern "C" fn(i64, *const u8) -> u64 = *(&s as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
+        let close: extern "C" fn(i64) -> i32 = *(&c as *const u64 as *const extern "C" fn(i64) -> i32)
+        // RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD
+        let flags: i32 = if target_spec_os() == "Macos": 22 else: 6
+        let handle = open(to_cstr(library), flags)
+        if handle == 0: return 0
+        let address = lookup(handle, to_cstr(name))
+        if close(handle) != 0: return 0
+        return address
+
 // A search generator keeps a permanent handle in LLVM and survives
 // JITDylibClear. Bind only the imports selected from this candidate.
 // Resolving the three loader operations never authorizes a process-wide

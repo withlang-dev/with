@@ -2641,9 +2641,11 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
         "_simd_cos_d2", "_simd_cos_f4",
         "with_str_concat", "with_str_clone", "with_vec_grow", "with_panic_bounds",
     ]
+    let target = target_spec_resolved_name()
     for s in &required:
         if session.approved_names.contains(s): continue
-        let addr = wl_search_symbol(s)
+        let library = orc_engine_runtime_library(target, s)
+        let addr = if library.len() == 0: wl_search_symbol(s) else: orc_runtime_address(s, library)
         if addr != 0: session = orc_session_register_approved_symbol(session, s, addr)
     session.required_bindings = session.approved_names.len()
     let rt_syms = [
@@ -2661,7 +2663,8 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     ]
     for s in &rt_syms:
         if session.approved_names.contains(s): continue
-        let addr = wl_search_symbol(s)
+        let library = orc_engine_runtime_library(target, s)
+        let addr = if library.len() == 0: wl_search_symbol(s) else: orc_runtime_address(s, library)
         if addr != 0:
             session = orc_session_register_approved_symbol(session, s, addr)
     session

@@ -2738,9 +2738,10 @@ fn session_verify_engine_edges(needed: &List[str], root: &str, target: &str, gua
 
 // Install only the foreign edges of the admitted manifests, in the
 // candidate's own JITDylib. Do not add a process search generator.
-fn session_install_engine_imports(session: &OrcSession, candidate: &OrcCandidate, providers: &List[i32]) -> str:
+fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandidate, providers: &List[i32]) -> str:
     let names = List[str].new()
     let addresses = List[u64].new()
+    let target = target_spec_resolved_name()
     for owner in providers:
         let mf = embedded_bundle_manifest_text(owner)
         for line in mf.split("\n"):
@@ -2748,11 +2749,21 @@ fn session_install_engine_imports(session: &OrcSession, candidate: &OrcCandidate
             let fields = session_split_tabs(line)
             if fields.len() != 4: return "invalid import contract in " ++ embedded_bundle_name(owner)
             let name = fields[1]
-            if session.approved_names.contains(name) or names.contains(name): continue
             let path = embedded_bundle_name(owner) ++ ".wo -> " ++ name
-            if fields[2] != "foreign": return path ++ ": missing approved runtime binding"
-            let addr = wl_search_symbol(name)
-            if addr == 0: return path ++ ": missing contracted foreign symbol"
+            if fields[2] != "foreign":
+                if not session.approved_names.contains(name): return path ++ ": missing approved runtime binding"
+                continue
+            let library = orc_engine_runtime_library(target, name)
+            if library.len() == 0: return path ++ ": no contracted runtime provider on " ++ target
+            let addr = orc_runtime_address(name, library)
+            if addr == 0: return path ++ ": missing contracted foreign symbol in " ++ library
+            candidate.native_imports.push(path ++ " -> " ++ library)
+            if session.approved_names.contains(name):
+                for (i, approved) in session.approved_names.enumerate():
+                    if approved == name and session.approved_addrs[i] != addr:
+                        return path ++ ": conflicting runtime provider for " ++ library
+                continue
+            if names.contains(name): continue
             names.push(name ++ "")
             addresses.push(addr)
     if names.len() == 0: return ""

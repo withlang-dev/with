@@ -4,6 +4,7 @@
 
 use compiler.SessionEngine.*
 use compiler.Compilation
+use compiler.EmbeddedBundles.*
 use SemaCheck
 use Archive
 use compiler.SessionUnwind.*
@@ -75,6 +76,33 @@ fn sess_gate_native_priorities(self_exe: &str, level: i32, header: &str, contrac
         assert(result.1.ok and result.1.output.trim() == expected, f"order {index}: " ++ result.1.error_message ++ result.1.output)
         assert(session_engine_dispose(eng).len() == 0)
     print(f"PASS JIT-004 (-O{level}): direct, package, runtime order for shared libraries and archives, including a retained provider")
+
+fn sess_gate_engine_bindings(mut session: OrcSession) -> OrcSession:
+    for target in ["linux_x86_64", "linux_aarch64", "darwin_aarch64", "windows_x86_64", "windows_aarch64"]:
+        let windows = target.starts_with("windows_")
+        let mac = target.starts_with("darwin_")
+        assert(orc_engine_runtime_library(target, "dlopen").len() == 0)
+        assert(orc_engine_runtime_library(target, "c_lib_add").len() == 0)
+        assert(orc_engine_runtime_library(target, "ceil") == (if windows: "" else if mac: "/usr/lib/libSystem.B.dylib" else: "libm.so.6"))
+        assert(orc_engine_runtime_library(target, "abort") == (if windows: "" else if mac: "/usr/lib/libSystem.B.dylib" else: "libc.so.6"))
+    if session.provider == "win-pe": return session
+    var source: i32 = -1
+    for index in 0..embedded_bundle_count():
+        if embedded_bundle_for_this_target(index) and embedded_bundle_name(index) == "lexbor": source = index
+    assert(source >= 0)
+    var prepared = orc_candidate_begin(session, 4096)
+    assert(prepared.2.len() == 0, prepared.2)
+    session = prepared.0
+    let status = session_install_engine_imports(session, prepared.1, [source])
+    assert(status.len() == 0, status)
+    let target = target_spec_resolved_name()
+    let bound = &prepared.1.native_imports
+    assert(bound.contains("lexbor.wo -> abort -> " ++ orc_engine_runtime_library(target, "abort")))
+    if target == "linux_x86_64": assert(bound.contains("lexbor.wo -> ceil -> libm.so.6"))
+    let closed = orc_candidate_abort(session, prepared.1)
+    assert(closed.2.len() == 0 and closed.0.native_libraries.len() == 0, closed.2)
+    print("PASS JIT-002/004/013: reviewed engine imports bound to the target C and math libraries")
+    closed.0
 
 fn sess_gate_session_headers(self_exe: &str, level: i32, library: &str, header: &str, contract_src: &str, parent: &str):
     // Both header bodies come from the compiler's export emitter. The import
@@ -323,6 +351,7 @@ fn sess_gate_dispatch_paths(mut eng: SessionEngine) -> (SessionEngine, str):
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
     let created = session_engine_create(self_exe, "", opt_level)
     var eng = created.0
+    if created.1.len() == 0: eng.orc = sess_gate_engine_bindings(eng.orc)
     if created.1.len() > 0: return (false, f"O{opt_level} create: " ++ created.1)
 
     // ── GATE-A-1 & GATE-E-1: 3 sequential cells, zero replay, TT-030 ledger ──
