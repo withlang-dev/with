@@ -897,6 +897,8 @@ extern fn rt_libc_listen(fd: i32, backlog: i32) -> i32
 extern fn rt_libc_accept(fd: i32, addr: *mut u8, addrlen: *mut u32) -> i32
 @[link_name("setsockopt")]
 extern fn rt_libc_setsockopt(fd: i32, level: i32, optname: i32, optval: *const u8, optlen: u32) -> i32
+@[link_name("getsockopt")]
+extern fn rt_libc_getsockopt(fd: i32, level: i32, optname: i32, optval: *mut u8, optlen: *mut u32) -> i32
 @[link_name("getsockname")]
 extern fn rt_libc_getsockname(fd: i32, addr: *mut u8, addrlen: *mut u32) -> i32
 @[link_name("send")]
@@ -1161,15 +1163,38 @@ pub fn with_net_set_nonblocking(sock: i32, nonblocking: i32) -> i32:
     if rt_libc_fcntl(sock, 4, next) < 0: return -get_errno()
     0
 
+// Linux may recheck an fd after another thread has closed and reused
+// it. SO_COOKIE identifies the socket across a wait. A closed fd or
+// one that now names a non-socket maps to POLLNVAL.
+fn linux_socket_cookie(fd: i32) -> (u64, i32):
+    var cookie: u64 = 0
+    var size: u32 = 8
+    loop:
+        if rt_libc_getsockopt(fd, 1, 57, &raw mut cookie as *mut u8, &raw mut size) == 0:
+            if size != 8 or cookie == 0: return (0, -5)
+            return (cookie, 0)
+        let err = get_errno()
+        if err == 9 or err == 88: return (0, 0)
+        if err != 4: return (0, -err)
+
 pub fn with_net_poll(fds: *const i32, events: *const i32, revents: *mut i32, count: i32, timeout_ms: i32) -> i32:
     if count <= 0: return 0
-    let pbuf = with_alloc((count as i64) * 8)
+    let deadline = if timeout_ms > 0: rt_clock_ns() + timeout_ms as i64 * 1000000 else: 0
+    let pbuf = with_alloc((count as i64) * 16)
     if pbuf as i64 == 0: return -12
+    defer: with_free(pbuf)
+    let cookies = pbuf as i64 + count as i64 * 8
+    var wait = timeout_ms
     var i: i32 = 0
     while i < count:
         let off = (i as i64) * 8
         let fd_val = unsafe { *((fds as i64 + (i as i64) * 4) as *const i32) }
         let ev_val = unsafe { *((events as i64 + (i as i64) * 4) as *const i32) }
+        if fd_val >= 0:
+            let (cookie, err) = linux_socket_cookie(fd_val)
+            if err != 0: return err
+            if cookie == 0: wait = 0
+            unsafe *((cookies + off) as *mut u64) = cookie
         var native_ev: i16 = 0
         if (ev_val & 1) != 0: native_ev = native_ev | 1
         if (ev_val & 2) != 0: native_ev = native_ev | 4
@@ -1180,13 +1205,14 @@ pub fn with_net_poll(fds: *const i32, events: *const i32, revents: *mut i32, cou
         i = i + 1
     var r: i32 = 0
     loop:
-        r = rt_libc_poll(pbuf, count as u64, timeout_ms)
-        if r >= 0 or get_errno() != 4:
-            break
-    if r < 0:
-        let err = -get_errno()
-        with_free(pbuf)
-        return err
+        r = rt_libc_poll(pbuf, count as u64, wait)
+        if r >= 0: break
+        let err = get_errno()
+        if err != 4: return -err
+        if wait > 0:
+            let remaining = deadline - rt_clock_ns()
+            if remaining <= 0: return 0
+            wait = ((remaining + 999999) / 1000000) as i32
     i = 0
     while i < count:
         let off = (i as i64) * 8
@@ -1197,9 +1223,16 @@ pub fn with_net_poll(fds: *const i32, events: *const i32, revents: *mut i32, cou
         if (rev & 16) != 0: norm = norm | 4
         if (rev & 8) != 0: norm = norm | 8
         if (rev & 32) != 0: norm = norm | 16
+        let fd = unsafe { *((pbuf as i64 + off) as *const i32) }
+        if fd >= 0:
+            let (cookie, err) = linux_socket_cookie(fd)
+            if err != 0: return err
+            let original = unsafe { *((cookies + off) as *const u64) }
+            if cookie == 0 or cookie != original:
+                if rev == 0: r += 1
+                norm = 16
         unsafe { *((revents as i64 + (i as i64) * 4) as *mut i32) = norm }
         i = i + 1
-    with_free(pbuf)
     r
 
 pub fn with_net_classify_error(err: i64) -> i32:
@@ -2062,6 +2095,10 @@ contract libc:
     // POSIX setsockopt(2): sets one option of a socket; does not modify the
     // process environment or locale.
     fn rt_libc_setsockopt
+        preserves domain environ
+        preserves domain locale
+    // SO_COOKIE reads only the socket and updates the caller's buffers.
+    fn rt_libc_getsockopt
         preserves domain environ
         preserves domain locale
     // POSIX getsockname(2): writes a socket's local address into the caller's

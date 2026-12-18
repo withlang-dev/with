@@ -1,0 +1,13 @@
+//! expect-stdout: ok
+use std.net.*
+
+fn main:
+    let (rc, _) = poll_sockets([-1], [], 0)
+    var (poller, problem) = NetPoller.new()
+    assert(problem == 0)
+    let (short, _, woke) = poller.poll([-1], [], 0)
+    let (extra, _, _) = poller.poll([], [NET_POLL_READ], 0)
+    assert(rc < 0 and short < 0 and extra < 0 and not woke)
+    assert(poller.wake() and poller.poll([], [], 500).2)
+    poller.close()
+    print("ok")

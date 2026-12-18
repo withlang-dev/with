@@ -1,0 +1,25 @@
+//! expect-stdout: ok
+//! only-on: linux-x86_64
+// Deliver SIGALRM halfway through a Linux poll. Restarting with the
+// original timeout would turn this 600ms wait into a 900ms wait.
+use std.net.*
+use std.time.Instant
+
+extern fn signal(number: i32, callback: extern "C" fn(i32) -> Unit) -> i64
+extern fn ualarm(us: u32, repeat: u32) -> u32
+
+fn tick(n: i32):
+    if n == 0: return
+
+fn main:
+    let fd = tcp_listen_loopback(0)
+    assert(fd >= 0)
+    unsafe:
+        assert(signal(14, tick) != -1)
+        ualarm(300000, 0)
+    let start = Instant.now()
+    let (ready, _) = poll_sockets([fd], [NET_POLL_READ], 600)
+    let elapsed = start.elapsed().as_millis()
+    assert(socket_close(fd) == 0)
+    assert(ready == 0 and elapsed >= 590 and elapsed < 800, f"elapsed={elapsed}")
+    print("ok")

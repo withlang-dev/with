@@ -142,12 +142,13 @@ pub fn send_all(fd: i32, data: []u8) -> NetOutcome:
 /// Returns (ready_count_or_neg_errno, revents).
 pub fn poll_sockets(fds: &List[i32], events: &List[i32], timeout_ms: i32) -> (i32, List[i32]):
     let n = fds.len()
+    if events.len() != n: return (-22, [])
     let rev = List[i32].new()
     var i: isize = 0
     while i < n:
         rev.push(0)
         i = i + 1
-    if n == 0 or events.len() != n: return (0, rev)
+    if n == 0: return (0, rev)
     let rc = with_net_poll(fds.as_ptr(), events.as_ptr(), rev.as_mut_ptr(), n as i32, timeout_ms)
     (rc, rev)
 
@@ -196,6 +197,7 @@ impl NetPoller:
     /// Poll `fds` alongside the internal wakeup channel. Returns (rc, revents, woken).
     pub fn poll(fds: &List[i32], events: &List[i32], timeout_ms: i32) -> (i32, List[i32], bool):
         if closed: return (-9, [], false)
+        if fds.len() != events.len(): return (-22, [], false)
         let all_fds = List[i32].new()
         let all_evs = List[i32].new()
         all_fds.push(wake_rx)
