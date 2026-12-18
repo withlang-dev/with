@@ -1979,6 +1979,32 @@ fn dbg_report_peak():
 fn dbg_entry_addr(slot: i64) -> i64:
     dbg_base + slot * DBG_ENTRY_WORDS * 8
 
+// A larger allocation can cover a freed block's start. A str view into
+// the new buffer is then legal at this address, even when the arena drops
+// before its views. Preserve the old free sites and keep rejecting raw
+// frees of the old block. Only a new allocation at the exact start can
+// make it a live owning pointer again.
+let DBG_FREED: i64 = 1
+let DBG_REUSED_INTERIOR: i64 = 2
+
+fn dbg_record_interior_reuse(addr: i64, size: i64):
+    if size <= RT_ALLOC_HEADER_SIZE: return
+    // Payload starts are aligned. Bound the work for huge mappings by
+    // scanning the ledger if it is smaller than the set of possible starts.
+    if size / RT_ALLOC_HEADER_SIZE > dbg_cap:
+        for slot in 0..dbg_cap:
+            let e = dbg_entry_addr(slot)
+            let a = unsafe *(e as *const i64)
+            if a > addr and a - addr < size and (unsafe *((e + 16) as *const i64)) == DBG_FREED:
+                unsafe *((e + 16) as *mut i64) = DBG_REUSED_INTERIOR
+        return
+    var offset = RT_ALLOC_HEADER_SIZE
+    while offset < size:
+        let e = dbg_ledger_entry(addr + offset)
+        if e != 0 and (unsafe *((e + 16) as *const i64)) == DBG_FREED:
+            unsafe *((e + 16) as *mut i64) = DBG_REUSED_INTERIOR
+        offset += RT_ALLOC_HEADER_SIZE
+
 // Record (or reset, on address reuse) a live allocation.
 fn dbg_record_alloc(addr: i64, size: i64, origin: i64):
     dbg_alloc_total = dbg_alloc_total + 1
@@ -1989,6 +2015,7 @@ fn dbg_record_alloc(addr: i64, size: i64, origin: i64):
     // #703: the table stays at most half full, so a probe is short however
     // many addresses a run uses.
     if (dbg_count + 1) * 2 > dbg_cap: dbg_ledger_grow()
+    dbg_record_interior_reuse(addr, size)
     var slot = dbg_slot_of(addr, dbg_cap)
     var probes: i64 = 0
     while probes < dbg_cap:
@@ -2070,7 +2097,7 @@ fn dbg_mark_free(addr: i64, drop_origin_ptr: i64, drop_origin_len: i64) -> i32:
     if e == 0: return 0                  // untracked address
     if (unsafe *((e + 16) as *const i64)) != 0: return 1
     dbg_account_free(unsafe *((e + 8) as *const i64), unsafe *((e + 24) as *const i64))
-    unsafe *((e + 16) as *mut i64) = 1
+    unsafe *((e + 16) as *mut i64) = DBG_FREED
     unsafe *((e + 32) as *mut i64) = drop_origin_ptr
     unsafe *((e + 40) as *mut i64) = drop_origin_len
     dbg_capture_site(e + DBG_SITE_OFFSET, DBG_SITE_FRAMES)
@@ -2094,7 +2121,7 @@ fn dbg_ledger_first_drop_len(addr: i64) -> i64: dbg_entry_word(addr, 40)
 
 // Whether the ledger holds `addr` as an allocation that was freed and not
 // reused since. Read-only; the caller holds the allocator lock.
-fn dbg_ledger_freed(addr: i64) -> i32: (dbg_entry_word(addr, 16) != 0) as i32
+fn dbg_ledger_freed(addr: i64) -> i32: (dbg_entry_word(addr, 16) == DBG_FREED) as i32
 
 fn dbg_mark_root(addr: i64, reason_ptr: i64, reason_len: i64):
     let e = dbg_ledger_entry(addr)

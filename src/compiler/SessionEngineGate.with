@@ -1028,22 +1028,29 @@ fn session_engine_check_allocations(self_exe: &str) -> bool:
     let alloc = runtime_getenv("WITH_DEBUG_ALLOC")
     let filter = runtime_getenv("WITH_DEBUG_ALLOC_FILTER")
     let locals = runtime_getenv("WITH_ENABLE_MIR_VALUE_LOCALS")
+    defer: runtime_setenv("WITH_ALLOC_SYSTEM", system)
     defer: runtime_setenv("WITH_DEBUG_ALLOC", alloc)
     defer: runtime_setenv("WITH_DEBUG_ALLOC_FILTER", filter)
     defer: runtime_setenv("WITH_ENABLE_MIR_VALUE_LOCALS", locals)
     if runtime_setenv("WITH_DEBUG_ALLOC", "1") != 0 or runtime_setenv("WITH_DEBUG_ALLOC_FILTER", "non-root") != 0:
         with_eprint("cannot enable the debug allocator")
         return false
-    for mode in ["0", "1"]:
-        if runtime_setenv("WITH_ENABLE_MIR_VALUE_LOCALS", mode) != 0:
-            with_eprint("cannot select MIR value-local mode " ++ mode)
+    // System allocations can reuse a former block's address in the
+    // interior of an intern arena. Exercise the ledger on both heaps.
+    for heap in ["default", "system"]:
+        if runtime_setenv("WITH_ALLOC_SYSTEM", if heap == "system": "1" else: "") != 0:
+            with_eprint("cannot select session allocator " ++ heap)
             return false
-        let rc = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-alloc-probe", dir ++ "/out", dir ++ "/err", 300000)
-        let report = runtime_read_file(dir ++ "/err")
-        if rc != 0 or not report.contains("debug-alloc: leak count=0 allocations=") or report.contains("debug-alloc: LEAK"):
-            with_eprint(f"FAIL session allocation probe (value locals={mode}, exit={rc}): " ++ report)
-            return false
-        print(f"PASS session disposal (value locals={mode}): zero unrooted allocations")
+        for mode in ["0", "1"]:
+            if runtime_setenv("WITH_ENABLE_MIR_VALUE_LOCALS", mode) != 0:
+                with_eprint("cannot select MIR value-local mode " ++ mode)
+                return false
+            let rc = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-alloc-probe", dir ++ "/out", dir ++ "/err", 300000)
+            let report = runtime_read_file(dir ++ "/err")
+            if rc != 0 or not report.contains("debug-alloc: leak count=0 allocations=") or report.contains("debug-alloc: LEAK"):
+                with_eprint(f"FAIL session allocation probe (heap={heap}, value locals={mode}, exit={rc}): " ++ report)
+                return false
+            print(f"PASS session disposal (value locals={mode}): zero unrooted allocations on {heap} heap")
     true
 
 fn sess_gate_retained_outputs(self_exe: &str):
