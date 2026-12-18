@@ -1,0 +1,60 @@
+//! expect-stdout: ok
+
+// GATE-B-6 and E-2. Invoke the compiled caller as a native host would.
+// A synchronous callback publishes its callee's replacement while the
+// real return address still points into the retired unit.
+use compiler.SessionEngine.*
+use compiler.SessionUnwind.*
+use ComptimeWorkspaceNative
+use std.process.env
+
+type Publish {
+    engine: SessionEngine,
+    old: i64,
+    dispatch: i64,
+    visited: bool,
+}
+
+fn publish(context: i64) -> i64:
+    unsafe:
+        let ctx = context as *mut Publish
+        assert(not (*ctx).visited and session_rt_frame_active((*ctx).dispatch, (*ctx).old))
+        (*ctx).visited = true
+        let (changed, result) = session_engine_submit((*ctx).engine, "fn active(n: i64, hook: i64, context: i64) -> i64: n + 99", true)
+        (*ctx).engine = changed
+        assert(result.ok, result.error_message)
+        let metrics = session_engine_metrics((*ctx).engine)
+        assert(metrics.pinned_bytes > 0 and metrics.retired_bytes > 0)
+        assert(session_reset_blocker((*ctx).engine).contains("active frame"))
+        7
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, error) = session_engine_create(exe, "", opt)
+    assert(error.len() == 0, error)
+    let def = "fn active(n: i64, hook: i64, context: i64) -> i64:\n    let change: extern \"C\" fn(i64) -> i64 = unsafe *(&hook as *const i64 as *const extern \"C\" fn(i64) -> i64)\n    n + change(context) + 34"
+    let call = "fn invoke(n: i64, hook: i64, context: i64) -> i64: active(n, hook, context)"
+    for code in [def, call]:
+        let (next, result) = session_engine_submit(eng, code, true)
+        eng = next
+        assert(result.ok, result.error_message)
+    let old = sess_find_active_fn(eng.functions, "active")
+    let invoke = sess_find_active_fn(eng.functions, "invoke")
+    let address = eng.functions[invoke].impl_addr
+    let go: extern "C" fn(i64, i64, i64) -> i64 = unsafe *(&address as *const u64 as *const extern "C" fn(i64, i64, i64) -> i64)
+    let swap: extern "C" fn(i64) -> i64 = publish
+    let uid = eng.functions[old].unit_id
+    let did = eng.functions[old].dispatch_id
+    var state = Publish { engine: eng, old: uid, dispatch: did, visited: false }
+    let answer = go(1, swap as i64, (&raw mut state) as i64)
+    assert(answer == 42 and state.visited and not session_rt_frame_active(did, uid))
+    assert(go(1, 0, 0) == 100)
+    var (after, last) = session_engine_submit(state.engine, "invoke(2, 0, 0)", true)
+    assert(last.ok and last.exec_result == "101", last.error_message)
+    for unit in &after.orc.units: assert(unit.unit_id != uid)
+    let issue = session_engine_dispose(after)
+    assert(issue.len() == 0, issue)
+
+fn main:
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)
+    print("ok")
