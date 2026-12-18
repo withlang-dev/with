@@ -1087,7 +1087,8 @@ pub fn with_net_send_bytes(sock: i32, ptr: *const u8, len: i64) -> i64:
     while written < len:
         var r: i64 = 0
         loop:
-            r = rt_libc_send(sock, (ptr as i64 + written) as *const u8, (len - written) as u64, 0)
+            // MSG_NOSIGNAL keeps a disconnected peer on the EPIPE path.
+            r = rt_libc_send(sock, (ptr as i64 + written) as *const u8, (len - written) as u64, 0x4000)
             if r >= 0 or get_errno() != 4:
                 break
         if r < 0:

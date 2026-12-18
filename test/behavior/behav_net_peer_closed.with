@@ -1,0 +1,33 @@
+//! expect-stdout: closed
+
+// Once a reader leaves, writing to its old connection can no longer
+// deliver all the bytes. Report that outcome to the writer and keep the
+// process alive for the other clients.
+use std.net.*
+
+fn main:
+    let listener = tcp_listen_loopback(0)
+    assert(listener >= 0)
+    let port = sock_port(listener)
+    let reader = tcp_connect("127.0.0.1", port)
+    assert(reader >= 0)
+    let writer = tcp_accept(listener)
+    assert(writer >= 0 and socket_close(reader) == 0)
+    let (ready, _) = poll_sockets([writer], [NET_POLL_READ], 3000)
+    assert(ready == 1)
+    let ended = match recv_checked(writer, 1).outcome:
+        NetOutcome.Eof => true
+        _ => false
+    assert(ended)
+    var closed = false
+    for _ in 0..8:
+        let sent = send_checked(writer, "again")
+        match sent:
+            NetOutcome.Ok(n) => assert(n > 0)
+            NetOutcome.Closed => closed = true
+            _ => panic("unexpected send outcome")
+        if closed: break
+        let _wait = poll_sockets([writer], [NET_POLL_WRITE], 50)
+    assert(closed)
+    assert(socket_close(writer) == 0 and socket_close(listener) == 0)
+    print("closed")
