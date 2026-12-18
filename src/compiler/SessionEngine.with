@@ -418,6 +418,7 @@ type SessionEngine {
     session_id: i64,
     meter: i64,
     self_exe: str,
+    import_root: str,
     project_root: str,
     header: SessionHeader,
     work_dir: str,
@@ -1035,12 +1036,16 @@ var g_sess_engine_seq: i64 = 0
 fn session_compiler(eng: &SessionEngine) -> Compilation:
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
+    // RUN-004. Candidate artifacts live in a disposable subdirectory.
+    // Resolve imports from the same fixed source root in every probe
+    // and in the compilation that supplies the executable object.
+    comp.set_import_root_dir(eng.import_root)
     comp.zcu.session_header = eng.header
     comp
 
 fn session_engine_closed(opt: i32) -> SessionEngine:
     SessionEngine {
-        session_id: 0, meter: 0, self_exe: "", project_root: "", work_dir: "",
+        session_id: 0, meter: 0, self_exe: "", import_root: "", project_root: "", work_dir: "",
         header: session_header_empty(false),
         opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
         next_submission_id: 1, execution_count: 0,
@@ -1084,6 +1089,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
     let eng = SessionEngine {
         session_id: sid, meter,
         self_exe: with_str_clone_ref(self_exe),
+        import_root: if project_root.len() == 0: wdir ++ "" else: project_config_absolutize_path(project_root),
         project_root: root,
         header: session_header_empty(true),
         work_dir: wdir,
