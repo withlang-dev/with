@@ -743,6 +743,8 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     jup_d2_parked_rewind(k, cli, scratch ++ "/parked.txt")
     jup_d2_statement_sites(k, cli)
+    jup_d2_cell_loop(k, cli, scratch ++ "/cell-loop.txt")
+    jup_d2_cell_return(k, cli, scratch ++ "/cell-caller.txt")
 
     // Drive replacement, eviction, a rejected candidate and reset via
     // the real Shell handler while the Control debugger is attached.
@@ -1177,6 +1179,60 @@ fn jup_d2_history_limits:
     assert(last > 0 and dbg.events.len() == 1 and dbg.events[0].event_id == last)
     jupyter_dbg_close(dbg)
     print(f"PASS TT-015: {files} files after 40 versions, selected #{selected} retained, count/bytes/time verified")
+
+fn jup_d2_cell_loop(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    assert(runtime_write_file(log, "") == 0)
+    let quoted = jup_json_quote(log)
+    let _start = jup_d2_history_request(k, cli, "use std.fs\nvar cell_cursor: i64 = 0\nvar cell_sum: i64 = 0\nvar cell_tests: i64 = 0\nfn cell_more() -> bool:\n    cell_tests += 1\n    cell_cursor < 3", 207)
+    let source = "cell_sum = 10\nwhile cell_more():\n    cell_cursor += 1\n    fs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{cell_cursor}\").unwrap()\n    cell_sum += cell_cursor\ncell_sum"
+    let first = k.dbg.next_event_id
+    let _end = jup_d2_history_request(k, cli, source, 208)
+    assert(runtime_read_file(log) == "123")
+    let writes = List[i64].new()
+    for event in &k.dbg.events:
+        if event.event_id >= first and not event.completed and event.call_depth == 0 and event.line == 4: writes.push(event.event_id)
+    assert(writes.len() == 3)
+    let parent = writes[1]
+    let (found, issue) = jupyter_dbg_select_event(k.dbg, parent)
+    assert(found, issue)
+    let before = k.dbg.next_event_id
+    let (resumed, branch, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(resumed, why)
+    let trace = runtime_read_file(log)
+    let (_, tests, _) = jupyter_inspect(k.engine, "cell_tests", 4, 0)
+    let (_, cursor, _) = jupyter_inspect(k.engine, "cell_cursor", 4, 0)
+    assert(branch > 0 and trace == "12323" and k.dbg.branch_result == "16" and tests.contains("cell_tests: i64 = 4") and cursor.contains("cell_cursor: i64 = 3"), f"writes={trace} result={k.dbg.branch_result} {tests} {cursor}")
+    let next = jup_dbg_find_event_idx(k.dbg, before)
+    assert(next >= 0 and k.dbg.events[next].line == 4 and k.dbg.events[next].parent_event_id == parent and k.dbg.events[next].branch_id == branch)
+    print("PASS DBG-007: top-level loop resumed on the second write, condition count and later iterations preserved")
+
+fn jup_d2_cell_return(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    assert(runtime_write_file(log, "") == 0)
+    let quoted = jup_json_quote(log)
+    let _start = jup_d2_history_request(k, cli, "use std.fs\nvar row: i64 = 0\nvar col: i64 = 0\nvar base: i64 = 0\nvar reads: i64 = 0", 209)
+    let defs = "fn cell_input() -> i64:\n    reads += 1\n    col\nfn cell_plus(n: i64) -> i64:\n    let answer = base + n\n    fs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{n}\").unwrap()\n    answer"
+    let _functions = jup_d2_history_request(k, cli, defs, 212)
+    let source = "base = 10\nwhile row < 2:\n    row += 1\n    while col < row * 2:\n        col += 1\n        base = cell_plus(cell_input())\nbase"
+    let first = k.dbg.next_event_id
+    let _end = jup_d2_history_request(k, cli, source, 213)
+    assert(runtime_read_file(log) == "1234")
+    let writes = List[i64].new()
+    for event in &k.dbg.events:
+        if event.event_id >= first and event.call_depth == 1 and event.caller_line == 6 and event.line == 6: writes.push(event.event_id)
+    assert(writes.len() == 4, f"expected four call sites, got {writes.len()}")
+    let parent = writes[1]
+    let (found, issue) = jupyter_dbg_select_event(k.dbg, parent)
+    assert(found, issue)
+    let before = k.dbg.next_event_id
+    let (resumed, branch, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(resumed, why)
+    let trace = runtime_read_file(log)
+    let (_, reads, _) = jupyter_inspect(k.engine, "reads", 3, 0)
+    let (_, row, _) = jupyter_inspect(k.engine, "row", 2, 0)
+    assert(branch > 0 and trace == "1234234" and k.dbg.branch_result == "20" and reads.contains("reads: i64 = 4") and row.contains("row: i64 = 2"), f"writes={trace} result={k.dbg.branch_result} {reads} {row}")
+    let next = jup_dbg_find_event_idx(k.dbg, before)
+    assert(next >= 0 and k.dbg.events[next].line == 6 and k.dbg.events[next].parent_event_id == parent and k.dbg.events[next].branch_id == branch)
+    print("PASS DBG-007: selected call returned into nested cell loops, first argument restored and later inputs evaluated once")
 
 fn jupyter_gate_d2_cli_main() -> bool:
     jup_d2_private_sources()

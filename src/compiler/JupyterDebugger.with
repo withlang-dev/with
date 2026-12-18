@@ -822,6 +822,7 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
     let issue = session_recorded_dispatch(eng, resume_sub, resume_unit, selected)
     if issue.len() > 0: return (false, 0, issue)
     var exec_src = ""
+    var resumed_loop = ""
     if resume_depth > 0:
         let sites = &dbg.events[idx].frames
         if sites.len() != resume_depth:
@@ -850,7 +851,7 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
                     // The caller is retained independently of input history.
                     for s in &dbg.sources:
                         if s.submission_id == resume_sub and s.unit_id == resume_unit and s.code_version == resume_ver:
-                            exec_src = sess_resume_caller(s.source_text, dbg.events[idx].caller_line, f)
+                            exec_src = sess_resume_caller(s.source_text, dbg.events[idx].caller_line, f, resumed_loop)
                             break
                 break
             if not found or exec_src.len() == 0:
@@ -859,7 +860,7 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
     else if not complete:
         for s in &dbg.sources:
             if s.submission_id != resume_sub or s.unit_id != resume_unit or s.code_version != resume_ver: continue
-            exec_src = sess_resume_statements(s.source_text, resume_line)
+            exec_src = sess_resume_statements(s.source_text, resume_line, resumed_loop)
             break
     if not complete and exec_src.trim().len() == 0:
         return (false, 0, "BoundaryError: checkpoint has no executable continuation")
@@ -890,7 +891,7 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
         let visit: extern "C" fn(i64, i64) -> Unit = jup_dbg_resume_visit
         session_set_dbg_poll_hook(visit as i64, (&raw mut trace) as i64)
         if resume_depth > 0: g_sess_resume_frame = (&raw mut stack) as i64
-        let (eng2, res) = session_engine_submit(eng, exec_src, false)
+        let (eng2, res) = session_submit_cell(eng, exec_src, false, false, resumed_loop)
         g_sess_resume_frame = 0
         session_set_dbg_poll_hook(old_poll, old_ctx)
         eng = eng2

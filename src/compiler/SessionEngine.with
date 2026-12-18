@@ -1423,7 +1423,7 @@ fn session_compact_catalog(mut eng: SessionEngine):
 fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bool) -> (SessionEngine, SessionSubmitResult):
     session_submit_cell(eng, source, store_history, false)
 
-fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool, record: bool) -> (SessionEngine, SessionSubmitResult):
+fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool, record: bool, resumed_loop: &str = "") -> (SessionEngine, SessionSubmitResult):
     session_meter_select(eng.meter)
     eng.orc.attempt = orc_attempt(with_clock_nanos())
     g_session_denied = 0
@@ -1869,6 +1869,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     else:
         var sti: isize = 0
         for st_raw in &parsed.stmts:
+            if sti == 0 and resumed_loop.len() > 0:
+                // This entry emits its own polls. In particular, the first
+                // visit must not repeat the enclosing loop's condition.
+                unit_src ++= resumed_loop
+                sti += 1
+                continue
             let ln = parsed.stmt_lines[sti]
             let st = sess_poll_nested(st_raw.trim(), ln, parsed.nested_lines)
             let is_last_stmt = sti + 1 == parsed.stmts.len()
@@ -2399,9 +2405,71 @@ fn sess_resume_append(tail: &str, stmt: &str, line: i32) -> str:
     for i in current..line: gap ++= "\n"
     tail ++ gap ++ stmt ++ "\n"
 
-fn sess_resume_statements(source: &str, line: i32) -> str:
+// Use the same parsed edges as function continuations. A source line in
+// the body of a loop selects an edge, not a request to replay the loop.
+// Once we reach it, subsequent iterations take the ordinary condition
+// and evaluate arguments again. No locals may be guessed on the way in.
+fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, callee: &str, dispatch: i64, args: &str) -> str:
+    let lexer = Lexer.init(stmt, 0)
+    let tokens = lexer.tokenize()
+    let intern = InternPool.init()
+    var parser = Parser.init(tokens, stmt, 0, intern, DiagnosticList.init())
+    parser.enable_statement_main_mode()
+    let pool = parser.parse_module()
+    if pool.decl_count() != 1: return ""
+    let decl = pool.get_decl(0)
+    if pool.kind(decl) != NodeKind.NK_FN_DECL: return ""
+    let points = sess_resume_block(pool, intern, pool.get_data1(decl) as NodeId, stmt, first, true)
+    if points.len() < 2 or points[0].kind != NodeKind.NK_WHILE or points[0].end_line < line: return ""
+    let lines = stmt.split("\n")
+    var body = f"    var __with_pc: i32 = {line}\n"
+    var found = false
+    for point in &points:
+        let number = point.line
+        let raw = lines[number - first]
+        let offset = sess_leading_ws_len(raw)
+        let indent = "    " ++ raw.slice(0, offset)
+        if number == line:
+            if found: return ""
+            found = true
+        if number != first:
+            body ++= indent ++ f"if __with_pc == {number}: __with_pc = 0\n"
+            body ++= indent ++ "if __with_pc == 0:\n"
+            body ++= indent ++ f"    unsafe {{ __with_sess_dbg_line({number}) }}\n"
+        if point.kind == NodeKind.NK_WHILE:
+            if number == line and dispatch >= 0: return ""
+            let cond = stmt.slice(point.value_start, point.value_end)
+            body ++= indent ++ sess_resume_while(number, point.end_line, cond)
+        else:
+            let text = raw.slice(offset, raw.len())
+            if number == line and dispatch >= 0:
+                if point.call.name != callee: return ""
+                let call = SessionResumeCall { name: callee ++ "", start: point.call.start, end: point.call.end, dispatch, replacement: callee ++ args }
+                body ++= indent ++ "    " ++ sess_resume_expression(call, text) ++ "\n"
+            else:
+                body ++= indent ++ "    " ++ text ++ "\n"
+    if not found: return ""
+    body
+
+fn sess_resume_while(number: i32, last: i32, condition: &str) -> str:
+    f"while (__with_pc > {number} and __with_pc <= {last}) or (__with_pc == 0 and ({condition})):\n"
+
+fn sess_resume_nested(parsed: &ParsedSubmission, line: i32, mut resumed_loop: str, callee: &str = "", dispatch: i64 = -1, args: &str = "") -> str:
+    var tail = ""
+    for (i, statement) in parsed.stmts.enumerate():
+        let first = parsed.stmt_lines[i]
+        if tail.len() == 0:
+            if first >= line: return ""
+            if first + sess_line_of_offset(statement, statement.len()) <= line: continue
+            resumed_loop = sess_resume_cell_loop(statement, first, line, callee, dispatch, args)
+            if resumed_loop.len() == 0: return ""
+        tail = sess_resume_append(tail, statement, first)
+    tail
+
+fn sess_resume_statements(source: &str, line: i32, mut resumed_loop: str) -> str:
     let parsed = sess_parse_submission(source)
     if not parsed.ok: return ""
+    if parsed.nested_lines.contains(line): return sess_resume_nested(parsed, line, resumed_loop)
     var tail = ""
     var found = false
     for (i, stmt) in parsed.stmts.enumerate():
@@ -2414,9 +2482,13 @@ fn sess_resume_statements(source: &str, line: i32) -> str:
 // The leftmost call has no previously evaluated sibling operands.
 // Pass its recorded parameters. Arguments may have already produced
 // effects and must never execute a second time on return to the caller.
-fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl) -> str:
+fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut resumed_loop: str) -> str:
     let parsed = sess_parse_submission(source)
     if not parsed.ok: return ""
+    let args = sess_resume_args(function.dispatch_id, function.param_names, function.param_types)
+    if args.len() == 0: return ""
+    if parsed.nested_lines.contains(line):
+        return sess_resume_nested(parsed, line, resumed_loop, function.name, function.dispatch_id, args)
     var found = false
     var tail = ""
     for (index, statement) in parsed.stmts.enumerate():
@@ -2438,8 +2510,6 @@ fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl) -> str:
             if node == 0: return ""
             let callee = pool.get_data0(node) as NodeId
             if statement.slice(pool.get_start(callee), pool.get_end(callee)) != function.name: return ""
-            let args = sess_resume_args(function.dispatch_id, function.param_names, function.param_types)
-            if args.len() == 0: return ""
             let continued = statement.slice(0, pool.get_end(callee)) ++ args ++ statement.slice(pool.get_end(node), statement.len())
             tail = sess_resume_append(tail, continued, line)
             found = true
@@ -2517,7 +2587,7 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             if planned and resume_points[at].kind == NodeKind.NK_WHILE:
                 let point = &resume_points[at]
                 let condition = pf.raw_text.slice(point.value_start, point.value_end)
-                rewritten_body = rewritten_body ++ indent ++ f"while (__with_pc > {stmt_line} and __with_pc <= {point.end_line}) or (__with_pc == 0 and ({condition})):\n"
+                rewritten_body = rewritten_body ++ indent ++ sess_resume_while(stmt_line, point.end_line, condition)
             else if planned and resume_points[at].local.len() > 0:
                 let point = &resume_points[at]
                 let eq = content.find("=")
