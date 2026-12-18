@@ -748,6 +748,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     jup_d2_cell_return(k, cli, scratch ++ "/cell-caller.txt")
     jup_d2_sibling_calls(k, cli, scratch ++ "/operands.txt")
     jup_d2_value_image(k, cli)
+    jup_d2_task_order(k, cli)
     jup_d2_expired_park(k, cli)
     assert(not k.dbg.is_started and k.dbg.mode == "Live" and not k.dbg.is_paused)
     let reattached = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj("{\"seq\":240,\"type\":\"request\",\"command\":\"attach\"}"))
@@ -1084,6 +1085,36 @@ fn jup_d2_parked_rewind(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
     print("PASS DBG-007: live Control stepBack, resumed write, repeated breakpoint, continued result and one input")
     print("PASS DBG-005: debugInfo before and after reconnect at a paused stop, selected event and grouped breakpoints")
 
+
+fn jup_d2_task_order(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let first = k.dbg.next_event_id
+    let source = "async fn visit(n: i64) -> i64:\n    n + 1\nlet left = visit(11)\nlet right = visit(29)\nassert(left.await + right.await == 42)"
+    let last = jup_d2_history_request(k, cli, source, 451)
+    let tasks = List[i32].new()
+    var choice: i64 = 0
+    for ev in &k.dbg.events:
+        if ev.event_id < first or ev.completed: continue
+        if ev.call_depth == 0:
+            assert(ev.task == 0)
+            continue
+        if ev.line != 2: continue
+        assert(ev.worker >= 0 and ev.task > 0, f"worker={ev.worker}, task={ev.task}")
+        tasks.push(ev.task)
+        choice = ev.event_id
+    assert(tasks.len() == 2 and tasks[0] != tasks[1])
+    let timeline = jupyter_dbg_timeline_text(k.dbg)
+    for id in &tasks: assert(timeline.contains(f"task={id}, worker="))
+    let selected = jupyter_dbg_select_event(k.dbg, choice)
+    assert(selected.0)
+    let revision = k.engine.revision
+    let branch = k.dbg.active_branch_id
+    let response = jup_dbg_continue_parked(k.dbg, k.engine, "continue", 452)
+    assert(not response.1 and response.0.contains("BoundaryError") and response.0.contains("runnable queue"), response.0)
+    let resumed = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(not resumed.0 and resumed.2.contains(f"task {tasks[1]}"))
+    assert(k.engine.revision == revision and k.dbg.active_branch_id == branch and k.dbg.live_event_id == last)
+    jupyter_dbg_go_live(k.dbg)
+    print("PASS DBG-007: distinct scheduled tasks at the same line, missing queue rejected before waking the live stop")
 
 fn jup_d2_checked_locals(mut k: JupyterKernel, mut cli: JZmtpConn):
     let first = k.dbg.next_event_id

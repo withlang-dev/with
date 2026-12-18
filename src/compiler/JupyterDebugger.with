@@ -66,6 +66,8 @@ type JupSlotSnap {
 }
 
 type JupRecordedEvent {
+    task: i32,
+    worker: i32,
     operands: List[SessionCallResult],
     completed: bool,
     recorded_ms: i64,
@@ -562,6 +564,7 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
             frames.push(g_sess_dbg_sites[d])
             charge += sizeof[SessionFrameSite]() as i64
     let ev = JupRecordedEvent {
+        task: session_current_task(), worker: with_fiber_current_worker_index(),
         operands,
         completed,
         recorded_ms: now,
@@ -889,6 +892,14 @@ fn jup_dbg_resume_visit(ctx: i64, tick: i64):
         // once, including when it is itself a breakpoint.
         if not entering: jup_dbg_resume_poll(*trace, tick)
 
+// The dispatcher can restore a synchronous call stack. A poll in a
+// child must also have the parked awaiter and the scheduler queue.
+// Refuse before waking the executor or mutating a branch.
+fn jup_dbg_task_issue(event: &JupRecordedEvent) -> str:
+    if event.task < 0: return "BoundaryError: no scheduler identity for this fiber"
+    if event.task > 0: return f"BoundaryError: task {event.task} has no retained awaiter and runnable queue at event #{event.event_id}"
+    ""
+
 fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> (bool, i64, str):
     var delivery = JupResumeDelivery { poll: 0, context: 0, result: None }
     jup_dbg_resume_execution(dbg, eng, delivery)
@@ -901,6 +912,8 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
     let idx = jup_dbg_find_event_idx(dbg, dbg.selected_event_id)
     if idx < 0:
         return (false, 0, f"ExpiredCheckpoint: event #{dbg.selected_event_id} is no longer retained")
+    let task_issue = jup_dbg_task_issue(dbg.events[idx])
+    if task_issue.len() > 0: return (false, 0, task_issue)
     let snap_slots = jup_dbg_clone_snaps(dbg.events[idx].slots)
     let complete = dbg.events[idx].completed
     let resume_stmt = with_str_clone_ref(dbg.events[idx].stmt_text)
@@ -1166,7 +1179,8 @@ fn jupyter_dbg_timeline_text(dbg: &JupyterDebugger) -> str:
         let mark = if e.event_id == dbg.selected_event_id: "*" else: " "
         let bp = if e.is_bp_hit: " [BP]" else: ""
         let outcome = if e.effect_summary.len() > 0: " [" ++ e.effect_summary ++ "]" else: ""
-        out = out ++ f"{mark} #{e.event_id} (parent=#{e.parent_event_id}, branch={e.branch_id}, sub=#{e.submission_id}, line={e.line}){bp}{outcome}: {e.stmt_text}\n"
+        let context = if e.task < 0: "task unavailable" else: f"task={e.task}, worker={e.worker}"
+        out = out ++ f"{mark} #{e.event_id} (parent=#{e.parent_event_id}, branch={e.branch_id}, sub=#{e.submission_id}, line={e.line}, {context}){bp}{outcome}: {e.stmt_text}\n"
     out
 
 // The ordinary Control handler and the watcher at a parked statement

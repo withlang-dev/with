@@ -282,7 +282,8 @@ fn jup_dbg_continue_parked(dbg: &JupyterDebugger, live: &SessionEngine, command:
         let index = jup_dbg_find_event_idx(dbg, event)
         if index < 0:
             return (prefix ++ f"\"success\":false,\"message\":\"ExpiredCheckpoint: event #{event}\"}}", false)
-        let issue = jup_dbg_slot_issue(live, dbg.events[index].slots)
+        let task_issue = jup_dbg_task_issue(dbg.events[index])
+        let issue = if task_issue.len() > 0: task_issue else: jup_dbg_slot_issue(live, dbg.events[index].slots)
         if issue.len() > 0:
             return (prefix ++ "\"success\":false,\"message\":" ++ jup_json_quote(issue) ++ "}", false)
         depth = dbg.events[index].call_depth

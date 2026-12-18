@@ -1695,6 +1695,7 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     eng.slots = []
     eng.functions = []
     eng.templates = []
+    eng.exec_ctx.task_ids = []
     eng.types = []
     eng.imports = []
     eng.header = session_header_empty(true)
@@ -2316,6 +2317,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     let cell_name = f"cell_s{sub_id}_r{eng.revision}"
     let ctx_addr = (&raw mut eng.exec_ctx) as i64
     let cookie = eng.exec_ctx.root_cookie
+    eng.exec_ctx.track_tasks = true
     eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
 
     // Temporarily populate dispatch table for functions declared in THIS submission
