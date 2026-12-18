@@ -1,0 +1,37 @@
+//! expect-stdout: ok
+
+// The source and its interface must describe both private helpers.
+// A different module imports homonyms with different signatures.
+use std.fs
+use std.process
+use std.os.current_dir
+
+fn checked(command: &List[str], dir: &str):
+    let result = run_to_files(command, dir ++ "/out", dir ++ "/err", 120000)
+    assert(result.code == 0, read_file(dir ++ "/err").unwrap())
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    for name in ["alpha", "zeta"]:
+        let dir = current_dir() ++ f"/out/test-native/interface-{pid()}-{name}"
+        let root = dir ++ "/root.with"
+        let lib = dir ++ "/lib"
+        mkdir_p(lib).unwrap()
+        defer: remove_tree(dir).unwrap()
+        write_file(lib ++ "/" ++ name ++ ".with", "fn json_find(n: i32) -> i32: n + 1\nfn json_skip(n: i32) -> i32: n + 2\n").unwrap()
+        write_file(lib ++ "/reader.with", "use std.json\nfn marker() -> i32: 4\n").unwrap()
+        write_file(root, "use " ++ name ++ "\nuse reader\n").unwrap()
+        let corpus = "tree:" ++ lib
+        let wi = dir ++ "/pair.wi"
+        let source = dir ++ "/source.fp"
+        let loaded = dir ++ "/loaded.fp"
+        checked([compiler, "build", root, "--emit-obj", "-O1", "--bundle-corpus", corpus,
+                 "--emit-bundle-interface", wi, "--emit-bundle-manifest", dir ++ "/pair.manifest",
+                 "--bundle-fingerprint", source, "-o", dir ++ "/pair.o"], dir)
+        checked([compiler, "check", wi, "--bundle-corpus", corpus, "--bundle-fingerprint", loaded], dir)
+        let rows = read_file(source ++ ".tsv").unwrap()
+        for symbol in ["json_find", "json_skip"]:
+            assert(rows.contains(name ++ ".with\t" ++ symbol ++ "\t"), rows)
+        assert(read_file(loaded ++ ".tsv").unwrap() == rows, name ++ " lost a private declaration")
+        assert(read_file(source).unwrap() == read_file(loaded).unwrap())
+    print("ok")

@@ -2241,9 +2241,9 @@ const FRONTEND_FN_DISPLACE = 2
 // it bound them to the other module's function — a user `fn is_digit(u8)`
 // silently became std.string's is_alnum's callee, and std.engines.pcre2's own
 // `is_digit` call became "not visible". A same-module duplicate, an extern
-// (one global C symbol in every tier), an interface decl (displaced by the
-// on-demand interface merge instead: displace_colliding_interface_fns,
-// #1362) and a c_export fn (one exported C name) keep the drop.
+// (one global C symbol in every tier) and a c_export fn (one exported C
+// name) keep the drop. Same-tier With functions can also come from an
+// eagerly loaded interface (see #3351 below).
 fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool, intern: &InternPool, idx: isize, higher_names: &List[i32]) -> i32:
     let current = tier[idx]
     let current_kind = pool.kind(current as NodeId)
@@ -2303,15 +2303,13 @@ fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool,
                 j = j + 1
                 continue
             let other_rank = frontend_fn_decl_rank(jk)
-            // #3351: two modules of one interface that declare one name (a
-            // tree bundle's `span_zero` in `Span` and `compiler.foundation.Span`)
-            // read whole, as the interface's own check reads them: each is its
-            // module's, as two source functions are (#1350) and as the
-            // on-demand merge makes them (displace_colliding_interface_fns).
-            // The earlier was dropped, and its fingerprint row with it.
-            let interface_twins = current_kind == NodeKind.NK_FN_DECL and jk == NodeKind.NK_FN_DECL and pool.fn_decl_body_is_interface(current as NodeId) and pool.fn_decl_body_is_interface(jd as NodeId) and not codegen_is_runtime_abi_symbol(intern.resolve(iname as Symbol))
+            // #3351: an interface function keeps its module identity whether
+            // the other module comes from the same bundle or from source
+            // (e.g. Lsp.json_find and std.json.json_find). Dropping the
+            // earlier declaration loses a row from the bundle fingerprint.
+            let interface_fn = current_kind == NodeKind.NK_FN_DECL and jk == NodeKind.NK_FN_DECL and pool.fn_decl_body_is_interface(current as NodeId) and not frontend_fn_decl_is_c_export(pool, intern, current) and not codegen_is_runtime_abi_symbol(intern.resolve(iname as Symbol))
             if other_rank >= current_rank:
-                return if (displaceable or interface_twins) and paths[idx] != paths[j]: FRONTEND_FN_DISPLACE else: FRONTEND_FN_DROP
+                return if (displaceable or interface_fn) and paths[idx] != paths[j]: FRONTEND_FN_DISPLACE else: FRONTEND_FN_DROP
         j = j + 1
     FRONTEND_FN_KEEP
 
