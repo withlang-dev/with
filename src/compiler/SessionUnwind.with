@@ -1339,7 +1339,8 @@ fn session_meter_select(index: i64):
 
 fn session_meter_start(session_id: i64) -> (i64, str):
     let addr = wl_search_symbol("with_session_set_meter")
-    if addr == 0: return (0, "session allocator accounting missing from runtime")
+    if addr == 0 or wl_search_symbol("with_session_retire_accounts") == 0:
+        return (0, "session allocator accounting missing from runtime")
     let install: extern "C" fn(i64) -> i64 = unsafe *(&addr as *const u64 as *const extern "C" fn(i64) -> i64)
     let meter: extern "C" fn(i64, i64, i64) -> i64 = session_adjust_allocation
     for index in 1..6:
@@ -1351,9 +1352,16 @@ fn session_meter_start(session_id: i64) -> (i64, str):
         return (index, "")
     (0, "ResourceLimit(session meters): all allocator tags still have live owners")
 
-fn session_meter_close(index: i64):
-    g_session_meter_owner[index] = 0
+fn session_meter_close(index: i64) -> str:
     if g_session_current_meter == index: session_meter_select(0)
+    let address = wl_search_symbol("with_session_retire_accounts")
+    if address == 0: return "session allocator retirement missing from runtime"
+    let retire: extern "C" fn(i64, i64) -> i64 = unsafe *(&address as *const u64 as *const extern "C" fn(i64, i64) -> i64)
+    if retire((index - 1) * 3 + 1, index * 3) != 0: return "invalid session allocator account range"
+    if g_session_compiler_size[index] != 0 or g_session_runtime_size[index] != 0 or g_session_heap_size[index] != 0:
+        return f"unbalanced session accounting: compiler={g_session_compiler_size[index]}, runtime={g_session_runtime_size[index]}, heap={g_session_heap_size[index]}"
+    g_session_meter_owner[index] = 0
+    ""
 
 fn session_meter_issue() -> str:
     if g_session_denied == 0: return ""

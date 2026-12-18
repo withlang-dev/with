@@ -1010,6 +1010,21 @@ fn session_engine_check_allocations(self_exe: &str) -> bool:
         with_eprint("cannot create session allocation probe directory")
         return false
     defer: runtime_remove_tree(dir)
+    // The system allocator recycles uninitialized header words too.
+    // Exercise List copies during lowering in a fresh process, before
+    // the separate debug-allocator leak checks in both lowering modes.
+    let system = runtime_getenv("WITH_ALLOC_SYSTEM")
+    if runtime_setenv("WITH_ALLOC_SYSTEM", "1") != 0:
+        with_eprint("cannot select system allocator for session probe")
+        return false
+    let system_rc = runtime_exec_argv_capture(self_exe ++ "\0__jupyter-alloc-probe", dir ++ "/out", dir ++ "/err", 300000)
+    if runtime_setenv("WITH_ALLOC_SYSTEM", system) != 0:
+        with_eprint("cannot restore allocator choice after session probe")
+        return false
+    if system_rc != 0:
+        with_eprint(f"FAIL system allocator session probe (exit={system_rc}): " ++ runtime_read_file(dir ++ "/err"))
+        return false
+    print("PASS session compilation and disposal with the system allocator")
     let alloc = runtime_getenv("WITH_DEBUG_ALLOC")
     let filter = runtime_getenv("WITH_DEBUG_ALLOC_FILTER")
     let locals = runtime_getenv("WITH_ENABLE_MIR_VALUE_LOCALS")
@@ -1031,9 +1046,37 @@ fn session_engine_check_allocations(self_exe: &str) -> bool:
         print(f"PASS session disposal (value locals={mode}): zero unrooted allocations")
     true
 
+fn sess_gate_retained_outputs(self_exe: &str):
+    // Keep both small and separately mapped outputs alive across more
+    // sessions than there are concurrent allocator account groups.
+    var saved = List[str].new()
+    var large = "0123456789"
+    for _ in 0..10: large = large ++ large
+    let expanded = "print(\"" ++ large ++ "\")"
+    for i in 0..7:
+        var (eng, error) = session_engine_create(self_exe, "", 1)
+        assert(error.len() == 0, error)
+        let index = eng.meter
+        if i == 6:
+            for (n, message) in saved.enumerate():
+                assert(message == (if n % 2 == 0: "table\n" else: large ++ "\n"))
+            let before = g_session_compiler_size[index]
+            saved = []
+            assert(before == g_session_compiler_size[index], "late output drop changed a successor's balance")
+        let (next, response) = session_engine_submit(eng, if i % 2 == 0: "print(\"table\")" else: expanded, true)
+        eng = next
+        assert(response.ok, response.error_message)
+        saved.push(response.output)
+        let closed = session_engine_dispose(eng)
+        assert(closed.len() == 0, closed)
+        assert(g_session_meter_owner[index] == 0 and g_session_compiler_size[index] == 0)
+        assert(g_session_runtime_size[index] == 0 and g_session_heap_size[index] == 0)
+    print("PASS RUN-010: saved results survive seven sessions and late frees leave the next balance intact")
+
 fn session_engine_gate_cli_main() -> bool:
     let self_exe = with_self_exe()
     if not session_engine_check_allocations(self_exe): return false
+    sess_gate_retained_outputs(self_exe)
     let r1 = session_engine_gate_run_for_opt(self_exe, 1)
     if not r1.0:
         with_eprint("FAIL " ++ r1.1)

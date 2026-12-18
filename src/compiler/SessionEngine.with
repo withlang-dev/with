@@ -1319,8 +1319,8 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
     eng.state = SESSION_STATE_CLOSED
     let derr = orc_session_dispose(eng.orc)
     let _rm = runtime_remove_tree(eng.work_dir)
-    session_meter_close(eng.meter)
-    derr
+    let accounting = session_meter_close(eng.meter)
+    derr ++ accounting
 
 // ── Main submission entry point (EXE-001..006) ───────────────────────────────
 
