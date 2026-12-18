@@ -77,6 +77,34 @@ fn sess_gate_native_priorities(self_exe: &str, level: i32, header: &str, contrac
         assert(session_engine_dispose(eng).len() == 0)
     print(f"PASS JIT-004 (-O{level}): direct, package, runtime order for shared libraries and archives, including a retained provider")
 
+// JIT-013. Exercise the stamped compiler and the actual embedded objects.
+// An entry reviewed for a contained call cannot admit an unguarded import.
+fn sess_gate_engine_edge(symbol: &str, provider: &str):
+    let target = target_spec_resolved_name()
+    let edge = f"import\t{symbol}\tbundle\t{provider}\n"
+    let (no, error) = session_check_object_imports(edge, "entry", target, [], [])
+    assert(no.len() == 0 and error.contains("missing engine adapter") and error.contains(provider ++ ".wo") and error.contains(symbol), error)
+    let (yes, reason) = session_check_object_imports(edge, "entry", target, [symbol], [])
+    assert(reason.len() == 0 and yes.len() > 0, reason)
+    assert(embedded_bundle_name(yes[0]) == provider)
+    if provider == "libspng":
+        assert(yes.len() == 2 and embedded_bundle_name(yes[1]) == "zlib")
+    let unknown = symbol ++ "_unaudited"
+    let (never, denial) = session_check_object_imports(f"import\t{unknown}\tbundle\t{provider}\n", "entry", target, [unknown], [])
+    assert(never.len() == 0 and denial.contains("Tier D") and denial.contains(unknown), denial)
+
+fn sess_gate_engine_closure():
+    sess_gate_engine_edge("__with_mod_n666356195014214741__br_pem_decoder_init", "bearssl")
+    sess_gate_engine_edge("__with_mod_n2678639055424883492__lxb_tag_name_by_id_noi", "lexbor")
+    sess_gate_engine_edge("__with_mod_n8440479008970005494__spng_ctx_new", "libspng")
+    sess_gate_engine_edge("__with_mod_n3910387410954232051__llhttp__internal_s.llhttp_should_keep_alive", "llhttp")
+    sess_gate_engine_edge("__with_mod_n5249249205144458822__mlib_word_tree_get", "mlib")
+    sess_gate_engine_edge("__with_mod_6109349347332770265__pcre2_match_8", "pcre2")
+    sess_gate_engine_edge("__with_mod_n4785174080239100500__cbits_count", "stc")
+    sess_gate_engine_edge("__with_mod_n862127453007055907__tommy_hashdyn_search", "tommyds")
+    sess_gate_engine_edge("__with_mod_1991346504081851557__crc32", "zlib")
+    print("PASS JIT-013: guarded, unguarded and unknown entries across nine engines including libspng -> zlib")
+
 fn sess_gate_engine_bindings(mut session: OrcSession) -> OrcSession:
     for target in ["linux_x86_64", "linux_aarch64", "darwin_aarch64", "windows_x86_64", "windows_aarch64"]:
         let windows = target.starts_with("windows_")
@@ -1538,6 +1566,7 @@ fn sess_gate_retained_outputs(self_exe: &str):
 
 fn session_engine_gate_cli_main() -> bool:
     let self_exe = with_self_exe()
+    sess_gate_engine_closure()
     if not session_engine_check_allocations(self_exe): return false
     sess_gate_retained_outputs(self_exe)
     let r1 = session_engine_gate_run_for_opt(self_exe, 1)
