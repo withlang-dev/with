@@ -1056,6 +1056,28 @@ fn jupyter_dbg_timeline_text(dbg: &JupyterDebugger) -> str:
         out = out ++ f"{mark} #{e.event_id} (parent=#{e.parent_event_id}, branch={e.branch_id}, sub=#{e.submission_id}, line={e.line}){bp}{outcome}: {e.stmt_text}\n"
     out
 
+// The ordinary Control handler and the watcher at a parked statement
+// must describe the same stop. A reconnect must not reset the debugger.
+fn jup_dbg_info(dbg: &JupyterDebugger, req_seq: i64) -> str:
+    // setBreakpoints replaces all entries for a source in one append.
+    var groups = "["
+    for (i, point) in dbg.breakpoints.enumerate():
+        if i == 0 or dbg.breakpoints[i - 1].source_path != point.source_path:
+            if i > 0: groups ++= "]},"
+            groups ++= "{\"source\":" ++ jup_json_quote(point.source_path) ++ ",\"breakpoints\":["
+        else:
+            groups ++= ","
+        let verified = if point.verified: "true" else: "false"
+        groups ++= f"{{\"id\":{point.bp_id},\"line\":{point.line},\"verified\":{verified}"
+        if not point.verified: groups ++= ",\"message\":" ++ jup_json_quote(point.reason)
+        groups ++= "}"
+    if dbg.breakpoints.len() > 0: groups ++= "]}"
+    groups ++= "]"
+    let stopped = if dbg.is_paused: "[1]" else: "[]"
+    let started = if dbg.is_started: "true" else: "false"
+    let body = "{\"isStarted\":" ++ started ++ ",\"hashMethod\":\"SHA256\",\"hashSeed\":\"\",\"tmpFilePrefix\":" ++ jup_json_quote(dbg.mirror_dir ++ "/") ++ ",\"tmpFileSuffix\":\".with\",\"breakpoints\":" ++ groups ++ ",\"stoppedThreads\":" ++ stopped ++ ",\"richRendering\":false,\"exceptionPaths\":[],\"selectedEvent\":" ++ f"{dbg.selected_event_id}" ++ ",\"mode\":" ++ jup_json_quote(dbg.mode) ++ "}"
+    "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"debugInfo\",\"body\":" ++ body ++ "}"
+
 // ── Jupyter Control-Channel DAP Request Handler (DBG-002, DEC-13, GATE-D-4) ──
 // Returns (reply_content_json, optional_iopub_event_json)
 
@@ -1093,18 +1115,7 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
         return (reply, "")
 
     if command == "debugInfo":
-        var bps_json = "["
-        var first_bp = true
-        for bp in &dbg.breakpoints:
-            if not first_bp: bps_json = bps_json ++ ","
-            first_bp = false
-            bps_json = bps_json ++ "{\"source\":" ++ jup_json_quote(bp.source_path) ++ f",\"breakpoints\":[{{\"line\":{bp.line}}}]}}"
-        bps_json = bps_json ++ "]"
-        let stopped = if dbg.is_paused: "[1]" else: "[]"
-        let started_s = if dbg.is_started: "true" else: "false"
-        let body = "{\"isStarted\":" ++ started_s ++ ",\"hashMethod\":\"SHA256\",\"hashSeed\":\"\",\"tmpFilePrefix\":" ++ jup_json_quote(dbg.mirror_dir ++ "/") ++ ",\"tmpFileSuffix\":\".with\",\"breakpoints\":" ++ bps_json ++ ",\"stoppedThreads\":" ++ stopped ++ ",\"richRendering\":false,\"exceptionPaths\":[],\"selectedEvent\":" ++ f"{dbg.selected_event_id}" ++ ",\"mode\":" ++ jup_json_quote(dbg.mode) ++ "}"
-        let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"debugInfo\",\"body\":" ++ body ++ "}"
-        return (reply, "")
+        return (jup_dbg_info(dbg, req_seq), "")
 
     if command == "setBreakpoints":
         var src_path = ""

@@ -379,7 +379,9 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         else if g_jup_dbg_parked.load(.Acquire) != 0 and g_session_debug_engine != 0:
                             // Main thread is safely parked at a checkpoint: serve read-only DAP inspection
                             let live = g_session_debug_engine as *const SessionEngine
-                            if dcmd == "threads":
+                            if dcmd == "debugInfo":
+                                dap_reply = jup_dbg_info((*kptr).dbg, rseq)
+                            else if dcmd == "threads":
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"threads\",\"body\":{{\"threads\":[{{\"id\":1,\"name\":\"main\"}}]}}}"
                             else if dcmd == "stackTrace" or dcmd == "scopes" or dcmd == "variables":
                                 let (has_args, raw) = jup_obj_get_raw_obj(cmsg.content, "arguments")
