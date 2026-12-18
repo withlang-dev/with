@@ -743,6 +743,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
 
     jup_d2_parked_rewind(k, cli, scratch ++ "/parked.txt")
     jup_d2_statement_sites(k, cli)
+    jup_d2_checked_locals(k, cli)
     jup_d2_cell_loop(k, cli, scratch ++ "/cell-loop.txt")
     jup_d2_cell_return(k, cli, scratch ++ "/cell-caller.txt")
     jup_d2_value_image(k, cli)
@@ -1082,6 +1083,35 @@ fn jup_d2_parked_rewind(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
     print("PASS DBG-007: live Control stepBack, resumed write, repeated breakpoint, continued result and one input")
     print("PASS DBG-005: debugInfo before and after reconnect at a paused stop, selected event and grouped breakpoints")
 
+
+fn jup_d2_checked_locals(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let first = k.dbg.next_event_id
+    let source = "fn seed_size() -> isize:\n    let count = \"four\".len()\n    let matches = count == 4\n    var total: isize = 0\n    if matches:\n        for digit in 0..count:\n            let term = digit + 1\n            total += term\n    total\nassert(seed_size() == 10)"
+    let _end = jup_d2_history_request(k, cli, source, 279)
+    var visits = 0
+    var saw_exit = false
+    for event in &k.dbg.events:
+        if event.completed or event.event_id < first or (event.line != 8 and event.line != 9): continue
+        var count_ok = false
+        var flag_ok = false
+        var index_ok = false
+        var term_ok = false
+        for local in &event.slots:
+            if local.storage_addr != 0: continue
+            if local.name == "count": count_ok = local.has_scalar and local.type_str == "isize" and local.scalar_i64 == 4
+            if local.name == "matches": flag_ok = local.has_scalar and local.type_str == "bool" and local.scalar_i64 == 1
+            if local.name == "digit": index_ok = local.has_scalar and local.scalar_i64 == visits
+            if local.name == "term": term_ok = local.has_scalar and local.scalar_i64 == visits + 1
+        assert(count_ok and flag_ok, f"checker types lost on line {event.line}")
+        if event.line == 8:
+            assert(index_ok and term_ok, f"missing typed loop locals at visit {visits}")
+            visits += 1
+        else:
+            for local in &event.slots:
+                assert(local.storage_addr != 0 or (local.name != "term" and local.name != "digit"), "loop locals visible beyond their block")
+            saw_exit = true
+    assert(visits == 4 and saw_exit, f"checked {visits} iterations, exited={saw_exit}")
+    print("PASS DBG-006: inferred length, predicate and four nested loop visits with lexical scope")
 
 fn jup_d2_statement_sites(mut k: JupyterKernel, mut cli: JZmtpConn):
     let source = "type LineBox { units: i64 }\nfn line_add(a: i64, b: i64) -> i64: a + b\nfn line_answer() -> i64:\n    let result = line_add(\n        20,\n        22\n    )\n    result\nvar line_total: i64 = 0\nwhile line_total < 42:\n    line_total += line_answer()\nassert(line_total == 42)"

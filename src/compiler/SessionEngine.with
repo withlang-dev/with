@@ -552,6 +552,7 @@ type ParsedTopFn {
     body_line: i32,
     inline_body: bool,
     statement_lines: List[i32],
+    statement_offsets: List[i32],
     raw_text: str,
     line: i32,
 }
@@ -620,15 +621,17 @@ fn sess_parse_fn_header(source: &str, item: &ModuleItem, pool: &AstPool, intern:
     let body = pool.get_data1(decl) as NodeId
     let inline_body = body != 0 and sess_line_of_offset(source, pool.get_start(body)) == body_line
     let statement_lines = List[i32].new()
+    let statement_offsets = List[i32].new()
     if inline_body: statement_lines.push(body_line)
     for offset in &item.statement_offsets:
+        statement_offsets.push(offset - item.start)
         let statement = sess_line_of_offset(source, offset)
         if statement != body_line: statement_lines.push(statement)
     ParsedTopFn {
         name: with_str_clone_ref(name), params_sig: with_str_clone_ref(params),
         param_names: names, param_types: types, ret_type: result, abi_sig: "",
         is_async: (pool.get_data2(decl) & FnFlags.ASYNC) != 0,
-        body_source: source.slice(item.body_start, item.end), body_line, inline_body, statement_lines,
+        body_source: source.slice(item.body_start, item.end), body_line, inline_body, statement_lines, statement_offsets,
         raw_text: source.slice(item.start, item.end), line,
     }
 
@@ -1891,9 +1894,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     if s.slot_id == dep.slot_id:
                         captured.push(s)
                         break
-            var plan = sess_resume_points(pf, unit_src, impl_sym, captured, did as i32, eng.work_dir)
+            var plan = sess_resume_points(pf, helper_uses[fidx].locals)
             sess_resume_calls(eng, parsed, helper_uses[fidx], plan)
-            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, captured, did as i32, plan, unit_src.len32(), places)
+            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, captured, did as i32, plan, helper_uses[fidx].locals, unit_src.len32(), places)
             plans.push(plan)
         fidx = fidx + 1
 
@@ -2378,7 +2381,7 @@ fn sess_resume_kind(ty: &str) -> i32:
     if ty == "isize": return 6
     0
 
-fn sess_resume_points(pf: &ParsedTopFn, prefix: &str, impl_sym: &str, slots: &List[SessionSlot], dispatch: i32, work_dir: &str) -> List[SessionResumePoint]:
+fn sess_resume_points(pf: &ParsedTopFn, locals: &List[SessionLocalFact]) -> List[SessionResumePoint]:
     if pf.is_async or pf.ret_type.len() == 0: return []
     for ty in &pf.param_types:
         if sess_resume_kind(ty) == 0: return []
@@ -2394,65 +2397,70 @@ fn sess_resume_points(pf: &ParsedTopFn, prefix: &str, impl_sym: &str, slots: &Li
     if pool.kind(decl) != NodeKind.NK_FN_DECL: return []
     let points = sess_resume_block(pool, intern, pool.get_data1(decl) as NodeId, pf.raw_text, pf.line, false)
     if points.len() == 0: return []
-    var needs_types = false
-    for p in &points:
-        if p.local.len() > 0: needs_types = true
-    if not needs_types: return points
-    // Check the ordinary body first. The resume path must never supply
-    // an expected type to the original initializer or run it to infer one.
-    var probe_sites = List[i32].new()
-    let probe = prefix ++ sess_emit_fn_impl(pf, impl_sym, slots, dispatch, [], prefix.len32(), probe_sites) ++ "\nfn main():\n    let _ = 0\n"
-    var comp = Compilation.init()
-    comp.configure(1, false, false, true)
-    comp.set_debug_info(false)
-    let cap = session_stdio_capture_begin(work_dir ++ "/frame.out", work_dir ++ "/frame.err")
-    let ast = comp.compile_entry_source_text("<session-frame>", probe)
-    let checked = comp.check_pool(ast, "<session-frame>")
-    if cap == 0:
-        let _end = session_stdio_capture_end()
-    if not checked: return []
-    var sema = comp.zcu.take_last_sema()
-    // Offsets are file-local. Even a long prefix can overlap a binding
-    // in the prelude, so follow only this implementation's body edges.
-    var body = 0 as NodeId
-    for index in 0..ast.decl_count():
-        let d = ast.get_decl(index)
-        if ast.kind(d) == NodeKind.NK_FN_DECL and sema.pool_resolve(ast.get_data0(d)) == impl_sym:
-            body = ast.get_data1(d) as NodeId
-            break
-    if body == 0 or ast.kind(body) != NodeKind.NK_BLOCK: return []
     let result = List[SessionResumePoint].new()
     for point in points:
         if point.local.len() == 0:
             result.push(point)
             continue
-        var tid: i32 = 0
-        for index in 0..ast.get_data1(body):
-            let n = ast.get_extra(ast.get_data0(body) + index)
-            let node = n as NodeId
-            if ast.kind(node) != NodeKind.NK_LET_BINDING: continue
-            let sym = sema.typed_binding_names.get(n) ?? 0
-            if sym == 0 or sema.pool_resolve(sym) != point.local: continue
-            if tid != 0: return []
-            tid = sema.typed_binding_types.get(n) ?? 0
-        if tid <= 0 or sema.is_copy(tid as TypeId) == 0: return []
-        let ty = sema.type_name(tid)
-        let kind = sess_resume_kind(ty)
         let fields = List[SessionResumeField].new()
-        if kind != 0:
-            fields.push(SessionResumeField { name: "", path: point.local ++ "", ty: ty ++ "", kind })
-        else:
-            if sema.get_type_kind(tid as TypeId) != TypeKind.TY_STRUCT or sema.type_is_union(tid) or sema.type_has_drop_impl(tid): return []
-            let base = sema.logical_field_start(tid)
-            for fi in 0..sema.get_type_d2(tid as TypeId):
-                let name = sema.pool_resolve(sema.type_extra[base + fi * 3])
-                let field_ty = sema.type_name(sema.struct_field_type_by_index(tid as TypeId, fi))
-                let code = sess_resume_kind(field_ty)
-                if code == 0: return []
-                fields.push(SessionResumeField { name: name ++ "", path: point.local ++ "." ++ name, ty: field_ty, kind: code })
+        var ty = ""
+        for local in locals:
+            if local.line != point.line or local.name != point.local or local.loop_binding: continue
+            if ty.len() != 0: return []
+            ty = local.ty ++ ""
+            for field in &local.fields: fields.push(field)
         if fields.len() == 0: return []
         result.push(SessionResumePoint { call: point.call, line: point.line, end_line: point.end_line, kind: point.kind, local: point.local, ty, fields, value_start: point.value_start, value_end: point.value_end, terminal: point.terminal })
     result
+
+// The same script check settles capture access, frame types and dispatch.
+// A debugger hook must never give the initializer a new expected type.
+type SessionLocalFact {
+    line: i32,
+    name: str,
+    ty: str,
+    loop_binding: bool,
+    fields: List[SessionResumeField],
+}
+
+fn sess_local_fields(mut sema: Sema, tid: i32, ty: &str, name: &str) -> List[SessionResumeField]:
+    if sema.is_copy(tid as TypeId) == 0: return []
+    let kind = sess_resume_kind(ty)
+    if kind != 0:
+        return [SessionResumeField { name: "", path: name ++ "", ty: ty ++ "", kind }]
+    if sema.get_type_kind(tid as TypeId) != TypeKind.TY_STRUCT or sema.type_is_union(tid) or sema.type_has_drop_impl(tid): return []
+    let fields = List[SessionResumeField].new()
+    let base = sema.logical_field_start(tid)
+    for fi in 0..sema.get_type_d2(tid as TypeId):
+        let member = sema.pool_resolve(sema.type_extra[base + fi * 3])
+        let field_ty = sema.type_name(sema.struct_field_type_by_index(tid as TypeId, fi))
+        let code = sess_resume_kind(field_ty)
+        if code == 0: return []
+        fields.push(SessionResumeField { name: member ++ "", path: name ++ "." ++ member, ty: field_ty, kind: code })
+    fields
+
+fn sess_local_facts(mut sema: Sema, helper: &ParsedTopFn, first: isize) -> List[SessionLocalFact]:
+    let facts = List[SessionLocalFact].new()
+    if helper.statement_offsets.len() == 0: return facts
+    for n in 1..sema.ast.node_count():
+        let node = n as NodeId
+        if sema.ast.file(node) as i32 != 0: continue
+        let tag = sema.ast.kind(node)
+        let loop_binding = tag == NodeKind.NK_FOR
+        if not loop_binding and tag != NodeKind.NK_LET_BINDING: continue
+        let pos = sema.ast.get_start(node) - first
+        if pos < 0 or pos >= helper.raw_text.len() or not helper.statement_offsets.contains(pos as i32): continue
+        if loop_binding and sema.ast.for_binding_is_pattern(node): continue
+        let sym = if loop_binding: sema.ast.get_data0(node) else: sema.typed_binding_names.get(n) ?? 0
+        let tid = if loop_binding: sema.for_elem_types.get(n) ?? 0 else: sema.typed_binding_types.get(n) ?? 0
+        if sym == 0 or tid <= 0: continue
+        let name = sema.pool_resolve(sym)
+        if name.len() == 0 or name == "_": continue
+        let line = helper.line + sess_line_of_offset(helper.raw_text, pos) - 1
+        let ty = sema.type_name(tid)
+        let fields = sess_local_fields(sema, tid, ty, name)
+        facts.push(SessionLocalFact { line, name: name ++ "", ty, loop_binding, fields })
+    facts
 
 fn sess_resume_read(dispatch: i32, path: &str, kind: i32, ty: &str, arg: bool = false) -> str:
     let code = if arg: -kind else: kind
@@ -2588,7 +2596,7 @@ fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut res
         if found: tail = sess_resume_append(tail, statement, parsed.stmt_lines[index])
     tail
 
-fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32, resume_points: &List[SessionResumePoint], offset: i32, mut sites: List[i32]) -> str:
+fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32, resume_points: &List[SessionResumePoint], locals: &List[SessionLocalFact], offset: i32, mut sites: List[i32]) -> str:
     let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
     let body_lines = pf.body_source.split("\n")
     let signature = f"fn {impl_sym}({pf.params_sig}) -> {rt}"
@@ -2670,52 +2678,18 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
                 let emit_indent = if planned and not resume_points[at].terminal: hook_indent else: indent
                 let expression = if planned: sess_resume_expression(resume_points[at].call, content) else: content
                 rewritten_body = rewritten_body ++ emit_indent ++ expression ++ "\n"
-            // Record newly introduced typed AND unannotated local bindings for subsequent statements
-            if planned and resume_points[at].local.len() > 0:
-                for field in &resume_points[at].fields:
-                    dbg_loc_names.push(field.path ++ "")
-                    dbg_loc_kinds.push(field.kind)
-                    dbg_loc_indents.push(indent_end)
-            else if can_dbg_line and (ctr.starts_with("let ") or ctr.starts_with("var ")):
-                let rest_v = ctr.slice(4, ctr.len()).trim()
-                var vni: i64 = 0
-                while vni < rest_v.len() and sess_is_ident_char(rest_v.byte_at(vni) as i32):
-                    vni = vni + 1
-                if vni > 0:
-                    let vname = rest_v.slice(0, vni)
-                    let after_vn = rest_v.slice(vni, rest_v.len()).trim()
-                    var vkind: i32 = 0
-                    if after_vn.starts_with(":"):
-                        let eqp = after_vn.find("=")
-                        if eqp > 1:
-                            let vty = after_vn.slice(1, eqp).trim()
-                            if vty == "i64" or vty == "i32" or vty == "isize": vkind = 1
-                            else if vty == "bool": vkind = 2
-                            else if vty == "str" or vty == "&str": vkind = 3
-                            else: vkind = 4
-                    else if after_vn.starts_with("="):
-                        let rhs_v = after_vn.slice(1, after_vn.len()).trim()
-                        if rhs_v == "true" or rhs_v == "false": vkind = 2
-                        else if rhs_v.starts_with("\"") or rhs_v.starts_with("f\""): vkind = 3
-                        else if rhs_v.len() > 0 and ((rhs_v.byte_at(0) >= 48 and rhs_v.byte_at(0) <= 57) or rhs_v.byte_at(0) == 45): vkind = 1
-                        else: vkind = 4
-                    if vkind > 0 and vname != "_":
-                        var exists_dl = false
-                        for existing_dn in &dbg_loc_names:
-                            if existing_dn == vname: exists_dl = true
-                        if not exists_dl:
-                            dbg_loc_names.push(with_str_clone_ref(vname))
-                            dbg_loc_kinds.push(vkind)
-                            dbg_loc_indents.push(indent_end)
-            else if can_dbg_line and ctr.starts_with("for ") and ctr.contains(" in ") and ctr.contains(".."):
-                let after_f = ctr.slice(4, ctr.len()).trim()
-                let in_p = after_f.find(" in ")
-                if in_p > 0:
-                    let fv = after_f.slice(0, in_p).trim()
-                    if fv.len() > 0 and fv != "_":
-                        dbg_loc_names.push(with_str_clone_ref(fv))
-                        dbg_loc_kinds.push(1)
-                        dbg_loc_indents.push(indent_end + 1)
+            if can_dbg_line:
+                for local in locals:
+                    if local.line != stmt_line: continue
+                    let scope = if local.loop_binding: indent_end + 1 else: indent_end
+                    if local.fields.len() == 0:
+                        dbg_loc_names.push(local.name ++ "")
+                        dbg_loc_kinds.push(if local.ty == "&str": 3 else: 4)
+                        dbg_loc_indents.push(scope)
+                    for field in &local.fields:
+                        dbg_loc_names.push(field.path ++ "")
+                        dbg_loc_kinds.push(field.kind)
+                        dbg_loc_indents.push(scope)
         bi = bi + 1
     signature ++ rewritten_body
 
@@ -3624,6 +3598,7 @@ fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpe
     (probe, async_body)
 
 type SessionHelperUses {
+    locals: List[SessionLocalFact],
     value_count: isize,
     values: List[i64],
     type_deps: List[SessionTypeUse],
@@ -3710,7 +3685,8 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
             if not old.active or old.name == helper.name or names.contains(old.name): continue
             if sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(old.name))):
                 names.push(old.name ++ "")
-        result.push(SessionHelperUses { type_deps: deps.uses, abi, return_type, captures: caps, dispatch_ids: [], names, value_count, values: [] })
+        let local_facts = sess_local_facts(sema, helper, starts[index])
+        result.push(SessionHelperUses { locals: local_facts, type_deps: deps.uses, abi, return_type, captures: caps, dispatch_ids: [], names, value_count, values: [] })
     ""
 
 type FrameLocal {
