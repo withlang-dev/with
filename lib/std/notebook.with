@@ -238,8 +238,13 @@ pub fn validate_mime_bundle(mut bundle: MimeBundle, fallback_plain: &str) -> (bo
 /// Present a tabular dataset (columns + stringified rows) with HTML escaping,
 /// plain-text retention, and 100-row truncation + total-count notice (DSP-004).
 pub fn present_table(columns: &List[str], rows: &List[List[str]]) -> MimeBundle:
-    let total_rows = rows.len()
+    present_table_preview(columns, rows, rows.len())
+
+/// Present the materialized prefix of a larger table without formatting
+/// inaccessible rows or losing the total count.
+pub fn present_table_preview(columns: &List[str], rows: &List[List[str]], total_rows: isize) -> MimeBundle:
     let shown = if total_rows > NOTEBOOK_TABLE_MAX_ROWS: NOTEBOOK_TABLE_MAX_ROWS else: total_rows
+    if shown < 0 or rows.len() < shown or total_rows < rows.len(): panic("DisplayError: inconsistent table row count")
 
     // Plain-text table
     var plain = StringBuilder.with_capacity(256)
@@ -372,12 +377,22 @@ pub fn checked_mime_bundle_json(mut bundle: MimeBundle) -> str:
         panic(err)
     mime_bundle_to_json(bundle)
 
+/// Render once. Only a missing entry authorizes a fallback call. An
+/// intentionally empty plain string is still a complete presentation.
+pub fn checked_presentation_json[T: Present](value: &T) -> str:
+    var bundle = value.present()
+    if not bundle.contains("text/plain"):
+        comptime if T.implements(Display):
+            bundle.insert("text/plain", Json.String(value.to_str()))
+        else if T.implements(Debug):
+            bundle.insert("text/plain", Json.String(value.debug_str()))
+    checked_mime_bundle_json(bundle)
+
 /// Publish one `display_data` for `value` (DSP-001).
 /// Obtain and validate one bundle. The session keeps its position
 /// relative to both output streams for the IOPub display_data message.
 pub fn display[T: Present](value: &T):
-    var bundle = value.present()
-    with_notebook_display(checked_mime_bundle_json(bundle), 1)
+    with_notebook_display(checked_presentation_json(value), 1)
 
 /// Publish one `display_data` for a `Display` value when no explicit `Present` impl exists (DEC-11, DSP-001).
 pub fn display_from_display[T: Display](value: &T):

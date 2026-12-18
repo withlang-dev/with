@@ -1832,6 +1832,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             unit_src = unit_src ++ alias
     let prior_end = unit_src.len32()
     var result_error = ""
+    var uses_presenter = false
     if parsed.stmts.len() == 0:
         unit_src = unit_src ++ "    let _ = 0\n"
     else:
@@ -1846,18 +1847,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 unit_src = unit_src ++ "    " ++ ind ++ f"unsafe {{ __with_sess_dbg_line({ln}) }}\n"
             if is_last_stmt and parsed.result_candidate:
                 let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error)
-                unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st, eng, parsed)
-            else if st.starts_with("display(") and st.ends_with(")"):
-                let inner_raw = st.slice(8, st.len() - 1).trim()
-                let inner_expr = if inner_raw.starts_with("&"): inner_raw.slice(1, inner_raw.len()).trim() else: inner_raw
-                let dty = sess_result_type(eng, unit_src, inner_expr, prior_end, places, result_error)
-                let rw_inner = inner_raw
-                if dty.len() > 0 and not sess_type_has_impl(eng, parsed, "Present", dty) and sess_type_has_impl(eng, parsed, "Display", dty):
-                    unit_src = unit_src ++ f"    display_from_display({rw_inner})\n"
-                else if dty.len() > 0 and not sess_type_has_impl(eng, parsed, "Present", dty) and sess_type_has_impl(eng, parsed, "Debug", dty):
-                    unit_src = unit_src ++ f"    display_from_debug({rw_inner})\n"
-                else:
-                    unit_src = unit_src ++ "    " ++ st.replace("\n", "\n    ") ++ "\n"
+                uses_presenter = ty.present or ty.columns.len() > 0
+                unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st)
             else:
                 unit_src = unit_src ++ sess_emit_cell_stmt(st, parsed.lets, cand_slot_ids, cand_slot_types, sti, unit_src.len32(), places)
                 for (pli, pl) in parsed.lets.enumerate():
@@ -1871,6 +1862,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                             break
             sti = sti + 1
 
+    // Append imports so the recorded byte offsets of storage places stay valid.
+    if uses_presenter: unit_src ++= "\nuse std.notebook as __with_nb_result\n"
     if result_error.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ result_error
         session_note_submission(eng, SessionSubmission {
@@ -3228,50 +3221,26 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         return SessionMatResult { session, ok: false, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "retire root: " ++ rec.2 }
     SessionMatResult { session, native_may_escape, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
 
-fn sess_type_has_impl(eng: &SessionEngine, parsed: &ParsedSubmission, trait_name: &str, type_name: &str) -> bool:
-    if type_name.len() == 0: return false
-    let key = f"{trait_name} for {type_name}"
-    for t in &eng.types:
-        if t.active and t.kind == "impl" and t.name == key:
-            return true
-    for pt in &parsed.types:
-        if pt.kind == "impl" and pt.name == key:
-            return true
-    false
+type SessionResultInfo {
+    spelling: str, present: bool, display: bool, debug: bool,
+    fields: List[str], columns: List[str],
+}
 
-fn sess_extract_record_fields_from_src(src: &str) -> List[str]:
+fn sess_visible_result_fields(sema: &Sema, id: i32, path: &str) -> List[str]:
     let fields = List[str].new()
-    let lb = src.find("{")
-    let rb = src.find("}")
-    if lb < 0 or rb <= lb: return fields
-    let body = src.slice(lb + 1, rb)
-    let lines = body.split("\n")
-    for ln in &lines:
-        let parts = ln.split(",")
-        for part in &parts:
-            let t = part.trim()
-            if t.len() == 0 or t.starts_with("//"): continue
-            let col = t.find(":")
-            if col > 0:
-                var fname = t.slice(0, col).trim()
-                if fname.starts_with("pub "): fname = fname.slice(4, fname.len()).trim()
-                if fname.len() > 0:
-                    fields.push(with_str_clone_ref(fname))
+    if sema.type_reflection_struct_base(id) == 0 or sema.type_layout_struct_sub_kind_tid(id) != TypeDeclKind.Struct:
+        return fields
+    for i in 0..sema.type_reflection_field_count(id):
+        let field = sema.type_reflection_field_name(id, i)
+        if sema.private_field_origin(id, field, path).len() == 0:
+            fields.push(sema.pool_resolve(field) ++ "")
     fields
 
-fn sess_extract_record_fields(eng: &SessionEngine, parsed: &ParsedSubmission, type_name: &str) -> List[str]:
-    if type_name.len() == 0: return []
-    for pt in &parsed.types:
-        if pt.kind == "type" and pt.name == type_name:
-            return sess_extract_record_fields_from_src(pt.raw_text)
-    for t in &eng.types:
-        if t.active and t.kind == "type" and t.name == type_name:
-            return sess_extract_record_fields_from_src(t.source)
-    []
-
-// Ask Sema in the actual lexical environment of the expression. No
-// expression is evaluated until its display path has also been checked.
-fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &List[i32], mut issue: str) -> str:
+// Ask Sema in the actual lexical environment of the expression. The
+// declaration identity determines traits and visible fields, including
+// structural shapes and instantiated records, before execution starts.
+fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &List[i32], mut issue: str) -> SessionResultInfo:
+    var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields: [], columns: [] }
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
     let indented = expression.replace("\n", "\n    ")
@@ -3285,102 +3254,82 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
     for site in sites: comp.zcu.session_storage_sites.push(site)
     if session_stdio_capture_begin(eng.work_dir ++ "/result.out", err) != 0:
         issue = "cannot capture result diagnostics"
-        return ""
+        return result
     let ast = comp.compile_entry_source_text(path, probe)
     let checked = comp.check_pool(ast, path)
     if session_stdio_capture_end() != 0:
         issue = "cannot restore result diagnostics"
-        return ""
+        return result
     if not checked:
         issue = "result check failed: " ++ runtime_read_file(err)
-        return ""
+        return result
     var sema = comp.zcu.take_last_sema()
     for i in 1..ast.node_count():
         if ast.kind(i as NodeId) != NodeKind.NK_LET_BINDING: continue
+        if ast.file(i as NodeId) != 0 or ast.get_start(i as NodeId) != prefix.len32() + 4: continue
         let sym = sema.typed_binding_names.get(i) ?? 0
         if sym == 0 or sema.pool_resolve(sym) != "__with_probe_result": continue
         let tid = sema.typed_binding_types.get(i) ?? 0
-        if tid > 0: return sema.type_name(tid)
+        if tid <= 0: break
+        let id = sema.resolve_alias(tid as TypeId) as i32
+        result.spelling = sema.type_name(tid)
+        result.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
+        result.display = sema.type_implements_trait(id, sema.syms.display_trait)
+        result.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
+        if sema.std_generic_of(id) == StdGeneric.List:
+            result.columns = sess_visible_result_fields(sema, sema.get_generic_inst_arg(id, 0), path)
+        else if sema.std_generic_of(id) == StdGeneric.None:
+            result.fields = sess_visible_result_fields(sema, id, path)
+        return result
     issue = "missing checked result type"
-    ""
+    result
 
-fn sess_emit_implicit_exec_result(expr_ty: &str, rw: &str, eng: &SessionEngine, parsed: &ParsedSubmission) -> str:
+fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
     let indented = rw.replace("\n", "\n    ")
-    if expr_ty == "Unit" or expr_ty == "Never": return "    " ++ indented ++ "\n"
-    // Case 1 (DSP-001/002): explicit `impl Present for T` -> route through `.present()` -> MimeBundle JSON
-    if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Present", expr_ty):
-        var out = f"    let __with_cell_val = {indented}\n"
-        out ++= "    var __with_cell_bundle = __with_cell_val.present()\n"
-        out ++= "    let __json = checked_mime_bundle_json(__with_cell_bundle)\n"
+    let ty = info.spelling
+    if ty == "Unit" or ty == "Never": return "    " ++ indented ++ "\n"
+    // Render once. The standard library validates the complete bundle,
+    // including any plain fallback, before the result is published.
+    if info.present:
+        var out = f"    let __json = __with_nb_result.checked_presentation_json({indented})\n"
         out ++= "    unsafe { __with_sess_result(2, __json) }\n"
         return out
-    // Case 2 (DSP-004): `List[Record]` automatic bounded 100-row HTML + plain-text table via record field reflection
-    if expr_ty.starts_with("List[") and expr_ty.ends_with("]"):
-        let elem_ty = expr_ty.slice(5, expr_ty.len() - 1).trim()
-        let fields = sess_extract_record_fields(eng, parsed, elem_ty)
-        if fields.len() > 0:
-            var hdr_plain = ""
-            var hdr_html = "<table><thead><tr>"
-            var fi: isize = 0
-            while fi < fields.len():
-                if fi > 0: hdr_plain = hdr_plain ++ " | "
-                hdr_plain = hdr_plain ++ fields[fi]
-                hdr_html = hdr_html ++ "<th>" ++ fields[fi] ++ "</th>"
-                fi = fi + 1
-            hdr_html = hdr_html ++ "</tr></thead><tbody>"
-            var out = f"    let __with_cell_val = {indented}\n"
-            out = out ++ "    let __tbl_total = __with_cell_val.len()\n"
-            out = out ++ "    let __tbl_shown = if __tbl_total > 100: 100 else: __tbl_total\n"
-            out = out ++ f"    var __tbl_plain = \"{hdr_plain}\\n\"\n"
-            out = out ++ f"    var __tbl_html = \"{hdr_html}\"\n"
-            out = out ++ "    var __tbl_i: isize = 0\n"
-            out = out ++ "    while __tbl_i < __tbl_shown:\n"
-            out = out ++ "        let __tbl_row = &__with_cell_val[__tbl_i]\n"
-            out = out ++ "        __tbl_html = __tbl_html ++ \"<tr>\"\n"
-            fi = 0
-            while fi < fields.len():
-                let fnm = fields[fi]
-                if fi > 0:
-                    out = out ++ "        __tbl_plain = __tbl_plain ++ \" | \"\n"
-                out = out ++ f"        let __tbl_c_{fi} = f\"{{__tbl_row.{fnm}}}\"\n"
-                out = out ++ f"        __tbl_plain = __tbl_plain ++ __tbl_c_{fi}\n"
-                out = out ++ f"        __tbl_html = __tbl_html ++ \"<td>\" ++ __tbl_c_{fi}.replace(\"&\", \"&amp;\").replace(\"<\", \"&lt;\").replace(\">\", \"&gt;\") ++ \"</td>\"\n"
-                fi = fi + 1
-            out = out ++ "        __tbl_plain = __tbl_plain ++ \"\\n\"\n"
-            out = out ++ "        __tbl_html = __tbl_html ++ \"</tr>\"\n"
-            out = out ++ "        __tbl_i = __tbl_i + 1\n"
-            out = out ++ "    __tbl_html = __tbl_html ++ \"</tbody></table>\"\n"
-            out = out ++ "    if __tbl_total > __tbl_shown:\n"
-            out = out ++ "        __tbl_plain = __tbl_plain ++ f\"... ({__tbl_total - __tbl_shown} more rows; {__tbl_total} total rows)\\n\"\n"
-            out = out ++ "        __tbl_html = __tbl_html ++ f\"<p><em>Showing first {__tbl_shown} of {__tbl_total} rows (truncated).</em></p>\"\n"
-            out = out ++ "    let __tbl_pj = \"\\\"\" ++ __tbl_plain.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\n\", \"\\\\n\") ++ \"\\\"\"\n"
-            out = out ++ "    let __tbl_hj = \"\\\"\" ++ __tbl_html.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\n\", \"\\\\n\") ++ \"\\\"\"\n"
-            out ++= "    let __json = \"{\\\"text/plain\\\":\" ++ __tbl_pj ++ \",\\\"text/html\\\":\" ++ __tbl_hj ++ \"}\"\n"
-            out ++= "    unsafe { __with_sess_result(2, __json) }\n"
-            return out
-    // Case 3 (DEC-11 / DSP-001): `Display` auto-fallback
-    if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Display", expr_ty):
-        return f"    let __with_cell_val = {indented}\n    let __text = __with_cell_val.to_str()\n    unsafe {{ __with_sess_result(1, __text) }}\n"
-    // Case 4 (DEC-11 / DSP-001): `Debug` auto-fallback
-    if expr_ty.len() > 0 and sess_type_has_impl(eng, parsed, "Debug", expr_ty):
-        return f"    let __with_cell_val = {indented}\n    let __text = __with_cell_val.debug_str()\n    unsafe {{ __with_sess_result(1, __text) }}\n"
-    // Case 5 (DSP-001): Single session record without Present/Display/Debug -> field reflection fallback
-    if expr_ty.len() > 0:
-        let fields = sess_extract_record_fields(eng, parsed, expr_ty)
-        if fields.len() > 0:
-            var out = f"    let __with_cell_val = {indented}\n"
-            out = out ++ f"    var __rec_s = \"{expr_ty} {{ \"\n"
-            var fi: isize = 0
-            while fi < fields.len():
-                let fnm = fields[fi]
-                if fi > 0: out = out ++ "    __rec_s = __rec_s ++ \", \"\n"
-                out = out ++ f"    __rec_s = __rec_s ++ \"{fnm}: \" ++ f\"{{__with_cell_val.{fnm}}}\"\n"
-                fi = fi + 1
-            out = out ++ "    __rec_s = __rec_s ++ \" }\"\n"
-            out ++= "    unsafe { __with_sess_result(1, __rec_s) }\n"
-            return out
-    // Case 6: Default scalar / built-in Display formatting
-    f"    let __with_cell_val = {indented}\n    let __text = f\"{{__with_cell_val}}\"\n    unsafe {{ __with_sess_result(1, __text) }}\n"
+    var out = f"    let __with_cell_val = {indented}\n"
+    if info.columns.len() > 0:
+        var names = ""
+        var cells = ""
+        for (i, name) in info.columns.enumerate():
+            if i != 0:
+                names ++= ", "
+                cells ++= ", "
+            names ++= f"\"{name}\""
+            cells ++= f"f\"{{__tbl_row.{name}}}\""
+        out ++= f"    let __tbl_cols = [{names}]\n"
+        out ++= "    let __tbl_rows = List[List[str]].new()\n"
+        out ++= "    let __tbl_total = __with_cell_val.len()\n"
+        out ++= "    let __tbl_limit = __with_nb_result.NOTEBOOK_TABLE_MAX_ROWS\n"
+        out ++= "    let __tbl_shown = if __tbl_total < __tbl_limit: __tbl_total else: __tbl_limit\n"
+        out ++= "    for __tbl_i in 0..__tbl_shown:\n"
+        out ++= "        let __tbl_row = &__with_cell_val[__tbl_i]\n"
+        out ++= f"        __tbl_rows.push([{cells}])\n"
+        out ++= "    var __bundle = __with_nb_result.present_table_preview(__tbl_cols, __tbl_rows, __tbl_total)\n"
+        out ++= "    let __json = __with_nb_result.checked_mime_bundle_json(__bundle)\n"
+        out ++= "    unsafe { __with_sess_result(2, __json) }\n"
+        return out
+    if info.display:
+        out ++= "    let __text = __with_cell_val.to_str()\n"
+    else if info.debug:
+        out ++= "    let __text = __with_cell_val.debug_str()\n"
+    else if info.fields.len() > 0:
+        out ++= f"    var __text = \"{ty} {{ \"\n"
+        for (i, name) in info.fields.enumerate():
+            if i > 0: out ++= "    __text ++= \", \"\n"
+            out ++= f"    __text ++= \"{name}: \" ++ f\"{{__with_cell_val.{name}}}\"\n"
+        out ++= "    __text ++= \" }\"\n"
+    else:
+        out ++= "    let __text = f\"{__with_cell_val}\"\n"
+    out ++= "    unsafe { __with_sess_result(1, __text) }\n"
+    out
 
 // Query all initializers as one ordinary function body. The bodies of
 // existing typed callees are behind the same dispatch declarations as

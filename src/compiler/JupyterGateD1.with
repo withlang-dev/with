@@ -189,6 +189,101 @@ fn jup_gate_presentations(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: 
         assert(idle and pos == order.len())
     print("PASS DSP-002/DSP-006: ordered displays, literal stdout and multiline, empty and prefix-like results")
 
+// Receive exactly one presentation for this request. Validate the signed
+// reply, parent and count before inspecting the actual MIME strings.
+fn jup_d1_rich(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str, id: &str, code: &str, expected: &str = "execute_result", expect_html: bool = true) -> (str, str):
+    let request = "{\"code\":" ++ jup_json_quote(code) ++ "}"
+    cli.send_multipart(jup_d1_make_req("sd1", id, "execute_request", request, key))
+    jup_d1_step(k, 3)
+    let (got, packets, _) = cli.recv_multipart(2000)
+    let (decoded, reply, _) = jupyter_decode_wire(packets, key)
+    let raw = jzmtp_str_from_bytes(reply.content_raw)
+    assert(got and decoded and jup_obj_get_str(reply.parent_header, "msg_id").1 == id, raw)
+    assert(jup_obj_get_str(reply.content, "status").1 == "ok", raw)
+    let (counted, count) = jup_obj_get_i64(reply.content, "execution_count")
+    assert(counted, raw)
+    var plain = ""
+    var html = ""
+    var seen = false
+    for _ in 0..48:
+        let (available, frames, _) = sub_io.recv_multipart(2000)
+        assert(available, id)
+        let (valid, event, _) = jupyter_decode_wire(frames, key)
+        assert(valid, id)
+        if jup_obj_get_str(event.parent_header, "msg_id").1 != id: continue
+        let kind = event.header.msg_type
+        if kind == "execute_input": continue
+        if kind == "status":
+            if jup_obj_get_str(event.content, "execution_state").1 != "idle": continue
+            assert(seen, id)
+            return (plain, html)
+        let content = jzmtp_str_from_bytes(event.content_raw)
+        assert(not seen and kind == expected, content)
+        if kind == "execute_result":
+            let (numbered, issued) = jup_obj_get_i64(event.content, "execution_count")
+            assert(numbered and issued == count, content)
+        let data = jup_parse_json_obj(jup_obj_get_raw_obj(event.content, "data").1)
+        let (has_plain, text) = jup_obj_get_str(data, "text/plain")
+        let (has_html, markup) = jup_obj_get_str(data, "text/html")
+        assert(data.ok and has_plain and has_html == expect_html, content)
+        plain = text
+        html = markup
+        seen = true
+    panic("missing idle for " ++ id)
+
+fn jup_gate_typed_presentations(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str):
+    let record = "type GridRecord { z: i64, // ignored: i64\n a: str }\n[GridRecord { z: 9, a: \"A\\tB\\\"'&<>\" }]"
+    let (text, html) = jup_d1_rich(k, cli, sub_io, key, "typed-record", record)
+    assert(text == "z | a\n9 | A\tB\"'&<>\n", text)
+    assert(html.contains("<th>z</th><th>a</th>") and html.contains("A\tB&quot;&#39;&amp;&lt;&gt;"), html)
+
+    // Silent applies to IOPub. Each secondary expression still has its
+    // own MIME dictionary, including an empty string and a rich value.
+    let secondary = "[GridRecord { z: 49, a: \"seven\" }]"
+    let request = "{\"code\":\"42\",\"silent\":true,\"user_expressions\":{\"row\":" ++ jup_json_quote(secondary) ++ ",\"empty\":\"\\\"\\\"\",\"bad\":\"undefined_secondary\"}}"
+    assert(cli.send_multipart(jup_d1_make_req("sd1", "typed-secondary", "execute_request", request, key)).len() == 0)
+    jup_d1_step(k, 3)
+    let (got, packets, _) = cli.recv_multipart(2000)
+    let (auth, reply, _) = jupyter_decode_wire(packets, key)
+    let raw = jzmtp_str_from_bytes(reply.content_raw)
+    assert(got and auth and jup_obj_get_str(reply.parent_header, "msg_id").1 == "typed-secondary" and jup_obj_get_str(reply.content, "status").1 == "ok", raw)
+    let exprs = jup_parse_json_obj(jup_obj_get_raw_obj(reply.content, "user_expressions").1)
+    let row = jup_parse_json_obj(jup_obj_get_raw_obj(exprs, "row").1)
+    let empty = jup_parse_json_obj(jup_obj_get_raw_obj(exprs, "empty").1)
+    let bad = jup_parse_json_obj(jup_obj_get_raw_obj(exprs, "bad").1)
+    let data = jup_parse_json_obj(jup_obj_get_raw_obj(row, "data").1)
+    let blank = jup_parse_json_obj(jup_obj_get_raw_obj(empty, "data").1)
+    let (present, value) = jup_obj_get_str(blank, "text/plain")
+    assert(jup_obj_get_str(row, "status").1 == "ok" and jup_obj_get_str(empty, "status").1 == "ok" and jup_obj_get_str(bad, "status").1 == "error", raw)
+    assert(jup_obj_get_str(data, "text/plain").1 == "z | a\n49 | seven\n" and jup_obj_get_str(data, "text/html").1.contains("<td>seven</td>") and present and value.len() == 0, raw)
+    let shape = "type GridShape = { z: i64, a: str }\n[GridShape { z: 9, a: \"shape\" }]"
+    let (s, sh) = jup_d1_rich(k, cli, sub_io, key, "typed-shape", shape)
+    assert(s == "a | z\nshape | 9\n" and sh.contains("<th>a</th><th>z</th>"), s ++ sh)
+    let generic = "type GridRow[T] { a: i64, value: T }\nlet grid: GridRow[str] = GridRow { a: 42, value: \"generic\" }\n[grid]"
+    let (g, gh) = jup_d1_rich(k, cli, sub_io, key, "typed-generic", generic)
+    assert(g == "a | value\n42 | generic\n" and gh.contains("<td>generic</td>"), g ++ gh)
+
+    // Measure the same 120 rows through the compiled cell and actual kernel.
+    let table = "type GridPair { k: str, v: str }\nfn samples() -> List[GridPair]:\n    let rows = List[GridPair].new()\n    for i in 0..120:\n        rows.push(GridPair { k: f\"<c{i}>\", v: f\"val&{i}\" })\n    rows\nsamples()"
+    let (tplain, thtml) = jup_d1_rich(k, cli, sub_io, key, "typed-120", table)
+    assert(thtml.contains("&lt;c0&gt;") and thtml.contains("val&amp;99") and not thtml.contains("&lt;c100&gt;") and thtml.contains("120") and tplain.contains("120 total rows"), thtml)
+    assert(tplain.starts_with("k | v\n<c0> | val&0\n") and not tplain.contains("<c100>") and thtml.split("<tr>").len() == 102, tplain)
+
+    let rich = "type RichSignal { n: i64 }\nimpl Present for RichSignal:\n    fn present() -> MimeBundle:\n        var m = MimeBundle.new()\n        m.insert(\"text/html\", Json.String(\"<b>ok</b>\"))\n        m\nimpl Display for RichSignal:\n    fn to_str() -> str: \"signal\"\nlet signal = RichSignal { n: 41 }\nsignal"
+    let (label, markup) = jup_d1_rich(k, cli, sub_io, key, "typed-fallback", rich)
+    assert(label == "signal" and markup == "<b>ok</b>", label ++ markup)
+    let (again, explicit) = jup_d1_rich(k, cli, sub_io, key, "typed-display", "display(signal)", "display_data")
+    assert(label == again and markup == explicit, again ++ explicit)
+    let badge = "type Badge { name: str }\nimpl Display for Badge:\n    fn to_str() -> str: \"badge \" ++ name\nimpl Debug for Badge:\n    fn debug_str() -> str: panic(\"Display takes precedence\")\nfn show(b: &Badge):\n    display(b)\nshow(Badge { name: \"gold\" })"
+    let (badge_text, _) = jup_d1_rich(k, cli, sub_io, key, "observer-display", badge, "display_data", false)
+    assert(badge_text == "badge gold", badge_text)
+    let debug_only = "type OnlyDebug { work: i64 }\nimpl Debug for OnlyDebug:\n    fn debug_str() -> str: f\"work {work}\"\nlet job = OnlyDebug { work: 42 }\njob |> display()"
+    let (debug_text, _) = jup_d1_rich(k, cli, sub_io, key, "observer-debug", debug_only, "display_data", false)
+    assert(debug_text == "work 42", debug_text)
+    let (implicit, _) = jup_d1_rich(k, cli, sub_io, key, "observer-implicit", "job", "execute_result", false)
+    assert(implicit == debug_text, implicit)
+    print("PASS DSP-001/002/004: signed record, shape, generic, 100 of 120 rows, implicit and explicit plain fallback")
+
 fn jup_gate_invalid_display(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str):
     let invalid = "type BrokenImage { label: str }\nimpl Present for BrokenImage:\n    fn present() -> MimeBundle:\n        mime_png_base64(\"AA==\", label)\nBrokenImage { label: \"invalid\" }"
     let explicit = "eprint(\"before display\")\ndisplay(BrokenImage { label: \"invalid\" })\nprint(\"unreachable\")"
@@ -363,18 +458,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-6: last-expression classification mismatch")
         return false
     print("PASS GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified")
-
-    // ── 3. GATE-D-2: HTML table escaping & 100-row truncation ────────────────
-    let cols = ["k", "v"]
-    let rows = List[List[str]].new()
-    var ri: isize = 0
-    while ri < 120:
-        rows.push([f"<c{ri}>", f"val&{ri}"])
-        ri = ri + 1
-    let (tplain, thtml) = jup_present_table(cols, rows)
-    if not thtml.contains("&lt;c0&gt;") or not thtml.contains("val&amp;99") or thtml.contains("&lt;c100&gt;") or not thtml.contains("120") or not tplain.contains("120 total rows"):
-        with_eprint("FAIL GATE-D-2: HTML table escaping/truncation mismatch")
-        return false
 
     // ── 4. Live 5-channel Jupyter kernel: GATE-D-1, GATE-D-2, GATE-D-7 ──────
     let self_exe = with_self_exe()
@@ -724,6 +807,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     jup_gate_presentations(k, cli, sub_io, key)
     jup_gate_timed_submission(k, cli, sub_io, key)
     jup_gate_invalid_display(k, cli, sub_io, key)
+    jup_gate_typed_presentations(k, cli, sub_io, key)
 
     // GATE-D-2. Keep the explicit call and also panic inside an implicit
     // result renderer selected by Sema.

@@ -32482,6 +32482,28 @@ impl Sema:
         for_iter_next_fns.remove(arg_key)
         arg_ty
 
+    // DEC-11, DSP-001. Resolve the standard display operation before
+    // checking its concrete generic call. Its three implementations have
+    // the same borrowing mode. A user function named display and helpers
+    // declared outside std.notebook are never candidates.
+    mut fn notebook_display_fallback(selected: i32, args: &List[i32]) -> i32:
+        if selected == 0 or args.len() != 1 or args[0] <= 0: return 0
+        if pool_resolve(ast.get_data0(selected as NodeId)) != "display": return 0
+        let path = node_module_path(selected)
+        if not sema_path_is_std_module_file(path, "notebook.with"): return 0
+        var ty = resolve_alias(args[0] as TypeId)
+        if get_type_kind(ty) == TypeKind.TY_REF:
+            ty = resolve_alias(get_type_d0(ty) as TypeId)
+        let tid = ty as i32
+        if type_implements_trait(tid, pool_lookup_symbol("Present")): return 0
+        let helper = if type_implements_trait(tid, syms.display_trait): "display_from_display"
+            else if type_implements_trait(tid, syms.debug_trait): "display_from_debug"
+            else: ""
+        if helper.len() == 0: return 0
+        let target = decl_node_of(pool_lookup_symbol(helper), path)
+        if target == 0: sema_phase_bug("missing std.notebook presenter " ++ helper)
+        target
+
     mut fn check_generic_pipeline_call(node: i32, lhs: i32, lhs_ty: i32, rhs: i32) -> i32:
         var callee = rhs
         var args_start = -1
@@ -32499,7 +32521,7 @@ impl Sema:
             callee = ast.get_data0(orig_callee as NodeId)
         if callee == 0 or ast.kind(callee as NodeId) != NodeKind.NK_IDENT:
             return -1
-        let fn_sym = resolve_displaced_fn_ident(ast.get_data0(callee as NodeId), callee)
+        var fn_sym = resolve_displaced_fn_ident(ast.get_data0(callee as NodeId), callee)
         let generic_fn_node = generic_fn_node_for_symbol(fn_sym)
         if generic_fn_node == 0:
             return -1
@@ -32524,9 +32546,13 @@ impl Sema:
                 arg_types.push(0)
             else:
                 arg_types.push(check_expr_value_context(arg_node) as i32)
-        let fn_node = select_generic_fn_node(fn_sym, arg_types, args_count + 1, node)
+        var fn_node = select_generic_fn_node(fn_sym, arg_types, args_count + 1, node)
         if fn_node == 0:
             return 0
+        let presenter = notebook_display_fallback(fn_node, arg_types)
+        if presenter != 0:
+            fn_node = presenter
+            fn_sym = fn_decl_semantic_symbol(presenter, ast.get_data0(presenter as NodeId))
         // §9.6 Step 4 / §13.5 (C.1, D267): observe the piped value (ai == 0) and
         // any non-Iter argument in an `Iter`-constrained parameter position.
         let iter_bound_sym = generic_fn_first_param_iter_bound_sym(fn_node)
@@ -35494,9 +35520,13 @@ impl Sema:
         // Generic function
         let generic_fn_node = generic_fn_node_for_symbol(fn_sym)
         if generic_fn_node != 0:
-            let fn_node = if preselected_generic_fn_node != 0: preselected_generic_fn_node else: select_generic_fn_node(fn_sym, arg_types, resolved_arg_count, node)
+            var fn_node = if preselected_generic_fn_node != 0: preselected_generic_fn_node else: select_generic_fn_node(fn_sym, arg_types, resolved_arg_count, node)
             if fn_node == 0:
                 return 0
+            let presenter = notebook_display_fallback(fn_node, arg_types)
+            if presenter != 0:
+                fn_node = presenter
+                fn_sym = fn_decl_semantic_symbol(presenter, ast.get_data0(presenter as NodeId))
             if deferred_closure_args.len() > 0:
                 arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, deferred_closure_args, arg_types, checked_arg_nodes, node)
             resolved_generic_call_nodes.insert(node, fn_node)

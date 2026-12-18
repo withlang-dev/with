@@ -164,7 +164,7 @@ fn jup_byte_to_cp(s: &str, byte_off: isize) -> isize:
         cur_cp = cur_cp + 1
     cur_cp
 
-// ── HTML escaping & bounded DSP-004 table presenter ──────────────────────────
+// ── HTML escaping for read-only previews ─────────────────────────────────────
 
 fn jup_html_escape(s: &str) -> str:
     var out = ""
@@ -181,39 +181,6 @@ fn jup_html_escape(s: &str) -> str:
         else: out = out ++ s.slice(i, end)
         i = end
     out
-
-fn jup_present_table(columns: &List[str], rows: &List[List[str]]) -> (str, str):
-    let total = rows.len()
-    let shown = if total > 100: 100 else: total
-    var plain = ""
-    var ci: isize = 0
-    while ci < columns.len():
-        if ci > 0: plain = plain ++ " | "
-        plain = plain ++ columns[ci]
-        ci = ci + 1
-    plain = plain ++ "\n"
-    var html = "<table><thead><tr>"
-    for col in columns:
-        html = html ++ "<th>" ++ jup_html_escape(col) ++ "</th>"
-    html = html ++ "</tr></thead><tbody>"
-    var ri: isize = 0
-    while ri < shown:
-        let row = &rows[ri]
-        html = html ++ "<tr>"
-        var j: isize = 0
-        while j < row.len():
-            if j > 0: plain = plain ++ " | "
-            plain = plain ++ row[j]
-            html = html ++ "<td>" ++ jup_html_escape(row[j]) ++ "</td>"
-            j = j + 1
-        plain = plain ++ "\n"
-        html = html ++ "</tr>"
-        ri = ri + 1
-    html = html ++ "</tbody></table>"
-    if total > shown:
-        plain = plain ++ f"... ({total - shown} more rows; {total} total rows)\n"
-        html = html ++ f"<p><em>Showing first {shown} of {total} rows (truncated).</em></p>"
-    (plain, html)
 
 // ── SEM-002: Interactive command grammar & parser ────────────────────────────
 

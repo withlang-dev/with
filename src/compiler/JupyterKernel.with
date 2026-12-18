@@ -218,6 +218,12 @@ fn jup_decode_capture(mut decoder: Utf8StreamDecoder, raw: &str) -> str:
     let text = decoder.push_bytes(jzmtp_bytes_from_str(raw))
     text.join("") ++ decoder.finish_eof().join("")
 
+// Both execute_result and user_expressions carry the checked MIME object
+// directly. Only a plain string still needs to be encoded as a JSON value.
+fn jup_result_data(payload: &str, mime: bool) -> str:
+    if mime: with_str_clone_ref(payload)
+    else: "{\"text/plain\":" ++ jup_json_quote(payload) ++ "}"
+
 fn jup_publish_batch(mut k: JupyterKernel, parent: &str, batch: &JupOutputBatch, count: i64):
     for part in &batch.parts:
         var msg = "stream"
@@ -227,8 +233,7 @@ fn jup_publish_batch(mut k: JupyterKernel, parent: &str, batch: &JupOutputBatch,
             body = "{\"data\":" ++ part.payload ++ ",\"metadata\":{}}"
         else if part.kind == "execute_result" or part.kind == "mime_result":
             msg = "execute_result"
-            let data = if part.kind == "mime_result": part.payload
-                else: "{\"text/plain\":" ++ jup_json_quote(part.payload) ++ "}"
+            let data = jup_result_data(part.payload, part.kind == "mime_result")
             body = f"{{\"execution_count\":{count},\"data\":" ++ data ++ ",\"metadata\":{}}"
         else:
             body = "{\"name\":" ++ jup_json_quote(part.kind) ++ ",\"text\":" ++ jup_json_quote(part.payload) ++ "}"
@@ -853,9 +858,12 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         let (eng3, ures) = session_engine_submit(k.engine, expr, false)
                         k.engine = eng3
                         interrupted = ures.error_kind == SESS_ERR_INTERRUPTED
-                        if ures.ok:
-                            let uval = if ures.exec_result.len() > 0: ures.exec_result else if ures.output.len() > 0: ures.output.trim() else: "ok"
-                            uout = uout ++ "{\"status\":\"ok\",\"data\":{\"text/plain\":" ++ jup_json_quote(uval) ++ "},\"metadata\":{}}"
+                        if ures.ok and ures.presentation.truncated:
+                            uout ++= "{\"status\":\"error\",\"ename\":\"ResourceLimit\",\"evalue\":\"user expression output truncated\",\"traceback\":[]}"
+                        else if ures.ok:
+                            let data = if ures.presentation.kind == 0: "{}"
+                                else: jup_result_data(ures.exec_result, ures.presentation.kind == 2)
+                            uout ++= "{\"status\":\"ok\",\"data\":" ++ data ++ ",\"metadata\":{}}"
                         else:
                             uout = uout ++ "{\"status\":\"error\",\"ename\":" ++ jup_json_quote(ures.error_kind) ++ ",\"evalue\":" ++ jup_json_quote(ures.error_message) ++ ",\"traceback\":[]}"
                     uexpr_json = uout ++ "}"

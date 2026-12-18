@@ -1,0 +1,32 @@
+//! expect-stdout: WITH_DISPLAY_DATA:{"text/plain":"badge gold"}
+//! expect-stdout: WITH_DISPLAY_DATA:{"text/plain":"work 42"}
+//! expect-stdout: WITH_DISPLAY_DATA:{"text/plain":"explicit"}
+
+// The leading record separator is part of the terminal display format.
+// DEC-11 and DSP-001 apply inside a function, including borrowed arguments.
+use std.notebook.*
+use std.traits
+
+type Badge { name: str }
+impl Display for Badge:
+    fn to_str() -> str: "badge " ++ name
+impl Debug for Badge:
+    fn debug_str() -> str: panic("Display takes precedence")
+
+type OnlyDebug { work: i64 }
+impl Debug for OnlyDebug:
+    fn debug_str() -> str: f"work {work}"
+
+type Explicit { mark: str }
+impl Present for Explicit:
+    fn present() -> MimeBundle: mime_text(mark)
+impl Display for Explicit:
+    fn to_str() -> str: panic("explicit plain text takes precedence")
+
+fn show(b: &Badge):
+    display(b)
+
+fn main:
+    show(Badge { name: "gold" })
+    display(OnlyDebug { work: 42 })
+    display(Explicit { mark: "explicit" })
