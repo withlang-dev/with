@@ -140,6 +140,15 @@ type OrcMetrics {
     reclaimed_units: i32,
 }
 
+// Priority belongs to the current cell's imports, never to the order in
+// which a session happened to acquire its handles.
+type OrcNativePaths { paths: List[str], packages: List[str] }
+
+fn orc_native_path(mut inputs: OrcNativePaths, path: &str, package: bool):
+    if inputs.paths.contains(path): return
+    inputs.paths.push(path ++ "")
+    if package: inputs.packages.push(path ++ "")
+
 type OrcNativeLibrary {
     // The candidate owns a new loader reference until publication.
     // A committed import belongs to the session (owner zero), independent
@@ -895,16 +904,15 @@ fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (Or
 // JITDylibClear. Bind only the imports selected from this candidate.
 // Resolving the three loader operations never authorizes a process-wide
 // lookup of a guest symbol.
-fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, paths: &List[str], imports: &List[str], definitions: &List[str], artifact: &str) -> (OrcSession, str):
+fn orc_open_native_libraries(mut session: OrcSession, cand: &OrcCandidate, paths: &List[str], imports: &List[str], artifact: &str) -> (OrcSession, str):
     let jd = cand.dylib_handle
     if jd == 0 or cand.aborted or cand.committed: return (session, artifact ++ ": no active native binding candidate")
-    if imports.len() == 0: return (session, "")
+    if paths.len() == 0 or imports.len() == 0: return (session, "")
     let open_addr = wl_search_symbol("dlopen")
     let lookup_addr = wl_search_symbol("dlsym")
     if open_addr == 0 or lookup_addr == 0 or wl_search_symbol("dlclose") == 0:
         return (session, artifact ++ ": missing native loader for " ++ paths.join(", "))
     let open: extern "C" fn(*const u8, i32) -> i64 = unsafe { *(&open_addr as *const u64 as *const extern "C" fn(*const u8, i32) -> i64) }
-    let lookup: extern "C" fn(i64, *const u8) -> u64 = unsafe { *(&lookup_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64) }
     // RTLD_NOW | RTLD_LOCAL. The local flag is zero on ELF.
     let flags: i32 = if target_spec_os() == "Macos": 6 else: 2
     for path in paths:
@@ -924,6 +932,29 @@ fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, pa
         if handle == 0:
             return (session, artifact ++ ": cannot load " ++ path ++ " for imports " ++ imports.join(", "))
         session.native_libraries.push(OrcNativeLibrary { owner: jd, handle, path: path ++ "", digest })
+    (session, "")
+
+fn orc_native_provider(session: &OrcSession, jd: i64, inputs: &OrcNativePaths, symbol: &str, package: bool) -> (u64, str, str):
+    if inputs.paths.len() == 0 or (package and inputs.packages.len() == 0): return (0, "", "")
+    let lookup_addr = wl_search_symbol("dlsym")
+    if lookup_addr == 0: return (0, "", "missing native loader")
+    let lookup: extern "C" fn(i64, *const u8) -> u64 = unsafe { *(&lookup_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64) }
+    var address: u64 = 0
+    var provider = ""
+    for lib in &session.native_libraries:
+        if (lib.owner != jd and lib.owner != 0) or not inputs.paths.contains(lib.path): continue
+        if inputs.packages.contains(lib.path) != package: continue
+        let found = lookup(lib.handle, to_cstr(symbol))
+        if found == 0: continue
+        if address != 0 and found != address:
+            return (0, "", "ambiguous providers " ++ provider ++ " and " ++ lib.path)
+        address = found
+        provider = lib.path ++ " (sha256=" ++ lib.digest ++ ")"
+    (address, provider, "")
+
+fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, inputs: &OrcNativePaths, imports: &List[str], definitions: &List[str], artifact: &str) -> (OrcSession, str):
+    let jd = cand.dylib_handle
+    if jd == 0 or cand.aborted or cand.committed: return (session, artifact ++ ": no active native binding candidate")
     let names = List[str].new()
     let addresses = List[u64].new()
     for symbol in imports:
@@ -933,34 +964,27 @@ fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, pa
         if session.approved_names.contains(symbol) and not cand.deferred_imports.contains(symbol): continue
         if symbol.starts_with("__with_mod_") or symbol.starts_with("__with_sess_"):
             return (session, artifact ++ ": reserved native import " ++ symbol)
-        var provider = ""
-        var identity = ""
-        var address: u64 = 0
-        for lib in &session.native_libraries:
-            // Reuse only the handles explicitly selected for this cell.
-            if (lib.owner != jd and lib.owner != 0) or not paths.contains(lib.path): continue
-            let found = lookup(lib.handle, to_cstr(symbol))
-            if found == 0: continue
-            if definitions.contains(symbol):
-                return (session, artifact ++ " -> " ++ symbol ++ ": ambiguous archive and " ++ lib.path)
-            if address != 0 and found != address:
-                return (session, artifact ++ " -> " ++ symbol ++ ": ambiguous providers " ++ provider ++ " and " ++ lib.path)
-            address = found
-            provider = lib.path ++ ""
-            identity = lib.digest ++ ""
+        // Archive selection has already checked collisions at its tier.
+        if definitions.contains(symbol): continue
+        var (address, provider, issue) = orc_native_provider(session, jd, inputs, symbol, false)
+        if issue.len() == 0 and address == 0:
+            let lower = orc_native_provider(session, jd, inputs, symbol, true)
+            address = lower.0
+            provider = lower.1
+            issue = lower.2
+        if issue.len() > 0: return (session, artifact ++ " -> " ++ symbol ++ ": " ++ issue)
         if address == 0:
-            if definitions.contains(symbol): continue
             if cand.deferred_imports.contains(symbol):
                 for i in session.required_bindings..session.approved_names.len():
                     if session.approved_names[i] == symbol:
                         address = session.approved_addrs[i]
                         break
             if address == 0:
-                return (session, artifact ++ " -> " ++ symbol ++ ": missing in " ++ paths.join(", "))
+                return (session, artifact ++ " -> " ++ symbol ++ ": missing in " ++ inputs.paths.join(", "))
         names.push(symbol ++ "")
         addresses.push(address)
         if provider.len() > 0:
-            cand.native_imports.push(f"{symbol} -> {provider} (sha256={identity})")
+            cand.native_imports.push(f"{symbol} -> {provider}")
     if names.len() == 0: return (session, "")
     let error = orc_define_absolute_symbols(session.lljit, jd, names, addresses)
     (session, error)

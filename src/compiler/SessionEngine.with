@@ -2766,11 +2766,12 @@ fn session_retain_linked_library(session: &OrcSession, output: &str, path: &str)
 
 // Resolve explicit archives to a closed set of demanded members. No input
 // member is loaded until the whole selection has passed the collision checks.
-fn session_select_archive_members(paths: &List[str], object: &str, target: &str, runtime_names: &List[str]) -> (List[LinkArchiveMember], str):
-    if paths.len() == 0: return ([], "")
+fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: &str, runtime_names: &List[str], session: &OrcSession, jd: i64, shared: &OrcNativePaths) -> (List[LinkArchiveMember], str):
+    if paths.paths.len() == 0: return ([], "")
     let all = List[LinkArchiveMember].new()
     let selected = List[bool].new()
-    for path in paths:
+    let packages = List[bool].new()
+    for path in &paths.paths:
         let bytes = runtime_read_file(path)
         let (status, members) = link_stage_scan_archive(bytes, true)
         if status == "<not-archive>" or status == "<probe-failed>" or members.len() == 0:
@@ -2778,6 +2779,7 @@ fn session_select_archive_members(paths: &List[str], object: &str, target: &str,
         for member in members:
             all.push(LinkArchiveMember { name: path ++ "(" ++ member.name ++ ")", data: member.data, definitions: member.definitions, imports: member.imports })
             selected.push(false)
+            packages.push(paths.packages.contains(path))
     let imports = link_stage_undefined_symbols_for_object(object)
     if imports == "<probe-failed>": return ([], "cannot read undefined symbols of " ++ object)
     let needed = imports.split("\n")
@@ -2787,17 +2789,32 @@ fn session_select_archive_members(paths: &List[str], object: &str, target: &str,
         cursor += 1
         if symbol.len() == 0: continue
         var provider: isize = -1
-        for (index, member) in all.enumerate():
-            if not member.definitions.contains(symbol): continue
-            if provider >= 0:
-                return ([], f"{object} -> {symbol} on {target}: ambiguous archive providers {all[provider].name} and {member.name}")
-            provider = index
+        let name = if target.starts_with("darwin_") and symbol.starts_with("_"): symbol.slice(1, symbol.len()) else: symbol
+        for package in [false, true]:
+            for (index, member) in all.enumerate():
+                if packages[index] != package or not member.definitions.contains(symbol): continue
+                if provider >= 0:
+                    return ([], f"{object} -> {symbol} on {target}: ambiguous archive providers {all[provider].name} and {member.name}")
+                provider = index
+            if provider >= 0: break
+            if not package and paths.packages.len() > 0:
+                let (addr, _, problem) = orc_native_provider(session, jd, shared, name, false)
+                if problem.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ problem)
+                if addr != 0: break
         if provider < 0 or selected[provider]: continue
         let member = &all[provider]
         for definition in &member.definitions:
             let normalized = if target.starts_with("darwin_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
             if normalized.starts_with("__with_mod_") or normalized.starts_with("__with_sess_") or runtime_names.contains(normalized):
                 return ([], f"{object} -> {symbol} on {target}: {member.name} conflicts with reserved import {definition}")
+            // Every definition in a selected archive member is published.
+            // Check extra exports too, even when a different one selected it.
+            for package in [false, true]:
+                if package and not packages[provider]: break
+                let (addr, origin, issue) = orc_native_provider(session, jd, shared, normalized, package)
+                if issue.len() > 0: return ([], f"{object} -> {definition} on {target}: " ++ issue)
+                if addr != 0:
+                    return ([], f"{object} -> {definition} on {target}: ambiguous archive {member.name} and {origin}")
         selected[provider] = true
         for dep in member.imports.split("\n"):
             if dep.len() > 0 and not needed.contains(dep): needed.push(dep)
@@ -2807,6 +2824,22 @@ fn session_select_archive_members(paths: &List[str], object: &str, target: &str,
         if selected[index]: out.push(member)
         index += 1
     (out, "")
+
+fn session_native_members(session: &OrcSession, jd: i64, shared: &OrcNativePaths, archives: &OrcNativePaths, obj_path: &str, target: &str, fixed: &List[str], providers: &List[i32], manifest: &str) -> (List[LinkArchiveMember], bool, str):
+    let (members, issue) = session_select_archive_members(archives, obj_path, target, fixed, session, jd, shared)
+    if issue.len() > 0: return ([], false, issue)
+    let escapes = session_archive_may_escape(members, manifest, target)
+    for owner in providers:
+        let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(owner) as *const u8, embedded_bundle_object_end(owner) as *const u8)
+        let source_name = embedded_bundle_name(owner) ++ ".wo"
+        if data.starts_with("!<arch>\n"):
+            let (status, contents) = link_stage_scan_archive(data, true)
+            if status.starts_with("<") or contents.len() == 0: return ([], false, "malformed archive " ++ source_name)
+            for unit in contents:
+                members.push(LinkArchiveMember { name: source_name ++ "(" ++ unit.name ++ ")", data: unit.data, definitions: [], imports: "" })
+        else:
+            members.push(LinkArchiveMember { name: source_name, data, definitions: [], imports: "" })
+    (members, escapes, "")
 
 // Counter of in-process cell compilations (ENG-001, #4012: zero subprocess spawn)
 var g_sess_inproc_compile_count: i64 = 0
@@ -2881,33 +2914,29 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         main_sym = prefixes[0] ++ "main"
     // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
     // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
-    let dynamic_paths = List[str].new()
+    var shared = OrcNativePaths { paths: [], packages: [] }
+    var archives = OrcNativePaths { paths: [], packages: [] }
+    var named = OrcNativePaths { paths: [], packages: [] }
+    var libraries = OrcNativePaths { paths: [], packages: [] }
     let posix_loader = not target.starts_with("windows_")
-    // The compiler matched headers across the entire import graph.
     comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
-    let libraries = List[str].new()
-    for l0 in &comp.zcu.last_link_lib_names: libraries.push(with_str_clone_ref(l0))
-    for l1 in &comp.zcu.project_config.link_libs: libraries.push(with_str_clone_ref(l1))
-    for l2 in &comp.zcu.project_config.dep_link_libs: libraries.push(with_str_clone_ref(l2))
-    let explicit_archives = List[str].new()
-    let all_c_libs = List[str].new()
-    for lib in libraries:
-        if lib.ends_with(".a"):
-            if not explicit_archives.contains(lib): explicit_archives.push(lib)
-        else if posix_loader and session_is_library_path(lib):
-            if not dynamic_paths.contains(lib): dynamic_paths.push(lib ++ "")
-        else: all_c_libs.push(lib)
-    let dep_args = List[str].new()
+    for lib in &comp.zcu.last_link_lib_names: orc_native_path(libraries, lib, false)
+    for lib in &comp.zcu.project_config.link_libs: orc_native_path(libraries, lib, false)
+    for lib in &comp.zcu.project_config.dep_link_libs: orc_native_path(libraries, lib, true)
+    for lib in &libraries.paths:
+        let package = libraries.packages.contains(lib)
+        if lib.ends_with(".a"): orc_native_path(archives, lib, package)
+        else if posix_loader and session_is_library_path(lib): orc_native_path(shared, lib, package)
+        else: orc_native_path(named, lib, package)
+    let package_args = List[str].new()
     for arg in &comp.zcu.project_config.dep_link_args:
-        if arg.ends_with(".a"):
-            if not explicit_archives.contains(arg): explicit_archives.push(arg ++ "")
-        else if posix_loader and session_is_library_path(arg):
-            if not dynamic_paths.contains(arg): dynamic_paths.push(arg ++ "")
-        else: dep_args.push(arg ++ "")
-    let has_c_deps = all_c_libs.len() > 0 or dep_args.len() > 0
+        if arg.ends_with(".a"): orc_native_path(archives, arg, true)
+        else if posix_loader and session_is_library_path(arg): orc_native_path(shared, arg, true)
+        else: package_args.push(arg ++ "")
+    let has_c_deps = named.paths.len() > 0 or package_args.len() > 0
     let deferred = List[str].new()
     let fixed = List[str].new()
-    if has_c_deps or dynamic_paths.len() > 0 or explicit_archives.len() > 0:
+    if has_c_deps or shared.paths.len() > 0 or archives.paths.len() > 0:
         // Only a declared foreign edge can select a different provider.
         // Implicit runtime imports and edges originating inside an engine
         // retain the bindings verified for that engine.
@@ -2926,24 +2955,17 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 deferred.push(symbol ++ "")
         for symbol in &session.approved_names:
             if not deferred.contains(symbol): fixed.push(symbol ++ "")
-    let (members, archive_error) = session_select_archive_members(explicit_archives, obj_path, target, fixed)
-    if archive_error.len() > 0:
-        session.attempt.unresolved_imports.push(archive_error ++ "")
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ archive_error }
-    let archive_escapes = session_archive_may_escape(members, mf_text, target)
-    for owner in providers:
-        let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(owner) as *const u8, embedded_bundle_object_end(owner) as *const u8)
-        let source_name = embedded_bundle_name(owner) ++ ".wo"
-        if data.starts_with("!<arch>\n"):
-            let (status, contents) = link_stage_scan_archive(data, true)
-            if status.starts_with("<") or contents.len() == 0:
-                return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": malformed archive " ++ source_name }
-            for unit in contents:
-                members.push(LinkArchiveMember { name: source_name ++ "(" ++ unit.name ++ ")", data: unit.data, definitions: [], imports: "" })
-        else:
-            members.push(LinkArchiveMember { name: source_name, data, definitions: [], imports: "" })
-    let native_may_escape = archive_escapes or ((has_c_deps or dynamic_paths.len() > 0) and session_dynamic_may_escape(mf_text, fixed))
-    if has_c_deps and posix_loader:
+    // Embedded lld must not erase the priority of a library name. Keep
+    // imports from the cell and its project separate from package flags.
+    for package in [false, true]:
+        if not posix_loader or not has_c_deps: break
+        let all_c_libs = List[str].new()
+        for lib in &named.paths:
+            if named.packages.contains(lib) == package: all_c_libs.push(lib ++ "")
+        let dep_args = List[str].new()
+        if package:
+            for arg in &package_args: dep_args.push(arg ++ "")
+        if all_c_libs.len() == 0 and dep_args.len() == 0: continue
         let is_mac = target_spec_os() == "Macos"
         let dep_ext = if is_mac: ".dylib" else: ".so"
         let largs = List[str].new()
@@ -2995,12 +3017,12 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                     largs.push("-L" ++ hdir)
             for sp in &comp.zcu.project_config.link_search_paths:
                 largs.push("-L" ++ sp)
-            let archives = List[str].new()
+            let linked_archives = List[str].new()
             let others = List[str].new()
             for da in &dep_args: others.push(da ++ "")
             for dl in &all_c_libs:
                 if dl.ends_with(".a"):
-                    if not archives.contains(dl): archives.push(with_str_clone_ref(dl))
+                    if not linked_archives.contains(dl): linked_archives.push(with_str_clone_ref(dl))
                 else if dl.starts_with("-"): others.push(with_str_clone_ref(dl))
                 else:
                     var found_a = ""
@@ -3010,11 +3032,11 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                             found_a = cand_a
                             break
                     if found_a.len() > 0:
-                        if not archives.contains(found_a): archives.push(found_a)
+                        if not linked_archives.contains(found_a): linked_archives.push(found_a)
                     else: others.push("-l" ++ dl)
-            if archives.len() > 0:
+            if linked_archives.len() > 0:
                 largs.push("--whole-archive")
-                for ar in &archives: largs.push(with_str_clone_ref(ar))
+                for ar in &linked_archives: largs.push(with_str_clone_ref(ar))
                 largs.push("--no-whole-archive")
             for ot in &others: largs.push(with_str_clone_ref(ot))
         let lld_exe = if self_exe.len() > 0: with_str_clone_ref(self_exe) else: with_arg_at(0)
@@ -3036,11 +3058,17 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         if problem.len() > 0:
             session.attempt.unresolved_imports.push(problem ++ "")
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ problem }
-        dynamic_paths.push(dep_lib)
+        orc_native_path(shared, dep_lib, package)
+    let dynamic_escapes = (has_c_deps or shared.paths.len() > 0) and session_dynamic_may_escape(mf_text, fixed)
     let cell_exports = List[str].new()
     cell_exports.push(with_str_clone_ref(main_sym))
 
     if session.provider == "win-pe":
+        let (members, archive_escapes, archive_error) = session_native_members(session, 0, shared, archives, obj_path, target, fixed, providers, mf_text)
+        if archive_error.len() > 0:
+            session.attempt.unresolved_imports.push(archive_error ++ "")
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ archive_error }
+        let native_may_escape = archive_escapes or dynamic_escapes
         let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, main_sym, argv_addr, status_addr)
         if wroot_em.1.len() > 0 or wroot_em.0 == 0:
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "win root emit: " ++ wroot_em.1 }
@@ -3130,6 +3158,43 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         wl_mem_buf_dispose(obj_buf)
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "root emit: " ++ root_em.1 }
     var total_bytes = wl_mem_buf_size(obj_buf) + wl_mem_buf_size(root_em.0)
+    let beg = orc_candidate_begin_with_imports(session, total_bytes, deferred)
+    session = beg.0
+    var cand = beg.1
+    if beg.2.len() > 0:
+        wl_mem_buf_dispose(obj_buf)
+        wl_mem_buf_dispose(root_em.0)
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "begin: " ++ beg.2 }
+    let imports = List[str].new()
+    if shared.paths.len() > 0 or cand.deferred_imports.len() > 0:
+        for row in mf_text.split("\n"):
+            if not row.starts_with("import\t"): continue
+            let fields = session_split_tabs(row)
+            if fields.len() == 4 and fields[2] == "foreign" and not fixed.contains(fields[1]):
+                imports.push(fields[1] ++ "")
+    // A direct dynamic import can satisfy a symbol also provided by a
+    // package archive. Resolve the member set against the candidate's own
+    // handles before passing any object to JITLink.
+    let opened = orc_open_native_libraries(session, cand, shared.paths, imports, artifact)
+    session = opened.0
+    if opened.1.len() > 0:
+        session.attempt.unresolved_imports.push(opened.1 ++ "")
+        wl_mem_buf_dispose(obj_buf)
+        wl_mem_buf_dispose(root_em.0)
+        let ab = orc_candidate_abort(session, cand)
+        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "JIT-005 load dependency: " ++ opened.1 }
+    let (members, archive_escapes, archive_error) = session_native_members(session, cand.dylib_handle, shared, archives, obj_path, target, fixed, providers, mf_text)
+    let native_may_escape = archive_escapes or dynamic_escapes
+    for member in &members: total_bytes += member.data.len()
+    cand.reserved_bytes = orc_page_round(total_bytes)
+    let space = orc_check_jit_space(session, cand.reserved_bytes)
+    if archive_error.len() > 0 or space.len() > 0:
+        if archive_error.len() > 0: session.attempt.unresolved_imports.push(archive_error ++ "")
+        wl_mem_buf_dispose(obj_buf)
+        wl_mem_buf_dispose(root_em.0)
+        let ab = orc_candidate_abort(session, cand)
+        let issue = if archive_error.len() > 0: artifact ++ ": " ++ archive_error else: space
+        return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: issue }
     let extra_bufs = List[i64].new()
     for member in &members:
         var eb: i64 = 0
@@ -3137,16 +3202,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             let rb = str_copy_bytes(member.data)
             eb = wl_mem_buf_copy_from_bytes(rb as i64, member.data.len(), member.name)
             str_free_bytes(rb)
-        total_bytes = total_bytes + wl_mem_buf_size(eb)
         extra_bufs.push(eb)
-    let beg = orc_candidate_begin_with_imports(session, total_bytes, deferred)
-    session = beg.0
-    var cand = beg.1
-    if beg.2.len() > 0:
-        wl_mem_buf_dispose(obj_buf)
-        wl_mem_buf_dispose(root_em.0)
-        for eb in &extra_bufs: wl_mem_buf_dispose(eb)
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: "begin: " ++ beg.2 }
     if providers.len() > 0:
         let failure = session_install_engine_imports(session, cand, providers)
         if failure.len() > 0:
@@ -3156,14 +3212,8 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             for eb in &extra_bufs: wl_mem_buf_dispose(eb)
             let ab = orc_candidate_abort(session, cand)
             return SessionMatResult { session: ab.0, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: artifact ++ ": " ++ failure }
-    if dynamic_paths.len() > 0 or cand.deferred_imports.len() > 0:
-        let imports = List[str].new()
+    if shared.paths.len() > 0 or cand.deferred_imports.len() > 0:
         let definitions = List[str].new()
-        for row in mf_text.split("\n"):
-            if not row.starts_with("import\t"): continue
-            let fields = session_split_tabs(row)
-            if fields.len() == 4 and fields[2] == "foreign" and not fixed.contains(fields[1]):
-                imports.push(fields[1] ++ "")
         for member in &members:
             for raw in &member.definitions:
                 let symbol = if target.starts_with("darwin_") and raw.starts_with("_"): raw.slice(1, raw.len()) else: raw
@@ -3172,7 +3222,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 if raw.len() == 0: continue
                 let symbol = if target.starts_with("darwin_") and raw.starts_with("_"): raw.slice(1, raw.len()) else: raw
                 if not imports.contains(symbol): imports.push(symbol ++ "")
-        let bindings = orc_bind_native_libraries(session, cand, dynamic_paths, imports, definitions, artifact)
+        let bindings = orc_bind_native_libraries(session, cand, shared, imports, definitions, artifact)
         session = bindings.0
         let gerr = bindings.1
         if gerr.len() > 0:

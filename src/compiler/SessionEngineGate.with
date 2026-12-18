@@ -15,7 +15,7 @@ use rt.rt_core
 
 // Emit a real native C-ABI object file exporting `c_lib_add(i64, i64) -> i64`
 // returning `a + b + 100` (no host C compiler required, D171) for GATE-A-2.
-fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str) -> str:
+fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str, bias: i64 = 100) -> str:
     let ctx = wl_context_create()
     let m = wl_module_create("gate_a2_c_lib", ctx)
     let tm = wl_init_jit_target_machine(m, opt_level)
@@ -27,7 +27,7 @@ fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str) -> str:
     let bb = wl_append_bb(ctx, f, "entry")
     wl_position_at_end(b, bb)
     let ab = wl_build_add(b, wl_get_param(f, 0), wl_get_param(f, 1))
-    let res = wl_build_add(b, ab, wl_const_int(i64_ty, 100, 0))
+    let res = wl_build_add(b, ab, wl_const_int(i64_ty, bias, 0))
     wl_build_ret(b, res)
     wl_builder_dispose(b)
     let v = wl_verify_module_checked(m)
@@ -46,16 +46,52 @@ fn sess_gate_emit_c_archive_obj(opt_level: i32, out_path: &str) -> str:
 
 fn sess_gate_fallback_add(left: i64, right: i64) -> i64: left + right
 
-fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &str, contract_src: &str) -> str:
+fn sess_gate_probe_binding(mut session: OrcSession, mut cand: OrcCandidate, paths: List[str]) -> (OrcSession, str):
+    var opened = orc_open_native_libraries(session, cand, paths, ["c_lib_add"], "GATE-A-2")
+    if opened.1.len() > 0: return opened
+    orc_bind_native_libraries(opened.0, cand, OrcNativePaths { paths, packages: [] }, ["c_lib_add"], [], "GATE-A-2")
+
+fn sess_gate_native_priorities(self_exe: &str, level: i32, header: &str, contract_src: &str, first: &str, other: &str, archive: &str):
+    let root = first ++ ".project"
+    assert(runtime_mkdir_p(root) == 0)
+    for (index, dependency) in [other, first, other, archive, other, other].enumerate():
+        let direct = [first, other, archive, other, "", first][index]
+        let project = "[package]\nname = \"ordered\"\n[deps.c.fixture]\nlink = [\"" ++ dependency ++ "\"]\n"
+        assert(runtime_write_file(root ++ "/with.toml", project) == 0)
+        var (eng, err) = session_engine_create(self_exe, root, level)
+        assert(err.len() == 0, err)
+        let fallback: extern "C" fn(i64, i64) -> i64 = sess_gate_fallback_add
+        eng.orc = orc_session_register_approved_symbol(eng.orc, "c_lib_add", fallback as u64)
+        if index == 5:
+            // Load the lower priority provider first in the same session.
+            let preload = session_engine_submit(eng, f"use c_import(\"{header}\")\n" ++ contract_src ++ "assert(add_pair(12) == 242)", true)
+            eng = preload.0
+            assert(preload.1.ok, preload.1.error_message)
+        let link = if direct.len() > 0: ", link: \"" ++ direct ++ "\"" else: ""
+        let cell = f"use c_import(\"{header}\"{link})\n" ++ (if index == 5: "" else: contract_src) ++ "print(add_pair(12))"
+        let result = session_engine_submit(eng, cell, true)
+        eng = result.0
+        let expected = if direct == other or direct.len() == 0: "242" else: "142"
+        assert(result.1.ok and result.1.output.trim() == expected, f"order {index}: " ++ result.1.error_message ++ result.1.output)
+        assert(session_engine_dispose(eng).len() == 0)
+    print(f"PASS JIT-004 (-O{level}): direct, package, runtime order for shared libraries and archives, including a retained provider")
+
+fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &str, contract_src: &str, archive: &str) -> str:
     let mac = target_spec_os() == "Macos"
     let suffix = if mac: ".dylib" else: ".so"
     let first = object ++ suffix
     let other = object ++ ".other" ++ suffix
     let flags = if mac: "darwin\0-dylib\0-arch\0arm64\0-platform_version\0macos\014.0\014.0\0" else: "gnu\0-shared\0"
+    let alternate = object ++ ".other.o"
+    let issue = sess_gate_emit_c_archive_obj(level, alternate, 200)
+    if issue.len() > 0: return issue
     for path in [first, other]:
-        let cmd = self_exe ++ "\0__ld\0-flavor\0" ++ flags ++ object ++ "\0-o\0" ++ path ++ "\0"
+        let input = if path == first: object else: alternate
+        let cmd = self_exe ++ "\0__ld\0-flavor\0" ++ flags ++ input ++ "\0-o\0" ++ path ++ "\0"
         if runtime_exec_argv_capture(cmd, path ++ ".out", path ++ ".err", 60000) != 0:
             return "shared fixture: " ++ runtime_read_file(path ++ ".err")
+    assert(runtime_remove_file(alternate) == 0)
+    sess_gate_native_priorities(self_exe, level, header, contract_src, first, other, archive)
     let created = session_engine_create(self_exe, "", level)
     if created.1.len() > 0: return created.1
     var eng = created.0
@@ -64,7 +100,7 @@ fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &st
     if prepared.2.len() > 0:
         let _closed = session_engine_dispose(eng)
         return prepared.2
-    var collision = orc_bind_native_libraries(eng.orc, prepared.1, [first, other], ["c_lib_add"], [], "GATE-A-2")
+    var collision = sess_gate_probe_binding(eng.orc, prepared.1, [first, other])
     let aborted = orc_candidate_abort(collision.0, prepared.1)
     eng.orc = aborted.0
     if not collision.1.contains("ambiguous") or not collision.1.contains(first) or not collision.1.contains(other) or aborted.2.len() > 0 or eng.orc.native_libraries.len() != 0:
@@ -86,7 +122,7 @@ fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &st
     for (index, paths) in [List[str].new(), [first, other]].enumerate():
         var isolated = orc_candidate_begin(eng.orc, 4096)
         assert(isolated.2.len() == 0, isolated.2)
-        var probe = orc_bind_native_libraries(isolated.0, isolated.1, paths, ["c_lib_add"], [], "GATE-A-2")
+        var probe = sess_gate_probe_binding(isolated.0, isolated.1, paths)
         let discard = orc_candidate_abort(probe.0, isolated.1)
         eng.orc = discard.0
         let expected = if index == 0: "missing" else: "ambiguous"
@@ -308,7 +344,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         return (false, "GATE-A-2: header or archive creation failed")
     let contract_src = "contract arithmetic:\n    fn c_lib_add\n        rename add_pair\n        param b fixed 30\n"
     if eng.orc.provider == "jitlink":
-        let issue = sess_gate_shared_import(self_exe, opt_level, c_obj, header, contract_src)
+        let issue = sess_gate_shared_import(self_exe, opt_level, c_obj, header, contract_src, archive)
         if issue.len() > 0:
             let _closed = session_engine_dispose(eng)
             return (false, "GATE-A-2: " ++ issue)
