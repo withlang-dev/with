@@ -536,7 +536,7 @@ fn codegen_level(level: i32) -> i32:
 // holds its own snapshot across LLVM calls, including target changes.
 var wl_active_triple: str = ""
 
-fn wl_set_active_target_triple(triple: &str) -> Unit:
+fn wl_set_active_target_triple(triple: &str):
     let value = with_str_clone_ref(triple)
     llvm_init_lock()
     unsafe { wl_active_triple = value }
