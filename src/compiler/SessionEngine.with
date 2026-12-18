@@ -1042,7 +1042,10 @@ fn sess_refresh_dispatches(mut eng: SessionEngine):
         let f = &eng.functions[path.function]
         if f.active:
             if not published.contains(f.unit_id): published.push(f.unit_id)
-        else if path.parent >= 0 or path.slot > 0:
+        else:
+            // A superseded frame is itself a root. It has neither a
+            // predecessor nor a slot. Hold every reachable old version
+            // until the next quiescent walk no longer reaches it.
             let reason = "dispatch:" ++ sess_path_description(eng, paths, index, f.decl_line)
             eng.orc = orc_unit_pin(eng.orc, f.unit_id, reason)
             eng.dispatch_pins.push(SessionDispatchPin { unit: f.unit_id, reason })

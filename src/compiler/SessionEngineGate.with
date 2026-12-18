@@ -348,6 +348,38 @@ fn sess_gate_dispatch_paths(mut eng: SessionEngine) -> (SessionEngine, str):
     if eng.functions.len() != 4 or eng.handles.len() != 0: return (eng, "intermediate function survived final release")
     (eng, "")
 
+// Exercise the actual trampoline's two callbacks across publication.
+// No handle, recording or explicit ORC pin keeps this version resident.
+fn sess_gate_replaced_frame(mut eng: SessionEngine) -> (SessionEngine, str):
+    let (first, initial) = session_engine_submit(eng, "fn read_live(n: i64) -> i64: n + 42", true)
+    eng = first
+    if not initial.ok: return (eng, initial.error_message)
+    let old = sess_find_active_fn(eng.functions, "read_live")
+    let did = eng.functions[old].dispatch_id
+    let uid = eng.functions[old].unit_id
+    let outer = session_rt_unit_pin_enter_cb(did)
+    let inner = session_rt_unit_pin_enter_cb(did)
+    let (next, change) = session_engine_submit(eng, "fn read_live(n: i64) -> i64: n + 99", true)
+    eng = next
+    let nested = session_engine_metrics(eng)
+    session_rt_unit_pin_exit_cb(inner)
+    let (during, called) = session_engine_submit(eng, "read_live(1)", true)
+    eng = during
+    var kept = false
+    for u in &eng.orc.units:
+        if u.unit_id == uid and u.state == ORC_UNIT_RETIRED and u.mapped_bytes > 0 and u.pin_count > 0: kept = true
+    let blocked = session_reset_blocker(eng)
+    session_rt_unit_pin_exit_cb(outer)
+    if not change.ok or not called.ok or called.exec_result != "100" or nested.pinned_units != 1 or not kept or not blocked.contains("active frame"):
+        return (eng, f"superseded unit {uid} kept={kept}, pinned={nested.pinned_units}, blocker={blocked}, replacement={change.error_message}, call={called.exec_result} {called.error_message}")
+    let (after, final) = session_engine_submit(eng, "read_live(2)", true)
+    eng = after
+    for u in &eng.orc.units:
+        if u.unit_id == uid: return (eng, "old frame still mapped after final exit")
+    if not final.ok or final.exec_result != "101" or session_engine_metrics(eng).pinned_units != 0:
+        return (eng, "new version after frame exit: " ++ final.error_message)
+    (eng, "")
+
 // B1, B2, B5 and B8. Keep the binding being tested as the only
 // dependency on its type. A different live root could mask a missing edge.
 fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
@@ -1063,6 +1095,12 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not cleared.1.ok or eng.orc.units.len() != 0:
         session_engine_dispose(eng)
         return (false, f"GATE-E-3 (-O{opt_level}) released callback still retains code")
+    let (after_frame, frame_issue) = sess_gate_replaced_frame(eng)
+    eng = after_frame
+    if frame_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-E-2 (-O{opt_level}) " ++ frame_issue)
+    print(f"PASS GATE-E-2 (-O{opt_level}): nested frames held a retired version through replacement until final exit")
     // The receiver and assignment target are the actual frame place, even
     // inside loops and captured helper bodies. Read the writes in later cells.
     let mutations = [
