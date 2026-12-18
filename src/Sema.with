@@ -2507,6 +2507,10 @@ type Sema {
     record_local_uses: bool,
     session_prior_end: i32,
     session_storage_sites: List[i32],
+    session_take_sites: List[(i32, str)],
+    session_place_takes: HashMap[i32, i32, Minted],
+    session_lexical_bindings: List[i32],
+    session_capture_moves: List[(i32, i32, i32)],
     // A pattern's names share an initializer but have separate types
     // and ownership. Only the outer declaration publishes them.
     session_pattern_site: i32,
@@ -4944,6 +4948,10 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         record_local_uses: false,
         session_prior_end: 0,
         session_storage_sites: [],
+        session_take_sites: [],
+        session_place_takes: sema_new_map_i32_i32(),
+        session_lexical_bindings: [],
+        session_capture_moves: [],
         session_pattern_site: 0,
         session_pattern_bindings: [],
         bind_session_places: false,

@@ -348,6 +348,85 @@ fn sess_gate_dispatch_paths(mut eng: SessionEngine) -> (SessionEngine, str):
     if eng.functions.len() != 4 or eng.handles.len() != 0: return (eng, "intermediate function survived final release")
     (eng, "")
 
+// B1, B2, B5 and B8. Keep the binding being tested as the only
+// dependency on its type. A different live root could mask a missing edge.
+fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
+    let global = "type Token { id: i32 }\nimpl Drop for Token:\n    move fn drop(): {}\nvar reserved: List[Token] = List.new()\n"
+    if runtime_write_file(eng.work_dir ++ "/storage.with", global) != 0: return (eng, "cannot write session module")
+    let (after_import, denied) = session_engine_submit(eng, "use storage.*\nlet stolen = reserved", true)
+    eng = after_import
+    if denied.ok or not denied.error_message.contains("cannot move out of global") or not denied.error_message.contains("reserved"):
+        return (eng, "D52 move from module storage: " ++ denied.error_message)
+    let cases = [
+        ("use std.collections.HashMap\nlet lookup = HashMap[str, Legacy].new()", "lookup", "HashMap -> Legacy"),
+        ("async fn outstanding() -> List[Legacy]: List[Legacy].new()\nlet waiting = outstanding()", "waiting", "Task -> List -> Legacy"),
+        ("let original = Legacy { n: 3 }\nlet closed = move () => original.n", "closed", "-> Legacy"),
+        ("fn native_reader(record: Legacy) -> i64: record.n", "native_reader", "callback reader context"),
+    ]
+    for (source, name, dependency) in cases:
+        for code in ["%reset", "type Legacy { n: i64 }\nvar untouched = 11", source]:
+            let (next, answer) = session_engine_submit(eng, code, true)
+            eng = next
+            if not answer.ok: return (eng, name ++ " setup: " ++ answer.error_message)
+        var pin: i64 = 0
+        if name == "native_reader":
+            let (registered, id, issue) = session_engine_register_callback_pin(eng, "reader context", name)
+            eng = registered
+            if issue.len() > 0 or id <= 0: return (eng, "register callback: " ++ issue)
+            pin = id
+        if name == "closed":
+            let (rebound, value) = session_engine_submit(eng, "let original = 77\nclosed()", true)
+            eng = rebound
+            if not value.ok or value.exec_result != "3": return (eng, f"lost captured record: {value.exec_result} {value.error_message}")
+        let revision = eng.revision
+        let (checked, refused) = session_engine_submit(eng, "type Legacy { value: str }\nuntouched = 19", true)
+        eng = checked
+        if refused.ok or refused.error_kind != SESS_ERR_OWNERSHIP or eng.revision != revision or not refused.error_message.contains(name) or not refused.error_message.contains(dependency):
+            return (eng, f"{name} did not block incompatible type replacement: {refused.error_message}")
+        let (read, value) = session_engine_submit(eng, "untouched", true)
+        eng = read
+        if not value.ok or value.exec_result != "11": return (eng, "type rejection executed earlier statements")
+        if pin > 0:
+            let (released, _, issue) = session_engine_release_callback_pin(eng, pin)
+            eng = released
+            if issue.len() > 0: return (eng, issue)
+    let (reset, cleared) = session_engine_submit(eng, "%reset", true)
+    eng = reset
+    if not cleared.ok: return (eng, cleared.error_message)
+    let views = [
+        ("let item = 41\nlet add: fn(isize) -> isize = move x => x + item", ""),
+        ("let item = 24\nadd(1)", "42"),
+        ("let observer = () => item + 1\nobserver()", "25"),
+        ("type FnHolder { call: fn() -> isize }\nlet box = FnHolder { call: () => item + 1 }\nbox.call()", "25"),
+    ]
+    for (code, expected) in views:
+        let (next, answer) = session_engine_submit(eng, code, true)
+        eng = next
+        if not answer.ok or answer.exec_result != expected: return (eng, f"closure at {code}: {answer.exec_result} {answer.error_message}")
+    for access in ["observer()", "box.call()"]:
+        let (later, rejected) = session_engine_submit(eng, access, true)
+        eng = later
+        if rejected.ok or rejected.error_kind != SESS_ERR_OWNERSHIP or not rejected.error_message.contains("ended with cell"):
+            return (eng, "escaped closure: " ++ access ++ " " ++ rejected.error_message)
+    let (shadow, changed) = session_engine_submit(eng, "let box = FnHolder { call: move () => item + 2 }\nbox.call()", true)
+    eng = shadow
+    if not changed.ok or changed.exec_result != "26": return (eng, "new closure: " ++ changed.error_message)
+    let (live, captured) = session_engine_submit(eng, "box.call()", true)
+    eng = live
+    if not captured.ok or captured.exec_result != "26": return (eng, "owned closure in record: " ++ captured.error_message)
+    g_orc_cell_trace = 0
+    for code in ["type Ticket { n: i64 }\nimpl Drop for Ticket:\n    move fn drop():\n        unsafe { __with_cell_trace(n) }\nlet ticket = Ticket { n: 7 }", "let read_ticket = move () => ticket.n", "assert(read_ticket() == 7)"]:
+        let (next, result) = session_engine_submit(eng, code, true)
+        eng = next
+        if not result.ok or g_orc_cell_trace != 0: return (eng, f"moving ticket into closure: {code} {result.error_message}, trace={g_orc_cell_trace}")
+    let (later, consumed) = session_engine_submit(eng, "ticket.n", true)
+    eng = later
+    if consumed.ok or consumed.error_kind != SESS_ERR_OWNERSHIP or not consumed.error_message.contains("moved"):
+        return (eng, "missing capture move provenance: " ++ consumed.error_message)
+    let (done, complete) = session_engine_submit(eng, "%reset", true)
+    if not complete.ok or g_orc_cell_trace != 7: return (done, f"closure owner drop: {complete.error_message}, trace={g_orc_cell_trace}")
+    (done, "")
+
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
     let created = session_engine_create(self_exe, "", opt_level)
     var eng = created.0
@@ -1095,6 +1174,12 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         session_engine_dispose(eng)
         return (false, f"GATE-B-11 (-O{opt_level}) {walk_error}")
     print(f"PASS OWN-005/JIT-003 (-O{opt_level}): retained handles, transitive callers and reclamation after final release")
+    let (captured, capture_issue) = sess_gate_frame_captures(eng)
+    eng = captured
+    if capture_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-1/B-2/B-5/B-8 (-O{opt_level}): {capture_issue}")
+    print(f"PASS D52/OWN-004/DEF-005 (-O{opt_level}): imported global, map, pending task, captured record, typed callback, ended views and moved resource")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)

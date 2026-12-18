@@ -4318,7 +4318,9 @@ impl Parser:
                 if pos + 1 < tokens.len():
                     if tokens.get_tag(pos + 1) == TokenKind.TK_FAT_ARROW:
                         let node = parse_fat_arrow_single()
-                        if node != 0: pool.mark_move_closure(node)
+                        if node != 0:
+                            pool.set_start(node, move_kw_start)
+                            pool.mark_move_closure(node)
                         return node
             // move (params) => expr
             if peek() == TokenKind.TK_L_PAREN:
@@ -4335,7 +4337,9 @@ impl Parser:
                 pos = save
                 if is_closure:
                     let node = parse_fat_arrow_paren_closure()
-                    if node != 0: pool.mark_move_closure(node)
+                    if node != 0:
+                        pool.set_start(node, move_kw_start)
+                        pool.mark_move_closure(node)
                     return node
                 let sym = intern.intern("move")
                 let call_node = pool.add_node(NodeKind.NK_IDENT, move_kw_start, move_kw_end, sym, 0, 0)

@@ -20447,6 +20447,16 @@ impl Sema:
                 emit_error("invalid session storage projection", node)
             else:
                 session_place_bindings.insert(node, place as i32)
+                // A move capture is a transfer from this exact projection.
+                // Resolve its generated accessor before MIR sees the alias.
+                for take in &session_take_sites:
+                    if take.0 != ast.get_start(node as NodeId): continue
+                    let sig = get_sig(pool_lookup_symbol(take.1))
+                    if sig < 0 or sig_param_counts[sig] != 0 or sig_return_type(sig) != bind_type as i32:
+                        emit_error("invalid session transfer for " ++ pool_resolve(name), node)
+                    else:
+                        session_place_takes.insert(node, sig)
+                    break
         if ann_type == 0 and had_binding == 0:
             register_pending_generic_binding(name, node, value, bind_type as i32)
         var is_task_val = expr_is_task_value(value)
@@ -20470,6 +20480,10 @@ impl Sema:
         scope_set_is_non_send_task(name, is_non_send_task)
         let is_ephemeral_value = (not has_detaching_contextual_copy(value) and expr_is_ephemeral_value(value)) or type_is_ephemeral_value(bind_type as i32)
         scope_set_is_ephemeral_value(name, is_ephemeral_value)
+        // D63, D286. A value can carry a view even when the type itself
+        // has no borrow, as with a closure capturing a local by place.
+        if is_ephemeral_value and not is_task_val and session_storage_binding(node):
+            session_lexical_bindings.push(node)
         scope_set_effect_dep_sym(name, expr_transmute_source_param_sym(value))
         if is_task_val != 0 and is_ephemeral_task != 0:
             ephemeral_task_binding_nodes.insert(node, 1)
@@ -31346,6 +31360,10 @@ impl Sema:
                     if not binding_index_is_global(ci, cap_sym) and expr_uses_symbol(body, cap_sym) != 0:
                         let cap_ty: i32 = bind_types[ci]
                         if is_copy(cap_ty as TypeId) == 0:
+                            if record_local_uses and local_file_id as i32 == 0:
+                                let decl = binding_decl_node(cap_sym)
+                                if session_storage_binding(decl):
+                                    session_capture_moves.push((node, decl, cap_sym))
                             scope_set_state(cap_sym, VarState.MOVED)
                             effect_note_origin_node = node
                             // D63: the owned environment may leave this frame
@@ -33437,7 +33455,7 @@ impl Sema:
                 if sym == 0 or is_discard_binding_symbol(sym) or recorded.contains(sym): continue
                 recorded.push(sym)
                 binding_decl_nodes.insert(sym, node)
-                session_pattern_bindings.push((node, sym, scope_lookup(sym), scope_is_view_bound(sym) != 0))
+                session_pattern_bindings.push((node, sym, scope_lookup(sym), scope_is_view_bound(sym) != 0 or scope_lookup_is_ephemeral_value(sym)))
         // #782 arm 2: a pattern let over an owned subject EXTRACTS by value —
         // MIR moves the bound elements out, so a later use of the subject
         // (`t.1` after `let (a, b) = t`) reads blanked storage.
@@ -34697,6 +34715,15 @@ impl Sema:
             if qualified_extension_ret >= 0:
                 if qualified_extension_ret != 0:
                     typed_expr_types.insert(node, qualified_extension_ret)
+                else if record_local_uses and local_file_id as i32 == 0:
+                    // A failed module lookup can consume the entire call
+                    // before check_ident sees its root. Keep the site for
+                    // session provenance without shadowing valid modules.
+                    var root = recv_expr
+                    while root != 0 and ast.kind(root as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                        root = ast.get_data0(root as NodeId)
+                    if root != 0 and ast.kind(root as NodeId) == NodeKind.NK_IDENT:
+                        unresolved_local_uses.push(root)
                 return qualified_extension_ret
             let qualified_trait_ret = check_qualified_trait_call(recv_expr, recv_field, extra_start, arg_count, node)
             if qualified_trait_ret >= 0:

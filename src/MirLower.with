@@ -17617,6 +17617,18 @@ impl MirBuilder:
         // frame, which the closure takes.
         if not sema.closure_capture_by_place(node, index):
             if sema.is_copy_frozen(alias_ty as TypeId) == 0:
+                // D286. An interactive place aliases the owning slot.
+                // Invoke its checked take at creation, so even a later panic
+                // sees the move. The environment takes the returned owner.
+                for (bi, place) in body.let_binding_places.enumerate():
+                    if place != alias_place: continue
+                    let sig = sema.session_place_takes.get(body.let_binding_nodes[bi]) ?? -1
+                    if sig < 0: continue
+                    let take = pool.intern(sema.pool_resolve(sema.sig_names[sig])) as i32
+                    let result = lower_resolved_call_with_operand_args_contract(take, [], alias_ty, node, sig, 0)
+                    let holder = mir_place_plain_local(body, body.operand_d0[result])
+                    body.mark_local_ever_moved(holder)
+                    return ClosureCaptureSource { local: holder, capture_ty: alias_ty, value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
                 sema_phase_bug(f"BUG: a move closure captures a non-Copy view binding by value: node={node} symbol={sym}")
             let copy_local = new_temp(alias_ty)
             let copy_place = place_for_local(copy_local)

@@ -170,6 +170,7 @@ type Zcu {
     record_local_uses: bool,
     session_prior_end: i32,
     session_storage_sites: List[i32],
+    session_take_sites: List[(i32, str)],
     bind_session_places: bool,
     prelude_mode: i32,
     cli_diag_gen_starts: List[isize],
@@ -256,6 +257,7 @@ fn Zcu.init -> Zcu:
         record_local_uses: false,
         session_prior_end: 0,
         session_storage_sites: [],
+        session_take_sites: [],
         bind_session_places: false,
         prelude_mode: PRELUDE_FULL(),
         cli_diag_gen_starts: [],
@@ -548,6 +550,7 @@ impl Zcu:
         sema.record_local_uses = record_local_uses
         sema.session_prior_end = session_prior_end
         sema.session_storage_sites = session_storage_sites
+        sema.session_take_sites = session_take_sites
         sema.bind_session_places = bind_session_places
         sema.set_tracked_input_context(tracked_input_root(), tracked_input_paths)
         sema.bundle_corpus = with_str_clone_ref(bundle_corpus)
