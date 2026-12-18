@@ -9602,7 +9602,16 @@ impl Sema:
     fn session_replaces_local(sym: i32, node: i32) -> bool:
         if not session_storage_binding(node) or ast.get_start(node as NodeId) < session_prior_end: return false
         let previous = binding_decl_node(sym)
-        session_storage_binding(previous) and ast.get_start(previous as NodeId) < session_prior_end
+        if not session_storage_binding(previous): return false
+        if ast.get_start(previous as NodeId) < session_prior_end: return true
+        // The original initializer passed §29.8 before lowering. In the
+        // generated cell it now feeds a temporary and setter. The new
+        // projection no longer contains the use that consumed the old
+        // name. Both places must come from the frame emitter.
+        if not bind_session_places or not session_place_bindings.contains(previous): return false
+        for site in &session_take_sites:
+            if site.0 == ast.get_start(node as NodeId): return true
+        false
 
     mut fn scope_put_consuming_rebind_at(sym: i32, tid: i32, is_mut: i32, node: i32) -> i32:
         if is_discard_binding_symbol(sym):

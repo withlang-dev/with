@@ -695,7 +695,31 @@ fn sess_gate_fault_spans(exe: &str, opt: i32):
     assert(session_engine_dispose(eng).len() == 0)
     print(f"PASS SES-006 runtime (-O{opt}): caller and helper cells, nested panic span and successful continuation")
 
+fn sess_gate_rebind(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    // §14.2, including rerunning the whole cell with live prior bindings.
+    let code = "let a = 10\nlet b = 20\nlet a = a + 20\nprint(a + b)"
+    for i in 0..2:
+        let (next, result) = session_engine_submit(eng, code, true)
+        eng = next
+        assert(result.ok and result.output.trim() == "50", f"iteration {i}: {result.error_message} {result.output}")
+        let (read, value) = session_engine_submit(eng, "a + b", true)
+        eng = read
+        assert(value.ok and value.exec_result == "50", value.error_message)
+    for source in ["let a = 1\nlet a = 9\nprint(a)", "let b = 1\nif true:\n    let b = b + 2\n    print(b)"]:
+        let rev = eng.revision
+        let (unchanged, denied) = session_engine_submit(eng, source, true)
+        eng = unchanged
+        assert(not denied.ok and denied.error_kind == SESS_ERR_COMPILE and denied.error_message.contains("shadowing is not allowed"), denied.error_message)
+        assert(eng.revision == rev and denied.output.len() == 0)
+    var (final, saved) = session_engine_submit(eng, "a + b", true)
+    assert(saved.ok and saved.exec_result == "50", saved.error_message)
+    assert(session_engine_dispose(final).len() == 0)
+    print(f"PASS GATE-B-12 (-O{opt}): one-cell consuming rebind, repeat publication and rejected shadowing")
+
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
+    sess_gate_rebind(self_exe, opt_level)
     sess_gate_fault_spans(self_exe, opt_level)
     sess_gate_method_versions(self_exe, opt_level)
     let created = session_engine_create(self_exe, "", opt_level)

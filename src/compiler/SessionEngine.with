@@ -2330,7 +2330,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             let is_last_stmt = sti + 1 == parsed.stmts.len()
             unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
             if is_last_stmt and parsed.result_candidate:
-                let ty = sess_result_type(eng, unit_src, st, prior_end, places.offsets, result_error, ln, diagnostic)
+                let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, diagnostic)
                 uses_presenter = ty.present or ty.columns.len() > 0
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st)
             else:
@@ -3970,7 +3970,7 @@ fn sess_visible_result_fields(sema: &Sema, id: i32, path: &str) -> List[str]:
 // Ask Sema in the actual lexical environment of the expression. The
 // declaration identity determines traits and visible fields, including
 // structural shapes and instantiated records, before execution starts.
-fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &List[i32], mut issue: str, line: i32, mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
+fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
     var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields: [], columns: [] }
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
@@ -3982,7 +3982,9 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
     var comp = session_compiler(eng)
     comp.set_debug_info(false)
     comp.zcu.session_prior_end = prior_end
-    for site in sites: comp.zcu.session_storage_sites.push(site)
+    comp.zcu.bind_session_places = true
+    for site in &sites.offsets: comp.zcu.session_storage_sites.push(site)
+    for (offset, name) in &sites.takes: comp.zcu.session_take_sites.push((offset, name ++ ""))
     if session_stdio_capture_begin(eng.work_dir ++ "/result.out", err) != 0:
         issue = "cannot capture result diagnostics"
         return result
