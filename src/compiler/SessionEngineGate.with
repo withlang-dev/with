@@ -1273,12 +1273,48 @@ fn session_engine_allocation_probe():
     let issue = session_engine_dispose(eng)
     assert(issue.len() == 0, issue)
 
+// This process models a C owner that has not unregistered its exact-ABI
+// callback. Teardown must preserve both executable memory and its context.
+fn sess_gate_external_callback(exe: &str, level: i32):
+    var (eng, error) = session_engine_create(exe, "", level)
+    assert(error.len() == 0, error)
+    let dir = eng.work_dir ++ ""
+    defer: runtime_remove_tree(dir)
+    let (bound, created) = session_engine_submit(eng, "var offset: i64 = 40\nfn reader(n: i64) -> i64: offset + n", true)
+    eng = bound
+    assert(created.ok, created.error_message)
+    let (pinned, id, issue) = session_engine_register_callback_pin(eng, "foreign reader", "reader")
+    eng = pinned
+    assert(id > 0 and issue.len() == 0, issue)
+    let index = sess_find_active_fn(eng.functions, "reader")
+    let address = eng.functions[index].impl_addr
+    assert(address != 0)
+    let read: extern "C" fn(i64) -> i64 = unsafe *(&address as *const u64 as *const extern "C" fn(i64) -> i64)
+    assert(read(2) == 42)
+    let (next, refused) = session_engine_submit(eng, "fn reader(n: i64) -> i64: 0", true)
+    eng = next
+    assert(not refused.ok and refused.error_message.contains("foreign reader"), refused.error_message)
+    let (changed, updated) = session_engine_submit(eng, "offset += 1", true)
+    eng = changed
+    assert(updated.ok and read(2) == 43)
+    let message = session_engine_dispose(eng)
+    assert(message.contains("foreign reader") and message.contains("kernel process exit required"), message)
+    assert(read(3) == 44)
+    print("PASS JIT-011: callback reached its live context after teardown required process exit")
+
 fn session_engine_check_allocations(self_exe: &str) -> bool:
     let dir = runtime_temp_dir() ++ f"/with_session_alloc_{runtime_getpid()}_{with_clock_nanos()}"
     if with_fs_mkdir(dir) != 0:
         with_eprint("cannot create session allocation probe directory")
         return false
     defer: runtime_remove_tree(dir)
+    for level in [1, 2]:
+        let rc = runtime_exec_argv_capture(self_exe ++ f"\0__jupyter-callback-probe\0{level}", dir ++ "/out", dir ++ "/err", 300000)
+        let report = runtime_read_file(dir ++ "/out")
+        if rc != 0 or not report.contains("PASS JIT-011:"):
+            with_eprint(f"FAIL JIT-011 (-O{level}, exit={rc}): " ++ report ++ runtime_read_file(dir ++ "/err"))
+            return false
+        print(f"(-O{level}) " ++ report.trim())
     // The system allocator recycles uninitialized header words too.
     // Exercise List copies during lowering in a fresh process, before
     // the separate debug-allocator leak checks in both lowering modes.

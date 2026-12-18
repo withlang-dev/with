@@ -1191,6 +1191,12 @@ fn run_cli(full_argc: i32) -> i32:
         jup_set_compiler_version(compiler_version_text())
     if cli_command(argc) == "__jupyter-session-gate":
         return (not session_engine_gate_cli_main()) as i32
+    if cli_command(argc) == "__jupyter-callback-probe":
+        if argc != 3: return 2
+        let level: i32 = with_arg_at(2).parse() ?? 0
+        if level != 1 and level != 2: return 2
+        sess_gate_external_callback(with_self_exe(), level)
+        return 0
     if cli_command(argc) == "__jupyter-protocol-gate":
         return (not jupyter_protocol_gate_cli_main()) as i32
     if cli_command(argc) == "__jupyter-gate-d1":
