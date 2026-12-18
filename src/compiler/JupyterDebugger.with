@@ -721,6 +721,23 @@ fn jupyter_dbg_go_live(mut dbg: JupyterDebugger) -> i64:
     dbg.is_paused = false
     dbg.live_event_id
 
+fn jup_dbg_detach(mut dbg: JupyterDebugger):
+    dbg.is_started = false
+    let _live = jupyter_dbg_go_live(dbg)
+
+// Check the parked frame without taking ownership of it. The executor
+// repeats this test after unwinding, before publishing a new branch.
+fn jup_dbg_slot_issue(eng: &SessionEngine, slots: &List[JupSlotSnap]) -> str:
+    for sn in slots:
+        if sn.storage_addr == 0: continue
+        let current = sess_find_active_slot(eng.slots, sn.name)
+        if current < 0 or eng.slots[current].generation != sn.generation or eng.slots[current].storage_addr != sn.storage_addr:
+            return "ExpiredCheckpoint: unavailable slot generation for " ++ sn.name
+        let id = eng.slots[current].slot_id
+        if session_rt_slot_get_state_cb(id) != sn.state or g_sess_slot_addrs[id] != sn.storage_addr:
+            return "BoundaryError: ownership changed for " ++ sn.name
+    ""
+
 fn jup_dbg_restore_field(mut frame: SessionResumeFrame, depth: i32, slots: &List[JupSlotSnap], path: &str, ty: &str) -> bool:
     for sn in slots:
         if sn.depth != depth or sn.storage_addr != 0 or sn.name != path: continue
@@ -864,14 +881,8 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
             break
     if not complete and exec_src.trim().len() == 0:
         return (false, 0, "BoundaryError: checkpoint has no executable continuation")
-    for sn in &snap_slots:
-        if sn.storage_addr == 0: continue
-        let current = sess_find_active_slot(eng.slots, sn.name)
-        if current < 0 or eng.slots[current].generation != sn.generation or eng.slots[current].storage_addr != sn.storage_addr:
-            return (false, 0, "ExpiredCheckpoint: unavailable slot generation for " ++ sn.name)
-        let id = eng.slots[current].slot_id
-        if session_rt_slot_get_state_cb(id) != sn.state or g_sess_slot_addrs[id] != sn.storage_addr:
-            return (false, 0, "BoundaryError: ownership changed for " ++ sn.name)
+    let slot_issue = jup_dbg_slot_issue(eng, snap_slots)
+    if slot_issue.len() > 0: return (false, 0, slot_issue)
 
     // Keep the live version and its values until admission has finished.
     // A compiler diagnostic has no effects and must not create a branch.
@@ -1100,9 +1111,7 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
         return (reply, "")
 
     if command == "disconnect":
-        dbg.is_started = false
-        dbg.is_paused = false
-        dbg.mode = "Live"
+        jup_dbg_detach(dbg)
         let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"disconnect\",\"body\":{{}}}"
         return (reply, "")
 

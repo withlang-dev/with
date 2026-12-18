@@ -272,7 +272,7 @@ var g_jup_dbg_active_path: str = ""
 
 // Called only while the executor is parked. The watcher may select a
 // stop, but only the executor can leave the entered frame and restore it.
-fn jup_dbg_continue_parked(dbg: &JupyterDebugger, command: &str, seq: i64) -> (str, bool):
+fn jup_dbg_continue_parked(dbg: &JupyterDebugger, live: &SessionEngine, command: &str, seq: i64) -> (str, bool):
     let prefix = f"{{\"type\":\"response\",\"request_seq\":{seq},\"command\":\"{command}\","
     var depth = g_sess_dbg_depth
     var body = if command == "continue": "{\"allThreadsContinued\":true}" else: "{}"
@@ -281,6 +281,9 @@ fn jup_dbg_continue_parked(dbg: &JupyterDebugger, command: &str, seq: i64) -> (s
         let index = jup_dbg_find_event_idx(dbg, event)
         if index < 0:
             return (prefix ++ f"\"success\":false,\"message\":\"ExpiredCheckpoint: event #{event}\"}}", false)
+        let issue = jup_dbg_slot_issue(live, dbg.events[index].slots)
+        if issue.len() > 0:
+            return (prefix ++ "\"success\":false,\"message\":" ++ jup_json_quote(issue) ++ "}", false)
         depth = dbg.events[index].call_depth
         body = f"{{\"allThreadsContinued\":true,\"resumedHere\":true,\"branchId\":{dbg.next_branch_id},\"eventId\":{event}}}"
         g_jup_dbg_resume_event.store(event, .Release)
@@ -364,10 +367,11 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                             g_jup_dbg_pause_req.store(1, .Release)
                             dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"pause\",\"body\":{{}}}"
                         else if dcmd == "stepIn" or dcmd == "stepOut" or dcmd == "next" or dcmd == "continue":
-                            if g_jup_dbg_parked.load(.Acquire) == 0:
+                            if g_jup_dbg_parked.load(.Acquire) == 0 or g_session_debug_engine == 0:
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"executor is not paused\"}"
                             else:
-                                let (reply, ok) = jup_dbg_continue_parked((*kptr).dbg, dcmd, rseq)
+                                let live = g_session_debug_engine as *const SessionEngine
+                                let (reply, ok) = jup_dbg_continue_parked((*kptr).dbg, *live, dcmd, rseq)
                                 dap_reply = reply
                                 wake = ok
                                 if wake: dap_event = "{\"type\":\"event\",\"event\":\"continued\",\"body\":{\"threadId\":1,\"allThreadsContinued\":true}}"
@@ -614,7 +618,7 @@ fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
     session_clock_reset(0)
     k.msg_seq = g_jup_exec_seq.load(.Acquire)
     k.stdin_expected = false
-    if g_jup_exec_disconnected.load(.Acquire) != 0: k.dbg.is_started = false
+    if g_jup_exec_disconnected.load(.Acquire) != 0: jup_dbg_detach(k.dbg)
     let shutdown = g_jup_exec_shutdown.load(.Acquire)
     if shutdown != 0:
         k.running = false

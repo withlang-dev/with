@@ -745,6 +745,10 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     jup_d2_statement_sites(k, cli)
     jup_d2_cell_loop(k, cli, scratch ++ "/cell-loop.txt")
     jup_d2_cell_return(k, cli, scratch ++ "/cell-caller.txt")
+    jup_d2_expired_park(k, cli)
+    assert(not k.dbg.is_started and k.dbg.mode == "Live" and not k.dbg.is_paused)
+    let reattached = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj("{\"seq\":240,\"type\":\"request\",\"command\":\"attach\"}"))
+    assert(reattached.0.contains("\"success\":true"), reattached.0)
 
     // Drive replacement, eviction, a rejected candidate and reset via
     // the real Shell handler while the Control debugger is attached.
@@ -1233,6 +1237,70 @@ fn jup_d2_cell_return(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
     let next = jup_dbg_find_event_idx(k.dbg, before)
     assert(next >= 0 and k.dbg.events[next].line == 6 and k.dbg.events[next].parent_event_id == parent and k.dbg.events[next].branch_id == branch)
     print("PASS DBG-007: selected call returned into nested cell loops, first argument restored and later inputs evaluated once")
+
+fn jup_d2_expired_worker(port: i32, key: &str, subscriber: JZmtpConn, target: i64) -> i32:
+    var events = subscriber
+    var (control, err) = jzmtp_begin_dealer(port, jzmtp_bytes_from_str("d2-stale"), jzmtp_default_limits(), 3000)
+    assert(err.len() == 0 and control.finish_handshake(3000).len() == 0, err)
+    var stopped = false
+    for _ in 0..24:
+        let (got, wire, why) = events.recv_multipart(30000)
+        assert(got, why)
+        let (ok, message, problem) = jupyter_decode_wire(wire, key)
+        assert(ok, problem)
+        if message.header.msg_type != "debug_event": continue
+        let body = jup_parse_json_obj(jup_obj_get_raw_obj(message.content, "body").1)
+        assert(jup_obj_get_str(message.content, "event").1 == "stopped" and jup_obj_get_i64(body, "line").1 == 1)
+        stopped = true
+        break
+    assert(stopped)
+    var selected: i64 = 0
+    for i in 0..6:
+        let back = jup_d2_park_command(control, key, 230 + i, "stepBack")
+        selected = jup_obj_get_i64(jup_parse_json_obj(jup_obj_get_raw_obj(jup_parse_json_obj(back), "body").1), "eventId").1
+        if selected == target: break
+    assert(selected == target)
+    let command = "{\"seq\":237,\"type\":\"request\",\"command\":\"continue\",\"arguments\":{\"threadId\":1}}"
+    let sent = control.send_multipart(jup_d2_make_req("park", "expired", "debug_request", command, key))
+    assert(sent.len() == 0, sent)
+    let (got, frames, why) = control.recv_multipart(5000)
+    assert(got, why)
+    let (ok, msg, issue) = jupyter_decode_wire(frames, key)
+    assert(ok and msg.header.msg_type == "debug_reply" and jup_obj_get_str(msg.parent_header, "msg_id").1 == "expired", issue)
+    let failure = jup_obj_get_str(msg.content, "message").1
+    assert(not jup_obj_get_bool(msg.content, "success", true) and failure.contains("ExpiredCheckpoint") and failure.contains("stale_number"), jzmtp_str_from_bytes(msg.content_raw))
+    let info = jup_d2_park_command(control, key, 238, "debugInfo")
+    let status = jup_parse_json_obj(jup_obj_get_raw_obj(jup_parse_json_obj(info), "body").1)
+    assert(info.contains("\"stoppedThreads\":[1]") and jup_obj_get_i64(status, "selectedEvent").1 == target, info)
+    let _disconnected = jup_d2_park_command(control, key, 239, "disconnect")
+    events.close()
+    control.close()
+    0
+
+fn jup_d2_expired_park(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let target = jup_d2_history_request(k, cli, "var stale_number: i64 = 2", 225)
+    let _later = jup_d2_history_request(k, cli, "var stale_number: i64 = 40", 226)
+    let code = "stale_number += 2\nstale_number"
+    let path = jupyter_dbg_dump_cell(k.dbg, code)
+    let request = "{\"seq\":227,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(path) ++ "},\"breakpoints\":[{\"line\":1}]}}"
+    let (reply, _) = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(request))
+    assert(reply.contains("\"verified\":true"), reply)
+    var (listener, issue) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 2000)
+    assert(issue.len() == 0, issue)
+    jupyter_kernel_accept_channel(k, "iopub")
+    var (events, why) = jzmtp_finish_sub(listener, "kernel.", 2000)
+    assert(why.len() == 0, why)
+    let port = k.cfg.control_port
+    let key = with_str_clone_ref(k.cfg.key)
+    let before = k.dbg.active_branch_id
+    var rc = -1
+    scope s =>:
+        let peer = s.spawn(() => jup_d2_expired_worker(port, key, events, target))
+        let _end = jup_d2_history_request(k, cli, code, 228)
+        rc = peer.join()
+    let (_, number, _) = jupyter_inspect(k.engine, "stale_number", 4, 0)
+    assert(rc == 0 and before == k.dbg.active_branch_id and number.contains("stale_number: i64 = 42"), number)
+    print("PASS TT-011: rejected expired generation on Control and kept the original live stop usable")
 
 fn jupyter_gate_d2_cli_main() -> bool:
     jup_d2_private_sources()
