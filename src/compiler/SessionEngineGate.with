@@ -633,6 +633,43 @@ fn sess_gate_missing_entry(eng: &SessionEngine) -> str:
         return "published proof or object for missing dispatch"
     ""
 
+// DEF-006. A call on Tile and a plain field read on Tile have the
+// same ABI. Only the former depends on the selected implementation.
+fn sess_gate_method_versions(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let method = "fn count(t: Tile) -> i64: t.points()"
+    let change = "impl Points for Tile:\n    fn points(): self.n + 5"
+    for (source, kind, expected) in [
+        ("trait Points:\n    fn points(self: &Self) -> i64\ntype Tile { n: i64 }\nimpl Points for Tile:\n    fn points(): self.n + 1", "", ""),
+        (method ++ "\nfn field(t: Tile) -> i64: t.n", "", ""),
+        ("count(Tile { n: 41 })", "", "42"),
+        ("impl Points for Tile:\n    fn points(): self.n + 2", "", ""),
+        ("Tile { n: 40 }.points()", "", "42"),
+        ("count(Tile { n: 40 })", SESS_ERR_STALE_VERSION, ""),
+        ("field(Tile { n: 42 })", "", "42"),
+        (method, "", ""),
+        ("count(Tile { n: 40 })", "", "42"),
+        ("trait Points:\n    fn points(self: &Self) -> i64\n    fn bonus(self: &Self) -> i64: self.points() + 1", "", ""),
+        ("count(Tile { n: 40 })", SESS_ERR_STALE_VERSION, ""),
+        ("field(Tile { n: 42 })", "", "42"),
+        ("let check_points = () => Tile { n: 40 }.points()", "", ""),
+        ("check_points()", "", "42"),
+        (change, SESS_ERR_OWNERSHIP, ""),
+        ("check_points()", "", "42"),
+        ("let check_points = () => 42", "", ""),
+        (change, "", ""),
+        ("Tile { n: 36 }.bonus()", "", "42"),
+    ]:
+        let before = eng.revision
+        let (next, res) = session_engine_submit(eng, source, true)
+        eng = next
+        assert(res.ok == (kind == "") and res.error_kind == kind and res.exec_result == expected, f"{source} produced {res.exec_result} {res.error_kind} {res.error_message}")
+        if kind == SESS_ERR_OWNERSHIP:
+            assert(eng.revision == before and res.error_message.contains("check_points") and res.error_message.contains("Points for Tile"), res.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"PASS DEF-006 methods (-O{opt}): changed impl and trait invalidate their callers, live closure blocks publication until released")
+
 fn sess_gate_fault_spans(exe: &str, opt: i32):
     var (eng, issue) = session_engine_create(exe, "", opt)
     assert(issue.len() == 0, issue)
@@ -660,6 +697,7 @@ fn sess_gate_fault_spans(exe: &str, opt: i32):
 
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
     sess_gate_fault_spans(self_exe, opt_level)
+    sess_gate_method_versions(self_exe, opt_level)
     let created = session_engine_create(self_exe, "", opt_level)
     var eng = created.0
     if created.1.len() == 0: eng.orc = sess_gate_engine_bindings(eng.orc)

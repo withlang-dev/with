@@ -544,10 +544,53 @@ fn sess_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema
         for arg in &args:
             sess_type_uses(eng, parsed, sema, walk, arg, trail ++ "." ++ sema.pool_resolve(variant))
 
+// An implementation is identified by its trait arguments and target.
+// Use the same name for publication and for the checked method origin.
+fn sess_impl_key(pool: &AstPool, intern: &InternPool, decl: NodeId, source: &str) -> str:
+    let target = pool.find_impl_target_type_node(decl)
+    let owner = if (target as i32) != 0: source.slice(pool.get_start(target), pool.get_end(target)) else: intern.resolve(pool.get_data0(decl) as Symbol)
+    let trait_sym = pool.get_data2(decl)
+    var trait_name = if trait_sym == 0: "" else: intern.resolve(trait_sym as Symbol)
+    let meta = pool.find_impl_trait_type_args(decl)
+    if meta >= 0:
+        let args = List[str].new()
+        for ai in 0..pool.impl_trait_type_args_count(meta):
+            let arg = pool.get_extra(pool.impl_trait_type_args_start(meta) + ai) as NodeId
+            args.push(source.slice(pool.get_start(arg), pool.get_end(arg)))
+        trait_name = trait_name ++ "[" ++ args.join(",") ++ "]"
+    trait_name ++ " for " ++ owner
+
+fn sess_method_origin(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sema, mut walk: SessionTypeWalk, sig: i32):
+    if sig < 0 or sig >= sema.sig_names.len(): return
+    let decl = sema.fn_symbol_decl_node(sema.sig_names[sig])
+    if decl <= 0: return
+    let origin = sema.impl_node_for_method_decl(decl) as NodeId
+    if origin == 0 or sema.ast.file(origin) as i32 != 0: return
+    let name = sess_impl_key(sema.ast, sema.pool, origin, sema.source_text)
+    let trait_sym = sema.ast.get_data2(origin)
+    let label = if trait_sym == 0: "" else: sema.pool_resolve(trait_sym)
+    for (key, kind) in [(name, "impl"), (label, "trait")]:
+        let old = sess_find_active_type(eng.types, key, kind)
+        var id = if old >= 0: eng.types[old].type_id else: 0
+        for (i, t) in parsed.types.enumerate():
+            if t.kind == kind and t.name == key: id = eng.next_type_id + i
+        sess_note_type_use(walk, id, " -> " ++ key)
+
 // Keep closure and task dependencies that do not occur in the declared
 // return type. Ignore text, comments and nodes from imported modules.
 fn sess_body_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema, mut walk: SessionTypeWalk, first: isize, end: isize):
     if eng.types.len() == 0 and parsed.types.len() == 0: return
+    // A method can have a scalar result. Neither its return type nor
+    // the receiver identifies the implementation Sema actually chose.
+    for ci in 0..sema.global_calls.len() / GLOBAL_CALL_STRIDE:
+        let base = ci * GLOBAL_CALL_STRIDE
+        let call = sema.global_calls[base + 1] as NodeId
+        if call == 0 or sema.ast.file(call) as i32 != 0: continue
+        let at = sema.ast.get_start(call)
+        if at < first or at >= end: continue
+        let start = sema.global_calls[base + 3]
+        for ti in start..(start + sema.global_calls[base + 4]):
+            sess_method_origin(eng, parsed, sema, walk, sema.global_call_targets[ti * GLOBAL_TARGET_STRIDE])
     for n in 1..sema.ast.node_count():
         let node = n as NodeId
         if sema.ast.file(node) as i32 != 0: continue
@@ -1001,21 +1044,8 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
                 templates.push(sess_template(helper, source.slice(item.start, item.body_start)))
             else: fns.push(helper)
         else if kind == NodeKind.NK_IMPL_DECL:
-            // The trait alone does not identify an implementation.
-            // Include the target and every explicit trait argument.
-            let target = pool.find_impl_target_type_node(decl)
-            let owner = if (target as i32) != 0: source.slice(pool.get_start(target), pool.get_end(target)) else: intern.resolve(pool.get_data0(decl) as Symbol)
-            let trait_sym = pool.get_data2(decl)
-            var trait_name = if trait_sym == 0: "" else: intern.resolve(trait_sym as Symbol)
-            let meta = pool.find_impl_trait_type_args(decl)
-            if meta >= 0:
-                let args = List[str].new()
-                for ai in 0..pool.impl_trait_type_args_count(meta):
-                    let arg = pool.get_extra(pool.impl_trait_type_args_start(meta) + ai) as NodeId
-                    args.push(source.slice(pool.get_start(arg), pool.get_end(arg)))
-                trait_name = trait_name ++ "[" ++ args.join(",") ++ "]"
             types.push(ParsedTopType {
-                name: trait_name ++ " for " ++ owner, kind: "impl", raw_text: ch, line: ln,
+                name: sess_impl_key(pool, intern, decl, source), kind: "impl", raw_text: ch, line: ln,
             })
         else if kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_TRAIT_DECL or kind == NodeKind.NK_LET_DECL:
             let name = intern.resolve(pool.get_data0(decl) as Symbol)
@@ -1968,7 +1998,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     return (eng, res)
     // 5. Type redefinition blocker analysis (DEC-03, DEF-005..007, GATE-B-8)
     for pt in &parsed.types:
-        if pt.kind == "type" or pt.kind == "enum":
+        if pt.kind == "type" or pt.kind == "enum" or pt.kind == "trait" or pt.kind == "impl":
             let existing_t = sess_find_active_type(eng.types, pt.name, pt.kind)
             if existing_t >= 0:
                 let tblk = sess_check_type_redef_blockers(eng, eng.types[existing_t])
