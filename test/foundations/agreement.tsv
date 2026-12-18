@@ -49,13 +49,13 @@ test/behavior/behav_1389_slice_pattern_sequences.with	*	evaluator
 test/behavior/behav_1413_range_flag_audit.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_1417_unaligned_pointer.with	*	//! only-on: windows	evaluator
 test/behavior/behav_1417_windows_h_shapes.with	*	evaluator
-test/behavior/behav_1430_box_recursion_any_order.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_1430_box_recursion_any_order.with	*	evaluator
 test/behavior/behav_1430_cross_module_declared_later.with	*	evaluator
 test/behavior/behav_1430_enum_payload_declared_later.with	*	evaluator
 test/behavior/behav_1430_error_from_declared_later.with	*	evaluator
 test/behavior/behav_1430_type_bodies_any_order.with	*	evaluator
 test/behavior/behav_1440_generic_declared_later.with	*	evaluator
-test/behavior/behav_1445_align_padded_field_read.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_1445_align_padded_field_read.with	*	evaluator
 test/behavior/behav_1457_same_named_method_two_types.with	*	evaluator
 test/behavior/behav_1457_self_literal_own_module_type.with	*	evaluator
 test/behavior/behav_1457_trait_impls_own_module_type.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
@@ -204,7 +204,7 @@ test/behavior/behav_1974_eliminator_owned_at_ref_param.with	*	excluded: eval-uns
 test/behavior/behav_1981_bounded_generic_accessor.with	*	evaluator
 test/behavior/behav_1982_generic_instance_name_literal.with	*	evaluator
 test/behavior/behav_1991_tail_pointer_field_read_before_drop.with	*	evaluator
-test/behavior/behav_1994_tuple_holds_unit.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_1994_tuple_holds_unit.with	*	evaluator
 test/behavior/behav_1996_tuple_literal_compare.with	*	evaluator
 test/behavior/behav_2000_generic_inst_identity_after_comptime_eval.with	*	evaluator
 test/behavior/behav_2002_generic_type_method_defaults.with	*	evaluator
@@ -230,7 +230,7 @@ test/behavior/behav_2073_emit_c_unlowered_intrinsic_is_loud.with	*	excluded: sub
 test/behavior/behav_2095_element_mutating_method.with	*	evaluator
 test/behavior/behav_2096_typed_const_keeps_its_type.with	*	evaluator
 test/behavior/behav_2096_untyped_const.with	*	evaluator
-test/behavior/behav_2097_field_type_from_default.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_2097_field_type_from_default.with	*	evaluator
 test/behavior/behav_2099_copy_element_binding_takes_value.with	*	evaluator
 test/behavior/behav_2099_view_dead_at_assignment_store.with	*	evaluator
 test/behavior/behav_2103_bare_variant_pending_generic.with	*	evaluator
@@ -677,6 +677,7 @@ test/behavior/behav_atomic_new_typed_by_argument.with	*	evaluator
 test/behavior/behav_audit_checked_narrowing_operand.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_audit_copy_out_join_arm.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_audit_generic_deref_and_pipeline_source.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_audit_nested_join_result.with	*	excluded: subprocess: writes a project and launches run and analyze in child compilers
 test/behavior/behav_autoref_variant_constructor_arg.with	*	evaluator
 test/behavior/behav_await_first_empty_panics.with	*	evaluator
 test/behavior/behav_await_inside_defer.with	*	excluded: fibers: requires async fiber scheduler
@@ -840,7 +841,7 @@ test/behavior/behav_c_import_free_macro.with	*	excluded: ffi-runtime: calls nati
 test/behavior/behav_c_import_inline_const_char_str_args.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_c_import_inline_math_builtin_call.with	*	evaluator
 test/behavior/behav_c_import_lang_cache_entries.with	*	excluded: subprocess: spawns compiler or host process
-test/behavior/behav_c_import_language_modes.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_c_import_language_modes.with	*	evaluator
 test/behavior/behav_c_import_lends_str_in_a_raw_call.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_c_import_lends_str_to_const_char.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_c_import_local_anon_union.with	*	evaluator
@@ -874,7 +875,7 @@ test/behavior/behav_c_import_owns_annotation.with	*	excluded: ffi-runtime: calls
 test/behavior/behav_c_import_owns_borrows_deprecated.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_c_import_owns_deprecated_warns.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_c_import_pi_macro_prelude.with	*	evaluator
-test/behavior/behav_c_import_pragma_pack.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_c_import_pragma_pack.with	*	evaluator
 test/behavior/behav_c_import_prelude_panic_collision.with	*	evaluator
 test/behavior/behav_c_import_scales_linearly.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_c_import_sdk_header.with	test_sdk_header_import_resolves	evaluator
@@ -889,7 +890,7 @@ test/behavior/behav_c_import_uppercase_param_suffix_macro.with	*	excluded: c-int
 test/behavior/behav_c_import_vector_types_import.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_c_import_winsock_gethostname.with	*	//! only-on: windows	excluded: ffi-runtime: calls Winsock gethostname and WSAStartup
 test/behavior/behav_c_import_wrapper_beside_module_extern.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
-test/behavior/behav_c_import_zero_length_array_tail.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_c_import_zero_length_array_tail.with	*	evaluator
 test/behavior/behav_c_record_zeroed.with	*	evaluator
 test/behavior/behav_c_va_list_target_abi.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_call_arg_evaluated_once.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
@@ -975,6 +976,7 @@ test/behavior/behav_comptime_block.with	*	evaluator
 test/behavior/behav_comptime_casts.with	*	evaluator
 test/behavior/behav_comptime_computed_field_access.with	*	evaluator
 test/behavior/behav_comptime_control_flow.with	*	evaluator
+test/behavior/behav_comptime_discard.with	*	evaluator
 test/behavior/behav_comptime_enum_ops.with	*	evaluator
 test/behavior/behav_comptime_eval.with	*	evaluator
 test/behavior/behav_comptime_field_store_into_let.with	*	evaluator
@@ -996,6 +998,7 @@ test/behavior/behav_comptime_overflow_saturate.with	*	evaluator
 test/behavior/behav_comptime_overflow_wrap.with	*	evaluator
 test/behavior/behav_comptime_pipeline_intrinsic.with	*	evaluator
 test/behavior/behav_comptime_place_assign.with	*	evaluator
+test/behavior/behav_comptime_runtime_else.with	*	evaluator
 test/behavior/behav_comptime_signed_arith.with	*	evaluator
 test/behavior/behav_comptime_slice_of_module_constant.with	*	evaluator
 test/behavior/behav_comptime_str_methods.with	*	evaluator
@@ -1186,6 +1189,7 @@ test/behavior/behav_d183_checked_narrowing.with	*	evaluator
 test/behavior/behav_d183_narrowing_out_of_range_panics.with	*	evaluator
 test/behavior/behav_d183_range_bounds_narrow_with_check.with	*	evaluator
 test/behavior/behav_d183_sign_change_out_of_range_panics.with	*	evaluator
+test/behavior/behav_d184_callable_capture.with	*	evaluator
 test/behavior/behav_d184_captures_view_and_mutation.with	*	evaluator
 test/behavior/behav_d184_script_captures.with	*	evaluator
 test/behavior/behav_d185_bracket_option_guard.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
@@ -1321,14 +1325,14 @@ test/behavior/behav_d284_json_import.with	*	excluded: bundle-abi: calls precompi
 test/behavior/behav_d284_json_keys.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_d284_json_nested.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_d284_json_reader.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_d284_literal_demand.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_d284_literal_demand.with	*	evaluator
 test/behavior/behav_d284_literal_positions.with	*	evaluator
 test/behavior/behav_d284_methods_direct.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_d284_methods_import.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_d284_methods_tuple_alias.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_d284_product_view_eq.with	*	evaluator
 test/behavior/behav_d284_shape_alias.with	*	evaluator
-test/behavior/behav_d284_shape_aligned.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_d284_shape_aligned.with	*	evaluator
 test/behavior/behav_d284_shape_clone.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_d284_shape_drop.with	*	evaluator
 test/behavior/behav_d284_shape_forward.with	*	evaluator
@@ -1407,6 +1411,7 @@ test/behavior/behav_defer_block.with	*	evaluator
 test/behavior/behav_defer_keyword.with	*	evaluator
 test/behavior/behav_defer_stmt.with	*	evaluator
 test/behavior/behav_deque.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
+test/behavior/behav_deque_borrowed_field.with	*	excluded: bundle-abi: Deque.new calls the native stc_slot_deque_init entry
 test/behavior/behav_deref_cast_tail.with	*	evaluator
 test/behavior/behav_derive_clone.with	*	evaluator
 test/behavior/behav_derive_clone_recursive.with	*	evaluator
@@ -1437,6 +1442,7 @@ test/behavior/behav_drop.with	*	evaluator
 test/behavior/behav_drop_array_index_extract.with	*	evaluator
 test/behavior/behav_drop_array_literal.with	*	evaluator
 test/behavior/behav_drop_array_moved.with	*	evaluator
+test/behavior/behav_drop_deque_layout.with	*	evaluator
 test/behavior/behav_drop_destructure_rule.with	*	evaluator
 test/behavior/behav_drop_enum_match.with	*	evaluator
 test/behavior/behav_drop_enum_payload.with	*	evaluator
@@ -1462,6 +1468,7 @@ test/behavior/behav_drop_f3_loop_reinit.with	*	evaluator
 test/behavior/behav_drop_f3_nested_loop.with	*	evaluator
 test/behavior/behav_drop_field_borrow_iter.with	*	evaluator
 test/behavior/behav_drop_field_borrow_ok.with	*	evaluator
+test/behavior/behav_drop_field_module.with	*	evaluator
 test/behavior/behav_drop_move_into_struct_field.with	*	evaluator
 test/behavior/behav_drop_of_a_bits_value_is_nothing.with	*	evaluator
 test/behavior/behav_drop_option_payload.with	*	evaluator
@@ -1771,10 +1778,13 @@ test/behavior/behav_join_element_view_origins.with	*	excluded: eval-unsupported:
 test/behavior/behav_join_literal_arm_takes_peer_type.with	*	evaluator
 test/behavior/behav_join_literal_beside_repr_enum.with	*	evaluator
 test/behavior/behav_join_of_fields_into_ref_param.with	*	evaluator
+test/behavior/behav_json_distinct_member.with	*	excluded: bundle-abi: to_json needs the compiled JsonWriter implementation
 test/behavior/behav_json_errors.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
+test/behavior/behav_json_list_instances.with	*	excluded: bundle-abi: from_json needs the compiled JsonDocument parser
 test/behavior/behav_json_numbers.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_json_records.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_json_significant.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
+test/behavior/behav_json_std_record.with	*	excluded: bundle-abi: StackifyGraph.new and the JSON codec require precompiled modules
 test/behavior/behav_json_typed_numbers.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_labeled_block_after_list_literal.with	*	evaluator
 test/behavior/behav_labeled_tail_drop.with	*	evaluator
@@ -1783,7 +1793,8 @@ test/behavior/behav_labeled_tail_return_int.with	*	evaluator
 test/behavior/behav_labeled_tail_return_str.with	*	evaluator
 test/behavior/behav_large_int_literals.with	*	evaluator
 test/behavior/behav_law2_demand_order.with	*	evaluator
-test/behavior/behav_layout_model_matches_llvm.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_layout_builtin_spellings.with	*	evaluator
+test/behavior/behav_layout_model_matches_llvm.with	*	evaluator
 test/behavior/behav_len_signed.with	*	evaluator
 test/behavior/behav_let_else.with	*	evaluator
 test/behavior/behav_let_else_block_body.with	*	evaluator
@@ -1803,7 +1814,8 @@ test/behavior/behav_linked_list.with	*	excluded: bundle-abi: calls precompiled .
 test/behavior/behav_linux_platform_linker.with	*	excluded: subprocess: spawns compiler subprocess on Linux
 test/behavior/behav_list_sort.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_list_stable_sort.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_liveness_byte_sizeof.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_literal_generic_instances.with	*	evaluator
+test/behavior/behav_liveness_byte_sizeof.with	*	evaluator
 test/behavior/behav_local_callable_precedence.with	*	evaluator
 test/behavior/behav_local_callable_shadows_unsafe_fn.with	*	evaluator
 test/behavior/behav_local_shadows_type_name.with	*	evaluator
@@ -1959,7 +1971,9 @@ test/behavior/behav_no_alloc_str_view.with	*	evaluator
 test/behavior/behav_noalias_attr.with	*	evaluator
 test/behavior/behav_nonassoc_parenthesized.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_not_cond_typing.with	*	evaluator
+test/behavior/behav_notebook_auto_display.with	*	excluded: native-runtime: dispatches presentation through the notebook runtime display hook
 test/behavior/behav_notebook_present.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
+test/behavior/behav_notebook_validation.with	*	excluded: bundle-abi: MIME validation calls the compiled JsonWriter implementation
 test/behavior/behav_null_none.with	*	evaluator
 test/behavior/behav_numeric_literal_suffix.with	*	evaluator
 test/behavior/behav_numeric_literal_suffixes.with	*	evaluator
@@ -2025,6 +2039,7 @@ test/behavior/behav_product_for_mutates_iterated_collection.with	*	evaluator
 test/behavior/behav_project_entry_and_build_file_as_with.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_project_exe_suffix.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_project_overflow_modes.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_project_record_once.with	*	evaluator
 test/behavior/behav_ptr_auto_deref.with	*	excluded: raw-memory: requires native memory layout or pointer arithmetic
 test/behavior/behav_pub_visibility.with	*	evaluator
 test/behavior/behav_public_fn_explicit_return_type.with	*	evaluator
@@ -2043,6 +2058,7 @@ test/behavior/behav_rc_arc_basic.with	test_arc_clone_count_and_last_drop	evaluat
 test/behavior/behav_rc_arc_basic.with	test_rc_arc_auto_deref	evaluator
 test/behavior/behav_rc_arc_shadowing.with	*	evaluator
 test/behavior/behav_rc_as_ref.with	*	evaluator
+test/behavior/behav_rebind_local_to_view.with	*	evaluator
 test/behavior/behav_rebind_parameter_copy.with	*	evaluator
 test/behavior/behav_reborrow.with	*	evaluator
 test/behavior/behav_receiver_field_bare_name.with	*	evaluator
@@ -2073,7 +2089,7 @@ test/behavior/behav_regex_matches_characters.with	*	excluded: eval-unsupported: 
 test/behavior/behav_regex_statement_start.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_regex_std.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_remove_observes_key.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_repr_packed_n.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_repr_packed_n.with	*	evaluator
 test/behavior/behav_resource_reinitialized_in_loop.with	*	evaluator
 test/behavior/behav_result.with	*	evaluator
 test/behavior/behav_result_generic.with	*	evaluator
@@ -2100,6 +2116,7 @@ test/behavior/behav_same_named_type_layout.with	*	evaluator
 test/behavior/behav_same_named_types_two_modules.with	*	evaluator
 test/behavior/behav_saturating_ops.with	*	evaluator
 test/behavior/behav_scope.with	*	evaluator
+test/behavior/behav_scope_assignment_conversion.with	*	excluded: subprocess: launches run and analyze on a scoped thread join
 test/behavior/behav_scope_block_forms.with	*	excluded: fibers: requires async fiber scheduler
 test/behavior/behav_scope_join_vec_join.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_scope_spawn.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
@@ -2120,6 +2137,7 @@ test/behavior/behav_sema_unsafe_global_read_order.with	*	excluded: subprocess: s
 test/behavior/behav_semicolons.with	*	evaluator
 test/behavior/behav_send_sync_structural.with	*	evaluator
 test/behavior/behav_sequence_traversal_observes.with	*	excluded: env: reads ambient environment variable
+test/behavior/behav_session_concat_temporary.with	*	excluded: subprocess: writes a project and runs child compilers for execution and audit:all
 test/behavior/behav_shape_bound_members.with	*	evaluator
 test/behavior/behav_shape_implicit_access.with	*	evaluator
 test/behavior/behav_shape_literals.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
@@ -2131,8 +2149,10 @@ test/behavior/behav_shape_two_transfers.with	*	evaluator
 test/behavior/behav_shape_width.with	*	evaluator
 test/behavior/behav_share_place_borrow_usable_after.with	*	evaluator
 test/behavior/behav_sibling_field_mutation_under_field_view.with	*	evaluator
-test/behavior/behav_sizeof_aliases.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_sizeof_aliases.with	*	evaluator
+test/behavior/behav_sizeof_array_type_arg.with	*	evaluator
 test/behavior/behav_sizeof_pointer_type_arg.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
+test/behavior/behav_sizeof_tuple_type_arg.with	*	evaluator
 test/behavior/behav_slice.with	*	evaluator
 test/behavior/behav_slice_bound_element_view.with	*	evaluator
 test/behavior/behav_slice_index_bounds_panics.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
