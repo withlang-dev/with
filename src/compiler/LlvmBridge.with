@@ -1531,10 +1531,9 @@ fn wl_get_struct_name(ty: i64) -> str:
     unsafe:
         let name = LLVMGetStructName(ty as *mut u8)
         if name as i64 == 0: return ""
-        let len = c_strlen(name)
-        let raw: [2]i64 = [name as i64, len]
-        let p = &raw as *const str
-        *p
+        // LLVM owns this spelling until the context is disposed. Callers
+        // receive a value they can retain independently of that context.
+        with_str_from_bytes(name, c_strlen(name))
 
 // ── Param types ─────────────────────────────────────────────────
 
