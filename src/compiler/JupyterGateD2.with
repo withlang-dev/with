@@ -707,12 +707,24 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     let live_cell = "let bp_a: i64 = 10\nlet bp_b: i64 = 20\nbp_a + bp_b"
     let _sdl = ctl.send_multipart(jup_d2_make_req("sd2", "d12", "debug_request", "{\"seq\":12,\"type\":\"request\",\"command\":\"dumpCell\",\"arguments\":{\"code\":" ++ jup_json_quote(live_cell) ++ "}}", key))
     jup_d2_step(k, 3)
-    let (_odl, f_dl, _) = ctl.recv_multipart(1000)
-    let (_ddl, m_dl, _) = jupyter_decode_wire(f_dl, key)
-    let (_hdl, live_path) = jup_obj_get_str(m_dl.content, "sourcePath")
+    let (odl, f_dl, _) = ctl.recv_multipart(1000)
+    let (ddl, m_dl, _) = jupyter_decode_wire(f_dl, key)
+    let live_body = jup_parse_json_obj(jup_obj_get_raw_obj(m_dl.content, "body").1)
+    let (hdl, live_path) = jup_obj_get_str(live_body, "sourcePath")
+    assert(odl and ddl and hdl and live_path.len() > 0 and runtime_read_file(live_path) == live_cell)
     let _sbl = ctl.send_multipart(jup_d2_make_req("sd2", "d13", "debug_request", "{\"seq\":13,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(live_path) ++ "},\"breakpoints\":[{\"line\":2}]}}", key))
     jup_d2_step(k, 3)
-    let (_obl, _f_bl, _) = ctl.recv_multipart(1000)
+    let (obl, f_bl, _) = ctl.recv_multipart(1000)
+    let (dbl, m_bl, _) = jupyter_decode_wire(f_bl, key)
+    assert(obl and dbl and jzmtp_str_from_bytes(m_bl.content_raw).contains("\"verified\":true"))
+    let missing = "{\"seq\":14,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{},\"breakpoints\":[{\"line\":2}]}}"
+    let failed = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(missing)).0
+    assert(failed.contains("\"success\":false") and jupyter_dbg_has_breakpoint(k.dbg, live_path, 2), failed)
+    assert(not jupyter_dbg_has_breakpoint(k.dbg, "", 2) and not jupyter_dbg_has_breakpoint(k.dbg, "other.with", 2))
+    for invalid in ["[{\"other\":{\"line\":1}}]", "[{\"line\":1},{\"line\":0}]", "[{\"line\":4294967298}]", "null"]:
+        let bad = "{\"seq\":15,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(live_path) ++ "},\"breakpoints\":" ++ invalid ++ "}}"
+        let rejected = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(bad)).0
+        assert(rejected.contains("\"success\":false") and jupyter_dbg_has_breakpoint(k.dbg, live_path, 2), rejected)
     g_d2_live_ctl_port = k.cfg.control_port
     g_d2_live_key = with_str_clone_ref(key)
     g_d2_live_dap_ok = 0
@@ -728,6 +740,8 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4017 (-O{opt_level}): live statement breakpoint park/step failed (oex={oex}, st={ex_st}, dap_ok={g_d2_live_dap_ok})")
         return false
+
+    jup_d2_parked_rewind(k, cli, scratch ++ "/parked.txt")
 
     // Drive replacement, eviction, a rejected candidate and reset via
     // the real Shell handler while the Control debugger is attached.
@@ -917,6 +931,116 @@ fn jup_d2_history_request(mut k: JupyterKernel, mut cli: JZmtpConn, code: &str, 
     if expected.len() == 0: assert(status == "ok", raw)
     else: assert(status == "error" and jup_obj_get_str(reply.content, "ename").1 == expected, raw)
     k.dbg.selected_event_id
+
+
+// Exercise the Control service while the executor is parked. One statement
+// has already written to disk. Resume Here must perform that effect again
+// without replaying the preceding increment or counting a second input.
+fn jup_d2_park_command(mut control: JZmtpConn, key: &str, seq: i32, command: &str) -> str:
+    let content = f"{{\"seq\":{seq},\"type\":\"request\",\"command\":\"{command}\",\"arguments\":{{\"threadId\":1}}}}"
+    let id = f"rewind-{seq}"
+    let sent = control.send_multipart(jup_d2_make_req("park", id, "debug_request", content, key))
+    assert(sent.len() == 0, sent)
+    let (got, frames, why) = control.recv_multipart(5000)
+    assert(got, why)
+    let (auth, msg, issue) = jupyter_decode_wire(frames, key)
+    assert(auth and msg.header.msg_type == "debug_reply" and jup_obj_get_str(msg.parent_header, "msg_id").1 == id, issue)
+    let raw = jzmtp_str_from_bytes(msg.content_raw)
+    assert(raw.contains("\"success\":true") and jup_obj_get_str(msg.content, "command").1 == command, raw)
+    raw
+
+// Follow the same signed notifications as a frontend. A continue reply
+// acknowledges the request, but only a new stopped event authorizes inspection.
+fn jup_d2_rewind_worker(port: i32, key: &str, subscriber: JZmtpConn, count: i64) -> i32:
+    var events = subscriber
+    var (control, err) = jzmtp_begin_dealer(port, jzmtp_bytes_from_str("d2-rewind"), jzmtp_default_limits(), 3000)
+    assert(err.len() == 0 and control.finish_handshake(3000).len() == 0, err)
+    var phase = 0
+    var answer = ""
+    var idle = false
+    var live: i64 = 0
+    var selected: i64 = 0
+    for _ in 0..64:
+        let wait = if phase == 0: 30000 else if phase == 3: 20000 else: 3000
+        let (got, frames, read_issue) = events.recv_multipart(wait)
+        assert(got, read_issue)
+        let (auth, message, decode_issue) = jupyter_decode_wire(frames, key)
+        assert(auth, decode_issue)
+        let parent = jup_obj_get_str(message.parent_header, "msg_id").1
+        let kind = message.header.msg_type
+        if parent == "move-201" and kind == "status" and jup_obj_get_str(message.content, "execution_state").1 == "idle":
+            idle = true
+            break
+        if parent == "move-201" and kind == "execute_result":
+            let data = jup_parse_json_obj(jup_obj_get_raw_obj(message.content, "data").1)
+            assert(phase == 5 and answer.len() == 0 and jup_obj_get_i64(message.content, "execution_count").1 == count + 1)
+            answer = jup_obj_get_str(data, "text/plain").1
+        if kind != "debug_event": continue
+        let event = jup_obj_get_str(message.content, "event").1
+        let body = jup_parse_json_obj(jup_obj_get_raw_obj(message.content, "body").1)
+        let raw = jzmtp_str_from_bytes(message.content_raw)
+        assert(body.ok and jup_obj_get_i64(body, "threadId").1 == 1, raw)
+        if phase == 2 or phase == 4:
+            assert(event == "continued" and parent == (if phase == 2: "rewind-203" else: "rewind-205"), raw)
+        else:
+            let past = phase == 1
+            assert(event == "stopped" and parent == (if past: "rewind-201" else: "move-201"), raw)
+            assert(jup_obj_get_str(body, "reason").1 == (if past: "step" else: "breakpoint"), raw)
+            assert(jup_obj_get_i64(body, "line").1 == (if past: 2 else: 3), raw)
+            assert(jup_obj_get_str(body, "mode").1 == (if past: "History" else: "Live"), raw)
+            let id = jup_obj_get_i64(body, "eventId").1
+            if phase == 0:
+                live = id
+                let back = jup_d2_park_command(control, key, 201, "stepBack")
+                let reply = jup_parse_json_obj(jup_obj_get_raw_obj(jup_parse_json_obj(back), "body").1)
+                selected = jup_obj_get_i64(reply, "eventId").1
+                assert(selected > 0 and selected < live, back)
+            else if past:
+                assert(id == selected, raw)
+                let stack = jup_d2_park_command(control, key, 202, "stackTrace")
+                assert(stack.contains("\"line\":2"), stack)
+                let resumed = jup_d2_park_command(control, key, 203, "continue")
+                assert(resumed.contains("\"resumedHere\":true"), resumed)
+            else:
+                assert(phase == 3 and id > live, raw)
+                let again = jup_d2_park_command(control, key, 204, "stackTrace")
+                assert(again.contains("\"line\":3"), again)
+                let _done = jup_d2_park_command(control, key, 205, "continue")
+        phase += 1
+    events.close()
+    control.close()
+    assert(phase == 5 and idle and answer == "11", f"phase={phase} idle={idle} answer={answer}")
+    0
+
+fn jup_d2_parked_rewind(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    assert(runtime_write_file(log, "") == 0)
+    let quoted = jup_json_quote(log)
+    let _start = jup_d2_history_request(k, cli, "use std.fs\nvar park_total: i64 = 0", 200)
+    let code = "park_total += 1\nfs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{park_total}\").unwrap()\npark_total += 10\npark_total"
+    let path = jupyter_dbg_dump_cell(k.dbg, code)
+    let request = "{\"seq\":200,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(path) ++ "},\"breakpoints\":[{\"line\":3}]}}"
+    let (reply, _) = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(request))
+    assert(reply.contains("\"verified\":true"), reply)
+    var (listener, issue) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 2000)
+    assert(issue.len() == 0, issue)
+    jupyter_kernel_accept_channel(k, "iopub")
+    var (events, why) = jzmtp_finish_sub(listener, "kernel.", 2000)
+    assert(why.len() == 0, why)
+    let port = k.cfg.control_port
+    let key = with_str_clone_ref(k.cfg.key)
+    let before = k.dbg.active_branch_id
+    let count = k.engine.execution_count
+    var stop: i64 = 0
+    var rc = -1
+    scope s =>:
+        let peer = s.spawn(() => jup_d2_rewind_worker(port, key, events, count))
+        stop = jup_d2_history_request(k, cli, code, 201)
+        rc = peer.join()
+    let writes = runtime_read_file(log)
+    let (_, total, _) = jupyter_inspect(k.engine, "park_total", 5, 0)
+    assert(rc == 0 and stop > 0 and k.dbg.active_branch_id > before and k.engine.execution_count == count + 1 and writes == "11" and total.contains("park_total: i64 = 11"), f"parked branch: rc={rc}, writes={writes}, total={total}, stop={stop}, branch={k.dbg.active_branch_id}")
+    print("PASS DBG-007: live Control stepBack, resumed write, repeated breakpoint, continued result and one input")
+
 
 fn jup_d2_submission_steps(mut k: JupyterKernel, mut cli: JZmtpConn):
     let prior = jup_d2_history_request(k, cli, "var turns = 0", 1)

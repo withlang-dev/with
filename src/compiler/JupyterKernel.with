@@ -257,16 +257,37 @@ var g_jup_exec_seq: Atomic[i64]
 var g_jup_exec_shutdown: Atomic[i32]
 var g_jup_exec_publish: Atomic[i32]
 var g_jup_exec_disconnected: Atomic[i32]
+var g_jup_exec_cancelled: Atomic[i32]
 var g_jup_exec_interrupt_ns: i64 = 0
 var g_jup_exec_unint_notified: i32 = 0
 var g_jup_exec_parent: str = ""
 var g_jup_dbg_pause_req: Atomic[i32]
 var g_jup_dbg_parked: Atomic[i32]
+var g_jup_dbg_resume_event: Atomic[i64]
 var g_jup_dbg_step_mode: i32 = 0
 var g_jup_dbg_step_target_depth: i32 = 0
 var g_jup_dbg_stop_line: i32 = 1
 var g_jup_dbg_last_tick: i64 = 0
 var g_jup_dbg_active_path: str = ""
+
+// Called only while the executor is parked. The watcher may select a
+// stop, but only the executor can leave the entered frame and restore it.
+fn jup_dbg_continue_parked(dbg: &JupyterDebugger, command: &str, seq: i64) -> (str, bool):
+    let prefix = f"{{\"type\":\"response\",\"request_seq\":{seq},\"command\":\"{command}\","
+    var depth = g_sess_dbg_depth
+    var body = if command == "continue": "{\"allThreadsContinued\":true}" else: "{}"
+    if dbg.mode == "History":
+        let event = dbg.selected_event_id
+        let index = jup_dbg_find_event_idx(dbg, event)
+        if index < 0:
+            return (prefix ++ f"\"success\":false,\"message\":\"ExpiredCheckpoint: event #{event}\"}}", false)
+        depth = dbg.events[index].call_depth
+        body = f"{{\"allThreadsContinued\":true,\"resumedHere\":true,\"branchId\":{dbg.next_branch_id},\"eventId\":{event}}}"
+        g_jup_dbg_resume_event.store(event, .Release)
+    g_jup_dbg_step_mode = if command == "stepIn": 1 else if command == "next": 2 else if command == "stepOut": 3 else: 0
+    g_jup_dbg_step_target_depth = if command == "stepOut" and depth > 0: depth - 1 else: depth
+    g_jup_dbg_pause_req.store(0, .Release)
+    (prefix ++ "\"success\":true,\"body\":" ++ body ++ "}", true)
 
 // While the executor owns the session the watcher owns Control and
 // heartbeat. Both can publish events, but a multipart send must finish
@@ -321,6 +342,7 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         let shutdown = cmsg.header.msg_type == "shutdown_request"
                         if shutdown:
                             g_jup_exec_shutdown.store(if cmsg.request.restart: 2 else: 1, .Release)
+                        g_jup_exec_cancelled.store(1, .Release)
                         session_request_active_interrupt()
                         g_jup_exec_interrupt_ns = with_clock_nanos()
                         g_jup_dbg_pause_req.store(0, .Release)
@@ -336,34 +358,19 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         let rseq = cmsg.request.seq
                         let dcmd = cmsg.request.command
                         var dap_reply = ""
+                        var dap_event = ""
+                        var wake = false
                         if dcmd == "pause":
                             g_jup_dbg_pause_req.store(1, .Release)
                             dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"pause\",\"body\":{{}}}"
-                        else if (dcmd == "stepIn" or dcmd == "stepOut" or dcmd == "next" or dcmd == "continue") and g_jup_dbg_parked.load(.Acquire) == 0:
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"executor is not paused\"}"
-                        else if dcmd == "continue":
-                            g_jup_dbg_step_mode = 0
-                            g_jup_dbg_pause_req.store(0, .Release)
-                            g_jup_dbg_parked.store(0, .Release)
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"continue\",\"body\":{{\"allThreadsContinued\":true}}}"
-                        else if dcmd == "stepIn":
-                            g_jup_dbg_step_mode = 1
-                            g_jup_dbg_step_target_depth = g_sess_dbg_depth + 1
-                            g_jup_dbg_pause_req.store(0, .Release)
-                            g_jup_dbg_parked.store(0, .Release)
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stepIn\",\"body\":{{}}}"
-                        else if dcmd == "next":
-                            g_jup_dbg_step_mode = 2
-                            g_jup_dbg_step_target_depth = g_sess_dbg_depth
-                            g_jup_dbg_pause_req.store(0, .Release)
-                            g_jup_dbg_parked.store(0, .Release)
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"next\",\"body\":{{}}}"
-                        else if dcmd == "stepOut":
-                            g_jup_dbg_step_mode = 3
-                            g_jup_dbg_step_target_depth = if g_sess_dbg_depth > 0: g_sess_dbg_depth - 1 else: 0
-                            g_jup_dbg_pause_req.store(0, .Release)
-                            g_jup_dbg_parked.store(0, .Release)
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stepOut\",\"body\":{{}}}"
+                        else if dcmd == "stepIn" or dcmd == "stepOut" or dcmd == "next" or dcmd == "continue":
+                            if g_jup_dbg_parked.load(.Acquire) == 0:
+                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"executor is not paused\"}"
+                            else:
+                                let (reply, ok) = jup_dbg_continue_parked((*kptr).dbg, dcmd, rseq)
+                                dap_reply = reply
+                                wake = ok
+                                if wake: dap_event = "{\"type\":\"event\",\"event\":\"continued\",\"body\":{\"threadId\":1,\"allThreadsContinued\":true}}"
                         else if dcmd == "disconnect":
                             g_jup_exec_disconnected.store(1, .Release)
                             g_jup_dbg_pause_req.store(0, .Release)
@@ -378,30 +385,27 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                                 let (has_args, raw) = jup_obj_get_raw_obj(cmsg.content, "arguments")
                                 let args = if has_args: jup_parse_json_obj(raw) else: JupJsonObj { ok: true, entries: [], err: "" }
                                 dap_reply = jup_dbg_inspection((*kptr).dbg, *live, rseq, dcmd, args, true, g_jup_dbg_active_path)
-                            else if dcmd == "stepBack":
-                                let (bok, beid, berr) = jupyter_dbg_step_back((*kptr).dbg)
-                                if bok:
-                                    dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"stepBack\",\"body\":{{\"eventId\":{beid}}}}}"
-                                else:
-                                    dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":\"stepBack\",\"message\":" ++ jup_json_quote(berr) ++ ",\"body\":{}}"
-                            else if dcmd == "reverseContinue":
-                                let (rok, reid, rerr) = jupyter_dbg_reverse_continue((*kptr).dbg)
-                                if rok:
-                                    dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"reverseContinue\",\"body\":{{\"eventId\":{reid}}}}}"
-                                else:
-                                    dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":\"reverseContinue\",\"message\":" ++ jup_json_quote(rerr) ++ ",\"body\":{}}"
+                            else if dcmd == "stepBack" or dcmd == "reverseContinue":
+                                let (reply, notice) = jup_dbg_history_step((*kptr).dbg, dcmd, rseq)
+                                dap_reply = reply
+                                dap_event = notice
                             else:
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"unsupported while paused\"}"
                         else:
                             dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"executor is running\"}"
                         jup_live_reply(kaddr, ct_id, "debug_reply", cparent, dap_reply)
+                        if dap_event.len() > 0: jup_live_publish(kaddr, "debug_event", cparent, dap_event)
+                        // The next live stop must follow the continued event.
+                        if wake: g_jup_dbg_parked.store(0, .Release)
                     jup_live_publish(kaddr, "status", cparent, "{\"execution_state\":\"idle\"}")
 
             // 3. Enforce execution_ms deadline, tasks ceiling (RUN-010), and interrupt_grace_ms UninterruptibleNativeCall (RUN-007)
             let now_ns = with_clock_nanos()
             if (*kptr).jlim.tasks > 0 and (with_fiber_live_fibers() as i64) > (*kptr).jlim.tasks:
+                g_jup_exec_cancelled.store(1, .Release)
                 session_request_active_interrupt()
             if session_clock_expired() and g_jup_exec_interrupt_ns == 0:
+                g_jup_exec_cancelled.store(1, .Release)
                 session_request_active_interrupt()
                 g_jup_exec_interrupt_ns = now_ns
             if g_jup_exec_interrupt_ns > 0 and g_jup_exec_unint_notified == 0:
@@ -416,6 +420,13 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
 // when a pause request, step mode, or active breakpoint matches, while Control
 // serves read-only DAP inspection and unparks on continue/step/interrupt.
 fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
+    jup_dbg_poll(ctx, line_or_tick, true)
+
+fn jup_dbg_restored_poll_cb(ctx: i64, line_or_tick: i64):
+    // The continuation records this stop under its original source.
+    jup_dbg_poll(ctx, line_or_tick, false)
+
+fn jup_dbg_poll(ctx: i64, line_or_tick: i64, record: bool):
     if ctx == 0 or g_jup_exec_disconnected.load(.Acquire) != 0 or session_is_interrupt_pending(): return
     var hit_bp = false
     var is_stmt_line = false
@@ -428,7 +439,7 @@ fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
             let path = jupyter_dbg_frame_path((*kptr).dbg, g_sess_dbg_depth, g_jup_dbg_active_path)
             hit_bp = jupyter_dbg_has_breakpoint((*kptr).dbg, path, stmt_line)
             // DBG-007 / GATE-D-5: automatically record every dynamic statement visit while debugger is active
-            if (*kptr).dbg.is_started:
+            if record and (*kptr).dbg.is_started:
                 assert(g_session_debug_engine != 0, "missing active session at debugger checkpoint")
                 let live = g_session_debug_engine as *const SessionEngine
                 let snaps = jupyter_dbg_snapshot_slots(*live)
@@ -441,10 +452,12 @@ fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
     let reason = if hit_bp: "breakpoint" else if g_jup_dbg_pause_req.load(.Acquire) != 0: "pause" else: "step"
     g_jup_dbg_pause_req.store(0, .Release)
     g_jup_dbg_step_mode = 0
+    var event: i64 = 0
     unsafe:
         let kptr = ctx as *mut JupyterKernel
         (*kptr).dbg.is_paused = true
-    let dev = "{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":" ++ jup_json_quote(reason) ++ f",\"threadId\":1,\"allThreadsStopped\":true,\"line\":{g_jup_dbg_stop_line}}}"
+        event = (*kptr).dbg.live_event_id
+    let dev = jup_dbg_stopped(reason, g_jup_dbg_stop_line, event, "Live")
     session_clock_pause()
     g_jup_dbg_parked.store(1, .Release)
     jup_live_publish(ctx, "debug_event", g_jup_exec_parent, dev)
@@ -452,6 +465,9 @@ fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
         with_nanosleep(5000000)
     session_clock_resume()
     g_jup_dbg_parked.store(0, .Release)
+    // Unwind through the ordinary cleanup and child-join path before
+    // restoring the selected stack. Never run the abandoned statement.
+    if g_jup_dbg_resume_event.load(.Acquire) != 0: session_request_active_interrupt()
     unsafe:
         let kptr = ctx as *mut JupyterKernel
         (*kptr).dbg.is_paused = false
@@ -512,11 +528,13 @@ fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, co
     g_jup_exec_seq.store(k.msg_seq, .Release)
     g_jup_exec_shutdown.store(0, .Release)
     g_jup_exec_disconnected.store(0, .Release)
+    g_jup_exec_cancelled.store(0, .Release)
     session_clock_reset(k.jlim.execution_ms)
     g_jup_exec_interrupt_ns = 0
     g_jup_exec_unint_notified = 0
     g_jup_dbg_pause_req.store(0, .Release)
     g_jup_dbg_parked.store(0, .Release)
+    g_jup_dbg_resume_event.store(0, .Release)
     g_jup_dbg_step_mode = 0
     g_jup_dbg_step_target_depth = 0
     g_jup_dbg_stop_line = 1
@@ -545,6 +563,44 @@ fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, co
         let dbg_cb: extern "C" fn(i64, i64) -> Unit = jup_dbg_live_poll_cb
         session_set_dbg_poll_hook(dbg_cb as i64, g_jup_exec_kernel_ptr)
     watcher
+
+// Delivery stays on the executor, after a clean unwind and after the
+// executing unit and its immutable source have been published. A second
+// reverse step during the continuation uses the same transfer.
+fn jup_resume_parked(mut k: JupyterKernel, mut res: SessionSubmitResult, mut batch: JupOutputBatch, silent: bool):
+    loop:
+        let event = g_jup_dbg_resume_event.swap(0)
+        if event <= 0: return
+        if k.engine.state == SESSION_STATE_POISONED or g_jup_exec_cancelled.load(.Acquire) != 0 or
+            session_is_interrupt_pending() or session_clock_expired(): return
+        if not res.caught_unwind or res.error_kind != SESS_ERR_INTERRUPTED:
+            if res.ok:
+                res.ok = false
+                res.error_kind = "BoundaryError"
+                res.error_message = "did not leave the parked frame"
+            return
+        let (found, error) = jupyter_dbg_select_event(k.dbg, event)
+        if not found:
+            res.error_kind = "ExpiredCheckpoint"
+            res.error_message = error
+            return
+        let visit: extern "C" fn(i64, i64) -> Unit = jup_dbg_restored_poll_cb
+        var delivery = JupResumeDelivery { poll: visit as i64, context: g_jup_exec_kernel_ptr, result: None }
+        let (ok, _, why) = jup_dbg_resume_execution(k.dbg, k.engine, delivery)
+        if let Some(next) = delivery.result:
+            if not silent: batch.capture(k, res)
+            res = next
+            if not ok and res.ok:
+                res.ok = false
+                res.error_kind = "BoundaryError"
+                res.error_message = why
+        else:
+            // A completed stop has no statements left to execute.
+            res.ok = ok
+            res.caught_unwind = false
+            res.error_kind = if ok: SESS_ERR_NONE else if why.starts_with("ExpiredCheckpoint"): "ExpiredCheckpoint" else: "BoundaryError"
+            res.error_message = why
+            return
 
 fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
     session_set_dbg_poll_hook(0, 0)
@@ -818,11 +874,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 var (eng2, res, timing) = jupyter_submit_source(k.engine, program, store_history, k.dbg.is_started, cmd.timed())
                 session_set_dbg_poll_hook(0, 0)
                 k.engine = eng2
-                if store_history:
-                    let answer = if not res.ok: res.error_message
-                        else if res.presentation.kind == 2: jupyter_mime_plain_text(res.exec_result)
-                        else: res.exec_result
-                    k.history.append(res.exec_count, code, answer, k.jlim)
+                var batch = jup_output_batch(k.jlim)
                 if k.engine.state != SESSION_STATE_POISONED:
                     let unit_id = if res.ok or res.caught_unwind: k.engine.last_unit_id else: 0
                     let outcome = if res.ok: "completed" else: res.error_kind ++ ": " ++ res.error_message
@@ -836,8 +888,11 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                             res.error_message ++= "\ncould not save private source mirror"
                         mpath = with_str_clone_ref(g_jup_dbg_active_path)
                     jup_dbg_finish_submission(k.dbg, first_event, res.submission_id, unit_id, k.engine.revision, mpath)
-                    let snaps = jupyter_dbg_snapshot_slots(k.engine)
-                    jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, program.trim(), 0, outcome, snaps, true)
+                    if g_jup_dbg_resume_event.load(.Acquire) != 0:
+                        jup_resume_parked(k, res, batch, silent)
+                    else:
+                        let snaps = jupyter_dbg_snapshot_slots(k.engine)
+                        jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, program.trim(), 0, outcome, snaps, true)
                     let expired = session_trim_recording(k.engine, k.dbg.source_refs)
                     if expired.len() > 0:
                         res.ok = false
@@ -845,6 +900,11 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         res.error_message = expired
                     jup_dbg_sync_sources(k.dbg, k.engine)
 
+                if store_history:
+                    let answer = if not res.ok: res.error_message
+                        else if res.presentation.kind == 2: jupyter_mime_plain_text(res.exec_result)
+                        else: res.exec_result
+                    k.history.append(res.exec_count, code, answer, k.jlim)
                 var uexpr_json = "{}"
                 var interrupted = false
                 if res.ok and k.engine.state != SESSION_STATE_POISONED and msg.request.expressions.len() > 0:
@@ -875,7 +935,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 if jup_poison_exit(k): return true
 
                 if not silent:
-                    var batch = jup_output_batch(k.jlim)
                     batch.capture(k, res)
                     if timing.len() > 0: batch.stdout(timing)
                     jup_publish_batch(k, parent_str, batch, res.exec_count)

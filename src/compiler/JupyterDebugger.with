@@ -10,6 +10,7 @@ use compiler.JupyterSemantic.*
 use compiler.Runtime
 use std.collections
 use std.collections.deque.Deque
+use std.json
 use std.crypto.sha256
 use rt.rt_core
 use rt.platform
@@ -304,11 +305,62 @@ fn jup_dbg_line_is_executable(source: &str, line_1based: i32) -> (bool, str):
     (true, "")
 
 fn jupyter_dbg_has_breakpoint(dbg: &JupyterDebugger, source_path: &str, line: i32) -> bool:
+    if source_path.len() == 0: return false
     for bp in &dbg.breakpoints:
-        if bp.verified and bp.line == line:
-            if bp.source_path == source_path or source_path.len() == 0 or bp.source_path.len() == 0:
-                return true
+        if bp.verified and bp.line == line and bp.source_path == source_path:
+            return true
     false
+
+type JupRequestedBreakpoint { line: i64 }
+
+// Accept the DAP array and the existing single-line request. Only a direct
+// line field in a breakpoint can arm a stop. Validate before replacing any.
+fn jup_dbg_requested_lines[T](reader: fn(str) -> T, raw: &str, mut lines: List[i64]) -> str:
+    comptime if T.name() == "JsonDocument":
+        var pos = jup_skip_ws(raw, 1)
+        while pos < raw.len() and raw[pos] != ']':
+            let (ok, kind, item, end) = jup_skip_json_value(raw, pos, 1)
+            if not ok or kind != 5: return "expected a breakpoint object"
+            let (found, line) = jup_obj_get_i64(jup_parse_json_obj(item), "line")
+            if not found: return "expected an integer breakpoint line"
+            lines.push(line)
+            pos = jup_skip_ws(raw, end)
+            if pos < raw.len() and raw[pos] == ',': pos = jup_skip_ws(raw, pos + 1)
+    else:
+        match from_json[List[JupRequestedBreakpoint]](raw):
+            Ok(values) =>
+                for value in &values: lines.push(value.line)
+            Err(_) => return "expected breakpoint objects with integer lines"
+    ""
+
+fn jup_dbg_breakpoint_lines(args: &JupJsonObj, mut lines: List[i64]) -> str:
+    var array = false
+    for entry in &args.entries:
+        if entry.key != "breakpoints": continue
+        if entry.kind != 6: return "expected a breakpoint array"
+        array = true
+        let problem = jup_dbg_requested_lines(JsonDocument.parse, entry.raw, lines)
+        if problem.len() > 0: return problem
+    if not array:
+        let (found, line) = jup_obj_get_i64(args, "line")
+        if found: lines.push(line)
+    for line in &lines:
+        if line < 1 or line > 2147483647: return "breakpoint line out of range"
+    ""
+
+fn jup_dbg_stopped(reason: &str, line: i32, event: i64, mode: &str) -> str:
+    "{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":" ++ jup_json_quote(reason) ++
+        f",\"threadId\":1,\"allThreadsStopped\":true,\"line\":{line},\"eventId\":{event},\"mode\":" ++ jup_json_quote(mode) ++ "}}"
+
+fn jup_dbg_history_step(mut dbg: JupyterDebugger, command: &str, seq: i64) -> (str, str):
+    let back = command == "stepBack"
+    let (ok, event, error) = if back: jupyter_dbg_step_back(dbg) else: jupyter_dbg_reverse_continue(dbg)
+    let prefix = f"{{\"type\":\"response\",\"request_seq\":{seq},\"command\":" ++ jup_json_quote(command)
+    if not ok:
+        return (prefix ++ ",\"success\":false,\"message\":" ++ jup_json_quote(error) ++ "}", "")
+    let index = jup_dbg_find_event_idx(dbg, event)
+    let reply = prefix ++ f",\"success\":true,\"body\":{{\"eventId\":{event},\"mode\":\"History\"" ++ "}}"
+    (reply, jup_dbg_stopped(if back: "step" else: "breakpoint", dbg.events[index].line, event, "History"))
 
 fn jupyter_dbg_frame_path(dbg: &JupyterDebugger, depth: i32, fallback: &str) -> str:
     if depth > 0 and depth <= g_sess_dbg_sites.len():
@@ -668,6 +720,8 @@ fn jup_dbg_restore_field(mut frame: SessionResumeFrame, depth: i32, slots: &List
 // are new events. They still point at the original versioned source.
 type JupResumeTrace {
     debugger: i64,
+    poll: i64,
+    context: i64,
     submission: i64,
     unit: i64,
     version: i64,
@@ -676,20 +730,40 @@ type JupResumeTrace {
     started: bool,
 }
 
+// An in-flight execute_request keeps its original output queue and
+// execution count while the restored stack runs under the Control loop.
+type JupResumeDelivery {
+    poll: i64,
+    context: i64,
+    result: Option[SessionSubmitResult],
+}
+
+fn jup_dbg_resume_poll(trace: &JupResumeTrace, tick: i64):
+    let address = trace.poll
+    if address == 0: return
+    let visit: extern "C" fn(i64, i64) -> Unit = unsafe *(&address as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
+    visit(trace.context, tick)
+
 fn jup_dbg_resume_visit(ctx: i64, tick: i64):
-    if tick >= 0: return
+    if tick >= 0:
+        unsafe:
+            let trace = ctx as *const JupResumeTrace
+            if (*trace).started: jup_dbg_resume_poll(*trace, tick)
+        return
     let line = (-tick) as i32
     let depth = g_sess_dbg_depth
     unsafe:
         let trace = ctx as *mut JupResumeTrace
         let dbg = (*trace).debugger as *mut JupyterDebugger
-        if not (*trace).started:
+        let entering = not (*trace).started
+        if entering:
             if g_sess_resume_frame != 0:
                 let stack = g_sess_resume_frame as *const SessionResumeStack
                 let last = (*stack).frames.len() - 1
                 if not (*stack).frames[last].reached: return
             (*trace).started = true
             (*dbg).active_branch_id = (*dbg).next_branch_id
+            (*dbg).next_branch_id += 1
             (*dbg).live_event_id = (*trace).parent
             (*dbg).mode = "Live"
             (*dbg).is_paused = false
@@ -700,8 +774,15 @@ fn jup_dbg_resume_visit(ctx: i64, tick: i64):
             let (found, _, mapped, _) = jupyter_dbg_resolve_unit(*dbg, g_sess_dbg_sites[depth - 1].unit)
             if found: path = mapped
         jupyter_dbg_record_event(*dbg, (*trace).submission, (*trace).unit, (*trace).version, path, line, f"line {line}", depth, "", snaps)
+        // The selected statement is the current stop. Continue skips it
+        // once, including when it is itself a breakpoint.
+        if not entering: jup_dbg_resume_poll(*trace, tick)
 
 fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> (bool, i64, str):
+    var delivery = JupResumeDelivery { poll: 0, context: 0, result: None }
+    jup_dbg_resume_execution(dbg, eng, delivery)
+
+fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mut delivery: JupResumeDelivery) -> (bool, i64, str):
     // Validate the frame, code identity and return position before changing
     // the live branch. An unavailable checkpoint must stay inert.
     if dbg.selected_event_id <= 0:
@@ -786,7 +867,7 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     jup_dbg_restore_slots(eng, snap_slots)
     var problem = ""
     var result = ""
-    var trace = JupResumeTrace { debugger: (&raw mut dbg) as i64, submission: resume_sub, unit: resume_unit, version: resume_ver, path: resume_path ++ "", parent: fork_parent, started: false }
+    var trace = JupResumeTrace { debugger: (&raw mut dbg) as i64, poll: delivery.poll, context: delivery.context, submission: resume_sub, unit: resume_unit, version: resume_ver, path: resume_path ++ "", parent: fork_parent, started: false }
     if not complete:
         let old_poll = g_sess_dbg_poll_fn
         let old_ctx = g_sess_dbg_poll_ctx
@@ -810,11 +891,13 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
                     problem = f"BoundaryError: compiled frame {frame.dispatch} missed line {frame.line}"
                     break
         result = with_str_clone_ref(res.exec_result)
+        if delivery.poll != 0: delivery.result = Some(res)
     session_commit_dispatch(eng, previous, selected)
-    let new_branch = dbg.next_branch_id
-    dbg.next_branch_id += 1
-    dbg.active_branch_id = new_branch
-    if not trace.started: dbg.live_event_id = fork_parent
+    if not trace.started:
+        dbg.active_branch_id = dbg.next_branch_id
+        dbg.next_branch_id += 1
+        dbg.live_event_id = fork_parent
+    let new_branch = dbg.active_branch_id
     dbg.mode = "Live"
     dbg.is_paused = false
     dbg.branch_result = result
@@ -1014,46 +1097,26 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
             let sobj = jup_parse_json_obj(src_raw)
             let (_okp, sp) = jup_obj_get_str(sobj, "path")
             src_path = sp
+        let rejected = f"{{\"type\":\"response\",\"request_seq\":{req_seq},\"command\":\"setBreakpoints\",\"success\":false,\"message\":"
+        var known = dbg.dumped_paths.contains(src_path)
+        for source in &dbg.sources:
+            if source.mirror_path == src_path: known = true
+        if not known or src_path.len() == 0 or runtime_file_exists(src_path) == 0:
+            return (rejected ++ "\"unknown debugger source path\"}", "")
+        var req_lines = List[i64].new()
+        let problem = jup_dbg_breakpoint_lines(args, req_lines)
+        if problem.len() > 0: return (rejected ++ jup_json_quote(problem) ++ "}", "")
         // Remove existing breakpoints for this source path
         let kept = List[JupBreakpoint].new()
         for bp in &dbg.breakpoints:
             if bp.source_path != src_path:
                 kept.push(JupBreakpoint { bp_id: bp.bp_id, source_path: with_str_clone_ref(bp.source_path), line: bp.line, verified: bp.verified, reason: with_str_clone_ref(bp.reason) })
         dbg.breakpoints = kept
-        let src_text = if src_path.len() > 0 and runtime_file_exists(src_path) != 0: runtime_read_file(src_path) else: ""
-        // Accept standard DAP `breakpoints: [{"line": N}, ...]` array and single `line: N`
-        var req_lines = []
-        let bp_key = args_raw.find("\"breakpoints\"")
-        if bp_key >= 0:
-            let after_k = args_raw.slice(bp_key + 13, args_raw.len())
-            let lb = after_k.find("[")
-            let rb = after_k.find("]")
-            if lb >= 0 and rb > lb:
-                let bps_raw = after_k.slice(lb, rb + 1)
-                var scan_pos: isize = 0
-                while scan_pos < bps_raw.len():
-                    let lkey = bps_raw.slice(scan_pos, bps_raw.len()).find("\"line\"")
-                    if lkey < 0: break
-                    var p = scan_pos + lkey + 6
-                    while p < bps_raw.len() and (bps_raw.byte_at(p) == 32 or bps_raw.byte_at(p) == 58 or bps_raw.byte_at(p) == 9):
-                        p = p + 1
-                    var num: i64 = 0
-                    var has_d = false
-                    while p < bps_raw.len() and bps_raw.byte_at(p) >= 48 and bps_raw.byte_at(p) <= 57:
-                        num = num * 10 + (bps_raw.byte_at(p) - 48) as i64
-                        has_d = true
-                        p = p + 1
-                    if has_d:
-                        req_lines.push(num)
-                    scan_pos = p
-        if req_lines.len() == 0:
-            let (has_line, line_val) = jup_obj_get_i64(args, "line")
-            if has_line:
-                req_lines.push(line_val)
+        let src_text = runtime_read_file(src_path)
         var bp_arr = "["
         var first_bp_out = true
         for line_val in &req_lines:
-            let (vok, vreason) = if src_text.len() > 0: jup_dbg_line_is_executable(src_text, line_val as i32) else: (line_val > 0, "line must be >= 1")
+            let (vok, vreason) = jup_dbg_line_is_executable(src_text, line_val as i32)
             let bid = dbg.next_bp_id
             dbg.next_bp_id = dbg.next_bp_id + 1
             dbg.breakpoints.push(JupBreakpoint { bp_id: bid, source_path: with_str_clone_ref(src_path), line: line_val as i32, verified: vok, reason: with_str_clone_ref(vreason) })
@@ -1078,23 +1141,8 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
     if command == "stackTrace" or command == "scopes" or command == "variables":
         return (jup_dbg_inspection(dbg, eng, req_seq, command, args, false, ""), "")
 
-    if command == "stepBack":
-        let (ok_sb, new_eid, err_sb) = jupyter_dbg_step_back(dbg)
-        if not ok_sb:
-            let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":false,\"command\":\"stepBack\",\"message\":" ++ jup_json_quote(err_sb) ++ "}"
-            return (reply, "")
-        let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"stepBack\",\"body\":{{\"eventId\":{new_eid},\"mode\":\"History\"}}}}"
-        let ev = "{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":\"step\",\"threadId\":1,\"allThreadsStopped\":true,\"description\":" ++ jup_json_quote(f"History event #{new_eid}") ++ "}}"
-        return (reply, ev)
-
-    if command == "reverseContinue":
-        let (ok_rc, new_eid, err_rc) = jupyter_dbg_reverse_continue(dbg)
-        if not ok_rc:
-            let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":false,\"command\":\"reverseContinue\",\"message\":" ++ jup_json_quote(err_rc) ++ "}"
-            return (reply, "")
-        let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"reverseContinue\",\"body\":{{\"eventId\":{new_eid},\"mode\":\"History\"}}}}"
-        let ev = "{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":\"breakpoint\",\"threadId\":1,\"allThreadsStopped\":true,\"description\":" ++ jup_json_quote(f"History breakpoint event #{new_eid}") ++ "}}"
-        return (reply, ev)
+    if command == "stepBack" or command == "reverseContinue":
+        return jup_dbg_history_step(dbg, command, req_seq)
 
     if command == "continue" or command == "next" or command == "stepIn" or command == "stepOut":
         if dbg.mode == "History":
