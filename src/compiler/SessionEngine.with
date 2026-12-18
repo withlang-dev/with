@@ -2199,7 +2199,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let ek = if presentation.issue.len() > 0: "DisplayError"
                  else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
                  else if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
-                 else if eng.exec_ctx.interrupt_requested_epoch == eng.exec_ctx.epoch: SESS_ERR_INTERRUPTED
+                 else if eng.exec_ctx.failure_kind == SESSION_FAIL_INTERRUPT: SESS_ERR_INTERRUPTED
                  else: SESS_ERR_PANIC
         let msg = if ek == "DisplayError": f"cell [{exec_cnt}]: " ++ presentation.issue
                   else if ek == SESS_ERR_RESOURCE_LIMIT: f"cell [{exec_cnt}]: " ++ session_meter_issue()

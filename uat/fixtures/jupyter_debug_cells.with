@@ -1,0 +1,16 @@
+let first: i64 = 10
+let second: i64 = 32
+first + second
+// %%
+use std.io
+async fn later(n: i64) -> i64: n * 2
+let pending = later(21)
+// %%
+async fn wait_for_input() -> str: io.read_line().unwrap()
+wait_for_input().await
+// %%
+let answer = pending.await
+assert(answer == first + second)
+answer
+// %%
+pending.await

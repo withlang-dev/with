@@ -253,6 +253,8 @@ type SessionEngineBoundary {
 type SessionExecContext {
     guest_argv0: str,
     panic_payload: str,
+    fiber_outcome: List[u8],
+    failure_sequence: i64,
     ffi_pending: bool,
     root_cookie: u64,
     session_id: i64,
@@ -291,6 +293,8 @@ fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> 
     SessionExecContext {
         guest_argv0: "",
         panic_payload: "",
+        fiber_outcome: [],
+        failure_sequence: 0,
         ffi_pending: false,
         root_cookie: 0x5749544800000001 ^ (session_id as u64),
         session_id: session_id,
@@ -505,7 +509,7 @@ fn session_jit_raise_panic(ctx_addr: i64):
     session_claim_panic(ctx_addr)
     session_raise_claimed_panic(ctx_addr)
 
-fn session_claim_panic(ctx_addr: i64):
+fn session_claim_panic(ctx_addr: i64, transferred: i64 = 0):
     if ctx_addr == 0: session_os_exit(134)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
@@ -521,7 +525,8 @@ fn session_claim_panic(ctx_addr: i64):
             (*ctx).failure_kind = SESSION_FAIL_CONTAINED_PANIC
             session_os_exit(134)
         (*ctx).unwind_active = 1
-        (*ctx).logical_failure_id = (*ctx).logical_failure_id + 1
+        if transferred == 0: (*ctx).failure_sequence += 1
+        (*ctx).logical_failure_id = if transferred == 0: (*ctx).failure_sequence else: transferred
         (*ctx).failure_kind = SESSION_FAIL_PANIC
         (*ctx).panic_payload = ""
 
@@ -1202,20 +1207,30 @@ fn session_orc_panic_ref_cb(msg: &str, file: &str, line: i32):
     session_store_panic(ctx_addr, msg, file, line)
     session_raise_claimed_panic(ctx_addr)
 
-fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, file_size: i64, line: i32, joined: i32):
+// The runtime owns the byte ranges until this hook runs. A join transfers
+// the buffer with a one-byte failure kind and eight-byte big-endian ID.
+let SESSION_FIBER_HEADER = 9
+
+unsafe fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, file_size: i64, line: i32, joined: i32):
     if g_guest_fault_fd >= 0 and joined == 0 and rt_thread_id() != g_guest_main_thread:
         session_guest_thread_panic(with_str_from_bytes(msg, size), with_str_from_bytes(file, file_size), line)
     let ctx_addr = g_active_session_ctx
-    session_claim_panic(ctx_addr)
     if joined != 0:
-        // fiber_take_completed detached this buffer from the child. Copy
-        // before releasing it and propagate the original diagnostic once.
-        unsafe:
-            let ctx = ctx_addr as *mut SessionExecContext
-            (*ctx).panic_payload = with_str_from_bytes(msg, size)
-            with_free(msg as *mut c_void)
-        session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
+        // A child has already finished unwinding. Recover its typed
+        // outcome before releasing the buffer detached by the join.
+        if size < SESSION_FIBER_HEADER or msg == null: session_os_exit(134)
+        let kind = (*msg) as i32
+        var id: i64 = 0
+        for i in 0..8: id = (id << 8) | (*(msg + (i + 1) as u64)) as i64
+        if id <= 0 or (kind != SESSION_FAIL_INTERRUPT and kind != SESSION_FAIL_PANIC and kind != SESSION_FAIL_MAIN_ERROR): session_os_exit(134)
+        session_claim_panic(ctx_addr, id)
+        let ctx = ctx_addr as *mut SessionExecContext
+        (*ctx).failure_kind = kind
+        if kind != SESSION_FAIL_INTERRUPT:
+            (*ctx).panic_payload = with_str_from_bytes(msg + SESSION_FIBER_HEADER as u64, size - SESSION_FIBER_HEADER)
+        with_free(msg as *mut c_void)
     else:
+        session_claim_panic(ctx_addr)
         session_store_panic(ctx_addr, with_str_from_bytes(msg, size), with_str_from_bytes(file, file_size), line)
     session_raise_claimed_panic(ctx_addr)
 
@@ -1231,9 +1246,20 @@ fn session_fiber_caught(exn_addr: i64):
         let ctx = ctx_addr as *mut SessionExecContext
         (*ctx).unwind_active = 0
         (*ctx).native_eh_depth = 0
-        let size = (*ctx).panic_payload.len()
-        if size == 0 or size >= 2147483647: session_os_exit(134)
-        with_fiber_panic_capture((*ctx).panic_payload.as_bytes().as_ptr(), size as i32)
+        // The runtime copies these bytes into the completed fiber. Keep
+        // scratch storage on the execution context because the switch
+        // never returns here to drop a local buffer. Interrupts have no
+        // diagnostic. Their epoch must not fire a second time on a parent.
+        let kind = (*ctx).failure_kind
+        if kind == SESSION_FAIL_INTERRUPT: (*ctx).interrupt_requested_epoch = 0
+        let size = if kind == SESSION_FAIL_INTERRUPT: 0 else: (*ctx).panic_payload.len()
+        if size >= 2147483647 - SESSION_FIBER_HEADER: session_os_exit(134)
+        (*ctx).fiber_outcome = List[u8].with_capacity(size + SESSION_FIBER_HEADER)
+        (*ctx).fiber_outcome.push(kind as u8)
+        for i in 0..8: (*ctx).fiber_outcome.push(((*ctx).logical_failure_id >> (56 - 8 * i)) as u8)
+        if size > 0:
+            for byte in (*ctx).panic_payload.bytes(): (*ctx).fiber_outcome.push(byte)
+        with_fiber_panic_capture((*ctx).fiber_outcome.as_ptr(), (size + SESSION_FIBER_HEADER) as i32)
     session_os_exit(134)
 
 // A switched FFI stack has its own native unwind chain. Finish that
@@ -1372,7 +1398,7 @@ fn session_invoke_root(root_addr: u64) -> i32:
     let hook = wl_search_symbol("with_session_set_panic_hook")
     let cookie = wl_search_symbol("with_session_set_root_cookie")
     let trace = if session_guest_arg_count() != 0: wl_search_symbol("with_session_guest_trace") else: 0 as u64
-    let cb: extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit = session_runtime_panic_cb
+    let cb: unsafe extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit = session_runtime_panic_cb
     unsafe:
         let set_hook: extern "C" fn(i64) -> i64 = *(&hook as *const u64 as *const extern "C" fn(i64) -> i64)
         let set_cookie: extern "C" fn(u64) -> u64 = *(&cookie as *const u64 as *const extern "C" fn(u64) -> u64)
@@ -1403,6 +1429,7 @@ fn session_invoke_root(root_addr: u64) -> i32:
         if caught != 0 and not rejected and (*ctx).panic_payload.len() > 0:
             with_eprint((*ctx).panic_payload)
         (*ctx).panic_payload = ""
+        (*ctx).fiber_outcome = []
         return caught
 
 // Compiler-emitted loop checkpoint debug hook & async interrupt bridge (RUN-005, RUN-006, DBG-004, DBG-005)
@@ -1633,7 +1660,8 @@ fn session_orc_checkpoint_poll_cb():
         if session_interrupt_should_deliver(ctx):
             session_record_event(ctx_addr, TT_EV_INTERRUPT_DELIVER, g_orc_cell_poll_ticks)
             (*ctx).unwind_active = 1
-            (*ctx).logical_failure_id = (*ctx).logical_failure_id + 1
+            (*ctx).failure_sequence += 1
+            (*ctx).logical_failure_id = (*ctx).failure_sequence
             (*ctx).failure_kind = SESSION_FAIL_INTERRUPT
             if target_spec_resolved_name().starts_with("windows_"):
                 session_raise_native_windows(ctx, SESSION_FAIL_INTERRUPT)

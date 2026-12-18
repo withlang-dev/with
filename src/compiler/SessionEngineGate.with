@@ -468,6 +468,25 @@ fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
     if not complete.ok or g_orc_cell_trace != 7: return (done, f"closure owner drop: {complete.error_message}, trace={g_orc_cell_trace}")
     (done, "")
 
+// Deliver inside the innermost loop after all three defers are armed.
+// Each parent must propagate the same interruption once on its own stack.
+fn sess_gate_async_joins(mut eng: SessionEngine) -> (SessionEngine, str):
+    let code = "async fn interrupted_leaf() -> i64:\n    defer: unsafe { __with_cell_trace(2) }\n    var turn = 0\n    while turn < 100:\n        turn += 1\n    40\nasync fn interrupted_parent() -> i64:\n    defer: unsafe { __with_cell_trace(3) }\n    interrupted_leaf().await + 1\nasync fn interrupted_outer() -> i64:\n    defer: unsafe { __with_cell_trace(4) }\n    interrupted_parent().await + 1\ninterrupted_outer().await"
+    let prior = eng.exec_ctx.logical_failure_id
+    g_orc_cell_trace = 0
+    g_orc_cell_poll_ticks = 0
+    g_orc_cell_interrupt_at = 20
+    let (after, result) = session_engine_submit(eng, code, true)
+    g_orc_cell_interrupt_at = 0
+    eng = after
+    if result.ok or result.error_kind != SESS_ERR_INTERRUPTED or g_orc_cell_trace != 234 or eng.exec_ctx.logical_failure_id != prior + 1 or eng.exec_ctx.failure_kind != SESSION_FAIL_INTERRUPT or eng.exec_ctx.unwind_active != 0 or eng.exec_ctx.native_eh_depth != 0:
+        return (eng, f"interrupt: trace={g_orc_cell_trace}, ticks={g_orc_cell_poll_ticks}, kind={eng.exec_ctx.failure_kind}, id={eng.exec_ctx.logical_failure_id}, prior={prior}, {result.error_message}")
+    g_orc_cell_trace = 0
+    let (next, healthy) = session_engine_submit(eng, "interrupted_outer().await", true)
+    eng = next
+    if not healthy.ok or healthy.exec_result != "42" or g_orc_cell_trace != 234: return (eng, "post-interrupt drive: " ++ healthy.error_message)
+    (eng, "")
+
 // A request for a dispatch export is not evidence that the module
 // defines it. Fail during production, before lookup or execution.
 fn sess_gate_missing_entry(eng: &SessionEngine) -> str:
@@ -1036,6 +1055,13 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if rb9.1.ok or rb9.1.error_kind != SESS_ERR_PANIC or g_orc_cell_trace != 2:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-9 (-O{opt_level}) async scope cell unwind failed: trace={g_orc_cell_trace} err={rb9.1.error_message}")
+
+    let (joined, async_issue) = sess_gate_async_joins(eng)
+    eng = joined
+    if async_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-9 (-O{opt_level}) " ++ async_issue)
+    print(f"PASS GATE-B-9 (-O{opt_level}): three async cleanups, one interruption, next call returned 42")
 
     // ── OWN-006 / GATE-E-3: %reset clears bindings & reclaims JIT units ──────
     let r_reset = session_engine_submit(eng, "%reset", true)
