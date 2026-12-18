@@ -1,0 +1,14 @@
+//! expect-contract: matches 2 candidates for resource 'Object': with_user_free, obj_free
+//! expect-contract-not: with_free
+
+// Both declarations belong to this header, including the one beginning
+// with "with_". The translator's runtime allocator is a third, unrelated
+// function that happens to take an erased object pointer.
+use c_import("typedef struct obj obj;\nvoid with_user_free(obj *o);\nvoid obj_free(obj *o);\n")
+
+contract objs:
+    use convention gobject.v1
+    resource Object wraps *mut obj
+
+fn main:
+    print("ok")

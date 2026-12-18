@@ -4,6 +4,19 @@
 
 use rt.rt_core
 
+// The runtime declarations supplied by the translator's preamble. A C
+// prototype with one of these names redeclares the same flat symbol.
+// The migrator calls it through rt_core. A convention profile must not
+// attribute it to a header or grant it a resource-destruction contract.
+fn ci_preamble_runtime_extern(name: &str):
+    name == "with_clz" or name == "with_ctz" or name == "with_popcount" or
+    name == "with_bswap16" or name == "with_bswap32" or name == "with_bswap64" or
+    name == "with_clzl" or name == "with_clzll" or name == "with_ctzl" or
+    name == "with_ctzll" or name == "with_abs" or name == "with_alloc" or
+    name == "with_alloc_zeroed" or name == "with_realloc" or name == "with_free" or
+    name == "with_memcpy" or name == "with_memmove" or name == "with_memset" or
+    name == "with_memcmp"
+
 fn ci_escape_reserved(name: &str) -> str:
     if name == "print" or name == "eprint" or name == "write" or name == "ewrite": return name ++ "_"
     if name == "print_i32" or name == "print_i64" or name == "print_bool": return name ++ "_"

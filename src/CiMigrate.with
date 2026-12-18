@@ -8,6 +8,7 @@
 // goto elimination, etc.) remain in CImport.with and are called from here.
 
 use compiler.CNameEscape.ci_escape_reserved
+use compiler.CNameEscape.ci_preamble_runtime_extern
 use compiler.ClangDriver.migrate_parse_c_as_c_import
 use compiler.Runtime.with_self_exe
 use compiler.Runtime.runtime_temp_dir
@@ -868,20 +869,6 @@ fn ci_migrate_preamble_text():
         p = p ++ ci_migrate_render_overflow_helpers(ty, ty[0] == 'i')
     p
 
-// The with_* runtime functions migrated code calls by their flat names; the
-// shared defs import them from the runtime's interface (`use rt.rt_core`,
-// ci_migrate_insert_rt_use, D30 step 3). A C prototype for one of these
-// names is a redeclaration of the same flat-namespace symbol — the runtime's
-// spelling is the one every migrator-generated call matches.
-fn ci_migrate_preamble_declares_runtime_extern(name: &str):
-    name == "with_clz" or name == "with_ctz" or name == "with_popcount" or
-    name == "with_bswap16" or name == "with_bswap32" or name == "with_bswap64" or
-    name == "with_clzl" or name == "with_clzll" or name == "with_ctzl" or
-    name == "with_ctzll" or name == "with_abs" or name == "with_alloc" or
-    name == "with_alloc_zeroed" or name == "with_realloc" or name == "with_free" or
-    name == "with_memcpy" or name == "with_memmove" or name == "with_memset" or
-    name == "with_memcmp"
-
 fn ci_migrate_is_runtime_cabi_function(name: &str) -> bool:
     if ci_starts_with(name, "with_"):
         return true
@@ -896,7 +883,7 @@ fn ci_migrate_is_runtime_cabi_function(name: &str) -> bool:
 // remain unchanged.
 fn ci_migrate_c_function_name(name: &str) -> str:
     let safe_name = ci_escape_reserved(name)
-    if ci_translate_in_migrate_mode() and ci_migrate_is_runtime_cabi_function(name) and not ci_migrate_preamble_declares_runtime_extern(name):
+    if ci_translate_in_migrate_mode() and ci_migrate_is_runtime_cabi_function(name) and not ci_preamble_runtime_extern(name):
         return "__with_cabi_" ++ safe_name
     safe_name
 
@@ -4033,7 +4020,7 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
         // *mut c_void) leaves one flat extern name with two signatures and
         // every preamble-shaped call mismatched. Prototype-only redeclarations
         // skip; definitions still translate (and collide loudly).
-        if ci_migrate_preamble_declares_runtime_extern(name):
+        if ci_preamble_runtime_extern(name):
             return ""
         // D159 step 2: a function another unit defines as a method has no
         // C symbol an extern could bind; its callers reach it through the
