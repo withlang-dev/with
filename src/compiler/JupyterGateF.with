@@ -575,7 +575,7 @@ impl JupGateProcess:
         let hdr = jup_next_header("frontend", seq, "execute_request")
         shell.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", content, [], key)).len() == 0
 
-    mut fn collect(request: i64, status: &str, error_name: &str = "") -> (bool, str):
+    mut fn collect(request: i64, status: &str, error_name: &str = "", stdout_only: bool = false) -> (bool, str):
         let (ok, frames, _) = shell.recv_multipart(30000)
         if not ok: return (false, "shell timeout")
         let (valid, reply, _) = jupyter_decode_wire(frames, key)
@@ -592,6 +592,8 @@ impl JupGateProcess:
             if not good or event.header.session != session: return (false, "unexpected session")
             if jup_obj_get_str(event.parent_header, "msg_id").1 != mid: continue
             if event.header.msg_type == "stream":
+                if stdout_only and jup_obj_get_str(event.content, "name").1 != "stdout":
+                    return (false, "expected stdout stream")
                 output = output ++ jup_obj_get_str(event.content, "text").1
             if event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle":
                 return (true, output)
@@ -652,6 +654,13 @@ impl JupIsolation:
         if runtime_write_file(doc, cell) != 0: return "document creation"
         if not a.expect_output(cell, "11") or not b.expect_output("use std.fs\nvar iso_v: i64 = 22\nprint(iso_v)", "22"): return "conflicting bindings"
         if runtime_read_file(effect) != "tick": return "initial effect"
+        // GATE-C-5. A native stdio buffer can outlive an ordinary
+        // With print. Require the exact signed stream on this request.
+        let native = "use c_import(\"stdio.h\")\nlet written = unsafe { printf(\"C stream %d\\n\", iso_v as i32) }\nassert(written == 12)"
+        if not a.send_code(native): return "native printf send"
+        let (delivered, stream) = a.collect(a.seq, "ok", "", true)
+        if not delivered or stream != "C stream 11\n": return "native printf stream: " ++ stream
+        print("PASS GATE-C-5: C printf reached the signed IOPub stdout stream before idle")
         if not a.start_blocked(dir ++ "/loop", "var i: i64 = 0\n    while true:\n        i += 1"): return "loop did not start"
         let loop_request = a.seq
         if not b.expect_output("print(iso_v + 1)", "23"): return "peer stalled during loop"
