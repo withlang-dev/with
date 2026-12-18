@@ -930,8 +930,10 @@ fn session_engine_metrics(eng: &SessionEngine) -> OrcMetrics:
             if f.unit_id != unit.unit_id: continue
             report.versions.push(OrcFunctionVersion { unit_id: f.unit_id, name: f.name ++ "", version: f.version, active: f.active })
             let frames = session_rt_frame_count(f.dispatch_id, f.unit_id)
-            if frames == 0: continue
-            report.pins.push(OrcPinInfo { unit_id: f.unit_id, reason: "active frame " ++ f.name, count: frames })
+            let tasks = session_rt_frame_count(-f.dispatch_id, f.unit_id)
+            if frames == 0 and tasks == 0: continue
+            if frames > 0: report.pins.push(OrcPinInfo { unit_id: f.unit_id, reason: "active frame " ++ f.name, count: frames })
+            if tasks > 0: report.pins.push(OrcPinInfo { unit_id: f.unit_id, reason: "pending task " ++ f.name, count: tasks })
             if not charged:
                 report.pinned_units += 1
                 report.pinned_bytes += unit.mapped_bytes
@@ -1399,9 +1401,17 @@ fn session_reset_blocker(eng: &SessionEngine) -> str:
     if eng.state == SESSION_STATE_POISONED: return "PoisonedSession"
     for cb in &eng.pinned_callbacks:
         return f"unit {cb.unit_id} pinned by native callback #{cb.id} ({cb.description})"
+    var drain_tasks = false
+    if eng.state == SESSION_STATE_READY and g_session_debug_engine == 0:
+        for slot in &eng.slots:
+            if slot.active and slot.is_task and g_sess_slot_states[slot.slot_id] == SESS_SLOT_LIVE:
+                drain_tasks = true
+                break
     for f in &eng.functions:
-        if session_rt_frame_active(f.dispatch_id, f.unit_id):
+        if session_rt_frame_count(f.dispatch_id, f.unit_id) > 0:
             return f"unit {f.unit_id} pinned by active frame {f.name}"
+        if not drain_tasks and session_rt_frame_count(-f.dispatch_id, f.unit_id) > 0:
+            return f"unit {f.unit_id} pinned by pending task {f.name}"
     // A slot pin has a specific release in the destructor walk below.
     // The session cannot release another owner's pin on reset.
     for u in &eng.orc.units:
@@ -1434,6 +1444,12 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     while pending > 0:
         pending -= 1
         if eng.slots[pending].active: session_rt_release_slot(eng.slots[pending].slot_id)
+    // A task that escaped the destructor walk still owns executable code.
+    // Refuse further execution without releasing any of its dependencies.
+    for f in &eng.functions:
+        if session_rt_frame_active(f.dispatch_id, f.unit_id):
+            eng.state = SESSION_STATE_POISONED
+            return (eng, f"cannot reset: unit {f.unit_id} still pinned after dropping slots for {f.name}")
     // Locals can retain code even in a unit declaring no function.
     // Teardown has just dropped the last such owner.
     for pin in &eng.slot_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
@@ -2753,7 +2769,7 @@ fn sess_async_signature(pf: &ParsedTopFn, impl_sym: &str, fn_did: i32, result: &
     let params = if pf.param_names.len() == 0: "" else: ", " ++ pf.params_sig
     var args = ""
     for name in &pf.param_names: args ++= ", " ++ name
-    let token = f"{guard} {{ token: unsafe {{ __with_sess_unit_pin_enter({fn_did}) }} }}"
+    let token = f"{guard} {{ token: unsafe {{ __with_sess_unit_pin_enter(-{fn_did}) }} }}"
     f"type {guard} {{ token: i64 }}\nimpl Drop for {guard}:\n    move fn drop():\n        unsafe {{ __with_sess_unit_pin_exit(token) }}\n" ++
     f"fn {impl_sym}({pf.params_sig}) -> {pf.ret_type}:\n    {impl_sym}_body({token}{args})\n" ++
     f"async fn {impl_sym}_body(__with_guard: {guard}{params}) -> {result}"

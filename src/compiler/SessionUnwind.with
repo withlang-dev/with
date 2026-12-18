@@ -3616,15 +3616,18 @@ fn session_rt_dispatch_load_cb(dispatch_id: i64) -> u64:
 // A unit ID is monotonic within an engine, never an array index.
 // A frame retains the version it entered even after dispatch changes.
 fn session_rt_frame_active(dispatch_id: i64, uid: i64) -> bool:
-    session_rt_frame_count(dispatch_id, uid) > 0
+    session_rt_frame_count(dispatch_id, uid) > 0 or session_rt_frame_count(-dispatch_id, uid) > 0
 
 fn session_rt_frame_count(dispatch_id: i64, uid: i64) -> i32:
     for i in 0..g_sess_pin_extent:
         if g_sess_unit_active_pins[i] > 0 and g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid: return g_sess_unit_active_pins[i]
     0
 
-fn session_rt_unit_pin_enter_cb(dispatch_id: i64) -> i64:
-    if dispatch_id < 0 or dispatch_id >= SESS_MAX_DISPATCH: session_os_exit(134)
+// Dispatch ids start at one. A negative key is an owned Task guard.
+// It keeps the same version resident but can be drained by a slot drop.
+fn session_rt_unit_pin_enter_cb(key: i64) -> i64:
+    if key <= -SESS_MAX_DISPATCH or key >= SESS_MAX_DISPATCH: session_os_exit(134)
+    let dispatch_id = if key < 0: -key else: key
     if g_sess_dispatch_called[dispatch_id] == 0:
         g_sess_access_clock += 1
         g_sess_dispatch_called[dispatch_id] = g_sess_access_clock
@@ -3633,7 +3636,7 @@ fn session_rt_unit_pin_enter_cb(dispatch_id: i64) -> i64:
     for i in 0..g_sess_pin_extent:
         if g_sess_unit_active_pins[i] == 0:
             if free == g_sess_pin_extent: free = i
-        else if g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid:
+        else if g_sess_pin_dispatch[i] == key and g_sess_pin_unit[i] == uid:
             g_sess_unit_active_pins[i] += 1
             return i
     if free >= SESS_MAX_UNITS:
@@ -3641,7 +3644,7 @@ fn session_rt_unit_pin_enter_cb(dispatch_id: i64) -> i64:
         if g_active_session_ctx != 0: session_jit_raise_panic(g_active_session_ctx)
         session_os_exit(134)
     if free == g_sess_pin_extent: g_sess_pin_extent += 1
-    g_sess_pin_dispatch[free] = dispatch_id
+    g_sess_pin_dispatch[free] = key
     g_sess_pin_unit[free] = uid
     g_sess_unit_active_pins[free] = 1
     free

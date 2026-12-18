@@ -391,6 +391,12 @@ fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
         let expected = if source.ends_with("pending()"): idle + 1 else: idle
         if not result.ok or live != expected:
             return (eng, f"pending task after {source}: live={live}, expected={expected} {result.error_message}")
+        let report = session_engine_metrics(eng)
+        var tasks = 0
+        for pin in &report.pins:
+            if pin.reason == "pending task pending": tasks += pin.count
+            if pin.reason == "active frame pending": return (eng, "a queued task was counted as an executing frame")
+        if tasks != expected - idle: return (eng, f"pending task pin count after {source}: {tasks}")
     print("PASS OWN-006: replacement, retype and reset joined each outstanding task")
     let global = "type Token { id: i32 }\nimpl Drop for Token:\n    move fn drop(): {}\nvar reserved: List[Token] = List.new()\n"
     if runtime_write_file(eng.work_dir ++ "/storage.with", global) != 0: return (eng, "cannot write session module")
@@ -468,8 +474,6 @@ fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
     if not complete.ok or g_orc_cell_trace != 7: return (done, f"closure owner drop: {complete.error_message}, trace={g_orc_cell_trace}")
     (done, "")
 
-// Deliver inside the innermost loop after all three defers are armed.
-// Each parent must propagate the same interruption once on its own stack.
 fn sess_gate_async_dispatch(mut eng: SessionEngine) -> (SessionEngine, str):
     for cell in [
         "async fn versioned_task(n: i64) -> i64:\n    n + 1",
@@ -493,6 +497,8 @@ fn sess_gate_async_dispatch(mut eng: SessionEngine) -> (SessionEngine, str):
             return (eng, "finished task kept an active pin")
     (eng, "")
 
+// Deliver inside the innermost loop after all three defers are armed.
+// Each parent must propagate the same interruption once on its own stack.
 fn sess_gate_async_joins(mut eng: SessionEngine) -> (SessionEngine, str):
     let code = "async fn interrupted_leaf() -> i64:\n    defer: unsafe { __with_cell_trace(2) }\n    var turn = 0\n    while turn < 100:\n        turn += 1\n    40\nasync fn interrupted_parent() -> i64:\n    defer: unsafe { __with_cell_trace(3) }\n    interrupted_leaf().await + 1\nasync fn interrupted_outer() -> i64:\n    defer: unsafe { __with_cell_trace(4) }\n    interrupted_parent().await + 1\ninterrupted_outer().await"
     let prior = eng.exec_ctx.logical_failure_id
