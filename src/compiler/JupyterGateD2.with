@@ -1288,6 +1288,35 @@ fn jup_d2_sibling_calls(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
         let trace = runtime_read_file(log)
         assert(resumed and trace == "488" and k.dbg.branch_result == "24", f"{expression}: {why}, result={k.dbg.branch_result}, writes={trace}")
     print("PASS DBG-007: second call restored the first operand without repeating its write in a cell or a compiled caller")
+    jup_d2_conditional_calls(k, cli, log)
+
+fn jup_d2_conditional_calls(mut k: JupyterKernel, mut cli: JZmtpConn, log: &str):
+    let quoted = jup_json_quote(log)
+    let defs = "fn positive(n: i64) -> bool:\n    fs.write_file(" ++ quoted ++ ", fs.read_file(" ++ quoted ++ ").unwrap() ++ f\"{n}\").unwrap()\n    n > 0\nfn both_true() -> bool:\n    positive(4) and positive(8)"
+    let _defs = jup_d2_history_request(k, cli, defs, 294)
+    // An intervening file read has no saved operand. Matching the active
+    // frame to the earlier call would repeat both the read and a write.
+    let read = "fs.read_file(" ++ quoted ++ ").unwrap().len() as i64"
+    let partial = "add_six(4) + ((" ++ read ++ ") + add_six(8))"
+    for (idx, expression) in [partial, "positive(4) and positive(8)", "both_true()"].enumerate():
+        assert(runtime_write_file(log, "") == 0)
+        let first = k.dbg.next_event_id
+        let _end = jup_d2_history_request(k, cli, expression, 295 + idx as i32)
+        let stops = List[i64].new()
+        let depth = if idx == 2: 2 else: 1
+        for event in &k.dbg.events:
+            if event.event_id >= first and event.call_depth == depth and event.line == 2: stops.push(event.event_id)
+        assert(stops.len() == 2 and runtime_read_file(log) == "48")
+        let (found, issue) = jupyter_dbg_select_event(k.dbg, stops[1])
+        assert(found, issue)
+        let before = k.dbg.next_event_id
+        let (resumed, branch, why) = jupyter_dbg_resume_here(k.dbg, k.engine)
+        let trace = runtime_read_file(log)
+        if idx == 0:
+            assert(not resumed and branch == 0 and why.contains("BoundaryError") and trace == "48" and k.dbg.next_event_id == before, f"partial expression: {why}, writes={trace}")
+        else:
+            assert(resumed and trace == "488" and k.dbg.branch_result == "true", f"{expression}: {why}, result={k.dbg.branch_result}, writes={trace}")
+    print("PASS DBG-007: short-circuit return restored, incomplete operand image rejected before effects")
 
 fn jup_d2_expired_worker(port: i32, key: &str, subscriber: JZmtpConn, target: i64) -> i32:
     var events = subscriber

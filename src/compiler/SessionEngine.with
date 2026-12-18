@@ -2281,17 +2281,17 @@ type SessionResumeCall {
 }
 
 // Retain the source order of eager operands. A completed scalar call
-// contributes a saved value. Unknown preceding expressions, conditional
-// evaluation and effectful assignment receivers require their own image.
-fn sess_operand_sites(pool: &AstPool, node: NodeId, mut sites: List[NodeId]) -> bool:
+// contributes a saved value. Only the final operand may short circuit.
+// Otherwise a skipped call and a later call could have the same ordinal.
+fn sess_operand_sites(pool: &AstPool, node: NodeId, mut sites: List[NodeId], last: bool) -> bool:
     if node == 0: return false
     let k = pool.kind(node)
-    if k == NodeKind.NK_GROUPED: return sess_operand_sites(pool, pool.get_data0(node) as NodeId, sites)
+    if k == NodeKind.NK_GROUPED: return sess_operand_sites(pool, pool.get_data0(node) as NodeId, sites, last)
     if k == NodeKind.NK_BINARY:
-        if not sess_operand_sites(pool, pool.get_data1(node) as NodeId, sites): return false
+        if not sess_operand_sites(pool, pool.get_data1(node) as NodeId, sites, false): return false
         let op = pool.get_data0(node)
-        if op == BinaryOp.OP_AND or op == BinaryOp.OP_OR: return false
-        return sess_operand_sites(pool, pool.get_data2(node) as NodeId, sites)
+        if not last and (op == BinaryOp.OP_AND or op == BinaryOp.OP_OR): return false
+        return sess_operand_sites(pool, pool.get_data2(node) as NodeId, sites, last)
     if k == NodeKind.NK_INT_LIT or k == NodeKind.NK_BOOL_LIT: return true
     if k != NodeKind.NK_CALL or pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return false
     sites.push(node)
@@ -2304,7 +2304,9 @@ fn sess_resume_call(pool: &AstPool, src: &str, root: NodeId) -> List[SessionResu
         if pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return []
         node = pool.get_data1(node) as NodeId
     var sites = List[NodeId].new()
-    sess_operand_sites(pool, node, sites)
+    // A prefix cannot establish the return position. In particular, a
+    // second invocation may have the very same dispatch as the first.
+    if not sess_operand_sites(pool, node, sites, true): return []
     let calls = List[SessionResumeCall].new()
     let base = pool.get_start(root)
     for site in &sites:
