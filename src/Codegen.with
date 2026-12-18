@@ -2004,13 +2004,16 @@ impl Codegen:
     // Non-empty when a would-be-internal planned fn is instead promoted
     // external under a collision-proof name; identical in every unit so
     // cross-unit calls resolve at link time (#681, the __wcu$ scheme).
-    fn unit_promoted_name(sym: i32, effective_name: &str) -> str:
+    mut fn unit_promoted_name(sym: i32, effective_name: &str) -> str:
         if unit_total <= 1:
             return ""
         let ridx = unit_rename_index.get(sym)
         if not ridx.is_some():
             return ""
-        f"__wcu${ridx.unwrap()}$" ++ effective_name
+        // Plan indices and generated names (e.g. Debug formatters) can
+        // coincide in two independently planned bundles in the same link.
+        let promoted = f"__wcu${ridx.unwrap()}$" ++ effective_name
+        if module_object_mode != 0: bundle_unit_private_name(promoted) else: promoted
 
     // ── Helper: is method symbol ──────────────────────────────────────
 

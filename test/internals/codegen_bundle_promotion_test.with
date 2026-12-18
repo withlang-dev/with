@@ -1,0 +1,33 @@
+//! expect-stdout: ok
+
+// Two independent plans can put the same synthetic formatter at the
+// same index. Both must remain callable when the bundles are linked.
+use std.fs
+use std.process
+use std.os.current_dir
+
+fn expect_success(args: &List[str], stem: &str):
+    let result = run_to_files(args, stem ++ ".out", stem ++ ".err", 120000)
+    assert(result.code == 0, read_file(stem ++ ".err").unwrap())
+
+fn main:
+    let root = current_dir() ++ f"/out/test-native/bundle-formatter-{pid()}"
+    mkdir_p(root).unwrap()
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(set_env("WITH_CODEGEN_UNITS", "4") == 0)
+    for name in ["left", "right"]:
+        let stem = root ++ "/" ++ name
+        let source = "pub fn show_" ++ name ++ "(value: i32) -> str:\n    f\"{value:?}\"\n"
+        write_file(stem ++ ".with", source).unwrap()
+        expect_success([compiler, "build", stem ++ ".with", "--emit-obj", "-O1",
+                        "--bundle-corpus", "tree:" ++ name ++ "=" ++ root ++ ":" ++ name ++ ".with",
+                        "--emit-bundle-interface", stem ++ ".wi",
+                        "--emit-bundle-manifest", stem ++ ".manifest", "-o", stem ++ ".o"], stem)
+    let main_file = root ++ "/main.with"
+    write_file(main_file, "use left\nuse right\nfn main:\n    print(show_left(42) ++ show_right(-7))\n").unwrap()
+    let program = root ++ "/show"
+    expect_success([compiler, "build", main_file, "-O1", "--link-bundle", root ++ "/left",
+                    "--link-bundle", root ++ "/right", "-o", program], program)
+    expect_success([program], root ++ "/run")
+    assert(read_file(root ++ "/run.out").unwrap().trim() == "42-7")
+    print("ok")
