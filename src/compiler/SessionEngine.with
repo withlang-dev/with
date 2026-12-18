@@ -1340,7 +1340,7 @@ fn session_recorded_dispatch(eng: &SessionEngine, submission: i64, unit: i64, mu
             for f in &eng.functions:
                 if f.fn_id != id or f.unit_id != pin.unit: continue
                 if f.stale: return "BoundaryError: changed type dependency for " ++ f.name
-                if f.dispatch_id < 0 or f.dispatch_id >= SESS_MAX_DISPATCH or (not f.is_async and f.impl_addr == 0):
+                if f.dispatch_id < 0 or f.dispatch_id >= SESS_MAX_DISPATCH or f.impl_addr == 0:
                     return "ExpiredCheckpoint: missing dispatch for " ++ f.name
                 selected.push(id)
                 resolved = true
@@ -1802,8 +1802,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // inferred returns, including helpers which close over a frame slot.
     for (i, checked) in helper_uses.enumerate():
         parsed.fns[i].abi_sig = checked.abi ++ ""
-        if not parsed.fns[i].is_async:
-            parsed.fns[i].ret_type = checked.return_type ++ ""
+        parsed.fns[i].ret_type = checked.return_type ++ ""
     let cand_fn_dispatch_ids = List[i64].new()
     let cand_fn_impl_syms = List[str].new()
     let cand_fn_old_idx = List[i64].new()
@@ -1842,7 +1841,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         next_fid = next_fid + 1
         // Direct declarations keep their own export. Only dispatch trampolines
         // introduce a separate versioned implementation for admission.
-        cand_fn_impl_syms.push(if pf.ret_type.len() == 0 or pf.is_async: pf.name ++ "" else: f"__with_sess_fn_impl_{pf.name}_v{ver}")
+        cand_fn_impl_syms.push(f"__with_sess_fn_impl_{pf.name}_v{ver}")
 
     for (i, helper) in parsed.fns.enumerate():
         let dispatch = List[i64].new()
@@ -1960,10 +1959,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         for pf in &parsed.fns:
             if pf.name == f.name: being_replaced = true
         if not being_replaced:
-            if f.ret_type.len() == 0 or f.is_async:
-                unit_src = unit_src ++ f.raw_text ++ "\n"
-            else:
-                unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
+            unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
 
     var places = SessionPlaces { offsets: [], takes: [] }
     let plans = List[List[SessionResumePoint]].new()
@@ -1971,32 +1967,21 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     for pf in &parsed.fns:
         let did = cand_fn_dispatch_ids[fidx]
         let impl_sym = cand_fn_impl_syms[fidx]
-        if pf.ret_type.len() == 0 or pf.is_async:
-            unit_src = unit_src ++ pf.raw_text ++ "\n"
-            plans.push([])
-        else:
-            unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
-            let captured = List[SessionSlot].new()
-            for dep in &helper_uses[fidx].captures:
-                for s in &fn_slots:
-                    if s.slot_id == dep.slot_id:
-                        captured.push(s)
-                        break
-            var plan = sess_resume_points(pf, helper_uses[fidx].locals)
-            sess_resume_calls(eng, parsed, helper_uses[fidx], plan)
-            unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, captured, did as i32, plan, helper_uses[fidx].locals, unit_src.len32(), places)
-            plans.push(plan)
+        unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
+        let captured = List[SessionSlot].new()
+        for dep in &helper_uses[fidx].captures:
+            for s in &fn_slots:
+                if s.slot_id == dep.slot_id:
+                    captured.push(s)
+                    break
+        var plan = sess_resume_points(pf, helper_uses[fidx].locals)
+        sess_resume_calls(eng, parsed, helper_uses[fidx], plan)
+        unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, captured, did as i32, plan, helper_uses[fidx].locals, unit_src.len32(), places, helper_uses[fidx].async_result)
+        plans.push(plan)
         fidx = fidx + 1
 
     // Emit cell entry `fn main()` containing ONLY this submission's statements (no replay!)
-    var need_async_main = parsed.has_top_await
-    if not need_async_main:
-        for st_chk in &parsed.stmts:
-            for pf in &parsed.fns:
-                if pf.is_async and st_chk.contains(pf.name ++ "("): need_async_main = true
-            for ef in &eng.functions:
-                if ef.active and ef.is_async and st_chk.contains(ef.name ++ "("): need_async_main = true
-    if need_async_main:
+    if parsed.has_top_await:
         unit_src = unit_src ++ "async fn main():\n"
     else:
         unit_src = unit_src ++ "fn main():\n"
@@ -2004,9 +1989,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // BEFORE running any top-level statements (keeps impls live at -O1/-O2 on all OSes!)
     var bfi: isize = 0
     for pf in &parsed.fns:
-        if pf.ret_type.len() == 0 or pf.is_async:
-            bfi = bfi + 1
-            continue
         let did = cand_fn_dispatch_ids[bfi]
         let impl_sym = cand_fn_impl_syms[bfi]
         let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
@@ -2762,10 +2744,24 @@ fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut res
         if found: tail = sess_resume_append(tail, statement, parsed.stmt_lines[index])
     tail
 
-fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32, resume_points: &List[SessionResumePoint], locals: &List[SessionLocalFact], offset: i32, mut sites: SessionPlaces) -> str:
+// The dispatch ABI is the callable's settled type, including Task[T].
+// Select a version when the task is created. Its owning argument keeps
+// the chosen unit alive from enqueue through completion or cancellation,
+// including cancellation before the first statement. No extra fiber.
+fn sess_async_signature(pf: &ParsedTopFn, impl_sym: &str, fn_did: i32, result: &str) -> str:
+    let guard = f"__WithSessionTaskPin{fn_did}"
+    let params = if pf.param_names.len() == 0: "" else: ", " ++ pf.params_sig
+    var args = ""
+    for name in &pf.param_names: args ++= ", " ++ name
+    let token = f"{guard} {{ token: unsafe {{ __with_sess_unit_pin_enter({fn_did}) }} }}"
+    f"type {guard} {{ token: i64 }}\nimpl Drop for {guard}:\n    move fn drop():\n        unsafe {{ __with_sess_unit_pin_exit(token) }}\n" ++
+    f"fn {impl_sym}({pf.params_sig}) -> {pf.ret_type}:\n    {impl_sym}_body({token}{args})\n" ++
+    f"async fn {impl_sym}_body(__with_guard: {guard}{params}) -> {result}"
+
+fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32, resume_points: &List[SessionResumePoint], locals: &List[SessionLocalFact], offset: i32, mut sites: SessionPlaces, async_result: &str) -> str:
     let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
     let body_lines = pf.body_source.split("\n")
-    let signature = f"fn {impl_sym}({pf.params_sig}) -> {rt}"
+    let signature = if pf.is_async: sess_async_signature(pf, impl_sym, fn_did, async_result) else: f"fn {impl_sym}({pf.params_sig}) -> {rt}"
     let base = offset + signature.len32()
     // Track scalar/bool parameters and local bindings for DBG-006/DBG-007 inspection
     let dbg_loc_names = List[str].new()
@@ -3751,11 +3747,7 @@ fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpe
         for pf in &parsed.fns:
             if pf.name == f.name: replaced = true
         if replaced: continue
-        if f.is_async: async_body = true
-        if f.ret_type.len() == 0 or f.is_async:
-            probe = probe ++ f.raw_text ++ "\n"
-        else:
-            probe = probe ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
+        probe = probe ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
     if helpers: return (probe, async_body)
     for f in &parsed.fns:
         if f.is_async: async_body = true
@@ -3766,6 +3758,7 @@ fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpe
     (probe, async_body)
 
 type SessionHelperUses {
+    async_result: str,
     locals: List[SessionLocalFact],
     value_count: isize,
     values: List[i64],
@@ -3858,7 +3851,8 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
             if sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(old.name))):
                 names.push(old.name ++ "")
         let local_facts = sess_local_facts(sema, helper, starts[index])
-        result.push(SessionHelperUses { locals: local_facts, type_deps: deps.uses, abi, return_type, captures: caps, dispatch_ids: [], names, value_count, values: [] })
+        let async_result = if helper.is_async: sema.type_name(sema.unwrap_task_type(sema.sig_return_type(body) as TypeId) as i32) else: ""
+        result.push(SessionHelperUses { async_result, locals: local_facts, type_deps: deps.uses, abi, return_type, captures: caps, dispatch_ids: [], names, value_count, values: [] })
     ""
 
 type FrameLocal {

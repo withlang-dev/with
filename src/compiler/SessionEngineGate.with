@@ -470,6 +470,29 @@ fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
 
 // Deliver inside the innermost loop after all three defers are armed.
 // Each parent must propagate the same interruption once on its own stack.
+fn sess_gate_async_dispatch(mut eng: SessionEngine) -> (SessionEngine, str):
+    for cell in [
+        "async fn versioned_task(n: i64) -> i64:\n    n + 1",
+        "let saved_async = versioned_task",
+        "fn start_version(n: i64) -> Task[i64]: versioned_task(n)",
+        "saved_async(41).await",
+        "start_version(41).await",
+        "let already_started = saved_async(41)",
+        "async fn versioned_task(n: i64) -> i64:\n    n + 2",
+        "already_started.await",
+        "saved_async(40).await",
+        "start_version(40).await",
+        "versioned_task(40).await",
+    ]:
+        let (next, result) = session_engine_submit(eng, cell, true)
+        eng = next
+        if not result.ok or (cell.ends_with(".await") and result.exec_result != "42"):
+            return (eng, f"at {cell}: {result.error_message} got {result.exec_result}")
+    for f in &eng.functions:
+        if f.name == "versioned_task" and session_rt_frame_active(f.dispatch_id, f.unit_id):
+            return (eng, "finished task kept an active pin")
+    (eng, "")
+
 fn sess_gate_async_joins(mut eng: SessionEngine) -> (SessionEngine, str):
     let code = "async fn interrupted_leaf() -> i64:\n    defer: unsafe { __with_cell_trace(2) }\n    var turn = 0\n    while turn < 100:\n        turn += 1\n    40\nasync fn interrupted_parent() -> i64:\n    defer: unsafe { __with_cell_trace(3) }\n    interrupted_leaf().await + 1\nasync fn interrupted_outer() -> i64:\n    defer: unsafe { __with_cell_trace(4) }\n    interrupted_parent().await + 1\ninterrupted_outer().await"
     let prior = eng.exec_ctx.logical_failure_id
@@ -1080,6 +1103,12 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         session_engine_dispose(eng)
         return (false, f"GATE-B-9 (-O{opt_level}) " ++ async_issue)
     print(f"PASS GATE-B-9 (-O{opt_level}): three async cleanups, one interruption, next call returned 42")
+    let (replaced_task, task_issue) = sess_gate_async_dispatch(eng)
+    eng = replaced_task
+    if task_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-6 (-O{opt_level}) async dispatch " ++ task_issue)
+    print(f"PASS GATE-B-6 (-O{opt_level}): old task finished its version, saved handle and earlier caller used the replacement")
 
     // ── OWN-006 / GATE-E-3: %reset clears bindings & reclaims JIT units ──────
     let r_reset = session_engine_submit(eng, "%reset", true)
