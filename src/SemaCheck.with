@@ -20781,7 +20781,10 @@ impl Sema:
         // §16.4: a union's last-written field is not known on all paths after a
         // branch — conservatively mark tracked unions unknown.
         union_clear_last_written()
-        if result_type != 0 and result_type != ty_void:
+        // A missing else contributes Unit on the false edge. Keep that
+        // checked join even when the only explicit arm returns Never.
+        // Otherwise MIR falls back to the type of the then arm alone.
+        if result_type != 0:
             typed_expr_types.insert(node, result_type as i32)
         result_type as i32
 

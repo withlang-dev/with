@@ -1,0 +1,10 @@
+//! expect-stdout: ok
+
+fn guard(stop: bool) -> i64:
+    let _unit = if stop:
+        panic("stop")
+    42
+
+fn main:
+    assert(guard(false) == 42)
+    print("ok")
