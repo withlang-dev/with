@@ -1,0 +1,17 @@
+use c_import("raylib.h")
+use std.io
+use std.fs
+use std.process
+assert(fs.read_file("/proc/thread-self/status").unwrap().contains(f"\nPid:\t{process.pid()}\n"))
+InitWindow(120, 80, "With notebook")
+assert(IsWindowReady())
+let command = io.read_line().unwrap()
+assert(command == "draw")
+assert(fs.read_file("/proc/thread-self/status").unwrap().contains(f"\nPid:\t{process.pid()}\n"))
+BeginDrawing()
+ClearBackground(Color { r: 19, g: 24, b: 30, a: 255 })
+EndDrawing()
+let width = GetScreenWidth()
+let height = GetScreenHeight()
+CloseWindow()
+print(f"main thread drew {width}x{height}")

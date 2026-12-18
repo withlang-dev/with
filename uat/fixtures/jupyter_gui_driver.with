@@ -1,0 +1,53 @@
+use channels.*
+use contracts.zeromq
+use std.fs
+use std.json
+use std.thread
+
+fn main:
+    let p = ports()
+    let cfg = f"{{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":{p[0]},\"iopub_port\":{p[1]},\"stdin_port\":{p[2]},\"control_port\":{p[3]},\"hb_port\":{p[4]},\"signature_scheme\":\"hmac-sha256\",\"key\":\"{key}\"}}"
+    fs.write_file("channels.json", cfg).unwrap()
+    fs.chmod("channels.json", 0o600).unwrap()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let input = connect(ctx, dealer, p[2], route)
+    let output = connect(ctx, subscriber, p[1])
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    send(shell, "ready", "kernel_info_request", "{}")
+    let ready = expect(shell, "kernel_info_reply", "ready")
+    let cell = fs.read_file("drawing.with").unwrap()
+    send(shell, "gui", "execute_request", "{\"code\":" ++ json_quote(cell) ++ ",\"allow_stdin\":true}")
+    let prompt = expect(input, "input_request", "gui")
+    ping(hb)
+    send(control, "during", "kernel_info_request", "{}")
+    let info = expect(control, "kernel_info_reply", "during")
+    assert(field(info.header, "session") == field(ready.header, "session"))
+    send(input, "draw", "input_reply", "{\"value\":\"draw\"}", prompt.header)
+    let reply = expect(shell, "execute_reply", "gui")
+    assert(field(reply.body, "status") == "ok", reply.body)
+    var busy = false
+    var idle = false
+    var text = ""
+    for _ in 0..64:
+        let topic = read_frame(output)
+        assert(topic.starts_with("kernel."), topic)
+        let msg = receive(output)
+        if msg.parent != "gui": continue
+        if msg.kind == "status":
+            let state = field(msg.body, "execution_state")
+            if state == "busy": busy = true
+            if state == "idle":
+                idle = true
+                break
+        if msg.kind == "stream" and field(msg.body, "name") == "stdout":
+            assert(busy)
+            text ++= field(msg.body, "text")
+    send(control, "shutdown", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "shutdown").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    assert(busy and idle and text.contains("main thread drew 120x80\n"), text)
+    print("Verified Control and heartbeat while a main-thread raylib window was open")

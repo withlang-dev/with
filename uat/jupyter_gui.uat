@@ -1,0 +1,21 @@
+# GATE-C-5. Linux exposes the executing task ID in /proc/thread-self.
+scenario: Control and heartbeat respond while a raylib window is open on the kernel main thread
+requires: network
+platforms: linux-x86_64
+
+new directory
+env WITH_GET_CMAKE_RAYLIB=PLATFORM=Memory;OPENGL_VERSION=Software;USE_EXTERNAL_GLFW=OFF
+run: with init .
+run: with get c.zeromq
+expect stderr contains: facade zeromq:
+run: with get c.raylib
+expect stderr contains: facade raylib:
+run: with kernel install --prefix ./kprefix
+run: with kernel install --check --prefix ./kprefix
+expect stdout contains: valid With kernelspec
+write src/channels.with from jupyter_libzmq_channels.with
+write src/main.with from jupyter_gui_driver.with
+write drawing.with from jupyter_gui_drawing.with
+run: with run
+expect exit: 0
+expect stdout contains: Verified Control and heartbeat while a main-thread raylib window was open
