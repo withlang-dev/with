@@ -2633,8 +2633,20 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_hashmap_len", f_hm_len as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_i64", f_dbg_loc as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_str", f_dbg_locs as u64)
-    let rt_syms = [
+    // These names can also be emitted implicitly by the compiler. No
+    // library selected for a source declaration may replace them.
+    let required = [
         "memcpy", "memmove", "memset", "memcmp", "bzero",
+        "_setjmp", "_longjmp", "__isPlatformVersionAtLeast", "_availability_version_check",
+        "_simd_cos_d2", "_simd_cos_f4",
+        "with_str_concat", "with_str_clone", "with_vec_grow", "with_panic_bounds",
+    ]
+    for s in &required:
+        if session.approved_names.contains(s): continue
+        let addr = wl_search_symbol(s)
+        if addr != 0: session = orc_session_register_approved_symbol(session, s, addr)
+    session.required_bindings = session.approved_names.len()
+    let rt_syms = [
         "malloc", "calloc", "realloc", "free", "malloc_size", "memchr",
         "getcwd", "getenv", "environ", "localeconv", "atoi", "strtol",
         "strcmp", "strlen", "strchr", "strdup", "strndup", "strerror",
@@ -2643,11 +2655,9 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
         "opendir", "closedir", "dirfd", "readdir", "rewinddir", "telldir",
         "cabs", "cabsf", "carg", "cargf", "cexp", "cexpf", "clog", "clogf",
         "cpow", "cpowf", "csqrt", "csqrtf", "cbrt", "hypot", "jn",
-        "_simd_cos_d2", "_simd_cos_f4", "_setjmp", "_longjmp",
-        "__isPlatformVersionAtLeast", "_availability_version_check", "strtod", "tanh",
+        "strtod", "tanh",
         "write", "open", "dup2", "isatty", "getpid", "getpgrp", "vsnprintf",
         "grantpt", "posix_openpt", "ptsname", "unlockpt",
-        "with_str_concat", "with_str_clone", "with_vec_grow", "with_panic_bounds",
     ]
     for s in &rt_syms:
         if session.approved_names.contains(s): continue

@@ -75,6 +75,7 @@ type OrcCandidate {
     dylib_name: str,
     unit_indices: List[i64],
     native_imports: List[str],
+    deferred_imports: List[str],
     small_code_model: bool,
     reserved_bytes: i64,
     committed: bool,
@@ -171,6 +172,7 @@ type OrcSession {
     native_libraries: List[OrcNativeLibrary],
     approved_names: List[str],
     approved_addrs: List[u64],
+    required_bindings: isize,
 }
 
 // ── Pure platform & accounting helpers (tested across all targets on every host) ──
@@ -439,6 +441,7 @@ fn orc_session_empty(opt_level: i32, jit_bytes_limit: i64) -> OrcSession:
         native_libraries: [],
         approved_names: [],
         approved_addrs: [],
+        required_bindings: 0,
     }
 
 fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str):
@@ -474,6 +477,30 @@ fn orc_check_jit_space(mut session: OrcSession, requested: i64) -> str:
     f"ResourceLimit(jit-bytes): current={session.jit_bytes_resident}, requested={requested}, bound={session.jit_bytes_limit}"
 
 fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSession, OrcCandidate, str):
+    orc_candidate_begin_with_imports(session, estimated_bytes, [])
+
+// With runtime calls and the target's lowering helpers always have their
+// exact ABI binding. A foreign declaration naming a platform function may
+// instead select its explicitly linked provider for this candidate only.
+fn orc_can_defer(session: &OrcSession, name: &str) -> bool:
+    for i in session.required_bindings..session.approved_names.len():
+        if session.approved_names[i] == name: return true
+    false
+
+fn orc_define_initial_bindings(session: &OrcSession, jd: i64, deferred: &List[str]) -> str:
+    if deferred.len() == 0:
+        return orc_define_absolute_symbols(session.lljit, jd, session.approved_names, session.approved_addrs)
+    let names = List[str].new()
+    let addresses = List[u64].new()
+    for (i, name) in session.approved_names.enumerate():
+        if deferred.contains(name):
+            if i < session.required_bindings: return "reserved native binding " ++ name
+            continue
+        names.push(name ++ "")
+        addresses.push(session.approved_addrs[i])
+    orc_define_absolute_symbols(session.lljit, jd, names, addresses)
+
+fn orc_candidate_begin_with_imports(mut session: OrcSession, estimated_bytes: i64, deferred: List[str]) -> (OrcSession, OrcCandidate, str):
     session.jit_bytes_denied = 0
     let reserved = orc_page_round(estimated_bytes)
     let sub_id = session.next_submission_id
@@ -484,6 +511,7 @@ fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSes
         dylib_name: f"with.session.sub_{sub_id}",
         unit_indices: [],
         native_imports: [],
+        deferred_imports: deferred,
         small_code_model: false,
         reserved_bytes: reserved,
         committed: false,
@@ -496,7 +524,7 @@ fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSes
     let jd = if session.idle_dylibs.len() > 0: session.idle_dylibs.pop().unwrap() else: wl_orc_es_create_bare_dylib(session.es, cand.dylib_name)
     if jd == 0:
         return (session, cand, "ORC: failed to create bare JITDylib " ++ cand.dylib_name)
-    let def_err = orc_define_absolute_symbols(session.lljit, jd, session.approved_names, session.approved_addrs)
+    let def_err = orc_define_initial_bindings(session, jd, cand.deferred_imports)
     if def_err.len() > 0:
         wl_orc_dylib_clear(jd)
         return (session, cand, "ORC: failed to define approved symbols: " ++ def_err)
@@ -901,7 +929,8 @@ fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, pa
     for symbol in imports:
         if symbol.len() == 0 or symbol.len() >= 4096 or symbol.contains("\0"):
             return (session, artifact ++ ": invalid import name")
-        if session.approved_names.contains(symbol) or names.contains(symbol): continue
+        if names.contains(symbol): continue
+        if session.approved_names.contains(symbol) and not cand.deferred_imports.contains(symbol): continue
         if symbol.starts_with("__with_mod_") or symbol.starts_with("__with_sess_"):
             return (session, artifact ++ ": reserved native import " ++ symbol)
         var provider = ""
@@ -921,10 +950,17 @@ fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, pa
             identity = lib.digest ++ ""
         if address == 0:
             if definitions.contains(symbol): continue
-            return (session, artifact ++ " -> " ++ symbol ++ ": missing in " ++ paths.join(", "))
+            if cand.deferred_imports.contains(symbol):
+                for i in session.required_bindings..session.approved_names.len():
+                    if session.approved_names[i] == symbol:
+                        address = session.approved_addrs[i]
+                        break
+            if address == 0:
+                return (session, artifact ++ " -> " ++ symbol ++ ": missing in " ++ paths.join(", "))
         names.push(symbol ++ "")
         addresses.push(address)
-        cand.native_imports.push(f"{symbol} -> {provider} (sha256={identity})")
+        if provider.len() > 0:
+            cand.native_imports.push(f"{symbol} -> {provider} (sha256={identity})")
     if names.len() == 0: return (session, "")
     let error = orc_define_absolute_symbols(session.lljit, jd, names, addresses)
     (session, error)
