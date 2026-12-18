@@ -1,0 +1,17 @@
+# Additional five-channel coverage recorded on Linux x86-64. The existing
+# jupyter_libzmq scenario also covers macOS. See the D49 pass ledger.
+scenario: A real libzmq client answers input and checks Control and heartbeat during execution, then reconnects to the same kernel
+requires: network
+platforms: linux-x86_64
+
+new directory
+run: with init .
+run: with get c.zeromq
+expect stderr contains: facade zeromq:
+run: with kernel install --prefix ./kprefix
+run: with kernel install --check --prefix ./kprefix
+expect stdout contains: valid With kernelspec
+write src/main.with from jupyter_libzmq_channels.with
+run: with run
+expect exit: 0
+expect stdout contains: Verified signed replies, live input, output, control, heartbeat and reconnect through libzmq
