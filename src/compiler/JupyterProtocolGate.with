@@ -5,6 +5,7 @@
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterKernel.*
+use compiler.EmbeddedJupyterData.embedded_jupyter_help_data
 use compiler.JupyterSemantic.*
 use compiler.Runtime.runtime_read_file
 use compiler.SessionUnwind.*
@@ -17,7 +18,7 @@ use rt.rt_core
 fn jup_gate_help_links(info: &JupJsonObj) -> bool:
     for entry in &info.entries:
         if entry.key != "help_links": continue
-        if entry.kind != 6 or entry.raw != JUPYTER_HELP_LINKS.trim(): return false
+        if entry.kind != 6 or entry.raw != embedded_jupyter_help_data(): return false
         let links = &entry.raw
         var pos = jup_skip_ws(links, 1)
         for (index, label) in ["With Specification", "With Guide"].enumerate():

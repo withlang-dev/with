@@ -62,7 +62,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "gen-embedded",
         "out/gen",
-        "compiler/EmbeddedStdlibData.with,compiler/EmbeddedRuntimeData.with,compiler/EmbeddedBundlesData.with,compiler/EmbeddedClangResourceData.with",
+        "compiler/EmbeddedStdlibData.with,compiler/EmbeddedRuntimeData.with,compiler/EmbeddedBundlesData.with,compiler/EmbeddedClangResourceData.with,compiler/EmbeddedJupyterData.with",
         "",
     ))
     layers.push(cl_layer(

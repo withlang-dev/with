@@ -199,8 +199,6 @@ fn add_compiler_layer_targets(out0: Build, ctx: &BuildCtx, stage_name: &str, com
             t = t.dep("compat-runtime-source").dep("embedded-clang-resource-source")
         for mod_rel in layer.modules:
             t = t.input(layer.root ++ "/" ++ mod_rel)
-            if mod_rel == "compiler/JupyterKernel.with":
-                t = t.input(layer.root ++ "/compiler/jupyter_help.json")
         for dep_name in layer.deps:
             let dep_idx = compiler_layer_find(&layers, dep_name)
             if dep_idx >= 0:
@@ -1134,6 +1132,7 @@ fn target_with_compiler_source_inputs(target: Target, ctx: &BuildCtx) -> Target:
     out = out.input("out/gen/compiler/EmbeddedStdlibData.with")
     out = out.input("out/gen/compiler/EmbeddedRuntimeData.with")
     out = out.input("out/gen/compiler/EmbeddedBundlesData.with")
+    out = out.input("out/gen/compiler/EmbeddedJupyterData.with")
     out = out.input("out/gen/compiler/EmbeddedClangResourceData.with")
     out
 
@@ -1969,7 +1968,7 @@ fn build_replace_once(text: &str, needle: &str, replacement: &str) -> str:
 fn build_copy_generated_compiler_modules(fs: &ToolFs, repo_copy: &str) -> str:
     if fs.mkdir_all(build_project_join(repo_copy, "out/gen/compiler")) != 0:
         return "could not create embedded gen directory"
-    let names = "EmbeddedStdlibData EmbeddedRuntimeData EmbeddedClangResourceData EmbeddedBundlesData"
+    let names = "EmbeddedStdlibData EmbeddedRuntimeData EmbeddedClangResourceData EmbeddedBundlesData EmbeddedJupyterData"
     for name in names.split(" "):
         let rel = "out/gen/compiler/" ++ name ++ ".with"
         if fs.write_text(build_project_join(repo_copy, rel), fs.read_text(rel)) != 0:
@@ -3791,6 +3790,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // an arg here and carried as blobs by the embedded-objects targets (an
     // unfilled slot carries zero-length blobs).
     compat_runtime = compat_runtime.extra_output("out/gen/compiler/EmbeddedBundlesData.with")
+    compat_runtime = compat_runtime.extra_output("out/gen/compiler/EmbeddedJupyterData.with")
     for pi in 0..corpus_plans.len():
         compat_runtime = compat_runtime.arg(build_owned_text(corpus_plans[pi].name))
     for carried in carried_bundle_tags():
@@ -3803,6 +3803,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // ...and the corpus directories the embedded stdlib leaves out.
     compat_runtime = corpora_exclude_args(compat_runtime)
     compat_runtime = compat_runtime.input(build_owned_text(host_runtime.compat_source))
+    compat_runtime = compat_runtime.input("src/compiler/jupyter_help.json")
     compat_runtime = target_with_embedded_stdlib_inputs(compat_runtime, ctx)
     compat_runtime = target_with_embedded_runtime_inputs(compat_runtime, ctx)
     compat_runtime.action = generate_compat_runtime_action
