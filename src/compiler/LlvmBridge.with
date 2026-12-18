@@ -9,7 +9,6 @@
 
 use rt.rt_core
 use rt.platform
-use std.libc.abort
 use std.collections.{Order, Atomic}
 extern fn rt_sysinfo_os() -> str
 extern fn rt_sysinfo_arch() -> str
@@ -439,60 +438,9 @@ extern fn LLVMGetBasicBlockParent(bb: *mut u8) -> *mut u8
 extern fn LLVMGetInlineAsm(fn_ty: *mut u8, asm_str: *const u8, asm_len: u64, constraints: *const u8, constraints_len: u64, has_side_effects: i32, is_align_stack: i32, dialect: i32, can_throw: i32) -> *mut u8
 
 // ── String helper ───────────────────────────────────────────────
-let CSTR_THREAD_SLOTS: i32 = 64
-
-var cstr_slot_lock: Atomic[i32]
-var cstr_slot_owners: [64]i64 = [0 as i64; 64]
-var cstr_slot_indices: [64]i32 = [0 as i32; 64]
-var cstr_bufs: [64][4][4096]u8 = [[[0 as u8; 4096]; 4]; 64]
-
-fn cstr_lock():
-    while cstr_slot_lock.swap(1, .Acquire) != 0:
-        // The lock protects only slot metadata, so contention should be brief.
-        {}
-
-fn cstr_unlock():
-    cstr_slot_lock.store(0, .Release)
-
-fn cstr_thread_id() -> i64:
-    let tid = rt_thread_id()
-    if tid != 0:
-        return tid
-    1
-
-fn cstr_slot_for_current_thread():
-    let tid = cstr_thread_id()
-    var slot = -1
-    cstr_lock()
-    for i in 0..CSTR_THREAD_SLOTS:
-        if cstr_slot_owners[i] == tid:
-            slot = i
-            break
-    if slot < 0:
-        for i in 0..CSTR_THREAD_SLOTS:
-            if cstr_slot_owners[i] == 0:
-                cstr_slot_owners[i] = tid
-                cstr_slot_indices[i] = 0
-                slot = i
-                break
-    if slot >= 0:
-        cstr_slot_indices[slot] = (cstr_slot_indices[slot] + 1) & 3
-    cstr_unlock()
-    slot
-
-fn to_cstr(s: &str):
-    let slot = cstr_slot_for_current_thread()
-    if slot < 0:
-        rt_write(2, "error: LLVM bridge exhausted thread-local cstr slots\n" as *const u8, 53)
-        abort()
-    let idx = cstr_slot_indices[slot]
-    let n = if bridge_len(s) < 4095: bridge_len(s) else: 4095
-    let src = unsafe *(s as *const str as *const *const u8)
-    let dst = &raw mut cstr_bufs[slot][idx] as *mut u8
-    with_memcpy(dst, src, n)
-    cstr_bufs[slot][idx][n] = 0 as u8
-    dst as *const u8
-
+// LLVM borrows NUL-terminated arguments for the duration of each
+// call. Use the runtime's scoped C string loans so parallel contexts
+// and short-lived compiler threads share no per-thread name buffers.
 fn c_strlen(s: *const u8) -> i64:
     if s as i64 == 0: return 0
     var i: i64 = 0
@@ -511,7 +459,9 @@ fn wl_context_dispose(c: i64): unsafe { LLVMContextDispose(c as *mut u8) }
 
 fn wl_module_create(name: &str, ctx: i64) -> i64:
     unsafe:
-        LLVMModuleCreateWithNameInContext(to_cstr(name), ctx as *mut u8) as i64
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        LLVMModuleCreateWithNameInContext(native_name, ctx as *mut u8) as i64
 
 fn wl_module_dispose(m: i64): unsafe { LLVMDisposeModule(m as *mut u8) }
 
@@ -685,7 +635,9 @@ fn wl_struct_type(ctx: i64, elems_ptr: i64, count: isize, packed: i32) -> i64:
 
 fn wl_struct_create_named(ctx: i64, name: &str) -> i64:
     unsafe:
-        LLVMStructCreateNamed(ctx as *mut u8, to_cstr(name)) as i64
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        LLVMStructCreateNamed(ctx as *mut u8, native_name) as i64
 
 fn wl_struct_set_body(ty: i64, elems_ptr: i64, count: isize, packed: i32):
     unsafe:
@@ -766,7 +718,9 @@ fn wl_const_real(ty: i64, val: f64) -> i64: unsafe { LLVMConstReal(ty as *mut u8
 // reaches it has already been rounded to f64 and rounds a second time.
 fn wl_const_real_of_string(ty: i64, text: &str) -> i64:
     unsafe:
-        LLVMConstRealOfString(ty as *mut u8, to_cstr(text)) as i64
+        let native_text = with_cstr_lend(text)
+        defer: with_cstr_release(native_text)
+        LLVMConstRealOfString(ty as *mut u8, native_text) as i64
 
 fn wl_const_null(ty: i64) -> i64: unsafe { LLVMConstNull(ty as *mut u8) as i64 }
 fn wl_get_undef(ty: i64) -> i64: unsafe { LLVMGetUndef(ty as *mut u8) as i64 }
@@ -823,15 +777,21 @@ fn wl_real_oge(): LLVM_RealOGE
 
 fn wl_add_function(m: i64, name: &str, fn_type: i64) -> i64:
     unsafe:
-        LLVMAddFunction(m as *mut u8, to_cstr(name), fn_type as *mut u8) as i64
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        LLVMAddFunction(m as *mut u8, native_name, fn_type as *mut u8) as i64
 
 fn wl_get_named_function(m: i64, name: &str) -> i64:
     unsafe:
-        LLVMGetNamedFunction(m as *mut u8, to_cstr(name)) as i64
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        LLVMGetNamedFunction(m as *mut u8, native_name) as i64
 
 fn wl_get_named_global(m: i64, name: &str) -> i64:
     unsafe:
-        LLVMGetNamedGlobal(m as *mut u8, to_cstr(name)) as i64
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        LLVMGetNamedGlobal(m as *mut u8, native_name) as i64
 
 fn wl_get_first_function(m: i64) -> i64: unsafe { LLVMGetFirstFunction(m as *mut u8) as i64 }
 fn wl_get_next_function(v: i64) -> i64: unsafe { LLVMGetNextFunction(v as *mut u8) as i64 }
@@ -839,7 +799,8 @@ fn wl_is_declaration(v: i64) -> i32: unsafe { LLVMIsDeclaration(v as *mut u8) }
 
 fn wl_add_fn_attr(ctx: i64, fn_val: i64, attr_name: &str):
     unsafe:
-        let name = to_cstr(attr_name)
+        let name = with_cstr_lend(attr_name)
+        defer: with_cstr_release(name)
         let kind = LLVMGetEnumAttributeKindForName(name, c_strlen(name) as u64)
         if kind != 0:
             let attr = LLVMCreateEnumAttribute(ctx as *mut u8, kind, 0)
@@ -848,7 +809,8 @@ fn wl_add_fn_attr(ctx: i64, fn_val: i64, attr_name: &str):
 
 fn wl_add_call_attr(ctx: i64, call_val: i64, attr_name: &str):
     unsafe:
-        let name = to_cstr(attr_name)
+        let name = with_cstr_lend(attr_name)
+        defer: with_cstr_release(name)
         let kind = LLVMGetEnumAttributeKindForName(name, c_strlen(name) as u64)
         if kind != 0:
             let attr = LLVMCreateEnumAttribute(ctx as *mut u8, kind, 0)
@@ -856,7 +818,8 @@ fn wl_add_call_attr(ctx: i64, call_val: i64, attr_name: &str):
 
 fn wl_add_param_attr(ctx: i64, fn_val: i64, param_idx: i32, attr_name: &str):
     unsafe:
-        let name = to_cstr(attr_name)
+        let name = with_cstr_lend(attr_name)
+        defer: with_cstr_release(name)
         let kind = LLVMGetEnumAttributeKindForName(name, c_strlen(name) as u64)
         if kind != 0:
             let attr = LLVMCreateEnumAttribute(ctx as *mut u8, kind, 0)
@@ -867,7 +830,11 @@ fn wl_add_param_attr(ctx: i64, fn_val: i64, param_idx: i32, attr_name: &str):
 // object writer which import namespace an extern declaration lives in.
 fn wl_add_fn_string_attr(ctx: i64, fn_val: i64, key: &str, value: &str) -> Unit:
     unsafe:
-        let attr = LLVMCreateStringAttribute(ctx as *mut u8, to_cstr(key) as *const u8, bridge_len(key) as u32, to_cstr(value) as *const u8, bridge_len(value) as u32)
+        let native_key = with_cstr_lend(key)
+        defer: with_cstr_release(native_key)
+        let native_value = with_cstr_lend(value)
+        defer: with_cstr_release(native_value)
+        let attr = LLVMCreateStringAttribute(ctx as *mut u8, native_key as *const u8, bridge_len(key) as u32, native_value as *const u8, bridge_len(value) as u32)
         LLVMAddAttributeAtIndex(fn_val as *mut u8, 4294967295 as u32, attr)
 
 fn wl_add_param_byval_attr(ctx: i64, fn_val: i64, param_idx: isize, ty: i64):
@@ -932,7 +899,9 @@ fn wl_add_call_sret_attr(ctx: i64, call_val: i64, param_idx: i32, ty: i64):
 
 fn wl_append_bb(ctx: i64, fn_val: i64, name: &str) -> i64:
     unsafe:
-        LLVMAppendBasicBlockInContext(ctx as *mut u8, fn_val as *mut u8, to_cstr(name)) as i64
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        LLVMAppendBasicBlockInContext(ctx as *mut u8, fn_val as *mut u8, native_name) as i64
 
 fn wl_position_at_end(b: i64, bb: i64):
     unsafe:
@@ -999,7 +968,9 @@ fn wl_build_alloca(b: i64, ty: i64) -> i64: unsafe { LLVMBuildAlloca(b as *mut u
 
 fn wl_build_alloca_named(b: i64, ty: i64, name: &str) -> i64:
     unsafe:
-        LLVMBuildAlloca(b as *mut u8, ty as *mut u8, to_cstr(name)) as i64
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        LLVMBuildAlloca(b as *mut u8, ty as *mut u8, native_name) as i64
 
 fn wl_build_load(b: i64, ty: i64, ptr: i64) -> i64:
     unsafe:
@@ -1055,7 +1026,7 @@ fn wl_build_global_string_ptr(b: i64, s: &str) -> i64:
             sp = empty_cstr()
         // dont_null = 0: LLVM appends the trailing terminator itself.
         let const_str = LLVMConstStringInContext(ctx, sp, bridge_len(s) as u32, 0)
-        let g = LLVMAddGlobal(mod, LLVMTypeOf(const_str), to_cstr("str"))
+        let g = LLVMAddGlobal(mod, LLVMTypeOf(const_str), c"str".ptr as *const u8)
         LLVMSetInitializer(g, const_str)
         LLVMSetGlobalConstant(g, 1)
         LLVMSetLinkage(g, LLVM_PrivateLinkage)
@@ -1065,7 +1036,9 @@ fn wl_build_global_string_ptr(b: i64, s: &str) -> i64:
 
 fn wl_add_global(m: i64, ty: i64, name: &str) -> i64:
     unsafe:
-        LLVMAddGlobal(m as *mut u8, ty as *mut u8, to_cstr(name)) as i64
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        LLVMAddGlobal(m as *mut u8, ty as *mut u8, native_name) as i64
 
 fn wl_set_initializer(g: i64, v: i64): unsafe { LLVMSetInitializer(g as *mut u8, v as *mut u8) }
 fn wl_set_global_constant(g: i64, c: i32): unsafe { LLVMSetGlobalConstant(g as *mut u8, c) }
@@ -1089,13 +1062,17 @@ let LLVM_AppendingLinkage: i32 = 7
 // ── Codegen-unit splitting primitives (#650) ─────────────────────
 
 fn wl_write_bitcode(m: i64, path: &str) -> i32:
-    unsafe { LLVMWriteBitcodeToFile(m as *mut u8, to_cstr(path)) }
+    let native_path = with_cstr_lend(path)
+    defer: with_cstr_release(native_path)
+    unsafe { LLVMWriteBitcodeToFile(m as *mut u8, native_path) }
 
 fn wl_parse_bitcode_in_context(ctx: i64, path: &str) -> i64:
     unsafe:
         let mem_buf = 0 as *mut u8
         let err = 0 as *mut u8
-        if LLVMCreateMemoryBufferWithContentsOfFile(to_cstr(path), &raw mut mem_buf, &raw mut err) != 0:
+        let native_path = with_cstr_lend(path)
+        defer: with_cstr_release(native_path)
+        if LLVMCreateMemoryBufferWithContentsOfFile(native_path, &raw mut mem_buf, &raw mut err) != 0:
             if err as i64 != 0:
                 let err_len = c_strlen(err as *const u8)
                 if err_len > 0:
@@ -1381,7 +1358,8 @@ fn wl_open_process_symbols() -> bool:
     unsafe { LLVMLoadLibraryPermanently(null) == 0 }
 
 fn wl_search_symbol(name: &str) -> u64:
-    let cs = to_cstr(name)
+    let cs = with_cstr_lend(name)
+    defer: with_cstr_release(cs)
     let p = unsafe { LLVMSearchForAddressOfSymbol(cs) }
     p as u64
 
@@ -1691,7 +1669,9 @@ fn wl_optimize(m: i64, tm: i64, level: i32):
             else if level == 3: "default<O3>"
             else: "default<O2>"
         let opts = LLVMCreatePassBuilderOptions()
-        let err = LLVMRunPasses(m as *mut u8, to_cstr(passes), tm as *mut u8, opts)
+        let native_passes = with_cstr_lend(passes)
+        defer: with_cstr_release(native_passes)
+        let err = LLVMRunPasses(m as *mut u8, native_passes, tm as *mut u8, opts)
         if err as i64 != 0:
             let msg = LLVMGetErrorMessage(err)
             if msg as i64 != 0: LLVMDisposeErrorMessage(msg)
@@ -1700,7 +1680,7 @@ fn wl_optimize(m: i64, tm: i64, level: i32):
 fn wl_run_always_inline(m: i64, tm: i64):
     unsafe:
         let opts = LLVMCreatePassBuilderOptions()
-        let err = LLVMRunPasses(m as *mut u8, to_cstr("always-inline"), tm as *mut u8, opts)
+        let err = LLVMRunPasses(m as *mut u8, c"always-inline".ptr as *const u8, tm as *mut u8, opts)
         if err as i64 != 0:
             let msg = LLVMGetErrorMessage(err)
             if msg as i64 != 0: LLVMDisposeErrorMessage(msg)
@@ -1709,7 +1689,7 @@ fn wl_run_always_inline(m: i64, tm: i64):
 fn wl_promote_allocas(fn_val: i64, tm: i64):
     unsafe:
         let opts = LLVMCreatePassBuilderOptions()
-        let err = LLVMRunPassesOnFunction(fn_val as *mut u8, to_cstr("mem2reg"), tm as *mut u8, opts)
+        let err = LLVMRunPassesOnFunction(fn_val as *mut u8, c"mem2reg".ptr as *const u8, tm as *mut u8, opts)
         if err as i64 != 0:
             let msg = LLVMGetErrorMessage(err)
             if msg as i64 != 0: LLVMDisposeErrorMessage(msg)
@@ -1718,7 +1698,9 @@ fn wl_promote_allocas(fn_val: i64, tm: i64):
 fn wl_run_function_passes(fn_val: i64, tm: i64, passes: &str) -> i32:
     unsafe:
         let opts = LLVMCreatePassBuilderOptions()
-        let err = LLVMRunPassesOnFunction(fn_val as *mut u8, to_cstr(passes), tm as *mut u8, opts)
+        let native_passes = with_cstr_lend(passes)
+        defer: with_cstr_release(native_passes)
+        let err = LLVMRunPassesOnFunction(fn_val as *mut u8, native_passes, tm as *mut u8, opts)
         if err as i64 != 0:
             let msg = LLVMGetErrorMessage(err)
             if msg as i64 != 0:
@@ -1737,7 +1719,9 @@ fn wl_run_function_passes(fn_val: i64, tm: i64, passes: &str) -> i32:
 fn wl_run_module_passes(m: i64, tm: i64, passes: &str) -> i32:
     unsafe:
         let opts = LLVMCreatePassBuilderOptions()
-        let err = LLVMRunPasses(m as *mut u8, to_cstr(passes), tm as *mut u8, opts)
+        let native_passes = with_cstr_lend(passes)
+        defer: with_cstr_release(native_passes)
+        let err = LLVMRunPasses(m as *mut u8, native_passes, tm as *mut u8, opts)
         LLVMDisposePassBuilderOptions(opts)
         if err as i64 == 0:
             return 0
@@ -1820,7 +1804,8 @@ fn wl_debug_metadata_version() -> i32: unsafe { LLVMDebugMetadataVersion() as i3
 
 fn wl_add_module_flag_int(mod_ref: i64, key: &str, val: i32):
     unsafe:
-        let k = to_cstr(key)
+        let k = with_cstr_lend(key)
+        defer: with_cstr_release(k)
         let ctx = LLVMGetModuleContext(mod_ref as *mut u8)
         let int_val = LLVMConstInt(LLVMInt32TypeInContext(ctx), val as u64, 0)
         let md = LLVMValueAsMetadata(int_val)
@@ -2022,13 +2007,6 @@ fn wl_get_inline_asm(fn_ty: i64, asm_str: &str, constraints: &str, has_side_effe
 
 // ── Standalone file compilation ─────────────────────────────────
 
-fn path_to_cstr(path: &str, buf: *mut u8):
-    let n = if bridge_len(path) < 4095: bridge_len(path) else: 4095
-    let src = unsafe *(path as *const str as *const *const u8)
-    with_memcpy(buf, src, n)
-    unsafe *((buf as i64 + n) as *mut u8) = 0
-    buf as *const u8
-
 fn wl_assemble_to_object(source_path: &str, output_path: &str):
     wl_assemble_to_object_for_triple(source_path, output_path, "")
 
@@ -2040,8 +2018,8 @@ fn wl_assemble_to_object_for_triple(source_path: &str, output_path: &str, triple
         wl_init_native_target()
         wl_init_native_asm_printer()
         wl_init_native_asm_parser()
-        let src_buf: [4096]u8 = [0 as u8; 4096]
-        let src_cstr = path_to_cstr(source_path, &src_buf as *mut u8)
+        let src_cstr = with_cstr_lend(source_path)
+        defer: with_cstr_release(src_cstr)
         let mem_buf = 0 as *mut u8
         let err = 0 as *mut u8
         if LLVMCreateMemoryBufferWithContentsOfFile(src_cstr, &raw mut mem_buf, &raw mut err) != 0:
@@ -2054,7 +2032,9 @@ fn wl_assemble_to_object_for_triple(source_path: &str, output_path: &str, triple
         let ctx = LLVMContextCreate()
         let m = LLVMModuleCreateWithNameInContext("asm\0" as *const u8, ctx)
         let default_triple = LLVMGetDefaultTargetTriple()
-        let triple = if bridge_len(triple_str) > 0: to_cstr(triple_str) else: llvm_object_triple(default_triple)
+        let native_triple_str = with_cstr_lend(triple_str)
+        defer: with_cstr_release(native_triple_str)
+        let triple = if bridge_len(triple_str) > 0: native_triple_str else: llvm_object_triple(default_triple)
         LLVMSetTarget(m, triple)
         LLVMSetModuleInlineAsm2(m, asm_ptr, asm_len)
         LLVMDisposeMemoryBuffer(mem_buf)
@@ -2068,8 +2048,8 @@ fn wl_assemble_to_object_for_triple(source_path: &str, output_path: &str, triple
             return 1
         let tm = LLVMCreateTargetMachine(target, triple, c"generic".ptr, c"".ptr, LLVM_CodeGenLevelDefault, LLVM_RelocDefault, LLVM_CodeModelDefault)
         LLVMDisposeMessage(default_triple)
-        let out_buf: [4096]u8 = [0 as u8; 4096]
-        let out_cstr = path_to_cstr(output_path, &out_buf as *mut u8)
+        let out_cstr = with_cstr_lend(output_path)
+        defer: with_cstr_release(out_cstr)
         let emit_err = 0 as *mut u8
         llvm_section_per_function(m)
         let rc = LLVMTargetMachineEmitToFile(tm, m, out_cstr as *mut u8, LLVM_ObjectFile, &raw mut emit_err)
@@ -2085,8 +2065,8 @@ fn wl_compile_ir_to_object(source_path: &str, output_path: &str) -> i32:
     unsafe:
         wl_init_native_target()
         wl_init_native_asm_printer()
-        let src_buf: [4096]u8 = [0 as u8; 4096]
-        let src_cstr = path_to_cstr(source_path, &src_buf as *mut u8)
+        let src_cstr = with_cstr_lend(source_path)
+        defer: with_cstr_release(src_cstr)
         let mem_buf = 0 as *mut u8
         let err = 0 as *mut u8
         if LLVMCreateMemoryBufferWithContentsOfFile(src_cstr, &raw mut mem_buf, &raw mut err) != 0:
@@ -2146,8 +2126,8 @@ fn wl_compile_ir_to_object(source_path: &str, output_path: &str) -> i32:
         // undefined symbol. The O1 module-simplification pipeline includes
         // GlobalDCE, removing the whole dead chain portably — matching darwin.
         wl_optimize(m as i64, tm as i64, 1)
-        let out_buf: [4096]u8 = [0 as u8; 4096]
-        let out_cstr = path_to_cstr(output_path, &out_buf as *mut u8)
+        let out_cstr = with_cstr_lend(output_path)
+        defer: with_cstr_release(out_cstr)
         let emit_err = 0 as *mut u8
         llvm_section_per_function(m)
         let rc = LLVMTargetMachineEmitToFile(tm, m, out_cstr as *mut u8, LLVM_ObjectFile, &raw mut emit_err)
@@ -2270,7 +2250,9 @@ fn wl_optimize_checked(m: i64, tm: i64, level: i32) -> str:
             else if level == 3: "default<O3>"
             else: "default<O2>"
         let opts = LLVMCreatePassBuilderOptions()
-        let err = LLVMRunPasses(m as *mut u8, to_cstr(passes), tm as *mut u8, opts)
+        let native_passes = with_cstr_lend(passes)
+        defer: with_cstr_release(native_passes)
+        let err = LLVMRunPasses(m as *mut u8, native_passes, tm as *mut u8, opts)
         LLVMDisposePassBuilderOptions(opts)
         wl_llvm_error_message(err as i64)
 
@@ -2300,7 +2282,9 @@ fn wl_mem_buf_size(buf: i64) -> i64:
     unsafe { LLVMGetBufferSize(buf as *mut u8) as i64 }
 
 fn wl_mem_buf_copy_from_bytes(data: i64, len: i64, name: &str) -> i64:
-    unsafe { LLVMCreateMemoryBufferWithMemoryRangeCopy(data as *const u8, len as u64, to_cstr(name)) as i64 }
+    let native_name = with_cstr_lend(name)
+    defer: with_cstr_release(native_name)
+    unsafe { LLVMCreateMemoryBufferWithMemoryRangeCopy(data as *const u8, len as u64, native_name) as i64 }
 
 fn wl_mem_buf_dispose(buf: i64):
     if buf != 0: unsafe { LLVMDisposeMemoryBuffer(buf as *mut u8) }
@@ -2316,7 +2300,9 @@ fn wl_build_invoke(b: i64, fn_ty: i64, fn_val: i64, args: i64, num_args: i32, th
     unsafe { LLVMBuildInvoke2(b as *mut u8, fn_ty as *mut u8, fn_val as *mut u8, args as *mut *mut u8, num_args as u32, then_bb as *mut u8, catch_bb as *mut u8, empty_cstr()) as i64 }
 
 fn wl_create_operand_bundle(tag: &str, args: i64, num_args: i32) -> i64:
-    unsafe { LLVMCreateOperandBundle(to_cstr(tag), bridge_len(tag) as u64, args as *mut *mut u8, num_args as u32) as i64 }
+    let native_tag = with_cstr_lend(tag)
+    defer: with_cstr_release(native_tag)
+    unsafe { LLVMCreateOperandBundle(native_tag, bridge_len(tag) as u64, args as *mut *mut u8, num_args as u32) as i64 }
 
 fn wl_dispose_operand_bundle(bundle: i64):
     if bundle != 0: unsafe { LLVMDisposeOperandBundle(bundle as *mut u8) }
@@ -2405,7 +2391,9 @@ fn wl_orc_lljit_get_triple(j: i64) -> str:
         with_str_from_cstr(s as *const c_char)
 
 fn wl_orc_lljit_mangle_and_intern(j: i64, name: &str) -> i64:
-    unsafe { LLVMOrcLLJITMangleAndIntern(j as *mut u8, to_cstr(name)) as i64 }
+    let native_name = with_cstr_lend(name)
+    defer: with_cstr_release(native_name)
+    unsafe { LLVMOrcLLJITMangleAndIntern(j as *mut u8, native_name) as i64 }
 
 fn wl_orc_lljit_add_object_file_with_rt(j: i64, rt: i64, obj_buf: i64) -> str:
     unsafe { wl_llvm_error_message(LLVMOrcLLJITAddObjectFileWithRT(j as *mut u8, rt as *mut u8, obj_buf as *mut u8) as i64) }
@@ -2413,7 +2401,9 @@ fn wl_orc_lljit_add_object_file_with_rt(j: i64, rt: i64, obj_buf: i64) -> str:
 fn wl_orc_lljit_lookup(j: i64, name: &str) -> (u64, str):
     unsafe:
         var addr: u64 = 0
-        let err = LLVMOrcLLJITLookup(j as *mut u8, &raw mut addr, to_cstr(name))
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        let err = LLVMOrcLLJITLookup(j as *mut u8, &raw mut addr, native_name)
         if err as i64 != 0: return (0, wl_llvm_error_message(err as i64))
         (addr, "")
 
@@ -2425,10 +2415,14 @@ fn wl_orc_create_jitlink_layer(es: i64) -> (i64, str):
         (layer as i64, "")
 
 fn wl_orc_es_create_bare_dylib(es: i64, name: &str) -> i64:
-    unsafe { LLVMOrcExecutionSessionCreateBareJITDylib(es as *mut u8, to_cstr(name)) as i64 }
+    let native_name = with_cstr_lend(name)
+    defer: with_cstr_release(native_name)
+    unsafe { LLVMOrcExecutionSessionCreateBareJITDylib(es as *mut u8, native_name) as i64 }
 
 fn wl_orc_es_intern(es: i64, name: &str) -> i64:
-    unsafe { LLVMOrcExecutionSessionIntern(es as *mut u8, to_cstr(name)) as i64 }
+    let native_name = with_cstr_lend(name)
+    defer: with_cstr_release(native_name)
+    unsafe { LLVMOrcExecutionSessionIntern(es as *mut u8, native_name) as i64 }
 
 fn wl_orc_release_sym(sym: i64):
     if sym != 0: unsafe { LLVMOrcReleaseSymbolStringPoolEntry(sym as *mut u8) }
@@ -2466,7 +2460,9 @@ fn wl_orc_dylib_define(jd: i64, mu: i64) -> str:
 fn wl_orc_dylib_add_dylib_generator(jd: i64, path: &str, global_prefix: u8) -> str:
     if jd == 0: return "empty jd"
     var dg: *mut u8 = 0 as *mut u8
-    let err = unsafe { wl_llvm_error_message(LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(&raw mut dg, to_cstr(path), global_prefix as c_char, 0 as *const u8, 0 as *mut u8) as i64) }
+    let native_path = with_cstr_lend(path)
+    defer: with_cstr_release(native_path)
+    let err = unsafe { wl_llvm_error_message(LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(&raw mut dg, native_path, global_prefix as c_char, 0 as *const u8, 0 as *mut u8) as i64) }
     if dg as i64 != 0:
         unsafe { LLVMOrcJITDylibAddGenerator(jd as *mut u8, dg) }
     err
@@ -2478,7 +2474,9 @@ fn wl_orc_es_lookup(es: i64, kind: i32, search_order: i64, search_order_len: i64
     unsafe { LLVMOrcExecutionSessionLookup(es as *mut u8, kind, search_order as *mut u8, search_order_len as u64, symbols as *mut u8, symbols_len as u64, callback as *const u8, ctx as *mut u8) }
 
 fn wl_orc_create_custom_mu(name: &str, ctx: i64, syms: i64, num_syms: i64, init_sym: i64, materialize: i64, discard: i64, destroy: i64) -> i64:
-    unsafe { LLVMOrcCreateCustomMaterializationUnit(to_cstr(name), ctx as *mut u8, syms as *mut u8, num_syms as u64, init_sym as *mut u8, materialize as *const u8, discard as *const u8, destroy as *const u8) as i64 }
+    let native_name = with_cstr_lend(name)
+    defer: with_cstr_release(native_name)
+    unsafe { LLVMOrcCreateCustomMaterializationUnit(native_name, ctx as *mut u8, syms as *mut u8, num_syms as u64, init_sym as *mut u8, materialize as *const u8, discard as *const u8, destroy as *const u8) as i64 }
 
 fn wl_orc_dispose_mu(mu: i64):
     if mu != 0: unsafe { LLVMOrcDisposeMaterializationUnit(mu as *mut u8) }

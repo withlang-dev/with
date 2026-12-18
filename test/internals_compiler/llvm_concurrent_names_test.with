@@ -1,0 +1,31 @@
+//! expect-stdout: ok
+
+// LLVM copies its input name during the call. A previous worker must
+// never reserve bridge storage for the rest of the compiler's lifetime.
+use compiler.LlvmBridge
+use std.collections.Atomic
+use std.thread
+
+var go: Atomic[i32]
+var sequence: Atomic[i32]
+
+fn roundtrip(text: &str) -> bool:
+    let ctx = wl_context_create()
+    let ty = wl_struct_create_named(ctx, text)
+    let name = wl_get_struct_name(ty)
+    wl_context_dispose(ctx)
+    name == text
+
+fn worker() -> i32:
+    while go.load(.Acquire) == 0: {}
+    let id = sequence.fetch_add(1)
+    let raw = f"operand_{id}_suffix"
+    roundtrip(raw.slice(0, raw.len() - 7)) as i32
+
+fn main:
+    let handles = List[JoinHandle].new()
+    for _ in 0..72: handles.push(spawn_os(worker))
+    go.store(1, .Release)
+    for handle in &handles: assert(join(handle) == 1)
+    assert(roundtrip("qualified.".repeat(510) ++ "last"))
+    print("ok")

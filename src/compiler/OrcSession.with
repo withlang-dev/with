@@ -651,7 +651,8 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
     var hmod: i64 = 0
     unsafe:
         let load_fn: extern "C" fn(*const u8, i64, u32) -> i64 = *(&g_win_load_lib_addr as *const u64 as *const extern "C" fn(*const u8, i64, u32) -> i64)
-        let path_cs = to_cstr(dll_path)
+        let path_cs = with_cstr_lend(dll_path)
+        defer: with_cstr_release(path_cs)
         // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
         hmod = load_fn(path_cs, 0, 0x00000900 as u32)
     if hmod == 0:
@@ -663,7 +664,9 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
         var addr: u64 = 0
         unsafe:
             let gp_fn: extern "C" fn(i64, *const u8) -> u64 = *(&g_win_get_proc_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
-            addr = gp_fn(hmod, to_cstr(name))
+            let native_name = with_cstr_lend(name)
+            defer: with_cstr_release(native_name)
+            addr = gp_fn(hmod, native_name)
         if addr == 0:
             orc_win_pe_unload_unit(hmod, dll_path)
             return (session, cand, 0, "win-pe: GetProcAddress failed for '" ++ name ++ "'")
@@ -754,7 +757,9 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
     var hmod: i64 = 0
     unsafe:
         let load_fn: extern "C" fn(*const u8, i64, u32) -> i64 = *(&g_win_load_lib_addr as *const u64 as *const extern "C" fn(*const u8, i64, u32) -> i64)
-        hmod = load_fn(to_cstr(dll_path), 0, 0x00000900 as u32)
+        let native_dll_path = with_cstr_lend(dll_path)
+        defer: with_cstr_release(native_dll_path)
+        hmod = load_fn(native_dll_path, 0, 0x00000900 as u32)
     if hmod == 0:
         runtime_remove_tree(work_dir)
         return (session, cand, 0, "win-pe: LoadLibraryExA failed for " ++ dll_path)
@@ -764,7 +769,9 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
         var addr: u64 = 0
         unsafe:
             let gp_fn: extern "C" fn(i64, *const u8) -> u64 = *(&g_win_get_proc_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
-            addr = gp_fn(hmod, to_cstr(name))
+            let native_name = with_cstr_lend(name)
+            defer: with_cstr_release(native_name)
+            addr = gp_fn(hmod, native_name)
         if addr == 0:
             orc_win_pe_unload_unit(hmod, dll_path)
             return (session, cand, 0, "win-pe: GetProcAddress failed for '" ++ name ++ "'")
@@ -932,9 +939,13 @@ fn orc_runtime_address(name: &str, library: &str) -> u64:
         let close: extern "C" fn(i64) -> i32 = *(&c as *const u64 as *const extern "C" fn(i64) -> i32)
         // RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD
         let flags: i32 = if target_spec_os() == "Macos": 22 else: 6
-        let handle = open(to_cstr(library), flags)
+        let native_library = with_cstr_lend(library)
+        defer: with_cstr_release(native_library)
+        let handle = open(native_library, flags)
         if handle == 0: return 0
-        let address = lookup(handle, to_cstr(name))
+        let native_name = with_cstr_lend(name)
+        defer: with_cstr_release(native_name)
+        let address = lookup(handle, native_name)
         if close(handle) != 0: return 0
         return address
 
@@ -966,7 +977,9 @@ fn orc_open_native_libraries(mut session: OrcSession, cand: &OrcCandidate, paths
             if lib.digest != digest: return (session, artifact ++ ": changed native library still in use: " ++ path)
             retained = true
         if retained: continue
-        let handle = open(to_cstr(path), flags)
+        let native_path = with_cstr_lend(path)
+        defer: with_cstr_release(native_path)
+        let handle = open(native_path, flags)
         if handle == 0:
             return (session, artifact ++ ": cannot load " ++ path ++ " for imports " ++ imports.join(", "))
         session.native_libraries.push(OrcNativeLibrary { owner: jd, handle, path: path ++ "", digest })
@@ -982,7 +995,9 @@ fn orc_native_provider(session: &OrcSession, jd: i64, inputs: &OrcNativePaths, s
     for lib in &session.native_libraries:
         if (lib.owner != jd and lib.owner != 0) or not inputs.paths.contains(lib.path): continue
         if inputs.packages.contains(lib.path) != package: continue
-        let found = lookup(lib.handle, to_cstr(symbol))
+        let native_symbol = with_cstr_lend(symbol)
+        defer: with_cstr_release(native_symbol)
+        let found = lookup(lib.handle, native_symbol)
         if found == 0: continue
         if address != 0 and found != address:
             return (0, "", "ambiguous providers " ++ provider ++ " and " ++ lib.path)
