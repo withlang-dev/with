@@ -1,0 +1,34 @@
+# GATE-B-12. Each pair of commands reads exactly the same source.
+scenario: notebook submissions and whole scripts have distinct binding and view lifetimes
+platforms: linux-x86_64
+
+new directory
+write duplicate.with:
+    let a = 10
+    // %%
+    let a = 30
+    print(a)
+run (fails): with check duplicate.with
+expect exit: 1
+expect stderr contains: shadowing is not allowed for 'a'
+run: with notebook duplicate.with
+expect stdout: 30
+write consume.with:
+    let a = 10
+    // %%
+    let a = a + 20
+    print(a)
+run: with run consume.with
+expect stdout: 30
+run: with notebook consume.with
+expect stdout: 30
+write view.with:
+    let x: i64 = 10
+    let view_x: &i64 = &x
+    // %%
+    print(*view_x)
+run: with run view.with
+expect stdout: 10
+run (fails): with notebook view.with
+expect exit: 1
+expect stderr contains: cell [2], line 1: view 'view_x' ended with cell [1]
