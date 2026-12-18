@@ -1,0 +1,5 @@
+//! expect-check-fail: operand of `not` must be bool or an integer
+// D177 (§4.2a). A string cannot be compared with integer zero.
+fn main:
+    let message = "pending"
+    assert(not message)

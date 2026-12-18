@@ -18598,12 +18598,10 @@ impl Sema:
             return operand as i32
         if op == UnaryOp.UOP_NOT:
             warn_negated_membership_lint(node, operand_node)
-            // D177 (§4.2a): `not n` on an integer tests it; the result is bool.
-            if resolve_alias(operand) != ty_bool and record_truth_test(operand_node, operand as i32):
-                return ty_bool as i32
-            let not_pointee = shared_copy_pointee(operand as i32)
-            if not_pointee != 0:
-                record_contextual_copy_adjustment(operand_node, ty_bool as i32, operand as i32)
+            // D177 (§4.2a). A successful view read or integer test
+            // records the adjustment MIR needs before it negates the value.
+            if bool_test_type(operand_node, operand) == 0:
+                emit_error("operand of `not` must be bool or an integer", operand_node)
             return ty_bool as i32
         if op == UnaryOp.UOP_MUT_REF:
             emit_error("`&mut` is not part of safe With (§3.1); use `&raw mut` for FFI or mutating receiver methods", node)
@@ -20568,6 +20566,15 @@ impl Sema:
             return ast.get_data2(node as NodeId) > 0
         kind == NodeKind.NK_INT_LIT and is_soft_numeric_literal(node) != 0
 
+    mut fn bool_test_type(node: i32, t: TypeId) -> TypeId:
+        let resolved = resolve_alias(t)
+        if resolved == ty_bool or get_type_kind(resolved) == TypeKind.TY_NEVER: return t
+        // D22 (#1472) reads a bool view. D177 keeps an integer's
+        // type and records a comparison against zero.
+        if record_contextual_copy_adjustment(node, ty_bool as i32, t as i32) != 0 or record_truth_test(node, t as i32):
+            return ty_bool
+        0
+
     mut fn check_bool_condition(cond: i32, what: &str) -> TypeId:
         // A condition is a value wherever its `if` or loop stands: checked in
         // the enclosing statement's context, an `if` or `match` expression
@@ -20577,20 +20584,8 @@ impl Sema:
         let t = if cond_is_soft_literal_join(cond): check_expr_with_expected(cond, ty_i32) else: check_expr_value_context(cond)
         if t == 0:
             return t
-        let resolved = resolve_alias(t as TypeId)
-        if get_type_kind(resolved) == TypeKind.TY_NEVER:
-            return t
-        if resolved == ty_bool:
-            return t
-        // D22 contextual Copy (#1472): a condition is an owned `bool` demand,
-        // so a `&bool` element or field view (`if v[i]:`, `if d.flags[i]:`)
-        // materializes its pointee the way `let b: bool = v[i]` does.
-        if record_contextual_copy_adjustment(cond, ty_bool as i32, t as i32) != 0:
-            return ty_bool
-        // D177 (§4.2a): an integer is a boolean test, nonzero true. Its type
-        // is unchanged (no `bool` demand reaches a literal); MIR compares.
-        if record_truth_test(cond, t as i32):
-            return ty_bool
+        let tested = bool_test_type(cond, t)
+        if tested != 0: return tested
         if is_mask_type(t as i32):
             emit_error(f"{what} condition must be bool: a comparison of vectors yields a mask (`{type_name(t as i32)}`); reduce it with `.all()` or `.any()` (§4.3d)", cond)
             return t
