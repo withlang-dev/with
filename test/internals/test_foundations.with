@@ -25,6 +25,7 @@ fn observations:
     assert(test_first_difference(ok, code, "exit", true, true, false, false) == "exit status")
     assert(test_first_difference(ok, err, "exit", true, true, false, false) == "stderr")
     assert(test_first_difference(wrong, wrong, "exit", false, false, false, false).contains("contract failed"))
+    assert(test_first_difference(ok, wrong, "exit", true, false, false, false, "ORC") == "contract failed (native ok=true, ORC ok=false)")
     let guest = result(134, "", "panic: intentional\n")
     assert(test_first_difference(guest, guest, "panic", true, true, false, false) == "")
     assert(test_first_difference(guest, guest, "exit", true, true, false, false) == "termination kind")
@@ -162,6 +163,10 @@ fn main:
     run_fixture(dir, "//! expect-stdout: -1 1 2 3\n//! expect-stdout: ok 7 1\nuse std.collections.BTreeSet\nvar calls: i32 = 0\nfn note() -> str:\n    calls += 1\n    \"unused\"\nfn main:\n    var values: BTreeSet[i32] = [3, -1, 3, 1]\n    values.insert(2)\n    values.insert(3)\n    var line = \"\"\n    for n in values: line = if line.len() == 0: f\"{n}\" else: f\"{line} {n}\"\n    print(line)\n    let r: Result[i32, str] = Ok(7)\n    let n = r.expect(note())\n    print(f\"ok {n} {calls}\")\n", "", 0, "")
     run_fixture(dir, "//! expect-stdout: 0 0\n@[repr(C)]\ntype P { left: i32, right: i32 }\n@[repr(C)]\ntype Data { items: [P; 2] }\nfn main:\n    let data = Data.zeroed()\n    print(f\"{data.items[0].left} {data.items[1].right}\")\n", "", 0, "")
     run_fixture(dir, "//! expect-stdout: 42\nfn main:\n    print(\"43\")\n", "", 1, "native ok=false, evaluator ok=false")
+    run_fixture(dir, "//! expect-stdout: 42\nfn main:\n    print(\"43\")\n", "", 1, "native ok=false, ORC ok=false", "--orc-agreement")
+    let display = "//! expect-stdout: before\n//! expect-stdout: \x1eWITH_DISPLAY_DATA:{\"text/plain\":\"terminal\"}\n//! expect-stdout: after\n" ++
+        "use std.notebook.*\nfn main:\n    print(\"before\")\n    display(\"terminal\")\n    print(\"after\")\n"
+    run_fixture(dir, display, "", 0, "", "--orc-agreement")
     run_fixture(dir, "//! expect-exit: 134\n//! expect-stderr: intentional\nfn main:\n    panic(\"intentional\")\n", "", 0, "")
     let named = "fn test_good:\n    print(\"one\")\nfn test_bad:\n    panic(\"bad\")\n"
     run_fixture(dir, named, "test_good", 0, "")

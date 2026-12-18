@@ -1732,6 +1732,9 @@ fn session_rt_display(json: &str, valid: i32):
         session_orc_panic_ref_cb(json, "", 0)
         return
     if g_session_presentation == 0:
+        // Match rt_core.with's terminal display ABI even when the host
+        // compiler was linked with a runtime predating that entry point.
+        with_print_str("\x1eWITH_DISPLAY_DATA:")
         with_println_str(json)
         return
     let out = with_libc_lseek(1, 0, 1)

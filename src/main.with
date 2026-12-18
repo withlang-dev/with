@@ -5669,9 +5669,9 @@ fn test_agreement(native: &TestRunResult, worker: &TestRunResult, target: &str, 
     if n < 0 or m < 0 or n as i64 + m as i64 != body.len() or worker.stdout.slice(0, line) != f"WITH-CASE-1 {kind} {rc} {n} {m}":
         return test_agreement_failure("invalid " ++ engine ++ " result lengths", native, target, selected, directives, worker.stdout)
     let observed = TestRunResult { rc, stdout: body.slice(0, n), stderr: body.slice(n, body.len()) }
-    let eval_ok = validate_test_run(observed, directives, target, selected)
+    let observed_ok = validate_test_run(observed, directives, target, selected)
     let panicked = test_has_panic(native)
-    let difference = test_first_difference(native, observed, kind, native_ok, eval_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0)
+    let difference = test_first_difference(native, observed, kind, native_ok, observed_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0, engine)
     if difference.len() == 0:
         if native.stdout != observed.stdout or native.stderr != observed.stderr:
             with_eprint(f"agreement {target} {selected}: checked {directives.expect_stdout_contains.len()} stdout and {directives.expect_stderr.len()} stderr fragments, panic={panicked}")

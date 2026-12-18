@@ -30,9 +30,9 @@ fn test_guest_terminal_kind(rc: i32, record: &str, stderr: &str) -> str:
     if record == "T" and (stderr.contains("panic at ") or stderr.contains("panic: ")): return "panic"
     ""
 
-fn test_first_difference(native: &TestRunResult, observed: &TestRunResult, kind: &str, native_ok: bool, eval_ok: bool, variable_stdout: bool, variable_stderr: bool) -> str:
+fn test_first_difference(native: &TestRunResult, observed: &TestRunResult, kind: &str, native_ok: bool, observed_ok: bool, variable_stdout: bool, variable_stderr: bool, engine: &str = "evaluator") -> str:
     if native.rc == 124: return "native timeout"
-    if not native_ok or not eval_ok: return f"contract failed (native ok={native_ok}, evaluator ok={eval_ok})"
+    if not native_ok or not observed_ok: return f"contract failed (native ok={native_ok}, {engine} ok={observed_ok})"
     if native.rc != observed.rc: return "exit status"
     let panicked = test_has_panic(native)
     if panicked != (kind == "panic") or (panicked and not test_has_panic(observed)): return "termination kind"
