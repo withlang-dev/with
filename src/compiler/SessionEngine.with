@@ -143,7 +143,77 @@ fn sess_preview_layout(mut sema: Sema, path: &str, tid: i32, mut parts: List[Ses
             let at = sema.type_layout_size_of(element) * i
             sess_preview_layout(sema, path, element, parts, index, "", at, depth + 1)
 
+// TT-011. Display may omit private fields or truncate a container. A
+// checkpoint needs the entire value. Describe only initialized fields
+// and never copy a pointer, an owner's header, or record padding.
+enum SessionStorageKind { Bits, Text, Array, NumericList }
+
+type SessionStoragePart {
+    kind: SessionStorageKind,
+    offset: i64,
+    size: i64,
+    stride: i64,
+    element: str,
+    end: isize,
+}
+
+fn sess_plain_bits(kind: i32) -> bool:
+    kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL
+
+fn sess_storage_layout(mut sema: Sema, tid: i32, offset: i64, mut parts: List[SessionStoragePart], root: bool = false) -> bool:
+    if tid <= 0: return false
+    let resolved = sema.resolve_alias(tid as TypeId)
+    let id = resolved as i32
+    let kind = sema.get_type_kind(resolved)
+    let size = sema.type_layout_size_of(id)
+    if size <= 0 or offset < 0: return false
+    if sess_plain_bits(kind) or kind == TypeKind.TY_STR:
+        let text = kind == TypeKind.TY_STR
+        if text and (size != sizeof[str]() or offset % alignof[str]() != 0): return false
+        parts.push(SessionStoragePart { kind: if text: .Text else: .Bits, offset, size, stride: 0, element: "", end: 0 })
+        return true
+    if kind == TypeKind.TY_ARRAY:
+        let elem = sema.get_type_d0(resolved)
+        let stride = sema.type_layout_size_of(elem)
+        if stride <= 0 or size % stride != 0 or size / stride != sema.get_type_d1(resolved): return false
+        if sess_plain_bits(sema.get_type_kind(sema.resolve_alias(elem as TypeId))):
+            parts.push(SessionStoragePart { kind: .Bits, offset, size, stride: 0, element: "", end: 0 })
+            return true
+        // A single element plan represents the whole array, including
+        // nested arrays. Keep the catalog independent of element count.
+        let index = parts.len()
+        parts.push(SessionStoragePart { kind: .Array, offset, size, stride, element: "", end: 0 })
+        if not sess_storage_layout(sema, elem, 0, parts): return false
+        parts[index].end = parts.len()
+        return true
+    if kind == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_arg_count(id) == 1:
+        let elem = sema.get_generic_inst_arg(id, 0)
+        if sema.find_list_type_for(elem) == id:
+            if not sess_plain_bits(sema.get_type_kind(sema.resolve_alias(elem as TypeId))): return false
+            let stride = sema.type_layout_size_of(elem)
+            if stride <= 0 or size != sizeof[List[u8]]() or offset % alignof[List[u8]]() != 0: return false
+            // A private field's element type never reaches the inspector.
+            let element = if root: sema.type_name(elem) else: ""
+            parts.push(SessionStoragePart { kind: .NumericList, offset, size, stride, element, end: 0 })
+            return true
+    if kind != TypeKind.TY_TUPLE and kind != TypeKind.TY_STRUCT and kind != TypeKind.TY_GENERIC_INST: return false
+    if sema.type_has_drop_impl(id) or sema.type_is_resource_tid(id): return false
+    if kind == TypeKind.TY_TUPLE:
+        for i in 0..sema.get_type_d1(resolved):
+            let elem = sema.type_extra[sema.get_type_d0(resolved) + i]
+            let at = sema.type_layout_tuple_elem_offset(id, i)
+            if not sess_storage_layout(sema, elem, offset + at, parts): return false
+        return true
+    if sema.type_reflection_struct_base(id) == 0 or sema.type_layout_struct_sub_kind_tid(id) != TypeDeclKind.Struct:
+        return false
+    for i in 0..sema.type_reflection_field_count(id):
+        let field = sema.type_reflection_field_type(id, i)
+        let at = sema.logical_field_offset(id, i)
+        if not sess_storage_layout(sema, field, offset + at, parts): return false
+    true
+
 type SessionSlot {
+    storage: List[SessionStoragePart],
     preview: List[SessionPreviewPart],
     slot_id: i64,
     name: str,
@@ -336,6 +406,7 @@ fn sess_native_scalar(ty: &str) -> bool:
     t == "f32" or t == "f64" or t == "bool" or t == "char" or t == "Unit"
 
 type SessionBindingFact {
+    storage: List[SessionStoragePart],
     preview: List[SessionPreviewPart],
     type_deps: List[SessionTypeUse],
     spelling: str,
@@ -1606,7 +1677,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if not pl.is_view:
             fn_slots.push(SessionSlot {
                 slot_id: sid, name: with_str_clone_ref(pl.name), generation: 1,
-                type_str: with_str_clone_ref(sty), type_deps: [], preview: [],
+                type_str: with_str_clone_ref(sty), type_deps: [], storage: [], preview: [],
                 is_mut: pl.is_mut, is_copy: facts[lidx].copy, callable: facts[lidx].callable, retains_code: facts[lidx].retains_code, needs_drop: facts[lidx].needs_drop, is_view: false, is_task: false,
                 state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
                 origin_exec_count: exec_cnt, origin_line: pl.line,
@@ -1618,7 +1689,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if s.active and s.state == SESS_SLOT_LIVE:
             fn_slots.push(SessionSlot {
                 slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
-                type_str: with_str_clone_ref(s.type_str), type_deps: [], preview: [],
+                type_str: with_str_clone_ref(s.type_str), type_deps: [], storage: [], preview: [],
                 is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
                 state: s.state, origin_submission_id: s.origin_submission_id,
                 origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
@@ -2057,7 +2128,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         eng.slots.push(SessionSlot {
             slot_id: sid, name: with_str_clone_ref(pl.name), generation: gen,
             type_str: with_str_clone_ref(sty), type_deps: facts[psli - 1].type_deps,
-            preview: facts[psli - 1].preview,
+            preview: facts[psli - 1].preview, storage: facts[psli - 1].storage,
             is_mut: pl.is_mut, is_copy: is_cp, callable: facts[psli - 1].callable, retains_code: facts[psli - 1].retains_code, needs_drop: facts[psli - 1].needs_drop, is_view: pl.is_view, is_task: is_tsk,
             state: final_state, origin_submission_id: sub_id, origin_exec_count: exec_cnt,
             origin_line: pl.line, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
@@ -3922,7 +3993,10 @@ fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission) -> (
                     sess_body_type_uses(eng, parsed, sema, deps, ast.get_start(n as NodeId), ast.get_end(n as NodeId))
                 var preview = List[SessionPreviewPart].new()
                 sess_preview_layout(sema, path, tid, preview)
-                facts.push(SessionBindingFact { preview, type_deps: deps.uses, spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
+                var layout = List[SessionStoragePart].new()
+                if not view and not task and not callable and not sess_storage_layout(sema, tid, 0, layout, true):
+                    layout = []
+                facts.push(SessionBindingFact { preview, storage: layout, type_deps: deps.uses, spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
                 expanded.push(ParsedTopLet {
                     name: name ++ "", stmt_index: pl.stmt_index, pattern: pl.pattern,
                     is_mut: pl.is_mut, type_ann: pl.type_ann ++ "", init_expr: pl.init_expr ++ "", init_line: pl.init_line,

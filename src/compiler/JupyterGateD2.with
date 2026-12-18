@@ -307,8 +307,8 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
             before_append = event.event_id
     assert(before_append > eid_iter0, jupyter_dbg_timeline_text(k.dbg))
     var snaps_iter1 = jupyter_dbg_snapshot_slots(k.engine)
-    snaps_iter1.push(JupSlotSnap { depth: 0, name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
-    snaps_iter1.push(JupSlotSnap { depth: 0, name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
+    snaps_iter1.push(JupSlotSnap { values: [], capped: false, depth: 0, name: "moved_x", type_str: "str", state: 2, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 2, moved_line: 3, storage_addr: 0 })
+    snaps_iter1.push(JupSlotSnap { values: [], capped: false, depth: 0, name: "opt_y", type_str: "i64", state: 4, generation: 1, has_scalar: false, scalar_i64: 0, str_val: "", origin_submission_id: 1, moved_submission_id: 0, moved_line: 0, storage_addr: 0 })
     jupyter_dbg_record_event(k.dbg, sub1, unit1, 1, dump_path, 2, append_stmt, 0, "file-append", snaps_iter1)
     k.dbg.mode = "History"
     k.dbg.is_paused = true
@@ -745,6 +745,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     jup_d2_statement_sites(k, cli)
     jup_d2_cell_loop(k, cli, scratch ++ "/cell-loop.txt")
     jup_d2_cell_return(k, cli, scratch ++ "/cell-caller.txt")
+    jup_d2_value_image(k, cli)
     jup_d2_expired_park(k, cli)
     assert(not k.dbg.is_started and k.dbg.mode == "Live" and not k.dbg.is_paused)
     let reattached = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj("{\"seq\":240,\"type\":\"request\",\"command\":\"attach\"}"))
@@ -1301,6 +1302,30 @@ fn jup_d2_expired_park(mut k: JupyterKernel, mut cli: JZmtpConn):
     let (_, number, _) = jupyter_inspect(k.engine, "stale_number", 4, 0)
     assert(rc == 0 and before == k.dbg.active_branch_id and number.contains("stale_number: i64 = 42"), number)
     print("PASS TT-011: rejected expired generation on Control and kept the original live stop usable")
+
+fn jup_d2_value_image(mut k: JupyterKernel, mut cli: JZmtpConn):
+    let _decl = jup_d2_history_request(k, cli, "type Sampled { sum: i64, label: str }\nvar sampled = Sampled { sum: 30, label: \"seed\" }\nvar lanes = [1, 2, 3, 4]\nvar weight: f64 = 1.25\nvar flags: u16 = 8\nvar fixed: [2]i32 = [3, 4]", 241)
+    let source = "sampled.sum += 12\nsampled.label ++= \"!\"\nlanes[1] += 5\nlanes.push(9)\nweight += 1.5\nflags += 8\nfixed[0] += 5\nsampled.sum"
+    let first = k.dbg.next_event_id
+    let _end = jup_d2_history_request(k, cli, source, 242)
+    let (selected, problem) = jupyter_dbg_select_event(k.dbg, first)
+    assert(selected, problem)
+    let preview = jupyter_dbg_variables_json(k.dbg, k.engine)
+    let (ok, branch, issue) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(ok and branch > 0, issue)
+    let (_, sample, _) = jupyter_inspect(k.engine, "sampled", 3, 0)
+    let (_, values, _) = jupyter_inspect(k.engine, "lanes", 2, 0)
+    let (_, fraction, _) = jupyter_inspect(k.engine, "weight", 3, 0)
+    let (_, mask, _) = jupyter_inspect(k.engine, "flags", 3, 0)
+    let (_, fixed, _) = jupyter_inspect(k.engine, "fixed", 3, 0)
+    assert(k.dbg.branch_result == "42" and sample.contains("sum: 42") and sample.contains("seed!") and not sample.contains("seed!!") and values.contains("[1, 7, 3, 4, 9]") and fraction.contains("2.75") and mask.contains("16") and fixed.contains("[8, 4]"), f"{sample} {values} {fraction} {mask} {fixed}")
+    assert(preview.contains("sum: 30") and preview.contains("seed") and preview.contains("[1, 2, 3, 4]") and preview.contains("1.25"), preview)
+    let limited = jupyter_dbg_snapshot_slots(k.engine, 1)
+    var capped = false
+    for slot in &limited:
+        if slot.name == "sampled": capped = slot.capped and slot.values.len() == 0
+    assert(capped, "the recording limit must be checked before copying a large value")
+    print("PASS TT-011: record with text, fixed array, growing list, floating point and narrow integer restored before resuming")
 
 fn jupyter_gate_d2_cli_main() -> bool:
     jup_d2_private_sources()

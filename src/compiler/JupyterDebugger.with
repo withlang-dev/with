@@ -39,8 +39,18 @@ type JupBreakpoint {
 }
 
 // Inert data snapshot of a session-frame local at a recorded event (TT-013, DBG-006).
+type JupSavedValue {
+    kind: SessionStorageKind,
+    offset: i64,
+    stride: i64,
+    bytes: List[u8],
+    text: str,
+}
+
 // state: 0=uninit, 1=live, 2=moved, 3=dropped, 4=optimized_out, 5=inaccessible, 6=view ended
 type JupSlotSnap {
+    values: List[JupSavedValue],
+    capped: bool,
     depth: i32,
     name: str,
     type_str: str,
@@ -390,8 +400,49 @@ fn jupyter_dbg_frame_path(dbg: &JupyterDebugger, depth: i32, fallback: &str) -> 
 
 // ── Inert Slot Snapshot & Event Recording (TT-013, DBG-006, DBG-007) ────────
 
-fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
+fn jup_dbg_bytes(address: i64, length: i64) -> List[u8]:
+    var bytes = List[u8].with_capacity(length)
+    if length > 0:
+        with_vec_extend_bits_es((&raw mut bytes) as *mut u8, address as *const u8, length, 1)
+    bytes
+
+// A list contributes its initialized elements, never a pointer into
+// its backing allocation. Each text field keeps its own inert value.
+fn jup_dbg_capture(slot: &SessionSlot, start: isize, end: isize, base: i64, mut values: List[JupSavedValue], mut left: i64) -> bool:
+    var i = start
+    while i < end:
+        let part = &slot.storage[i]
+        let offset = base + part.offset
+        assert(offset >= 0 and part.size <= slot.byte_size - offset, "invalid checkpoint field layout")
+        if part.kind == SessionStorageKind.Array:
+            var element = offset
+            while element < offset + part.size:
+                if not jup_dbg_capture(slot, i + 1, part.end, element, values, left): return false
+                element += part.stride
+            i = part.end
+            continue
+        let address = slot.storage_addr + offset
+        var length = part.size
+        var source = address
+        if part.kind == SessionStorageKind.NumericList:
+            let list = address as *mut u8
+            length = with_vec_len(list) * part.stride
+            if length > 0: source = with_vec_get_ptr_es(list, 0, part.stride) as i64
+        else if part.kind == SessionStorageKind.Text:
+            length = unsafe { (*(address as *const str)).len() }
+        let cost = sizeof[JupSavedValue]() as i64 + length
+        if cost > left: return false
+        left -= cost
+        let text = part.kind == SessionStorageKind.Text
+        let data = if text: List[u8].new() else: jup_dbg_bytes(source, length)
+        let value = if text: unsafe { with_str_clone_ref(*(address as *const str)) } else: ""
+        values.push(JupSavedValue { kind: part.kind, offset, stride: part.stride, bytes: data, text: value })
+        i += 1
+    true
+
+fn jupyter_dbg_snapshot_slots(eng: &SessionEngine, budget: i64 = 9223372036854775807) -> List[JupSlotSnap]:
     let snaps = List[JupSlotSnap].new()
+    var left = budget
     for slot in &eng.slots:
         if not slot.active: continue
         // The catalog is published at cell exit. Inside a live callback
@@ -403,6 +454,8 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
         var has_sc = false
         var sc_val: i64 = 0
         var text = ""
+        var values = List[JupSavedValue].new()
+        var capped = false
         if state == SESS_SLOT_LIVE:
             let ty = slot.type_str.trim()
             if ty == "bool":
@@ -416,7 +469,12 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
                 sc_val = (unsafe { *(slot.storage_addr as *const i32) }) as i64
             else if ty == "str":
                 text = unsafe { with_str_clone_ref(*(slot.storage_addr as *const str)) }
+            else:
+                text = jup_read_slot_scalar_preview(slot)
+                if slot.is_mut and budget > 0:
+                    capped = not jup_dbg_capture(slot, 0, slot.storage.len(), 0, values, left)
         snaps.push(JupSlotSnap {
+            values, capped,
             depth: 0,
             name: with_str_clone_ref(slot.name),
             type_str: with_str_clone_ref(slot.type_str),
@@ -435,6 +493,7 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
         let scalar = kind == 1 or kind == 2 or kind == 5 or kind == 6
         let ty = if kind == 2: "bool" else if kind == 3: "str" else if kind == 4: "local" else if kind == 5: "i32" else if kind == 6: "isize" else: "i64"
         snaps.push(JupSlotSnap {
+            values: [], capped: false,
             depth: local.depth,
             name: with_str_clone_ref(local.name),
             type_str: ty,
@@ -453,7 +512,12 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine) -> List[JupSlotSnap]:
 fn jup_dbg_clone_snaps(snaps: &List[JupSlotSnap]) -> List[JupSlotSnap]:
     let out = List[JupSlotSnap].new()
     for s in snaps:
+        let values = List[JupSavedValue].new()
+        for value in &s.values:
+            let bytes = if value.bytes.len() == 0: List[u8].new() else: jup_dbg_bytes((&raw const value.bytes[0]) as i64, value.bytes.len())
+            values.push(JupSavedValue { kind: value.kind, offset: value.offset, stride: value.stride, bytes, text: with_str_clone_ref(value.text) })
         out.push(JupSlotSnap {
+            values, capped: s.capped,
             depth: s.depth,
             name: with_str_clone_ref(s.name),
             type_str: with_str_clone_ref(s.type_str),
@@ -481,6 +545,11 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     var charge = sizeof[JupRecordedEvent]() as i64 + path_bytes + stmt_text.len() + effect_summary.len()
     for sn in &slots:
         charge += sizeof[JupSlotSnap]() as i64 + sn.name.len() + sn.type_str.len() + sn.str_val.len()
+        for value in &sn.values:
+            charge += sizeof[JupSavedValue]() as i64 + value.bytes.len() + value.text.len()
+        if sn.capped:
+            charge = dbg.max_recording_bytes + 1
+            break
     let frames = List[SessionFrameSite].new()
     if call_depth > 0 and call_depth <= g_sess_dbg_sites.len():
         for d in 0..call_depth:
@@ -736,6 +805,8 @@ fn jup_dbg_slot_issue(eng: &SessionEngine, slots: &List[JupSlotSnap]) -> str:
         let id = eng.slots[current].slot_id
         if session_rt_slot_get_state_cb(id) != sn.state or g_sess_slot_addrs[id] != sn.storage_addr:
             return "BoundaryError: ownership changed for " ++ sn.name
+        if sn.state == SESS_SLOT_LIVE and eng.slots[current].is_mut and not sn.has_scalar and sn.type_str != "str" and sn.values.len() == 0:
+            return "BoundaryError: no restorable value layout for " ++ sn.name
     ""
 
 fn jup_dbg_restore_field(mut frame: SessionResumeFrame, depth: i32, slots: &List[JupSlotSnap], path: &str, ty: &str) -> bool:
@@ -801,7 +872,7 @@ fn jup_dbg_resume_visit(ctx: i64, tick: i64):
             (*dbg).mode = "Live"
             (*dbg).is_paused = false
         let live = g_session_debug_engine as *const SessionEngine
-        let snaps = jupyter_dbg_snapshot_slots(*live)
+        let snaps = jupyter_dbg_snapshot_slots(*live, (*dbg).max_recording_bytes)
         var path = (*trace).path ++ ""
         if depth > 0 and depth <= g_sess_dbg_sites.len():
             let (found, _, mapped, _) = jupyter_dbg_resolve_unit(*dbg, g_sess_dbg_sites[depth - 1].unit)
@@ -930,7 +1001,7 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
     dbg.is_paused = false
     dbg.branch_result = result
     let outcome = if problem.len() > 0: problem else: resume_eff
-    let post_snaps = jupyter_dbg_snapshot_slots(eng)
+    let post_snaps = jupyter_dbg_snapshot_slots(eng, dbg.max_recording_bytes)
     jupyter_dbg_record_event(dbg, resume_sub, resume_unit, resume_ver, resume_path, resume_line, resume_stmt, 0, outcome, post_snaps, true)
     let expired = session_trim_recording(eng, dbg.source_refs)
     if expired.len() > 0: return (false, new_branch, expired)
@@ -941,6 +1012,18 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
 // neither execute user code nor claim a new publishing unit.
 fn jup_dbg_restore_slots(mut eng: SessionEngine, snap_slots: &List[JupSlotSnap]):
     for sn in snap_slots:
+        for value in &sn.values:
+            let address = sn.storage_addr + value.offset
+            if value.kind == SessionStorageKind.Text:
+                session_rt_replace_text(address, value.text)
+            else if value.kind == SessionStorageKind.NumericList:
+                let list = address as *mut u8
+                with_vec_clear(list)
+                if value.bytes.len() > 0:
+                    with_vec_extend_bits_es(list, &raw const value.bytes[0], value.bytes.len() / value.stride, value.stride)
+            else:
+                assert(value.kind == SessionStorageKind.Bits and value.bytes.len() > 0)
+                with_memcpy(address as *mut u8, &raw const value.bytes[0], value.bytes.len())
         if sn.storage_addr != 0 and sn.state == SESS_SLOT_LIVE and sn.type_str == "str":
             session_rt_replace_text(sn.storage_addr, sn.str_val)
         if sn.has_scalar and sn.storage_addr != 0:
@@ -985,7 +1068,7 @@ fn jupyter_dbg_variables_json(dbg: &JupyterDebugger, eng: &SessionEngine, depth:
         else:
             return "[]"
     else:
-        snaps = jupyter_dbg_snapshot_slots(eng)
+        snaps = jupyter_dbg_snapshot_slots(eng, 0)
 
     var out = "["
     var first = true

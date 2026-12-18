@@ -538,6 +538,18 @@ fn jup_preview_part(parts: &List[SessionPreviewPart], index: isize, base: i64, a
 fn jup_read_slot_scalar_preview(slot: &SessionSlot) -> str:
     if slot.state != 1 or slot.storage_addr == 0:
         return "<" ++ jup_slot_state_label(slot) ++ ">"
+    if slot.storage.len() == 1 and slot.storage[0].kind == SessionStorageKind.NumericList and slot.storage[0].element.len() > 0:
+        let part = &slot.storage[0]
+        let values = List[str].new()
+        let list = slot.storage_addr as *mut u8
+        let length = with_vec_len(list)
+        var index: i64 = 0
+        while index < length and index < 32:
+            let address = with_vec_get_ptr_es(list, index, part.stride) as i64
+            values.push(jup_scalar_preview(part.element, address, part.stride))
+            index += 1
+        if index < length: values.push("... (truncated)")
+        return jup_bound_preview("[" ++ values.join(", ") ++ "]")
     if slot.preview.len() == 0: return "<inaccessible>"
     jup_preview_part(slot.preview, 0, slot.storage_addr, slot.byte_size)
 

@@ -510,7 +510,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
                 with_eprint("cell executed but could not save private source mirror")
                 rc = 1
                 break
-            jupyter_dbg_record_event(dbg, res.submission_id, eng.last_unit_id, eng.revision, mp, 1, program.trim(), 0, "completed", jupyter_dbg_snapshot_slots(eng), true)
+            jupyter_dbg_record_event(dbg, res.submission_id, eng.last_unit_id, eng.revision, mp, 1, program.trim(), 0, "completed", jupyter_dbg_snapshot_slots(eng, dbg.max_recording_bytes), true)
             let expired = session_trim_recording(eng, dbg.source_refs)
             if expired.len() > 0:
                 with_eprint(expired)

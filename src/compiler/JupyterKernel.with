@@ -448,7 +448,7 @@ fn jup_dbg_poll(ctx: i64, line_or_tick: i64, record: bool):
             if record and (*kptr).dbg.is_started:
                 assert(g_session_debug_engine != 0, "missing active session at debugger checkpoint")
                 let live = g_session_debug_engine as *const SessionEngine
-                let snaps = jupyter_dbg_snapshot_slots(*live)
+                let snaps = jupyter_dbg_snapshot_slots(*live, (*kptr).dbg.max_recording_bytes)
                 jupyter_dbg_record_event((*kptr).dbg, (*live).next_submission_id - 1, 0, (*live).revision, path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
     else:
         g_jup_dbg_last_tick = line_or_tick
@@ -897,7 +897,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if g_jup_dbg_resume_event.load(.Acquire) != 0:
                         jup_resume_parked(k, res, batch, silent)
                     else:
-                        let snaps = jupyter_dbg_snapshot_slots(k.engine)
+                        let snaps = jupyter_dbg_snapshot_slots(k.engine, k.dbg.max_recording_bytes)
                         jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, program.trim(), 0, outcome, snaps, true)
                     let expired = session_trim_recording(k.engine, k.dbg.source_refs)
                     if expired.len() > 0:
