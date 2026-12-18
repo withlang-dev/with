@@ -40,64 +40,64 @@ pub fn Deque.new[T]() -> Deque[T]:
 
 impl[T] Deque[T]:
     pub fn len() -> isize:
-        comptime if stc_is_word[T](): self.words.size() as isize
-        else: self.slots.size() as isize
-    pub fn is_empty() -> bool: self.len() == 0
+        comptime if stc_is_word[T](): words.size() as isize
+        else: slots.size() as isize
+    pub fn is_empty() -> bool: len() == 0
 
     pub mut fn push_back(value: T):
         comptime if stc_is_word[T]():
-            self.words.push_back(stc_to_word(value))
+            words.push_back(stc_to_word(value))
         else:
-            unsafe { stc_slot_deque_push_back(&raw mut self.slots, stc_slot_new(value, stc_slot_unordered, stc_slot_unhashed)) }
+            unsafe { stc_slot_deque_push_back(&raw mut slots, stc_slot_new(value, stc_slot_unordered, stc_slot_unhashed)) }
 
     pub mut fn push_front(value: T):
         comptime if stc_is_word[T]():
-            self.words.push_front(stc_to_word(value))
+            words.push_front(stc_to_word(value))
         else:
-            unsafe { stc_slot_deque_push_front(&raw mut self.slots, stc_slot_new(value, stc_slot_unordered, stc_slot_unhashed)) }
+            unsafe { stc_slot_deque_push_front(&raw mut slots, stc_slot_new(value, stc_slot_unordered, stc_slot_unhashed)) }
 
     /// Transfers the last value out, or `None` when empty.
     pub mut fn pop_back() -> Option[T]:
-        if self.len() == 0: return None
+        if len() == 0: return None
         comptime if stc_is_word[T]():
-            let word = unsafe { *stc_word_deque_back(&raw const self.words) }
-            self.words.pop_back()
+            let word = unsafe { *stc_word_deque_back(&raw const words) }
+            words.pop_back()
             Some(stc_from_word(word))
         else:
-            let slot = unsafe { *stc_slot_deque_back(&raw const self.slots) } as *mut StcSlot[T]
-            self.slots.pop_back()
+            let slot = unsafe { *stc_slot_deque_back(&raw const slots) } as *mut StcSlot[T]
+            slots.pop_back()
             Some(unsafe { stc_slot_take(slot) })
 
     /// Transfers the first value out, or `None` when empty.
     pub mut fn pop_front() -> Option[T]:
-        if self.len() == 0: return None
+        if len() == 0: return None
         comptime if stc_is_word[T]():
-            let word = unsafe { *stc_word_deque_front(&raw const self.words) }
-            self.words.pop_front()
+            let word = unsafe { *stc_word_deque_front(&raw const words) }
+            words.pop_front()
             Some(stc_from_word(word))
         else:
-            let slot = unsafe { *stc_slot_deque_front(&raw const self.slots) } as *mut StcSlot[T]
-            self.slots.pop_front()
+            let slot = unsafe { *stc_slot_deque_front(&raw const slots) } as *mut StcSlot[T]
+            slots.pop_front()
             Some(unsafe { stc_slot_take(slot) })
 
     // The element's place in whichever ring holds it (D22: a word element
     // is read where it sits, the engine's own storage).
     unsafe fn place(index: isize) -> *const T:
-        comptime if stc_is_word[T](): stc_word_deque_at(&raw const self.words, index as i64) as *const T
-        else: &raw const *unsafe { stc_slot_view(*stc_slot_deque_at(&raw const self.slots, index as i64) as *const StcSlot[T]) }
+        comptime if stc_is_word[T](): stc_word_deque_at(&raw const words, index as i64) as *const T
+        else: &raw const *unsafe { stc_slot_view(*stc_slot_deque_at(&raw const slots, index as i64) as *const StcSlot[T]) }
 
     pub fn front() -> Option[&T] from self:
-        if self.len() == 0: return None
-        Some(unsafe { &*self.place(0) })
+        if len() == 0: return None
+        Some(unsafe { &*place(0) })
 
     pub fn back() -> Option[&T] from self:
-        if self.len() == 0: return None
-        Some(unsafe { &*self.place(self.len() - 1) })
+        if len() == 0: return None
+        Some(unsafe { &*place(len() - 1) })
 
     /// Drops every value and empties the deque.
     pub mut fn clear():
-        while self.len() > 0:
-            let value = self.pop_back().unwrap()
+        while len() > 0:
+            let value = pop_back().unwrap()
             drop(value)
 
     /// Views of the values, front to back (D44: traversal observes).
@@ -112,27 +112,27 @@ impl[T] IntoIter[&T] for &Deque[T]:
 /// out of range. `d.get(i)` is the same method by name.
 impl[T] IndexGet[isize, &T] for Deque[T]:
     fn get(index: isize) -> &T from self:
-        assert(index >= 0 and index < self.len(), "Deque index out of bounds")
-        unsafe { &*self.place(index) }
+        assert(index >= 0 and index < len(), "Deque index out of bounds")
+        unsafe { &*place(index) }
 
 impl[T] Drop for Deque[T]:
     move fn drop():
         comptime if stc_is_word[T]():
-            unsafe { stc_word_deque_drop(&raw const self.words) }
-            unsafe { stc_slot_deque_drop(&raw const self.slots) }
+            unsafe { stc_word_deque_drop(&raw const words) }
+            unsafe { stc_slot_deque_drop(&raw const slots) }
         else:
-            let count = self.len()
+            let count = len()
             for index in 0..count:
-                unsafe { stc_slot_release(unsafe { *stc_slot_deque_at(&raw const self.slots, index as i64) } as *mut StcSlot[T]) }
-            unsafe { stc_slot_deque_drop(&raw const self.slots) }
-            unsafe { stc_word_deque_drop(&raw const self.words) }
+                unsafe { stc_slot_release(unsafe { *stc_slot_deque_at(&raw const slots, index as i64) } as *mut StcSlot[T]) }
+            unsafe { stc_slot_deque_drop(&raw const slots) }
+            unsafe { stc_word_deque_drop(&raw const words) }
 
 pub type DequeIter[T] ephemeral { deque: i64, index: isize, len: isize }
 
 impl[T] Iter[&T] for DequeIter[T]:
     mut fn next() -> Option[&T]:
-        if self.index >= self.len: return None
+        if index >= len: return None
         let owner = self.deque as *const Deque[T]
-        let place = unsafe { (*owner).place(self.index) }
-        self.index = self.index + 1
+        let place = unsafe { (*owner).place(index) }
+        index = index + 1
         Some(unsafe { &*place })

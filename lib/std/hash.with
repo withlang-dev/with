@@ -38,12 +38,12 @@ pub fn default_hasher -> DefaultHasher:
     hasher()
 
 impl Hasher:
-    mut fn update_i64(value: i64): self.state = combine(self.state, value)
+    mut fn update_i64(value: i64): state = combine(state, value)
 
     mut fn update_str(s: str):
         var i: i64 = 0
         while i < s.len():
-            self.state = combine(self.state, s[i])
+            state = combine(state, s[i])
             i = i + 1
 
-    fn finish(): self.state
+    fn finish(): state

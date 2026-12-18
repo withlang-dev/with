@@ -1008,7 +1008,7 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
                     problem = f"BoundaryError: compiled frame {frame.dispatch} missed line {frame.line}"
                     break
         result = with_str_clone_ref(res.exec_result)
-        if delivery.poll != 0: delivery.result = Some(res)
+        if delivery.poll != 0: delivery.result = res
     session_commit_dispatch(eng, previous, selected)
     if not trace.started:
         dbg.active_branch_id = dbg.next_branch_id

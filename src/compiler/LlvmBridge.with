@@ -1372,13 +1372,11 @@ fn wl_call_scope(unwind: bool, install: bool, value: i64) -> (i64, i64):
     llvm_init_lock()
     defer: llvm_init_unlock()
     unsafe:
-        var selected = wl_call_scopes.len()
-        for (i, scope) in wl_call_scopes.enumerate():
-            if scope.worker == worker:
-                selected = i
-                break
-        if selected < wl_call_scopes.len():
-            let i = selected
+        var i: isize = 0
+        for scope in &wl_call_scopes:
+            if scope.worker == worker: break
+            i += 1
+        if i < wl_call_scopes.len():
             let old_bb = wl_call_scopes[i].unwind
             let old_pad = wl_call_scopes[i].funclet
             if install:

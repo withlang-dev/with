@@ -219,7 +219,7 @@ unsafe fn jup_gate_paced_frame(arg: *mut u8) -> i32:
     let fd = arg as i64 as i32
     for i in 0..10:
         with_nanosleep(40000000)
-        if not jzmtp_send_all(fd, [i as u8]): return 1
+        if not jzmtp_send_all(fd, [i as u8]): return i as i32 + 1
     0
 
 fn jup_gate_deadline():
@@ -233,7 +233,8 @@ fn jup_gate_deadline():
     let start = with_clock_nanos()
     let (early, _, reason) = router.peers[0].recv_multipart(150)
     let elapsed = (with_clock_nanos() - start) / 1000000
-    assert(with_thread_join(writer) == 0)
+    let failure = with_thread_join(writer)
+    assert(failure == 0, f"paced frame write failed on byte {failure}")
     assert(not early and reason == "timeout" and elapsed >= 120 and elapsed < 300, f"early={early} elapsed={elapsed} {reason}")
     let (ok, id, parts, err) = router.recv_any(1000)
     assert(ok and jzmtp_bytes_eq(id, [4]) and parts.len() == 2, err)

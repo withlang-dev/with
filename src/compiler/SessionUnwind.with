@@ -1705,14 +1705,15 @@ fn session_orc_parked_wait_cb():
         session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, 1)
 
 // D285: pure-With rt_value_is_zero helper for guarded Drop checks in ORC cells
+fn session_orc_value_is_zero(ptr: *const u8, size: i64) -> bool:
+    if ptr == null: return true
+    for i in 0..size:
+        if unsafe { *(ptr + i as u64) } != 0: return false
+    true
+
+// The exported runtime predicate returns a C integer.
 fn session_orc_value_is_zero_cb(ptr: *const u8, size: i64) -> i32:
-    if ptr == null or size <= 0: return 1
-    var i: i64 = 0
-    while i < size:
-        let b = unsafe { *(ptr + i as u64) }
-        if b != 0: return 0
-        i = i + 1
-    1
+    session_orc_value_is_zero(ptr, size) as i32
 
 // Interactive stdin hook for Jupyter kernels (JUP-013, GATE-C-5)
 var g_sess_stdin_hook_fn: i64 = 0
