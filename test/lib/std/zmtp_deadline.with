@@ -1,0 +1,40 @@
+//! expect-stdout: ok
+// A peer may make progress on every read while overrunning the
+// deadline for the entire multipart message.
+use std.net
+use std.internal.zmtp
+use std.thread
+use std.collections.Atomic
+use std.time.Instant
+
+var sender: Atomic[i32]
+
+fn paced() -> i32:
+    let fd = sender.load(.Acquire)
+    for i in 0..10:
+        assert(poll_sockets([fd], [NET_POLL_READ], 40).0 == 0)
+        assert(send(fd, "x") == 1)
+    0
+
+fn main:
+    let listener = tcp_listen_loopback(0)
+    let fd = tcp_connect("127.0.0.1", sock_port(listener))
+    let receiver = tcp_accept(listener)
+    assert(listener >= 0 and fd >= 0 and receiver >= 0)
+    assert(set_nonblocking(receiver, true) == 0)
+    var conn = ZmtpConn.new(receiver, "ROUTER", [], zmtp_default_limits())
+    conn.handshake_done = true
+    assert(send(fd, "\x01\x01*\x00\x0a") == 5)
+    sender.store(fd, .Release)
+    let writer = spawn_os(paced)
+    let start = Instant.now()
+    let (early, _, reason) = conn.recv_multipart(150)
+    let elapsed = start.elapsed().as_millis()
+    assert(join(writer) == 0)
+    assert(not early and reason == "timeout" and elapsed >= 120 and elapsed < 300, f"early={early} elapsed={elapsed} {reason}")
+    let (ok, parts, err) = conn.recv_multipart(1000)
+    assert(ok and parts.len() == 2 and parts[0][0] == 42 and parts[1].len() == 10, err)
+    for b in &parts[1]: assert(b == 120)
+    conn.close()
+    assert(socket_close(fd) == 0 and socket_close(listener) == 0)
+    print("ok")

@@ -79,6 +79,15 @@ unsafe fn jup_gate_async_interrupt_worker(_arg: *mut u8) -> i32:
     if e_ctl2.len() == 0:
         e_ctl2 = ctl2.finish_handshake(2000)
     if e_ctl2.len() == 0:
+        let nested = jup_gate_make_req("sLiveInt", "blocked", "execute_request", "{\"code\":\"panic(\\\"nested execution\\\")\"}", "{}", g_jup_gate_key)
+        assert(ctl2.send_multipart(nested).len() == 0)
+        let (seen, packet, issue) = ctl2.recv_multipart(3000)
+        assert(seen, issue)
+        let (ok, denied, why) = jupyter_decode_wire(packet, g_jup_gate_key)
+        assert(ok and denied.header.msg_type == "execute_reply", why)
+        assert(jup_obj_get_str(denied.content, "ename").1 == "UnsupportedFeature")
+        assert(jup_obj_get_str(denied.content, "evalue").1.contains("deadlock"))
+        print("PASS ASY-004: Control refused synchronous reentry without waiting on the active executor")
         let ireq = jup_gate_make_req("sLiveInt", "m_live_int", "interrupt_request", "{}", "{}", g_jup_gate_key)
         let _si = ctl2.send_multipart(ireq)
         let (iok, iframes, _) = ctl2.recv_multipart(3000)
@@ -207,6 +216,62 @@ fn jup_gate_history_limits() -> bool:
     history.append(6, "1234567", "", limits)
     history.entries.len() == 0 and history.bytes == 0
 
+unsafe fn jup_gate_paced_frame(arg: *mut u8) -> i32:
+    let fd = arg as i64 as i32
+    for i in 0..10:
+        with_nanosleep(40000000)
+        if not jzmtp_send_all(fd, [i as u8]): return 1
+    0
+
+fn jup_gate_deadline():
+    let lim = jzmtp_default_limits()
+    var (router, problem) = JZmtpRouter.bind(0, lim)
+    assert(problem.len() == 0, problem)
+    var (peer, why) = jzmtp_begin_dealer(router.port, [4], lim, 1500)
+    assert(why.len() == 0 and router.accept_one(2000) and peer.finish_handshake(2000).len() == 0)
+    assert(jzmtp_send_all(peer.fd, [1, 1, 42, 0, 10]))
+    let writer = with_thread_spawn(jup_gate_paced_frame as *mut u8, peer.fd as i64 as *mut u8)
+    let start = with_clock_nanos()
+    let (early, _, reason) = router.peers[0].recv_multipart(150)
+    let elapsed = (with_clock_nanos() - start) / 1000000
+    assert(with_thread_join(writer) == 0)
+    assert(not early and reason == "timeout" and elapsed >= 120 and elapsed < 300, f"early={early} elapsed={elapsed} {reason}")
+    let (ok, id, parts, err) = router.recv_any(1000)
+    assert(ok and jzmtp_bytes_eq(id, [4]) and parts.len() == 2, err)
+    assert(jzmtp_bytes_eq(parts[0], [42]) and jzmtp_bytes_eq(parts[1], [0,1,2,3,4,5,6,7,8,9]))
+    peer.close()
+    router.close()
+    print(f"PASS NET-003: paced multipart read yielded after {elapsed} ms and resumed without losing bytes")
+
+fn jup_gate_pressure():
+    let lim = jzmtp_default_limits()
+    var (publisher, issue) = JZmtpXpub.bind(0, lim)
+    assert(issue.len() == 0, issue)
+    var (slow, err) = jzmtp_begin_sub(publisher.port, lim, 1500)
+    assert(err.len() == 0 and publisher.accept_one(1500) and slow.finish_handshake(1500).len() == 0)
+    var (fast, problem) = jzmtp_begin_sub(publisher.port, lim, 1500)
+    assert(problem.len() == 0 and publisher.accept_one(1500) and fast.finish_handshake(1500).len() == 0)
+    assert(slow.send_multipart([[1]]).len() == 0 and fast.send_multipart([[1]]).len() == 0)
+    for p in &publisher.peers: assert(jzmtp_fd_readable(p.conn.fd, 1000))
+    publisher.poll_peers()
+    let slow_fd = publisher.peers[0].conn.fd
+    assert(set_timeout(slow_fd, 5) == 0)
+    let bytes = jzmtp_bytes_from_str("b".repeat(131072))
+    let packet = jzmtp_encode_frame(bytes, false, false)
+    var n = 0
+    while n < 512 and jzmtp_send_all(slow_fd, packet): n += 1
+    assert(n < 512 and set_timeout(slow_fd, 750) == 0)
+    let start = with_clock_nanos()
+    publisher.publish([[1], bytes])
+    let elapsed = (with_clock_nanos() - start) / 1000000
+    let (ok, message, why) = fast.recv_multipart(2000)
+    assert(ok and message.len() == 2 and jzmtp_bytes_eq(message[1], bytes), why)
+    assert(elapsed < 400 and publisher.peers[0].conn.closed, f"slow peer delayed active subscriber {elapsed} ms")
+    slow.close()
+    fast.close()
+    publisher.close()
+    print(f"PASS DSP-006: full subscriber disconnected and healthy subscriber received entire message in {elapsed} ms")
+
 fn jup_gate_split_frames():
     let lim = JZmtpLimits { max_frame_bytes: 512, max_message_bytes: 512, max_frames: 3 }
     var (router, problem) = JZmtpRouter.bind(0, lim)
@@ -309,6 +374,8 @@ fn jup_gate_ready_properties():
 
 fn jupyter_protocol_gate_cli_main() -> bool:
     jup_gate_split_frames()
+    jup_gate_deadline()
+    jup_gate_pressure()
     jup_gate_ready_properties()
     jup_gate_peer_properties()
     if not jup_gate_history_limits():
@@ -394,6 +461,22 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     var (ctl, ect) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str("ctrl-1"), tight_limits, 1000)
     jupyter_kernel_accept_channel(k, "control")
     if ect.len() == 0: ect = ctl.finish_handshake(1000)
+    let count_before = k.engine.execution_count
+    let misplaced = jup_gate_make_req("wrong", "wrong-channel", "execute_request", "{\"code\":\"99\"}", "{}", key)
+    assert(ctl.send_multipart(misplaced).len() == 0)
+    jup_gate_step_kernel(k, 2)
+    let (received, response, err) = ctl.recv_multipart(1500)
+    assert(received, err)
+    let (decoded_control, denied, why) = jupyter_decode_wire(response, key)
+    assert(decoded_control and denied.header.msg_type == "execute_reply" and jup_obj_get_str(denied.content, "ename").1 == "ProtocolError", why)
+    assert(k.engine.execution_count == count_before)
+    for state in ["busy", "idle"]:
+        let (seen, event, problem) = sub_io.recv_multipart(1000)
+        assert(seen, problem)
+        let (verified, notification, reason) = jupyter_decode_wire(event, key)
+        assert(verified and notification.header.msg_type == "status", reason)
+        assert(jup_obj_get_str(notification.parent_header, "msg_id").1 == "wrong-channel")
+        assert(jup_obj_get_str(notification.content, "execution_state").1 == state)
 
     var (stn_bad, est) = jzmtp_begin_dealer(k.cfg.stdin_port, jzmtp_bytes_from_str("wrong-stdin"), tight_limits, 1000)
     jupyter_kernel_accept_channel(k, "stdin")
@@ -498,8 +581,13 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-A-3: reply has no current UTC timestamp")
         return false
 
-    let (_i1, _f1, _e_io1) = sub_io.recv_multipart(500)
-    let (_i2, _f2, _e_io2) = sub_io.recv_multipart(500)
+    for state in ["busy", "idle"]:
+        let (seen, event, problem) = sub_io.recv_multipart(500)
+        assert(seen, problem)
+        let (verified, notification, reason) = jupyter_decode_wire(event, key)
+        assert(verified and notification.header.msg_type == "status", reason)
+        assert(jup_obj_get_str(notification.parent_header, "msg_id").1 == "m_ki")
+        assert(jup_obj_get_str(notification.content, "execution_state").1 == state)
 
     // GATE-A-3 & GATE-C-3: execute_request -> busy -> execute_input -> execute_reply -> idle
     let ex1_req = jup_gate_make_req("sA", "m_ex1", "execute_request", "{\"code\":\"var k_val: i64 = 40\",\"silent\":false,\"store_history\":true,\"allow_stdin\":true,\"stop_on_error\":true}", "{}", key)
@@ -750,6 +838,21 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL #4009 RUN-010: output_bytes truncation marker not observed")
         return false
+
+    // Exercise the rejection before execution, with real compiler storage
+    // outstanding. The next request must still be serviced normally.
+    let previous_limit = k.jlim.compiler_bytes
+    k.jlim.compiler_bytes = 1
+    let limited = jup_gate_make_req("sLive", "reject", "execute_request", "{\"code\":\"panic(\\\"must not execute\\\")\",\"silent\":true,\"stop_on_error\":false}", "{}", key)
+    assert(cli_live.send_multipart(limited).len() == 0)
+    jup_gate_step_kernel(k, 2)
+    let (got_limit, limit_frames, limit_error) = cli_live.recv_multipart(2000)
+    assert(got_limit, limit_error)
+    let (limit_ok, refusal, limit_issue) = jupyter_decode_wire(limit_frames, key)
+    assert(limit_ok and jup_obj_get_str(refusal.content, "ename").1 == "ResourceLimit", limit_issue)
+    assert(jup_obj_get_str(refusal.content, "evalue").1.contains("compiler-bytes"))
+    k.jlim.compiler_bytes = previous_limit
+    print("PASS AGT-002: pre-execution ResourceLimit names the exhausted compiler budget")
 
     // #4016: Prove live background Heartbeat + Control interrupt_request unwind an infinite With loop!
     g_jup_gate_hb_port = k.cfg.hb_port

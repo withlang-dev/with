@@ -531,16 +531,24 @@ impl JZmtpConn:
     fn has_input() -> bool:
         not closed and (available() > 0 or pending.len() > 0 or jzmtp_fd_readable(fd, 0))
 
-    mut fn read_exact(need: isize, timeout_ms: i32, peek: bool = false, skip: isize = 0) -> (bool, List[u8], str):
+    // A read budget covers the complete envelope. A peer must not be
+    // able to extend a Control poll indefinitely with single bytes.
+    fn deadline(timeout_ms: i32) -> i64:
+        let ms = if timeout_ms <= 0: 1 else: timeout_ms
+        with_clock_nanos() + ms as i64 * 1000000
+
+    mut fn read_exact(need: isize, until_ns: i64, peek: bool = false, skip: isize = 0) -> (bool, List[u8], str):
         if closed: return (false, [], "closed")
-        let tmo = if timeout_ms <= 0: 1 else: timeout_ms
-        let _st = with_net_set_timeout(fd, tmo)
         while available() < need:
             if rx_pos > 4096:
                 let remaining = []
                 for i in rx_pos..rx_buf.len(): remaining.push(rx_buf[i])
                 rx_buf = remaining
                 rx_pos = 0
+            let left = until_ns - with_clock_nanos()
+            if left <= 0: return (false, [], "timeout")
+            if with_net_set_timeout(fd, ((left + 999999) / 1000000) as i32) != 0:
+                return (false, [], "cannot set receive deadline")
             var chunk = List[u8].new()
             let r = with_net_recv_bytes_out(fd, 4096, &raw mut chunk as *mut u8)
             if r <= 0: return (false, [], if r == 0: "eof" else: "timeout")
@@ -560,9 +568,9 @@ impl JZmtpConn:
     // Peek at the entire header. A timeout leaves both the header and
     // any partial payload in place for the next poll. Check every budget
     // before waiting for the payload or reserving space for it.
-    mut fn read_frame(timeout_ms: i32) -> (bool, JZmtpFrame, str):
+    mut fn read_frame_until(until_ns: i64) -> (bool, JZmtpFrame, str):
         let empty = JZmtpFrame { is_command: false, more: false, payload: [] }
-        let (ok, first, err) = read_exact(1, timeout_ms, true)
+        let (ok, first, err) = read_exact(1, until_ns, true)
         if not ok: return (false, empty, err)
         let flags = first[0]
         let more = (flags & JZMTP_FLAG_MORE) != 0
@@ -571,7 +579,7 @@ impl JZmtpConn:
             close()
             return (false, empty, "ZMTP malformed frame flags")
         let width = if (flags & JZMTP_FLAG_LONG) == 0: 2 else: 9
-        let (ready, header, issue) = read_exact(width, timeout_ms, true)
+        let (ready, header, issue) = read_exact(width, until_ns, true)
         if not ready: return (false, empty, issue)
         if width == 9 and header[1] >= 128:
             close()
@@ -594,7 +602,7 @@ impl JZmtpConn:
             if size > limits.max_message_bytes - used:
                 close()
                 return (false, empty, f"ResourceLimit(message-bytes): used={used} requested={size} limit={limits.max_message_bytes}")
-        let (complete, payload, problem) = read_exact(width + size as isize, timeout_ms, false, width)
+        let (complete, payload, problem) = read_exact(width + size as isize, until_ns, false, width)
         if not complete: return (false, empty, problem)
         (true, JZmtpFrame { is_command: command, more, payload }, "")
 
@@ -611,7 +619,8 @@ impl JZmtpConn:
 
     mut fn finish_handshake(timeout_ms: i32) -> str:
         if closed: return "closed"
-        let (ok_g, pg, gerr) = read_exact(64, timeout_ms)
+        let until_ns = deadline(timeout_ms)
+        let (ok_g, pg, gerr) = read_exact(64, until_ns)
         if not ok_g:
             close()
             return "greeting read: " ++ gerr
@@ -619,7 +628,7 @@ impl JZmtpConn:
         if verr.len() > 0:
             close()
             return verr
-        let (ok_r, rf, rerr) = read_frame(timeout_ms)
+        let (ok_r, rf, rerr) = read_frame_until(until_ns)
         if not ok_r:
             close()
             return "READY read: " ++ rerr
@@ -660,8 +669,9 @@ impl JZmtpConn:
 
     mut fn recv_multipart(timeout_ms: i32) -> (bool, List[List[u8]], str):
         if closed or not handshake_done: return (false, [], "cannot recv before ZMTP handshake completes")
+        let until_ns = deadline(timeout_ms)
         loop:
-            let (ok, frame, err) = read_frame(timeout_ms)
+            let (ok, frame, err) = read_frame_until(until_ns)
             if not ok:
                 if err != "timeout": close()
                 return (false, [], err)
@@ -943,6 +953,19 @@ impl JZmtpXpub:
         if herr.len() > 0:
             conn.close()
             return false
+        // XPUB never waits for a matching subscriber to drain. Closing
+        // on a partial write prevents a truncated multipart message
+        // from being spliced into the next publication.
+        let addr = wl_search_symbol("with_net_set_nonblocking")
+        if addr == 0:
+            with_eprint("UnsupportedFeature: XPUB requires nonblocking sockets")
+            conn.close()
+            return false
+        let set_mode: extern "C" fn(i32, i32) -> i32 = unsafe *(&addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+        if set_mode(cfd, 1) != 0:
+            with_eprint("XPUB failed to enable nonblocking publication")
+            conn.close()
+            return false
         peers.push(JZmtpXpubPeer { conn, subs: [] })
         true
 
@@ -982,7 +1005,8 @@ impl JZmtpXpub:
                 for sub in &peers[pi].subs:
                     if jzmtp_bytes_starts_with(topic, sub): matched = true
                 if matched:
-                    let _e = peers[pi].conn.send_multipart(frames)
+                    let issue = peers[pi].conn.send_multipart(frames)
+                    if issue.len() != 0: with_eprint("IOPub delivery interrupted, closing subscriber: " ++ issue)
             pi = pi + 1
 
     mut fn close():

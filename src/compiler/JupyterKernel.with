@@ -261,6 +261,7 @@ var g_jup_exec_cancelled: Atomic[i32]
 var g_jup_exec_interrupt_ns: i64 = 0
 var g_jup_exec_unint_notified: i32 = 0
 var g_jup_exec_parent: str = ""
+var g_jup_exec_count: i64 = 0
 var g_jup_dbg_pause_req: Atomic[i32]
 var g_jup_dbg_parked: Atomic[i32]
 var g_jup_dbg_resume_event: Atomic[i64]
@@ -314,6 +315,13 @@ fn jup_live_reply(addr: i64, route: &List[u8], kind: &str, parent: &str, content
         let wire = jupyter_encode_wire([], hdr, parent, "{}", content, [], (*k).cfg.key)
         (*k).control.send_to(route, wire)
 
+// A Control handler must never post work back to the executor and
+// wait for it. The executor may itself be waiting for this client.
+fn jup_control_execution_error(count: i64, active: bool) -> str:
+    let kind = if active: "UnsupportedFeature" else: "ProtocolError"
+    let why = if active: "synchronous execution on Control risks deadlock with the active main-thread executor. Submit on Shell after it returns." else: "execute_request belongs on Shell"
+    "{\"status\":\"error\",\"ename\":" ++ jup_json_quote(kind) ++ ",\"evalue\":" ++ jup_json_quote(why) ++ f",\"traceback\":[],\"execution_count\":{count}}}"
+
 // Dedicated OS thread running during cell execution to keep Heartbeat (hb_port),
 // Control (interrupt_request, debug_request, kernel_info_request), execution_ms
 // deadline, and interrupt_grace_ms (UninterruptibleNativeCall) responsive (RUN-001,
@@ -357,6 +365,8 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                             jup_live_reply(kaddr, ct_id, "interrupt_reply", cparent, "{\"status\":\"ok\"}")
                     else if cmsg.header.msg_type == "kernel_info_request":
                         jup_live_reply(kaddr, ct_id, "kernel_info_reply", cparent, jup_kernel_info_content((*kptr).debugger_enabled))
+                    else if cmsg.header.msg_type == "execute_request":
+                        jup_live_reply(kaddr, ct_id, "execute_reply", cparent, jup_control_execution_error(g_jup_exec_count, true))
                     else if cmsg.header.msg_type == "debug_request":
                         let rseq = cmsg.request.seq
                         let dcmd = cmsg.request.command
@@ -527,7 +537,8 @@ fn jup_kernel_info_content(debugger_enabled: bool) -> str:
     ",\"supported_features\":" ++ feats ++
     ",\"help_links\":" ++ JUPYTER_HELP_LINKS.trim() ++ "}"
 
-fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, code: &str, debug_cell: bool) -> i64:
+fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, code: &str, debug_cell: bool, count: i64) -> i64:
+    g_jup_exec_count = count
     g_jup_stdin_parent = parent.to_owned()
     g_jup_stdin_allow = allow_stdin
     g_jup_exec_parent = parent.to_owned()
@@ -680,6 +691,11 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
                 k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content(k.debugger_enabled))
+            else if msg.header.msg_type == "execute_request":
+                let seq = k.msg_seq
+                k.msg_seq += 1
+                let reply = jup_control_execution_error(k.engine.execution_count, false)
+                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
             else if msg.header.msg_type == "debug_request":
                 let (dap_reply, dap_ev) = jupyter_dbg_handle_dap(k.dbg, k.engine, msg.content)
                 if jup_poison_exit(k): return true
@@ -788,7 +804,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     var cekind = ""
                     var cemsg = ""
                     let evaluates = cmd.ok and cmd.name == "%resume"
-                    let command_watcher = if evaluates: jup_execution_begin(k, parent_str, allow_stdin, cmd.source_operand, false) else: -1
+                    let command_watcher = if evaluates: jup_execution_begin(k, parent_str, allow_stdin, cmd.source_operand, false, next_cnt) else: -1
                     if evaluates and command_watcher < 0:
                         cekind = "KernelError"
                         cemsg = "could not start Control service"
@@ -856,9 +872,9 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     k.stdin_expected = false
                     if not silent:
                         let er_topic = "kernel." ++ k.session_uuid ++ ".error"
-                        let er_content = "{\"ename\":\"ResourceLimitError\",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
+                        let er_content = "{\"ename\":" ++ jup_json_quote(SESS_ERR_RESOURCE_LIMIT) ++ ",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
                         jup_pub_iopub(k, er_topic, "error", parent_str, er_content)
-                    let reply_c = "{\"status\":\"error\"" ++ f",\"execution_count\":{next_cnt},\"ename\":\"ResourceLimitError\",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
+                    let reply_c = "{\"status\":\"error\"" ++ f",\"execution_count\":{next_cnt},\"ename\":" ++ jup_json_quote(SESS_ERR_RESOURCE_LIMIT) ++ ",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
@@ -866,7 +882,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     return handled
 
                 let program = if cmd.timed(): cmd.source_operand else: code
-                let io_watcher = jup_execution_begin(k, parent_str, allow_stdin, program, true)
+                let io_watcher = jup_execution_begin(k, parent_str, allow_stdin, program, true, next_cnt)
                 if io_watcher < 0:
                     if stop_on_error: k.shell.mark_backlog()
                     let seq = k.msg_seq

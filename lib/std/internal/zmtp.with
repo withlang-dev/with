@@ -270,10 +270,19 @@ impl ZmtpConn:
         rx_buf = rem
         rx_pos = 0
 
-    mut fn read_exact_bytes(need: isize, timeout_ms: i32, peek: bool = false, skip: isize = 0) -> (bool, List[u8], str):
+    // One monotonic deadline spans all fragments and frames. Preserve
+    // poll's immediate (zero) and indefinite (negative) modes.
+    fn deadline(timeout_ms: i32) -> i64:
+        if timeout_ms <= 0: return timeout_ms as i64
+        with_clock_nanos() + timeout_ms as i64 * 1000000
+
+    mut fn read_exact_bytes(need: isize, until_ns: i64, peek: bool = false, skip: isize = 0) -> (bool, List[u8], str):
         if closed: return (false, [], "connection closed")
         while available() < need:
             if rx_pos > 4096: compact_rx()
+            let remaining = if until_ns <= 0: until_ns else: until_ns - with_clock_nanos()
+            if until_ns > 0 and remaining <= 0: return (false, [], "timeout")
+            let timeout_ms = if remaining <= 0: remaining as i32 else: ((remaining + 999999) / 1000000) as i32
             let (rc, rev) = poll_sockets([fd], [NET_POLL_READ], timeout_ms)
             if rc < 0: return (false, [], "poll error")
             if rc == 0: return (false, [], "timeout")
@@ -313,8 +322,11 @@ impl ZmtpConn:
     // any partial payload in place for the next poll. Check every budget
     // before waiting for the payload or reserving space for it.
     pub mut fn read_frame(timeout_ms: i32) -> (bool, ZmtpFrame, str):
+        read_frame_until(deadline(timeout_ms))
+
+    mut fn read_frame_until(until_ns: i64) -> (bool, ZmtpFrame, str):
         let empty = ZmtpFrame { is_command: false, more: false, payload: [] }
-        let (ok, first, err) = read_exact_bytes(1, timeout_ms, true)
+        let (ok, first, err) = read_exact_bytes(1, until_ns, true)
         if not ok: return (false, empty, err)
         let flags = first[0]
         let more = (flags & ZMTP_FLAG_MORE) != 0
@@ -323,7 +335,7 @@ impl ZmtpConn:
             close()
             return (false, empty, "ZMTP malformed frame flags")
         let width = if (flags & ZMTP_FLAG_LONG) == 0: 2 else: 9
-        let (ready, header, issue) = read_exact_bytes(width, timeout_ms, true)
+        let (ready, header, issue) = read_exact_bytes(width, until_ns, true)
         if not ready: return (false, empty, issue)
         if width == 9 and header[1] >= 128:
             close()
@@ -346,7 +358,7 @@ impl ZmtpConn:
             if size > limits.max_message_bytes - used:
                 close()
                 return (false, empty, f"ResourceLimit(message-bytes): used={used} requested={size} limit={limits.max_message_bytes}")
-        let (complete, payload, problem) = read_exact_bytes(width + size as isize, timeout_ms, false, width)
+        let (complete, payload, problem) = read_exact_bytes(width + size as isize, until_ns, false, width)
         if not complete: return (false, empty, problem)
         (true, ZmtpFrame { is_command: command, more, payload }, "")
 
@@ -369,7 +381,8 @@ impl ZmtpConn:
 
     pub mut fn finish_handshake(timeout_ms: i32) -> str:
         if closed: return "connection closed"
-        let (ok_g, peer_g, gerr) = read_exact_bytes(64, timeout_ms)
+        let until_ns = deadline(timeout_ms)
+        let (ok_g, peer_g, gerr) = read_exact_bytes(64, until_ns)
         if not ok_g:
             close()
             return "ZMTP greeting read failed: " ++ gerr
@@ -377,7 +390,7 @@ impl ZmtpConn:
         if verr.len() > 0:
             close()
             return verr
-        let (ok_r, rframe, rerr) = read_frame(timeout_ms)
+        let (ok_r, rframe, rerr) = read_frame_until(until_ns)
         if not ok_r:
             close()
             return "ZMTP READY read failed: " ++ rerr
@@ -421,12 +434,17 @@ impl ZmtpConn:
 
     pub mut fn recv_multipart(timeout_ms: i32) -> (bool, List[List[u8]], str):
         if closed or not handshake_done: return (false, [], "cannot recv before ZMTP handshake completes")
+        let until_ns = deadline(timeout_ms)
+        var commands = 0
         loop:
-            let (ok, frame, err) = read_frame(timeout_ms)
+            let (ok, frame, err) = read_frame_until(until_ns)
             if not ok:
                 if err != "timeout": close()
                 return (false, [], err)
-            if frame.is_command: continue
+            if frame.is_command:
+                commands += 1
+                if timeout_ms == 0 and commands >= limits.max_frames: return (false, [], "timeout")
+                continue
             pending_bytes += frame.payload.len()
             let more = frame.more
             pending.push(frame.payload)
