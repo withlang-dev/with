@@ -383,6 +383,15 @@ fn sess_gate_replaced_frame(mut eng: SessionEngine) -> (SessionEngine, str):
 // B1, B2, B5 and B8. Keep the binding being tested as the only
 // dependency on its type. A different live root could mask a missing edge.
 fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
+    let idle = with_fiber_live_fibers()
+    for source in ["async fn pending() -> i64: 41\nlet wait = pending()", "let wait = pending()", "let wait = 10", "let wait = pending()", "%reset"]:
+        let (next, result) = session_engine_submit(eng, source, true)
+        eng = next
+        let live = with_fiber_live_fibers()
+        let expected = if source.ends_with("pending()"): idle + 1 else: idle
+        if not result.ok or live != expected:
+            return (eng, f"pending task after {source}: live={live}, expected={expected} {result.error_message}")
+    print("PASS OWN-006: replacement, retype and reset joined each outstanding task")
     let global = "type Token { id: i32 }\nimpl Drop for Token:\n    move fn drop(): {}\nvar reserved: List[Token] = List.new()\n"
     if runtime_write_file(eng.work_dir ++ "/storage.with", global) != 0: return (eng, "cannot write session module")
     let (after_import, denied) = session_engine_submit(eng, "use storage.*\nlet stolen = reserved", true)

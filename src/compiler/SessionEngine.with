@@ -1693,7 +1693,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             fn_slots.push(SessionSlot {
                 slot_id: sid, name: with_str_clone_ref(pl.name), generation: 1,
                 type_str: with_str_clone_ref(sty), type_deps: [], storage: [], preview: [],
-                is_mut: pl.is_mut, is_copy: facts[lidx].copy, callable: facts[lidx].callable, retains_code: facts[lidx].retains_code, needs_drop: facts[lidx].needs_drop, is_view: false, is_task: false,
+                is_mut: pl.is_mut, is_copy: facts[lidx].copy, callable: facts[lidx].callable, retains_code: facts[lidx].retains_code, needs_drop: facts[lidx].needs_drop, is_view: false, is_task: facts[lidx].task,
                 state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
                 origin_exec_count: exec_cnt, origin_line: pl.line,
                 moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
@@ -1870,8 +1870,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     continue
                 var destructor = "0"
                 var before = ""
-                if s.needs_drop:
+                if s.needs_drop or s.is_task:
                     unit_src = unit_src ++ f"fn __sess_destroy_{s.slot_id}(addr: i64):\n    let retired = unsafe {{ *(addr as *mut {ty}) }}\n"
+                    // A normal task drop can detach a cancelled fiber. The
+                    // session is about to release its code, so settle it
+                    // synchronously while the owning unit is still pinned.
+                    if s.is_task: unit_src ++= "    retired.join_cleanup()\n"
                     before = f"        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{s.slot_id}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            __sess_destroy_{s.slot_id}(__with_sess_slot_addr({sid}))\n"
                     destructor = "destroy as i64"
                 unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), {destructor}) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
