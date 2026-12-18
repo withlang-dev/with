@@ -5,6 +5,7 @@
 // roles over local TCP with zero libzmq or C++ runtime dependency.
 
 use std.net
+use std.string
 use std.collections
 use rt.rt_core
 
@@ -181,6 +182,19 @@ pub fn zmtp_encode_ready(socket_type: &str, identity: &List[u8]) -> List[u8]:
         body = zmtp_push_prop(body, "Identity", identity)
     zmtp_encode_frame(body, false, true)
 
+// ZMTP 3.0, RFC 23, Socket-Type. Validate both directions before
+// publishing a route or allowing either end to exchange application data.
+fn zmtp_compatible(local: &str, peer: &str) -> bool:
+    if local == "ROUTER": return peer == "REQ" or peer == "DEALER" or peer == "ROUTER"
+    if local == "DEALER": return peer == "REP" or peer == "DEALER" or peer == "ROUTER"
+    if local == "REP": return peer == "REQ" or peer == "DEALER"
+    if local == "REQ": return peer == "REP" or peer == "ROUTER"
+    if local == "XPUB" or local == "PUB": return peer == "SUB" or peer == "XSUB"
+    if local == "SUB" or local == "XSUB": return peer == "PUB" or peer == "XPUB"
+    if local == "PUSH": return peer == "PULL"
+    if local == "PULL": return peer == "PUSH"
+    local == "PAIR" and peer == "PAIR"
+
 pub fn zmtp_parse_ready(payload: &List[u8]) -> (bool, str, List[u8], str):
     if payload.len() < 6:
         return (false, "", [], "ZMTP READY command truncated")
@@ -189,8 +203,10 @@ pub fn zmtp_parse_ready(payload: &List[u8]) -> (bool, str, List[u8], str):
     var pos: isize = 6
     var sock_type = ""
     var ident = List[u8].new()
+    var saw_identity = false
     while pos < payload.len():
         let nlen = payload[pos] as isize
+        if nlen == 0: return (false, "", [], "ZMTP READY empty property name")
         pos = pos + 1
         if pos + nlen + 4 > payload.len():
             return (false, "", [], "ZMTP READY property header truncated")
@@ -199,7 +215,7 @@ pub fn zmtp_parse_ready(payload: &List[u8]) -> (bool, str, List[u8], str):
         while ni < nlen:
             nbytes.push(payload[pos + ni])
             ni = ni + 1
-        let prop_name = zmtp_str_from_bytes(nbytes)
+        let prop_name = zmtp_str_from_bytes(nbytes).to_lower()
         pos = pos + nlen
         let vlen: i64 = ((payload[pos] as i64) << 24) | ((payload[pos + 1] as i64) << 16) | ((payload[pos + 2] as i64) << 8) | (payload[pos + 3] as i64)
         pos = pos + 4
@@ -211,9 +227,12 @@ pub fn zmtp_parse_ready(payload: &List[u8]) -> (bool, str, List[u8], str):
             vbytes.push(payload[pos + vi])
             vi = vi + 1
         pos = pos + vlen as isize
-        if prop_name == "Socket-Type":
+        if prop_name == "socket-type":
+            if sock_type.len() > 0 or vbytes.len() == 0: return (false, "", [], "ZMTP READY invalid Socket-Type")
             sock_type = zmtp_str_from_bytes(vbytes)
-        else if prop_name == "Identity":
+        else if prop_name == "identity":
+            if saw_identity or vbytes.len() > 255: return (false, "", [], "ZMTP READY invalid Identity")
+            saw_identity = true
             ident = vbytes
     if sock_type.len() == 0:
         return (false, "", [], "ZMTP READY missing Socket-Type")
@@ -369,8 +388,11 @@ impl ZmtpConn:
         if not rok:
             close()
             return rperr
+        if not zmtp_compatible(local_type, ptype):
+            close()
+            return "ZMTP incompatible Socket-Type"
         peer_type = ptype
-        peer_identity = pident
+        if local_type == "ROUTER": peer_identity = pident
         handshake_done = true
         ""
 
@@ -557,6 +579,28 @@ pub type ZmtpXpubPeer {
     subs: List[List[u8]],
 }
 
+// Treat each peer's subscriptions as a set. Bound its retained filters by
+// one multipart message's count and payload budgets, even across polls.
+impl ZmtpXpubPeer:
+    mut fn subscription(f: &List[u8]):
+        if f.len() == 0 or f[0] > 1: return
+        let topic = List[u8].new()
+        for i in 1..f.len(): topic.push(f[i])
+        var total: i64 = topic.len()
+        var i: isize = 0
+        while i < subs.len():
+            if zmtp_bytes_eq(subs[i], topic):
+                if f[0] == 0: subs.remove(i)
+                return
+            total += subs[i].len()
+            i += 1
+        if f[0] == 0: return
+        if subs.len() >= conn.limits.max_frames or total > conn.limits.max_message_bytes:
+            conn.close()
+            subs = []
+            return
+        subs.push(topic)
+
 pub type ZmtpXpub {
     listen_fd: i32,
     port: i32,
@@ -599,22 +643,7 @@ impl ZmtpXpub:
                 loop:
                     let (ok, frames, _) = peers[pi].conn.recv_multipart(0)
                     if not ok: break
-                    for f in &frames:
-                        if f.len() >= 1:
-                            let kind = f[0]
-                            let topic = List[u8].new()
-                            var ti: isize = 1
-                            while ti < f.len():
-                                topic.push(f[ti])
-                                ti = ti + 1
-                            if kind == 1:
-                                peers[pi].subs.push(topic)
-                            else if kind == 0:
-                                let kept = List[List[u8]].new()
-                                for s in &peers[pi].subs:
-                                    if not zmtp_bytes_eq(s, topic):
-                                        kept.push(zmtp_copy_bytes(s))
-                                peers[pi].subs = kept
+                    if frames.len() == 1: peers[pi].subscription(frames[0])
             pi = pi + 1
 
     pub mut fn publish(frames: &List[List[u8]]):

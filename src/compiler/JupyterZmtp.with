@@ -467,14 +467,29 @@ fn jzmtp_encode_ready(socket_type: &str, identity: &List[u8]) -> List[u8]:
         body = jzmtp_push_prop(body, "Identity", identity)
     jzmtp_encode_frame(body, false, true)
 
+// ZMTP 3.0, RFC 23, Socket-Type. Validate both directions before
+// publishing a route or allowing either end to exchange application data.
+fn jzmtp_compatible(local: &str, peer: &str) -> bool:
+    if local == "ROUTER": return peer == "REQ" or peer == "DEALER" or peer == "ROUTER"
+    if local == "DEALER": return peer == "REP" or peer == "DEALER" or peer == "ROUTER"
+    if local == "REP": return peer == "REQ" or peer == "DEALER"
+    if local == "REQ": return peer == "REP" or peer == "ROUTER"
+    if local == "XPUB" or local == "PUB": return peer == "SUB" or peer == "XSUB"
+    if local == "SUB" or local == "XSUB": return peer == "PUB" or peer == "XPUB"
+    if local == "PUSH": return peer == "PULL"
+    if local == "PULL": return peer == "PUSH"
+    local == "PAIR" and peer == "PAIR"
+
 fn jzmtp_parse_ready(payload: &List[u8]) -> (bool, str, List[u8], str):
     if payload.len() < 6 or payload[0] != 5 or payload[1] != 82 or payload[2] != 69 or payload[3] != 65 or payload[4] != 68 or payload[5] != 89:
         return (false, "", [], "ZMTP expected READY command")
     var pos: isize = 6
     var sock_type = ""
     var ident = List[u8].new()
+    var saw_identity = false
     while pos < payload.len():
         let nlen = payload[pos] as isize
+        if nlen == 0: return (false, "", [], "ZMTP READY empty property name")
         pos = pos + 1
         if pos + nlen + 4 > payload.len(): return (false, "", [], "ZMTP READY truncated")
         let nb = List[u8].new()
@@ -482,7 +497,7 @@ fn jzmtp_parse_ready(payload: &List[u8]) -> (bool, str, List[u8], str):
         while ni < nlen:
             nb.push(payload[pos + ni])
             ni = ni + 1
-        let pname = jzmtp_str_from_bytes(nb)
+        let pname = jzmtp_str_from_bytes(nb).to_lower()
         pos = pos + nlen
         let vlen: i64 = ((payload[pos] as i64) << 24) | ((payload[pos + 1] as i64) << 16) | ((payload[pos + 2] as i64) << 8) | (payload[pos + 3] as i64)
         pos = pos + 4
@@ -493,8 +508,13 @@ fn jzmtp_parse_ready(payload: &List[u8]) -> (bool, str, List[u8], str):
             vb.push(payload[pos + vi])
             vi = vi + 1
         pos = pos + vlen as isize
-        if pname == "Socket-Type": sock_type = jzmtp_str_from_bytes(vb)
-        else if pname == "Identity": ident = vb
+        if pname == "socket-type":
+            if sock_type.len() > 0 or vb.len() == 0: return (false, "", [], "ZMTP READY invalid Socket-Type")
+            sock_type = jzmtp_str_from_bytes(vb)
+        else if pname == "identity":
+            if saw_identity or vb.len() > 255: return (false, "", [], "ZMTP READY invalid Identity")
+            saw_identity = true
+            ident = vb
     if sock_type.len() == 0: return (false, "", [], "ZMTP READY missing Socket-Type")
     (true, sock_type, ident, "")
 
@@ -610,8 +630,11 @@ impl JZmtpConn:
         if not rok:
             close()
             return rperr
+        if not jzmtp_compatible(local_type, pt):
+            close()
+            return "ZMTP incompatible Socket-Type"
         peer_type = pt
-        peer_identity = pi
+        if local_type == "ROUTER": peer_identity = pi
         handshake_done = true
         ""
 
@@ -871,6 +894,28 @@ type JZmtpXpubPeer {
     subs: List[List[u8]],
 }
 
+// Treat each peer's subscriptions as a set. Bound its retained filters by
+// one multipart message's count and payload budgets, even across polls.
+impl JZmtpXpubPeer:
+    mut fn subscription(f: &List[u8]):
+        if f.len() == 0 or f[0] > 1: return
+        let topic = List[u8].new()
+        for i in 1..f.len(): topic.push(f[i])
+        var total: i64 = topic.len()
+        var i: isize = 0
+        while i < subs.len():
+            if jzmtp_bytes_eq(subs[i], topic):
+                if f[0] == 0: subs.remove(i)
+                return
+            total += subs[i].len()
+            i += 1
+        if f[0] == 0: return
+        if subs.len() >= conn.limits.max_frames or total > conn.limits.max_message_bytes:
+            conn.close()
+            subs = []
+            return
+        subs.push(topic)
+
 type JZmtpXpub {
     listen_fd: i32,
     port: i32,
@@ -920,23 +965,8 @@ impl JZmtpXpub:
             if not peers[pi].conn.closed:
                 if peers[pi].conn.rx_pos < peers[pi].conn.rx_buf.len() or jzmtp_fd_readable(peers[pi].conn.fd, 0):
                     let (ok, frames, err) = peers[pi].conn.recv_multipart(5)
-                    if ok:
-                        for f in &frames:
-                            if f.len() >= 1:
-                                let kind = f[0]
-                                let topic = List[u8].new()
-                                var ti: isize = 1
-                                while ti < f.len():
-                                    topic.push(f[ti])
-                                    ti = ti + 1
-                                if kind == 1:
-                                    peers[pi].subs.push(topic)
-                                else if kind == 0:
-                                    let kept = List[List[u8]].new()
-                                    for s in &peers[pi].subs:
-                                        if not jzmtp_bytes_eq(s, topic):
-                                            kept.push(jzmtp_copy_bytes(s))
-                                    peers[pi].subs = kept
+                    if ok and frames.len() == 1:
+                        peers[pi].subscription(frames[0])
                     else if err == "eof":
                         peers[pi].conn.close()
             pi = pi + 1
