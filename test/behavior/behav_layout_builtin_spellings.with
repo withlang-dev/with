@@ -1,0 +1,15 @@
+//! expect-stdout: 16 8 8
+
+// Both spellings ask the same target for the same fact, whether the
+// query is evaluated in a constant or inside the running program.
+type Padded { tag: u8, amount: i64 }
+
+fn main:
+    let bytes = comptime size_of[Padded]()
+    let alignment = comptime align_of[Padded]()
+    let offset = comptime offset_of[Padded](amount)
+    assert(bytes == sizeof[Padded]() and bytes == size_of[Padded]())
+    assert(alignment == alignof[Padded]() and alignment == align_of[Padded]())
+    assert(offset == offsetof[Padded](amount) and offset == offset_of[Padded](amount))
+    assert(comptime size_of[[3][2]i32]() == 24)
+    print(f"{bytes} {alignment} {offset}")

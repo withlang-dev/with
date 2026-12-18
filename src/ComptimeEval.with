@@ -10618,16 +10618,18 @@ impl ComptimeEvaluator:
         let layout_callee = ast.kind(callee as NodeId)
         if layout_callee == NodeKind.NK_TYPE_GENERIC or layout_callee == NodeKind.NK_INDEX:
             let layout_name = sema.generic_builtin_callee_name(callee)
-            if layout_name == "sizeof" or layout_name == "alignof" or layout_name == "align_of" or layout_name == "offsetof":
-                let type_node = if layout_callee == NodeKind.NK_TYPE_GENERIC: ast.get_extra(ast.get_data1(callee as NodeId)) else: ast.get_data1(callee as NodeId)
+            let query = sema.layout_query_builtin(layout_name)
+            if query != CallBuiltin.None:
+                let type_node = sema.sizeof_alignof_type_arg_node(callee)
+                if type_node == 0: return fail(node, layout_name ++ " expects exactly one type argument")
                 var tid = sema.resolve_type_level_arg_expr_frozen(type_node)
                 if tid == 0: tid = sema.resolve_type_level_arg_expr(type_node)
                 if tid == 0:
                     return fail(type_node, layout_name ++ " type argument could not be resolved at comptime")
                 var fact: i64 = 0
-                if layout_name == "sizeof":
+                if query == CallBuiltin.SizeOf:
                     fact = sema.type_layout_size_of(tid)
-                else if layout_name == "offsetof":
+                else if query == CallBuiltin.OffsetOf:
                     var field_index = sema.offsetof_field_indices.get(node) ?? -1
                     if field_index < 0 and arg_count == 1:
                         let field_node = ast.get_extra(ast.get_data1(node as NodeId))

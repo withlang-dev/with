@@ -33642,24 +33642,27 @@ impl Sema:
         mark_moved_if_consumed(value)
         ty_void as i32
 
+    // D109, D147. Constant evaluation may ask before check_call has
+    // recorded the builtin. Both routes must accept the same spellings.
+    fn layout_query_builtin(name: &str) -> CallBuiltin:
+        if name == "sizeof" or name == "size_of": return CallBuiltin.SizeOf
+        if name == "alignof" or name == "align_of": return CallBuiltin.AlignOf
+        if name == "offsetof" or name == "offset_of": return CallBuiltin.OffsetOf
+        CallBuiltin.None
+
     fn is_sizeof_or_alignof(callee: i32) -> bool:
         let kind = ast.kind(callee as NodeId)
         if kind != NodeKind.NK_TYPE_GENERIC and kind != NodeKind.NK_INDEX:
             return false
-        let gi_name = generic_builtin_callee_name(callee)
-        if gi_name == "sizeof" or gi_name == "size_of":
-            return true
-        if gi_name == "alignof" or gi_name == "align_of":
-            return true
-        false
+        let query = layout_query_builtin(generic_builtin_callee_name(callee))
+        query == CallBuiltin.SizeOf or query == CallBuiltin.AlignOf
 
     // D109: `offsetof[T](field)`.
     fn is_offsetof_call(callee: i32) -> bool:
         let kind = ast.kind(callee as NodeId)
         if kind != NodeKind.NK_TYPE_GENERIC and kind != NodeKind.NK_INDEX:
             return false
-        let gi_name = generic_builtin_callee_name(callee)
-        if gi_name == "offsetof" or gi_name == "offset_of": true else: false
+        layout_query_builtin(generic_builtin_callee_name(callee)) == CallBuiltin.OffsetOf
 
     fn generic_builtin_callee_name(callee: i32) -> str:
         let kind = ast.kind(callee as NodeId)
@@ -33725,8 +33728,7 @@ impl Sema:
         ty_i64 as i32
 
     fn sizeof_alignof_name(callee: i32) -> str:
-        let name = generic_builtin_callee_name(callee)
-        if name == "alignof" or name == "align_of":
+        if layout_query_builtin(generic_builtin_callee_name(callee)) == CallBuiltin.AlignOf:
             return "alignof"
         "sizeof"
 
@@ -34617,12 +34619,11 @@ impl Sema:
         if is_sizeof_or_alignof(callee) or is_nameof_call(callee) or is_transmute_call(callee) or is_chan_call(callee) or is_key_hash_call(callee) or is_offsetof_call(callee):
             note_call_callee(node, CallCalleeKind.TypeLevelBuiltin)
             let tl_name = generic_builtin_callee_name(callee)
-            let tl_builtin = if tl_name == "sizeof" or tl_name == "size_of": CallBuiltin.SizeOf
-                else if tl_name == "alignof" or tl_name == "align_of": CallBuiltin.AlignOf
+            let query = layout_query_builtin(tl_name)
+            let tl_builtin = if query != CallBuiltin.None: query
                 else if tl_name == "nameof" or tl_name == "type_name": CallBuiltin.NameOf
                 else if tl_name == "transmute": CallBuiltin.Transmute
                 else if tl_name == "with_key_hash": CallBuiltin.KeyHash
-                else if tl_name == "offsetof" or tl_name == "offset_of": CallBuiltin.OffsetOf
                 else: CallBuiltin.Chan
             call_builtins.insert(node, tl_builtin as i32)
         if is_offsetof_call(callee):
