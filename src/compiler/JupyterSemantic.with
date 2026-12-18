@@ -385,11 +385,13 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
 
     // Active session functions
     for f in &eng.functions:
-        if f.active and f.name.starts_with(prefix):
+        if f.active and f.source_name == f.name and f.name.starts_with(prefix):
             var dup = false
             for m in &matches:
                 if m == f.name: dup = true
             if not dup: matches.push(with_str_clone_ref(f.name))
+    for family in &eng.templates:
+        if family.name.starts_with(prefix) and not matches.contains(family.name): matches.push(family.name ++ "")
 
     // Active session types
     for t in &eng.types:
@@ -576,8 +578,11 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
             return jup_inspection_result(plain)
 
     // 2. Check session functions
+    for family in &eng.templates:
+        if family.name == ident:
+            return jup_inspection_result(f"{family.header}\nsubmission: #{family.submission_id}")
     for f in &eng.functions:
-        if f.active and f.name == ident:
+        if f.active and f.source_name == f.name and f.name == ident:
             let stale_tag = if f.stale: " [stale]" else: ""
             let plain = f"fn {f.name}({f.params_sig}) -> {f.ret_type}{stale_tag}\nversion: {f.version}\nsubmission: #{f.submission_id}"
             return jup_inspection_result(plain)

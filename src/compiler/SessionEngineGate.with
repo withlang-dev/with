@@ -396,7 +396,17 @@ fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
         for pin in &report.pins:
             if pin.reason == "pending task pending": tasks += pin.count
             if pin.reason == "active frame pending": return (eng, "a queued task was counted as an executing frame")
-        if tasks != expected - idle: return (eng, f"pending task pin count after {source}: {tasks}")
+        // Joining the replaced owner can also run its successor to
+        // completion. The handle still owns the result until consumed.
+        var queued = false
+        if live > idle:
+            let (observed, done) = session_engine_submit(eng, "wait.is_done()", false)
+            eng = observed
+            if not done.ok or (done.exec_result != "true" and done.exec_result != "false"):
+                return (eng, f"cannot observe task state after {source}: {done.error_message}")
+            queued = done.exec_result == "false"
+        if source.starts_with("async fn") and not queued: return (eng, "new task ran before its first yield")
+        if tasks != queued as i32: return (eng, f"pending task pin count after {source}: {tasks}, queued={queued}")
     print("PASS OWN-006: replacement, retype and reset joined each outstanding task")
     let global = "type Token { id: i32 }\nimpl Drop for Token:\n    move fn drop(): {}\nvar reserved: List[Token] = List.new()\n"
     if runtime_write_file(eng.work_dir ++ "/storage.with", global) != 0: return (eng, "cannot write session module")
@@ -473,6 +483,62 @@ fn sess_gate_frame_captures(mut eng: SessionEngine) -> (SessionEngine, str):
     let (done, complete) = session_engine_submit(eng, "%reset", true)
     if not complete.ok or g_orc_cell_trace != 7: return (done, f"closure owner drop: {complete.error_message}, trace={g_orc_cell_trace}")
     (done, "")
+
+fn sess_gate_specializations(mut eng: SessionEngine) -> (SessionEngine, str):
+    var token_dispatch: i64 = -1
+    for (cell, want) in [
+        ("%reset", ""),
+        ("type Token { x: i64 }", ""),
+        ("fn take_token(t: Token) -> i64: t.x", ""),
+        ("type Token { x: i64 }", ""),
+        ("fn take_token(t: Token) -> i64: t.x + 1", ""),
+        ("take_token(Token { x: 41 })", "42"),
+        ("fn pick[T](a: T, b: T) -> T: a\npick(42, 12)", "42"),
+        ("fn earlier() -> i64: pick(12 as i64, 42 as i64)", ""),
+        ("let handle: fn(i64, i64) -> i64 = pick", ""),
+        ("earlier()", "12"),
+        ("pick(\"before\", \"after\")", "before"),
+        ("fn pick[T](a: T, b: T) -> T: b", ""),
+        ("earlier()", "42"),
+        ("handle(12, 42)", "42"),
+        ("pick(\"before\", \"after\")", "after"),
+        ("pick(false, true)", "true"),
+        ("fn pick[T](left: T, right: T) -> T: left", ""),
+        ("earlier()", "12"),
+        ("fn pick(n: i64) -> i64: n", ""),
+        ("pick(42)", "42"),
+        ("earlier()", "12"),
+        ("fn earlier() -> i64: 42", ""),
+        ("handle(12, 42)", "12"),
+        ("fn pick[T](a: T) -> T: a", ""),
+        ("pick(\"42\")", "42"),
+        ("%reset", ""),
+        ("var k = 42", ""),
+        ("fn captured_value[T](a: T) -> i64: k", ""),
+        ("captured_value(true)", "42"),
+        ("k = 44", ""),
+        ("captured_value(12)", "44"),
+    ]:
+        let (next, result) = session_engine_submit(eng, cell, true)
+        eng = next
+        if not result.ok or result.exec_result != want:
+            return (eng, f"at {cell}: {result.error_message} wanted '{want}', got '{result.exec_result}'")
+        if cell.starts_with("fn take_token"):
+            let index = sess_find_active_fn(eng.functions, "take_token")
+            if index < 0 or eng.functions[index].dispatch_id == token_dispatch:
+                return (eng, "distinct nominal versions shared one dispatch entry")
+            token_dispatch = eng.functions[index].dispatch_id
+        if cell.starts_with("fn pick(n:") and (result.stale_callers.len() != 1 or not result.stale_callers[0].contains("earlier")):
+            return (eng, "missing earlier caller of generic helper")
+    let before = eng.revision
+    let (denied, retyped) = session_engine_submit(eng, "let k = \"x\"", true)
+    eng = denied
+    if retyped.ok or retyped.error_kind != SESS_ERR_OWNERSHIP or eng.revision != before or not retyped.error_message.contains("captured_value (cell") or retyped.error_message.contains("__with_sess_"):
+        return (eng, "missing generic capture provenance: " ++ retyped.error_message)
+    let (after, retained) = session_engine_submit(eng, "captured_value(true)", true)
+    eng = after
+    if not retained.ok or retained.exec_result != "44": return (eng, "failed replacement changed captured slot")
+    (eng, "")
 
 fn sess_gate_async_dispatch(mut eng: SessionEngine) -> (SessionEngine, str):
     for cell in [
@@ -1334,6 +1400,12 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         session_engine_dispose(eng)
         return (false, f"GATE-B-1/B-2/B-5/B-8 (-O{opt_level}): {capture_issue}")
     print(f"PASS D52/OWN-004/DEF-005 (-O{opt_level}): imported global, map, pending task, captured record, typed callback, ended views and moved resource")
+    let (specialized, specialization_issue) = sess_gate_specializations(eng)
+    eng = specialized
+    if specialization_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"SES-005 (-O{opt_level}): {specialization_issue}")
+    print(f"PASS SES-005 (-O{opt_level}): distinct nominal versions, generic replacements, retained callers and handles")
     let derr = session_engine_dispose(eng)
     if derr.len() > 0:
         return (false, f"O{opt_level} dispose: " ++ derr)

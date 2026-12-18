@@ -41,7 +41,7 @@ use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use compiler.Compilation.*
 use compiler.Zcu.{SessionHeader, session_header_empty}
 use compiler.ProjectConfig.{project_config_link_matched, project_config_find_root, project_config_absolutize_path}
-use FnAbi.fn_abi_module_link_prefix
+use FnAbi.{fn_abi_module_link_prefix, fn_abi_definition_convention}
 use TargetSpec.*
 use compiler.Runtime
 use Lexer
@@ -248,12 +248,15 @@ type SessionCaptureDep {
 }
 
 type SessionFnDecl {
+    source_name: str,
+    source_count: i64,
     resume_points: List[SessionResumePoint],
     fn_id: i64,
     dispatch_id: i64,
     name: str,
     version: i64,
     abi_sig: str,
+    abi_key: str,
     params_sig: str,
     param_names: List[str],
     param_types: List[str],
@@ -429,6 +432,7 @@ type SessionEngine {
     exec_ctx: SessionExecContext,
     slots: List[SessionSlot],
     functions: List[SessionFnDecl],
+    templates: List[SessionTemplate],
     types: List[SessionTypeDecl],
     imports: List[SessionImportDecl],
     submissions: List[SessionSubmission],
@@ -622,7 +626,213 @@ type ParsedTopImport {
     line: i32,
 }
 
+// Keep the generic declaration and the set of concrete signatures that
+// have crossed a submission boundary. Only Sema chooses substitutions.
+// Each concrete entry uses the ordinary session dispatch and lifetime rules.
+type SessionSpecialization {
+    name: str,
+    predicate: str,
+    params: str,
+    result: str,
+}
+
+type SessionTemplate {
+    submission_id: i64,
+    exec_count: i64,
+    name: str,
+    shape: str,
+    generation: i64,
+    raw_text: str,
+    header: str,
+    implementation: str,
+    args: str,
+    line: i32,
+    cases: List[SessionSpecialization],
+}
+
+fn sess_template(helper: &ParsedTopFn, header: &str) -> SessionTemplate:
+    let lexer = Lexer.init(helper.raw_text, 0)
+    let tokens = lexer.tokenize()
+    var renamed = ""
+    for (i, tag) in tokens.tags.enumerate():
+        if tag != TokenKind.TK_KW_FN as i32: continue
+        let pos = tokens.get_start(i + 1)
+        renamed = helper.raw_text.slice(0, pos) ++ "__with_sess_body_" ++ helper.raw_text.slice(pos, helper.raw_text.len())
+        break
+    SessionTemplate {
+        shape: sess_normalize_abi_sig(helper.param_types, helper.ret_type), generation: 0, submission_id: 0, exec_count: 0,
+        name: helper.name ++ "", raw_text: helper.raw_text ++ "", header: header ++ "",
+        implementation: renamed, args: helper.param_names.join(", "), line: helper.line, cases: [],
+    }
+
+fn sess_keep_cases(mut family: SessionTemplate, prior: &SessionTemplate):
+    family.generation = prior.generation
+    for entry in &prior.cases:
+        family.cases.push(SessionSpecialization {
+            name: entry.name ++ "", predicate: entry.predicate ++ "", params: entry.params ++ "", result: entry.result ++ "",
+        })
+
+fn sess_template_source(family: &SessionTemplate, include_body: bool = true) -> str:
+    if family.cases.len() == 0: return family.raw_text ++ "\n"
+    var code = if include_body: family.implementation ++ "\n" else: ""
+    code ++= family.header ++ ":\n"
+    for (i, entry) in family.cases.enumerate():
+        let branch = if i == 0: "comptime if" else: "else if"
+        code ++= f"    {branch} {entry.predicate}: {entry.name}({family.args})\n"
+    code ++ "    else: panic(\"session specialization absent from checked program\")\n"
+
+// The specialization runs in a separate scope. Its captures refer
+// directly to session places, just as they do in ordinary helpers.
+fn sess_emit_template(family: &SessionTemplate, parsed: &ParsedSubmission, checked: &List[SessionHelperUses], slots: &List[SessionSlot], offset: i32, mut sites: SessionPlaces) -> str:
+    let names = List[str].new()
+    for c in &family.cases: names.push(c.name ++ "")
+    let ids = List[i64].new()
+    var needed = false
+    for (i, helper) in parsed.fns.enumerate():
+        if not names.contains(helper.name): continue
+        needed = true
+        for cap in &checked[i].captures:
+            if not ids.contains(cap.slot_id): ids.push(cap.slot_id)
+    let trampoline = sess_template_source(family, false)
+    if not needed: return trampoline
+    if ids.len() == 0: return family.implementation ++ "\n" ++ trampoline
+    let start = family.header.len() + family.implementation.len() - family.raw_text.len()
+    var source = family.implementation.slice(0, start + 1) ++ "\n"
+    for slot in slots:
+        if ids.contains(slot.slot_id): source ++= sess_place_decl(slot, offset + source.len32(), sites)
+    let body = family.implementation.slice(start + 1, family.implementation.len())
+    source ++ (if body.starts_with("\n"): body else: "    " ++ body.trim()) ++ "\n" ++ trampoline
+
+fn sess_specialization_predicate(sema: &Sema, i: isize) -> str:
+    let start = sema.concrete_specialization_subst_starts[i]
+    let count = sema.concrete_specialization_subst_counts[i]
+    let tests = List[str].new()
+    for pos in start..(start + count):
+        let param = sema.pool_resolve(sema.concrete_specialization_subst_syms[pos])
+        let ty = sema.type_name(sema.concrete_specialization_subst_types[pos])
+        tests.push(f"{param}.name() == \"{ty}\"")
+    tests.join(" and ")
+
+fn sess_specialization_name(parsed: &ParsedSubmission, sema: &Sema, i: isize) -> str:
+    let node = sema.concrete_specialization_nodes[i]
+    if sema.ast.file(node as NodeId) as i32 != 0: return ""
+    for family in &parsed.templates:
+        if (sema.generic_fn_nodes.get(sema.pool_lookup_symbol(family.name)) ?? 0) != node: continue
+        let predicate = sess_specialization_predicate(sema, i)
+        for entry in &family.cases:
+            if entry.predicate == predicate: return entry.name ++ ""
+    ""
+
+fn sess_specialize(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic) -> str:
+    if parsed.templates.len() == 0 and eng.templates.len() == 0: return ""
+    let fresh = parsed.templates.len()
+    let retiring = List[str].new()
+    for (i, family) in parsed.templates.enumerate():
+        if sess_find_active_fn(eng.functions, family.name) >= 0: retiring.push(family.name ++ "")
+        parsed.templates[i].generation = eng.next_submission_id - 1
+        parsed.templates[i].submission_id = eng.next_submission_id - 1
+        parsed.templates[i].exec_count = eng.execution_count
+    for prior in &eng.templates:
+        var covered = false
+        for f in &parsed.fns:
+            if f.name == prior.name:
+                for c in &prior.cases: retiring.push(c.name ++ "")
+                covered = true
+        for (i, family) in parsed.templates.enumerate():
+            if family.name != prior.name: continue
+            if family.shape == prior.shape: sess_keep_cases(parsed.templates[i], prior)
+            else:
+                for c in &prior.cases: retiring.push(c.name ++ "")
+            covered = true
+            break
+        if covered: continue
+        var saved = SessionTemplate {
+            submission_id: prior.submission_id, exec_count: prior.exec_count,
+            shape: prior.shape ++ "", generation: prior.generation,
+            name: prior.name ++ "", raw_text: prior.raw_text ++ "", header: prior.header ++ "",
+            implementation: prior.implementation ++ "", args: prior.args ++ "", line: prior.line, cases: [],
+        }
+        sess_keep_cases(saved, prior)
+        parsed.templates.push(saved)
+    parsed.retiring = retiring
+    var locals = List[FrameLocal].new()
+    var probe = sess_probe_frame(eng, parsed, locals, true)
+    let first = probe.len32()
+    let storage = List[i32].new()
+    for local in &locals: storage.push(local.offset as i32)
+    let pieces = List[SessionSourcePiece].new()
+    for family in &parsed.templates:
+        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + family.raw_text.len(), line: family.line, indent: 0 })
+        probe ++= family.raw_text ++ "\n"
+    for f in &parsed.fns:
+        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + f.raw_text.len(), line: f.line, indent: 0 })
+        probe ++= f.raw_text ++ "\n"
+    for (i, stmt) in parsed.stmts.enumerate():
+        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + stmt.len(), line: parsed.stmt_lines[i], indent: 0 })
+        for pl in &parsed.lets:
+            if pl.stmt_index == i and not pl.is_view: storage.push(probe.len32())
+        probe ++= stmt ++ "\n"
+    var comp = session_compiler(eng)
+    comp.set_debug_info(false)
+    comp.set_statements_entry(true)
+    comp.zcu.session_prior_end = first
+    comp.zcu.session_storage_sites = storage
+    let errors = eng.work_dir ++ "/specialize.err"
+    if session_stdio_capture_begin(eng.work_dir ++ "/specialize.out", errors) != 0:
+        return "cannot capture specialization diagnostics"
+    let ast = comp.compile_entry_source_text(eng.work_dir ++ "/specialize.with", probe)
+    let checked = not comp.has_errors() and comp.zcu.frontend_sema_completed != 0
+    if session_stdio_capture_end() != 0: return "cannot restore specialization diagnostic streams"
+    if not checked: return "specialization check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors)
+    var sema = comp.zcu.take_last_sema()
+    for (fi, family) in parsed.templates.enumerate():
+        let template = sema.generic_fn_nodes.get(sema.pool_lookup_symbol(family.name)) ?? 0
+        if template == 0: return "missing generic declaration for " ++ family.name
+        let meta = ast.find_fn_meta(template as NodeId)
+        let already = if fi < fresh: 0 else: family.cases.len()
+        let additions = List[SessionSpecialization].new()
+        for (i, node) in sema.concrete_specialization_nodes.enumerate():
+            if node != template: continue
+            let sig = sema.concrete_specialization_sigs[i]
+            let predicate = sess_specialization_predicate(sema, i)
+            if predicate.len() == 0: return "empty substitution for " ++ family.name
+            var known = false
+            for c in &family.cases:
+                if c.predicate == predicate: known = true
+            for c in &additions:
+                if c.predicate == predicate: known = true
+            if known: continue
+            let params = List[str].new()
+            for pi in 0..ast.fn_meta_param_count(meta):
+                let mode = if sema.sig_param_is_mut(sig, pi): "mut " else: ""
+                let ty = sema.type_name(sema.sig_param_type(sig, pi))
+                params.push(f"{mode}arg{pi}: {ty}")
+            let suffix = family.cases.len() + additions.len()
+            additions.push(SessionSpecialization {
+                name: f"__with_sess_mono_{family.name}_{family.generation}_{suffix}", predicate, params: params.join(", "),
+                result: sema.type_name(sema.sig_return_type(sig)),
+            })
+        for entry in additions: parsed.templates[fi].cases.push(entry)
+        let expanded = &parsed.templates[fi]
+        parsed.template_source ++= sess_template_source(expanded)
+        for (i, entry) in expanded.cases.enumerate():
+            if i < already: continue
+            let args = List[str].new()
+            for pi in 0..ast.fn_meta_param_count(meta): args.push(f"arg{pi}")
+            let call = args.join(", ")
+            let wrapper = f"fn {entry.name}({entry.params}) -> {entry.result}: __with_sess_body_{expanded.name}({call})"
+            var generated = sess_parse_submission(wrapper)
+            if not generated.ok or generated.fns.len() != 1: return "cannot specialize " ++ expanded.name ++ ": " ++ generated.parse_error
+            var helper = generated.fns.remove(0)
+            helper.line = expanded.line
+            helper.body_line = expanded.line
+            parsed.fns.push(helper)
+    ""
+
 type ParsedSubmission {
+    retiring: List[str],
+    templates: List[SessionTemplate],
+    template_source: str,
     ok: bool,
     parse_error: str,
     parse_offset: isize,
@@ -731,13 +941,15 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
             let ln = sess_line_of_offset(source, d0.primary.start as isize)
             err_msg = f"line {ln}: " ++ d0.message
         return ParsedSubmission {
+            retiring: [],
             ok: false, parse_error: err_msg, parse_offset: if diags.count() > 0: diags.items[0].primary.start as isize else: 0, result_candidate: false, last_call: "",
-            imports: [], types: [], fns: [], lets: [], stmts: [], stmt_lines: [], nested_lines: [], has_top_await: false,
+            imports: [], types: [], templates: [], template_source: "", fns: [], lets: [], stmts: [], stmt_lines: [], nested_lines: [], has_top_await: false,
         }
 
     let imports = List[ParsedTopImport].new()
     let types = List[ParsedTopType].new()
     let fns = List[ParsedTopFn].new()
+    let templates = List[SessionTemplate].new()
     let lets = List[ParsedTopLet].new()
     let stmts = List[str].new()
     let stmt_lines = List[i32].new()
@@ -776,7 +988,11 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
                 let nested = sess_line_of_offset(source, offset)
                 if nested != ln: nested_lines.push(nested)
         else if kind == NodeKind.NK_FN_DECL:
-            fns.push(sess_parse_fn_header(source, item, pool, intern, ln))
+            let helper = sess_parse_fn_header(source, item, pool, intern, ln)
+            let meta = pool.find_fn_meta(decl)
+            if meta >= 0 and pool.fn_meta_tp_count(meta) > 0:
+                templates.push(sess_template(helper, source.slice(item.start, item.body_start)))
+            else: fns.push(helper)
         else if kind == NodeKind.NK_IMPL_DECL:
             // The trait alone does not identify an implementation.
             // Include the target and every explicit trait argument.
@@ -804,9 +1020,10 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
             imports.push(ParsedTopImport { raw_text: ch, is_c_import: kind == NodeKind.NK_C_IMPORT, line: ln })
 
     ParsedSubmission {
+        retiring: [],
         last_call,
         ok: true, parse_error: "", parse_offset: 0,
-        imports, types, fns, lets, stmts, stmt_lines, nested_lines, result_candidate, has_top_await: has_await,
+        imports, types, templates, template_source: "", fns, lets, stmts, stmt_lines, nested_lines, result_candidate, has_top_await: has_await,
     }
 
 // ── SessionEngine lifecycle ──────────────────────────────────────────────────
@@ -829,7 +1046,7 @@ fn session_engine_closed(opt: i32) -> SessionEngine:
         next_submission_id: 1, execution_count: 0,
         next_fn_id: 1, next_type_id: 1,
         orc: orc_session_empty(opt, ORC_DEFAULT_JIT_BYTES_LIMIT), exec_ctx: session_exec_context_new(0, 1, 1),
-        slots: [], functions: [], types: [], imports: [], submissions: [], next_callback_id: 1, pinned_callbacks: [], slot_pins: [], recording_pins: [],
+        slots: [], functions: [], templates: [], types: [], imports: [], submissions: [], next_callback_id: 1, pinned_callbacks: [], slot_pins: [], recording_pins: [],
         handles: [], dispatch_pins: [], native_units: [],
         presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
     }
@@ -881,6 +1098,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         exec_ctx: session_exec_context_new(sid, 1, 1),
         slots: [],
         functions: [],
+        templates: [],
         types: [],
         imports: [],
         submissions: [],
@@ -898,7 +1116,8 @@ fn session_engine_snapshot(eng: &SessionEngine) -> SessionCatalogSnapshot:
         if s.active: sn.push(with_str_clone_ref(s.name))
     let fn_names = List[str].new()
     for f in &eng.functions:
-        if f.active: fn_names.push(with_str_clone_ref(f.name))
+        if f.active and f.name == f.source_name: fn_names.push(with_str_clone_ref(f.name))
+    for family in &eng.templates: fn_names.push(family.name ++ "")
     let tn = List[str].new()
     for t in &eng.types:
         if t.active: tn.push(with_str_clone_ref(t.name))
@@ -1010,7 +1229,7 @@ fn sess_path_description(eng: &SessionEngine, paths: &List[SessionPath], index: 
         let f = &eng.functions[step.function]
         let at = if cursor == index: line else: f.decl_line
         if msg.len() > 0: msg = " -> " ++ msg
-        msg = f"{f.name} (cell [{f.exec_count}], line {at})" ++ msg
+        msg = f"{f.source_name} (cell [{f.source_count}], line {at})" ++ msg
         if step.slot > 0:
             for s in &eng.slots:
                 if s.active and s.slot_id == step.slot:
@@ -1054,7 +1273,7 @@ fn sess_check_type_redef_blockers(eng: &SessionEngine, previous: &SessionTypeDec
             for td in &f.type_deps:
                 if td.type_id == previous.type_id:
                     let reason = if callback.len() > 0: "callback " ++ callback else: "active frame"
-                    blockers.push(f"pinned function '{f.name}' ({reason}, cell [{f.exec_count}]){td.path}")
+                    blockers.push(f"pinned function '{f.source_name}' ({reason}, cell [{f.source_count}]){td.path}")
     if blockers.len() == 0: return ""
     var msg = f"cannot redefine type '{type_name}': incompatible live dependents exist: "
     var first_b = true
@@ -1475,6 +1694,7 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
             g_sess_dispatch_units[f.dispatch_id] = 0
     eng.slots = []
     eng.functions = []
+    eng.templates = []
     eng.types = []
     eng.imports = []
     eng.header = session_header_empty(true)
@@ -1823,19 +2043,33 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     let cand_fn_impl_syms = List[str].new()
     let cand_fn_old_idx = List[i64].new()
     let stale_callers = List[str].new()
+    for name in &parsed.retiring:
+        let old = sess_find_active_fn(eng.functions, name)
+        if old < 0: continue
+        let version = &eng.functions[old]
+        let owner = sess_callback_owner(eng, version.fn_id)
+        if owner.len() > 0:
+            return sess_reject_change(eng, sub_id, source, SESS_ERR_OWNERSHIP, f"cannot replace {name}: pinned by native callback {owner}")
+        var visible = name ++ ""
+        for family in &eng.templates:
+            for c in &family.cases:
+                if c.name == name: visible = family.name ++ ""
+        for caller in &eng.functions:
+            if caller.active and caller.called_dispatch_ids.contains(version.dispatch_id):
+                stale_callers.push(f"{caller.name} (cell [{caller.exec_count}]) still calls {visible}{version.abi_sig}")
     // Planning is read-only. The serialized publication below claims
     // entries. Never derive a storage address from a session serial.
     var next_did: i64 = 1
     var next_fid = eng.next_fn_id
 
-    for pf in &parsed.fns:
+    for (index, pf) in parsed.fns.enumerate():
         let old_i = sess_find_active_fn(eng.functions, pf.name)
         if old_i >= 0:
             let owner = sess_callback_owner(eng, eng.functions[old_i].fn_id)
             if owner.len() > 0:
                 return sess_reject_change(eng, sub_id, source, SESS_ERR_OWNERSHIP, f"cannot replace {pf.name}: pinned by native callback {owner}")
         cand_fn_old_idx.push(old_i)
-        if old_i >= 0 and eng.functions[old_i].abi_sig == pf.abi_sig:
+        if old_i >= 0 and eng.functions[old_i].abi_key == helper_uses[index].abi_key:
             // Same-ABI replacement (DEC-04, DEF-001): reuse dispatch_id!
             cand_fn_dispatch_ids.push(eng.functions[old_i].dispatch_id)
         else:
@@ -1971,13 +2205,15 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // Uses __with_sess_dispatch_load(G) + __with_sess_unit_pin_enter/exit so -O1/-O2 NEVER devirtualizes!
     for f in &eng.functions:
         if not f.active: continue
-        var being_replaced = false
+        var being_replaced = parsed.retiring.contains(f.name)
         for pf in &parsed.fns:
             if pf.name == f.name: being_replaced = true
         if not being_replaced:
             unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
 
     var places = SessionPlaces { offsets: [], takes: [] }
+    for family in &parsed.templates:
+        unit_src ++= sess_emit_template(family, parsed, helper_uses, fn_slots, unit_src.len32(), places)
     let plans = List[List[SessionResumePoint]].new()
     var fidx: isize = 0
     for pf in &parsed.fns:
@@ -2142,6 +2378,10 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // 8. Commit publication to catalog snapshot (EXE-003: declarations stay published even if a later statement panicked!)
     eng.revision = eng.revision + 1
     eng.next_fn_id = next_fid
+    eng.templates = parsed.templates
+    for name in &parsed.retiring:
+        let old = sess_find_active_fn(eng.functions, name)
+        if old >= 0: eng.functions[old].active = false
 
     // Publish imports
     for pi in &parsed.imports:
@@ -2188,10 +2428,18 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             eng.functions[old_i].active = false
             ver = eng.functions[old_i].version + 1
         let usage = helper_uses.remove(0)
+        var source_name = pf.name ++ ""
+        var source_count = exec_cnt
+        for family in &eng.templates:
+            for c in &family.cases:
+                if c.name == pf.name:
+                    source_name = family.name ++ ""
+                    source_count = family.exec_count
         eng.functions.push(SessionFnDecl {
+            source_name, source_count,
             resume_points: plans.remove(0),
             fn_id: next_fid - parsed.fns.len() + pfi, dispatch_id: did, name: with_str_clone_ref(pf.name), version: ver,
-            abi_sig: with_str_clone_ref(pf.abi_sig), params_sig: with_str_clone_ref(pf.params_sig),
+            abi_sig: with_str_clone_ref(pf.abi_sig), abi_key: usage.abi_key, params_sig: with_str_clone_ref(pf.params_sig),
             param_names: sess_copy_str_list(pf.param_names), param_types: sess_copy_str_list(pf.param_types),
             ret_type: with_str_clone_ref(pf.ret_type), is_async: pf.is_async, body_source: with_str_clone_ref(pf.body_source),
             raw_text: with_str_clone_ref(pf.raw_text),
@@ -3756,9 +4004,10 @@ fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpe
             if nt.name == t.name and nt.kind == t.kind: replaced = true
         if not replaced: probe = probe ++ t.source ++ "\n"
     for t in &parsed.types: probe = probe ++ t.raw_text ++ "\n"
+    probe ++= parsed.template_source
     var async_body = parsed.has_top_await
     for f in &eng.functions:
-        if not f.active: continue
+        if not f.active or parsed.retiring.contains(f.name): continue
         var replaced = false
         for pf in &parsed.fns:
             if pf.name == f.name: replaced = true
@@ -3774,6 +4023,7 @@ fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpe
     (probe, async_body)
 
 type SessionHelperUses {
+    abi_key: str,
     async_result: str,
     locals: List[SessionLocalFact],
     value_count: isize,
@@ -3789,6 +4039,24 @@ type SessionHelperUses {
 // Submit the proposed bindings and the original helpers to the ordinary
 // script checker. This is the same D184 analysis used by "with run".
 // It is performed before code generation or any user-visible effect.
+// D286. Compare the checked calling contract, including the actual nominal
+// versions in the signature. Body-only dependencies become stale separately.
+// Keep the printable signature free of compiler layout details.
+fn sess_abi_key(mut sema: Sema, sig: i32, spelling: &str, nominal: &List[SessionTypeUse]) -> str:
+    let decl = sema.sig_decl_node(sig)
+    let meta = sema.ast.find_fn_meta(decl as NodeId)
+    let variadic = sema.sig_is_variadic(sig) != 0
+    let convention = fn_abi_definition_convention(sema.fn_decl_has_c_export(decl), variadic)
+    let ret = sema.sig_return_type(sig)
+    var key = f"{spelling}|{convention}/{variadic}|{sema.type_layout_size_of(ret)}/{sema.type_layout_align_of(ret)}"
+    for pi in 0..sema.sig_get_param_count(sig):
+        let tid = sema.sig_param_type(sig, pi)
+        let place = sema.sig_param_uses_value_ref_abi(sig, pi)
+        let flags = if meta < 0: 0 else: sema.ast.fn_param_flags(sema.ast.fn_meta_param_start(meta), pi)
+        key ++= f"|{flags}/{place}/{sema.type_layout_size_of(tid)}/{sema.type_layout_align_of(tid)}"
+    for dep in nominal: key ++= f"|#{dep.type_id}"
+    key
+
 fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64, slots: &List[SessionSlot], mut result: List[SessionHelperUses], mut diagnostic: SessionDiagnostic) -> str:
     if parsed.fns.len() == 0: return ""
     var probe = sess_probe_declarations(eng, parsed, true).0
@@ -3825,10 +4093,19 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
     for (index, helper) in parsed.fns.enumerate():
         let body = sema.get_sig(sema.pool_lookup_symbol(helper.name))
         if body < 0: return "missing helper signature for " ++ helper.name
+        var implementation = body
+        for family in &parsed.templates:
+            for c in &family.cases:
+                if c.name != helper.name: continue
+                let sym = sema.pool_lookup_symbol("__with_sess_body_" ++ family.name)
+                let template = sema.generic_fn_nodes.get(sym) ?? 0
+                for (i, node) in sema.concrete_specialization_nodes.enumerate():
+                    if template != node: continue
+                    let target = sema.concrete_specialization_sigs[i]
+                    if sema.script_helper_calls(body, target): implementation = target
         let return_type = sema.type_name(sema.sig_return_type(body))
         var deps = SessionTypeWalk { visited: [], uses: [] }
         sess_type_uses(eng, parsed, sema, deps, sema.sig_return_type(body), " result")
-        sess_body_type_uses(eng, parsed, sema, deps, starts[index], starts[index] + helper.raw_text.len())
         if return_type.len() == 0 or return_type.starts_with("<"): return "unresolved return type of " ++ helper.name
         let types = List[str].new()
         for (pi, param) in helper.param_types.enumerate():
@@ -3836,11 +4113,13 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
             let resolved = sema.type_name(sema.sig_param_type(body, pi))
             types.push(if param.starts_with("mut "): "mut " ++ resolved else: resolved ++ "")
         let abi = (if helper.is_async: "async " else: "") ++ sess_normalize_abi_sig(types, return_type)
+        let abi_key = sess_abi_key(sema, body, abi, deps.uses)
+        sess_body_type_uses(eng, parsed, sema, deps, starts[index], starts[index] + helper.raw_text.len())
         let caps = List[SessionCaptureDep].new()
         let seen = List[i32].new()
         for ri in 0..sema.script_capture_records.len() / 4:
             let base = ri * 4
-            if sema.script_capture_records[base] != body: continue
+            if sema.script_capture_records[base] != implementation: continue
             let sym = sema.script_capture_records[base + 1]
             if seen.contains(sym): continue
             seen.push(sym)
@@ -3851,7 +4130,7 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
                 if slot.name != name: continue
                 caps.push(SessionCaptureDep {
                     slot_name: name ++ "", slot_id: slot.slot_id, decl_submission_id: sub_id,
-                    decl_line: line, requires_mut: sema.script_helper_writes(body, sym),
+                    decl_line: line, requires_mut: sema.script_helper_writes(implementation, sym),
                 })
                 break
         let names = List[str].new()
@@ -3859,16 +4138,21 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
             let name = sess_dispatch_name(eng, parsed, sema, value.1)
             if name.len() > 0 and not names.contains(name): names.push(name)
         let value_count = names.len()
+        if parsed.templates.len() > 0:
+            for (i, sig) in sema.concrete_specialization_sigs.enumerate():
+                let target = sess_specialization_name(parsed, sema, i)
+                if target.len() > 0 and not names.contains(target) and sema.script_helper_calls(implementation, sig):
+                    names.push(target)
         for proposed in &parsed.fns:
-            if proposed.name != helper.name and not names.contains(proposed.name) and sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(proposed.name))):
+            if proposed.name != helper.name and not names.contains(proposed.name) and sema.script_helper_calls(implementation, sema.get_sig(sema.pool_lookup_symbol(proposed.name))):
                 names.push(proposed.name ++ "")
         for old in &eng.functions:
             if not old.active or old.name == helper.name or names.contains(old.name): continue
-            if sema.script_helper_calls(body, sema.get_sig(sema.pool_lookup_symbol(old.name))):
+            if sema.script_helper_calls(implementation, sema.get_sig(sema.pool_lookup_symbol(old.name))):
                 names.push(old.name ++ "")
         let local_facts = sess_local_facts(sema, helper, starts[index])
         let async_result = if helper.is_async: sema.type_name(sema.unwrap_task_type(sema.sig_return_type(body) as TypeId) as i32) else: ""
-        result.push(SessionHelperUses { async_result, locals: local_facts, type_deps: deps.uses, abi, return_type, captures: caps, dispatch_ids: [], names, value_count, values: [] })
+        result.push(SessionHelperUses { async_result, locals: local_facts, type_deps: deps.uses, abi, abi_key, return_type, captures: caps, dispatch_ids: [], names, value_count, values: [] })
     ""
 
 type FrameLocal {
@@ -3950,6 +4234,9 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
 // preceding frame are synthetic. This probe is never executed. A move is
 // committed by the generated take at the use, including on a panic path.
 fn sess_dispatch_name(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sema, signature: i32) -> str:
+    if parsed.templates.len() > 0:
+        for (i, sig) in sema.concrete_specialization_sigs.enumerate():
+            if sig == signature: return sess_specialization_name(parsed, sema, i)
     for proposed in &parsed.fns:
         if sema.get_sig(sema.pool_lookup_symbol(proposed.name)) == signature: return proposed.name ++ ""
     for live in &eng.functions:
@@ -4103,6 +4390,8 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
     ""
 
 fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic) -> (List[SessionBindingFact], str):
+    let issue = sess_specialize(eng, parsed, diagnostic)
+    if issue.len() > 0: return ([], issue)
     if parsed.lets.len() == 0: return ([], "")
     var locals = List[FrameLocal].new()
     // D184 resolves captures and inferred results together. A separate
