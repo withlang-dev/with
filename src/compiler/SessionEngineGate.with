@@ -718,7 +718,27 @@ fn sess_gate_rebind(exe: &str, opt: i32):
     assert(session_engine_dispose(final).len() == 0)
     print(f"PASS GATE-B-12 (-O{opt}): one-cell consuming rebind, repeat publication and rejected shadowing")
 
+fn sess_gate_unknown_name(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    var (started, init) = session_engine_submit(eng, "var count = 0", true)
+    assert(init.ok, init.error_message)
+    let rev = started.revision
+    var (after, error) = session_engine_submit(started, "fn helper(n: i64) -> i64:\n    n + 1\ncount = helper(1)\nprint(missing)", true)
+    assert(not error.ok and error.error_kind == SESS_ERR_COMPILE and rev == after.revision, error.error_message)
+    assert(error.diagnostic.line == 4 and error.diagnostic.column == 7)
+    assert(error.error_message.contains("undefined variable") and error.error_message.contains("'missing'"), error.error_message)
+    var (checked, value) = session_engine_submit(after, "count", true)
+    assert(value.ok and value.exec_result == "0", value.error_message)
+    var (final, absent) = session_engine_submit(checked, "helper(1)", true)
+    assert(not absent.ok and absent.error_kind == SESS_ERR_COMPILE, absent.error_message)
+    var (done, letter) = session_engine_submit(final, "print(v)", true)
+    assert(not letter.ok and letter.error_message.contains("'v'"), letter.error_message)
+    assert(session_engine_dispose(done).len() == 0)
+    print(f"PASS SES-006 (-O{opt}): undefined name, user span and no candidate publication")
+
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
+    sess_gate_unknown_name(self_exe, opt_level)
     sess_gate_rebind(self_exe, opt_level)
     sess_gate_fault_spans(self_exe, opt_level)
     sess_gate_method_versions(self_exe, opt_level)

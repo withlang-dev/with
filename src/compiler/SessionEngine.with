@@ -368,6 +368,15 @@ fn sess_probe_failure(mut site: SessionDiagnostic, probe: &str, pieces: &List[Se
             if text.len() == 0: site = sess_diagnostic("sema", row, col)
             else: text ++= "\n"
             text ++= f"line {row}, column {col}: " ++ d.message
+            // The terminal renderer underlines this source span. A
+            // notebook only gets the mapped message. Keep the offending
+            // token when the span lies wholly inside the submitted text.
+            let end = d.primary.end as isize
+            if end > offset and end <= piece.end and end - offset <= 128:
+                let token = probe.slice(offset, end)
+                let quoted = "'" ++ token ++ "'"
+                if not token.contains("\n") and not token.contains(" ") and not d.message.contains(quoted):
+                    text ++= " " ++ quoted
             for label in &d.labels:
                 if label.message.len() > 0: text ++= "\n" ++ label.message
             for note in &d.notes: text ++= "\nnote: " ++ note
