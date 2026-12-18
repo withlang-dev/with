@@ -1,0 +1,37 @@
+//! expect-stdout: ok
+
+// The value leaving the scope and the value in the destination have the
+// same type. ScopedJoinHandle.join returns i32. The other two scopes
+// exercise widening a u8 and a fractional f32 directly at the tail.
+use pre_d_build_runner
+
+fn main:
+    let dir = p7_prepare_case("scope_assignment_conversion", "scope_assignment_conversion")
+    let source = "fn signed_result() -> i32: -17\n" ++
+        "fn unsigned_result() -> u8: 255\n" ++
+        "fn fraction() -> f32: 1.25\n" ++
+        "fn main:\n" ++
+        "    var signed = -1\n" ++
+        "    var positive: u64 = 0\n" ++
+        "    var real: f64 = 0.0\n" ++
+        "    scope s =>:\n" ++
+        "        let worker = s.spawn(() => signed_result())\n" ++
+        "        signed = worker.join()\n" ++
+        "    scope s =>:\n" ++
+        "        let worker = s.spawn(() => signed_result())\n" ++
+        "        assert(worker.join() == -17)\n" ++
+        "        positive = unsigned_result()\n" ++
+        "    scope s =>:\n" ++
+        "        let worker = s.spawn(() => signed_result())\n" ++
+        "        assert(worker.join() == -17)\n" ++
+        "        real = fraction()\n" ++
+        "    assert(signed == -17 and positive == 255 and real == 1.25)\n" ++
+        "    print(\"ok\")\n"
+    p7_write(dir, "src/worker.with", source)
+    let run = p7_run(dir, "execution", "run\0src/worker.with\0")
+    p7_assert_success(run, "all three values reach their widened destinations")
+    assert(run.stdout.trim() == "ok")
+    let check = p7_run(dir, "operands", "analyze\0src/worker.with\0audit:resolution\0")
+    p7_assert_success(check, "assignment and scope result types agree with Sema")
+    assert(check.stdout.contains("violations=0"))
+    print("ok")

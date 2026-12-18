@@ -7326,8 +7326,17 @@ impl MirBuilder:
                 emit_drop_place_respecting_moved_fields(place, dest_ty)
                 assign_operand_to_place(place, stored, ast.get_start(place_expr as NodeId))
                 return stored
-        assign_operand_to_place(place, rhs, ast.get_start(place_expr as NodeId))
-        rhs
+        // Sema gives a numeric assignment its destination type. Make the
+        // conversion once, before the store, so the enclosing expression
+        // receives that same value without loading the destination again.
+        let span = ast.get_start(place_expr as NodeId)
+        var value = rhs
+        if dest_ty > 0 and sema.is_plain_numeric_type(dest_ty):
+            let actual = operand_type(rhs)
+            if actual > 0 and actual != dest_ty and sema.is_plain_numeric_type(actual):
+                value = lower_value_cast(rhs, actual, dest_ty, span)
+        assign_operand_to_place(place, value, span)
+        value
 
     // Lowers the store of `place_expr = rhs_expr`. `read_back` is the §9.1
     // value the assignment yields — 1 at a body's tail (D60: a read of the
@@ -18484,9 +18493,7 @@ impl MirBuilder:
             let append_place = try_lower_string_self_concat_assign(target, rhs_node)
             if append_place >= 0:
                 return body.new_operand(OperandKind.OK_COPY, append_place)
-            // Lower the RHS first so we have its value available, then perform the
-            // assignment. The expression value of `lhs = rhs` is `rhs` per C/With
-            // semantics — NOT a re-load of `*lhs`. The previous code did
+            // Lower the RHS first and return its assigned value. The previous code did
             // `lower_assign(target, rhs); lower_expr_place(target); OK_COPY`,
             // which emitted an unconditional load through `*lhs` after the store.
             // For `*lengthptr = *lengthptr + length`, that meant a third
