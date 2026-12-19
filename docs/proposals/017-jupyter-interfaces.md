@@ -3,7 +3,7 @@
 This is the implementation map for [proposal 017, section 13](017-jupyter.md#13-interface-ownership-and-conformance).
 The proposal, D285 and D286 govern behavior. This map identifies the
 implementations and fixtures that have to change together. It describes
-the Linux x86-64 implementation under review in PR #4026.
+the Linux x86-64 implementation in PR #4026 and its follow-ups.
 
 ## Execution
 
@@ -13,6 +13,12 @@ keep the returned engine even on failure. `SessionSubmitResult` reports
 the internal submission ID, execution count, published revision, output,
 result and error. History can be disabled. The execution count can repeat.
 Never use it to look up a source version.
+
+The standalone kernel fixes its import root at startup. A private
+embedded project stays inside that root even if native code changes the
+working directory or the manifest disappears. The package commands
+report a missing manifest until it is restored. The RUN-004 test in
+JupyterGateD1 checks this boundary with a real change of directory.
 
 Read `session_engine_snapshot` for the catalog and `session_engine_metrics`
 for JIT resources. One executor owns publication. A rejected candidate
@@ -40,6 +46,27 @@ during a cell could wait for the very executor servicing that cell.
 The kernel rejects it with `UnsupportedFeature`. An ordinary editor
 document has no implicit execution rights in a running session.
 
+When an incompatible replacement leaves old callers bound to an
+earlier signature, the Shell reply carries their descriptions in
+`with_stale_callers`. A non-silent request also produces a stderr
+notice. Publication survives a subsequent runtime failure. The signed
+`jupyter_conformance` scenario checks normal and silent publication.
+
+Command-only submissions have their own source IDs, allocated downwards
+from the largest exactly representable JSON safe integer. A timed
+program uses its compiler submission ID. Stored history charges the
+original source, result or error summary, result class and request
+metadata to its byte limit. History replies keep the Jupyter row format.
+
+On Linux the standalone process drains stdout and stderr throughout
+the kernel lifetime. The kernel keeps partial UTF-8 bytes across display
+events and reports malformed or truncated sequences with byte positions.
+After a request has ended, unattributed output has an empty parent.
+JupyterGateF checks late output and interrupt expiry. A blocked native
+call triggers a Control message addressed to the interrupting client
+and an IOPub error for the execution. Shutdown has a deadline even if
+the executor is still blocked.
+
 | Producer and consumer | Positive and adversarial fixtures |
 | --- | --- |
 | std.net and ZMTP return normalized readiness, multipart frames or a transport error | The network fixtures cover EINTR, descriptor reuse and late fragments. JupyterProtocolGate fills a subscriber socket and checks delivery to a second peer. |
@@ -64,7 +91,8 @@ failed authentication. An invalid signature does not authorize a reply.
 For a failed session submission, the Shell error reply and non-silent
 IOPub error share `ename`, `evalue`, `traceback` and `with_diagnostic`.
 The latter is a JSON object. The client can use these fields without
-parsing the human-readable message.
+parsing the human-readable message. The traceback starts with the error
+class so clients displaying only that list can identify the failure.
 
 | Field | Meaning |
 | --- | --- |
