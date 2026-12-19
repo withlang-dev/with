@@ -1,0 +1,47 @@
+# ENG-007, SEM-003, GATE-D-7. The same sequence of submissions must
+# have the same effects in the REPL and the notebook launcher.
+scenario: REPL and notebook share type inspection, timing and function replacement
+platforms: linux-x86_64
+
+stdin:
+    var total = 40
+    fn advance() -> i64:
+        total += 1
+        total
+    let saved = advance
+    %type advance()
+    %time advance()
+    fn advance() -> i64: total + 1
+    print(saved())
+    print(total)
+    :quit
+run: with repl
+expect exit: 0
+expect stdout contains: with> i64
+expect stdout contains: materialize:
+expect stdout contains: with> 42
+expect stdout contains: with> 41
+new directory
+write client.with:
+    var total = 40
+    // %%
+    fn advance() -> i64:
+        total += 1
+        total
+    // %%
+    let saved = advance
+    // %%
+    %type advance()
+    // %%
+    %time advance()
+    // %%
+    fn advance() -> i64: total + 1
+    // %%
+    assert(saved() == 42)
+    assert(total == 41)
+    print("checked both counts")
+run: with notebook client.with
+expect exit: 0
+expect stdout contains: i64
+expect stdout contains: materialize:
+expect stdout contains: checked both counts
