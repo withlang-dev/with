@@ -643,6 +643,54 @@ fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
         k.running = false
         k.restart_requested = shutdown == 2
 
+// Check outstanding pressure before each submission. The allocator
+// also charges individual allocations in flight.
+fn jup_execution_limit(k: &JupyterKernel) -> str:
+    let cur_m = session_engine_metrics(k.engine)
+    let cur_tasks = with_fiber_live_fibers() as i64
+    if k.jlim.jit_bytes > 0 and cur_m.live_bytes > k.jlim.jit_bytes:
+        return jupyter_format_resource_limit("jit-bytes", cur_m.live_bytes, 0, k.jlim.jit_bytes)
+    if cur_m.heap_bytes > k.jlim.heap_bytes:
+        return jupyter_format_resource_limit("heap-bytes", cur_m.heap_bytes, 0, k.jlim.heap_bytes)
+    if cur_m.runtime_bytes > k.jlim.runtime_bytes:
+        return jupyter_format_resource_limit("runtime-bytes", cur_m.runtime_bytes, 0, k.jlim.runtime_bytes)
+    if cur_m.compiler_bytes > k.jlim.compiler_bytes:
+        return jupyter_format_resource_limit("compiler-bytes", cur_m.compiler_bytes, 0, k.jlim.compiler_bytes)
+    if k.jlim.tasks > 0 and cur_tasks > k.jlim.tasks:
+        return jupyter_format_resource_limit("tasks", cur_tasks, 0, k.jlim.tasks)
+    ""
+
+// JUP-008. The request owns one watcher and one history entry. Keep
+// Control, Stdin and the deadline live through the last expression.
+fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest) -> str:
+    var out = "{"
+    var interrupted = false
+    for (key, expr) in &req.expressions:
+        if out.len() > 1: out ++= ","
+        out ++= jup_json_quote(key) ++ ":"
+        if interrupted or session_is_interrupt_pending() or g_jup_exec_cancelled.load(.Acquire) != 0 or g_jup_exec_shutdown.load(.Acquire) != 0 or k.engine.state == SESSION_STATE_POISONED:
+            out ++= "{\"status\":\"error\",\"ename\":\"Interrupted\",\"evalue\":\"request ended before expression evaluation\",\"traceback\":[]}"
+            continue
+        let limit = jup_execution_limit(k)
+        if limit.len() > 0:
+            out ++= "{\"status\":\"error\",\"ename\":\"ResourceLimit\",\"evalue\":" ++ jup_json_quote(limit) ++ ",\"traceback\":[]}"
+            continue
+        let (next, result) = session_engine_submit(k.engine, expr, false)
+        k.engine = next
+        interrupted = result.error_kind == SESS_ERR_INTERRUPTED
+        if result.ok and result.presentation.truncated:
+            out ++= "{\"status\":\"error\",\"ename\":\"ResourceLimit\",\"evalue\":\"user expression output truncated\",\"traceback\":[]}"
+        else if result.ok:
+            let data = if result.presentation.kind == 0: "{}"
+                else: jup_result_data(result.exec_result, result.presentation.kind == 2)
+            out ++= "{\"status\":\"ok\",\"data\":" ++ data ++ ",\"metadata\":{}}"
+        else:
+            out ++= "{\"status\":\"error\"," ++ jup_error_fields(result) ++ "}"
+    out ++ "}"
+
+fn jup_execute_success(count: i64, expressions: &str) -> str:
+    "{\"status\":\"ok\"" ++ f",\"execution_count\":{count},\"user_expressions\":" ++ expressions ++ ",\"payload\":[]}"
+
 fn jup_poison_exit(mut k: JupyterKernel) -> bool:
     if k.poisoned: return true
     if k.engine.state != SESSION_STATE_POISONED: return false
@@ -811,7 +859,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     var cplain = ""
                     var cekind = ""
                     var cemsg = ""
-                    let evaluates = cmd.ok and cmd.name == "%resume"
+                    let evaluates = cmd.ok and (cmd.name == "%resume" or msg.request.expressions.len() > 0)
                     let command_watcher = if evaluates: jup_execution_begin(k, parent_str, allow_stdin, cmd.source_operand, false, next_cnt) else: -1
                     if evaluates and command_watcher < 0:
                         cekind = "KernelError"
@@ -822,6 +870,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         cplain = pl_c
                         cekind = ek_c
                         cemsg = em_c
+                    let results = if cok: jup_user_expressions(k, msg.request) else: "{}"
                     if command_watcher >= 0: jup_execution_end(k, command_watcher)
                     k.stdin_expected = false
                     if jup_poison_exit(k): return true
@@ -833,7 +882,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                             var command_batch = jup_output_batch(k.jlim)
                             command_batch.stdout(cplain)
                             jup_publish_batch(k, parent_str, command_batch, next_cnt)
-                        let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{next_cnt},\"user_expressions\":{{}},\"payload\":[]}"
+                        let reply_c = jup_execute_success(next_cnt, results)
                         let seq = k.msg_seq
                         k.msg_seq = k.msg_seq + 1
                         k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
@@ -856,21 +905,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     let ei_content = "{\"code\":" ++ jup_json_quote(code) ++ f",\"execution_count\":{next_cnt}}"
                     jup_pub_iopub(k, ei_topic, "execute_input", parent_str, ei_content)
 
-                // Check outstanding pressure before a new request. The
-                // allocator also charges individual allocations in flight.
-                let cur_m = session_engine_metrics(k.engine)
-                let cur_tasks = with_fiber_live_fibers() as i64
-                var limit_err = ""
-                if k.jlim.jit_bytes > 0 and cur_m.live_bytes > k.jlim.jit_bytes:
-                    limit_err = jupyter_format_resource_limit("jit-bytes", cur_m.live_bytes, 0, k.jlim.jit_bytes)
-                else if cur_m.heap_bytes > k.jlim.heap_bytes:
-                    limit_err = jupyter_format_resource_limit("heap-bytes", cur_m.heap_bytes, 0, k.jlim.heap_bytes)
-                else if cur_m.runtime_bytes > k.jlim.runtime_bytes:
-                    limit_err = jupyter_format_resource_limit("runtime-bytes", cur_m.runtime_bytes, 0, k.jlim.runtime_bytes)
-                else if cur_m.compiler_bytes > k.jlim.compiler_bytes:
-                    limit_err = jupyter_format_resource_limit("compiler-bytes", cur_m.compiler_bytes, 0, k.jlim.compiler_bytes)
-                else if k.jlim.tasks > 0 and cur_tasks > k.jlim.tasks:
-                    limit_err = jupyter_format_resource_limit("tasks", cur_tasks, 0, k.jlim.tasks)
+                let limit_err = jup_execution_limit(k)
                 if limit_err.len() > 0:
                     if stop_on_error: k.shell.mark_backlog()
                     let emsg = limit_err
@@ -935,28 +970,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         else if res.presentation.kind == 2: jupyter_mime_plain_text(res.exec_result)
                         else: res.exec_result
                     k.history.append(res.exec_count, code, answer, k.jlim)
-                var uexpr_json = "{}"
-                var interrupted = false
-                if res.ok and k.engine.state != SESSION_STATE_POISONED and msg.request.expressions.len() > 0:
-                    var uout = "{"
-                    for (key, expr) in &msg.request.expressions:
-                        if uout.len() > 1: uout = uout ++ ","
-                        uout = uout ++ jup_json_quote(key) ++ ":"
-                        if interrupted or session_is_interrupt_pending() or g_jup_exec_shutdown.load(.Acquire) != 0 or k.engine.state == SESSION_STATE_POISONED:
-                            uout = uout ++ "{\"status\":\"error\",\"ename\":\"Interrupted\",\"evalue\":\"request ended before expression evaluation\",\"traceback\":[]}"
-                            continue
-                        let (eng3, ures) = session_engine_submit(k.engine, expr, false)
-                        k.engine = eng3
-                        interrupted = ures.error_kind == SESS_ERR_INTERRUPTED
-                        if ures.ok and ures.presentation.truncated:
-                            uout ++= "{\"status\":\"error\",\"ename\":\"ResourceLimit\",\"evalue\":\"user expression output truncated\",\"traceback\":[]}"
-                        else if ures.ok:
-                            let data = if ures.presentation.kind == 0: "{}"
-                                else: jup_result_data(ures.exec_result, ures.presentation.kind == 2)
-                            uout ++= "{\"status\":\"ok\",\"data\":" ++ data ++ ",\"metadata\":{}}"
-                        else:
-                            uout = uout ++ "{\"status\":\"error\"," ++ jup_error_fields(ures) ++ "}"
-                    uexpr_json = uout ++ "}"
+                let uexpr_json = if res.ok: jup_user_expressions(k, msg.request) else: "{}"
 
                 // User expressions have the same Control, Stdin, and deadline
                 // as the cell. Join before moving the kernel to any publisher.
@@ -970,7 +984,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     jup_publish_batch(k, parent_str, batch, res.exec_count)
 
                 if res.ok:
-                    let reply_c = "{\"status\":\"ok\"" ++ f",\"execution_count\":{res.exec_count},\"user_expressions\":" ++ uexpr_json ++ ",\"payload\":[]}"
+                    let reply_c = jup_execute_success(res.exec_count, uexpr_json)
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)

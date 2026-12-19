@@ -9,6 +9,7 @@ use compiler.EmbeddedJupyterData.embedded_jupyter_help_data
 use compiler.JupyterSemantic.*
 use compiler.Runtime.runtime_read_file
 use compiler.SessionUnwind.*
+use compiler.SessionEngine.{SESS_ERR_INTERRUPTED, SESS_ERR_PANIC, SESS_ERR_RESOURCE_LIMIT}
 use std.net
 use std.time.DateTime
 use rt.rt_core
@@ -373,6 +374,89 @@ fn jup_gate_ready_properties():
     let over = jzmtp_parse_ready(message)
     assert(ok and role == "DEALER" and not repeated.0 and not empty_name.0 and not over.0, f"mixed case={why} repeat={repeated.0} empty={empty_name.0} overlong={over.0}")
 
+fn jup_gate_execute(mut k: JupyterKernel, mut cli: JZmtpConn, id: &str, source: &str, fields: &str) -> JupyterMessage:
+    let body = "{\"code\":" ++ jup_json_quote(source) ++ "," ++ fields ++ "}"
+    let req = jup_gate_make_req("sLive", id, "execute_request", body, "{}", k.cfg.key)
+    assert(cli.send_multipart(req).len() == 0, id)
+    jup_gate_step_kernel(k, 2)
+    let (received, frames, problem) = cli.recv_multipart(2000)
+    assert(received, id ++ " " ++ problem)
+    let (valid, reply, why) = jupyter_decode_wire(frames, k.cfg.key)
+    assert(valid, id ++ " " ++ why)
+    assert(reply.header.msg_type == "execute_reply" and jup_obj_get_str(reply.parent_header, "msg_id").1 == id, id)
+    reply
+
+fn jup_gate_object(parent: &JupJsonObj, key: &str) -> JupJsonObj:
+    let (present, text) = jup_obj_get_raw_obj(parent, key)
+    let obj = jup_parse_json_obj(text)
+    assert(present and obj.ok, "missing or invalid reply object " ++ key)
+    obj
+
+// A successful shell reply and the right result for an ordinary cell
+// cannot establish the command path. Check every dispatch path against
+// both history flags, including the contradictory silent + store pair.
+fn jup_gate_execution_matrix(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub: JZmtpConn):
+    let paths = [("source", "1"), ("time", "%time 1"), ("command", "%who")]
+    for (path, code) in &paths:
+        for silent in [false, true]:
+            for store in [false, true]:
+                let id = f"expressions-{path}-{silent}-{store}"
+                let count = k.engine.execution_count
+                let size = k.history.entries.len()
+                let saved = (store and not silent) as i64
+                let flags = f"\"silent\":{silent},\"store_history\":{store},\"allow_stdin\":false"
+                let queries = "{\"bad\":\"missing_query\",\"answer\":\"40 + 2\",\"effect\":\"k_val += 1\"}"
+                let reply = jup_gate_execute(k, cli, id, code, flags ++ ",\"user_expressions\":" ++ queries)
+                let results = jup_gate_object(reply.content, "user_expressions")
+                assert(jup_obj_get_str(reply.content, "status").1 == "ok" and results.entries.len() == 3, id ++ " " ++ jzmtp_str_from_bytes(reply.content_raw))
+                let good = jup_gate_object(results, "answer")
+                let bad = jup_gate_object(results, "bad")
+                assert(jup_obj_get_str(good, "status").1 == "ok" and jup_obj_get_str(jup_gate_object(good, "data"), "text/plain").1 == "42", id)
+                assert(jup_obj_get_str(bad, "status").1 == "error" and jup_obj_get_str(bad, "ename").1 == "CompileError", id)
+                assert(jup_obj_get_str(jup_gate_object(results, "effect"), "status").1 == "ok", id)
+                let (has_count, reported) = jup_obj_get_i64(reply.content, "execution_count")
+                assert(has_count and reported == count + saved and k.engine.execution_count == reported, id)
+                assert(k.history.entries.len() == size + saved, id)
+                if saved == 1:
+                    assert(k.history.entries[size].source == code and k.history.entries[size].count == reported, id)
+                var events = ""
+                for _ in 0..8:
+                    let (seen, packet, issue) = sub.recv_multipart(1000)
+                    assert(seen, id ++ " " ++ issue)
+                    let (valid, msg, why) = jupyter_decode_wire(packet, k.cfg.key)
+                    assert(valid and jup_obj_get_str(msg.parent_header, "msg_id").1 == id, id ++ " " ++ why)
+                    let kind = msg.header.msg_type
+                    let label = if kind == "status": jup_obj_get_str(msg.content, "execution_state").1 else: kind
+                    events ++= " " ++ label
+                    if kind == "execute_input": assert(jup_obj_get_str(msg.content, "code").1 == code, id)
+                    if kind == "execute_result":
+                        assert(jup_obj_get_str(jup_gate_object(msg.content, "data"), "text/plain").1 == "1", id)
+                    if label == "idle": break
+                let expected = if silent: " busy idle"
+                    else if path == "command": " busy execute_input stream idle"
+                    else if path == "time": " busy execute_input execute_result stream idle"
+                    else: " busy execute_input execute_result idle"
+                assert(events == expected, id ++ events)
+                print("PASS JUP-008 " ++ id)
+
+    let hidden = "\"silent\":true,\"stop_on_error\":false"
+    for (i, invalid) in ["missing_input", "%time missing_input", "%type missing_input", "%unknown"].enumerate():
+        let reply = jup_gate_execute(k, cli, f"failed-{i}", invalid, hidden ++ ",\"user_expressions\":{\"skip\":\"k_val += 100\"}")
+        assert(jup_obj_get_str(reply.content, "status").1 == "error", invalid)
+    // The previous hidden request left 43. None of the four failed
+    // requests may execute its expression. Each successful one ran once.
+    let verify = jup_gate_execute(k, cli, "effect-count", "assert(k_val == 55)", hidden)
+    assert(jup_obj_get_str(verify.content, "status").1 == "ok", jzmtp_str_from_bytes(verify.content_raw))
+    print("PASS JUP-008 successful expressions execute once and failed requests execute none")
+
+fn jup_gate_command_query(mut k: JupyterKernel, mut cli: JZmtpConn, id: &str, expr: &str) -> JupJsonObj:
+    let fields = "\"silent\":true,\"allow_stdin\":false,\"user_expressions\":{\"probe\":" ++ jup_json_quote(expr) ++ "}"
+    let reply = jup_gate_execute(k, cli, id, "%who", fields)
+    assert(jup_obj_get_str(reply.content, "status").1 == "ok", id ++ " " ++ jzmtp_str_from_bytes(reply.content_raw))
+    let results = jup_gate_object(reply.content, "user_expressions")
+    assert(results.entries.len() == 1, id ++ " " ++ jzmtp_str_from_bytes(reply.content_raw))
+    jup_gate_object(results, "probe")
+
 fn jupyter_protocol_gate_cli_main() -> bool:
     jup_gate_split_frames()
     jup_gate_deadline()
@@ -554,6 +638,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-C-2: wrong-identity Stdin reply not rejected")
         return false
 
+    print("PASS GATE-C-2: malformed greeting, duplicate identity, signature, JSON and Stdin route refused")
     // GATE-A-3: kernel_info_request on Shell -> Protocol 5.5 reply
     let requested_at = with_time_now()
     let ki_req = jup_gate_make_req("sA", "m_ki", "kernel_info_request", "{}", "{}", key)
@@ -660,6 +745,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
             with_eprint("FAIL GATE-C-4: execution history includes a hidden request or advanced the count")
             return false
 
+    print("PASS GATE-C-3: signed kernel info, lifecycle, two routes and history isolation")
     // GATE-C-1: XPUB unsubscribe
     let (sub_io2, _ue) = jzmtp_sub_unsubscribe(sub_io, "kernel.")
     sub_io = sub_io2
@@ -753,6 +839,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL #4008: semicolon-suppressed expression unexpectedly emitted execute_result")
         return false
+    jup_gate_execution_matrix(k, cli_live, sub_live)
     sub_live.close()
 
     // 9. #4008 allow_stdin=false rejects live with_read_line_stdin cleanly (JUP-013)
@@ -766,6 +853,10 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL #4008: allow_stdin=false did not reject with_read_line_stdin()")
         return false
+
+    let denied_input = jup_gate_command_query(k, cli_live, "command-denied", "use std.io\nio.read_line().unwrap()")
+    assert(jup_obj_get_str(denied_input, "status").1 == "error" and jup_obj_get_str(denied_input, "ename").1 == SESS_ERR_PANIC, jup_obj_get_str(denied_input, "evalue").1)
+    print("PASS JUP-013: allow_stdin=false rejects input in cells and command expressions")
 
     // 10. #4009 GATE-C-4: stop_on_error aborts queued execute_request across concurrent frontends
     g_orc_cell_trace = 0
@@ -852,6 +943,11 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     let (limit_ok, refusal, limit_issue) = jupyter_decode_wire(limit_frames, key)
     assert(limit_ok and jup_obj_get_str(refusal.content, "ename").1 == "ResourceLimit", limit_issue)
     assert(jup_obj_get_str(refusal.content, "evalue").1.contains("compiler-bytes"))
+    let before_query = k.engine.next_submission_id
+    let blocked = jup_gate_command_query(k, cli_live, "command-pressure", "panic(\"must not execute\")")
+    assert(jup_obj_get_str(blocked, "status").1 == "error" and jup_obj_get_str(blocked, "ename").1 == SESS_ERR_RESOURCE_LIMIT)
+    assert(jup_obj_get_str(blocked, "evalue").1.contains("compiler-bytes") and k.engine.next_submission_id == before_query)
+    print("PASS JUP-008: command expression refused before submission at compiler limit")
     k.jlim.compiler_bytes = previous_limit
     print("PASS AGT-002: pre-execution ResourceLimit names the exhausted compiler budget")
     let bad_cell = jup_gate_make_req("sLive", "location", "execute_request", "{\"code\":\"\\nlet value = missing_name\",\"silent\":true,\"stop_on_error\":false}", "{}", key)
@@ -890,6 +986,18 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     // Print after the worker joined and guest output capture ended.
     print("PASS ASY-004: Control refused synchronous reentry without waiting on the active executor")
+    g_jup_gate_async_hb_ok = 0
+    g_jup_gate_async_int_ok = 0
+    let previous_timeout = k.jlim.execution_ms
+    k.jlim.execution_ms = 10000
+    let worker = with_thread_spawn(jup_gate_async_interrupt_worker as *mut u8, 0 as *mut u8)
+    assert(worker >= 0)
+    let spin = "var tick: i64 = 0\nwhile true:\n    if tick < 1000000: tick += 1 else: tick = 0"
+    let stopped = jup_gate_command_query(k, cli_live, "command-interrupt", spin)
+    with_thread_join(worker)
+    k.jlim.execution_ms = previous_timeout
+    assert(g_jup_gate_async_hb_ok == 1 and g_jup_gate_async_int_ok == 1)
+    assert(jup_obj_get_str(stopped, "status").1 == "error" and jup_obj_get_str(stopped, "ename").1 == SESS_ERR_INTERRUPTED, jup_obj_get_str(stopped, "evalue").1)
     // Verify kernel recovers cleanly and executes next cell after async interrupt!
     let rec_req = jup_gate_make_req("sLive", "m_rec", "execute_request", "{\"code\":\"40 + 2\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", "{}", key)
     let _srec = cli_live.send_multipart(rec_req)
@@ -901,6 +1009,14 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4016: kernel did not recover after async interrupt (rec_st={rec_st})")
         return false
+    print("PASS JUP-008: live heartbeat, Control interrupt of command expression and recovery")
+    let cleared = jup_gate_execute(k, cli_live, "reset", "%reset", "\"user_expressions\":{\"old\":\"k_val\",\"new\":\"6 * 7\"}")
+    assert(jup_obj_get_str(cleared.content, "status").1 == "ok" and k.history.entries.len() == 0)
+    let reset_results = jup_gate_object(cleared.content, "user_expressions")
+    assert(jup_obj_get_str(jup_gate_object(reset_results, "old"), "ename").1 == "CompileError")
+    let new_result = jup_gate_object(reset_results, "new")
+    assert(jup_obj_get_str(jup_gate_object(new_result, "data"), "text/plain").1 == "42")
+    print("PASS JUP-008: expressions see post-reset state and cleared history")
     cli_live.close()
 
     let shut_req = jup_gate_make_req("sCtl", "m_shut", "shutdown_request", "{\"restart\":false}", "{}", key)

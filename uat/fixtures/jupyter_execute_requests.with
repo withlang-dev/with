@@ -1,0 +1,67 @@
+use channels.*
+use contracts.zeromq
+use std.fs
+use std.json
+use std.thread
+
+fn request(shell: &ZmqHandle, id: &str, code: &str, expressions: &str, flags: &str):
+    send(shell, id, "execute_request", "{\"code\":" ++ json_quote(code) ++ ",\"user_expressions\":" ++ expressions ++ "," ++ flags ++ "}")
+
+fn main:
+    let p = ports()
+    let cfg = f"{{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":{p[0]},\"iopub_port\":{p[1]},\"stdin_port\":{p[2]},\"control_port\":{p[3]},\"hb_port\":{p[4]},\"signature_scheme\":\"hmac-sha256\",\"key\":\"{key}\"}}"
+    fs.write_file("channels.json", cfg).unwrap()
+    fs.chmod("channels.json", 0o600).unwrap()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let input = connect(ctx, dealer, p[2], route)
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let quiet = "\"silent\":true,\"store_history\":true,\"stop_on_error\":false"
+    request(shell, "define", "use std.io\nvar hits = 0", "{}", "\"store_history\":true")
+    assert(field(expect(shell, "execute_reply", "define").body, "status") == "ok")
+    let cases = ["1", "%time 1", "%who", "%type 42", "%help", "%deps", "%timeline", "%live"]
+    let replies = []
+    for (i, code) in cases.enumerate():
+        let id = f"case-{i}"
+        request(shell, id, code, "{\"bad\":\"unknown_binding\",\"q/✓\":\"40 + 2\",\"effect\":\"hits += 1\"}", quiet)
+        replies.push(expect(shell, "execute_reply", id).body)
+    for (i, code) in ["missing_source", "%type missing_source", "%time missing_source", "%not_a_command"].enumerate():
+        let id = f"error-{i}"
+        request(shell, id, code, "{\"forbidden\":\"hits += 100\"}", quiet)
+        assert(field(expect(shell, "execute_reply", id).body, "status") == "error", code)
+    request(shell, "effects", f"assert(hits == {cases.len()})", "{}", quiet)
+    let effects = expect(shell, "execute_reply", "effects")
+    // Only wait for an input request after proving the command dispatcher
+    // actually ran expressions. A failed assertion must leave no kernel.
+    let matched = field(effects.body, "status") == "ok"
+    var answered = ""
+    if matched:
+        request(shell, "ask", "%who", "{\"input\":\"io.read_line().unwrap()\"}", "\"allow_stdin\":true,\"store_history\":false")
+        let prompt = expect(input, "input_request", "ask")
+        ping(hb)
+        send(input, "answer", "input_reply", "{\"value\":\"interactive\"}", prompt.header)
+        answered = expect(shell, "execute_reply", "ask").body
+    send(control, "close", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "close").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    for (i, body) in replies.enumerate():
+        let reply = JsonDocument.parse(body).unwrap()
+        let detail = cases[i] ++ " returned " ++ body
+        assert(field(body, "status") == "ok", detail)
+        assert(reply.root().field("execution_count").unwrap().as_i64().unwrap() == 1, detail)
+        let results = reply.root().field("user_expressions").unwrap()
+        assert(results.len().unwrap() == 3, detail)
+        assert(results.field("bad").unwrap().field("ename").unwrap().as_str().unwrap() == "CompileError", detail)
+        assert(results.field("effect").unwrap().field("status").unwrap().as_str().unwrap() == "ok", detail)
+        let good = results.field("q/✓").unwrap()
+        assert(good.field("status").unwrap().as_str().unwrap() == "ok", detail)
+        assert(good.field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() == "42", detail)
+    assert(matched, effects.body)
+    let answer = JsonDocument.parse(answered).unwrap()
+    let result = answer.root().field("user_expressions").unwrap().field("input").unwrap()
+    assert(result.field("status").unwrap().as_str().unwrap() == "ok", answered)
+    assert(result.field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() == "interactive", answered)
+    print("Verified expression results, failures, input and effects across cells and commands")
