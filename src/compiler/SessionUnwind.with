@@ -1803,24 +1803,53 @@ fn session_orc_read_all_bytes(out_vec: *mut u8) -> i32:
 type SessionDisplay {
     stdout_bytes: i64,
     stderr_bytes: i64,
+    stream_only: bool,
     data: str,
 }
 
 type SessionPresentation {
+    streams: SessionStreams,
+    piped: bool,
     displays: List[SessionDisplay],
     kind: i32,
     value: str,
     issue: str,
     rejected: bool,
     available: i64,
+    refused_bytes: i64,
     truncated: bool,
 }
 
 fn session_presentation(bytes: i64 = 0) -> SessionPresentation:
-    SessionPresentation { displays: [], kind: 0, value: "", issue: "", rejected: false, available: bytes, truncated: false }
+    SessionPresentation { streams: session_empty_streams(), piped: false, displays: [], kind: 0, value: "", issue: "", rejected: false, available: bytes, refused_bytes: 0, truncated: false }
 
 var g_session_presentation: i64 = 0
 var g_session_present_lock: Atomic[i32]
+
+// The consumer drains stdout then stderr up to each pair of offsets.
+// Close a run at every stderr write so a subsequent stdout write cannot
+// overtake it. Consecutive writes on the same descriptor need one pair.
+fn session_stderr(text: &str, newline: bool):
+    while g_session_present_lock.swap(1, .Acquire) != 0: {}
+    defer: g_session_present_lock.store(0, .Release)
+    if newline: with_eprint(text)
+    else: with_ewrite(text)
+    if g_session_presentation == 0: return
+    let (out, err) = session_stream_position()
+    unsafe:
+        let p = g_session_presentation as *mut SessionPresentation
+        if out < 0 or err < 0:
+            (*p).issue = "cannot measure output after stderr"
+            return
+        if (*p).truncated or out + err > (*p).available: return
+        let last = (*p).displays.len() - 1
+        if last >= 0 and (*p).displays[last].stream_only and (*p).displays[last].stdout_bytes == out:
+            (*p).displays[last].stderr_bytes = err
+            return
+        (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: "", stream_only: true })
+
+fn session_rt_eprint(text: &str): session_stderr(text, true)
+fn session_rt_ewrite(text: &str): session_stderr(text, false)
 
 fn session_rt_display(json: &str, valid: i32):
     if valid == 0:
@@ -1839,10 +1868,9 @@ fn session_rt_display(json: &str, valid: i32):
         with_print_str("\x1eWITH_DISPLAY_DATA:")
         with_println_str(json)
         return
-    let out = with_libc_lseek(1, 0, 1)
-    let err = with_libc_lseek(2, 0, 1)
     while g_session_present_lock.swap(1, .Acquire) != 0: {}
     defer: g_session_present_lock.store(0, .Release)
+    let (out, err) = session_stream_position()
     unsafe:
         let p = g_session_presentation as *mut SessionPresentation
         if out < 0 or err < 0:
@@ -1850,10 +1878,11 @@ fn session_rt_display(json: &str, valid: i32):
             return
         if (*p).truncated: return
         if json.len() > (*p).available:
+            (*p).refused_bytes = json.len()
             (*p).truncated = true
             return
         (*p).available -= json.len()
-        (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: with_str_clone_ref(json) })
+        (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: with_str_clone_ref(json), stream_only: false })
 
 fn session_rt_result(kind: i32, value: &str):
     assert(g_session_presentation != 0, "no active submission for expression result")
@@ -1862,7 +1891,9 @@ fn session_rt_result(kind: i32, value: &str):
         if (*p).kind != 0 or (kind != 1 and kind != 2):
             (*p).issue = "invalid expression result"
             return
-        if (*p).truncated or value.len() > (*p).available:
+        if (*p).truncated: return
+        if value.len() > (*p).available:
+            (*p).refused_bytes = value.len()
             (*p).truncated = true
             return
         (*p).kind = kind
@@ -1872,6 +1903,171 @@ fn session_rt_result(kind: i32, value: &str):
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
 var g_su_cap_saved_err: i64 = -1
+
+// A standalone Linux kernel owns the two descriptors from startup to
+// shutdown. The reader keeps both pipes flowing even during compilation,
+// a full native write, or a stop in the debugger. A scope change drains
+// both pipes under the same lock as the reader. Outside a scope bytes
+// belong to the kernel and must never acquire the next request's parent.
+type SessionStreams {
+    out: List[u8], err: List[u8],
+}
+
+type SessionPipes {
+    out_fd: i32, err_fd: i32, reader: i64, limit: i64,
+    current: SessionStreams, late: SessionStreams,
+    out_path: str, err_path: str, user: bool, failed: bool,
+}
+
+fn session_empty_streams() -> SessionStreams:
+    SessionStreams { out: [], err: [] }
+
+fn session_pipes(limit: i64) -> SessionPipes:
+    SessionPipes { out_fd: -1, err_fd: -1, reader: -1, limit, current: session_empty_streams(), late: session_empty_streams(), out_path: "", err_path: "", user: false, failed: false }
+
+var g_session_pipes: i64 = 0
+var g_session_drain_lock: Atomic[i32]
+var g_session_reader_alive: Atomic[i32]
+
+fn session_lock_drain():
+    while g_session_drain_lock.swap(1, .Acquire) != 0: with_usleep(50)
+
+fn session_pipe_read(fd: i32, mut bytes: List[u8], limit: i64) -> i64:
+    var data: [8192]u8 = [0; 8192]
+    // rt_read retries EINTR and preserves -errno, unlike libc read.
+    let n = rt_read(fd, (&raw mut data) as *mut u8, 8192)
+    if n == -11: return 0 // Linux EAGAIN
+    if n <= 0: return -1
+    // One extra byte makes overflow observable to the output budget.
+    for i in 0..n:
+        if bytes.len() > limit: break
+        bytes.push(data[i])
+    n
+
+fn session_drain(mut pipes: SessionPipes):
+    // Bound each pass even when a native producer never yields. Alternate
+    // the two reads so a saturated stdout cannot starve stderr.
+    let scoped = pipes.out_path.len() != 0
+    let budget = if scoped and not pipes.user: 16777216 else: pipes.limit
+    for _ in 0..128:
+        let a = if scoped: session_pipe_read(pipes.out_fd, pipes.current.out, budget) else: session_pipe_read(pipes.out_fd, pipes.late.out, budget)
+        let b = if scoped: session_pipe_read(pipes.err_fd, pipes.current.err, budget) else: session_pipe_read(pipes.err_fd, pipes.late.err, budget)
+        if a < 0 or b < 0:
+            pipes.failed = true
+            return
+        if a == 0 and b == 0: return
+
+unsafe fn session_read_pipes(addr: *mut u8) -> i32:
+    while g_session_reader_alive.load(.Acquire) != 0:
+        session_lock_drain()
+        unsafe:
+            session_drain(*(addr as *mut SessionPipes))
+        g_session_drain_lock.store(0, .Release)
+        with_usleep(1000)
+    0
+
+fn session_flush_pipes() -> bool:
+    let addr = wl_search_symbol("fflush")
+    if addr == 0: return false
+    unsafe:
+        let flush: extern "C" fn(i64) -> i32 = *(&addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        return flush(0) == 0
+
+fn session_install_pipe(fd: i32) -> i32:
+    let pipe_addr = wl_search_symbol("pipe2")
+    let dup_addr = wl_search_symbol("dup2")
+    if pipe_addr == 0 or dup_addr == 0: return -1
+    unsafe:
+        let create: extern "C" fn(*mut i32, i32) -> i32 = *(&pipe_addr as *const u64 as *const extern "C" fn(*mut i32, i32) -> i32)
+        let redirect: extern "C" fn(i32, i32) -> i32 = *(&dup_addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+        var fds: [2]i32 = [-1, -1]
+        if create((&raw mut fds) as *mut i32, 0x80000) != 0: return -1 // Linux O_CLOEXEC
+        defer: let _write = with_libc_close(fds[1])
+        // F_SETFL takes the portable std.libc O_NONBLOCK value.
+        if with_libc_fcntl(fds[0], 4, 0x2000) < 0 or redirect(fds[1], fd) != fd:
+            let _read = with_libc_close(fds[0])
+            return -1
+        return fds[0]
+
+fn session_pipes_stop(mut pipes: SessionPipes) -> bool:
+    if pipes.reader >= 0:
+        g_session_reader_alive.store(0, .Release)
+        let _joined = with_thread_join(pipes.reader)
+        pipes.reader = -1
+    g_session_pipes = 0
+    g_su_cap_active = 1
+    let rc = session_stdio_capture_end()
+    if pipes.out_fd >= 0: let _out = with_libc_close(pipes.out_fd)
+    if pipes.err_fd >= 0: let _err = with_libc_close(pipes.err_fd)
+    rc == 0 and not pipes.failed
+
+fn session_pipes_start(mut pipes: SessionPipes) -> bool:
+    if g_su_cap_active != 0 or g_session_pipes != 0 or not session_flush_pipes(): return false
+    // F_DUPFD_CLOEXEC keeps the original terminal out of spawned tools.
+    g_su_cap_saved_out = with_libc_fcntl(1, 1030, 3) as i64
+    g_su_cap_saved_err = with_libc_fcntl(2, 1030, 3) as i64
+    if g_su_cap_saved_out >= 0 and g_su_cap_saved_err >= 0:
+        pipes.out_fd = session_install_pipe(1)
+        pipes.err_fd = session_install_pipe(2)
+        if pipes.out_fd >= 0 and pipes.err_fd >= 0:
+            g_session_pipes = (&raw mut pipes) as i64
+            g_session_reader_alive.store(1, .Release)
+            pipes.reader = with_thread_spawn(session_read_pipes as *mut u8, g_session_pipes as *mut u8)
+            if pipes.reader >= 0: return true
+    let _cleanup = session_pipes_stop(pipes)
+    false
+
+fn session_pipe_scope(mut pipes: SessionPipes, out_path: &str, err_path: &str, user: bool) -> i32:
+    if not session_flush_pipes(): return -1
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    if pipes.out_path.len() != 0: return -1
+    session_drain(pipes)
+    if pipes.failed: return -1
+    pipes.out_path = out_path.to_owned()
+    pipes.err_path = err_path.to_owned()
+    pipes.user = user
+    0
+
+fn session_pipe_finish(mut pipes: SessionPipes) -> i32:
+    let flushed = session_flush_pipes()
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    if pipes.out_path.len() == 0: return -1
+    session_drain(pipes)
+    var rc: i32 = 0
+    if pipes.user and g_session_presentation != 0:
+        unsafe:
+            let p = g_session_presentation as *mut SessionPresentation
+            (*p).streams = move pipes.current
+            pipes.current = session_empty_streams()
+            (*p).piped = true
+    else:
+        if with_fs_write_bytes(pipes.out_path, pipes.current.out.as_ptr(), pipes.current.out.len()) != 0: rc = -1
+        if with_fs_write_bytes(pipes.err_path, pipes.current.err.as_ptr(), pipes.current.err.len()) != 0: rc = -1
+        if pipes.current.err.len() > 16777216 or pipes.current.out.len() > 16777216: rc = -1
+    pipes.current = session_empty_streams()
+    pipes.out_path = ""
+    pipes.err_path = ""
+    if not flushed or pipes.failed: -1 else: rc
+
+fn session_late_streams(mut pipes: SessionPipes) -> SessionStreams:
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    session_drain(pipes)
+    let data = move pipes.late
+    pipes.late = session_empty_streams()
+    data
+
+fn session_stream_position() -> (i64, i64):
+    if g_session_pipes == 0: return (with_libc_lseek(1, 0, 1), with_libc_lseek(2, 0, 1))
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    unsafe:
+        let p = g_session_pipes as *mut SessionPipes
+        session_drain(*p)
+        if (*p).failed: return (-1, -1)
+        return ((*p).current.out.len() as i64, (*p).current.err.len() as i64)
 // The PE image and the host share the SDK's UCRT. Resolve its descriptors
 // explicitly, since a different CRT loaded by a dependency has its own table.
 fn session_ucrt_symbol(name: &str) -> u64:
@@ -1952,7 +2148,10 @@ fn session_win_restore_fd(saved: i64, dest: i32) -> bool:
         let close_fd: extern "C" fn(i32) -> i32 = *(&close_addr as *const u64 as *const extern "C" fn(i32) -> i32)
         close_fd(saved as i32) == 0 and restored
 
-fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
+fn session_stdio_capture_begin(out_path: &str, err_path: &str, user: bool = false) -> i32:
+    if g_session_pipes != 0:
+        unsafe:
+            return session_pipe_scope(*(g_session_pipes as *mut SessionPipes), out_path, err_path, user)
     if g_su_cap_active != 0: return -1
     if target_spec_resolved_name().starts_with("windows_"):
         if not session_win_flush(): return -1
@@ -2007,6 +2206,9 @@ fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
     0
 
 fn session_stdio_capture_end() -> i32:
+    if g_session_pipes != 0:
+        unsafe:
+            return session_pipe_finish(*(g_session_pipes as *mut SessionPipes))
     if g_su_cap_active == 0: return -1
     if target_spec_resolved_name().starts_with("windows_"):
         let flushed = session_win_flush()
@@ -2256,7 +2458,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_memset: extern "C" fn(*mut u8, i32, i64) -> *mut u8 = with_memset
     let import_with_memcmp: extern "C" fn(*const u8, *const u8, i64) -> i32 = with_memcmp
     let import_with_write: extern "C" fn(&str) -> Unit = with_write
-    let import_with_ewrite: extern "C" fn(&str) -> Unit = with_ewrite
+    let import_with_ewrite: extern "C" fn(&str) -> Unit = session_rt_ewrite
     let import_with_str_clone_ref: extern "C" fn(&str) -> str = with_str_clone_ref
     let os_name: extern "C" fn() -> str = with_sysinfo_os
     let import_with_str_free: extern "C" fn(*mut u8) -> Unit = with_str_free
@@ -2619,7 +2821,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_vec_app_b: extern "C" fn(*mut u8, &str) -> Unit = with_vec_append_bytes
     let f_str_from_vec: extern "C" fn(*const u8) -> str = with_str_from_vec_u8
     let f_print_str: extern "C" fn(&str) -> Unit = with_print_str
-    let f_eprint: extern "C" fn(&str) -> Unit = with_eprint
+    let f_eprint: extern "C" fn(&str) -> Unit = session_rt_eprint
     let f_read_line: extern "C" fn() -> str = session_orc_read_line_stdin_cb
     let f_read_line_b: extern "C" fn(*mut u8) -> i32 = session_orc_read_line_bytes_stdin_out_cb
     let f_fmt_i32: extern "C" fn(i32) -> str = with_fmt_i32
@@ -3065,7 +3267,7 @@ fn session_win_populate_imports(set_addr: u64):
     let f_vec_app_b: extern "C" fn(*mut u8, &str) -> Unit = with_vec_append_bytes
     let f_str_from_vec: extern "C" fn(*const u8) -> str = with_str_from_vec_u8
     let f_print_str: extern "C" fn(&str) -> Unit = with_print_str
-    let f_eprint: extern "C" fn(&str) -> Unit = with_eprint
+    let f_eprint: extern "C" fn(&str) -> Unit = session_rt_eprint
     let f_read_line: extern "C" fn() -> str = session_orc_read_line_stdin_cb
     let f_read_line_b: extern "C" fn(*mut u8) -> i32 = session_orc_read_line_bytes_stdin_out_cb
     let f_fmt_i32: extern "C" fn(i32) -> str = with_fmt_i32

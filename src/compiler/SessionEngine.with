@@ -2603,8 +2603,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         })
 
     session_compact_catalog(eng)
-    let raw_cap_out = runtime_read_file(products ++ "/" ++ cell_name ++ ".stdout.cap")
-    let raw_cap_err = runtime_read_file(products ++ "/" ++ cell_name ++ ".stderr.cap")
+    let raw_cap_out = if presentation.piped: "" else: runtime_read_file(products ++ "/" ++ cell_name ++ ".stdout.cap")
+    let raw_cap_err = if presentation.piped: "" else: runtime_read_file(products ++ "/" ++ cell_name ++ ".stderr.cap")
     let displayed = presentation.value
     presentation.value = ""
 
@@ -3948,7 +3948,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
     let cap_out_p = work_dir ++ "/" ++ name ++ ".stdout.cap"
     let cap_err_p = work_dir ++ "/" ++ name ++ ".stderr.cap"
-    let cap_rc_p = if live_stdio: 0 else: session_stdio_capture_begin(cap_out_p, cap_err_p)
+    let cap_rc_p = if live_stdio: 0 else: session_stdio_capture_begin(cap_out_p, cap_err_p, true)
     if cap_rc_p != 0:
         g_active_session_ctx = prev_ctx
         g_session_root_cookie = prev_cookie

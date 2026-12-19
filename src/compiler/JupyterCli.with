@@ -10,6 +10,8 @@ use compiler.JupyterSemantic.*
 use compiler.JupyterDebugger.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
+use compiler.SessionUnwind.*
+use TargetSpec.target_spec_os
 use compiler.Runtime
 use std.net
 use std.json
@@ -397,9 +399,20 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
         let _closed = jupyter_kernel_close(k)
         return 1
     defer: jup_shutdown_finished(guard)
+    var pipes = session_pipes(jlim.output_bytes)
+    let capture = target_spec_os() == "Linux"
+    if capture and not session_pipes_start(pipes):
+        with_eprint("error: cannot capture kernel output")
+        let _closed = jupyter_kernel_close(k)
+        return 1
     while k.running:
         jupyter_kernel_poll_once(k, 25)
-    jup_cli_finish_kernel(k)
+        if capture: jup_publish_late(k, session_late_streams(pipes))
+    let status = jup_cli_finish_kernel(k)
+    if capture and not session_pipes_stop(pipes):
+        with_eprint("error: failed to drain kernel output")
+        return 1
+    status
 
 fn jup_cli_finish_kernel(mut k: JupyterKernel) -> i32:
     let was_poisoned = k.poisoned
@@ -457,7 +470,7 @@ fn jup_emit_terminal_output(res: &SessionSubmitResult):
         if err < item.stderr_bytes: with_ewrite(res.stderr_output.slice(err, item.stderr_bytes))
         out = item.stdout_bytes
         err = item.stderr_bytes
-        with_println_str(jupyter_mime_plain_text(item.data))
+        if not item.stream_only: with_println_str(jupyter_mime_plain_text(item.data))
     if out < res.output.len(): with_write(res.output.slice(out, res.output.len()))
     if err < res.stderr_output.len(): with_ewrite(res.stderr_output.slice(err, res.stderr_output.len()))
     if res.presentation.truncated: with_eprint("cell presentation exceeded the output budget")

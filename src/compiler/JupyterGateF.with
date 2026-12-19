@@ -620,6 +620,19 @@ impl JupGateProcess:
             if event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle": return false
         false
 
+    mut fn late_output(marker: &str) -> bool:
+        // Release the writer only after collect observed the originating
+        // request's idle. There is no next request to borrow a parent from.
+        let src = "use std.thread\nuse std.time\nfn after_idle() -> i32:\n    for i in 0..20:\n        if fs.file_exists(" ++ jup_json_quote(marker) ++ "):\n            print(\"late output\")\n            return 42\n        time.sleep_secs(1)\n    0\nlet writer = thread.spawn_os(after_idle)"
+        if not expect_output(src, "") or runtime_write_file(marker, "release") != 0: return false
+        let (ok, frames, _) = events.recv_multipart(5000)
+        if not ok: return false
+        let (valid, msg, _) = jupyter_decode_wire(frames, key)
+        if not valid or msg.header.session != session or msg.header.msg_type != "stream": return false
+        if msg.parent_header.entries.len() != 0 or jup_obj_get_str(msg.content, "name").1 != "stdout": return false
+        if jup_obj_get_str(msg.content, "text").1 != "late output\n": return false
+        expect_output("print(thread.join(writer))", "42")
+
     mut fn execute(code: &str, status: &str) -> (bool, str):
         if not send_code(code): return (false, "send failed")
         collect(seq, status)
@@ -668,6 +681,8 @@ impl JupIsolation:
         let (delivered, stream) = a.collect(a.seq, "ok", "", true)
         if not delivered or stream != "C stream 11\n": return "native printf stream: " ++ stream
         print("PASS GATE-C-5: C printf reached the signed IOPub stdout stream before idle")
+        if not a.late_output(dir ++ "/release"): return "missing or misattributed post-idle output"
+        print("PASS RUN-008: independent writer released after idle, unparented signed stream, joined once")
         if not a.start_blocked(dir ++ "/loop", "var i: i64 = 0\n    while true:\n        i += 1"): return "loop did not start"
         let loop_request = a.seq
         if not b.expect_output("print(iso_v + 1)", "23"): return "peer stalled during loop"
