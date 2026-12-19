@@ -215,7 +215,20 @@ fn jup_gate_history_limits() -> bool:
     history.append(5, "four", "52", limits)
     if history.entries.len() != 1 or history.entries[0].count != 5 or history.bytes != 6: return false
     history.append(6, "1234567", "", limits)
-    history.entries.len() == 0 and history.bytes == 0
+    if history.entries.len() != 0 or history.bytes != 0: return false
+    let meta = "{\"cellId\":\"β\"}"
+    let code = "%type missing"
+    let summary = "name not found"
+    let category = "CompileError"
+    limits.history_bytes = code.len() + meta.len() + category.len() + summary.len()
+    history.append(7, code, summary, limits, 91, category, meta)
+    if history.entries.len() != 1 or history.bytes != limits.history_bytes: return false
+    if history.entries[0].submission_id != 91 or history.entries[0].source != code or history.entries[0].result != summary: return false
+    if history.entries[0].result_class != category or history.entries[0].metadata != meta: return false
+    history.append(8, code, summary, limits, 92, category, meta ++ " ")
+    if history.entries.len() != 0 or history.bytes != 0: return false
+    print("PASS SEM-004: source ID, error class, summary and metadata charged at exact history byte limit")
+    true
 
 unsafe fn jup_gate_paced_frame(arg: *mut u8) -> i32:
     let fd = arg as i64 as i32

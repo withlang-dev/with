@@ -7376,7 +7376,8 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         // SEM-003: dispatch `%` magic commands identically to `with kernel`
         let cmd = jupyter_parse_command(entry)
         if cmd.is_command and not cmd.timed():
-            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd)
+            var site = sess_diagnostic("session", 1, 1)
+            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd, entry, site)
             if ok_c:
                 if pl_c.len() > 0:
                     with_write(pl_c)
@@ -7386,7 +7387,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             continue
 
         let program = if cmd.timed(): cmd.source_operand else: entry
-        let (next_engine, res, timing) = jupyter_submit_source(eng, program, true, true, cmd.timed())
+        let (next_engine, res, timing) = jupyter_submit_source(eng, entry, true, true, cmd)
         eng = next_engine
         if res.ok:
             let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, program)

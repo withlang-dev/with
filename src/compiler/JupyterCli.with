@@ -463,6 +463,7 @@ fn jupyter_notebook_split_cells(text: &str) -> List[str]:
     cells
 
 fn jup_emit_terminal_output(res: &SessionSubmitResult):
+    for caller in &res.stale_callers: with_eprint(caller)
     var out: isize = 0
     var err: isize = 0
     for item in &res.presentation.displays:
@@ -510,7 +511,8 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
         if trimmed.len() == 0: continue
         let cmd = jupyter_parse_command(cell)
         if cmd.is_command and not cmd.timed():
-            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd)
+            var site = sess_diagnostic("session", 1, 1)
+            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd, cell, site)
             if ok_c:
                 if pl_c.len() > 0: print(pl_c)
             else:
@@ -519,7 +521,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
                 break
             continue
         let program = if cmd.timed(): cmd.source_operand else: cell
-        let (eng2, res, timing) = jupyter_submit_source(eng, program, true, true, cmd.timed())
+        let (eng2, res, timing) = jupyter_submit_source(eng, cell, true, true, cmd)
         eng = eng2
         jup_emit_terminal_output(res)
         if timing.len() > 0: with_write(timing)

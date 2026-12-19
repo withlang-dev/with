@@ -27,6 +27,10 @@ type JupyterKernel {
     limits: JZmtpLimits,
     jlim: JupyterLimits,
     session_uuid: str,
+    // Commands do not enter SessionEngine. Issue their immutable IDs
+    // downwards from the largest exactly representable JSON integer,
+    // independently of the compiler's ascending source IDs.
+    next_command_id: i64,
     msg_seq: i64,
     running: bool,
     poisoned: bool,
@@ -75,7 +79,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
             with_eprint("cannot clean up failed debugger startup")
         let close_err = session_engine_dispose(eng)
         let k = JupyterKernel {
-            cfg, limits, jlim: jupyter_default_limits(), session_uuid: "", msg_seq: 0, running: false, poisoned: false, restart_requested: false,
+            cfg, limits, jlim: jupyter_default_limits(), session_uuid: "", next_command_id: 0, msg_seq: 0, running: false, poisoned: false, restart_requested: false,
             shell, iopub, stdin, control, hb, engine: session_engine_closed(opt_level),
             history: jup_empty_history(), dbg: dbg_state, debugger_enabled: false,
             stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
@@ -93,7 +97,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
 
     let suuid = f"with-sess-{eng.session_id}"
     var k = JupyterKernel {
-        cfg: resolved_cfg, limits, jlim: jupyter_default_limits(), session_uuid: suuid, msg_seq: 1,
+        cfg: resolved_cfg, limits, jlim: jupyter_default_limits(), session_uuid: suuid, next_command_id: 9007199254740991, msg_seq: 1,
         running: true, poisoned: false, restart_requested: false,
         shell, iopub, stdin, control, hb, engine: eng,
         history: jup_empty_history(), dbg: dbg_state, debugger_enabled: true,
@@ -581,12 +585,14 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
 // The same diagnostic travels on Shell and IOPub. Keep submission
 // identity separate from execution_count, which silent requests reuse.
 fn jup_error_fields(res: &SessionSubmitResult) -> str:
-    let d = &res.diagnostic
+    jup_failure_fields(res.submission_id, res.exec_count, res.diagnostic, res.error_kind, res.error_message)
+
+fn jup_failure_fields(id: i64, count: i64, d: &SessionDiagnostic, kind: &str, message: &str) -> str:
     let coordinates = f"\"line\":{d.line},\"column\":{d.column}"
     let related = f"\"related_submission_id\":{d.related_submission},\"related_line\":{d.related_line}"
-    let issue = f"{{\"version\":1,\"submission_id\":{res.submission_id},\"execution_count\":{res.exec_count},\"phase\":" ++ jup_json_quote(d.phase) ++ "," ++ coordinates ++ "," ++ related ++ "}"
-    let msg = jup_json_quote(res.error_message)
-    "\"ename\":" ++ jup_json_quote(res.error_kind) ++ ",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ msg ++ "],\"with_diagnostic\":" ++ issue
+    let issue = f"{{\"version\":1,\"submission_id\":{id},\"execution_count\":{count},\"phase\":" ++ jup_json_quote(d.phase) ++ "," ++ coordinates ++ "," ++ related ++ "}"
+    let msg = jup_json_quote(message)
+    "\"ename\":" ++ jup_json_quote(kind) ++ ",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ msg ++ "],\"with_diagnostic\":" ++ issue
 
 fn jup_kernel_info_content(debugger_enabled: bool) -> str:
     let feats = if debugger_enabled: "[\"debugger\"]" else: "[]"
@@ -734,7 +740,9 @@ fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest) -> str:
         k.engine = next
         interrupted = result.error_kind == SESS_ERR_INTERRUPTED
         if result.ok and result.presentation.truncated:
-            out ++= "{\"status\":\"error\",\"ename\":\"ResourceLimit\",\"evalue\":\"user expression output truncated\",\"traceback\":[]}"
+            let bound = k.engine.presentation_limit
+            let detail = jupyter_format_resource_limit("output-bytes", bound - result.presentation.available, result.presentation.refused_bytes, bound)
+            out ++= "{\"status\":\"error\",\"ename\":\"ResourceLimit\",\"evalue\":" ++ jup_json_quote(detail) ++ ",\"traceback\":[]}"
         else if result.ok:
             let data = if result.presentation.kind == 0: "{}"
                 else: jup_result_data(result.exec_result, result.presentation.kind == 2)
@@ -743,8 +751,16 @@ fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest) -> str:
             out ++= "{\"status\":\"error\"," ++ jup_error_fields(result) ++ "}"
     out ++ "}"
 
-fn jup_execute_success(count: i64, expressions: &str) -> str:
-    "{\"status\":\"ok\"" ++ f",\"execution_count\":{count},\"user_expressions\":" ++ expressions ++ ",\"payload\":[]}"
+fn jup_publication_fields(callers: &List[str]) -> str:
+    if callers.len() == 0: return ""
+    var entries = ""
+    for caller in callers:
+        if entries.len() > 0: entries ++= ","
+        entries ++= jup_json_quote(caller)
+    ",\"with_stale_callers\":[" ++ entries ++ "]"
+
+fn jup_execute_success(count: i64, expressions: &str, publication: &str = "") -> str:
+    "{\"status\":\"ok\"" ++ f",\"execution_count\":{count},\"user_expressions\":" ++ expressions ++ ",\"payload\":[]" ++ publication ++ "}"
 
 fn jup_poison_exit(mut k: JupyterKernel) -> bool:
     if k.poisoned: return true
@@ -904,7 +920,11 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
 
                 // SEM-002 / SEM-003: interactive %command dispatch
                 let cmd = jupyter_parse_command(code)
+                let meta = if store_history: jzmtp_str_from_bytes(msg.metadata_raw) else: ""
                 if cmd.is_command and not cmd.timed():
+                    let command_id = k.next_command_id
+                    k.next_command_id -= 1
+                    var site = sess_diagnostic("session", 1, 1)
                     let next_cnt = if store_history: k.engine.execution_count + 1 else: k.engine.execution_count
                     if store_history: k.engine.execution_count = next_cnt
                     if not silent:
@@ -921,7 +941,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         cekind = "KernelError"
                         cemsg = "could not start Control service"
                     else:
-                        let (ok_c, pl_c, ek_c, em_c) = jupyter_interactive_command(k.dbg, k.engine, cmd)
+                        let (ok_c, pl_c, ek_c, em_c) = jupyter_interactive_command(k.dbg, k.engine, cmd, code, site)
                         cok = ok_c
                         cplain = pl_c
                         cekind = ek_c
@@ -932,7 +952,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if jup_poison_exit(k): return true
                     if cok and cmd.name == "%reset":
                         k.history = jup_empty_history()
-                    else if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim)
+                    else if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim, command_id, if cok: "command" else: cekind, meta)
                     if cok:
                         if not silent and cplain.len() > 0:
                             var command_batch = jup_output_batch(k.jlim)
@@ -944,11 +964,11 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
                     else:
                         if stop_on_error: k.shell.mark_backlog()
+                        let fields = jup_failure_fields(command_id, next_cnt, site, cekind, cemsg)
                         if not silent:
                             let er_topic = "kernel." ++ k.session_uuid ++ ".error"
-                            let er_content = "{\"ename\":" ++ jup_json_quote(cekind) ++ ",\"evalue\":" ++ jup_json_quote(cemsg) ++ ",\"traceback\":[" ++ jup_json_quote(cemsg) ++ "]}"
-                            jup_pub_iopub(k, er_topic, "error", parent_str, er_content)
-                        let reply_c = "{\"status\":\"error\"" ++ f",\"execution_count\":{next_cnt},\"ename\":" ++ jup_json_quote(cekind) ++ ",\"evalue\":" ++ jup_json_quote(cemsg) ++ ",\"traceback\":[" ++ jup_json_quote(cemsg) ++ "]}"
+                            jup_pub_iopub(k, er_topic, "error", parent_str, "{" ++ fields ++ "}")
+                        let reply_c = f"{{\"status\":\"error\",\"execution_count\":{next_cnt}," ++ fields ++ "}"
                         let seq = k.msg_seq
                         k.msg_seq = k.msg_seq + 1
                         k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
@@ -965,15 +985,18 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 if limit_err.len() > 0:
                     if stop_on_error: k.shell.mark_backlog()
                     let emsg = limit_err
+                    let id = k.engine.next_submission_id
+                    k.engine.next_submission_id += 1
+                    let fields = jup_failure_fields(id, next_cnt, sess_diagnostic("admission", 1, 1), SESS_ERR_RESOURCE_LIMIT, emsg)
                     if store_history:
                         k.engine.execution_count = next_cnt
-                        k.history.append(next_cnt, code, emsg, k.jlim)
+                        k.history.append(next_cnt, code, emsg, k.jlim, id, SESS_ERR_RESOURCE_LIMIT, meta)
                     k.stdin_expected = false
                     if not silent:
                         let er_topic = "kernel." ++ k.session_uuid ++ ".error"
-                        let er_content = "{\"ename\":" ++ jup_json_quote(SESS_ERR_RESOURCE_LIMIT) ++ ",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
+                        let er_content = "{" ++ fields ++ "}"
                         jup_pub_iopub(k, er_topic, "error", parent_str, er_content)
-                    let reply_c = "{\"status\":\"error\"" ++ f",\"execution_count\":{next_cnt},\"ename\":" ++ jup_json_quote(SESS_ERR_RESOURCE_LIMIT) ++ ",\"evalue\":" ++ jup_json_quote(emsg) ++ ",\"traceback\":[" ++ jup_json_quote(emsg) ++ "]}"
+                    let reply_c = f"{{\"status\":\"error\",\"execution_count\":{next_cnt}," ++ fields ++ "}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
@@ -992,7 +1015,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     jup_pub_status(k, parent_str, "idle")
                     return handled
                 let first_event = k.dbg.next_event_id
-                var (eng2, res, timing) = jupyter_submit_source(k.engine, program, store_history, k.dbg.is_started, cmd.timed())
+                var (eng2, res, timing) = jupyter_submit_source(k.engine, code, store_history, k.dbg.is_started, cmd)
                 session_set_dbg_poll_hook(0, 0)
                 k.engine = eng2
                 var batch = jup_output_batch(k.jlim)
@@ -1025,7 +1048,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     let answer = if not res.ok: res.error_message
                         else if res.presentation.kind == 2: jupyter_mime_plain_text(res.exec_result)
                         else: res.exec_result
-                    k.history.append(res.exec_count, code, answer, k.jlim)
+                    let category = if not res.ok: res.error_kind else if res.presentation.kind != 0: "execute_result" else: "success"
+                    k.history.append(res.exec_count, code, answer, k.jlim, res.submission_id, category, meta)
                 let uexpr_json = if res.ok: jup_user_expressions(k, msg.request) else: "{}"
 
                 // User expressions have the same Control, Stdin, and deadline
@@ -1035,12 +1059,17 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 if jup_poison_exit(k): return true
 
                 if not silent:
+                    for caller in &res.stale_callers:
+                        batch.add("stderr", caller ++ "\n")
                     batch.capture(k, res)
                     if timing.len() > 0: batch.stdout(timing)
                     jup_publish_batch(k, parent_str, batch, res.exec_count)
 
+                // Publication survives execution failure. The requesting
+                // client also needs this information for silent requests.
+                let publication = jup_publication_fields(res.stale_callers)
                 if res.ok:
-                    let reply_c = jup_execute_success(res.exec_count, uexpr_json)
+                    let reply_c = jup_execute_success(res.exec_count, uexpr_json, publication)
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
@@ -1054,7 +1083,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         let er_topic = "kernel." ++ k.session_uuid ++ ".error"
                         let er_content = "{" ++ fields ++ "}"
                         jup_pub_iopub(k, er_topic, "error", parent_str, er_content)
-                    let reply_c = f"{{\"status\":\"error\",\"execution_count\":{res.exec_count}," ++ fields ++ "}"
+                    let reply_c = f"{{\"status\":\"error\",\"execution_count\":{res.exec_count}," ++ fields ++ publication ++ "}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)

@@ -7,8 +7,8 @@ use std.process
 
 type Observation { reply: str, output: str, errors: str, sequence: str }
 
-fn run_cell(shell: &ZmqHandle, output: &ZmqHandle, id: &str, source: &str, expressions: &str = "{}") -> Observation:
-    send(shell, id, "execute_request", "{\"code\":" ++ json_quote(source) ++ ",\"user_expressions\":" ++ expressions ++ "}")
+fn run_cell(shell: &ZmqHandle, output: &ZmqHandle, id: &str, source: &str, expressions: &str = "{}", silent: bool = false) -> Observation:
+    send(shell, id, "execute_request", "{\"code\":" ++ json_quote(source) ++ ",\"user_expressions\":" ++ expressions ++ f",\"silent\":{silent}}}")
     let reply = expect(shell, "execute_reply", id).body
     var text = ""
     var errors = ""
@@ -64,6 +64,7 @@ fn main:
     send(shell, "ready", "kernel_info_request", "{}")
     let ready = expect(shell, "kernel_info_reply", "ready")
     assert(field(ready.body, "protocol_version") == "5.5")
+    let binary = run_cell(shell, output, "bytes", "use std.io\nio.write_bytes([0x41u8, 0xFFu8, 0x42u8, 0xE2u8])\neprint(\"boundary\")\nio.write_bytes([0x82u8, 0xACu8, 0x43u8, 0xF0u8, 0x9Fu8])")
     let init = run_cell(shell, output, "init", "var hit = 0")
     let direct = run_cell(shell, output, "early", "fn observe() -> i64: later\nhit += 1\nprint(observe())\nlet later = 17")
     let after = run_cell(shell, output, "after", "print(hit)")
@@ -75,6 +76,8 @@ fn main:
     let same = run_cell(shell, output, "same", "print(earlier())\nprint(saved(41))")
     let changed = run_cell(shell, output, "changed", "fn compute(a: i64, b: i64) -> i64: a + b")
     let pinned = run_cell(shell, output, "pinned", "print(earlier())\nprint(compute(20, 22))")
+    let newer = run_cell(shell, output, "newer", "fn next_caller() -> i64: compute(20, 22)")
+    let quiet = run_cell(shell, output, "quiet", "fn compute(x: str) -> str: x", "{}", true)
     let query = run_cell(shell, output, "type", "%type missing")
     let timed = run_cell(shell, output, "time", "%time print(missing)")
     let limit = run_cell(shell, output, "limit", "1", "{\"large\":\"\\\"x\\\".repeat(2048)\"}")
@@ -88,14 +91,17 @@ fn main:
     assert(field(stopped.body, "status") == "ok")
     assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
     var failures = verify(field(init.reply, "status") == "ok" and direct.reply.contains("OwnershipError") and direct.output == "" and after.output == "0\n" and absent.reply.contains("CompileError"), "OWN-005 no effects or publication before definite initialization", direct)
+    failures += verify(field(binary.reply, "status") == "ok" and binary.output == "A[stdout invalid UTF-8 at byte 1: FF]Bboundary\n€C[stdout truncated UTF-8 at byte 7: F0 9F]", "RUN-008 malformed, split and truncated native bytes", binary)
     failures += verify(escaped.reply.contains("OwnershipError") and escaped.reply.contains("end_value") and escaped.reply.contains("outer") and escaped.reply.contains("leaf"), "OWN-005 transitive escape", escaped)
     failures += verify(valid.output == "11\n", "OWN-005 initialized helper", valid)
     failures += verify(caller.output == "42\n" and field(replace.reply, "status") == "ok" and same.output == "51\n51\n", "DEF-001 replacement", same)
     failures += verify(changed.output.contains("earlier") and changed.output.contains("compute") and changed.output.contains("i64") and pinned.output == "51\n42\n", "DEF-003 publication names pinned caller", changed)
+    failures += verify(field(newer.reply, "status") == "ok" and quiet.output == "" and quiet.reply.contains("\"with_stale_callers\"") and quiet.reply.contains("next_caller") and quiet.reply.contains("compute"), "DEF-003 silent publication retains Shell notice", quiet)
     failures += verify(located(query, 7), "SES-006 type command", query)
     failures += verify(located(timed, 13), "SES-006 timed command", timed)
     failures += verify(limit.reply.contains("ResourceLimit(output-bytes)") and limit.reply.contains("current=") and limit.reply.contains("requested=") and limit.reply.contains("bound=1024"), "RUN-010 expression budget", limit)
     failures += verify(order.sequence == "stderr=first\nstdout=second\nstderr=third\nstdout=fourth\n", "RUN-008 output order", order)
     failures += verify(field(renderer.reply, "status") == "ok" and not wrote and explicit.output == "signal\n" and fs.file_exists("unintended-write"), "D286 implicit presentation preserves file effects", implicit)
+    failures += verify(implicit.reply.contains("CompileError") and implicit.reply.contains("Signal") and implicit.reply.contains("explicit") and located(implicit, 1), "DSP-002 rejected implicit call identifies the type and expression", implicit)
     assert(failures == 0, f"{failures} failed submission contracts")
     print("Verified signed submission contracts through idle")
