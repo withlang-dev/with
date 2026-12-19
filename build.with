@@ -5412,6 +5412,23 @@ pub fn build(ctx: BuildCtx) -> Build:
     jupyter_gates = jupyter_gates.dep("build")
     out = out.add_target(jupyter_gates)
 
+    // Compare individual observations with the proposal after both the
+    // native gates and real clients have finished on the acceptance host.
+    let audit_jupyter = os() == "Linux" and arch() == "x86_64"
+    if audit_jupyter:
+        var audit = guarded_check("jupyter-conformance", release_compiler_bin("with"))
+        audit = audit.output("out/.build-state/jupyter-conformance.txt")
+        audit = audit.arg("run").arg("tools/jupyter_conformance.with")
+        audit = audit.input("tools/jupyter_conformance.with").input("tools/jupyter/requirements.with")
+        audit = audit.input("test/foundations/jupyter-conformance.tsv").input("uat")
+        for section in ["proposals", "completed"]:
+            let proposal = "docs/" ++ section ++ "/017-jupyter.md"
+            if ctx.fs().exists(proposal): audit = audit.input(proposal)
+        audit = audit.input("out/test-graph/jupyter-gates").dep("jupyter-gates")
+        audit = audit.input("out/evaluator-agreement").dep("evaluator-agreement")
+        audit = audit.input("out/battery-uat/uat.stdout").dep("battery-uat")
+        out = out.add_target(audit.dep("build"))
+
     var cli_selfhost_one_liner_tests = test_lane(.Action, "cli-selfhost-one-liner-tests", "").output("out/test-graph/cli-selfhost-one-liner-tests")
     cli_selfhost_one_liner_tests = cli_selfhost_one_liner_tests.allow_parallel()
     cli_selfhost_one_liner_tests.action = run_cli_selfhost_one_liner_action
@@ -5877,7 +5894,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     // published its sources as green, and the next battery ran nothing
     // (2026-11-12). A lane that needs only the manifest builds
     // `:last-green-record`.
-    out = out.add_target(install_file_target("last-green-publish", "out/.build-state/green-store.tsv", green_store_install_path(ctx), "0644", "last-green-record").dep("battery-uat"))
+    var publish_green = install_file_target("last-green-publish", "out/.build-state/green-store.tsv", green_store_install_path(ctx), "0644", "last-green-record").dep("battery-uat")
+    if audit_jupyter: publish_green = publish_green.dep("jupyter-conformance")
+    out = out.add_target(publish_green)
     out = out.add_target(target_new(.Group, "last-green", "").dep("last-green-publish"))
 
     // `with run tools/battery.with` runs `build`, then this: every check a
