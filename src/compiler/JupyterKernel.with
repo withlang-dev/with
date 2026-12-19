@@ -256,6 +256,32 @@ var g_jup_exec_kernel_ptr: i64 = 0
 var g_jup_exec_active: Atomic[i32]
 var g_jup_exec_seq: Atomic[i64]
 var g_jup_exec_shutdown: Atomic[i32]
+// Only a standalone kernel starts this watchdog. Neither an embedded
+// kernel nor a gate can exit its host. The deadline runs through join
+// and teardown, including a foreign call that never returns to With.
+var g_jup_shutdown_start: Atomic[i64]
+
+unsafe fn jup_shutdown_watch(arg: *mut u8) -> i32:
+    let timeout_ms = arg as i64
+    while true:
+        let start = g_jup_shutdown_start.load(.Acquire)
+        if start < 0: return 0
+        if start > 0 and (with_clock_nanos() - start) / 1000000 >= timeout_ms:
+            session_os_exit(124)
+        with_nanosleep(5000000)
+    0
+
+fn jup_shutdown_acknowledged():
+    if g_jup_shutdown_start.load(.Acquire) == 0:
+        g_jup_shutdown_start.store(with_clock_nanos(), .Release)
+
+fn jup_shutdown_guard(ms: i64) -> i64:
+    g_jup_shutdown_start.store(0, .Release)
+    with_thread_spawn(jup_shutdown_watch as *mut u8, ms as *mut u8)
+
+fn jup_shutdown_finished(guard: i64):
+    g_jup_shutdown_start.store(-1, .Release)
+    let _stopped = with_thread_join(guard)
 var g_jup_exec_publish: Atomic[i32]
 var g_jup_exec_disconnected: Atomic[i32]
 var g_jup_exec_cancelled: Atomic[i32]
@@ -329,6 +355,8 @@ fn jup_control_execution_error(count: i64, active: bool) -> str:
 // deadline, and interrupt_grace_ms (UninterruptibleNativeCall) responsive (RUN-001,
 // RUN-005..007, JUP-006, GATE-C-5, DBG-005).
 unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
+    var interrupt_route = List[u8].new()
+    var interrupt_parent = ""
     while g_jup_exec_active.load(.Acquire) != 0:
         let kaddr = g_jup_exec_kernel_ptr
         if kaddr == 0:
@@ -357,12 +385,16 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                             g_jup_exec_shutdown.store(if cmsg.request.restart: 2 else: 1, .Release)
                         g_jup_exec_cancelled.store(1, .Release)
                         session_request_active_interrupt()
-                        g_jup_exec_interrupt_ns = with_clock_nanos()
+                        if g_jup_exec_interrupt_ns == 0: g_jup_exec_interrupt_ns = with_clock_nanos()
+                        if not shutdown and interrupt_parent.len() == 0:
+                            interrupt_parent = cparent ++ ""
+                            interrupt_route = jzmtp_copy_bytes(ct_id)
                         g_jup_dbg_pause_req.store(0, .Release)
                         g_jup_dbg_parked.store(0, .Release)
                         if shutdown:
                             let body = if cmsg.request.restart: "{\"status\":\"ok\",\"restart\":true}" else: "{\"status\":\"ok\",\"restart\":false}"
                             jup_live_reply(kaddr, ct_id, "shutdown_reply", cparent, body)
+                            jup_shutdown_acknowledged()
                         else:
                             jup_live_reply(kaddr, ct_id, "interrupt_reply", cparent, "{\"status\":\"ok\"}")
                     else if cmsg.header.msg_type == "kernel_info_request":
@@ -431,6 +463,16 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                 if (now_ns - g_jup_exec_interrupt_ns) / 1000000 >= grace_ms:
                     g_jup_exec_unint_notified = 1
                     let ucontent = "{\"ename\":\"UninterruptibleNativeCall\",\"evalue\":\"native call did not yield within interrupt-grace-ms; restart kernel to terminate\",\"traceback\":[]}"
+                    if interrupt_parent.len() > 0:
+                        jup_live_reply(kaddr, interrupt_route, "error", interrupt_parent, ucontent)
+                    else:
+                        // A deadline has no requesting Control route.
+                        let seq = g_jup_exec_seq.fetch_add(1)
+                        let hdr = jup_next_header((*kptr).session_uuid, seq, "error")
+                        let wire = jupyter_encode_wire([], hdr, g_jup_exec_parent, "{}", ucontent, [], (*kptr).cfg.key)
+                        for (i, peer) in (*kptr).control.peers.enumerate():
+                            if peer.handshake_done and not peer.closed:
+                                let _sent = (*kptr).control.peers[i].send_multipart(wire)
                     jup_live_publish(kaddr, "error", g_jup_exec_parent, ucontent)
     0
 
@@ -743,6 +785,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
                 k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "shutdown_reply", parent_str, "{}", "{\"status\":\"ok\",\"restart\":" ++ r_str ++ "}")
+                jup_shutdown_acknowledged()
             else if msg.header.msg_type == "kernel_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1

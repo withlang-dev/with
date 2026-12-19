@@ -391,6 +391,12 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
         return 1
     var k = k0
     jupyter_kernel_set_limits(k, jlim)
+    let guard = jup_shutdown_guard(jlim.shutdown_ms)
+    if guard < 0:
+        with_eprint("error: cannot supervise kernel shutdown")
+        let _closed = jupyter_kernel_close(k)
+        return 1
+    defer: jup_shutdown_finished(guard)
     while k.running:
         jupyter_kernel_poll_once(k, 25)
     jup_cli_finish_kernel(k)

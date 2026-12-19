@@ -489,7 +489,7 @@ impl JupGateProcess:
         events.close()
         rc
 
-    mut fn start(exe: &str, base: &str) -> bool:
+    mut fn start(exe: &str, base: &str, shutdown_ms: i32 = 5000) -> bool:
         let lim = jzmtp_default_limits()
         let fds = List[i32].new()
         let ports = List[i32].new()
@@ -504,7 +504,8 @@ impl JupGateProcess:
         let cfg = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"signature_scheme\":\"hmac-sha256\",\"key\":" ++ jup_json_quote(key) ++
             f",\"shell_port\":{ports[0]},\"control_port\":{ports[1]},\"iopub_port\":{ports[2]},\"stdin_port\":{ports[3]},\"hb_port\":{ports[4]}" ++ "}"
         if runtime_write_file(base ++ ".json", cfg) != 0: return false
-        child = with_exec_argv_capture_spawn(exe ++ "\0kernel\0-f\0" ++ base ++ ".json", base ++ ".out", base ++ ".err")
+        let options = f"\0--limit\0shutdown-ms={shutdown_ms}"
+        child = with_exec_argv_capture_spawn(exe ++ "\0kernel\0-f\0" ++ base ++ ".json" ++ options, base ++ ".out", base ++ ".err")
         if child <= 0: return false
         session = ""
         pid_text = ""
@@ -600,6 +601,12 @@ impl JupGateProcess:
         (false, "missing idle")
 
     mut fn native_timeout(request: i64) -> bool:
+        let (got, frames, _) = control.recv_multipart(6000)
+        if not got: return false
+        let (decoded, notice, _) = jupyter_decode_wire(frames, key)
+        if not decoded or notice.header.session != session or notice.header.msg_type != "error": return false
+        if jup_obj_get_str(notice.parent_header, "msg_id").1 != f"manager-msg-{seq}": return false
+        if jup_obj_get_str(notice.content, "ename").1 != "UninterruptibleNativeCall": return false
         let mid = f"frontend-msg-{request}"
         let deadline = with_clock_nanos() + 10000000000
         while with_clock_nanos() < deadline:
@@ -683,6 +690,17 @@ impl JupIsolation:
         if not a.request_control("interrupt") or not a.native_timeout(wait_request): return "native wait interrupt and grace timeout"
         if a.stop(100) != 124: return "manager termination"
         if not b.expect_output("print(iso_v + 4)", "26"): return "peer after forced termination"
+        for ms in [250, 1100]:
+            if not a.start(exe, dir ++ f"/deadline-{ms}", ms as i32): return "deadline kernel startup"
+            if not a.start_blocked(dir ++ f"/blocked-{ms}", "time.sleep_secs(120)"): return "deadline native wait"
+            let began = with_clock_nanos()
+            if not a.request_control("shutdown"): return "deadline shutdown acknowledgement"
+            let rc = a.stop(5000)
+            let elapsed = (with_clock_nanos() - began) / 1000000
+            if rc != 124 or elapsed < ms or elapsed >= ms + 750: return f"shutdown-ms={ms} exit {rc} after {elapsed} ms"
+            if not b.expect_output("print(iso_v)", "22"): return "peer after deadline termination"
+            print(f"PASS RUN-010: shutdown-ms={ms} exited after {elapsed} ms while blocked in native code")
+        print("PASS RUN-007: signed Control notice for interrupt and IOPub error for blocked execution")
         if not b.wait_for_input("use std.io\nprint(io.read_line().unwrap())"): return "stdin routing"
         let input_request = b.seq
         if not b.request_control("interrupt"): return "interrupt during input"
