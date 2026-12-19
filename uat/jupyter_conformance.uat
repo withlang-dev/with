@@ -1,0 +1,16 @@
+scenario: Submission safety, publication notices, effect boundaries and diagnostics reach a signed notebook client
+requires: network
+platforms: linux-x86_64
+
+new directory
+run: with init .
+run: with get c.zeromq
+expect stderr contains: facade zeromq:
+run: with kernel install --prefix ./kprefix
+run: with kernel install --check --prefix ./kprefix
+expect stdout contains: valid With kernelspec
+write src/channels.with from jupyter_libzmq_channels.with
+write src/main.with from jupyter_conformance.with
+run: with run
+expect exit: 0
+expect stdout contains: Verified signed submission contracts through idle
