@@ -2239,7 +2239,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
 
     // Include active imports (published + new)
-    let declarations = List[SessionSourcePiece].new()
+    var declarations = List[SessionSourcePiece].new()
     for imp in &eng.imports:
         if imp.source.len() > 0:
             unit_src = unit_src ++ imp.source ++ "\n"
@@ -2366,11 +2366,11 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             let is_last_stmt = sti + 1 == parsed.stmts.len()
             unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
             if is_last_stmt and parsed.result_candidate:
-                let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, diagnostic)
+                let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, declarations, diagnostic)
                 uses_presenter = ty.present or ty.columns.len() > 0
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st)
             else:
-                unit_src = unit_src ++ sess_emit_cell_stmt(st, parsed.lets, cand_slot_ids, cand_slot_types, sti, unit_src.len32(), places, parsed.nested_lines)
+                unit_src = unit_src ++ sess_emit_cell_stmt(st, parsed.lets, cand_slot_ids, cand_slot_types, sti, unit_src.len32(), places, parsed.nested_lines, ln, declarations)
                 for (pli, pl) in parsed.lets.enumerate():
                     if pl.stmt_index != sti or pl.pattern or pl.is_view: continue
                     let id = cand_slot_ids[pli]
@@ -3249,8 +3249,9 @@ fn sess_poll_nested(raw: &str, first: i32, sites: &List[i32]) -> str:
         out ++= line
     out
 
-fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64, base: i32, mut sites: SessionPlaces, nested: &List[i32]) -> str:
+fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64, base: i32, mut sites: SessionPlaces, nested: &List[i32], line: i32, mut pieces: List[SessionSourcePiece]) -> str:
     var body = "    " ++ st.replace("\n", "\n    ") ++ "\n"
+    let end = base + body.len() - 1
     var matched = false
     for (li, pl) in lets.enumerate():
         if pl.stmt_index != stmt_idx: continue
@@ -3271,6 +3272,9 @@ fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List
             return f"    var __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
         let init = sess_poll_nested(pl.init_expr, pl.init_line, nested).replace("\n", "\n    ")
         return f"    let __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]} = {init}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
+    // The result probe checks the whole entry. Its first error can
+    // belong to an earlier statement, including on an empty frame.
+    pieces.push(SessionSourcePiece { start: base + 4, end, line, indent: 4 })
     body
 
 // Only a fully scalar direct call lacks a typed route for a caller
@@ -4018,7 +4022,7 @@ fn sess_visible_result_fields(sema: &Sema, id: i32, path: &str) -> List[str]:
 // Ask Sema in the actual lexical environment of the expression. The
 // declaration identity determines traits and visible fields, including
 // structural shapes and instantiated records, before execution starts.
-fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
+fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut pieces: List[SessionSourcePiece], mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
     var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields: [], columns: [] }
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
@@ -4042,8 +4046,8 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         issue = "cannot restore result diagnostics"
         return result
     if not checked:
-        let piece = SessionSourcePiece { start: lead.len(), end: probe.len() - 1, line, indent: 4 }
-        issue = "result check failed: " ++ sess_probe_failure(diagnostic, probe, [piece], comp.zcu.diagnostics, err)
+        pieces.push(SessionSourcePiece { start: lead.len(), end: probe.len() - 1, line, indent: 4 })
+        issue = "result check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, err)
         return result
     var sema = comp.zcu.take_last_sema()
     for i in 1..ast.node_count():

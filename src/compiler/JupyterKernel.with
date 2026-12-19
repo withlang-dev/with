@@ -592,7 +592,9 @@ fn jup_failure_fields(id: i64, count: i64, d: &SessionDiagnostic, kind: &str, me
     let related = f"\"related_submission_id\":{d.related_submission},\"related_line\":{d.related_line}"
     let issue = f"{{\"version\":1,\"submission_id\":{id},\"execution_count\":{count},\"phase\":" ++ jup_json_quote(d.phase) ++ "," ++ coordinates ++ "," ++ related ++ "}"
     let msg = jup_json_quote(message)
-    "\"ename\":" ++ jup_json_quote(kind) ++ ",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ msg ++ "],\"with_diagnostic\":" ++ issue
+    // Lab displays the traceback in place of the separate ename field.
+    let name = jup_json_quote(kind)
+    "\"ename\":" ++ name ++ ",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ name ++ "," ++ msg ++ "],\"with_diagnostic\":" ++ issue
 
 fn jup_kernel_info_content(debugger_enabled: bool) -> str:
     let feats = if debugger_enabled: "[\"debugger\"]" else: "[]"

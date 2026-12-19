@@ -12,3 +12,4 @@ write browser.with from jupyter_lab_browser.with
 run: with run browser.with
 expect exit: 0
 expect stdout contains: JupyterLab executed both cells in one With kernel
+expect stdout contains: Lab restart warned of lost state, retained outputs, and required explicit execution
