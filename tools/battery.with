@@ -49,6 +49,7 @@ use std.result
 use std.thread
 use std.time
 use git.read
+use jupyter.requirements.jupyter_index
 
 // Seed-bridge: installed `with` has i32/str std.fs; new compiler has Result[_, IoError].
 trait BatFsOk:
@@ -426,6 +427,14 @@ let green_rc = run_logged(&[seed_path, "build", ":sources-green"], "out/battery/
 assert(set_env("WITH_DRIVER_SHA256", "") == 0)
 assert(set_env("WITH_SOURCES_COMMIT", "") == 0)
 if green_rc == 0:
+    // D49 keeps proposals outside the source key. Reconcile the current
+    // headings and decisions with the evidence index before reusing it.
+    if os() == "Linux" and arch() == "x86_64":
+        let index = jupyter_index()
+        if index.issues.len() > 0:
+            eprint(index.issues)
+            assert(write_file("out/battery/status.txt", f"{head} {cwd}\nRED (gate): jupyter-conformance\nBATTERY_DONE\n").bat_fs_ok())
+            exit_code(1)
     let said = read_file("out/battery/sources-green.log") ?? ""
     var recorded = ""
     for line in said.split("\n"):

@@ -12,6 +12,7 @@ use compiler.OrcSession.*
 use compiler.LlvmBridge.*
 use compiler.Runtime
 use TargetSpec
+use std.json.json_quote
 use rt.rt_core
 
 // Emit a real native C-ABI object file exporting `c_lib_add(i64, i64) -> i64`
@@ -781,6 +782,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-E-3 (-O{opt_level}) retained scalar cells: live={after_scalar.live_units} retired={after_scalar.retired_units}")
 
+    print(f"PASS GATE-A-1/E-1 (-O{opt_level}): scalar frame, three immutable submissions and entry reclamation")
+
     // GATE-A-2. Generate the C declaration with the compiler's public header
     // emitter. Only the indexed archive is available when the cell runs.
     let c_obj = eng.work_dir ++ "/gate_a2_clib.o"
@@ -843,6 +846,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not again.1.ok or g_orc_cell_trace != 143:
         let _d = session_engine_dispose(eng)
         return (false, "GATE-A-2: contract did not survive publication: " ++ again.1.error_message)
+    print(f"PASS GATE-A-2 (-O{opt_level}): missing archive rejected, then contract called twice")
     let after_archive = session_engine_metrics(eng)
     if after_archive.live_units != 0 or after_archive.retired_units != 0 or eng.orc.units.len() != 0:
         let _d = session_engine_dispose(eng)
@@ -1030,6 +1034,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-5 (-O{opt_level}) successful construction: {success.1.error_message}, got {success.1.output} and {success.1.exec_result}")
 
+    print(f"PASS GATE-B-1 (-O{opt_level}): move provenance and rebind")
+
     // ── GATE-B-2: Cell-lexical views end at submission boundary ──────────────
     let rb2_a = session_engine_submit(eng, "let view_x: &i64 = &x", true)
     eng = rb2_a.0
@@ -1038,6 +1044,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if rb2_use.1.ok or rb2_use.1.error_kind != SESS_ERR_OWNERSHIP or not rb2_use.1.error_message.contains("ended with cell"):
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-2 (-O{opt_level}) cross-cell view not rejected: {rb2_use.1.error_kind} {rb2_use.1.error_message}")
+
+    print(f"PASS GATE-B-2 (-O{opt_level}): cell lexical view expired")
 
     // ── GATE-B-3: Compile failure publishes nothing & executes nothing ───────
     let snap_before = session_engine_snapshot(eng)
@@ -1049,10 +1057,17 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-3 (-O{opt_level}) compile failure leaked state/effects: rev={snap_before.revision}->{snap_after.revision} trace={g_orc_cell_trace}")
 
+    print(f"PASS GATE-B-3 (-O{opt_level}): compile rejection without effects or publication")
+
     // ── GATE-B-4: Runtime panic unwinds cleanly & preserves completed effects ─
+    let effect = eng.work_dir ++ "/panic-effect.txt"
+    let quoted = json_quote(effect)
+    assert(runtime_write_file(effect, "initial") == 0)
     let rb4_init = session_engine_submit(eng, "var count: i64 = 0", true)
     eng = rb4_init.0
-    let rb4_panic = session_engine_submit(eng, "fn helper(n: i64) -> i64:\n    n + 1\ncount = helper(1)\nlet xs = [1, 2]\nlet _ = xs[99]", true)
+    let before_panic = "use std.fs\nfn helper(n: i64) -> i64:\n    n + 1\ncount = helper(1)\nfs.write_file(" ++ quoted ++ ", \"completed\").unwrap()\n"
+    let after_panic = "\nfs.write_file(" ++ quoted ++ ", \"unreachable\").unwrap()"
+    let rb4_panic = session_engine_submit(eng, before_panic ++ "let xs = [1, 2]\nlet _ = xs[99]" ++ after_panic, true)
     eng = rb4_panic.0
     if rb4_panic.1.ok or rb4_panic.1.error_kind != SESS_ERR_PANIC or not rb4_panic.1.caught_unwind or eng.state != SESSION_STATE_READY:
         let _d = session_engine_dispose(eng)
@@ -1060,9 +1075,15 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     g_orc_cell_trace = 0
     let rb4_chk = session_engine_submit(eng, "unsafe { __with_cell_trace(count + helper(10)) }", true)
     eng = rb4_chk.0
+    let file_effect = runtime_read_file(effect)
+    if file_effect != "completed":
+        session_engine_dispose(eng)
+        return (false, f"GATE-B-4 (-O{opt_level}) expected completed file write, found {file_effect}")
     if not rb4_chk.1.ok or g_orc_cell_trace != 13:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-4 (-O{opt_level}) post-panic state wrong: trace={g_orc_cell_trace} (want 13) err={rb4_chk.1.error_message}")
+
+    print(f"PASS GATE-B-4 (-O{opt_level}): completed effects preserved across unwind")
 
     // ── GATE-B-5 & GATE-B-12: Rebinding vs within-submission §29.8 ───────────
     let rb12_a = session_engine_submit(eng, "let a: i64 = 10\nlet keep_b: i64 = 20", true)
@@ -1094,6 +1115,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not after_cons.1.ok or visible != 1 or current_c < 0 or eng.slots[current_c].generation != 2:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-12 (-O{opt_level}) expected one second-generation c, got {visible}: {after_cons.1.error_message}")
+
+    print(f"PASS GATE-B-5 (-O{opt_level}): rebind drop and failed initializer")
 
     // ── GATE-B-6, GATE-B-7, GATE-E-2, GATE-E-3: Versioned dispatch & pins ────
     let rb6_0 = session_engine_submit(eng, "fn compute(x: i64) -> i64:\n    x + 1", true)
@@ -1163,6 +1186,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-7 (-O{opt_level}) lost old callable signature: {retained.1.error_message}")
 
+    print(f"PASS GATE-B-7 (-O{opt_level}): versioned dispatch, pinned callers and signatures")
+
     // ── GATE-B-8: Type redefinition blockers & stale-code StaleVersion ───────
     let rb8_1 = session_engine_submit(eng, "type OldRec { x: i64 }\nfn use_old() -> i64:\n    let o = OldRec { x: 4 }\n    o.x\nlet olds: List[OldRec] = List[OldRec].new()", true)
     eng = rb8_1.0
@@ -1199,6 +1224,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-8 (-O{opt_level}) stale function did not raise StaleVersion: kind={rb8_stale.1.error_kind} err={rb8_stale.1.error_message}")
 
+    print(f"PASS GATE-B-8 (-O{opt_level}): type blockers, release and stale code")
+
     // ── GATE-B-10: Normal-exit Drop panic recovers & keeps session READY ─────
     g_orc_cell_trace = 0
     let rb10_src = "type OkG { id: i64 }\nimpl Drop for OkG:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\ntype BadG { id: i64 }\nimpl Drop for BadG:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\n        let xs = [1]\n        let _ = xs[99]\nfn run_g():\n    let g = OkG { id: 3 }\n    defer: unsafe { __with_cell_trace(2) }\n    let bg = BadG { id: 1 }\nrun_g()"
@@ -1207,6 +1234,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if rb10.1.ok or rb10.1.error_kind != SESS_ERR_PANIC or g_orc_cell_trace != 213 or eng.state != SESSION_STATE_READY:
         let _d = session_engine_dispose(eng)
         return (false, f"GATE-B-10 (-O{opt_level}) normal-exit Drop panic failed: trace={g_orc_cell_trace} (want 213) kind={rb10.1.error_kind}")
+
+    print(f"PASS GATE-B-10 (-O{opt_level}): normal exit Drop panic and remaining cleanups")
 
     // ── GATE-B-11: Static capture-dependency blocking (OWN-005) ──────────────
     // Resolve the capture from the bound use, including retained callers
@@ -1284,6 +1313,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         if not tested.1.ok:
             let _d = session_engine_dispose(eng)
             return (false, f"GATE-B-6 (-O{opt_level}) inferred helper at {code}: {tested.1.error_message}")
+
+    print(f"PASS GATE-B-11 (-O{opt_level}): blocking capture, compatible replacement and release")
 
     // ── GATE-B-9: Async scope cell unwinds cleanly ───────────────────────────
     g_orc_cell_trace = 0
@@ -1414,6 +1445,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     if not cleared.1.ok or eng.orc.units.len() != 0:
         session_engine_dispose(eng)
         return (false, f"GATE-E-3 (-O{opt_level}) released callback still retains code")
+    print(f"PASS GATE-E-3 (-O{opt_level}): reset, callback rejection and pin release")
     let (after_frame, frame_issue) = sess_gate_replaced_frame(eng)
     eng = after_frame
     if frame_issue.len() > 0:

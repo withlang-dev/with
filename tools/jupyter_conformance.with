@@ -1,0 +1,210 @@
+// Validate the evidence produced by :jupyter-gates and :battery-uat.
+// The graph requires successful producers. A green producer alone cannot
+// establish coverage of a particular assertion or a particular request path.
+use std.fs
+use jupyter.requirements.*
+use std.process
+use std.string
+
+fn number(token: &str) -> i64:
+    if token.len() == 0 or token.len() > 18: return -1
+    for digit in token.bytes():
+        if not is_digit(digit): return -1
+    string_to_int(token)
+
+fn outcomes(report: &str, peer: &str, eligible: i64) -> bool:
+    var found = false
+    for line in report.split("\n"):
+        if not line.starts_with("native/" ++ peer ++ ": "): continue
+        let fields = line.split(" ")
+        if found or fields.len() != 10: return false
+        let fresh = number(fields[3])
+        let reused = number(fields[5])
+        if fresh < 0 or reused < 0 or fresh + reused != eligible: return false
+        if line != f"native/{peer}: {eligible} eligible, {fresh} fresh, {reused} reused, 0 failed cases": return false
+        found = true
+    found
+
+// The independent evaluator inventory is the cross-check on selection,
+// including cases it excludes. Files can have multiple runnable selectors.
+fn agreement(report: &str, baseline: &str) -> bool:
+    var runnable = -1
+    var native = -1
+    var evaluator = ""
+    var expected = ""
+    for line in baseline.split("\n"):
+        if line.starts_with("agreement Linux-x86_64: "):
+            if evaluator.len() > 0: return false
+            evaluator = line.to_owned()
+    for line in report.split("\n"):
+        if not line.starts_with("orc-agreement Linux-x86_64: "): continue
+        let fields = line.split(" ")
+        if runnable != -1 or fields.len() != 14: return false
+        let files = number(fields[2])
+        let compiler = number(fields[4])
+        let restricted = number(fields[6])
+        runnable = number(fields[8])
+        native = number(fields[10].replace("(", ""))
+        if files <= 0 or compiler < 0 or compiler >= files or restricted < 0 or native <= 0 or native >= runnable: return false
+        let counts = f"Linux-x86_64: {files} files, {compiler} compiler-only, {restricted} restricted, {runnable} runnable"
+        if line != f"orc-agreement {counts} ({native} native-capability cases included)": return false
+        expected = f"agreement {counts}, {native} reviewed exclusions"
+    runnable > 0 and evaluator == expected and outcomes(report, "ORC", runnable) and outcomes(baseline, "evaluator", runnable - native)
+
+fn scenario(report: &str, name: &str) -> bool:
+    var found = false
+    for line in report.split("\n"):
+        if not line.starts_with("uat: " ++ name ++ " "): continue
+        if found: return false
+        let rest = line.slice(6 + name.len(), line.len()).trim()
+        let parts = rest.split(" ")
+        if parts.len() != 6 or parts[0].len() == 0 or parts[0].replace(".", "").len() != 0: return false
+        if not rest.starts_with(parts[0] ++ " pass  (") or not rest.ends_with("s)"): return false
+        if number(parts[3].slice(1, parts[3].len())) <= 0 or parts[4] != "steps,": return false
+        found = true
+    found
+
+fn observed(report: &str, name: &str) -> bool:
+    var matches = 0
+    let expected = "PASS " ++ name
+    for line in report.split("\n"):
+        if name == "native locations":
+            if line.starts_with("JIT-010: native frame, unwind, inline, lines and locations "): matches += 1
+        else if line == expected or line.starts_with(expected ++ ": "): matches += 1
+    matches == 1
+
+fn optimized(report: &str, name: &str) -> bool:
+    observed(report, name.replace("-O?", "-O1")) and observed(report, name.replace("-O?", "-O2"))
+
+fn soak(report: &str) -> bool:
+    var passed = false
+    var peaks = false
+    for line in report.split("\n"):
+        if line.starts_with("soak peak descriptors="):
+            let fields = line.split(" ")
+            if peaks or fields.len() != 5: return false
+            let descriptors = number(fields[2].replace("descriptors=", ""))
+            let rss = number(fields[3].replace("rss=", ""))
+            let latency = number(fields[4].replace("redefinition_compile_ms=", ""))
+            if descriptors < 0 or rss <= 0 or latency < 0 or latency > 30000: return false
+            if line != f"soak peak descriptors={descriptors} rss={rss} redefinition_compile_ms={latency}": return false
+            peaks = true
+        if line.starts_with("PASS GATE-F-3, GATE-F-4:"):
+            if passed or not line.starts_with("PASS GATE-F-3, GATE-F-4: hermetic soak (submissions=10001, async_runs=2000, soak_n=2001000, wall_ms="): return false
+            if not line.ends_with("retained_events=16/16, live_units=2, pinned=0) and clean shutdown verified"): return false
+            passed = true
+    passed and peaks
+
+fn check(lane: &str, report: &str, name: &str, baseline: &str = "") -> bool:
+    if lane == "uat": return scenario(report, name)
+    if lane == "orc": return name == "all selectors" and agreement(report, baseline)
+    if lane == "watch" and name == "bounded soak": return soak(report)
+    if name.contains("-O?"): return optimized(report, name)
+    if lane == "debug" and name != "TT-015":
+        let first = report.find("PASS GATE-D-3/D-4/D-5 (-O1): ")
+        let second = report.find("PASS GATE-D-3/D-4/D-5 (-O2): ")
+        if first <= 0 or second <= first: return false
+        return observed(report.slice(0, first), name) and observed(report.slice(first, second), name)
+    observed(report, name)
+
+fn missing(table: &str, lane: &str, report: &str, baseline: &str = "") -> str:
+    var problems = ""
+    for row in table.split("\n"):
+        if not row.starts_with(lane ++ "\t"): continue
+        let fields = row.split("\t")
+        if not check(lane, report, fields[2], baseline):
+            problems ++= fields[1] ++ " missing or invalid " ++ lane ++ " evidence for " ++ fields[2] ++ "\n"
+    problems
+
+fn self_test():
+    assert(decisions("| DEC-01 | first |") != decisions("| DEC-01 | second |"))
+    let ids = headings("**JUP-008 — execution.**\n**GATE-F-2 (uat):**\n| DEC-09 | Rule |\n**EXE-001**\n**One-way script guarantee.**")
+    assert(ids.len() == 4)
+    let row = "protocol\tJUP-008 GATE-F-2 DEC-09 EXE-001\tcheck\n"
+    assert(inventory(ids, row) == "")
+    assert(inventory(ids, row, "jupyter_other.uat").contains("unmapped Jupyter scenario"))
+    assert(inventory(ids, row ++ "uat\tJUP-008\tjupyter_other", "jupyter_other.uat") == "")
+    assert(inventory(ids, row ++ row).contains("duplicate observation"))
+    assert(inventory(ids, row.replace("EXE-001", "EXE-099")).contains("unknown requirement EXE-099"))
+    assert(inventory(ids, row.replace("EXE-001", "EXE-099")).contains("no evidence specified for EXE-001"))
+    assert(inventory(headings("**JUP-008**\n**JUP-008**"), row).contains("duplicate requirement"))
+    assert(not observed("FAIL example\nPASS example-related\n", "example"))
+    assert(not observed("PASS example\nPASS example", "example"))
+    assert(not optimized("PASS test (-O1)", "test (-O?)"))
+    assert(optimized("PASS test (-O1)\nPASS test (-O2)", "test (-O?)"))
+    let uat = "uat: jupyter_example ............ pass  (10 steps, 0.5s)\n"
+    assert(scenario(uat, "jupyter_example"))
+    assert(not scenario(uat.replace("10 steps", "0 steps"), "jupyter_example"))
+    assert(not scenario(uat, "jupyter"))
+    for status in ["BLOCKED", "skip", "FAIL", "bypass"]:
+        assert(not scenario(uat.replace("pass", status), "jupyter_example"))
+    assert(not scenario(uat ++ uat, "jupyter_example"))
+    let o1 = "PASS GATE-D-3/D-4/D-5 (-O1): complete\n"
+    let o2 = "PASS GATE-D-3/D-4/D-5 (-O2): complete\n"
+    let stop = "PASS DBG-005: stop\n"
+    assert(check("debug", stop ++ o1 ++ stop ++ o2, "DBG-005"))
+    assert(not check("debug", stop ++ stop ++ o1 ++ o2, "DBG-005"))
+    let evaluator = "agreement Linux-x86_64: 8 files, 1 compiler-only, 1 restricted, 10 runnable, 4 reviewed exclusions\nnative/evaluator: 6 eligible, 6 fresh, 0 reused, 0 failed cases\n"
+    let orc = "orc-agreement Linux-x86_64: 8 files, 1 compiler-only, 1 restricted, 10 runnable (4 native-capability cases included)\nnative/ORC: 10 eligible, 8 fresh, 2 reused, 0 failed cases"
+    assert(agreement(orc, evaluator))
+    assert(not agreement(evaluator ++ orc, ""))
+    assert(not agreement(orc, evaluator.replace("6 eligible", "5 eligible")))
+    for (actual, invalid) in [("8 files", "6 files"), ("10 eligible", "9 eligible"), ("10 runnable", "9 runnable"), ("4 native-capability", "0 native-capability"), ("0 failed", "1 failed"), ("8 fresh", "4 fresh")]:
+        assert(not agreement(orc.replace(actual, invalid), evaluator), invalid)
+    let cases = matrix()
+    var full = ""
+    for item in cases.split("\n"):
+        if item.len() > 0: full ++= "PASS " ++ item.split("\t")[2] ++ "\n"
+    assert(cases.split("\n").len() == 13 and missing(cases, "protocol", full) == "")
+    assert(missing(cases, "protocol", "PASS GATE-C-4: queue passed").contains("expressions-command"))
+    for item in cases.split("\n"):
+        if item.len() == 0: continue
+        let key = item.split("\t")[2]
+        assert(missing(cases, "protocol", full.replace(key, "other")).contains(key))
+    let summary = "PASS GATE-F-3, GATE-F-4: hermetic soak (submissions=10001, async_runs=2000, soak_n=2001000, wall_ms=4500000, retained_events=16/16, live_units=2, pinned=0) and clean shutdown verified"
+    let sample = "soak peak descriptors=4 rss=147062784 redefinition_compile_ms=450\n" ++ summary
+    assert(soak(sample) and not soak(summary))
+    assert(not soak(sample.replace("pinned=0", "pinned=2")))
+    assert(not soak(sample.replace("ms=450\n", "ms=30001\n")))
+    assert(not soak(sample.replace("10001", "1000")))
+
+fn main -> i32:
+    self_test()
+    let argv = args()
+    if argv.len() == 2 and argv[1] == "--self-test":
+        print("Jupyter audit self-tests passed")
+        return 0
+    if argv.len() > 2:
+        eprint("usage: with run tools/jupyter_conformance.with [out-directory | --self-test]")
+        return 2
+    let root = if argv.len() == 2: argv[1] else: "out"
+    let index = jupyter_index()
+    if index.issues.len() > 0:
+        eprint(index.issues)
+        return 1
+    let table = index.table
+    let lanes = [("protocol", "__jupyter-protocol-gate"), ("session", "__jupyter-session-gate"), ("a4", "__d285-gate-a4"), ("process", "__jupyter-gate-c6"), ("display", "__jupyter-gate-d1"), ("debug", "__jupyter-gate-d2"), ("watch", "__jupyter-watch-f"), ("orc", "orc-agreement"), ("uat", "")]
+    var issues = ""
+    var witnesses = 0
+    for row in table.split("\n"):
+        if row.starts_with("review\tENG-008\t"): continue
+        if row.len() == 0 or row.starts_with("#"): continue
+        let lane = row.split("\t")[0]
+        var known = false
+        for pair in &lanes:
+            if pair.0 == lane: known = true
+        if not known: issues ++= "unknown evidence lane " ++ lane ++ "\n"
+        witnesses += 1
+    for (lane, command) in &lanes:
+        let ext = if lane == "orc": ".stderr" else: ".stdout"
+        let path = if lane == "uat": root ++ "/battery-uat/uat.stdout"
+            else: root ++ "/test-graph/jupyter-gates/" ++ command ++ ext
+        let report = fs.read_file(path) ?? ""
+        let baseline = if lane == "orc": fs.read_file(root ++ "/evaluator-agreement/stderr") ?? "" else: ""
+        if report.len() == 0: issues ++= "missing or empty report " ++ path ++ "\n"
+        issues ++= missing(table, lane, report, baseline)
+    if issues.len() > 0:
+        eprint(issues)
+        return 1
+    print(f"Jupyter Linux evidence verified for {index.requirements} requirement IDs including {index.gates} gates across {witnesses} named checks")
+    0
