@@ -242,6 +242,7 @@ fn jupyter_gate_f_cli_main() -> bool:
     let soak_rounds = JUP_SOAK_ROUNDS
     let start_handles = jup_soak_descriptors()
     let start_rss = with_self_maxrss()
+    print(f"soak start descriptors={start_handles} rss={start_rss}")
     var peak_handles = start_handles
     var peak_rss = start_rss
     var peak_compile_ms: i64 = 0

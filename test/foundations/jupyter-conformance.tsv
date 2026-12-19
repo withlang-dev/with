@@ -32,6 +32,7 @@ session	OWN-001 OWN-004 DEF-005 GATE-B-1 GATE-B-2 GATE-B-8	D52/OWN-004/DEF-005 (
 session	ASY-001 ASY-002 ASY-003 GATE-B-9	GATE-B-9 (-O?)
 session	DEC-05 EXE-005 GATE-B-10	GATE-B-10 (-O?)
 session	OWN-005 GATE-B-11	GATE-B-11 (-O?)
+session	OWN-005 EXE-002 GATE-B-11	OWN-005 (-O?): early call and transitive escape refused, failed initializer reserved until compatible recovery
 session	OWN-005 JIT-003 DEF-004 GATE-E-2	OWN-005/JIT-003 (-O?)
 session	OWN-002 GATE-B-12	GATE-B-12 (-O?)
 session	DEC-08 DEF-001 JIT-003 GATE-B-6 GATE-E-2	GATE-E-2 (-O?)
@@ -64,10 +65,14 @@ protocol	JUP-008 JUP-009 JUP-014 GATE-C-4	GATE-C-4
 protocol	AGT-002 RUN-010	AGT-002
 protocol	JUP-008 RUN-010 AGT-002	JUP-008: command expression refused before submission at compiler limit
 protocol	SES-006 AGT-002	SES-006
+protocol	SES-002 SEM-004 RUN-010	SEM-004: source ID, error class, summary and metadata charged at exact history byte limit
 protocol	ASY-004 SES-008 RUN-001	ASY-004
 protocol	RUN-005 RUN-006 JUP-006 JUP-008 JUP-012 GATE-C-3	JUP-008: live heartbeat, Control interrupt of command expression and recovery
 protocol	OWN-006 JUP-008 SEM-003	JUP-008: expressions see post-reset state and cleared history
 process	RUN-009 JUP-012 SES-007	RUN-009
+process	RUN-007 JUP-006 JUP-012 GATE-C-6	RUN-007: signed Control notice for interrupt and IOPub error for blocked execution
+process	RUN-010 JUP-012 GATE-C-6	shutdown deadlines
+process	RUN-008 JUP-007 GATE-C-5	RUN-008: independent writer released after idle, unparented signed stream, joined once
 process	GATE-C-5 DSP-006 RUN-008	GATE-C-5
 process	ENG-003 DEC-07 SES-001 SES-007 RUN-003 RUN-005 RUN-006 RUN-007 RUN-009 EXE-005 JUP-012 JUP-013 GATE-C-6 GATE-B-10	GATE-C-6
 display	SEM-002 RUN-010 GATE-D-6	GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified

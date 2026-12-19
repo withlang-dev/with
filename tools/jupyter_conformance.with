@@ -76,10 +76,46 @@ fn observed(report: &str, name: &str) -> bool:
 fn optimized(report: &str, name: &str) -> bool:
     observed(report, name.replace("-O?", "-O1")) and observed(report, name.replace("-O?", "-O2"))
 
+fn reading(field: &str, prefix: &str) -> i64:
+    if not field.starts_with(prefix): return -1
+    number(field.slice(prefix.len(), field.len()))
+
+fn shutdown_deadlines(report: &str) -> bool:
+    var samples = 0
+    for line in report.split("\n"):
+        if not line.starts_with("PASS RUN-010: shutdown-ms="): continue
+        let fields = line.split(" ")
+        if fields.len() != 12 or samples >= 2: return false
+        let target = if samples == 0: 250 else: 1100
+        let elapsed = number(fields[5])
+        if elapsed < target or elapsed >= target + 750: return false
+        if line != f"PASS RUN-010: shutdown-ms={target} exited after {elapsed} ms while blocked in native code": return false
+        samples += 1
+    samples == 2
+
 fn soak(report: &str) -> bool:
     var passed = false
     var peaks = false
+    var catalog = false
+    var start_handles: i64 = -1
+    var start_rss: i64 = -1
     for line in report.split("\n"):
+        if line.starts_with("soak start descriptors="):
+            let fields = line.split(" ")
+            if start_handles >= 0 or fields.len() != 4: return false
+            start_handles = reading(fields[2], "descriptors=")
+            start_rss = reading(fields[3], "rss=")
+            if start_handles < 0 or start_rss <= 0: return false
+        if line.starts_with("soak peak files="):
+            let fields = line.split(" ")
+            if catalog or fields.len() != 7: return false
+            let files = reading(fields[2], "files=")
+            let functions = reading(fields[3], "functions=")
+            let ledger = reading(fields[5], "ledger=")
+            let bytes = reading(fields[6], "bytes=")
+            if files <= 0 or files > 32 or functions <= 0 or functions > 3 or fields[4] != "slots=1": return false
+            if ledger <= 0 or ledger > 1000 or bytes <= 0 or bytes > 67108864: return false
+            catalog = true
         if line.starts_with("soak peak descriptors="):
             let fields = line.split(" ")
             if peaks or fields.len() != 5: return false
@@ -87,18 +123,23 @@ fn soak(report: &str) -> bool:
             let rss = number(fields[3].replace("rss=", ""))
             let latency = number(fields[4].replace("redefinition_compile_ms=", ""))
             if descriptors < 0 or rss <= 0 or latency < 0 or latency > 30000: return false
+            if start_handles < 0 or descriptors < start_handles or descriptors > start_handles + 16: return false
+            if rss < start_rss or rss > start_rss + 1073741824: return false
             if line != f"soak peak descriptors={descriptors} rss={rss} redefinition_compile_ms={latency}": return false
             peaks = true
         if line.starts_with("PASS GATE-F-3, GATE-F-4:"):
             if passed or not line.starts_with("PASS GATE-F-3, GATE-F-4: hermetic soak (submissions=10001, async_runs=2000, soak_n=2001000, wall_ms="): return false
             if not line.ends_with("retained_events=16/16, live_units=2, pinned=0) and clean shutdown verified"): return false
+            let wall = line.split("wall_ms=")
+            if wall.len() != 2 or number(wall[1].split(",")[0]) <= 0: return false
             passed = true
-    passed and peaks
+    passed and peaks and catalog
 
 fn check(lane: &str, report: &str, name: &str, baseline: &str = "") -> bool:
     if lane == "uat": return scenario(report, name)
     if lane == "orc": return name == "all selectors" and agreement(report, baseline)
     if lane == "watch" and name == "bounded soak": return soak(report)
+    if lane == "process" and name == "shutdown deadlines": return shutdown_deadlines(report)
     if name.contains("-O?"): return optimized(report, name)
     if lane == "debug" and name != "TT-015":
         let first = report.find("PASS GATE-D-3/D-4/D-5 (-O1): ")
@@ -162,11 +203,18 @@ fn self_test():
         let key = item.split("\t")[2]
         assert(missing(cases, "protocol", full.replace(key, "other")).contains(key))
     let summary = "PASS GATE-F-3, GATE-F-4: hermetic soak (submissions=10001, async_runs=2000, soak_n=2001000, wall_ms=4500000, retained_events=16/16, live_units=2, pinned=0) and clean shutdown verified"
-    let sample = "soak peak descriptors=4 rss=147062784 redefinition_compile_ms=450\n" ++ summary
+    let sample = "soak start descriptors=4 rss=140000000\nsoak peak descriptors=4 rss=147062784 redefinition_compile_ms=450\nsoak peak files=16 functions=3 slots=1 ledger=1000 bytes=44200\n" ++ summary
     assert(soak(sample) and not soak(summary))
     assert(not soak(sample.replace("pinned=0", "pinned=2")))
     assert(not soak(sample.replace("ms=450\n", "ms=30001\n")))
     assert(not soak(sample.replace("10001", "1000")))
+    for (good, bad) in [("files=16", "files=33"), ("peak descriptors=4", "peak descriptors=21"), ("rss=147062784", "rss=2000000000"), ("slots=1", "slots=2"), ("functions=3", "functions=4"), ("wall_ms=4500000", "wall_ms=unknown")]:
+        assert(not soak(sample.replace(good, bad)), bad)
+    let timing = "PASS RUN-010: shutdown-ms=250 exited after 261 ms while blocked in native code\nPASS RUN-010: shutdown-ms=1100 exited after 1106 ms while blocked in native code\n"
+    assert(check("process", timing, "shutdown deadlines"))
+    for (good, bad) in [("261 ms", "100 ms"), ("1106 ms", "5010 ms"), ("1100 exited", "250 exited")]:
+        assert(not check("process", timing.replace(good, bad), "shutdown deadlines"))
+    assert(not check("process", timing ++ timing, "shutdown deadlines"))
 
 fn main -> i32:
     self_test()
