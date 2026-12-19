@@ -4407,7 +4407,8 @@ fn sess_require_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &L
             for (i, id) in ids.enumerate():
                 if id == cap.slot_id and parsed.lets[i].stmt_index < statement: ready = true
             if not ready:
-                diagnostic = sess_diagnostic("ownership", parsed.stmt_lines[statement], 1)
+                let line = if statement >= 0: parsed.stmt_lines[statement] else: cap.decl_line
+                diagnostic = sess_diagnostic("ownership", line, 1)
                 diagnostic.related_submission = cap.decl_submission_id
                 diagnostic.related_line = cap.decl_line
                 return f"line {diagnostic.line}: {path} requires session binding '{cap.slot_name}' before it is initialized (capture at line {cap.decl_line})"
@@ -4418,7 +4419,47 @@ fn sess_require_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &L
                 paths.push(path ++ " -> ")
     ""
 
+// The entry trampoline installs new bodies before the first statement.
+// A value already held by a caller, a callback or a suspended frame has
+// escaped at that point, even if its name never appears in this cell.
+fn sess_check_retained_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], mut diagnostic: SessionDiagnostic) -> str:
+    if dispatches.len() == 0: return ""
+    for edge in &eng.handles:
+        let issue = sess_require_captures(eng, parsed, ids, dispatches, helpers, edge.dispatch, -1, diagnostic)
+        if issue.len() == 0: continue
+        for slot in &eng.slots:
+            if slot.active and slot.slot_id == edge.slot:
+                return f"binding '{slot.name}' (cell [{slot.origin_exec_count}], line {slot.origin_line}) -> " ++ issue
+        return issue
+    for f in &eng.functions:
+        let callback = sess_callback_owner(eng, f.fn_id)
+        if callback.len() == 0 and not session_rt_frame_active(f.dispatch_id, f.unit_id): continue
+        for edge in &f.called_dispatch_ids:
+            let issue = sess_require_captures(eng, parsed, ids, dispatches, helpers, edge, -1, diagnostic)
+            if issue.len() == 0: continue
+            let reason = if callback.len() == 0: "active frame" else: "callback " ++ callback
+            return f"{reason} {f.source_name} (cell [{f.source_count}], line {f.decl_line}) -> " ++ issue
+    ""
+
+fn sess_check_frame_move(eng: &SessionEngine, parsed: &ParsedSubmission, helpers: &List[SessionHelperUses], local: &FrameLocal, offsets: &List[isize], position: isize, mut diagnostic: SessionDiagnostic) -> str:
+    var issue = sess_check_capture_blockers(eng, local.name, "move", "", false)
+    for (i, helper) in helpers.enumerate():
+        for cap in &helper.captures:
+            if cap.slot_id != local.slot: continue
+            if issue.len() == 0:
+                issue = f"cannot move session binding '{local.name}': captured by "
+            else:
+                issue ++= ", "
+            issue ++= f"{parsed.fns[i].name} (cell [{eng.execution_count}], line {cap.decl_line})"
+    if issue.len() == 0: return ""
+    var index: isize = 0
+    while index + 1 < offsets.len() and position >= offsets[index + 1]: index += 1
+    diagnostic = sess_diagnostic("ownership", parsed.stmt_lines[index], 1)
+    f"line {diagnostic.line}: " ++ issue
+
 fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], mut referenced: List[i64], mut plan: SessionAccess, mut diagnostic: SessionDiagnostic) -> str:
+    let escaped = sess_check_retained_captures(eng, parsed, ids, dispatches, helpers, diagnostic)
+    if escaped.len() > 0: return escaped
     if parsed.stmts.len() == 0: return ""
     if eng.slots.len() == 0 and facts.len() == 0 and eng.functions.len() == 0: return ""
     for (i, id) in ids.enumerate():
@@ -4490,7 +4531,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         let name = sema.pool_resolve(transfer.2)
         for local in &locals:
             if local.offset != ast.get_start(transfer.1 as NodeId) or local.name != name: continue
-            let blocked = sess_check_capture_blockers(eng, name, "move", "", false)
+            let blocked = sess_check_frame_move(eng, parsed, helpers, local, offsets, position, diagnostic)
             if blocked.len() > 0: return blocked
             if not referenced.contains(local.slot): referenced.push(local.slot)
             for (i, binding) in parsed.lets.enumerate():
@@ -4553,7 +4594,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
             if moved == 0:
                 if not referenced.contains(local.slot): referenced.push(local.slot)
                 break
-            let blocked = sess_check_capture_blockers(eng, name, "move", "", false)
+            let blocked = sess_check_frame_move(eng, parsed, helpers, local, offsets, first, diagnostic)
             if blocked.len() > 0: return blocked
             edits.push(FrameEdit { start: ast.get_start(moved as NodeId), end: last, replacement: f"__sess_take_{local.slot}()" })
             break

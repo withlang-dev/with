@@ -22,6 +22,10 @@ write src/main.with from jupyter_conformance.with
 run: with run
 expect exit: 0
 expect stdout contains: PASS RUN-008 malformed, split and truncated native bytes
+expect stdout contains: PASS OWN-005 move with new capture
+expect stdout contains: PASS OWN-005 closure with new capture
+expect stdout contains: PASS OWN-005 retained caller rechecked before publication
+expect stdout contains: PASS OWN-005 retained caller follows safe replacement
 expect stdout contains: PASS DEF-003 silent publication retains Shell notice
 expect stdout contains: PASS DSP-002 rejected implicit call identifies the type and expression
 expect stdout contains: Verified signed submission contracts through idle
