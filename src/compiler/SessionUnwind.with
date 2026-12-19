@@ -3852,7 +3852,7 @@ fn session_rt_slot_set_state_cb(slot_id: i64, state: i32, line: i32):
         g_sess_slot_written[slot_id] = g_sess_current_unit_id
         g_sess_access_clock += 1
         g_sess_slot_installed[slot_id] = g_sess_access_clock
-    if state == SESS_SLOT_MOVED: g_sess_slot_lines[slot_id] = g_sess_dbg_caller_line
+    if state == SESS_SLOT_MOVED or state == SESS_SLOT_DROPPED: g_sess_slot_lines[slot_id] = g_sess_dbg_caller_line
     if line > 0:
         g_sess_slot_lines[slot_id] = line
 

@@ -28,4 +28,12 @@ expect stdout contains: PASS OWN-005 retained caller rechecked before publicatio
 expect stdout contains: PASS OWN-005 retained caller follows safe replacement
 expect stdout contains: PASS DEF-003 silent publication retains Shell notice
 expect stdout contains: PASS DSP-002 rejected implicit call identifies the type and expression
+expect stdout contains: PASS SES-006 fresh session reports all three original statements
+expect stdout contains: PASS DSP-002 observing a place preserves its unique owner
+expect stdout contains: PASS OWN-006 retype drops inside the originating submission
+expect stdout contains: PASS EXE-005 retype panic disarms destructor and preserves recovery
+expect stdout contains: PASS DSP-002 temporary drops exactly once
+expect stdout contains: PASS D286 nested record renderer
+expect stdout contains: PASS D286 table cell renderer
+expect stdout contains: PASS DSP-002 missing presentation names original type and location
 expect stdout contains: Verified signed submission contracts through idle

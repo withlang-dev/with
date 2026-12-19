@@ -2276,18 +2276,26 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     if binding.pattern and cand_slot_ids[bi] == sid:
                         unit_src ++= f"fn __sess_publish_{sid}(v: {ty}) -> i64:\n    __sess_set_{sid}(v)\n    unsafe {{ __with_sess_slot_addr({sid}) }}\n"
                         break
+                // Retype allocates different storage. Retire the old
+                // owner after evaluating v, while output capture, unwind
+                // and cleanup for the new value are still active.
+                var before = ""
+                let previous = sess_find_active_slot(eng.slots, s.name)
+                if previous >= 0 and s.origin_submission_id == sub_id:
+                    let old = &eng.slots[previous]
+                    if old.slot_id != sid and old.state == SESS_SLOT_LIVE and old.type_str != "str" and (old.needs_drop or old.is_task):
+                        before = sess_emit_retire(old.slot_id)
                 if ty == "str":
-                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe {{ __with_sess_store_text({sid}, &v) }}\n"
+                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe:\n{before}        __with_sess_store_text({sid}, &v)\n"
                     continue
                 var destructor = "0"
-                var before = ""
                 if s.needs_drop or s.is_task:
                     unit_src = unit_src ++ f"fn __sess_destroy_{s.slot_id}(addr: i64):\n    let retired = unsafe {{ *(addr as *mut {ty}) }}\n"
                     // A normal task drop can detach a cancelled fiber. The
                     // session is about to release its code, so settle it
                     // synchronously while the owning unit is still pinned.
                     if s.is_task: unit_src ++= "    retired.join_cleanup()\n"
-                    before = f"        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{s.slot_id}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            __sess_destroy_{s.slot_id}(__with_sess_slot_addr({sid}))\n"
+                    before ++= f"        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n" ++ sess_emit_retire(sid)
                     destructor = "destroy as i64"
                 unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), {destructor}) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
 
@@ -2581,12 +2589,14 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         })
         if pl.is_view: session_rt_slot_set_state_cb(sid, final_state, pl.line)
 
-    // Publish only moves whose take actually ran.
+    // A destructor which raised has already discharged that obligation.
+    // Leave the old name unavailable if its replacement never installed.
     var rtsi: isize = 0
     while rtsi < eng.slots.len():
         if eng.slots[rtsi].active and eng.slots[rtsi].state == SESS_SLOT_LIVE:
-            if session_rt_slot_get_state_cb(eng.slots[rtsi].slot_id) == SESS_SLOT_MOVED:
-                eng.slots[rtsi].state = SESS_SLOT_MOVED
+            let state = session_rt_slot_get_state_cb(eng.slots[rtsi].slot_id)
+            if state == SESS_SLOT_MOVED or state == SESS_SLOT_DROPPED:
+                eng.slots[rtsi].state = state
                 eng.slots[rtsi].moved_submission_id = sub_id
                 eng.slots[rtsi].moved_exec_count = exec_cnt
                 let moved = g_sess_slot_lines[eng.slots[rtsi].slot_id]
@@ -3248,6 +3258,9 @@ fn sess_poll_nested(raw: &str, first: i32, sites: &List[i32]) -> str:
                 out ++= line.slice(0, sess_leading_ws_len(line)) ++ f"unsafe {{ __with_sess_dbg_line({number}) }}\n"
         out ++= line
     out
+
+fn sess_emit_retire(id: i64) -> str:
+    f"        if __with_sess_slot_get_state({id}) == 1:\n            __with_sess_slot_set_state({id}, 3, 0)\n            __sess_destroy_{id}(__with_sess_slot_addr({id}))\n"
 
 fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64, base: i32, mut sites: SessionPlaces, nested: &List[i32], line: i32, mut pieces: List[SessionSourcePiece]) -> str:
     var body = "    " ++ st.replace("\n", "\n    ") ++ "\n"
@@ -4009,13 +4022,18 @@ type SessionResultInfo {
     fields: List[str], columns: List[str],
 }
 
-fn sess_visible_result_fields(sema: &Sema, id: i32, path: &str) -> List[str]:
+fn sess_visible_result_fields(mut sema: Sema, id: i32, path: &str, node: i32, mut issue: str) -> List[str]:
     let fields = List[str].new()
     if sema.type_reflection_struct_base(id) == 0 or sema.type_layout_struct_sub_kind_tid(id) != TypeDeclKind.Struct:
         return fields
     for i in 0..sema.type_reflection_field_count(id):
         let field = sema.type_reflection_field_name(id, i)
         if sema.private_field_origin(id, field, path).len() == 0:
+            let child = sema.type_reflection_field_type(id, i)
+            let effect = sema.implicit_interpolant_issue(child, node)
+            if effect.len() > 0:
+                issue = sema.type_name(id) ++ "." ++ sema.pool_resolve(field) ++ " -> " ++ effect
+                return []
             fields.push(sema.pool_resolve(field) ++ "")
     fields
 
@@ -4068,14 +4086,18 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         if effect.len() == 0:
             if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
             else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
+        if effect.len() == 0 and not result.present:
+            if sema.std_generic_of(id) == StdGeneric.List:
+                let element = sema.get_generic_inst_arg(id, 0)
+                result.columns = sess_visible_result_fields(sema, element, path, i as i32, effect)
+            else if not result.display and not result.debug and sema.std_generic_of(id) == StdGeneric.None:
+                result.fields = sess_visible_result_fields(sema, id, path, i as i32, effect)
+            if effect.len() == 0 and not result.display and not result.debug and result.columns.len() == 0 and result.fields.len() == 0:
+                effect = sema.implicit_interpolant_issue(id, i as i32)
         if effect.len() > 0:
             diagnostic = sess_diagnostic("sema", line, 1)
             issue = f"line {line}: cannot implicitly present {result.spelling} through {effect}. Use an explicit display call to authorize the operation."
             return result
-        if sema.std_generic_of(id) == StdGeneric.List:
-            result.columns = sess_visible_result_fields(sema, sema.get_generic_inst_arg(id, 0), path)
-        else if sema.std_generic_of(id) == StdGeneric.None:
-            result.fields = sess_visible_result_fields(sema, id, path)
         return result
     issue = "missing checked result type"
     result
@@ -4090,7 +4112,10 @@ fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
         var out = f"    let __json = __with_nb_result.checked_presentation_json({indented})\n"
         out ++= "    unsafe { __with_sess_result(2, __json) }\n"
         return out
-    var out = f"    let __with_cell_val = {indented}\n"
+    // A borrow parameter lets ordinary call lowering distinguish an
+    // existing place from a temporary. Binding a fresh owner here ran
+    // Drop on the contents of a live frame slot just by displaying it.
+    var out = f"    __with_sess_render({indented})\n\nfn __with_sess_render[T](__with_cell_val: &T):\n"
     if info.columns.len() > 0:
         var names = ""
         var cells = ""
@@ -4325,7 +4350,7 @@ fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: 
 fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: &str, count: i64, mut diagnostic: SessionDiagnostic) -> str:
     var needed = false
     for s in &eng.slots:
-        if not s.active or (s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_VIEW_ENDED): continue
+        if not s.active or (s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_DROPPED and s.state != SESS_SLOT_VIEW_ENDED): continue
         if source.contains(s.name):
             needed = true
             break
@@ -4364,10 +4389,11 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
                 diagnostic.related_submission = s.origin_submission_id
                 diagnostic.related_line = s.origin_line
                 return f"cell [{count}], line {ln}: view '{s.name}' ended with cell [{s.origin_exec_count}]"
-            if s.state == SESS_SLOT_MOVED:
+            if s.state == SESS_SLOT_MOVED or s.state == SESS_SLOT_DROPPED:
                 diagnostic.related_submission = s.moved_submission_id
                 diagnostic.related_line = s.moved_line
-                return f"cell [{count}], line {ln}: value '{s.name}' moved in cell [{s.moved_exec_count}], line {s.moved_line}"
+                let action = if s.state == SESS_SLOT_MOVED: "moved" else: "dropped"
+                return f"cell [{count}], line {ln}: value '{s.name}' {action} in cell [{s.moved_exec_count}], line {s.moved_line}"
     ""
 
 // Ask Sema about real local places. Only the binding initializers for the

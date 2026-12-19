@@ -5,7 +5,7 @@ use std.json
 use std.thread
 use std.process
 
-type Observation { reply: str, output: str, errors: str, sequence: str }
+type Observation { reply: str, output: str, errors: str, sequence: str, result: str }
 
 fn run_cell(shell: &ZmqHandle, output: &ZmqHandle, id: &str, source: &str, expressions: &str = "{}", silent: bool = false) -> Observation:
     send(shell, id, "execute_request", "{\"code\":" ++ json_quote(source) ++ ",\"user_expressions\":" ++ expressions ++ f",\"silent\":{silent}}}")
@@ -13,6 +13,7 @@ fn run_cell(shell: &ZmqHandle, output: &ZmqHandle, id: &str, source: &str, expre
     var text = ""
     var errors = ""
     var sequence = ""
+    var result = ""
     for _ in 0..64:
         let topic = read_frame(output)
         let msg = receive(output)
@@ -23,8 +24,11 @@ fn run_cell(shell: &ZmqHandle, output: &ZmqHandle, id: &str, source: &str, expre
             for line in chunk.split("\n"):
                 if line.len() > 0: sequence ++= field(msg.body, "name") ++ "=" ++ line ++ "\n"
         if msg.kind == "error": errors ++= msg.body
+        if msg.kind == "execute_result":
+            assert(result.len() == 0, id)
+            result = msg.body ++ ""
         if msg.kind == "status" and field(msg.body, "execution_state") == "idle":
-            return Observation { reply, output: text, errors, sequence }
+            return Observation { reply, output: text, errors, sequence, result }
     panic("missing idle for " ++ id)
 
 fn launch() -> i32:
@@ -95,6 +99,20 @@ fn main:
     let implicit = run_cell(shell, output, "implicit", "signal")
     let wrote = fs.file_exists("unintended-write")
     let explicit = run_cell(shell, output, "explicit", "print(signal.to_str())")
+    let authorized = fs.file_exists("unintended-write")
+    let owner = run_cell(shell, output, "owner", "type Boxed { n: i64 }\nimpl Drop for Boxed:\n    move fn drop(): print(f\"drop {n}\")\nimpl Display for Boxed:\n    fn to_str() -> str: f\"boxed {n}\"\nlet boxed = Boxed { n: 23 }")
+    let place = run_cell(shell, output, "place", "boxed")
+    let read = run_cell(shell, output, "read", "print(boxed.n)")
+    let temporary = run_cell(shell, output, "temporary", "Boxed { n: 42 }")
+    let dropped = run_cell(shell, output, "dropped", "let boxed = 1\nprint(\"after\")")
+    let guard = run_cell(shell, output, "guard", "type OnRetype { n: i64 }\nimpl Drop for OnRetype:\n    move fn drop():\n        print(\"retired\")\n        panic(\"during retype\")\nlet guard = OnRetype { n: 7 }")
+    let failed_drop = run_cell(shell, output, "failed-drop", "let guard = \"after\"\nprint(\"unreachable\")")
+    let unavailable = run_cell(shell, output, "retired", "print(guard.n)")
+    let recovered = run_cell(shell, output, "recovered", "let guard = 42\nprint(guard)")
+    let nest = run_cell(shell, output, "nest", "type Incidental { n: i64 }\nimpl Display for Incidental:\n    fn to_str() -> str:\n        fs.write_file(\"nested-write\", \"ran\").unwrap()\n        \"incidental\"\ntype Outer { val: Incidental }\nlet outer = Outer { val: Incidental { n: 2 } }")
+    let record = run_cell(shell, output, "record", "outer")
+    let rows = run_cell(shell, output, "rows", "[outer]")
+    let opaque = run_cell(shell, output, "opaque", "type EmptyOpaque {}\nEmptyOpaque {}")
     send(control, "shutdown", "shutdown_request", "{\"restart\":false}")
     let stopped = expect(control, "shutdown_reply", "shutdown")
     assert(field(stopped.body, "status") == "ok")
@@ -115,7 +133,14 @@ fn main:
     failures += verify(located(timed, 13), "SES-006 timed command", timed)
     failures += verify(limit.reply.contains("ResourceLimit(output-bytes)") and limit.reply.contains("current=") and limit.reply.contains("requested=") and limit.reply.contains("bound=1024"), "RUN-010 expression budget", limit)
     failures += verify(order.sequence == "stderr=first\nstdout=second\nstderr=third\nstdout=fourth\n", "RUN-008 output order", order)
-    failures += verify(field(renderer.reply, "status") == "ok" and not wrote and explicit.output == "signal\n" and fs.file_exists("unintended-write"), "D286 implicit presentation preserves file effects", implicit)
+    failures += verify(field(renderer.reply, "status") == "ok" and not wrote and explicit.output == "signal\n" and authorized, "D286 implicit presentation preserves file effects", implicit)
+    failures += verify(field(owner.reply, "status") == "ok" and field(place.reply, "status") == "ok" and place.result.contains("boxed 23") and place.output == "" and read.output == "23\n", "DSP-002 observing a place preserves its unique owner", place)
+    failures += verify(field(dropped.reply, "status") == "ok" and dropped.output == "drop 23\nafter\n", "OWN-006 retype drops inside the originating submission", dropped)
+    failures += verify(field(guard.reply, "status") == "ok" and failed_drop.reply.contains("RuntimePanic") and failed_drop.sequence.starts_with("stdout=retired\n") and not failed_drop.output.contains("unreachable") and unavailable.reply.contains("OwnershipError") and unavailable.reply.contains("dropped") and recovered.output == "42\n", "EXE-005 retype panic disarms destructor and preserves recovery", failed_drop)
+    failures += verify(field(temporary.reply, "status") == "ok" and temporary.result.contains("boxed 42") and temporary.output == "drop 42\n", "DSP-002 temporary drops exactly once", temporary)
+    failures += verify(field(nest.reply, "status") == "ok" and located(record, 1) and record.reply.contains("Incidental") and not fs.file_exists("nested-write"), "D286 nested record renderer", record)
+    failures += verify(located(rows, 1) and rows.reply.contains("Incidental") and not fs.file_exists("nested-write"), "D286 table cell renderer", rows)
+    failures += verify(opaque.reply.contains("EmptyOpaque") and opaque.reply.contains("line 2") and opaque.reply.contains("CompileError") and not opaque.reply.contains("__with_cell_val"), "DSP-002 missing presentation names original type and location", opaque)
     failures += verify(implicit.reply.contains("CompileError") and implicit.reply.contains("Signal") and implicit.reply.contains("explicit") and located(implicit, 1), "DSP-002 rejected implicit call identifies the type and expression", implicit)
     assert(failures == 0, f"{failures} failed submission contracts")
     print("Verified signed submission contracts through idle")

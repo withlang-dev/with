@@ -20817,6 +20817,35 @@ impl Sema:
             if writes.len() > 0: return pool_resolve(sym) ++ " writes " ++ pool_resolve(writes[0])
         checked_callable_chain(sym, true)
 
+    // A record field or table cell is formatted by ordinary interpolation.
+    // Use the formatter selected for that type, including Debug methods
+    // selected for the payloads of an enum. No field value is evaluated.
+    mut fn implicit_interpolant_issue(tid: i32, node: i32) -> str:
+        check_display_interpolant(tid, node)
+        if diags.has_errors(): return "no default presentation for " ++ type_name(tid)
+        var id = resolve_alias(tid as TypeId) as i32
+        while get_type_kind(id as TypeId) == TypeKind.TY_REF:
+            id = resolve_alias(get_type_d0(id as TypeId) as TypeId) as i32
+        if display_fmt_fns.contains(id): return implicit_renderer_issue(id, "to_str")
+        if debug_fmt_enum_base(id) == 0: return ""
+        let pending = [id]
+        var cursor: isize = 0
+        while cursor < pending.len():
+            let current = pending[cursor]
+            cursor += 1
+            if debug_fmt_is_inline(get_type_kind(current as TypeId)): continue
+            let entry = debug_fmt_index.get(current) ?? -1
+            if entry >= 0 and debug_fmt_kinds[entry] == DebugFmtKind.IMPL as i32:
+                let issue = implicit_renderer_issue(current, "debug_str")
+                if issue.len() > 0: return issue
+                continue
+            for component in debug_fmt_components(current):
+                var child = resolve_alias(component as TypeId) as i32
+                while get_type_kind(child as TypeId) == TypeKind.TY_REF:
+                    child = resolve_alias(get_type_d0(child as TypeId) as TypeId) as i32
+                if not pending.contains(child): pending.push(child)
+        ""
+
     mut fn checked_callable_chain(fn_sym: i32, rendering: bool) -> str:
         if fn_sym == 0: return ""
         if not rendering and comptime_callable_memo.contains(fn_sym):
