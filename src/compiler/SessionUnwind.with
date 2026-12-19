@@ -1922,6 +1922,17 @@ type SessionPipes {
 fn session_empty_streams() -> SessionStreams:
     SessionStreams { out: [], err: [] }
 
+impl SessionPipes:
+    mut fn take_current() -> SessionStreams:
+        let data = move self.current
+        current = session_empty_streams()
+        data
+
+    mut fn take_late() -> SessionStreams:
+        let data = move self.late
+        late = session_empty_streams()
+        data
+
 fn session_pipes(limit: i64) -> SessionPipes:
     SessionPipes { out_fd: -1, err_fd: -1, reader: -1, limit, current: session_empty_streams(), late: session_empty_streams(), out_path: "", err_path: "", user: false, failed: false }
 
@@ -2039,14 +2050,13 @@ fn session_pipe_finish(mut pipes: SessionPipes) -> i32:
     if pipes.user and g_session_presentation != 0:
         unsafe:
             let p = g_session_presentation as *mut SessionPresentation
-            (*p).streams = move pipes.current
-            pipes.current = session_empty_streams()
+            (*p).streams = pipes.take_current()
             (*p).piped = true
     else:
         if with_fs_write_bytes(pipes.out_path, pipes.current.out.as_ptr(), pipes.current.out.len()) != 0: rc = -1
         if with_fs_write_bytes(pipes.err_path, pipes.current.err.as_ptr(), pipes.current.err.len()) != 0: rc = -1
         if pipes.current.err.len() > 16777216 or pipes.current.out.len() > 16777216: rc = -1
-    pipes.current = session_empty_streams()
+        pipes.current = session_empty_streams()
     pipes.out_path = ""
     pipes.err_path = ""
     if not flushed or pipes.failed: -1 else: rc
@@ -2055,9 +2065,7 @@ fn session_late_streams(mut pipes: SessionPipes) -> SessionStreams:
     session_lock_drain()
     defer: g_session_drain_lock.store(0, .Release)
     session_drain(pipes)
-    let data = move pipes.late
-    pipes.late = session_empty_streams()
-    data
+    pipes.take_late()
 
 fn session_stream_position() -> (i64, i64):
     if g_session_pipes == 0: return (with_libc_lseek(1, 0, 1), with_libc_lseek(2, 0, 1))
@@ -2067,7 +2075,7 @@ fn session_stream_position() -> (i64, i64):
         let p = g_session_pipes as *mut SessionPipes
         session_drain(*p)
         if (*p).failed: return (-1, -1)
-        return ((*p).current.out.len() as i64, (*p).current.err.len() as i64)
+        return ((*p).current.out.len(), (*p).current.err.len())
 // The PE image and the host share the SDK's UCRT. Resolve its descriptors
 // explicitly, since a different CRT loaded by a dependency has its own table.
 fn session_ucrt_symbol(name: &str) -> u64:
