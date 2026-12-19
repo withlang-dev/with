@@ -4034,6 +4034,16 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         result.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
         result.display = sema.type_implements_trait(id, sema.syms.display_trait)
         result.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
+        // checked_presentation_json may need the plain fallback too.
+        // Explicit display and method calls are ordinary user code.
+        var effect = if result.present: sema.implicit_renderer_issue(id, "present") else: ""
+        if effect.len() == 0:
+            if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
+            else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
+        if effect.len() > 0:
+            diagnostic = sess_diagnostic("sema", line, 1)
+            issue = f"line {line}: cannot implicitly present {result.spelling} through {effect}. Use an explicit display call to authorize the operation."
+            return result
         if sema.std_generic_of(id) == StdGeneric.List:
             result.columns = sess_visible_result_fields(sema, sema.get_generic_inst_arg(id, 0), path)
         else if sema.std_generic_of(id) == StdGeneric.None:
