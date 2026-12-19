@@ -51,7 +51,18 @@ fn agreement(report: &str, baseline: &str) -> bool:
         expected = f"agreement {counts}, {native} reviewed exclusions"
     runnable > 0 and evaluator == expected and outcomes(report, "ORC", runnable) and outcomes(baseline, "evaluator", runnable - native)
 
-fn scenario(report: &str, name: &str) -> bool:
+// The indexed scenarios use one top-level line per step. Indented
+// source, expected output, stdin and comments belong to their step.
+fn scenario_steps(source: &str) -> i64:
+    var steps = 0
+    for line in source.split("\n"):
+        if line.trim().len() == 0 or line.starts_with(" ") or line.starts_with("\t") or line.starts_with("#"): continue
+        if line.starts_with("scenario:") or line.starts_with("requires:") or line.starts_with("platforms:"): continue
+        steps += 1
+    steps
+
+fn scenario(report: &str, name: &str, expected: i64) -> bool:
+    if expected <= 0: return false
     var found = false
     for line in report.split("\n"):
         if not line.starts_with("uat: " ++ name ++ " "): continue
@@ -60,7 +71,7 @@ fn scenario(report: &str, name: &str) -> bool:
         let parts = rest.split(" ")
         if parts.len() != 6 or parts[0].len() == 0 or parts[0].replace(".", "").len() != 0: return false
         if not rest.starts_with(parts[0] ++ " pass  (") or not rest.ends_with("s)"): return false
-        if number(parts[3].slice(1, parts[3].len())) <= 0 or parts[4] != "steps,": return false
+        if parts[3] != f"({expected}" or parts[4] != "steps,": return false
         found = true
     found
 
@@ -136,7 +147,7 @@ fn soak(report: &str) -> bool:
     passed and peaks and catalog
 
 fn check(lane: &str, report: &str, name: &str, baseline: &str = "") -> bool:
-    if lane == "uat": return scenario(report, name)
+    if lane == "uat": return scenario(report, name, scenario_steps(fs.read_file("uat/" ++ name ++ ".uat") ?? ""))
     if lane == "orc": return name == "all selectors" and agreement(report, baseline)
     if lane == "watch" and name == "bounded soak": return soak(report)
     if lane == "process" and name == "shutdown deadlines": return shutdown_deadlines(report)
@@ -174,12 +185,18 @@ fn self_test():
     assert(not optimized("PASS test (-O1)", "test (-O?)"))
     assert(optimized("PASS test (-O1)\nPASS test (-O2)", "test (-O?)"))
     let uat = "uat: jupyter_example ............ pass  (10 steps, 0.5s)\n"
-    assert(scenario(uat, "jupyter_example"))
-    assert(not scenario(uat.replace("10 steps", "0 steps"), "jupyter_example"))
-    assert(not scenario(uat, "jupyter"))
+    assert(scenario_steps("# note\nscenario: t\nrequires: x\nplatforms: linux-x86_64\n\nnew directory\nwrite a:\n    output\nrun: with check a\n") == 3)
+    assert(scenario(uat, "jupyter_example", 10))
+    assert(not scenario(uat.replace("10 steps", "0 steps"), "jupyter_example", 10))
+    assert(not scenario(uat, "jupyter", 10))
+    assert(not scenario(uat, "jupyter_example", 11))
+    assert(not scenario(uat, "jupyter_example", 9))
     for status in ["BLOCKED", "skip", "FAIL", "bypass"]:
-        assert(not scenario(uat.replace("pass", status), "jupyter_example"))
-    assert(not scenario(uat ++ uat, "jupyter_example"))
+        assert(not scenario(uat.replace("pass", status), "jupyter_example", 10))
+    assert(not scenario(uat ++ uat, "jupyter_example", 10))
+    // These older green reports predate the restart and destructor checks.
+    assert(not check("uat", "uat: jupyter_lab_browser ........ pass  (8 steps, 8.7s)\n", "jupyter_lab_browser"))
+    assert(not check("uat", "uat: jupyter_conformance ........ pass  (27 steps, 41.0s)\n", "jupyter_conformance"))
     let o1 = "PASS GATE-D-3/D-4/D-5 (-O1): complete\n"
     let o2 = "PASS GATE-D-3/D-4/D-5 (-O2): complete\n"
     let stop = "PASS DBG-005: stop\n"
