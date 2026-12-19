@@ -453,11 +453,15 @@ fn orc_session_empty(opt_level: i32, jit_bytes_limit: i64) -> OrcSession:
         required_bindings: 0,
     }
 
+fn orc_target_issue(target: &str) -> str:
+    if orc_provider_for_target(target).len() > 0 and orc_eh_convention_for_target(target) != "none": return ""
+    "unsupported ORC target: " ++ target ++ ". Use a With compiler with native session support for this OS and ABI."
+
 fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str):
     var empty = orc_session_empty(opt_level, jit_bytes_limit)
     let provider = empty.provider ++ ""
-    if provider.len() == 0:
-        return (empty, "unsupported ORC target: " ++ empty.target_name)
+    let target_issue = orc_target_issue(empty.target_name)
+    if target_issue.len() > 0: return (empty, target_issue)
     wl_init_native_target()
     wl_init_native_asm_printer()
     let builder = wl_orc_create_lljit_builder()

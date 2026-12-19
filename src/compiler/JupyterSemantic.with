@@ -797,8 +797,8 @@ fn jupyter_exec_command_at(mut eng: SessionEngine, cmd: &JupCommand, mut site: S
         return (eng, true, ty, "", "")
 
     if cmd.name == "%get" or cmd.name == "%remove" or cmd.name == "%deps":
-        let root = session_project_root(eng.project_root)
-        if root.len() == 0:
+        let root = eng.project_root
+        if root.len() == 0 or runtime_file_exists(root ++ "/with.toml") == 0:
             return (eng, false, "", "NoProjectError", "no with.toml found in project hierarchy; run `with init` before " ++ cmd.name)
         let path = root ++ "/with.toml"
         if cmd.name == "%deps":

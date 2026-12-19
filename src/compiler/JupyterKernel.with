@@ -60,13 +60,13 @@ fn jupyter_kernel_set_limits(mut k: JupyterKernel, lim: JupyterLimits):
     k.dbg.max_recording_ms = lim.recording_ms
     k.jlim = lim
 
-fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_root: &str, opt_level: i32, limits: JZmtpLimits) -> (bool, JupyterKernel, str):
+fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_root: &str, opt_level: i32, limits: JZmtpLimits, embedded: bool = false) -> (bool, JupyterKernel, str):
     var (shell, e1) = JZmtpRouter.bind(cfg.shell_port, limits)
     var (iopub, e2) = if e1.len() == 0: JZmtpXpub.bind(cfg.iopub_port, limits) else: (JZmtpXpub { listen_fd: -1, port: 0, limits, peers: [] }, e1)
     var (stdin, e3) = if e2.len() == 0: JZmtpRouter.bind(cfg.stdin_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e2)
     var (control, e4) = if e3.len() == 0: JZmtpRouter.bind(cfg.control_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e3)
     var (hb, e5) = if e4.len() == 0: JZmtpRouter.bind(cfg.hb_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e4)
-    var (eng, e6) = if e5.len() == 0: session_engine_create(self_exe, project_root, opt_level) else: (session_engine_closed(opt_level), e5 ++ "")
+    var (eng, e6) = if e5.len() == 0: session_engine_create(self_exe, project_root, opt_level, embedded) else: (session_engine_closed(opt_level), e5 ++ "")
     let dbg_state = jupyter_dbg_new(eng.session_id, 100000)
     if e6.len() > 0 or dbg_state.mirror_dir.len() == 0:
         shell.close()

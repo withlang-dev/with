@@ -12,6 +12,8 @@ use compiler.SessionUnwind.g_session_runtime_size
 use compiler.SessionUnwind.g_session_heap_size
 use compiler.Runtime
 use compiler.ProjectConfig.project_config_load_for_source
+use compiler.LlvmBridge.wl_search_symbol
+use TargetSpec.target_spec_os
 use rt.rt_core
 use rt.platform
 
@@ -383,6 +385,44 @@ fn jup_gate_frame_text(self_exe: &str):
     assert(closed.len() == 0, closed)
     print("PASS OWN-001: imported source positions stay outside the Unicode cell frame")
 
+fn jup_d1_chdir(path: &str) -> bool:
+    let address = wl_search_symbol("chdir")
+    if address == 0: return false
+    let change: extern "C" fn(*const u8) -> i32 = unsafe { *(&address as *const u64 as *const extern "C" fn(*const u8) -> i32) }
+    let p = with_cstr_lend(path)
+    defer: with_cstr_release(p)
+    change(p) == 0
+
+fn jup_d1_project_boundary(exe: &str, outer: &str, inner: &str, nested: &str):
+    // The same directory has three possible enclosing manifests over
+    // the course of this test. Only the launch-time context is valid.
+    var (private, private_error) = session_engine_create(exe, nested, 1, true)
+    assert(private_error.len() == 0 and private.project_root == "", private_error)
+    var (standalone, value) = session_engine_submit(private, "6 * 7", false)
+    assert(value.ok and value.exec_result == "42", value.error_message)
+    var (isolated, listed, _, kind, _) = jupyter_exec_command(standalone, jupyter_parse_command("%deps"))
+    assert(not listed and kind == "NoProjectError")
+    assert(session_engine_dispose(isolated) == "")
+    var (ordinary, issue) = session_engine_create(exe, nested, 1)
+    assert(issue == "" and ordinary.project_root == inner, issue)
+    let cwd = runtime_cwd()
+    assert(jup_d1_chdir(outer))
+    var (changed, ok, report, _, _) = jupyter_exec_command(ordinary, jupyter_parse_command("%deps"))
+    assert(jup_d1_chdir(cwd))
+    assert(ok and report.contains("inner-proj") and not report.contains("outer-proj"), report)
+    let manifest = inner ++ "/with.toml"
+    let saved = runtime_read_file(manifest)
+    assert(runtime_remove_file(manifest) == 0)
+    var (unlisted, accepted, _, error, _) = jupyter_exec_command(changed, jupyter_parse_command("%remove c.missing"))
+    var (unavailable, refused) = session_engine_submit(unlisted, "print(999)", true)
+    assert(runtime_write_file(manifest, saved) == 0)
+    assert(not accepted and error == "NoProjectError", error)
+    assert(not refused.ok and refused.error_message.contains(manifest) and refused.output == "", refused.error_message)
+    var (restored, recovered) = session_engine_submit(unavailable, "21 * 2", true)
+    assert(recovered.ok and recovered.exec_result == "42", recovered.error_message)
+    assert(session_engine_dispose(restored) == "")
+    print("PASS RUN-004: embedded discovery boundary, native cwd change, missing manifest refusal and recovery")
+
 fn jupyter_gate_d1_cli_main() -> bool:
     // ── 1. GATE-D-6: RUN-010 defaults, overrides, zero, duplicate, unknown ───
     let def_lim = jupyter_default_limits()
@@ -478,6 +518,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let lim = jupyter_limits_to_zmtp(def_lim)
     let nested = inner_dir ++ "/notebooks"
     assert(runtime_mkdir_p(nested) == 0)
+    if target_spec_os() == "Linux": jup_d1_project_boundary(self_exe, outer_dir, inner_dir, nested)
     let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, nested, 1, lim)
     if not kok:
         with_eprint("FAIL GATE-D-1: kernel start failed: " ++ kerr)

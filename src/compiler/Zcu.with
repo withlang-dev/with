@@ -54,6 +54,7 @@ fn zcu_debug_pool_flow_enabled() -> bool:
 // a hit still needs to inject declarations into the new AST.
 type SessionHeader {
     enabled: bool,
+    origins: str,
     key: str,
     translation: str,
     dependencies: str,
@@ -63,7 +64,7 @@ type SessionHeader {
 }
 
 fn session_header_empty(enabled: bool) -> SessionHeader:
-    SessionHeader { enabled, key: "", translation: "", dependencies: "", warnings: "", hits: 0, loads: 0 }
+    SessionHeader { enabled, origins: "", key: "", translation: "", dependencies: "", warnings: "", hits: 0, loads: 0 }
 
 // Zig Compilation Unit (ZCU) state for the With compiler.
 //

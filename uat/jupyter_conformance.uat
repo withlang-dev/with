@@ -9,8 +9,19 @@ expect stderr contains: facade zeromq:
 run: with kernel install --prefix ./kprefix
 run: with kernel install --check --prefix ./kprefix
 expect stdout contains: valid With kernelspec
+env JUPYTER_PATH=./kprefix/share/jupyter:./missing-data
+run: with kernel status
+expect exit: 0
+expect stdout contains: search_path: ok: valid With kernelspec at ./kprefix/share/jupyter/kernels/with/kernel.json
+expect stdout contains: search_path: kernelspec not found at ./missing-data/kernels/with/kernel.json
+expect stdout contains: native_dependency: pipe2 available
+expect stdout contains: native_dependency: dlopen available
+expect stdout contains: authenticated_handshake: ok
 write src/channels.with from jupyter_libzmq_channels.with
 write src/main.with from jupyter_conformance.with
 run: with run
 expect exit: 0
+expect stdout contains: PASS RUN-008 malformed, split and truncated native bytes
+expect stdout contains: PASS DEF-003 silent publication retains Shell notice
+expect stdout contains: PASS DSP-002 rejected implicit call identifies the type and expression
 expect stdout contains: Verified signed submission contracts through idle

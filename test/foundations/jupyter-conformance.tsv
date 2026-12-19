@@ -6,6 +6,8 @@
 # review. Every listed witness must run even if another covers the same ID.
 review	ENG-008	eb136c6f4dc2c94db2ae2d9680b8fd6b2653e7bd18f0c191890eff99fcc5e23f
 session	ENG-001 ENG-002 SES-001 SES-002 JIT-001 GATE-A-1 GATE-E-1 TT-030 AGT-004	GATE-A-1/E-1 (-O?)
+session	ENG-004 AGT-005	ENG-004
+session	JIT-005 JIT-004 GATE-A-2	JIT-005 (-O?): missing shared, named and archive inputs identify symbol, object, target and import
 session	SES-006 GATE-A-1 EXE-002	SES-006 (-O?): undefined name, user span and no candidate publication
 session	GATE-A-2 ENG-006 JIT-004 JIT-005 JIT-006 EXE-002	GATE-A-2 (-O?)
 session	JIT-004 JIT-005 JIT-007	JIT-004 (-O?)
@@ -78,6 +80,7 @@ process	ENG-003 DEC-07 SES-001 SES-007 RUN-003 RUN-005 RUN-006 RUN-007 RUN-009 E
 display	SEM-002 RUN-010 GATE-D-6	GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified
 display	DEC-06 RUN-002 SEM-001 JUP-011 GATE-D-1	GATE-D-1
 display	DEC-10 RUN-004 SEM-003 GATE-D-7	RUN-004/SEM-003
+display	RUN-004 SEM-003 GATE-D-7	RUN-004: embedded discovery boundary, native cwd change, missing manifest refusal and recovery
 display	DSP-002 DSP-006	DSP-002/DSP-006
 display	JUP-008 SEM-003 GATE-D-7	SEM-003 %time preserves ordered stream, display, result and user expressions
 display	DSP-005	DSP-005
@@ -115,4 +118,4 @@ uat	ENG-007	one_liners
 uat	GATE-C-5 RUN-001	jupyter_gui
 uat	GATE-F-2 JIT-005	jupyter_raylib
 uat	GATE-F-2 JIT-005	sqlite3
-uat	ENG-001 DEC-04 SES-006 EXE-002 OWN-005 DEF-003 RUN-008 RUN-010 JUP-007 DSP-002 DSP-006 GATE-B-7 AGT-002 AGT-003 AGT-005	jupyter_conformance
+uat	ENG-001 DEC-04 SES-006 EXE-002 OWN-005 DEF-003 RUN-008 RUN-010 JUP-007 DSP-002 DSP-006 GATE-B-7 AGT-002 AGT-003 AGT-005 OPS-003 GATE-C-7	jupyter_conformance

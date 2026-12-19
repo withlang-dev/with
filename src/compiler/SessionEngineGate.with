@@ -198,7 +198,8 @@ fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &st
     g_orc_cell_trace = 0
     let bad = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{first}.missing{suffix}\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(1)) }", true)
     eng = bad.0
-    if bad.1.ok or not bad.1.error_message.contains("missing") or eng.revision != 0 or g_orc_cell_trace != 0:
+    if bad.1.ok or not bad.1.error_message.contains("missing") or eng.revision != 0 or g_orc_cell_trace != 0 or
+        not sess_gate_import_context(bad.1.error_message, header, first ++ ".missing"):
         let _closed = session_engine_dispose(eng)
         return "bad shared import escaped preparation: " ++ bad.1.error_message
     let first_call = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{first}\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(12)) }", true)
@@ -265,6 +266,12 @@ fn sess_gate_linked_import(self_exe: &str, level: i32, dir: &str, header: &str, 
     var (eng, err) = session_engine_create(self_exe, root, level)
     if err.len() > 0: return err
     let first = f"use c_import(\"{header}\", link: \"arithmetic\")\n" ++ contract_src ++ "assert(add_pair(12) == 142)"
+    let missing = first.replace("\"arithmetic\"", "\"jupyter_missing_arithmetic\"")
+    let (refused, attempt) = session_engine_submit(eng, missing, true)
+    eng = refused
+    if attempt.ok or eng.revision != 0 or not sess_gate_import_context(attempt.error_message, header, "jupyter_missing_arithmetic"):
+        let _closed = session_engine_dispose(eng)
+        return "named provider diagnostic: " ++ attempt.error_message
     var retained: i64 = 0
     for cell in [first, "assert(add_pair(13) == 143)", "assert(add_pair(14) == 144)"]:
         let (next, response) = session_engine_submit(eng, cell, true)
@@ -827,6 +834,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     eng = denied.0
     let failed_link = session_engine_metrics(eng)
     if denied.1.ok or not denied.1.error_message.contains("missing.a") or previous != eng.revision or g_orc_cell_trace != 0 or
+        not sess_gate_import_context(denied.1.error_message, header, archive ++ ".missing.a") or
         failed_link.unresolved_imports.len() != 1 or not failed_link.unresolved_imports[0].contains("missing.a") or
         failed_link.compile_ns <= 0 or failed_link.materialize_ns <= 0 or failed_link.execute_ns != 0:
         let _d = session_engine_dispose(eng)
@@ -847,6 +855,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, "GATE-A-2: contract did not survive publication: " ++ again.1.error_message)
     print(f"PASS GATE-A-2 (-O{opt_level}): missing archive rejected, then contract called twice")
+    if target_spec_os() == "Linux": print(f"PASS JIT-005 (-O{opt_level}): missing shared, named and archive inputs identify symbol, object, target and import")
     let after_archive = session_engine_metrics(eng)
     if after_archive.live_units != 0 or after_archive.retired_units != 0 or eng.orc.units.len() != 0:
         let _d = session_engine_dispose(eng)
@@ -1720,8 +1729,16 @@ fn sess_gate_retained_outputs(self_exe: &str):
         assert(g_session_runtime_size[index] == 0 and g_session_heap_size[index] == 0)
     print("PASS RUN-010: saved results survive seven sessions and late frees leave the next balance intact")
 
+fn sess_gate_import_context(message: &str, header: &str, library: &str) -> bool:
+    if target_spec_os() != "Linux": return true
+    message.contains("c_lib_add") and message.contains(".o (") and message.contains(target_spec_resolved_name()) and message.contains(header) and message.contains(library)
+
 fn session_engine_gate_cli_main() -> bool:
     let self_exe = with_self_exe()
+    let unsupported = orc_target_issue("unsupported_os_abi")
+    assert(orc_target_issue(target_spec_resolved_name()) == "")
+    assert(unsupported.contains("unsupported_os_abi") and unsupported.contains("OS and ABI") and unsupported.contains("native session"))
+    print("PASS ENG-004: " ++ unsupported)
     sess_gate_engine_closure()
     if not session_engine_check_allocations(self_exe): return false
     sess_gate_retained_outputs(self_exe)
