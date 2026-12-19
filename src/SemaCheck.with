@@ -6923,7 +6923,9 @@ impl Sema:
     // returned. Calls inside a closure are deferred in the same way.
     // Keep source nodes and settled signatures, including the distinction
     // between a module function and a local callable of the same name.
-    fn script_function_values(first: isize, end: isize) -> List[(i32, i32)]:
+    // Direct invocations need the same capture checks as escaping values,
+    // but only values establish persistent handle ownership.
+    fn script_function_values(first: isize, end: isize, include_calls: bool = false) -> List[(i32, i32)]:
         let uses = List[(i32, i32)].new()
         for n in 1..ast.node_count():
             let node = n as NodeId
@@ -6932,7 +6934,7 @@ impl Sema:
             if sig >= 0: uses.push((n, sig))
         for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
             let base = ci * GLOBAL_CALL_STRIDE
-            if global_calls[base] >= -1: continue
+            if not include_calls and global_calls[base] >= -1: continue
             let call = global_calls[base + 1] as NodeId
             if call == 0 or ast.file(call) as i32 != 0 or ast.get_start(call) < first or ast.get_start(call) >= end: continue
             let start = global_calls[base + 3]

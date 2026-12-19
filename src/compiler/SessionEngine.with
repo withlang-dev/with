@@ -241,6 +241,7 @@ type SessionSlot {
 
 type SessionCaptureDep {
     slot_name: str,
+    spelling: str,
     slot_id: i64,
     requires_mut: bool,
     decl_submission_id: i64,
@@ -2032,14 +2033,28 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     let cand_slot_ids = List[i64].new()
     let cand_slot_types = List[str].new()
     var next_sid: i64 = 1
+    // A published helper can survive a failed initializer. Its address
+    // still denotes that binding, even while no value occupies the slot.
+    let reserved = List[i64].new()
+    for f in &eng.functions:
+        for cap in &f.captures:
+            if g_sess_slot_states[cap.slot_id] == SESS_SLOT_UNINIT:
+                reserved.push(cap.slot_id)
     for pl in &parsed.lets:
         let old_si = sess_find_active_slot(eng.slots, pl.name)
         let inferred_ty = facts[cand_slot_types.len()].spelling
-        if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
+        var pending: i64 = 0
+        if reserved.len() > 0:
+            for f in &eng.functions:
+                for cap in &f.captures:
+                    if cap.slot_name == pl.name and reserved.contains(cap.slot_id): pending = cap.slot_id
+        if pending > 0:
+            cand_slot_ids.push(pending)
+        else if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
             // Compatible rebind preserves logical slot_id (OWN-005, GATE-B-11)
             cand_slot_ids.push(eng.slots[old_si].slot_id)
         else:
-            while next_sid < SESS_MAX_SLOTS and g_sess_slot_states[next_sid] != SESS_SLOT_UNINIT: next_sid += 1
+            while next_sid < SESS_MAX_SLOTS and (g_sess_slot_states[next_sid] != SESS_SLOT_UNINIT or reserved.contains(next_sid)): next_sid += 1
             if next_sid >= SESS_MAX_SLOTS: return sess_reject_capacity(eng, sub_id, source, "session slots", SESS_MAX_SLOTS - 1)
             let sid = next_sid
             next_sid = next_sid + 1
@@ -2169,7 +2184,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     var referenced = List[i64].new()
     var access_plan = SessionAccess { writes: [], handles: [], replacements: [], originals: [] }
-    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, referenced, access_plan, diagnostic)
+    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, helper_uses, referenced, access_plan, diagnostic)
     for slot in &eng.slots:
         if slot.active and slot.is_mut and slot.callable and slot.state == SESS_SLOT_LIVE:
             access_plan.originals.push((slot.slot_id, sess_callable_bytes(slot.slot_id)))
@@ -4215,6 +4230,7 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
             for slot in slots:
                 if slot.name != name: continue
                 caps.push(SessionCaptureDep {
+                    spelling: slot.type_str ++ "",
                     slot_name: name ++ "", slot_id: slot.slot_id, decl_submission_id: sub_id,
                     decl_line: line, requires_mut: sema.script_helper_writes(implementation, sym),
                 })
@@ -4329,9 +4345,59 @@ fn sess_dispatch_name(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sem
         if live.active and sema.get_sig(sema.pool_lookup_symbol(live.name)) == signature: return live.name ++ ""
     ""
 
-fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], mut referenced: List[i64], mut plan: SessionAccess, mut diagnostic: SessionDiagnostic) -> str:
+// Follow the checked dispatch graph for this candidate. A replacement
+// overrides the prior body at its dispatch ID, while a signature change
+// leaves edges to the old ID intact. Visit cycles once per use.
+fn sess_require_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], root: i64, statement: isize, mut diagnostic: SessionDiagnostic) -> str:
+    let pending = [root]
+    let paths = [""]
+    var cursor: isize = 0
+    while cursor < pending.len():
+        let did = pending[cursor]
+        let prefix = paths[cursor] ++ ""
+        cursor += 1
+        var proposed: isize = -1
+        var prior: isize = -1
+        for (i, candidate) in dispatches.enumerate():
+            if candidate == did: proposed = i
+        if proposed < 0:
+            for (i, old) in eng.functions.enumerate():
+                if old.dispatch_id == did and old.unit_id == g_sess_dispatch_units[did]: prior = i
+            if prior < 0: return "missing capture information for dispatch " ++ f"{did}"
+        let path = prefix ++ (if proposed >= 0: parsed.fns[proposed].name else: eng.functions[prior].source_name)
+        let captures = if proposed >= 0: &helpers[proposed].captures else: &eng.functions[prior].captures
+        for cap in captures:
+            var ready = false
+            for slot in &eng.slots:
+                if slot.active and slot.slot_id == cap.slot_id and slot.name == cap.slot_name and slot.state == SESS_SLOT_LIVE: ready = true
+            for (i, id) in ids.enumerate():
+                if id == cap.slot_id and parsed.lets[i].stmt_index < statement: ready = true
+            if not ready:
+                diagnostic = sess_diagnostic("ownership", parsed.stmt_lines[statement], 1)
+                diagnostic.related_submission = cap.decl_submission_id
+                diagnostic.related_line = cap.decl_line
+                return f"line {diagnostic.line}: {path} requires session binding '{cap.slot_name}' before it is initialized (capture at line {cap.decl_line})"
+        let next = if proposed >= 0: &helpers[proposed].dispatch_ids else: &eng.functions[prior].called_dispatch_ids
+        for edge in next:
+            if not pending.contains(edge):
+                pending.push(edge)
+                paths.push(path ++ " -> ")
+    ""
+
+fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], mut referenced: List[i64], mut plan: SessionAccess, mut diagnostic: SessionDiagnostic) -> str:
     if parsed.stmts.len() == 0: return ""
-    if eng.slots.len() == 0 and facts.len() == 0: return ""
+    if eng.slots.len() == 0 and facts.len() == 0 and eng.functions.len() == 0: return ""
+    for (i, id) in ids.enumerate():
+        if g_sess_slot_states[id] != SESS_SLOT_UNINIT: continue
+        for f in &eng.functions:
+            for cap in &f.captures:
+                if cap.slot_id != id: continue
+                let binding = &parsed.lets[i]
+                if binding.is_view or facts[i].spelling != cap.spelling or (cap.requires_mut and not binding.is_mut):
+                    diagnostic = sess_diagnostic("ownership", binding.line, 1)
+                    diagnostic.related_submission = cap.decl_submission_id
+                    diagnostic.related_line = cap.decl_line
+                    return f"binding '{binding.name}' is captured by {f.source_name} as {cap.spelling}"
     var locals = List[FrameLocal].new()
     var probe = sess_probe_frame(eng, parsed, locals)
     let split = probe.len()
@@ -4397,6 +4463,19 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
                 let at = binding.stmt_index
                 if position < offsets[at] or (at + 1 < offsets.len() and position >= offsets[at + 1]): continue
                 if ids[i] != local.slot: transfers.push((local.slot, ids[i]))
+    for use_site in &sema.script_function_values(split, probe.len(), true):
+        let target = sess_dispatch_name(eng, parsed, sema, use_site.1)
+        if target.len() == 0: continue
+        let prior = sess_find_active_fn(eng.functions, target)
+        var did = if prior < 0: -1 else: eng.functions[prior].dispatch_id
+        for (j, proposed) in parsed.fns.enumerate():
+            if proposed.name == target: did = dispatches[j]
+        if did < 0: return "missing invocation target " ++ target
+        let at = ast.get_start(use_site.0 as NodeId)
+        var statement: isize = 0
+        while statement + 1 < offsets.len() and at >= offsets[statement + 1]: statement += 1
+        let issue = sess_require_captures(eng, parsed, ids, dispatches, helpers, did, statement, diagnostic)
+        if issue.len() > 0: return issue
     for value in &sema.script_function_values(split, probe.len()):
         let target = sess_dispatch_name(eng, parsed, sema, value.1)
         if target.len() == 0: continue

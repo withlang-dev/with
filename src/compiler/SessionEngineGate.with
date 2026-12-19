@@ -1238,6 +1238,21 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     print(f"PASS GATE-B-10 (-O{opt_level}): normal exit Drop panic and remaining cleanups")
 
     // ── GATE-B-11: Static capture-dependency blocking (OWN-005) ──────────────
+    let before_capture = eng.revision
+    for example in ["fn observe_before() -> i64: late_number\nprint(observe_before())\nlet late_number = 42", "fn observe_before() -> i64: late_number\nfn indirect_before() -> i64: observe_before()\nlet premature = indirect_before\nlet late_number = 42"]:
+        let (unchanged, rejected) = session_engine_submit(eng, example, true)
+        eng = unchanged
+        if rejected.ok or rejected.error_kind != SESS_ERR_OWNERSHIP or rejected.output.len() > 0 or not rejected.error_message.contains("late_number") or eng.revision != before_capture:
+            let _d = session_engine_dispose(eng)
+            return (false, f"OWN-005 (-O{opt_level}) early access: {rejected.error_message}")
+    let initial = "fn unavailable() -> i64: missing_value\nlet short = [7]\nlet missing_value = short[9]"
+    for (src, kind) in [(initial, SESS_ERR_PANIC), ("let unrelated_value = \"distinct\"", ""), ("print(unavailable())", SESS_ERR_OWNERSHIP), ("let missing_value = \"wrong\"", SESS_ERR_OWNERSHIP), ("let missing_value = 19\nassert(unavailable() == 19)", "")]:
+        let (after, outcome) = session_engine_submit(eng, src, true)
+        eng = after
+        if outcome.ok != (kind == "") or outcome.error_kind != kind or outcome.output.len() > 0:
+            let _d = session_engine_dispose(eng)
+            return (false, f"OWN-005 (-O{opt_level}) capture after failed initialization at {src}: {outcome.error_message}")
+    print(f"PASS OWN-005 (-O{opt_level}): early call and transitive escape refused, failed initializer reserved until compatible recovery")
     // Resolve the capture from the bound use, including retained callers
     // of a superseded signature. Literal text cannot create an edge.
     g_orc_cell_trace = 0
