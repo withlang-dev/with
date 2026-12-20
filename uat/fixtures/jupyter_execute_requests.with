@@ -7,17 +7,42 @@ use std.thread
 fn request(shell: &ZmqHandle, id: &str, code: &str, expressions: &str, flags: &str):
     send(shell, id, "execute_request", "{\"code\":" ++ json_quote(code) ++ ",\"user_expressions\":" ++ expressions ++ "," ++ flags ++ "}")
 
+fn dump_source(control: &ZmqHandle, seq: i64, code: &str) -> str:
+    let id = f"edit-source-{seq}"
+    send(control, id, "debug_request", f"{{\"type\":\"request\",\"seq\":{seq},\"command\":\"dumpCell\",\"arguments\":{{\"code\":" ++ json_quote(code) ++ "}}")
+    let reply = expect(control, "debug_reply", id)
+    let doc = JsonDocument.parse(reply.body).unwrap()
+    if not doc.root().field("success").unwrap().as_bool().unwrap() or doc.root().field("request_seq").unwrap().as_i64().unwrap() != seq: return ""
+    doc.root().field("body").unwrap().field("sourcePath").unwrap().as_str().unwrap().to_owned()
+
+fn edit_history(shell: &ZmqHandle, id: &str) -> str:
+    send(shell, id, "history_request", "{\"hist_access_type\":\"tail\",\"n\":2}")
+    expect(shell, "history_reply", id).body
+
 // Exercise the actual Shell paths in one child. Save failures until the
 // owner has shut it down, so a wrong answer does not strand a kernel.
-fn edit_recovery(shell: &ZmqHandle, hb: &ZmqHandle, hits: isize, quiet: &str) -> str:
+fn edit_recovery(shell: &ZmqHandle, control: &ZmqHandle, hb: &ZmqHandle, hits: isize, quiet: &str) -> str:
     let setup = "use std.process\nuse std.fs\nlet editor_pid = process.pid()\nlet price = 25\nlet caf = 7\nfn bump_edit() -> i64:\n    hits += 1\n    42"
     request(shell, "edit-start", setup, "{}", quiet)
     let started = expect(shell, "execute_reply", "edit-start")
     if field(started.body, "status") != "ok": return started.body
+    let mirrored = "let café = 42\n"
+    let path = dump_source(control, 1, mirrored)
+    if path.len() == 0 or (fs.read_file(path) ?? "") != mirrored: return "wrong bytes in first dumpCell"
+    request(shell, "mirror-bad", mirrored, "{}", quiet)
+    let failed = expect(shell, "execute_reply", "mirror-bad")
+    if field(failed.body, "status") != "error" or field(failed.body, "ename") != "CompileError": return failed.body
+    if (fs.read_file(path) ?? "") != mirrored or dump_source(control, 2, mirrored) != path or (fs.read_file(path) ?? "") != mirrored: return "source changed after rejection"
+    request(shell, "mirror-live", "assert(editor_pid == process.pid() and caf == 7)", "{}", "\"store_history\":true")
+    let alive = expect(shell, "execute_reply", "mirror-live")
+    if field(alive.body, "status") != "ok": return alive.body
+    let history = edit_history(shell, "before-edit")
+    if not history.contains("editor_pid"): return history
     var previous: i64 = 0
     for (i, sample) in [
         ("print(f\"{price 123}\")", 16),
         ("print(f\"{price × 4}\")", 16),
+        ("print(f\"{price ＊ 4}\")", 16),
         ("print(f\"{caf extra:04d}\")", 14),
         ("print(f\"{café}\")", 13),
         ("print(f\"{price + }\")", 18),
@@ -28,16 +53,20 @@ fn edit_recovery(shell: &ZmqHandle, hb: &ZmqHandle, hits: isize, quiet: &str) ->
         let id = f"edit-{i}"
         let code = "hits += 100\n" ++ sample.0
         let content = "{\"code\":" ++ json_quote(code) ++ "}"
+        let before = edit_history(shell, id ++ "-before")
         send(shell, id ++ "-syntax", "is_complete_request", content)
         let syntax = expect(shell, "is_complete_reply", id ++ "-syntax")
         if field(syntax.body, "status") != "invalid": return id ++ " " ++ syntax.body
+        if edit_history(shell, id ++ "-syntax-history") != before: return id ++ " syntax changed history"
         let cursor = "{\"cursor_pos\":2,\"detail_level\":0,\"code\":" ++ json_quote(code) ++ "}"
         send(shell, id ++ "-complete", "complete_request", cursor)
         let completion = expect(shell, "complete_reply", id ++ "-complete")
         if field(completion.body, "status") != "ok" or not completion.body.contains("\"hits\""): return id ++ " " ++ completion.body
+        if edit_history(shell, id ++ "-complete-history") != before: return id ++ " completion changed history"
         send(shell, id ++ "-inspect", "inspect_request", cursor)
         let info = expect(shell, "inspect_reply", id ++ "-inspect")
         if field(info.body, "status") != "ok" or not info.body.contains("\"found\":true"): return id ++ " " ++ info.body
+        if edit_history(shell, id ++ "-inspect-history") != before: return id ++ " inspection changed history"
         request(shell, id, code, "{\"forbidden\":\"hits += 100\"}", quiet)
         let reply = expect(shell, "execute_reply", id)
         if field(reply.body, "status") != "error" or field(reply.body, "ename") != "CompileError": return id ++ " " ++ reply.body
@@ -72,6 +101,25 @@ fn edit_recovery(shell: &ZmqHandle, hb: &ZmqHandle, hits: isize, quiet: &str) ->
     let bad = results.field("bad").unwrap()
     if bad.field("status").unwrap().as_str().unwrap() != "error" or bad.field("ename").unwrap().as_str().unwrap() != "CompileError": return reply.body
     if results.field("good").unwrap().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() != "100": return reply.body
+    request(shell, "tx-setup", "fn tx_version() -> i64: 41", "{}", quiet)
+    let setup_reply = expect(shell, "execute_reply", "tx-setup")
+    if field(setup_reply.body, "status") != "ok": return setup_reply.body
+    let candidate = "fn tx_version() -> i64: 42\nfs.write_file(\"edit-effect\", fs.read_file(\"edit-effect\").unwrap() ++ \"A\").unwrap()\n"
+    for (n, suffix) in ["print(f\"{bump_edit() 123}\")", "missing_edit_binding"].enumerate():
+        let id = f"tx-reject-{n}"
+        request(shell, id, candidate ++ suffix, "{}", quiet)
+        let rejected = expect(shell, "execute_reply", id)
+        if field(rejected.body, "status") != "error" or field(rejected.body, "ename") != "CompileError" or (fs.read_file("edit-effect") ?? "") != "corrected": return id ++ " " ++ rejected.body
+        request(shell, id ++ "-check", f"assert(tx_version() == 41 and hits == {hits})", "{}", quiet)
+        let prior = expect(shell, "execute_reply", id ++ "-check")
+        if field(prior.body, "status") != "ok": return prior.body
+    let stop = "let tx_list = [1, 2]\nlet _ = tx_list[99]\nfs.write_file(\"edit-effect\", fs.read_file(\"edit-effect\").unwrap() ++ \"B\").unwrap()"
+    request(shell, "tx-panic", candidate ++ stop, "{}", quiet)
+    let raised = expect(shell, "execute_reply", "tx-panic")
+    if field(raised.body, "status") != "error" or field(raised.body, "ename") != "RuntimePanic" or (fs.read_file("edit-effect") ?? "") != "correctedA": return raised.body
+    request(shell, "tx-committed", "assert(tx_version() == 42 and editor_pid == process.pid())\nassert(fs.read_file(\"edit-effect\").unwrap() == \"correctedA\")", "{}", quiet)
+    let final_reply = expect(shell, "execute_reply", "tx-committed")
+    if field(final_reply.body, "status") != "ok": return final_reply.body
     ""
 
 fn main:
@@ -111,12 +159,14 @@ fn main:
         ping(hb)
         send(input, "answer", "input_reply", "{\"value\":\"interactive\"}", prompt.header)
         answered = expect(shell, "execute_reply", "ask").body
-    let edit_error = edit_recovery(shell, hb, cases.len(), quiet)
+    let edit_error = edit_recovery(shell, control, hb, cases.len(), quiet)
     send(control, "close", "shutdown_request", "{\"restart\":false}")
     assert(field(expect(control, "shutdown_reply", "close").body, "status") == "ok")
     assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
     assert(edit_error.len() == 0, edit_error)
-    print("Verified 8 rejected edits, source locations, heartbeat, original PID, prior state and corrected values")
+    print("Verified 9 rejected edits, source locations, heartbeat, original PID, prior state and corrected values")
+    print("Verified identical dumpCell source across rejection and unchanged history after editor requests")
+    print("Verified replacement and append were rejected before publication and survived runtime panic exactly once")
     for (i, body) in replies.enumerate():
         let reply = JsonDocument.parse(body).unwrap()
         let detail = cases[i] ++ " returned " ++ body
