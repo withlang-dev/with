@@ -1717,18 +1717,28 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
     // OWN-006 / JIT-011: retire all definitions, clear locals and history,
     // reclaim unpinned JIT units in the same session_id, preserve project_root.
-    // A typed destructor may itself call a still-live function. Close
-    // owners in reverse construction order before retiring any code.
+    // A task can access the frame while its cancellation cleanup runs.
+    // Drain the task owners first, keeping all other storage and code live.
+    // External callback pins have already been checked by reset_blocker.
+    eng.state = SESSION_STATE_EXECUTING
     var pending = eng.slots.len()
     while pending > 0:
         pending -= 1
-        if eng.slots[pending].active: session_rt_release_slot(eng.slots[pending].slot_id)
-    // A task that escaped the destructor walk still owns executable code.
+        if eng.slots[pending].active and eng.slots[pending].is_task:
+            session_rt_release_slot(eng.slots[pending].slot_id)
+    // A task that escaped the drain still owns executable code.
     // Refuse further execution without releasing any of its dependencies.
     for f in &eng.functions:
         if session_rt_frame_active(f.dispatch_id, f.unit_id):
             eng.state = SESSION_STATE_POISONED
-            return (eng, f"cannot reset: unit {f.unit_id} still pinned after dropping slots for {f.name}")
+            return (eng, f"cannot reset: unit {f.unit_id} still pinned after draining tasks for {f.name}")
+    // Typed destructors can call live helpers. Keep dispatch until the
+    // remaining owners have all been released in reverse creation order.
+    pending = eng.slots.len()
+    while pending > 0:
+        pending -= 1
+        if eng.slots[pending].active and not eng.slots[pending].is_task:
+            session_rt_release_slot(eng.slots[pending].slot_id)
     // Locals can retain code even in a unit declaring no function.
     // Teardown has just dropped the last such owner.
     for pin in &eng.slot_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")

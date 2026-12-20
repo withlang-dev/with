@@ -1060,6 +1060,22 @@ fn orc_close_native_libraries(mut session: OrcSession, jd: i64) -> (OrcSession, 
             if error.len() == 0: error = "ORC: cannot unload " ++ session.native_libraries[i].path
             continue
         let _closed = session.native_libraries.remove(i)
+        // A successful dlclose balances our reference. DF_1_NODELETE or
+        // another owner can keep the mapping resident. Check without
+        // loading a missing image and balance the observation as well.
+        if target_spec_os() == "Linux" and jd == 0:
+            let open_addr = wl_search_symbol("dlopen")
+            if open_addr == 0:
+                if error.len() == 0: error = "ORC: cannot verify library release for " ++ _closed.path
+                continue
+            let open: extern "C" fn(*const u8, i32) -> i64 = unsafe *(&open_addr as *const u64 as *const extern "C" fn(*const u8, i32) -> i64)
+            let name = with_cstr_lend(_closed.path)
+            let resident = open(name, 6) // RTLD_NOW | RTLD_NOLOAD
+            with_cstr_release(name)
+            if resident != 0:
+                with_eprint("JIT-011: released the session reference but " ++ _closed.path ++ " remains loaded in this process")
+                if close(resident) != 0:
+                    if error.len() == 0: error = "ORC: cannot release loader probe for " ++ _closed.path
     (session, error)
 
 fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):

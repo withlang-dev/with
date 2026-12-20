@@ -165,6 +165,29 @@ fn sess_gate_session_headers(self_exe: &str, level: i32, library: &str, header: 
     assert(session_engine_dispose(eng).len() == 0)
     print(f"PASS JIT-006 (-O{level}): session header reuse, same-size nested change, rollback, reload and reset")
 
+// DF_1_NODELETE keeps the image resident even when dlclose succeeds.
+// Confirm continued residency independently by looking up its real export
+// without loading it again. The caller still has to balance its reference.
+fn sess_gate_retained_image(exe: &str, level: i32, object: &str, header: &str, contract_src: &str):
+    let path = object ++ ".retained.so"
+    let link = exe ++ "\0__ld\0-flavor\0gnu\0-shared\0-z\0nodelete\0" ++ object ++ "\0-o\0" ++ path
+    assert(runtime_exec_argv_capture(link, path ++ ".out", path ++ ".err", 60000) == 0, runtime_read_file(path ++ ".err"))
+    var (eng, issue) = session_engine_create(exe, "", level)
+    assert(issue.len() == 0, issue)
+    let source = f"use c_import(\"{header}\", link: \"{path}\")\n" ++ contract_src ++ "assert(add_pair(12) == 142)"
+    let (loaded, result) = session_engine_submit(eng, source, true)
+    eng = loaded
+    assert(result.ok and eng.orc.native_libraries.len() == 1, result.error_message)
+    let address = orc_runtime_address("c_lib_add", path)
+    assert(address != 0 and session_stdio_capture_begin(path ++ ".out", path ++ ".err") == 0)
+    let close_error = session_engine_dispose(eng)
+    let end = session_stdio_capture_end()
+    assert(end == 0 and close_error.len() == 0, close_error)
+    assert(orc_runtime_address("c_lib_add", path) == address)
+    let report = runtime_read_file(path ++ ".err")
+    assert(report.contains(path) and report.contains("remains loaded"), "missing retained library report: " ++ report)
+    print(f"PASS GATE-F-4 (-O{level}): reported a resident NODELETE image after releasing the session reference")
+
 fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &str, contract_src: &str, archive: &str) -> str:
     let mac = target_spec_os() == "Macos"
     let suffix = if mac: ".dylib" else: ".so"
@@ -699,6 +722,31 @@ fn sess_gate_terminal_cleanup(exe: &str, root: &str) -> bool:
                     print(f"PASS A4-07 {mode} (-O{opt}) rc={rc} trace='{observed}' child='{child}'")
     passed
 
+// JIT-011. The local is younger than the task, so an undifferentiated
+// reverse slot walk would destroy its live context before the task joins.
+fn sess_gate_drain_before_drop(exe: &str, opt: i32):
+    for reset in [true, false]:
+        var (eng, issue) = session_engine_create(exe, "", opt)
+        assert(issue.len() == 0, issue)
+        let idle = with_fiber_live_fibers()
+        g_orc_cell_trace = 0
+        // Await inside a second task to yield to the first. A direct
+        // value-ready await can complete on the root stack without a yield.
+        let code = "async fn tick() -> i32: 1\nasync fn work() -> i32:\n    defer: unsafe { __with_cell_trace(2) }\n    unsafe { __with_cell_trace(1) }\n    while true:\n        let _ = tick().await\n    1\ntype Owner { id: i64 }\nimpl Drop for Owner:\n    move fn drop(): unsafe { __with_cell_trace(id) }\nasync fn drive() -> i32:\n    let _ = tick().await\n    tick().await\nlet pending = work()\nlet first = drive().await\nlet owner = Owner { id: 3 }"
+        let (started, result) = session_engine_submit(eng, code, true)
+        eng = started
+        assert(result.ok and g_orc_cell_trace == 1 and with_fiber_live_fibers() > idle, result.error_message)
+        if reset:
+            let (empty, problem) = session_engine_reset(eng)
+            eng = empty
+            assert(problem.len() == 0, problem)
+            let report = session_engine_metrics(eng)
+            assert(report.pinned_units == 0 and report.live_units == 0 and report.retired_bytes == 0)
+        let closed = session_engine_dispose(eng)
+        assert(closed.len() == 0, closed)
+        assert(g_orc_cell_trace == 123 and with_fiber_live_fibers() == idle, f"teardown reset={reset} actions={g_orc_cell_trace}")
+    print(f"PASS JIT-011 (-O{opt}): reset and close joined a running task before a younger local dropped")
+
 // Deliver inside the innermost loop after all three defers are armed.
 // Each parent must propagate the same interruption once on its own stack.
 fn sess_gate_async_joins(mut eng: SessionEngine) -> (SessionEngine, str):
@@ -846,6 +894,7 @@ fn sess_gate_unknown_name(exe: &str, opt: i32):
     print(f"PASS SES-006 (-O{opt}): undefined name, user span and no candidate publication")
 
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
+    sess_gate_drain_before_drop(self_exe, opt_level)
     sess_gate_unknown_name(self_exe, opt_level)
     sess_gate_rebind(self_exe, opt_level)
     sess_gate_fault_spans(self_exe, opt_level)
@@ -912,6 +961,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, "GATE-A-2: header or archive creation failed")
     let contract_src = "contract arithmetic:\n    fn c_lib_add\n        rename add_pair\n        param b fixed 30\n"
+    if target_spec_os() == "Linux": sess_gate_retained_image(self_exe, opt_level, c_obj, header, contract_src)
     if eng.orc.provider == "jitlink":
         let issue = sess_gate_shared_import(self_exe, opt_level, c_obj, header, contract_src, archive)
         if issue.len() > 0:
