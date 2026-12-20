@@ -7338,6 +7338,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
     with_write("With REPL\n")
     print_repl_help()
     var pending_line = ""
+    var exit_status = 0
     while true:
         var line = ""
         if pending_line.len() > 0:
@@ -7350,14 +7351,14 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                 with_write("\n")
                 jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
-                return 0
+                return exit_status
         let trimmed = line.trim()
         if trimmed.len() == 0:
             continue
         if trimmed == ":quit" or trimmed == ":exit":
             jupyter_dbg_close(dbg)
             let _d = session_engine_dispose(eng)
-            return 0
+            return exit_status
         if trimmed == ":help":
             print_repl_help()
             continue
@@ -7368,6 +7369,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                 with_eprint(reset.1)
                 continue
             jupyter_dbg_reset(dbg)
+            exit_status = 0
             with_write("session reset\n")
             continue
         if trimmed.starts_with(":"):
@@ -7402,6 +7404,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             var site = sess_diagnostic("session", 1, 1)
             let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd, entry, site)
             if ok_c:
+                exit_status = 0
                 if pl_c.len() > 0:
                     with_write(pl_c)
                     if not pl_c.ends_with("\n"): with_write("\n")
@@ -7413,6 +7416,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         let (next_engine, res, timing) = jupyter_submit_source(eng, entry, true, true, cmd)
         eng = next_engine
         if res.ok:
+            exit_status = 0
             let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, program)
             if mp.len() == 0:
                 with_eprint("entry executed but could not save private source mirror")
@@ -7432,17 +7436,17 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         if not res.ok:
             if res.error_message.len() > 0:
                 with_eprint(res.error_message)
-            if res.error_kind == SESS_ERR_POISONED:
+            if res.error_kind == SESS_ERR_POISONED or eng.state != SESSION_STATE_READY:
                 jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
                 return 1
+            // Rejection before execution leaves a ready engine without an
+            // unwind. Let the next entry correct it, but report it at EOF.
             if not res.caught_unwind:
-                jupyter_dbg_close(dbg)
-                let _d = session_engine_dispose(eng)
-                return 1
+                exit_status = 1
     jupyter_dbg_close(dbg)
     let _d = session_engine_dispose(eng)
-    0
+    exit_status
 
 fn run_fmt_command(argc: i32) -> i32:
     let write_mode = cli_has_flag(argc, "-w")

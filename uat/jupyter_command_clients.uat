@@ -21,6 +21,28 @@ expect stdout contains: with> i64
 expect stdout contains: materialize:
 expect stdout contains: with> 42
 expect stdout contains: with> 41
+stdin:
+    var score = 42
+    let café = 12
+    print(score)
+    print(f"{score 123}")
+    print(score + 1)
+    print(“hello”)
+    print(f"東京 {score * 2}")
+    :quit
+run: with repl
+expect exit: 0
+expect stderr contains: unexpected character 'é'
+expect stderr contains: unexpected token after expression in interpolation
+expect stderr contains: unexpected character '“'
+expect stdout contains: with> 42
+expect stdout contains: with> 43
+expect stdout contains: with> 東京 84
+stdin:
+    print(🌍)
+run (fails): with repl
+expect exit: 1
+expect stderr contains: unexpected character '🌍'
 new directory
 write client.with:
     var total = 40
