@@ -5265,14 +5265,18 @@ fn run_test_directive_command(target: &str, directives: &TestDirectives, quiet: 
         if result.rc == 0:
             emit_test_stage_error("expected check failure", target, "check", "")
             return 1
+        if result.rc != 1:
+            emit_test_stage_error(test_check_failure_message(result.rc), target, "check", "")
+            emit_test_child_stderr(result.stderr)
+            return 1
         for expected_err in directives.expect_check_fail:
-            if not test_output_contains_expected(result.stderr, expected_err):
+            if not test_diagnostic_contains(result.stderr, expected_err):
                 emit_test_stage_error("missing expected check error: " ++ expected_err, target, "check", "")
                 emit_test_child_stderr(result.stderr)
                 return 1
         for i in 0..directives.expect_check_fail_not.len():
             let forbidden = directives.expect_check_fail_not[i]
-            if forbidden.len() > 0 and test_output_contains_expected(result.stderr, forbidden):
+            if forbidden.len() > 0 and test_diagnostic_contains(result.stderr, forbidden):
                 emit_test_stage_error("unexpected check error: " ++ forbidden, target, "check", "")
                 emit_test_child_stderr(result.stderr)
                 return 1

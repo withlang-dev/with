@@ -13,6 +13,13 @@ fn result(rc: i32, stdout: str, stderr: str) -> TestRunResult:
     TestRunResult { rc, stdout, stderr }
 
 fn observations:
+    let bad_span = "error: expected expression\n --> cell.with:1:7\n1 | //! expect-check-fail: cell.with:4:20\n  |       ^"
+    assert(not test_diagnostic_contains(bad_span, "cell.with:4:20"))
+    assert(test_diagnostic_contains(bad_span, "expected expression"))
+    assert(test_diagnostic_contains(bad_span ++ "\n --> cell.with:4:20", "cell.with:4:20"))
+    assert(not test_diagnostic_contains("12 |   //! expect-error: missing", "missing"))
+    assert(test_diagnostic_contains("2 | print(foo)", "print(foo)"))
+    assert(test_diagnostic_contains("error: 1 | //! expect-error: missing", "missing"))
     assert(test_program_argv0("out/with test/a.exe", "Windows") == "out\\with test\\a.exe")
     assert(test_program_argv0("out/a", "Linux") == "out/a")
     assert(test_program_argv0("out/a", "Macos") == "out/a")
