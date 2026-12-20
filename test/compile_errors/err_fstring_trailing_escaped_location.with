@@ -1,0 +1,4 @@
+//! expect-check-fail: err_fstring_trailing_escaped_location.with:4:26
+fn main:
+    let n = 7
+    print(f"{\"x\".len() n}")

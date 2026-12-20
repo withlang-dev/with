@@ -203,16 +203,7 @@ type EnumVariantList {
 
 type InterpolatedExprParseAttempt {
     node: NodeId,
-    consumed_all: i32,
-    had_errors: i32,
-    // The sub-parser holds the enclosing parser's pools as further holders
-    // (#2449), so nothing travels back but the diagnostics: in shared mode
-    // the caller must put them back into self.diags. Leaving them in
-    // the sub-parser double-freed the list on module-parse-error paths — the
-    // compiler died with an invalid free BEFORE printing the diagnostic
-    // (seam-sites' move-through-ref row for this fn was this exact bug).
-    diags: DiagnosticList,
-    used_shared_diags: i32,
+    complete: bool,
     // §9.3.1: an `it` in the hole belongs to the enclosing argument; the
     // caller takes these back when it keeps the node.
     saw_implicit_it: i32,
@@ -709,6 +700,11 @@ impl Parser:
 
     mut fn emit_error(msg: &str):
         let span = Span { file: file_id, start: current_start(), end: current_end() }
+        // A pasted scalar can interrupt a name before the parser looks
+        // for its initializer. Name the actual token in the primary error.
+        if peek() == TokenKind.TK_INVALID and span.start < span.end and source[span.start] >= 0x80:
+            diags.emit(Diagnostic.err(f"unexpected character '{current_text()}' ({msg})", span))
+            return
         diags.emit(Diagnostic.err(msg, span))
 
     mut fn emit_error_span(msg: &str, start: i32, end: i32):
@@ -6351,10 +6347,8 @@ impl Parser:
                     // Parse the full hole first. Only fall back to `{expr:spec}`
                     // splitting when the full text is not a complete expression.
                     let hole_source_start = start + 2 + expr_start_pos
-                    let full_attempt = parse_interpolated_expr_attempt(hole_text, 0, hole_source_start)
-                    // use_shared_diags=0: attempt.diags is the throwaway local list;
-                    // self.diags was never moved, so nothing to restore.
-                    if full_attempt.consumed_all != 0 and full_attempt.had_errors == 0:
+                    let full_attempt = parse_interpolated_expr_attempt(hole_text, false, hole_source_start)
+                    if full_attempt.complete:
                         expr_node = full_attempt.node
                         take_interpolated_it(full_attempt.saw_implicit_it, full_attempt.implicit_it_depth)
                     else:
@@ -6623,9 +6617,7 @@ impl Parser:
         implicit_it_depth = depth
 
     mut fn parse_interpolated_expr(expr_text: &str, base_start: i32) -> NodeId:
-        var attempt = parse_interpolated_expr_attempt(expr_text, 1, base_start)
-        // Shared mode moved self.diags into the sub-parser; put it back.
-        diags = move attempt.diags
+        let attempt = parse_interpolated_expr_attempt(expr_text, true, base_start)
         take_interpolated_it(attempt.saw_implicit_it, attempt.implicit_it_depth)
         attempt.node
 
@@ -6641,20 +6633,22 @@ type InterpNormalized:
     text: str
     src: List[i32]
 
-// A reparsed hole's nodes, from offsets in the normalized text to the file:
-// `src` maps each normalized byte to its hole offset (#2270), and the hole
-// starts at `base`. An end is exclusive, so it maps through its last byte.
-fn offset_interpolated_expr_spans(pool: &AstPool, first_node: i32, base: i32, src: &List[i32]):
-    // Past the text (an end at its length): one byte after its last byte.
-    let past = if src.len() > 0: src[src.len() - 1] + 1 else: 0
-    var ni = first_node
-    while ni < pool.node_count():
-        let node = ni as NodeId
-        let s = pool.get_start(node)
-        let e = pool.get_end(node)
-        pool.set_start(node, base + (if s < src.len(): src[s] else: past))
-        pool.set_end(node, base + (if e > 0 and e <= src.len(): src[e - 1] + 1 else if e == 0: 0 else: past))
-        ni = ni + 1
+// Nodes and diagnostics share the same map through stripped escapes
+// (#2270). End offsets are exclusive. An empty range at EOF points to
+// the closing brace or the start of the format specifier.
+impl InterpNormalized:
+    fn original_span(base: i32, span: Span):
+        let past = if src.len() > 0: src[src.len() - 1] + 1 else: 0
+        let start = if span.start < src.len(): src[span.start] else: past
+        let end = if span.end == span.start: start else if span.end > 0 and span.end <= src.len(): src[span.end - 1] + 1 else: past
+        Span { file: span.file, start: base + start, end: base + end }
+
+    fn offset_nodes(pool: &AstPool, first_node: i32, base: i32):
+        for ni in first_node..pool.node_count():
+            let node = ni as NodeId
+            let span = original_span(base, Span { file: pool.file(node), start: pool.get_start(node), end: pool.get_end(node) })
+            pool.set_start(node, span.start)
+            pool.set_end(node, span.end)
 
 impl Parser:
     mut fn take_pool() -> AstPool:
@@ -6662,7 +6656,7 @@ impl Parser:
         pool = AstPool.new()
         out
 
-    mut fn parse_interpolated_expr_attempt(expr_text: &str, use_shared_diags: i32, base_start: i32) -> InterpolatedExprParseAttempt:
+    mut fn parse_interpolated_expr_attempt(expr_text: &str, report: bool, base_start: i32) -> InterpolatedExprParseAttempt:
         // Re-lex and parse the expression text.
         let normalized = interp_normalize_expr_text(expr_text)
         let source_text = normalized.text
@@ -6674,26 +6668,32 @@ impl Parser:
         // and every such function's DWARF to the root's main.with.
         let lexer = Lexer.init(source_text, file_id)
         let sub_tokens = lexer.tokenize()
-        let parse_diags = if use_shared_diags != 0: move self.diags else: DiagnosticList.init()
+        // Keep diagnostics local until mapped. Two different holes can
+        // fail at the same relative offset and must not deduplicate there.
         let first_node = pool.node_count()
-        var sub_parser = Parser.init_with_pool(sub_tokens, source_text, file_id, intern, parse_diags, move self.pool)
+        var sub_parser = Parser.init_with_pool(sub_tokens, source_text, file_id, intern, DiagnosticList.init(), move self.pool)
         sub_parser.implicit_it_depth = implicit_it_depth
         let result = sub_parser.parse_expr()
         sub_parser.skip_newlines()
-        offset_interpolated_expr_spans(sub_parser.pool, first_node, base_start, normalized.src)
-        let consumed_all = (sub_parser.peek() == TokenKind.TK_EOF) as i32
-        let had_errors: i32 = if use_shared_diags != 0: 0 else if sub_parser.diags.has_errors(): 1 else: 0
-        let sub_diags = move sub_parser.diags
+        normalized.offset_nodes(sub_parser.pool, first_node, base_start)
+        let at_end = sub_parser.peek() == TokenKind.TK_EOF
+        let complete = at_end and not sub_parser.diags.has_errors()
+        if report:
+            if not at_end and not sub_parser.diags.has_errors():
+                sub_parser.emit_error("unexpected token after expression in interpolation")
+            while sub_parser.diags.items.len() > 0:
+                var diag = sub_parser.diags.items.remove(0)
+                diag.primary = normalized.original_span(base_start, diag.primary)
+                for (i, label) in diag.labels.enumerate():
+                    diag.labels[i].span = normalized.original_span(base_start, label.span)
+                diags.emit(diag)
         let sub_saw_it = sub_parser.saw_implicit_it
         let sub_it_depth = sub_parser.implicit_it_depth
         let sub_pool = sub_parser.take_pool()
         pool = sub_pool
         InterpolatedExprParseAttempt {
             node: result,
-            consumed_all,
-            had_errors,
-            diags: sub_diags,
-            used_shared_diags: use_shared_diags,
+            complete,
             saw_implicit_it: sub_saw_it,
             implicit_it_depth: sub_it_depth,
         }

@@ -4,6 +4,20 @@ use Lexer
 use Token
 
 fn main:
+    // The parser and diagnostics slice token text even for invalid tokens.
+    for scalar in ["é", "π", "́", "東", "😀", "×", "“", "…", " ", "​", "﻿"]:
+        for prefix in ["", "a", "123", ")", ".", "🍎"]:
+            for suffix in ["", "a", "(", "\n", "🌍"]:
+                let source = prefix ++ scalar ++ suffix
+                var lexer = Lexer.init(source, 0)
+                let tokens = lexer.tokenize()
+                let index = if prefix.len() == 0: 0 else: 1
+                assert(tokens.get_tag(index) == TokenKind.TK_INVALID)
+                assert(tokens.get_start(index) == prefix.len())
+                assert(tokens.get_end(index) == prefix.len() + scalar.len())
+                assert(source.slice(tokens.get_start(index), tokens.get_end(index)) == scalar)
+                assert(tokens.get_tag(tokens.len() - 1) == TokenKind.TK_EOF)
+
     var lexer1 = Lexer.init("$", 0)
     let t1 = lexer1.tokenize()
     assert(t1.get_tag(0) == TokenKind.TK_INVALID)

@@ -1,0 +1,5 @@
+//! expect-check-fail: expected expression
+//! expect-check-fail: err_fstring_incomplete_location.with:5:20
+fn main:
+    let caf = 7
+    print(f"{caf + }")

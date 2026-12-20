@@ -519,8 +519,11 @@ impl Lexer:
                 return TokenKind.TK_LABEL
             return TokenKind.TK_INVALID
 
-        // Unknown character
+        // Even an invalid token is a source span. Consume the whole
+        // unrecognized scalar so recovery can slice either boundary.
         pos = pos + 1
+        while pos < slen and (src[pos] & 0xC0) == 0x80:
+            pos += 1
         TokenKind.TK_INVALID
 
 
