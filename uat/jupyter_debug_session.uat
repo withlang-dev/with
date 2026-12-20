@@ -17,3 +17,15 @@ write session.with from jupyter_debug_cells.with
 run: with run
 expect exit: 0
 expect stdout contains: Verified a live source breakpoint, interrupted input and an independently owned task
+write src/main.with from jupyter_editor_trace.with
+run: with run
+expect exit: 0
+expect stdout contains: Verified failed startup and retry on all five occupied ports
+expect stdout contains: Resumed the second call with writes 48 -> 488
+expect stdout contains: Rejected ambiguity and selected three distinct children without new writes
+expect stdout contains: Verified history and sentinel after each editor service
+expect stdout contains: Verified all 14 cursor offsets including both ends
+expect stdout contains: Verified type and malformed type are both read-only
+expect stdout contains: Verified rejection of the second hole before calls, output or publication
+expect stdout contains: Verified 56 Unicode prefixes and survived all three unfinished escapes
+expect stdout contains: Verified child shutdown

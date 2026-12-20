@@ -79,6 +79,14 @@ nonzero exit for uncorrected input. The notebook cases distinguish a real
 cell separator from an inline comment or a line in a multiline literal.
 Leading blank lines count toward the reported error location.
 
+`jupyter_debug_session` uses an independent client to resume inside the
+second of two calls. It checks the file contents `48` before the fork,
+`488` after resuming and `4888` after a second fork from the same event.
+Each new branch must name the selected parent. Choosing among the three
+children must produce no new write. A separate sequence in the same
+kernel checks cursor ranges and every complete Unicode prefix of an edit,
+including a buffer ending immediately after an escape introducer.
+
 `jupyter_execute_requests` sends malformed input to completeness,
 completion, inspection and execution in one live kernel. Editor requests
 must preserve the history. The debugger must return the same source
