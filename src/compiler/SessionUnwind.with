@@ -1353,11 +1353,14 @@ fn session_check_task_limit():
         session_budget_denied(SESSION_TASK_LIMIT, current, 1, limit)
         session_orc_panic_ref_cb("session task limit", "", 0)
 
-fn session_adjust_allocation(delta: i64, original: i64, infrastructure: i64) -> i64:
+fn session_adjust_allocation(delta: i64, original: i64, origin: i64) -> i64:
+    // rt_alloc_failure_fd runs under the allocator lock, possibly on
+    // a reader thread. Take ownership before teardown can close the fd.
+    if origin == -1: return g_session_saved_stderr.swap(0)
     if original == 0 and (g_session_current_meter == 0 or rt_thread_id() != g_session_meter_thread): return 0
     let owner = if original == 0: g_session_current_meter else: (original + 2) / 3
     let account = if original != 0: original - (owner - 1) * 3 else if not g_session_meter_execution: SESSION_ALLOC_COMPILER
-        else if infrastructure != 0: SESSION_ALLOC_RUNTIME else: SESSION_ALLOC_HEAP
+        else if origin != 0: SESSION_ALLOC_RUNTIME else: SESSION_ALLOC_HEAP
     let tag = (owner - 1) * 3 + account
     if account == SESSION_ALLOC_COMPILER:
         if delta > 0 and owner == g_session_current_meter and delta > g_session_compiler_limit[owner] - g_session_compiler_size[owner]:
@@ -1975,6 +1978,9 @@ fn session_rt_result(kind: i32, value: &str):
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
 var g_su_cap_saved_err: i64 = -1
+// POSIX descriptor plus one. Zero means no capture, or ownership has
+// passed to the terminal allocator diagnostic.
+var g_session_saved_stderr: Atomic[i64]
 
 // A standalone Linux kernel owns the two descriptors from startup to
 // shutdown. The reader keeps both pipes flowing even during compilation,
@@ -2097,8 +2103,9 @@ fn session_pipes_start(mut pipes: SessionPipes) -> bool:
     if g_su_cap_active != 0 or g_session_pipes != 0 or not session_flush_pipes(): return false
     // F_DUPFD_CLOEXEC keeps the original terminal out of spawned tools.
     g_su_cap_saved_out = with_libc_fcntl(1, 1030, 3) as i64
-    g_su_cap_saved_err = with_libc_fcntl(2, 1030, 3) as i64
-    if g_su_cap_saved_out >= 0 and g_su_cap_saved_err >= 0:
+    let saved = with_libc_fcntl(2, 1030, 3)
+    g_session_saved_stderr.store(saved as i64 + 1)
+    if g_su_cap_saved_out >= 0 and saved >= 0:
         pipes.out_fd = session_install_pipe(1)
         pipes.err_fd = session_install_pipe(2)
         if pipes.out_fd >= 0 and pipes.err_fd >= 0:
@@ -2300,12 +2307,12 @@ fn session_stdio_capture_begin(out_path: &str, err_path: &str, user: bool = fals
             let _c3 = f_close(sout)
             let _c4 = f_close(serr)
             return -1
+        g_session_saved_stderr.store(serr as i64 + 1)
         let _d1 = f_dup2(fd_out, 1)
         let _d2 = f_dup2(fd_err, 2)
         let _c1 = f_close(fd_out)
         let _c2 = f_close(fd_err)
         g_su_cap_saved_out = sout as i64
-        g_su_cap_saved_err = serr as i64
         g_su_cap_active = 1
     0
 
@@ -2336,11 +2343,12 @@ fn session_stdio_capture_end() -> i32:
             if g_su_cap_saved_out >= 0:
                 let _d1 = f_dup2(g_su_cap_saved_out as i32, 1)
                 let _c1 = f_close(g_su_cap_saved_out as i32)
-            if g_su_cap_saved_err >= 0:
-                let _d2 = f_dup2(g_su_cap_saved_err as i32, 2)
-                let _c2 = f_close(g_su_cap_saved_err as i32)
+            let saved = g_session_saved_stderr.load()
+            if saved > 0:
+                let fd = (saved - 1) as i32
+                let _d2 = f_dup2(fd, 2)
+                if g_session_saved_stderr.swap(0) != 0: let _c2 = f_close(fd)
     g_su_cap_saved_out = -1
-    g_su_cap_saved_err = -1
     g_su_cap_active = 0
     0
 

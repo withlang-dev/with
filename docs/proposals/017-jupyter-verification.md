@@ -78,6 +78,29 @@ the final owner dropping (9).
   repeated action, a second native raise or a subsequent owner drop
   fails the case even if the process exits with that status.
 
+## Checking memory diagnostics on Linux
+
+The D2 test evicts a 65,542-byte cell from public history with one stop
+still retained. It reads the original source file and measures compiler
+bytes before registration, while pinned, and after the last stop expires.
+The audit requires both the charge and the refund at each optimization
+level. The source file must also disappear.
+
+The D1 tests continue a session after a managed allocation limit.
+The process allocator cannot recover from a refused mapping. It writes
+its terminal diagnostic directly to the launcher's saved stderr. A
+process limit exits with 125. An OS allocation failure exits with 99.
+Run `jupyter_allocator_failure` with the stage 2 compiler so that the
+process itself uses the runtime built from this tree.
+
+To test the OS refusal without exhausting the host, trace a standalone
+`notebook` run with `strace -qq -e trace=mmap`. Use a cell that prints
+the length of `"g".repeat(33700913)`. Identify the first 33,700,944-byte
+mapping in that process and repeat with
+`-e inject=mmap:error=ENOMEM:when=N` at that call. Verify the injected
+mapping size in the second trace, the requested bytes on the launcher's
+stderr and exit 99. The mapping ordinal depends on the build.
+
 ## Running Chromium on Linux under the battery
 
 The build limits its address space to 64 GiB by default. Chromium on

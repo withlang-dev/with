@@ -1,0 +1,13 @@
+# The runtime's terminal allocation failure bypasses per-cell capture.
+scenario: a fatal notebook allocation reports the process limit to the launcher
+platforms: linux-x86_64
+
+new directory
+write large.with:
+    let large = "g".repeat(134217728)
+    print(large.len())
+env WITH_MEMORY_LIMIT_BYTES=134217728
+run (fails): with notebook large.with
+expect exit: 125
+expect stderr contains: with: memory limit exceeded: committed=
+expect stderr contains: requested=134217760 limit=134217728 bytes
