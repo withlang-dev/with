@@ -1,8 +1,8 @@
-# Jupyter implementation verification for PR #4026
+# Jupyter implementation verification for proposal 017
 
 ## Acceptance scope
 
-On 2026-12-18 Eric limited implementation and validation for this PR to
+On 2026-12-18 Eric limited implementation and validation for proposal 017 to
 the current Linux x86-64 host. The merge decision uses the complete
 Linux evidence, including the pinned-seed battery. Integration and
 validation on other hosts are separate work. This scope applies to the
@@ -33,8 +33,10 @@ native-capability cases. The independent evaluator comparison runs
 `test --agreement test/behavior` and has its own exclusion inventory.
 
 The browser test uses Chromium and WebDriver with an installed kernel.
-Check the Lab kernel ID, the PID printed by both cells and the second
-result. The independent libzmq tests fetch their dependency with
+The first two cells must use the same Linux process. Restart through Lab,
+check the loss warning and the retained outputs, and verify that the old
+process exited. A new PID must appear on explicit execution. The new
+session must have lost the old bindings. The independent libzmq tests fetch their dependency with
 `with get`. The GUI test uses raylib's software memory backend and
 compares the Linux task ID with the kernel PID while its window is open.
 
@@ -43,6 +45,30 @@ The pinned-seed gate records each Jupyter action separately under
 in addition to the final resource bounds. The battery also runs UAT and
 the remaining compiler checks. Use `tools/verdict.with` and the battery
 status file to determine the outcome.
+
+## Checking cleanup evidence
+
+The native A4 lane includes 20 subprocess cases, ten at each optimization
+level. The conformance audit checks every receipt. Run
+`with run tools/jupyter_conformance.with --self-test` to exercise the
+rejections for missing, repeated and inconsistent observations.
+
+Each `trace` or `child` record has six fields. They give the action
+sequence, native raise count, native exception depth, logical unwind flag,
+fiber cancelled-return flag and logical failure ID. The action digits
+identify the child starting (1), the child finishing cleanup while its
+borrow is live (2), the parent cleanup (3), an interrupt request (4) and
+the final owner dropping (9).
+
+* A4-06 drives two nested scopes. Panic and interrupt have separate
+  cases. The two child cleanups precede the parent cleanup and the
+  owner's destructor. Native exception depth is zero during the joins.
+  Propagation through resumed cleanup and the awaiting caller keeps one
+  logical failure ID. The next cell returns 42.
+* A4-07 tests both a destructor and a defer under panic, interruption,
+  cancellation and resumed cleanup. The expected exit is 134. A
+  repeated action, a second native raise or a subsequent owner drop
+  fails the case even if the process exits with that status.
 
 ## Running Chromium on Linux under the battery
 

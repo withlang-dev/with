@@ -28,6 +28,17 @@ A refusal from `session_engine_dispose` can indicate a retained native
 callback. Freeing the context or unmapping its trampoline then would
 leave the native caller with a dangling address.
 
+The executor joins tasks before releasing ordinary frame owners. On
+Linux a successful `dlclose` releases the session's reference. A loader
+policy such as `NODELETE` can retain the image. The session reports
+continued residency by path after checking with `RTLD_NOLOAD`.
+
+Suspended tasks keep their own call sites, locals and continuation
+operands. The task's pin identifies its code version even when the first
+poll occurs after replacement. The runtime records the origin before
+cleanup can change the active stack. The session copies that origin into
+the diagnostic before discarding a retired catalog entry.
+
 | Producer and consumer | Positive and adversarial fixtures |
 | --- | --- |
 | SessionEngine passes a catalog and typed slots to the inspector and debugger | SessionEngineGate uses a saved binding, moves it, checks the original move site, rebinds it and counts its destructors. |
@@ -57,6 +68,14 @@ from the largest exactly representable JSON safe integer. A timed
 program uses its compiler submission ID. Stored history charges the
 original source, result or error summary, result class and request
 metadata to its byte limit. History replies keep the Jupyter row format.
+
+The implicit result renderer borrows the value. Reading an existing
+place preserves its owner. A temporary is dropped after rendering.
+When a record's display method would cause an external effect, the
+compiler can render its labeled public fields if each formatter passes
+the effect check. An unavailable or unsafe presentation reports the
+original type and expression. The signed client checks owner lifetime,
+explicit output, hidden file effects and nested record and table fields.
 
 On Linux the standalone process drains stdout and stderr throughout
 the kernel lifetime. The kernel keeps partial UTF-8 bytes across display
