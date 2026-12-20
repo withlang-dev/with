@@ -1621,13 +1621,13 @@ fn session_select_debug_stack():
         g_sess_dbg_depth = 0
         g_sess_dbg_collecting = false
         g_sess_dbg_task = task
-        for i in 0..(*ctx).parked_debug.len():
-            if (*ctx).parked_debug[i].task != task: continue
+        for (i, parked) in (*ctx).parked_debug.enumerate():
+            if parked.task != task: continue
             var resumed = (*ctx).parked_debug.remove(i)
             while resumed.sites.len() > 0: g_sess_dbg_sites.push(resumed.sites.pop().unwrap())
             while resumed.locals.len() > 0: g_sess_dbg_locals.push(resumed.locals.pop().unwrap())
             while resumed.results.len() > 0: g_sess_dbg_results.push(resumed.results.pop().unwrap())
-            g_sess_dbg_depth = g_sess_dbg_sites.len() as i32
+            g_sess_dbg_depth = g_sess_dbg_sites.len32()
             g_sess_dbg_collecting = resumed.collecting
             break
 

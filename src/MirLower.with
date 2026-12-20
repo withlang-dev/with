@@ -1947,8 +1947,7 @@ impl MirBuilder:
     // Disarm each consumed handle on this edge only. The normal path
     // and every other failure edge still own their cleanup records.
     mut fn emit_unwind_cleanup():
-        let joined: List[isize] = []
-        let kinds: List[i32] = []
+        let joined = []
         var i = drop_local_ids.len()
         while i > 0:
             i -= 1
@@ -1956,15 +1955,14 @@ impl MirBuilder:
             if kind != DropKind.DK_ASYNC_SCOPE and kind != DropKind.DK_TASK_EPHEMERAL: continue
             let local = drop_local_ids[i]
             if local_value_moved(local): continue
-            joined.push(i)
-            kinds.push(kind)
+            joined.push((i, kind))
             drop_kinds[i] = DropKind.DK_STORAGE
             emit_join_handle(local, kind)
         emit_defers_for_return()
         emit_drops_for_return()
         while joined.len() > 0:
-            let index = joined.pop().unwrap()
-            drop_kinds[index] = kinds.pop().unwrap()
+            let (index, kind) = joined.pop().unwrap()
+            drop_kinds[index] = kind
 
     mut fn emit_drops_for_return():
         // A return crosses all statement frames. Merge their temporaries into
