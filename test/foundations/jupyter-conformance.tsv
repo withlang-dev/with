@@ -61,6 +61,7 @@ protocol	ZMQ-002 ZMQ-003 GATE-C-1	ZMQ-002/003
 protocol	JUP-002 JUP-003 JUP-004 JUP-005 JUP-016 OPS-006 GATE-C-2	HMAC/JUP-002/Exact
 protocol	JUP-016 RUN-008 GATE-C-7	GATE-C-7
 protocol	JUP-002 JUP-005 JUP-013 JUP-014 GATE-C-2	GATE-C-2
+protocol	JUP-002 JUP-005 ZMQ-002 GATE-C-2	GATE-C-2 concurrent
 protocol	ENG-005 JUP-001 JUP-007 JUP-010 JUP-014 ZMQ-001 GATE-A-3 GATE-C-3	GATE-C-3
 protocol	JUP-008 SEM-003 GATE-C-4	JUP-008 successful expressions execute once and failed requests execute none
 protocol	JUP-008 JUP-013 GATE-C-4	JUP-013
@@ -88,6 +89,7 @@ display	DSP-005	DSP-005
 display	DEC-11 DSP-001 DSP-002 DSP-004 GATE-D-2	DSP-001/002/004
 display	DSP-003 GATE-D-6	DSP-003: bounded Unicode and HTML, scalar widths and complete saved text
 display	DSP-003 GATE-D-6	DSP-003: tuple, aligned record fields, active tag and 32-element preview limit
+display	DSP-003 GATE-D-6	DSP-003: depth-four scalar, deeper field hidden and inaccessible raw pointers opaque
 display	DSP-001 DSP-004 SEM-003 GATE-D-2 GATE-D-7	GATE-D-2 & GATE-D-7
 debug	SEM-004 DBG-003 TT-030 GATE-D-3	TT-015
 debug	JIT-010 DBG-006 GATE-D-4	native locations

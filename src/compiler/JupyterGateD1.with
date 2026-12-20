@@ -381,6 +381,18 @@ fn jup_gate_frame_text(self_exe: &str):
     assert(row.contains("(truncated)") and row.split("7, ").len() == 33, row)
     assert(eng.revision == before)
     print("PASS DSP-003: tuple, aligned record fields, active tag and 32-element preview limit")
+    let tree = "let nested = (1, (2, (3, (4567, (9876, 5)))))"
+    let (deeper, added_tree) = session_engine_submit(eng, tree, true)
+    eng = deeper
+    assert(added_tree.ok, added_tree.error_message)
+    let preview = jupyter_inspect(eng, "nested", 3, 0).1
+    assert(preview.contains("4567") and preview.contains("(truncated)") and not preview.contains("9876"), preview)
+    // An address that cannot be read ensures the formatter cannot succeed
+    // by inspecting the pointee. Neither address may appear in the result.
+    for ty in ["*const i64", "*mut u8"]:
+        assert(jup_scalar_preview(ty, 1, 8) == f"<opaque pointer {ty}>")
+        assert(jup_scalar_preview(ty, 0, 8) == f"<opaque pointer {ty}>")
+    print("PASS DSP-003: depth-four scalar, deeper field hidden and inaccessible raw pointers opaque")
     let closed = session_engine_dispose(eng)
     assert(closed.len() == 0, closed)
     print("PASS OWN-001: imported source positions stay outside the Unicode cell frame")

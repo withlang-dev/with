@@ -652,6 +652,18 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
 
     print("PASS GATE-C-2: malformed greeting, duplicate identity, signature, JSON and Stdin route refused")
+
+    // Keep a second client's invalid envelope genuinely pending across
+    // the complete kernel_info exchange. Finish it only after idle.
+    var (partial, partial_issue) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("partial"), tight_limits, 1000)
+    jupyter_kernel_accept_channel(k, "shell")
+    assert(partial_issue.len() == 0 and partial.finish_handshake(1000).len() == 0)
+    let partial_frames = jup_gate_make_req("partial", "invalid", "execute_request", "{\"code\":\"panic()\"}", "{}", "other-test-key")
+    let last_frame = partial_frames.len() - 1
+    for n in 0..last_frame:
+        assert(jzmtp_send_all(partial.fd, jzmtp_encode_frame(partial_frames[n], true, false)))
+    jup_gate_step_kernel(k, 3)
+    assert(k.shell.peers.len() == 3 and k.shell.peers[2].pending.len() == last_frame)
     // GATE-A-3: kernel_info_request on Shell -> Protocol 5.5 reply
     let requested_at = with_time_now()
     let ki_req = jup_gate_make_req("sA", "m_ki", "kernel_info_request", "{}", "{}", key)
@@ -687,6 +699,14 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         assert(verified and notification.header.msg_type == "status", reason)
         assert(jup_obj_get_str(notification.parent_header, "msg_id").1 == "m_ki")
         assert(jup_obj_get_str(notification.content, "execution_state").1 == state)
+
+    assert(k.shell.peers[2].pending.len() == last_frame and k.engine.execution_count == 0)
+    assert(jzmtp_send_all(partial.fd, jzmtp_encode_frame(partial_frames[last_frame], false, false)))
+    jup_gate_step_kernel(k, 3)
+    assert(partial.recv_multipart(1000).2 == "eof")
+    partial.close()
+    assert(k.rejected_invalid_count == 3 and k.shell.peers.len() == 2 and k.engine.execution_count == 0)
+    print("PASS GATE-C-2 concurrent: signed kernel info completed while an invalid envelope was pending")
 
     // GATE-A-3 & GATE-C-3: execute_request -> busy -> execute_input -> execute_reply -> idle
     let ex1_req = jup_gate_make_req("sA", "m_ex1", "execute_request", "{\"code\":\"var k_val: i64 = 40\",\"silent\":false,\"store_history\":true,\"allow_stdin\":true,\"stop_on_error\":true}", "{}", key)
