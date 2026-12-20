@@ -10,8 +10,11 @@ pub fn decisions(proposal: &str) -> str:
     var rows = ""
     for line in proposal.split("\n"):
         if line.starts_with("| DEC-"): rows ++= line.trim() ++ "\n"
+    evidence_digest(rows)
+
+pub fn evidence_digest(text: &str) -> str:
     var digest: [32]u8 = [0 as u8; 32]
-    sha256_hash_str(rows, &raw mut digest[0] as *mut u8)
+    sha256_hash_str(text, &raw mut digest[0] as *mut u8)
     sha256_hex(&digest[0] as *const u8)
 
 pub fn headings(proposal: &str) -> List[str]:

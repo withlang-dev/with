@@ -31,9 +31,17 @@ The full native comparison runs `test --orc-agreement test/behavior`.
 Compare the runnable selector count with the fresh ORC count, including
 native-capability cases. The independent evaluator comparison runs
 `test --agreement test/behavior` and has its own exclusion inventory.
+Both successful comparisons print a digest covering the applicable paths,
+selector names, platform predicates and native capability assignments.
+The audit checks that the digests match. Each test pool checks the
+ordered case verdicts before recording a fresh file pass.
 
 The browser test uses Chromium and WebDriver with an installed kernel.
-The first two cells must use the same Linux process. Restart through Lab,
+The first two cells must use the same Linux process. The next two try
+to mutate the score before a malformed interpolation and a pasted smart
+quote. Both must fail on line 2. The correction must display the original
+PID and `東京 84`, proving both failed submissions left the score at 42.
+Restart through Lab,
 check the loss warning and the retained outputs, and verify that the old
 process exited. A new PID must appear on explicit execution. The new
 session must have lost the old bindings. The independent libzmq tests fetch their dependency with
@@ -53,6 +61,31 @@ The pinned-seed gate records each Jupyter action separately under
 in addition to the final resource bounds. The battery also runs UAT and
 the remaining compiler checks. Use `tools/verdict.with` and the battery
 status file to determine the outcome.
+
+## Checking edit recovery and the audit
+
+`jupyter_edit_matrix` runs 40 inputs in separate notebook processes and
+compares exit status, complete stdout and the expected diagnostic. It
+includes two-, three- and four-byte characters inside and outside string
+literals, names with a valid prefix, multiple cells and incomplete holes.
+A compilation failure must preserve earlier cells' output while preventing
+effects from earlier statements of the rejected cell.
+
+`jupyter_execute_requests` sends malformed input to completeness,
+completion, inspection and execution in one live kernel. Each rejection
+must give the original position. A heartbeat and a corrected cell check
+that the original process and bindings survive. A file and a counter
+detect execution of a prefix inside an invalid interpolation. The checks
+also cover commands and independent expression results.
+
+Run `with run tools/jupyter_conformance.with out` after the battery.
+Read each tab-separated result as evidence for the named observation.
+The requirement IDs describe where that observation applies. A single
+row cannot establish every clause of a requirement. The gate writes a
+`.exit` file after each child finishes, containing the report name, exit
+code and report digest. A missing or inconsistent receipt, contradictory
+result, incomplete UAT run or missing observation fails the audit.
+Preserve these records with the corresponding reports.
 
 ## Checking cleanup evidence
 

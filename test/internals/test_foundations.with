@@ -78,6 +78,15 @@ fn suite(dir: &str, mode: &str, expected: i32, needle: &str):
     let report = read_file(dir ++ "/suite.err").unwrap()
     assert(run.code == expected, report)
     if needle.len() > 0: assert(report.contains(needle), report)
+    if mode == "--agreement" or mode == "--orc-agreement":
+        assert(report.contains("agreement selectors sha256=") == (expected == 0), report)
+
+fn selector_receipt(dir: &str) -> str:
+    let prefix = "agreement selectors sha256="
+    let lines = read_file(dir ++ "/suite.err").unwrap().split("\n")
+    let records = [line for line in lines if line.starts_with(prefix)]
+    assert(records.len() == 1 and records[0].len() == prefix.len() + 64)
+    records[0] ++ ""
 
 fn inventory_and_reuse(dir: &str):
     let fixtures = dir ++ "/test/behavior"
@@ -105,9 +114,13 @@ fn inventory_and_reuse(dir: &str):
     lane.args = ["--object-pairs"]
     assert(key != build_cache_test_verdict_key(dir, lane, "compiler-a", "quiet", file))
     suite(dir, "--agreement", 0, "1 restricted")
+    let original = selector_receipt(dir)
     suite(dir, "--agreement", 0, "3 reused")
+    assert(selector_receipt(dir) == original)
     suite(dir, "--orc-agreement", 0, "native/ORC: 3 eligible, 3 fresh, 0 reused, 0 failed cases")
+    assert(selector_receipt(dir) == original)
     suite(dir, "--orc-agreement", 0, "native/ORC: 3 eligible, 0 fresh, 3 reused, 0 failed cases")
+    assert(selector_receipt(dir) == original)
     write_file(imported, "pub fn answer: 43\n").unwrap()
     suite(dir, "--agreement", 0, "3 fresh")
     write_file(fixtures ++ "/second.with", "fn test_a: print(1)\nfn test_b: panic(\"second failed\")\n").unwrap()
@@ -123,6 +136,10 @@ fn inventory_and_reuse(dir: &str):
     write_file(fixtures ++ "/native_only.with", "use std.process\nfn main: print(env(\"HOME\"))\n").unwrap()
     write_file(baseline, rows ++ "test/behavior/native_only.with\t*\texcluded: env: reads ambient HOME\n").unwrap()
     suite(dir, "--agreement", 0, "1 reviewed exclusions")
+    let mixed = selector_receipt(dir)
+    assert(mixed != original)
+    suite(dir, "--orc-agreement", 0, "1 native-capability cases included")
+    assert(selector_receipt(dir) == mixed)
     write_file(baseline, rows ++ "test/behavior/native_only.with\t*\texcluded: missing_reason\n").unwrap()
     suite(dir, "--agreement", 1, "invalid agreement inventory status")
     remove_file(fixtures ++ "/third.with").unwrap()

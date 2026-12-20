@@ -6076,6 +6076,7 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     var compiler_only = 0
     var excluded = 0
     var runnable = 0
+    let manifest = List[str].new()
     for path in files:
         let d = parse_test_directives_for_target(path, true)
         if d.directive_error.len() > 0 or (d.skip and d.skip_reason.len() == 0):
@@ -6107,6 +6108,8 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
             restricted = restricted + keys.len()
             continue
         runnable = runnable + keys.len()
+        for key in &keys:
+            manifest.push(key ++ (if file_excluded > 0: "\tnative" else: "\tshared"))
         if file_excluded == keys.len():
             excluded = excluded + file_excluded
             continue
@@ -6134,7 +6137,15 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     lane.args = ["--agreement"]
     let compiler = test_running_compiler_path()
     test_pool_prewarm_caches(root, lane, compiler, eligible)
-    build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+    let rc = build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+    if rc == 0: test_report_selector_manifest(manifest)
+    rc
+
+// The two lanes independently select their cases. Commit the identities,
+// platform predicates and capability partition only after the pool has
+// checked each child's ordered verdicts (or its keyed cache entry).
+fn test_report_selector_manifest(manifest: &List[str]):
+    with_eprint("agreement selectors sha256=" ++ build_cache_sha256_text(manifest.join("\n")))
 
 // GATE-A-5: Full TestAgreement harness ORC path across test/behavior/*.with,
 // including native-capability cases (.wo bundle bodies, C FFI, fibers,
@@ -6163,6 +6174,7 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
     var compiler_only = 0
     var native_cap = 0
     var runnable = 0
+    let manifest = List[str].new()
     for path in files:
         let d = parse_test_directives_for_target(path, true)
         if d.directive_error.len() > 0 or (d.skip and d.skip_reason.len() == 0):
@@ -6176,9 +6188,12 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
             restricted = restricted + keys.len()
             continue
         runnable = runnable + keys.len()
-        for key in keys:
+        for key in &keys:
             if d.evaluator_exclusion.len() > 0 or eval_excluded.contains(key):
                 native_cap = native_cap + 1
+                manifest.push(key ++ "\tnative")
+            else:
+                manifest.push(key ++ "\tshared")
         eligible.push(build_cache_project_relative(root, path))
         var names = ""
         for key in keys:
@@ -6192,7 +6207,9 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
     lane.args = test_command_pass_through_args(with_arg_count())
     let compiler = test_running_compiler_path()
     test_pool_prewarm_caches(root, lane, compiler, eligible)
-    build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+    let rc = build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+    if rc == 0: test_report_selector_manifest(manifest)
+    rc
 
 // A PID is an observable program input. POSIX execve lets two fresh images
 // see the same real PID. Save the environment before arbitrary guest code

@@ -11794,6 +11794,12 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
         let path = bs_abs(ctx.project_info().project_root(), bs_join(output_dir, label))
         let ceiling = if soak: 8 * BS_HANG_GUARD_MS else: BS_HANG_GUARD_MS
         let result = ctx.process_runner().run_capture(argv, path ++ ".stdout", path ++ ".stderr", ceiling)
+        // Bind the report used by the audit to the child that actually
+        // finished. A printed PASS can precede a crash or a timeout.
+        let report = label ++ (if label == "orc-agreement": ".stderr" else: ".stdout")
+        let digest = fs.sha256_file(bs_join(output_dir, report))
+        if digest.len() != 64 or fs.write_text(bs_join(output_dir, label ++ ".exit"), f"{report}\t{result.rc}\t{digest}\n") != 0:
+            failures ++= f"\n{label} could not record its exit and report digest"
         if result.rc != 0:
             failures = failures ++ f"\n{label} exited {result.rc}, see {path}.stdout and {path}.stderr"
     // Diagnostics.error terminates the action, so report after the survey.
