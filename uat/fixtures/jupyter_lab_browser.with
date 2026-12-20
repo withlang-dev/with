@@ -197,9 +197,16 @@ fn main:
     assert(set_env("JUPYTER_RUNTIME_DIR", runtime) == 0)
     assert(set_env("JUPYTER_PATH", current_dir() ++ "/jp/share/jupyter") == 0)
     let snap = "/snap/bin/chromium.chromedriver"
-    let exe = if env("CHROMEDRIVER").len() > 0: env("CHROMEDRIVER") else if file_exists(snap): snap else: "chromedriver"
+    let custom = env("CHROMEDRIVER")
+    let exe = if custom.len() > 0: custom else if file_exists(snap): snap else: "chromedriver"
+    // Raise only ChromeDriver's soft RLIMIT_AS when launched directly under
+    // `with build`'s 64 GiB cap so Chromium's Oilpan heap reservation succeeds
+    // while the build, Lab server and With kernel keep their original limits.
+    let driver_cmd = if custom.len() == 0 and file_exists("/usr/bin/prlimit"):
+        ["/usr/bin/prlimit", "--as=unlimited:", exe, f"--port={port}"]
+    else: [exe, f"--port={port}"]
     let a = spawn_os(move () => run_to_files(["uv", "run", "--with", "jupyterlab", "--with", "jupyter_client", "jupyter-lab", "--no-browser", "--ip=127.0.0.1", f"--port={lab}", "--ServerApp.port_retries=0"], "lab.out", "lab.err", 150000).code)
-    let b = spawn_os(move () => run_to_files([exe, f"--port={port}"], "driver.out", "driver.err", 150000).code)
+    let b = spawn_os(move () => run_to_files(driver_cmd, "driver.out", "driver.err", 150000).code)
     let token = server_token(runtime)
     let auth = "?token=" ++ token
     let ok = token.len() > 0 and run_lab(server, driver, auth)
