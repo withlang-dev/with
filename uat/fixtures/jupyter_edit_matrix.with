@@ -1,0 +1,68 @@
+use std.fs
+use std.json
+use std.process
+
+fn main:
+    let spec = JsonDocument.parse(read_file("kprefix/share/jupyter/kernels/with/kernel.json").unwrap()).unwrap()
+    let exe = spec.root().field("argv").unwrap().at(0).unwrap().as_str().unwrap()
+    let invalid = "unexpected character"
+    let partial = "unexpected token after expression in interpolation"
+    // Each row independently specifies the complete stdout and the
+    // diagnostic (empty on success). A previous cell can have printed
+    // before rejection. An earlier statement in the same cell cannot.
+    let cases = [
+        ("let cafe = 42\nprint(cafe)", "42\n", ""),
+        ("let café = 42\nprint(café)", "", invalid),
+        ("let café = 42\nprint(café)", "", invalid),
+        ("let π = 42\nprint(π)", "", invalid),
+        ("let 東京 = 42\nprint(東京)", "", invalid),
+        ("let 🐈 = 42\nprint(🐈)", "", invalid),
+        ("print(“hello”)", "", invalid),
+        ("print(7 − 3)", "", invalid),
+        ("let value = 42\nprint(value)", "", invalid),
+        ("print(6 × 7)", "", invalid),
+        ("print(2 ≤ 3)", "", invalid),
+        ("print([1，2])", "", invalid),
+        ("﻿print(42)", "", invalid),
+        ("print(\"café 東京 🐈\")", "café 東京 🐈\n", ""),
+        ("// café 東京 🐈\nprint(42)", "42\n", ""),
+        ("print(\"東京\")\nprint(missing)", "", "undefined variable 'missing'"),
+        ("print(\"café", "", "unterminated string literal"),
+        ("print('é')", "", "expected expression"),
+        ("print(42)\n// %%\nprint(café)", "42\n", "cell [2], line 1"),
+        ("print(42)\nprint(café)", "", "cell [1], line 2"),
+        ("print(42)\nprint(missing)", "", "undefined variable 'missing'"),
+        ("print(f\"{café}\")", "", partial),
+        ("print(f\"café {42}\")", "café 42\n", ""),
+        ("let cafe = 42\r\nprint(cafe)", "42\n", ""),
+        ("print(42) // 📌", "42\n", ""),
+        ("print(42)​", "", invalid),
+        ("print(42) — answer", "", invalid),
+        ("print(42)\n// %%\nprint(missing)", "42\n", "cell [2]"),
+        ("print(1 + )", "", "expected expression"),
+        ("print(🌍)", "", invalid),
+        ("print([\"café\", \"🐈\"][1])", "🐈\n", ""),
+        ("print(42)\n…", "", invalid),
+        ("let caf = 7\nprint(f\"{café}\")", "", partial),
+        ("let caf = 7\nprint(f\"{caf}\")", "7\n", ""),
+        ("let price = 25\nprint(f\"{price × 4}\")", "", partial),
+        ("let price = 25\nprint(f\"{price * 4}\")", "100\n", ""),
+        ("let caf = 7\nprint(f\"{caf extra}\")", "", partial),
+        ("let caf = 7\nprint(f\"{caf + }\")", "", "line 2: expected expression"),
+        ("let cafe = 7\nprint(f\"{café}\")", "", partial),
+        ("let price = 25\nprint(f\"{price 123}\")", "", partial),
+    ]
+    var failures = 0
+    for (i, sample) in cases.enumerate():
+        let file = f"edit-{i + 1}"
+        write_file(file ++ ".with", sample.0 ++ "\n").unwrap()
+        let result = run_to_files([exe.to_owned(), "notebook", file ++ ".with"], file ++ ".out", file ++ ".err", 10000)
+        let out = read_file(file ++ ".out").unwrap()
+        let err = read_file(file ++ ".err").unwrap()
+        let matched = if sample.2.len() == 0: result.code == 0 and err.len() == 0
+            else: result.code == 1 and err.contains(sample.2)
+        if result.timed_out or not matched or out != sample.1:
+            failures += 1
+            eprint(f"{file} returned {result.code}, stdout=[{out}], stderr=[{err}]")
+    assert(failures == 0, f"{failures} notebook edits failed")
+    print(f"{cases.len()} notebook edits verified including prior-cell effects and corrected values")

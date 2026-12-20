@@ -17,6 +17,7 @@ session	JIT-004 JIT-005 JIT-007 GATE-F-4	JIT-004/005/007 (-O?)
 session	JIT-013 RUN-011 AGT-005	JIT-013
 session	GATE-A-4 JIT-013 DEF-002	GATE-A-4 (-O?)
 session	SES-006 SEM-004 EXE-002	SES-006 (-O?): immutable submission ID, parse and sema spans in original Unicode source
+session	EXE-002 SES-006 AGT-003	EXE-002 edits (-O?): UTF-8 boundaries, full interpolation, exact location and retained state
 session	SES-006 EXE-004	SES-006 runtime (-O?)
 session	SES-006 DEF-001 DEF-002 ASY-002 DBG-004	SES-006 task (-O?)
 session	OWN-001 SES-004 GATE-B-1	GATE-B-1 (-O?)
@@ -120,7 +121,8 @@ uat	ENG-001 ENG-003 ENG-004 SES-006 RUN-007 JUP-015 OPS-004 GATE-C-1 GATE-F-1 AG
 uat	JUP-001 JUP-010 JUP-015 OPS-004 DEC-13	jupyter_python_client
 uat	JUP-015 ZMQ-004 GATE-C-1 OPS-004	jupyter_libzmq
 uat	JUP-006 JUP-012 JUP-013 JUP-014 NET-003 ZMQ-004 GATE-C-1	jupyter_libzmq_channels
-uat	JUP-008 JUP-013 SEM-003 GATE-C-4 OPS-004	jupyter_execute_requests
+uat	JUP-008 JUP-011 JUP-013 SEM-003 SES-006 EXE-002 GATE-C-4 OPS-004	jupyter_execute_requests
+uat	ENG-007 EXE-002 SES-006 AGT-003	jupyter_edit_matrix
 uat	SEM-003 SES-002 GATE-B-12	jupyter_submission_boundaries
 uat	DBG-001 DBG-002 DBG-003 GATE-D-3 GATE-D-4 GATE-F-2	jupyter_debug_session
 uat	DEC-13 JUP-015 DBG-005 GATE-D-4 GATE-F-2	jupyter_debug_order

@@ -16,3 +16,4 @@ write src/main.with from jupyter_execute_requests.with
 run: with run
 expect exit: 0
 expect stdout contains: Verified expression results, failures, input and effects across cells and commands
+expect stdout contains: Verified 8 rejected edits, source locations, heartbeat, original PID, prior state and corrected values

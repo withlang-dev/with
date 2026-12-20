@@ -121,6 +121,14 @@ fn run_lab(server: &str, driver: &str, auth: &str) -> bool:
     if (kernel_pid ?? 0) <= 0 or second != first ++ "\n42":
         write_file("lab-dom.txt", request(session ++ "/source", "GET", "")).unwrap()
         return false
+    let partial = run_cell(session, 3, 3)
+    let pasted = run_cell(session, 4, 4)
+    let corrected = run_cell(session, 5, 5)
+    if not partial.contains("CompileError") or not partial.contains("line 2") or
+        not pasted.contains("CompileError") or not pasted.contains("line 2") or corrected != first ++ "\n東京 84":
+        eprint(f"Expected two rejected edits and a correction in PID {first}. Saw [{partial}] [{pasted}] [{corrected}]")
+        return false
+    print("Lab rejected both malformed edits and ran the correction in the original kernel")
     let after = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
     if after.root().len().unwrap() != 1 or after.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() != id: return false
     lab_restart(session, first, second)

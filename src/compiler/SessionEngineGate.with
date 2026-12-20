@@ -1100,6 +1100,12 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         ("fn oops(x: i64) -> i64:\n    x + missing", "sema", 2, 9),
         ("let v = 100\nv + missing", "sema", 2, 5),
         ("let city = \"東京\" ++ missing", "sema", 1, 20),
+        ("let caf = 7\nprint(f\"{caf + }\")", "parse", 2, 16),
+        ("let price = 25\nprint(f\"{price × 4}\")", "parse", 2, 16),
+        ("let price = 25\nprint(f\"{price 123}\")", "parse", 2, 16),
+        ("let price = 25\nprint(f\"{price extra:04d}\")", "parse", 2, 16),
+        ("let caf = 7\nprint(f\"{café}\")", "parse", 2, 13),
+        ("print(42)\nprint(🌍)", "parse", 2, 7),
     ]:
         let number = eng.next_submission_id
         let (after, failure) = session_engine_submit(eng, sample.0, false)
@@ -1109,6 +1115,21 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
             let _d = session_engine_dispose(eng)
             return (false, f"SES-006 (-O{opt_level}) {d.phase} {d.line}:{d.column} {failure.error_kind} {failure.error_message}")
     print(f"PASS SES-006 (-O{opt_level}): immutable submission ID, parse and sema spans in original Unicode source")
+
+    // Exercise invalid scalar spans through the real parser. The slot
+    // changed before the typo must survive every rejection, unmodified.
+    for edit in ["let café = 42", "let café = 42", "let π = 42", "let 東京 = 42", "let 🐈 = 42", "print(“hello”)", "print(7 − 3)", "let value = 42", "print(6 × 7)", "print(2 ≤ 3)", "print([1，2])", "﻿print(42)", "print(42)​", "print(42) — answer", "…", "print(f\"{samples.len() extra}\")"]:
+        let (after, failed) = session_engine_submit(eng, "samples.push(99)\n" ++ edit, true)
+        eng = after
+        if failed.ok or failed.error_kind != SESS_ERR_COMPILE or failed.diagnostic.phase != "parse" or failed.diagnostic.line != 2 or eng.revision != stable_revision:
+            let _d = session_engine_dispose(eng)
+            return (false, f"SES-006 (-O{opt_level}) accepted or mislocated {edit} {failed.error_message}")
+    let (after_edit, fixed) = session_engine_submit(eng, "assert(samples.len() == 4)\nassert(f\"東京 {samples[0] * 21}\" == \"東京 42\")", true)
+    eng = after_edit
+    if not fixed.ok:
+        let _d = session_engine_dispose(eng)
+        return (false, "EXE-002 edit recovery " ++ fixed.error_message)
+    print(f"PASS EXE-002 edits (-O{opt_level}): UTF-8 boundaries, full interpolation, exact location and retained state")
 
     // ── GATE-B-1: Cross-cell move provenance & rebind ────────────────────────
     for transfer in ["let ticket = \"checked payload\"", "let transferred = move ticket", "assert(transferred == \"checked payload\")"]:
