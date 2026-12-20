@@ -21,6 +21,20 @@ fn main:
                     assert(source.slice(tokens.get_start(index + 1), tokens.get_end(index + 1)) == "🌍")
                 assert(tokens.get_tag(tokens.len() - 1) == TokenKind.TK_EOF)
 
+    // An edit may stop just after the introducer of an escape. Even
+    // the EOF token must be a valid slice of the exact editor buffer.
+    for start in ["\"", "f\"", "c\"", "\"\"\"", "r\"", "r#\"", "b'", "'", "/"]:
+        for suffix in ["\\", "abc\\", "東京\\", "🌍\\\\\\", "\\\"🌍", "\\u{1"]:
+            let source = start ++ suffix
+            let lexer = Lexer.init(source, 0)
+            let tokens = lexer.tokenize()
+            for (i, tag) in tokens.tags.enumerate():
+                let end = tokens.get_end(i)
+                assert(end <= source.len(), source)
+                let text = source.slice(tokens.get_start(i), end)
+                if tag == TokenKind.TK_EOF: assert(text.len() == 0 and end == source.len(), source)
+                else: assert(text.len() > 0, source)
+
     var lexer1 = Lexer.init("$", 0)
     let t1 = lexer1.tokenize()
     assert(t1.get_tag(0) == TokenKind.TK_INVALID)

@@ -567,7 +567,7 @@ impl Lexer:
             if ch == CharCode.Dquote:
                 pos = pos + 1
                 return TokenKind.TK_STRING_LIT
-            if ch == CharCode.Backslash:
+            if ch == CharCode.Backslash and pos + 1 < slen:
                 pos = pos + 1
             pos = pos + 1
         // #1005: unterminated at the end of the source. It was a string token
@@ -729,7 +729,7 @@ impl Lexer:
         if text == "c" and pos < slen and src[(pos)] == CharCode.Dquote:
             pos = pos + 1  // skip opening "
             while pos < slen and src[(pos)] != CharCode.Dquote:
-                if src[(pos)] == CharCode.Backslash:
+                if src[(pos)] == CharCode.Backslash and pos + 1 < slen:
                     pos = pos + 1
                 pos = pos + 1
             if pos >= slen:
@@ -837,7 +837,7 @@ impl Lexer:
                 if fch == CharCode.Dquote and f_brace_depth == 0:
                     pos = pos + 1
                     return TokenKind.TK_STRING_LIT
-                if fch == CharCode.Backslash:
+                if fch == CharCode.Backslash and pos + 1 < slen:
                     if f_brace_depth == 0 and pos + 2 < slen and src[pos + 1] == 'u' and src[pos + 2] == CharCode.Lbrace:
                         pos = pos + 3
                         while pos < slen and src[pos] != CharCode.Rbrace and src[pos] != CharCode.Dquote:
