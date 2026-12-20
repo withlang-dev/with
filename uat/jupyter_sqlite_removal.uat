@@ -1,0 +1,13 @@
+scenario: SQLite helpers keep their native code across package removal and a fresh import
+requires: network
+platforms: linux-x86_64
+
+new directory
+run: with init .
+write notebook.with from jupyter_sqlite_removal.with
+run: with notebook notebook.with
+expect exit: 0
+expect stdout contains: before removal = 42
+expect stdout contains: removed c.sqlite3
+expect stdout contains: after removal = 42, other import = 7
+expect stdout contains: fresh database = true, pinned query = 42

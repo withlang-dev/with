@@ -1,0 +1,26 @@
+scenario: Removing one fetched module preserves another module in the same grouped import
+requires: network
+platforms: linux-x86_64
+
+new directory
+run: with init .
+write contracts/other.with:
+    pub fn other_import() -> i32: 7
+write group.with:
+    %get c.sqlite3
+    // %%
+    use contracts.{sqlite3, other}
+    use c_import("sqlite3.h")
+    fn open_test() -> i32:
+        let Ok(db) = Database.open(":memory:") else: return 0
+        35
+    print(f"original = {open_test() + other_import()}")
+    // %%
+    %remove c.sqlite3
+    // %%
+    print(f"retained = {open_test() + other_import()}")
+run: with notebook group.with
+expect exit: 0
+expect stdout contains: original = 42
+expect stdout contains: removed c.sqlite3
+expect stdout contains: retained = 42

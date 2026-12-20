@@ -1503,15 +1503,16 @@ fn dbg_filter_mode() -> i32:
 // The debug allocator's own writes to stderr: a str (a literal is one, {ptr,
 // len}, immortal, no count traffic), or raw bytes where only a pointer and
 // a length exist (an origin tag, a payload).
-fn dbg_puts(s: &str): dbg_put_bytes(str_data(s), str_length(s))
+fn dbg_puts(s: &str, fd: i32 = 2) -> Unit:
+    rt_write(fd, str_data(s), str_length(s))
 
 fn dbg_put_bytes(s: *const u8, n: i64) -> Unit:
     rt_write(2, s, n)
 
-fn dbg_put_i64(v: i64) -> Unit:
+fn dbg_put_i64(v: i64, fd: i32 = 2) -> Unit:
     var buf: [24]u8 = [0 as u8; 24]
     let len = i64_to_buf(v, &buf as *mut u8)
-    rt_write(2, &buf as *const u8, len)
+    rt_write(fd, &buf as *const u8, len)
 
 fn rt_parse_limit_cstr(p: *const c_char) -> i64:
     if p as i64 == 0:
@@ -1665,26 +1666,35 @@ fn rt_alloc_effective_limit_unlocked() -> i64:
         return rt_alloc_limit_bytes
     0
 
+// A fatal allocator exit cannot wait for a session to forward a cell's
+// captured stderr. Origin -1 asks the nonallocating session observer to
+// transfer its saved diagnostic descriptor (encoded as fd + 1, zero if
+// absent). This is a terminal notification, never a charge or refund.
+fn rt_alloc_failure_fd() -> i32:
+    let saved = rt_session_adjust(0, 0, -1)
+    if saved == 0: 2 else: (saved - 1) as i32
+
 fn rt_alloc_report_limit_exceeded(requested: i64, limit: i64):
-    dbg_puts("with: memory limit exceeded: committed=")
-    dbg_put_i64(rt_alloc_committed_bytes)
-    dbg_puts(" requested=")
-    dbg_put_i64(requested)
-    dbg_puts(" limit=")
-    dbg_put_i64(limit)
-    dbg_puts(" bytes")
-    dbg_puts("\n")
+    let fd = rt_alloc_failure_fd()
+    dbg_puts("with: memory limit exceeded: committed=", fd)
+    dbg_put_i64(rt_alloc_committed_bytes, fd)
+    dbg_puts(" requested=", fd)
+    dbg_put_i64(requested, fd)
+    dbg_puts(" limit=", fd)
+    dbg_put_i64(limit, fd)
+    dbg_puts(" bytes\n", fd)
     rt_exit(125)
 
 // The system refused memory. Say so before exiting: a bare exit 99 left the
 // Windows c_import UATs with empty logs after the compiler grew to 29 GB
-// (#1387). Writes straight to fd 2 — the allocator cannot allocate here.
+// (#1387). Write directly to the launcher. The allocator cannot allocate here.
 fn rt_alloc_report_out_of_memory(requested: i64):
-    dbg_puts("with: out of memory: requested=")
-    dbg_put_i64(requested)
-    dbg_puts(" committed=")
-    dbg_put_i64(rt_alloc_committed_bytes)
-    dbg_puts(" bytes\n")
+    let fd = rt_alloc_failure_fd()
+    dbg_puts("with: out of memory: requested=", fd)
+    dbg_put_i64(requested, fd)
+    dbg_puts(" committed=", fd)
+    dbg_put_i64(rt_alloc_committed_bytes, fd)
+    dbg_puts(" bytes\n", fd)
     rt_exit(99)
 
 fn rt_alloc_reserve_mmap_bytes(total: i64):

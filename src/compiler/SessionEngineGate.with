@@ -165,6 +165,29 @@ fn sess_gate_session_headers(self_exe: &str, level: i32, library: &str, header: 
     assert(session_engine_dispose(eng).len() == 0)
     print(f"PASS JIT-006 (-O{level}): session header reuse, same-size nested change, rollback, reload and reset")
 
+// DF_1_NODELETE keeps the image resident even when dlclose succeeds.
+// Confirm continued residency independently by looking up its real export
+// without loading it again. The caller still has to balance its reference.
+fn sess_gate_retained_image(exe: &str, level: i32, object: &str, header: &str, contract_src: &str):
+    let path = object ++ ".retained.so"
+    let link = exe ++ "\0__ld\0-flavor\0gnu\0-shared\0-z\0nodelete\0" ++ object ++ "\0-o\0" ++ path
+    assert(runtime_exec_argv_capture(link, path ++ ".out", path ++ ".err", 60000) == 0, runtime_read_file(path ++ ".err"))
+    var (eng, issue) = session_engine_create(exe, "", level)
+    assert(issue.len() == 0, issue)
+    let source = f"use c_import(\"{header}\", link: \"{path}\")\n" ++ contract_src ++ "assert(add_pair(12) == 142)"
+    let (loaded, result) = session_engine_submit(eng, source, true)
+    eng = loaded
+    assert(result.ok and eng.orc.native_libraries.len() == 1, result.error_message)
+    let address = orc_runtime_address("c_lib_add", path)
+    assert(address != 0 and session_stdio_capture_begin(path ++ ".out", path ++ ".err") == 0)
+    let close_error = session_engine_dispose(eng)
+    let end = session_stdio_capture_end()
+    assert(end == 0 and close_error.len() == 0, close_error)
+    assert(orc_runtime_address("c_lib_add", path) == address)
+    let report = runtime_read_file(path ++ ".err")
+    assert(report.contains(path) and report.contains("remains loaded"), "missing retained library report: " ++ report)
+    print(f"PASS GATE-F-4 (-O{level}): reported a resident NODELETE image after releasing the session reference")
+
 fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &str, contract_src: &str, archive: &str) -> str:
     let mac = target_spec_os() == "Macos"
     let suffix = if mac: ".dylib" else: ".so"
@@ -198,7 +221,8 @@ fn sess_gate_shared_import(self_exe: &str, level: i32, object: &str, header: &st
     g_orc_cell_trace = 0
     let bad = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{first}.missing{suffix}\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(1)) }", true)
     eng = bad.0
-    if bad.1.ok or not bad.1.error_message.contains("missing") or eng.revision != 0 or g_orc_cell_trace != 0:
+    if bad.1.ok or not bad.1.error_message.contains("missing") or eng.revision != 0 or g_orc_cell_trace != 0 or
+        not sess_gate_import_context(bad.1.error_message, header, first ++ ".missing"):
         let _closed = session_engine_dispose(eng)
         return "bad shared import escaped preparation: " ++ bad.1.error_message
     let first_call = session_engine_submit(eng, f"use c_import(\"{header}\", link: \"{first}\")\n" ++ contract_src ++ "unsafe { __with_cell_trace(add_pair(12)) }", true)
@@ -265,6 +289,12 @@ fn sess_gate_linked_import(self_exe: &str, level: i32, dir: &str, header: &str, 
     var (eng, err) = session_engine_create(self_exe, root, level)
     if err.len() > 0: return err
     let first = f"use c_import(\"{header}\", link: \"arithmetic\")\n" ++ contract_src ++ "assert(add_pair(12) == 142)"
+    let missing = first.replace("\"arithmetic\"", "\"jupyter_missing_arithmetic\"")
+    let (refused, attempt) = session_engine_submit(eng, missing, true)
+    eng = refused
+    if attempt.ok or eng.revision != 0 or not sess_gate_import_context(attempt.error_message, header, "jupyter_missing_arithmetic"):
+        let _closed = session_engine_dispose(eng)
+        return "named provider diagnostic: " ++ attempt.error_message
     var retained: i64 = 0
     for cell in [first, "assert(add_pair(13) == 143)", "assert(add_pair(14) == 144)"]:
         let (next, response) = session_engine_submit(eng, cell, true)
@@ -592,6 +622,135 @@ fn sess_gate_async_dispatch(mut eng: SessionEngine) -> (SessionEngine, str):
             return (eng, "finished task kept an active pin")
     (eng, "")
 
+// A4-06/07. Record each action before it can panic. The process can exit
+// from the panic guard without flushing either of the captured streams.
+fn sess_gate_cleanup_trace(digit: i64):
+    if digit == 4:
+        session_request_active_interrupt()
+        return
+    let ctx = g_active_session_ctx as *const SessionExecContext
+    let receipt = unsafe { f"{g_orc_cell_trace} {(*ctx).native_raise_count} {(*ctx).native_eh_depth} {(*ctx).unwind_active} {with_fiber_wait_cancelled()} {(*ctx).logical_failure_id}" }
+    if runtime_write_file(with_arg_at(4) ++ "/action", receipt) != 0: session_os_exit(2)
+    if digit == 2 and runtime_write_file(with_arg_at(4) ++ "/borrower", receipt) != 0: session_os_exit(2)
+
+fn sess_gate_cleanup_child(mode: &str, opt: i32, dir: &str) -> i32:
+    if runtime_write_file(dir ++ "/with.toml", "[package]\nname = \"cleanup\"\nversion = \"0.1.0\"\n") != 0: return 2
+    var (eng, issue) = session_engine_create(with_self_exe(), dir, opt, true)
+    if issue.len() != 0:
+        with_eprint(issue)
+        return 2
+    let observe: extern "C" fn(i64) -> Unit = sess_gate_cleanup_trace
+    g_orc_cell_trace_observer = observe as i64
+    let guard = "type Last { id: i64 }\nimpl Drop for Last:\n    move fn drop(): unsafe { __with_cell_trace(id) }\ntype Bomb { id: i64 }\nimpl Drop for Bomb:\n    move fn drop():\n        unsafe { __with_cell_trace(id) }\n        panic(\"secondary\")\n"
+    let recover = mode.starts_with("recover-")
+    let cleanup = "    let last = Last { id: 9 }\n" ++ (if recover:
+        "    defer: unsafe { __with_cell_trace(3) }\n"
+    else if mode.ends_with("drop"):
+        "    let bomb = Bomb { id: 3 }\n"
+    else:
+        "    defer:\n        unsafe { __with_cell_trace(3) }\n        panic(\"secondary\")\n")
+    let tick = "async fn tick() -> i32: 1\n"
+    let drive = "    let _ = tick().await\n    let _ = tick().await\n"
+    let start = "    unsafe { __with_cell_trace(1) }\n"
+    let spin = "    while true:\n        let _ = tick().await\n    0\n"
+    var source = guard ++ tick
+    if mode.starts_with("cancel"):
+        source ++= "async fn victim() -> i32:\n" ++ cleanup ++ start ++ spin
+        source ++= "async fn parent() -> i32:\n    let task = victim()\n" ++ drive ++ "    task.cancel()\n    task.join_cleanup()\n    1\n"
+    else if mode.starts_with("join") or recover:
+        source ++= "async fn borrower(value: &Last) -> i32:\n    defer: unsafe { __with_cell_trace(value.id - 7) }\n" ++ start ++ spin
+        source ++= "async fn parent() -> i32:\n" ++ cleanup ++ "    async scope s =>:\n        s.track(borrower(last))\n        let _ = tick().await\n        let _ = tick().await\n"
+        if recover:
+            source ++= "        async scope inner =>:\n            inner.track(borrower(last))\n            let _ = tick().await\n            let _ = tick().await\n"
+            if mode == "recover-interrupt":
+                source ++= "            unsafe { __with_cell_trace(4) }\n            var n = 0\n            while n < 100:\n                n += 1\n            1\n"
+            else:
+                source ++= "            panic(\"original\")\n"
+        else:
+            source ++= "        panic(\"original\")\n"
+    else:
+        source ++= "async fn parent() -> i32:\n" ++ cleanup ++ start
+        if mode.starts_with("interrupt"):
+            source ++= "    unsafe { __with_cell_trace(4) }\n    var n = 0\n    while n < 100:\n        n += 1\n    1\n"
+        else:
+            source ++= "    panic(\"original\")\n"
+    var (next, result) = session_engine_submit(eng, source ++ "let answer = parent().await", true)
+    if recover:
+        let kind = if mode == "recover-interrupt": SESS_ERR_INTERRUPTED else: SESS_ERR_PANIC
+        if mode == "recover-panic" and not result.error_message.contains("in parent (cell [1], line "):
+            with_eprint("wrong failing task: " ++ result.error_message)
+            session_engine_dispose(next)
+            return 1
+        let ctx = &next.exec_ctx
+        if not result.ok and result.error_kind == kind and ctx.logical_failure_id == 1 and ctx.native_raise_count == 3 and ctx.unwind_active == 0 and ctx.native_eh_depth == 0:
+            var (last, healthy) = session_engine_submit(next, "40 + 2", true)
+            let closed = session_engine_dispose(last)
+            if healthy.ok and healthy.exec_result == "42" and closed.len() == 0: return 0
+            with_eprint(healthy.error_message ++ closed)
+            return 1
+        with_eprint(f"failure={ctx.logical_failure_id} raises={ctx.native_raise_count} active={ctx.unwind_active} depth={ctx.native_eh_depth}")
+    with_eprint(f"unexpected return from {mode}: {result.error_kind} {result.error_message} trace={g_orc_cell_trace}")
+    session_engine_dispose(next)
+    1
+
+fn sess_gate_terminal_cleanup(exe: &str, root: &str) -> bool:
+    var passed = true
+    for opt in [1, 2]:
+        for reason in ["panic", "interrupt"]:
+            let dir = root ++ f"/recover-{reason}-{opt}"
+            if runtime_mkdir_p(dir) != 0: return false
+            let argv = exe ++ "\0__d285-cleanup\0recover-" ++ reason ++ "\0" ++ f"{opt}" ++ "\0" ++ dir
+            let rc = runtime_exec_argv_capture(argv, dir ++ "/out", dir ++ "/err", 60000)
+            let observed = runtime_read_file(dir ++ "/action")
+            let child = runtime_read_file(dir ++ "/borrower")
+            let prefix = if reason == "panic": "11" else: "114"
+            if rc != 0 or observed != prefix ++ "2239 1 0 1 0 1" or child != prefix ++ "22 1 0 1 1 1":
+                with_eprint(f"FAIL A4-06 {reason} (-O{opt}) rc={rc} trace='{observed}' child='{child}' " ++ runtime_read_file(dir ++ "/err"))
+                passed = false
+            else:
+                print(f"PASS A4-06 {reason} (-O{opt}): trace='{observed}' child='{child}' raises=3 id=1 next=42")
+        for reason in ["panic", "interrupt", "cancel", "join"]:
+            for action in ["drop", "defer"]:
+                let mode = reason ++ "-" ++ action
+                let dir = root ++ f"/{mode}-{opt}"
+                if runtime_mkdir_p(dir) != 0: return false
+                let argv = exe ++ "\0__d285-cleanup\0" ++ mode ++ "\0" ++ f"{opt}" ++ "\0" ++ dir
+                let rc = runtime_exec_argv_capture(argv, dir ++ "/out", dir ++ "/err", 60000)
+                let observed = runtime_read_file(dir ++ "/action")
+                let expected = if reason == "cancel": "13 0 0 0 1 0" else if reason == "join": "123 1 0 1 0 1" else if reason == "interrupt": "143 1 1 1 0 1" else: "13 1 1 1 0 1"
+                let child = runtime_read_file(dir ++ "/borrower")
+                if rc != 134 or observed != expected or (reason == "join" and child != "12 1 0 1 1 1"):
+                    with_eprint(f"FAIL A4-07 {mode} (-O{opt}) rc={rc} trace='{observed}' want='{expected}' child='{child}' " ++ runtime_read_file(dir ++ "/err"))
+                    passed = false
+                else:
+                    print(f"PASS A4-07 {mode} (-O{opt}) rc={rc} trace='{observed}' child='{child}'")
+    passed
+
+// JIT-011. The local is younger than the task, so an undifferentiated
+// reverse slot walk would destroy its live context before the task joins.
+fn sess_gate_drain_before_drop(exe: &str, opt: i32):
+    for reset in [true, false]:
+        var (eng, issue) = session_engine_create(exe, "", opt)
+        assert(issue.len() == 0, issue)
+        let idle = with_fiber_live_fibers()
+        g_orc_cell_trace = 0
+        // Await inside a second task to yield to the first. A direct
+        // value-ready await can complete on the root stack without a yield.
+        let code = "async fn tick() -> i32: 1\nasync fn work() -> i32:\n    defer: unsafe { __with_cell_trace(2) }\n    unsafe { __with_cell_trace(1) }\n    while true:\n        let _ = tick().await\n    1\ntype Owner { id: i64 }\nimpl Drop for Owner:\n    move fn drop(): unsafe { __with_cell_trace(id) }\nasync fn drive() -> i32:\n    let _ = tick().await\n    tick().await\nlet pending = work()\nlet first = drive().await\nlet owner = Owner { id: 3 }"
+        let (started, result) = session_engine_submit(eng, code, true)
+        eng = started
+        assert(result.ok and g_orc_cell_trace == 1 and with_fiber_live_fibers() > idle, result.error_message)
+        if reset:
+            let (empty, problem) = session_engine_reset(eng)
+            eng = empty
+            assert(problem.len() == 0, problem)
+            let report = session_engine_metrics(eng)
+            assert(report.pinned_units == 0 and report.live_units == 0 and report.retired_bytes == 0)
+        let closed = session_engine_dispose(eng)
+        assert(closed.len() == 0, closed)
+        assert(g_orc_cell_trace == 123 and with_fiber_live_fibers() == idle, f"teardown reset={reset} actions={g_orc_cell_trace}")
+    print(f"PASS JIT-011 (-O{opt}): reset and close joined a running task before a younger local dropped")
+
 // Deliver inside the innermost loop after all three defers are armed.
 // Each parent must propagate the same interruption once on its own stack.
 fn sess_gate_async_joins(mut eng: SessionEngine) -> (SessionEngine, str):
@@ -693,6 +852,19 @@ fn sess_gate_fault_spans(exe: &str, opt: i32):
     let (done, result) = session_engine_submit(eng, "outer(41)", true)
     eng = done
     assert(result.ok and result.exec_result == "42", result.error_message)
+    let saved = eng.next_submission_id
+    for cell in ["async fn earlier_task() -> i64:\n    panic(\"old task\")", "let earlier_handle = earlier_task()", "async fn earlier_task() -> i64:\n    42"]:
+        let (updated, accepted) = session_engine_submit(eng, cell, true)
+        eng = updated
+        assert(accepted.ok, accepted.error_message)
+    let (failed, older) = session_engine_submit(eng, "let answer = earlier_handle.await", true)
+    eng = failed
+    assert(not older.ok and older.error_kind == SESS_ERR_PANIC and older.error_message.contains("old task"), older.error_message)
+    assert(older.diagnostic.related_submission == saved and older.diagnostic.related_line == 2, older.error_message)
+    let (after_task, newest) = session_engine_submit(eng, "earlier_task().await", true)
+    eng = after_task
+    assert(newest.ok and newest.exec_result == "42", newest.error_message)
+    print(f"PASS SES-006 task (-O{opt}): queued failure named its pinned definition and the new task returned 42")
     assert(session_engine_dispose(eng).len() == 0)
     print(f"PASS SES-006 runtime (-O{opt}): caller and helper cells, nested panic span and successful continuation")
 
@@ -739,6 +911,7 @@ fn sess_gate_unknown_name(exe: &str, opt: i32):
     print(f"PASS SES-006 (-O{opt}): undefined name, user span and no candidate publication")
 
 fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str):
+    sess_gate_drain_before_drop(self_exe, opt_level)
     sess_gate_unknown_name(self_exe, opt_level)
     sess_gate_rebind(self_exe, opt_level)
     sess_gate_fault_spans(self_exe, opt_level)
@@ -805,6 +978,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, "GATE-A-2: header or archive creation failed")
     let contract_src = "contract arithmetic:\n    fn c_lib_add\n        rename add_pair\n        param b fixed 30\n"
+    if target_spec_os() == "Linux": sess_gate_retained_image(self_exe, opt_level, c_obj, header, contract_src)
     if eng.orc.provider == "jitlink":
         let issue = sess_gate_shared_import(self_exe, opt_level, c_obj, header, contract_src, archive)
         if issue.len() > 0:
@@ -827,6 +1001,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     eng = denied.0
     let failed_link = session_engine_metrics(eng)
     if denied.1.ok or not denied.1.error_message.contains("missing.a") or previous != eng.revision or g_orc_cell_trace != 0 or
+        not sess_gate_import_context(denied.1.error_message, header, archive ++ ".missing.a") or
         failed_link.unresolved_imports.len() != 1 or not failed_link.unresolved_imports[0].contains("missing.a") or
         failed_link.compile_ns <= 0 or failed_link.materialize_ns <= 0 or failed_link.execute_ns != 0:
         let _d = session_engine_dispose(eng)
@@ -847,6 +1022,7 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let _d = session_engine_dispose(eng)
         return (false, "GATE-A-2: contract did not survive publication: " ++ again.1.error_message)
     print(f"PASS GATE-A-2 (-O{opt_level}): missing archive rejected, then contract called twice")
+    if target_spec_os() == "Linux": print(f"PASS JIT-005 (-O{opt_level}): missing shared, named and archive inputs identify symbol, object, target and import")
     let after_archive = session_engine_metrics(eng)
     if after_archive.live_units != 0 or after_archive.retired_units != 0 or eng.orc.units.len() != 0:
         let _d = session_engine_dispose(eng)
@@ -1238,6 +1414,21 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
     print(f"PASS GATE-B-10 (-O{opt_level}): normal exit Drop panic and remaining cleanups")
 
     // ── GATE-B-11: Static capture-dependency blocking (OWN-005) ──────────────
+    let before_capture = eng.revision
+    for example in ["fn observe_before() -> i64: late_number\nprint(observe_before())\nlet late_number = 42", "fn observe_before() -> i64: late_number\nfn indirect_before() -> i64: observe_before()\nlet premature = indirect_before\nlet late_number = 42"]:
+        let (unchanged, rejected) = session_engine_submit(eng, example, true)
+        eng = unchanged
+        if rejected.ok or rejected.error_kind != SESS_ERR_OWNERSHIP or rejected.output.len() > 0 or not rejected.error_message.contains("late_number") or eng.revision != before_capture:
+            let _d = session_engine_dispose(eng)
+            return (false, f"OWN-005 (-O{opt_level}) early access: {rejected.error_message}")
+    let initial = "fn unavailable() -> i64: missing_value\nlet short = [7]\nlet missing_value = short[9]"
+    for (src, kind) in [(initial, SESS_ERR_PANIC), ("let unrelated_value = \"distinct\"", ""), ("print(unavailable())", SESS_ERR_OWNERSHIP), ("let missing_value = \"wrong\"", SESS_ERR_OWNERSHIP), ("let missing_value = 19\nassert(unavailable() == 19)", "")]:
+        let (after, outcome) = session_engine_submit(eng, src, true)
+        eng = after
+        if outcome.ok != (kind == "") or outcome.error_kind != kind or outcome.output.len() > 0:
+            let _d = session_engine_dispose(eng)
+            return (false, f"OWN-005 (-O{opt_level}) capture after failed initialization at {src}: {outcome.error_message}")
+    print(f"PASS OWN-005 (-O{opt_level}): early call and transitive escape refused, failed initializer reserved until compatible recovery")
     // Resolve the capture from the bound use, including retained callers
     // of a superseded signature. Literal text cannot create an edge.
     g_orc_cell_trace = 0
@@ -1705,8 +1896,16 @@ fn sess_gate_retained_outputs(self_exe: &str):
         assert(g_session_runtime_size[index] == 0 and g_session_heap_size[index] == 0)
     print("PASS RUN-010: saved results survive seven sessions and late frees leave the next balance intact")
 
+fn sess_gate_import_context(message: &str, header: &str, library: &str) -> bool:
+    if target_spec_os() != "Linux": return true
+    message.contains("c_lib_add") and message.contains(".o (") and message.contains(target_spec_resolved_name()) and message.contains(header) and message.contains(library)
+
 fn session_engine_gate_cli_main() -> bool:
     let self_exe = with_self_exe()
+    let unsupported = orc_target_issue("unsupported_os_abi")
+    assert(orc_target_issue(target_spec_resolved_name()) == "")
+    assert(unsupported.contains("unsupported_os_abi") and unsupported.contains("OS and ABI") and unsupported.contains("native session"))
+    print("PASS ENG-004: " ++ unsupported)
     sess_gate_engine_closure()
     if not session_engine_check_allocations(self_exe): return false
     sess_gate_retained_outputs(self_exe)

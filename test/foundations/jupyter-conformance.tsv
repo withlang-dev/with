@@ -6,6 +6,8 @@
 # review. Every listed witness must run even if another covers the same ID.
 review	ENG-008	eb136c6f4dc2c94db2ae2d9680b8fd6b2653e7bd18f0c191890eff99fcc5e23f
 session	ENG-001 ENG-002 SES-001 SES-002 JIT-001 GATE-A-1 GATE-E-1 TT-030 AGT-004	GATE-A-1/E-1 (-O?)
+session	ENG-004 AGT-005	ENG-004
+session	JIT-005 JIT-004 GATE-A-2	JIT-005 (-O?): missing shared, named and archive inputs identify symbol, object, target and import
 session	SES-006 GATE-A-1 EXE-002	SES-006 (-O?): undefined name, user span and no candidate publication
 session	GATE-A-2 ENG-006 JIT-004 JIT-005 JIT-006 EXE-002	GATE-A-2 (-O?)
 session	JIT-004 JIT-005 JIT-007	JIT-004 (-O?)
@@ -16,6 +18,7 @@ session	JIT-013 RUN-011 AGT-005	JIT-013
 session	GATE-A-4 JIT-013 DEF-002	GATE-A-4 (-O?)
 session	SES-006 SEM-004 EXE-002	SES-006 (-O?): immutable submission ID, parse and sema spans in original Unicode source
 session	SES-006 EXE-004	SES-006 runtime (-O?)
+session	SES-006 DEF-001 DEF-002 ASY-002 DBG-004	SES-006 task (-O?)
 session	OWN-001 SES-004 GATE-B-1	GATE-B-1 (-O?)
 session	OWN-001 OWN-002	OWN-001/002 (-O?)
 session	OWN-004 GATE-B-2 GATE-B-12	GATE-B-2 (-O?)
@@ -32,10 +35,13 @@ session	OWN-001 OWN-004 DEF-005 GATE-B-1 GATE-B-2 GATE-B-8	D52/OWN-004/DEF-005 (
 session	ASY-001 ASY-002 ASY-003 GATE-B-9	GATE-B-9 (-O?)
 session	DEC-05 EXE-005 GATE-B-10	GATE-B-10 (-O?)
 session	OWN-005 GATE-B-11	GATE-B-11 (-O?)
+session	OWN-005 EXE-002 GATE-B-11	OWN-005 (-O?): early call and transitive escape refused, failed initializer reserved until compatible recovery
 session	OWN-005 JIT-003 DEF-004 GATE-E-2	OWN-005/JIT-003 (-O?)
 session	OWN-002 GATE-B-12	GATE-B-12 (-O?)
 session	DEC-08 DEF-001 JIT-003 GATE-B-6 GATE-E-2	GATE-E-2 (-O?)
 session	OWN-006 JIT-002 JIT-011 JIT-012 GATE-E-3 GATE-F-4	GATE-E-3 (-O?)
+session	OWN-006 ASY-002 JIT-011 GATE-E-3 GATE-F-4	JIT-011 (-O?)
+session	JIT-007 JIT-011 GATE-F-4	GATE-F-4 (-O?)
 session	RUN-010 JIT-012	RUN-010
 a4	ENG-004 JIT-008 GATE-A-4	A4-01
 a4	JIT-003 GATE-A-4	A4-02
@@ -45,6 +51,7 @@ a4	DEC-05 EXE-005 RUN-009 GATE-A-4	A4-04/05/07/09
 a4	AGT-001 JIT-013 GATE-A-4	A4-08/A4-11
 a4	ASY-005 JIT-009 GATE-A-4	A4-06
 a4	RUN-009 RUN-011 EXE-005 GATE-B-10	A4-07/A4-09-live
+a4	EXE-005 ASY-005 JIT-009 RUN-009 GATE-A-4	A4-07-cleanup
 a4	JIT-003 JIT-012 RUN-010 GATE-A-4	A4-12
 a4	JIT-013 RUN-011 GATE-A-4	A4-08 (-O?)
 a4	JIT-008 JIT-009 GATE-A-4	A4-real-cells
@@ -57,6 +64,7 @@ protocol	ZMQ-002 ZMQ-003 GATE-C-1	ZMQ-002/003
 protocol	JUP-002 JUP-003 JUP-004 JUP-005 JUP-016 OPS-006 GATE-C-2	HMAC/JUP-002/Exact
 protocol	JUP-016 RUN-008 GATE-C-7	GATE-C-7
 protocol	JUP-002 JUP-005 JUP-013 JUP-014 GATE-C-2	GATE-C-2
+protocol	JUP-002 JUP-005 ZMQ-002 GATE-C-2	GATE-C-2 concurrent
 protocol	ENG-005 JUP-001 JUP-007 JUP-010 JUP-014 ZMQ-001 GATE-A-3 GATE-C-3	GATE-C-3
 protocol	JUP-008 SEM-003 GATE-C-4	JUP-008 successful expressions execute once and failed requests execute none
 protocol	JUP-008 JUP-013 GATE-C-4	JUP-013
@@ -64,24 +72,35 @@ protocol	JUP-008 JUP-009 JUP-014 GATE-C-4	GATE-C-4
 protocol	AGT-002 RUN-010	AGT-002
 protocol	JUP-008 RUN-010 AGT-002	JUP-008: command expression refused before submission at compiler limit
 protocol	SES-006 AGT-002	SES-006
+protocol	SES-002 SEM-004 RUN-010	SEM-004: source ID, error class, summary and metadata charged at exact history byte limit
 protocol	ASY-004 SES-008 RUN-001	ASY-004
 protocol	RUN-005 RUN-006 JUP-006 JUP-008 JUP-012 GATE-C-3	JUP-008: live heartbeat, Control interrupt of command expression and recovery
 protocol	OWN-006 JUP-008 SEM-003	JUP-008: expressions see post-reset state and cleared history
 process	RUN-009 JUP-012 SES-007	RUN-009
+process	JUP-003 GATE-C-6	JUP-003: key and private request absent from both crash logs after exit 134
+process	RUN-007 JUP-006 JUP-012 GATE-C-6	RUN-007: signed Control notice for interrupt and IOPub error for blocked execution
+process	RUN-010 JUP-012 GATE-C-6	shutdown deadlines
+process	RUN-008 JUP-007 GATE-C-5	RUN-008: independent writer released after idle, unparented signed stream, joined once
 process	GATE-C-5 DSP-006 RUN-008	GATE-C-5
 process	ENG-003 DEC-07 SES-001 SES-007 RUN-003 RUN-005 RUN-006 RUN-007 RUN-009 EXE-005 JUP-012 JUP-013 GATE-C-6 GATE-B-10	GATE-C-6
 display	SEM-002 RUN-010 GATE-D-6	GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified
+display	RUN-008 RUN-010 GATE-C-7	RUN-010: stdout, stderr, MIME, result and late descriptor bounds
+display	RUN-010 GATE-D-6	RUN-010: each execution shares its output and queue limits across expression replies
 display	DEC-06 RUN-002 SEM-001 JUP-011 GATE-D-1	GATE-D-1
 display	DEC-10 RUN-004 SEM-003 GATE-D-7	RUN-004/SEM-003
+display	RUN-004 SEM-003 GATE-D-7	RUN-004: embedded discovery boundary, native cwd change, missing manifest refusal and recovery
 display	DSP-002 DSP-006	DSP-002/DSP-006
 display	JUP-008 SEM-003 GATE-D-7	SEM-003 %time preserves ordered stream, display, result and user expressions
 display	DSP-005	DSP-005
 display	DEC-11 DSP-001 DSP-002 DSP-004 GATE-D-2	DSP-001/002/004
 display	DSP-003 GATE-D-6	DSP-003: bounded Unicode and HTML, scalar widths and complete saved text
 display	DSP-003 GATE-D-6	DSP-003: tuple, aligned record fields, active tag and 32-element preview limit
+display	DSP-003 GATE-D-6	DSP-003: depth-four scalar, deeper field hidden and inaccessible raw pointers opaque
 display	DSP-001 DSP-004 SEM-003 GATE-D-2 GATE-D-7	GATE-D-2 & GATE-D-7
 debug	SEM-004 DBG-003 TT-030 GATE-D-3	TT-015
+debug	RUN-010 SEM-004 DBG-003 GATE-D-3	RUN-010 (-O?): compiler charge follows debugger source after public history eviction
 debug	JIT-010 DBG-006 GATE-D-4	native locations
+debug	DBG-002 DEC-13 GATE-D-4	DBG-002 (-O?)
 debug	DEC-09 DBG-001 DBG-007 GATE-D-5	DBG-007: live Control stepBack, resumed write, repeated breakpoint, continued result and one input
 debug	DBG-002 DBG-005 GATE-D-4	DBG-005
 debug	DBG-004 GATE-D-3	DBG-004
@@ -97,16 +116,22 @@ debug	SEM-003 SEM-004 TT-030	SEM-003
 debug	DEC-13 DBG-001 DBG-002 DBG-003 DBG-006 DBG-007 GATE-D-3 GATE-D-4 GATE-D-5	GATE-D-3/D-4/D-5 (-O?)
 watch	DEC-12 OPS-001 OPS-002 OPS-003 JUP-003 GATE-F-1	GATE-F-1
 watch	GATE-F-3 GATE-F-4 OWN-006 JIT-012	bounded soak
-uat	ENG-001 ENG-004 JUP-015 OPS-004 GATE-C-1 GATE-F-1 AGT-003 AGT-004	jupyter_lab_browser
+uat	ENG-001 ENG-003 ENG-004 SES-006 RUN-007 JUP-015 OPS-004 GATE-C-1 GATE-F-1 AGT-003 AGT-004	jupyter_lab_browser
 uat	JUP-001 JUP-010 JUP-015 OPS-004 DEC-13	jupyter_python_client
 uat	JUP-015 ZMQ-004 GATE-C-1 OPS-004	jupyter_libzmq
 uat	JUP-006 JUP-012 JUP-013 JUP-014 NET-003 ZMQ-004 GATE-C-1	jupyter_libzmq_channels
 uat	JUP-008 JUP-013 SEM-003 GATE-C-4 OPS-004	jupyter_execute_requests
 uat	SEM-003 SES-002 GATE-B-12	jupyter_submission_boundaries
 uat	DBG-001 DBG-002 DBG-003 GATE-D-3 GATE-D-4 GATE-F-2	jupyter_debug_session
+uat	DEC-13 JUP-015 DBG-005 GATE-D-4 GATE-F-2	jupyter_debug_order
+uat	RUN-010 GATE-D-6	jupyter_allocator_failure
 uat	ENG-007 ASY-001 SEM-003 GATE-F-2	jupyter_notebook
+uat	SEM-003 JIT-005 GATE-F-2	jupyter_sqlite_removal
+uat	SEM-003	jupyter_remove_required
+uat	SEM-003 SES-004	jupyter_grouped_imports
 uat	ENG-007 DEF-001 SEM-003 GATE-D-7	jupyter_command_clients
 uat	ENG-007	one_liners
 uat	GATE-C-5 RUN-001	jupyter_gui
 uat	GATE-F-2 JIT-005	jupyter_raylib
 uat	GATE-F-2 JIT-005	sqlite3
+uat	ENG-001 DEC-04 SES-006 EXE-002 EXE-005 OWN-005 OWN-006 DEF-003 RUN-008 RUN-010 JUP-007 DSP-002 DSP-006 GATE-B-7 AGT-002 AGT-003 AGT-005 OPS-003 GATE-C-7	jupyter_conformance

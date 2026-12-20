@@ -152,6 +152,7 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
         return false
     var k = k0
     let key = with_str_clone_ref(k.cfg.key)
+    jup_d2_pinned_charge(k.engine.meter, opt_level)
 
     // Connect Shell, Control, and IOPub
     var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d2-sh"), lim, 1000)
@@ -231,6 +232,12 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     jup_d2_step(k, 3)
     let (_ok_dp2, f_dp2, _) = ctl.recv_multipart(1000)
     let (_ddp2, m_dp2, _) = jupyter_decode_wire(f_dp2, key)
+    // The adapter's initialized event consumes sequence 2 on IOPub.
+    // The next two Control replies keep their client's request IDs.
+    assert(_ok_d1 and _dd1 and _ok_dp1 and _ddp1 and _ok_dp2 and _ddp2)
+    assert(jup_obj_get_i64(m_d1.content, "seq").1 == 1 and jup_obj_get_i64(m_dp1.content, "seq").1 == 3 and jup_obj_get_i64(m_dp2.content, "seq").1 == 4)
+    assert(jup_obj_get_i64(m_dp1.content, "request_seq").1 == 2 and jup_obj_get_i64(m_dp2.content, "request_seq").1 == 3)
+    print(f"PASS DBG-002 (-O{opt_level}): adapter sequence spans initialization and Control replies")
     let dp1_body = jup_parse_json_obj(dp1_raw)
     let (_hb, body1_raw) = jup_obj_get_raw_obj(dp1_body, "body")
     let (_hp, dump_path) = jup_obj_get_str(jup_parse_json_obj(body1_raw), "sourcePath")
@@ -1208,6 +1215,33 @@ fn jup_d2_private_sources:
     if runtime_sysinfo_os() != "Windows":
         assert((dm & 0o777) == 0o700 and (mm & 0o777) == 0o600 and (pm & 0o777) == 0o600)
     assert(dir != other_dir and independent and failed.len() == 0)
+
+// Keep the test's source buffer alive throughout. After the public entry
+// expires, only the debugger should retain a second copy of its bytes.
+fn jup_d2_pinned_charge(meter: i64, level: i32):
+    let code = "42 // " ++ "a".repeat(65536)
+    var dbg = jupyter_dbg_new(runtime_getpid() as i64, 1)
+    var history = jup_empty_history()
+    var limits = jupyter_default_limits()
+    limits.history_entries = 1
+    let before = g_session_compiler_size[meter]
+    let mirror = jupyter_dbg_register_submission(dbg, 1, 1, 1, 1, code)
+    assert(mirror.len() > 0)
+    history.append(1, code, "42", limits, 1)
+    assert(jupyter_dbg_record_event(dbg, 1, 1, 1, mirror, 1, "42", 0, "", []) > 0)
+    jupyter_dbg_mark_unit_retired(dbg, 1)
+    history.append(2, "7", "7", limits, 2)
+    assert(history.entries.len() == 1 and history.entries[0].submission_id == 2 and history.bytes == 2)
+    assert(dbg.sources.len() == 1 and dbg.sources[0].source_text == code and runtime_read_file(mirror) == code)
+    let pinned = g_session_compiler_size[meter]
+    assert(pinned - before >= code.len(), f"missing compiler charge for retained source: {before} -> {pinned}")
+    assert(jupyter_dbg_record_event(dbg, 2, 2, 2, "next", 1, "7", 0, "", []) > 0)
+    jup_dbg_prune_sources(dbg)
+    let after = g_session_compiler_size[meter]
+    assert(dbg.sources.len() == 0 and runtime_file_exists(mirror) == 0)
+    assert(pinned - after >= code.len(), f"missing compiler refund for expired source: {pinned} -> {after}")
+    jupyter_dbg_close(dbg)
+    print(f"PASS RUN-010 (-O{level}): compiler charge follows debugger source after public history eviction: source={code.len()} before={before} pinned={pinned} after={after}")
 
 fn jup_d2_history_limits:
     var dbg = jupyter_dbg_new(runtime_getpid() as i64, 3)

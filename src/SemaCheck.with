@@ -6923,7 +6923,9 @@ impl Sema:
     // returned. Calls inside a closure are deferred in the same way.
     // Keep source nodes and settled signatures, including the distinction
     // between a module function and a local callable of the same name.
-    fn script_function_values(first: isize, end: isize) -> List[(i32, i32)]:
+    // Direct invocations need the same capture checks as escaping values,
+    // but only values establish persistent handle ownership.
+    fn script_function_values(first: isize, end: isize, include_calls: bool = false) -> List[(i32, i32)]:
         let uses = List[(i32, i32)].new()
         for n in 1..ast.node_count():
             let node = n as NodeId
@@ -6932,7 +6934,7 @@ impl Sema:
             if sig >= 0: uses.push((n, sig))
         for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
             let base = ci * GLOBAL_CALL_STRIDE
-            if global_calls[base] >= -1: continue
+            if not include_calls and global_calls[base] >= -1: continue
             let call = global_calls[base + 1] as NodeId
             if call == 0 or ast.file(call) as i32 != 0 or ast.get_start(call) < first or ast.get_start(call) >= end: continue
             let start = global_calls[base + 3]
@@ -20799,20 +20801,78 @@ impl Sema:
     // Recursion is callable (the cycle adds nothing); the verdict is
     // memoized per symbol.
     mut fn comptime_callable_chain(fn_sym: i32) -> str:
+        checked_callable_chain(fn_sym, false)
+
+    // §29.15. The client may call a renderer implicitly only when the
+    // checked body cannot introduce a write or escape into foreign code.
+    // Reuse the resolved-call walk, including generic declarations and
+    // indirect calls. A renderer is allowed to construct a MIME value or
+    // panic, so the comptime verdict cache must stay separate.
+    mut fn implicit_renderer_issue(tid: i32, method: &str) -> str:
+        let sym = debug_fmt_method_fn(tid, method)
+        if sym == 0: return ""
+        let sig = get_sig(sym)
+        if sig >= 0:
+            let writes = fn_global_effects(sig, global_call_index())
+            if writes.len() > 0: return pool_resolve(sym) ++ " writes " ++ pool_resolve(writes[0])
+        checked_callable_chain(sym, true)
+
+    // A record field or table cell is formatted by ordinary interpolation.
+    // Use the formatter selected for that type, including Debug methods
+    // selected for the payloads of an enum. No field value is evaluated.
+    mut fn implicit_interpolant_issue(tid: i32, node: i32) -> str:
+        check_display_interpolant(tid, node)
+        if diags.has_errors(): return "no default presentation for " ++ type_name(tid)
+        var id = resolve_alias(tid as TypeId) as i32
+        while get_type_kind(id as TypeId) == TypeKind.TY_REF:
+            id = resolve_alias(get_type_d0(id as TypeId) as TypeId) as i32
+        if display_fmt_fns.contains(id): return implicit_renderer_issue(id, "to_str")
+        if debug_fmt_enum_base(id) == 0: return ""
+        let pending = [id]
+        var cursor: isize = 0
+        while cursor < pending.len():
+            let current = pending[cursor]
+            cursor += 1
+            if debug_fmt_is_inline(get_type_kind(current as TypeId)): continue
+            let entry = debug_fmt_index.get(current) ?? -1
+            if entry >= 0 and debug_fmt_kinds[entry] == DebugFmtKind.IMPL as i32:
+                let issue = implicit_renderer_issue(current, "debug_str")
+                if issue.len() > 0: return issue
+                continue
+            for component in debug_fmt_components(current):
+                var child = resolve_alias(component as TypeId) as i32
+                while get_type_kind(child as TypeId) == TypeKind.TY_REF:
+                    child = resolve_alias(get_type_d0(child as TypeId) as TypeId) as i32
+                if not pending.contains(child): pending.push(child)
+        ""
+
+    mut fn checked_callable_chain(fn_sym: i32, rendering: bool) -> str:
         if fn_sym == 0: return ""
-        if comptime_callable_memo.contains(fn_sym):
+        if not rendering and comptime_callable_memo.contains(fn_sym):
             return if comptime_callable_memo.get(fn_sym).unwrap() != 0: "" else: comptime_callable_chain.get(fn_sym).unwrap()
         if comptime_callable_visiting.contains(fn_sym): return ""
         let name = pool_resolve(fn_sym)
+        if rendering:
+            let path = fn_symbol_source_path(fn_sym)
+            if path.starts_with("<embedded-std>/std/"):
+                // These are value construction operations in the standard
+                // implementation, including the built-in Present methods.
+                if path.ends_with("/builtins.with") and name == "panic": return ""
+                if path.ends_with("/traits.with") and (name.ends_with(".Display.to_str") or name.ends_with(".Debug.debug_str")): return ""
+                if path.ends_with("/notebook.with") and (name.starts_with("mime_") or name == "html_escape" or name.ends_with(".present")): return ""
+                if path.ends_with("/collections.with") and (name.ends_with(".new") or name.ends_with(".insert")): return ""
         if fn_comptime_answer_is_compilers(fn_sym) or sema_is_comptime_arena_builtin(name): return ""
         if extern_fn_names.contains(fn_sym) or fn_is_in_unit_runtime_abi_def(fn_sym):
             return name ++ " (an extern)"
         if is_intrinsic_fn_sym(fn_sym):
             return if fn_sym == syms.src or fn_sym == syms.embed_file: "" else: name ++ " (a runtime intrinsic)"
-        if fn_symbol_is_comptime(fn_sym) or fn_symbol_is_tool_comptime_allowed(fn_sym) or fn_symbol_is_std_string_builder_comptime_allowed(fn_sym) or fn_symbol_is_std_str_comptime_allowed(fn_sym) or fn_symbol_is_builtin_list_comptime_allowed(fn_sym):
+        if fn_symbol_is_comptime(fn_sym) or (not rendering and fn_symbol_is_tool_comptime_allowed(fn_sym)) or fn_symbol_is_std_string_builder_comptime_allowed(fn_sym) or fn_symbol_is_std_str_comptime_allowed(fn_sym) or fn_symbol_is_builtin_list_comptime_allowed(fn_sym):
             return ""
         let fn_node = fn_symbol_decl_node(fn_sym)
         if fn_node == 0: return name ++ " (no With body)"
+        // A bundle interface has a declaration but no calls to walk.
+        // An empty walk over that declaration proves nothing about I/O.
+        if rendering and ast.fn_decl_body_is_interface(fn_node as NodeId): return name ++ " (opaque bundle body)"
         // The walk reads the calls the callee's own check resolved, so its
         // body is checked first (a method's is checked after the functions',
         // and read unchecked it had no calls: every method passed, #665).
@@ -20866,9 +20926,10 @@ impl Sema:
                     if extern_fn_names.contains(spelled) or is_intrinsic_fn_sym(spelled) or fn_is_in_unit_runtime_abi_def(spelled): callee = spelled
             if callee == 0: continue
             if callee == fn_sym: continue
-            let inner = comptime_callable_chain(callee)
+            let inner = checked_callable_chain(callee, rendering)
             if inner.len() > 0: chain = name ++ " -> " ++ inner
         comptime_callable_visiting.remove(fn_sym)
+        if rendering: return chain
         comptime_callable_memo.insert(fn_sym, (chain.len() == 0) as i32)
         comptime_callable_chain.insert(fn_sym, chain)
         chain

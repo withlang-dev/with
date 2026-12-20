@@ -10,6 +10,9 @@ use compiler.JupyterSemantic.*
 use compiler.JupyterDebugger.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
+use compiler.SessionUnwind.*
+use compiler.LlvmBridge.wl_search_symbol
+use TargetSpec.target_spec_os
 use compiler.Runtime
 use std.net
 use std.json
@@ -225,6 +228,15 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
     print("with kernel status")
     print("  executable: " ++ self_exe)
     print("  user_kernelspec_dir: " ++ user_kdir)
+    if target_spec_os() == "Linux":
+        let roots = runtime_getenv("JUPYTER_PATH").split(":")
+        for dir in roots:
+            if dir.len() == 0: continue
+            let (_, report) = jup_cli_check_kernelspec(dir ++ "/kernels/with")
+            print("  search_path: " ++ report)
+        for dir in ["/usr/local/share/jupyter", "/usr/share/jupyter"]:
+            let (_, report) = jup_cli_check_kernelspec(dir ++ "/kernels/with")
+            print("  system_kernelspec: " ++ report)
     let (sys, prefix) = jup_cli_sys_prefix()
     if sys:
         let env_dir = prefix ++ "/share/jupyter/kernels/with"
@@ -309,6 +321,13 @@ fn jup_cli_kernel_probe() -> bool:
         return false
     print("  authenticated_handshake: ok (Protocol 5.5)")
     print("  native runtime: " ++ k.engine.orc.target_name ++ " " ++ k.engine.orc.provider ++ " " ++ k.engine.orc.eh_convention)
+    if target_spec_os() == "Linux":
+        for name in ["dlopen", "dlsym", "dlclose", "pipe2", "dup2", "fflush"]:
+            if wl_search_symbol(name) == 0:
+                with_eprint("  missing native dependency " ++ name ++ ". Check the Linux C runtime and dynamic loader.")
+                let _closed = jupyter_kernel_close(k)
+                return false
+            print("  native_dependency: " ++ name ++ " available")
     let issue = jup_cli_probe_session(k)
     let shutdown_report = jupyter_kernel_close(k)
     if issue.len() > 0: with_eprint("  capability_probe: FAIL " ++ issue)
@@ -391,9 +410,26 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
         return 1
     var k = k0
     jupyter_kernel_set_limits(k, jlim)
+    let guard = jup_shutdown_guard(jlim.shutdown_ms)
+    if guard < 0:
+        with_eprint("error: cannot supervise kernel shutdown")
+        let _closed = jupyter_kernel_close(k)
+        return 1
+    defer: jup_shutdown_finished(guard)
+    var pipes = session_pipes(jup_output_capacity(jlim))
+    let capture = target_spec_os() == "Linux"
+    if capture and not session_pipes_start(pipes):
+        with_eprint("error: cannot capture kernel output")
+        let _closed = jupyter_kernel_close(k)
+        return 1
     while k.running:
         jupyter_kernel_poll_once(k, 25)
-    jup_cli_finish_kernel(k)
+        if capture: jup_publish_late(k, session_late_streams(pipes))
+    let status = jup_cli_finish_kernel(k)
+    if capture and not session_pipes_stop(pipes):
+        with_eprint("error: failed to drain kernel output")
+        return 1
+    status
 
 fn jup_cli_finish_kernel(mut k: JupyterKernel) -> i32:
     let was_poisoned = k.poisoned
@@ -444,6 +480,7 @@ fn jupyter_notebook_split_cells(text: &str) -> List[str]:
     cells
 
 fn jup_emit_terminal_output(res: &SessionSubmitResult):
+    for caller in &res.stale_callers: with_eprint(caller)
     var out: isize = 0
     var err: isize = 0
     for item in &res.presentation.displays:
@@ -451,7 +488,7 @@ fn jup_emit_terminal_output(res: &SessionSubmitResult):
         if err < item.stderr_bytes: with_ewrite(res.stderr_output.slice(err, item.stderr_bytes))
         out = item.stdout_bytes
         err = item.stderr_bytes
-        with_println_str(jupyter_mime_plain_text(item.data))
+        if not item.stream_only: with_println_str(jupyter_mime_plain_text(item.data))
     if out < res.output.len(): with_write(res.output.slice(out, res.output.len()))
     if err < res.stderr_output.len(): with_ewrite(res.stderr_output.slice(err, res.stderr_output.len()))
     if res.presentation.truncated: with_eprint("cell presentation exceeded the output budget")
@@ -491,7 +528,8 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
         if trimmed.len() == 0: continue
         let cmd = jupyter_parse_command(cell)
         if cmd.is_command and not cmd.timed():
-            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd)
+            var site = sess_diagnostic("session", 1, 1)
+            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd, cell, site)
             if ok_c:
                 if pl_c.len() > 0: print(pl_c)
             else:
@@ -500,7 +538,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
                 break
             continue
         let program = if cmd.timed(): cmd.source_operand else: cell
-        let (eng2, res, timing) = jupyter_submit_source(eng, program, true, true, cmd.timed())
+        let (eng2, res, timing) = jupyter_submit_source(eng, cell, true, true, cmd)
         eng = eng2
         jup_emit_terminal_output(res)
         if timing.len() > 0: with_write(timing)

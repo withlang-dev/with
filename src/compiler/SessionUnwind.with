@@ -255,6 +255,7 @@ type SessionExecContext {
     fault_site: SessionFrameSite,
     interactive: bool,
     task_ids: List[i32],
+    parked_debug: List[SessionParkedDebug],
     guest_argv0: str,
     panic_payload: str,
     fiber_outcome: List[u8],
@@ -296,7 +297,7 @@ fn session_record_event(ctx_addr: i64, kind: i32, code: i32):
 fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
     SessionExecContext {
         fault_caller: 0, fault_site: SessionFrameSite { dispatch: 0, unit: 0, line: 0 },
-        interactive: false, task_ids: [],
+        interactive: false, task_ids: [], parked_debug: [],
         guest_argv0: "",
         panic_payload: "",
         fiber_outcome: [],
@@ -384,12 +385,18 @@ fn session_eh_foreign_rejection_ok() -> bool:
     ok_win and not bad_code and not bad_cookie and not bad_epoch
 
 // Priority-ordered D285 §6.1 panic-entry guard.
+// §14.7 marks the cancelling fiber before its first defer or drop. The
+// scheduler owns this part of the logical unwind state. A mere request is
+// insufficient and a sibling running during the join must not inherit it.
+fn session_unwinding(ctx: &SessionExecContext) -> bool:
+    ctx.unwind_active != 0 or (with_fiber_in_fiber() != 0 and with_fiber_wait_cancelled() != 0)
+
 // Returns the classified transition without terminating only in dry-run unit
 // tests; in live mode (live != 0), double panic and contained panic terminate
 // immediately before any native raise.
 fn session_panic_classify(ctx: &SessionExecContext) -> i32:
     if ctx.poisoned != 0: return SESSION_FAIL_DOUBLE_PANIC
-    if ctx.unwind_active != 0: return SESSION_FAIL_DOUBLE_PANIC
+    if session_unwinding(ctx): return SESSION_FAIL_DOUBLE_PANIC
     if session_is_contained(ctx): return SESSION_FAIL_CONTAINED_PANIC
     SESSION_FAIL_PANIC
 
@@ -505,7 +512,7 @@ fn session_suspending_reenter_native_eh(ctx_addr: i64):
 fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
     if ctx.poisoned != 0: return false
     if ctx.cleanup_depth > 0: return false
-    if ctx.unwind_active != 0: return false
+    if session_unwinding(ctx): return false
     if session_is_contained(ctx): return false
     ctx.interrupt_requested_epoch != 0 and ctx.interrupt_requested_epoch == ctx.epoch
 
@@ -520,7 +527,7 @@ fn session_claim_panic(ctx_addr: i64, transferred: i64 = 0):
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).poisoned != 0: session_os_exit(134)
-        if (*ctx).unwind_active != 0:
+        if session_unwinding(*ctx):
             // Double panic: poison immediately with ZERO additional native raises.
             (*ctx).poisoned = 1
             (*ctx).failure_kind = SESSION_FAIL_DOUBLE_PANIC
@@ -1176,11 +1183,15 @@ fn session_tier_c_call_contained(ctx_addr: i64, fn_addr: u64) -> i32:
 
 // ── Real compiled With cells in ORC JIT (D285 §7.2, #3983, #3985, #3988) ──
 var g_orc_cell_trace: i64 = 0
+var g_orc_cell_trace_observer: i64 = 0
 var g_orc_cell_poll_ticks: i32 = 0
 var g_orc_cell_interrupt_at: i32 = 0
 
 fn session_orc_trace_cb(digit: i64):
     g_orc_cell_trace = g_orc_cell_trace * 10 + digit
+    if g_orc_cell_trace_observer != 0:
+        let observe: extern "C" fn(i64) -> Unit = unsafe *(&g_orc_cell_trace_observer as *const i64 as *const extern "C" fn(i64) -> Unit)
+        observe(digit)
 
 fn session_panic_text(msg: &str, file: &str, line: i32) -> str:
     if file.len() == 0: "panic: " ++ msg else if line > 0: f"panic at {file}:{line}: {msg}" else: f"panic at {file}: {msg}"
@@ -1192,6 +1203,7 @@ fn session_store_panic(ctx_addr: i64, msg: &str, file: &str, line: i32):
         // another statement. The cell reports its own source coordinates.
         let interactive = (*ctx).interactive
         if interactive:
+            session_select_debug_stack()
             (*ctx).fault_caller = g_sess_dbg_caller_line
             (*ctx).last_msg = with_str_clone_ref(msg)
             let depth = g_sess_dbg_sites.len()
@@ -1341,11 +1353,14 @@ fn session_check_task_limit():
         session_budget_denied(SESSION_TASK_LIMIT, current, 1, limit)
         session_orc_panic_ref_cb("session task limit", "", 0)
 
-fn session_adjust_allocation(delta: i64, original: i64, infrastructure: i64) -> i64:
+fn session_adjust_allocation(delta: i64, original: i64, origin: i64) -> i64:
+    // rt_alloc_failure_fd runs under the allocator lock, possibly on
+    // a reader thread. Take ownership before teardown can close the fd.
+    if origin == -1: return g_session_saved_stderr.swap(0)
     if original == 0 and (g_session_current_meter == 0 or rt_thread_id() != g_session_meter_thread): return 0
     let owner = if original == 0: g_session_current_meter else: (original + 2) / 3
     let account = if original != 0: original - (owner - 1) * 3 else if not g_session_meter_execution: SESSION_ALLOC_COMPILER
-        else if infrastructure != 0: SESSION_ALLOC_RUNTIME else: SESSION_ALLOC_HEAP
+        else if origin != 0: SESSION_ALLOC_RUNTIME else: SESSION_ALLOC_HEAP
     let tag = (owner - 1) * 3 + account
     if account == SESSION_ALLOC_COMPILER:
         if delta > 0 and owner == g_session_current_meter and delta > g_session_compiler_limit[owner] - g_session_compiler_size[owner]:
@@ -1427,6 +1442,7 @@ fn session_invoke_root(root_addr: u64) -> i32:
         g_session_meter_execution = true
         session_clock_resume()
         let caught = entry(g_active_session_ctx)
+        session_select_debug_stack()
         session_clock_pause()
         g_session_meter_execution = false
         if setter != 0: let _old = arm(previous_fd)
@@ -1576,8 +1592,50 @@ var g_sess_dbg_sites = List[SessionFrameSite].with_capacity(0)
 var g_sess_dbg_results = List[SessionCallResult].with_capacity(0)
 var g_sess_dbg_locals = List[SessionDebugLocal].with_capacity(0)
 var g_sess_dbg_collecting = false
+var g_sess_dbg_task: i32 = 0
+
+// A scheduler handoff is not a function call. Each task owns the sites,
+// inspected locals and continuation operands on its stack. The current
+// stack stays in the hooks' working lists. Park others by generation-
+// checked task id, including tasks suspended across submissions.
+type SessionParkedDebug {
+    task: i32,
+    sites: List[SessionFrameSite],
+    locals: List[SessionDebugLocal],
+    results: List[SessionCallResult],
+    collecting: bool,
+}
+
+fn session_select_debug_stack():
+    if g_active_session_ctx == 0: return
+    unsafe:
+        let ctx = g_active_session_ctx as *mut SessionExecContext
+        if not (*ctx).interactive or ((*ctx).task_ids.len() == 0 and g_sess_dbg_task == 0): return
+        let task = session_current_task()
+        if task == g_sess_dbg_task: return
+        if g_sess_dbg_sites.len() > 0 or g_sess_dbg_locals.len() > 0 or g_sess_dbg_results.len() > 0:
+            var saved = SessionParkedDebug {
+                task: g_sess_dbg_task, sites: [], locals: [], results: [], collecting: g_sess_dbg_collecting,
+            }
+            while g_sess_dbg_sites.len() > 0: saved.sites.push(g_sess_dbg_sites.pop().unwrap())
+            while g_sess_dbg_locals.len() > 0: saved.locals.push(g_sess_dbg_locals.pop().unwrap())
+            while g_sess_dbg_results.len() > 0: saved.results.push(g_sess_dbg_results.pop().unwrap())
+            (*ctx).parked_debug.push(saved)
+        g_sess_dbg_depth = 0
+        g_sess_dbg_collecting = false
+        g_sess_dbg_task = task
+        for (i, parked) in (*ctx).parked_debug.enumerate():
+            if parked.task != task: continue
+            var resumed = (*ctx).parked_debug.remove(i)
+            while resumed.sites.len() > 0: g_sess_dbg_sites.push(resumed.sites.pop().unwrap())
+            while resumed.locals.len() > 0: g_sess_dbg_locals.push(resumed.locals.pop().unwrap())
+            while resumed.results.len() > 0: g_sess_dbg_results.push(resumed.results.pop().unwrap())
+            g_sess_dbg_depth = g_sess_dbg_sites.len32()
+            g_sess_dbg_collecting = resumed.collecting
+            break
 
 fn session_clear_debug_frames():
+    g_sess_dbg_task = 0
     g_sess_dbg_depth = 0
     g_sess_dbg_collecting = false
     g_sess_dbg_sites = []
@@ -1595,6 +1653,7 @@ fn session_rt_dbg_clear_scope():
 
 fn session_rt_dbg_local(name: &str, kind: i32, number: i64, text: &str):
     if g_sess_dbg_poll_fn == 0 or name.len() == 0: return
+    session_select_debug_stack()
     if not g_sess_dbg_collecting:
         session_rt_dbg_clear_scope()
         g_sess_dbg_collecting = true
@@ -1608,6 +1667,7 @@ fn session_rt_dbg_local_i64_cb(name: &str, kind: i32, val: i64):
     // is an operand on the caller's stack, never an inspectable local.
     if name.len() == 0:
         if g_sess_dbg_poll_fn != 0:
+            session_select_debug_stack()
             g_sess_dbg_results.push(SessionCallResult { depth: g_sess_dbg_depth, dispatch: kind, value: val })
         return
     session_rt_dbg_local(name, kind, val, "")
@@ -1615,9 +1675,18 @@ fn session_rt_dbg_local_i64_cb(name: &str, kind: i32, val: i64):
 fn session_rt_dbg_local_str_cb(name: &str, kind: i32, val: &str):
     session_rt_dbg_local(name, kind, 0, val)
 
-fn session_rt_dbg_enter_cb(fn_id: i32, line: i32):
+fn session_rt_dbg_enter_cb(key: i32, line: i32):
+    session_select_debug_stack()
     // The call site also supplies SES-006 when no debugger is attached.
-    let unit = if fn_id >= 0 and (fn_id as i64) < SESS_MAX_DISPATCH: g_sess_dispatch_units[fn_id] else: 0
+    var fn_id = key
+    var unit: i64 = 0
+    if key < 0:
+        let pin = -1 - (key as i64)
+        if pin >= g_sess_pin_extent or g_sess_unit_active_pins[pin] == 0 or g_sess_pin_dispatch[pin] >= 0: session_os_exit(134)
+        fn_id = (-g_sess_pin_dispatch[pin]) as i32
+        unit = g_sess_pin_unit[pin]
+    else if (key as i64) < SESS_MAX_DISPATCH:
+        unit = g_sess_dispatch_units[key]
     g_sess_dbg_sites.push(SessionFrameSite { dispatch: fn_id, unit, line })
     g_sess_dbg_depth += 1
 
@@ -1627,6 +1696,7 @@ fn session_clear_call_results(depth: i32):
         let _prior = g_sess_dbg_results.pop()
 
 fn session_rt_dbg_leave_cb():
+    session_select_debug_stack()
     if g_sess_dbg_poll_fn != 0:
         session_clear_call_results(g_sess_dbg_depth)
         session_rt_dbg_clear_scope()
@@ -1636,6 +1706,7 @@ fn session_rt_dbg_leave_cb():
         if g_sess_dbg_depth == 0 and g_sess_dbg_poll_fn == 0: g_sess_dbg_sites = []
 
 fn session_rt_dbg_line_cb(line: i32):
+    session_select_debug_stack()
     let d = g_sess_dbg_depth
     if d == 0: g_sess_dbg_caller_line = line
     if d > 0 and d <= g_sess_dbg_sites.len(): g_sess_dbg_sites[d - 1].line = line
@@ -1689,6 +1760,7 @@ fn session_orc_checkpoint_poll_cb():
     if ctx_addr == 0: return
     g_orc_cell_poll_ticks = g_orc_cell_poll_ticks + 1
     if g_sess_dbg_poll_fn != 0:
+        session_select_debug_stack()
         let cb: extern "C" fn(i64, i64) -> Unit = unsafe *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
         cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
     unsafe:
@@ -1803,24 +1875,53 @@ fn session_orc_read_all_bytes(out_vec: *mut u8) -> i32:
 type SessionDisplay {
     stdout_bytes: i64,
     stderr_bytes: i64,
+    stream_only: bool,
     data: str,
 }
 
 type SessionPresentation {
+    streams: SessionStreams,
+    piped: bool,
     displays: List[SessionDisplay],
     kind: i32,
     value: str,
     issue: str,
     rejected: bool,
     available: i64,
+    refused_bytes: i64,
     truncated: bool,
 }
 
 fn session_presentation(bytes: i64 = 0) -> SessionPresentation:
-    SessionPresentation { displays: [], kind: 0, value: "", issue: "", rejected: false, available: bytes, truncated: false }
+    SessionPresentation { streams: session_empty_streams(), piped: false, displays: [], kind: 0, value: "", issue: "", rejected: false, available: bytes, refused_bytes: 0, truncated: false }
 
 var g_session_presentation: i64 = 0
 var g_session_present_lock: Atomic[i32]
+
+// The consumer drains stdout then stderr up to each pair of offsets.
+// Close a run at every stderr write so a subsequent stdout write cannot
+// overtake it. Consecutive writes on the same descriptor need one pair.
+fn session_stderr(text: &str, newline: bool):
+    while g_session_present_lock.swap(1, .Acquire) != 0: {}
+    defer: g_session_present_lock.store(0, .Release)
+    if newline: with_eprint(text)
+    else: with_ewrite(text)
+    if g_session_presentation == 0: return
+    let (out, err, _) = session_stream_position()
+    unsafe:
+        let p = g_session_presentation as *mut SessionPresentation
+        if out < 0 or err < 0:
+            (*p).issue = "cannot measure output after stderr"
+            return
+        if (*p).truncated or out + err > (*p).available: return
+        let last = (*p).displays.len() - 1
+        if last >= 0 and (*p).displays[last].stream_only and (*p).displays[last].stdout_bytes == out:
+            (*p).displays[last].stderr_bytes = err
+            return
+        (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: "", stream_only: true })
+
+fn session_rt_eprint(text: &str): session_stderr(text, true)
+fn session_rt_ewrite(text: &str): session_stderr(text, false)
 
 fn session_rt_display(json: &str, valid: i32):
     if valid == 0:
@@ -1839,30 +1940,35 @@ fn session_rt_display(json: &str, valid: i32):
         with_print_str("\x1eWITH_DISPLAY_DATA:")
         with_println_str(json)
         return
-    let out = with_libc_lseek(1, 0, 1)
-    let err = with_libc_lseek(2, 0, 1)
     while g_session_present_lock.swap(1, .Acquire) != 0: {}
     defer: g_session_present_lock.store(0, .Release)
+    let (out, err, fits) = session_stream_position(json.len())
     unsafe:
         let p = g_session_presentation as *mut SessionPresentation
         if out < 0 or err < 0:
             (*p).issue = "cannot measure output at display"
             return
         if (*p).truncated: return
-        if json.len() > (*p).available:
+        if not fits or json.len() > (*p).available:
+            (*p).refused_bytes = json.len()
             (*p).truncated = true
             return
         (*p).available -= json.len()
-        (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: with_str_clone_ref(json) })
+        (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: with_str_clone_ref(json), stream_only: false })
 
 fn session_rt_result(kind: i32, value: &str):
     assert(g_session_presentation != 0, "no active submission for expression result")
+    while g_session_present_lock.swap(1, .Acquire) != 0: {}
+    defer: g_session_present_lock.store(0, .Release)
     unsafe:
         let p = g_session_presentation as *mut SessionPresentation
         if (*p).kind != 0 or (kind != 1 and kind != 2):
             (*p).issue = "invalid expression result"
             return
-        if (*p).truncated or value.len() > (*p).available:
+        if (*p).truncated: return
+        let (_, _, fits) = session_stream_position(value.len())
+        if not fits or value.len() > (*p).available:
+            (*p).refused_bytes = value.len()
             (*p).truncated = true
             return
         (*p).kind = kind
@@ -1872,6 +1978,207 @@ fn session_rt_result(kind: i32, value: &str):
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
 var g_su_cap_saved_err: i64 = -1
+// POSIX descriptor plus one. Zero means no capture, or ownership has
+// passed to the terminal allocator diagnostic.
+var g_session_saved_stderr: Atomic[i64]
+
+// A standalone Linux kernel owns the two descriptors from startup to
+// shutdown. The reader keeps both pipes flowing even during compilation,
+// a full native write, or a stop in the debugger. A scope change drains
+// both pipes under the same lock as the reader. Outside a scope bytes
+// belong to the kernel and must never acquire the next request's parent.
+type SessionStreams {
+    out: List[u8], err: List[u8],
+    remaining: i64, refused: i64,
+}
+
+type SessionPipes {
+    out_fd: i32, err_fd: i32, reader: i64, limit: i64,
+    current: SessionStreams, late: SessionStreams,
+    out_path: str, err_path: str, user: bool, failed: bool,
+}
+
+fn session_empty_streams(remaining: i64 = 0) -> SessionStreams:
+    SessionStreams { out: [], err: [], remaining, refused: 0 }
+
+impl SessionPipes:
+    mut fn take_current() -> SessionStreams:
+        let data = move self.current
+        current = session_empty_streams()
+        data
+
+    mut fn take_late() -> SessionStreams:
+        let data = move self.late
+        late = session_empty_streams(limit)
+        data
+
+fn session_pipes(limit: i64) -> SessionPipes:
+    SessionPipes { out_fd: -1, err_fd: -1, reader: -1, limit, current: session_empty_streams(), late: session_empty_streams(limit), out_path: "", err_path: "", user: false, failed: false }
+
+var g_session_pipes: i64 = 0
+var g_session_drain_lock: Atomic[i32]
+var g_session_reader_alive: Atomic[i32]
+
+fn session_lock_drain():
+    while g_session_drain_lock.swap(1, .Acquire) != 0: with_usleep(50)
+
+fn session_pipe_read(fd: i32, mut streams: SessionStreams, stderr: bool, diagnostic: bool) -> i64:
+    var data: [8192]u8 = [0; 8192]
+    // rt_read retries EINTR and preserves -errno, unlike libc read.
+    let n = rt_read(fd, (&raw mut data) as *mut u8, 8192)
+    if n == -11: return 0 // Linux EAGAIN
+    if n <= 0: return -1
+    // Drain even after overflow. The two descriptors share one allowance
+    // with the presentation callbacks. Compiler diagnostics have their
+    // own file limits and never consume a user's pending output budget.
+    let size = if stderr: streams.err.len() else: streams.out.len()
+    let room = if diagnostic: 16777217 - (size as i64) else if streams.refused > 0: 0 else: streams.remaining
+    let keep = if n < room: n else: room
+    if stderr:
+        for i in 0..keep: streams.err.push(data[i])
+    else:
+        for i in 0..keep: streams.out.push(data[i])
+    if not diagnostic:
+        streams.remaining -= keep
+        if keep < n and streams.refused == 0: streams.refused = n - keep
+    n
+
+fn session_drain(mut pipes: SessionPipes):
+    // Bound each pass even when a native producer never yields. Alternate
+    // the two reads so a saturated stdout cannot starve stderr.
+    let scoped = pipes.out_path.len() != 0
+    for _ in 0..128:
+        let a = if scoped: session_pipe_read(pipes.out_fd, pipes.current, false, not pipes.user) else: session_pipe_read(pipes.out_fd, pipes.late, false, false)
+        let b = if scoped: session_pipe_read(pipes.err_fd, pipes.current, true, not pipes.user) else: session_pipe_read(pipes.err_fd, pipes.late, true, false)
+        if a < 0 or b < 0:
+            pipes.failed = true
+            return
+        if a == 0 and b == 0: return
+
+unsafe fn session_read_pipes(addr: *mut u8) -> i32:
+    while g_session_reader_alive.load(.Acquire) != 0:
+        session_lock_drain()
+        unsafe:
+            session_drain(*(addr as *mut SessionPipes))
+        g_session_drain_lock.store(0, .Release)
+        with_usleep(1000)
+    0
+
+fn session_flush_pipes() -> bool:
+    let addr = wl_search_symbol("fflush")
+    if addr == 0: return false
+    unsafe:
+        let flush: extern "C" fn(i64) -> i32 = *(&addr as *const u64 as *const extern "C" fn(i64) -> i32)
+        return flush(0) == 0
+
+fn session_install_pipe(fd: i32) -> i32:
+    let pipe_addr = wl_search_symbol("pipe2")
+    let dup_addr = wl_search_symbol("dup2")
+    if pipe_addr == 0 or dup_addr == 0: return -1
+    unsafe:
+        let create: extern "C" fn(*mut i32, i32) -> i32 = *(&pipe_addr as *const u64 as *const extern "C" fn(*mut i32, i32) -> i32)
+        let redirect: extern "C" fn(i32, i32) -> i32 = *(&dup_addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
+        var fds: [2]i32 = [-1, -1]
+        if create((&raw mut fds) as *mut i32, 0x80000) != 0: return -1 // Linux O_CLOEXEC
+        defer: let _write = with_libc_close(fds[1])
+        // F_SETFL takes the portable std.libc O_NONBLOCK value.
+        if with_libc_fcntl(fds[0], 4, 0x2000) < 0 or redirect(fds[1], fd) != fd:
+            let _read = with_libc_close(fds[0])
+            return -1
+        return fds[0]
+
+fn session_pipes_stop(mut pipes: SessionPipes) -> bool:
+    if pipes.reader >= 0:
+        g_session_reader_alive.store(0, .Release)
+        let _joined = with_thread_join(pipes.reader)
+        pipes.reader = -1
+    g_session_pipes = 0
+    g_su_cap_active = 1
+    let rc = session_stdio_capture_end()
+    if pipes.out_fd >= 0: let _out = with_libc_close(pipes.out_fd)
+    if pipes.err_fd >= 0: let _err = with_libc_close(pipes.err_fd)
+    rc == 0 and not pipes.failed
+
+fn session_pipes_start(mut pipes: SessionPipes) -> bool:
+    if g_su_cap_active != 0 or g_session_pipes != 0 or not session_flush_pipes(): return false
+    // F_DUPFD_CLOEXEC keeps the original terminal out of spawned tools.
+    g_su_cap_saved_out = with_libc_fcntl(1, 1030, 3) as i64
+    let saved = with_libc_fcntl(2, 1030, 3)
+    g_session_saved_stderr.store(saved as i64 + 1)
+    if g_su_cap_saved_out >= 0 and saved >= 0:
+        pipes.out_fd = session_install_pipe(1)
+        pipes.err_fd = session_install_pipe(2)
+        if pipes.out_fd >= 0 and pipes.err_fd >= 0:
+            g_session_pipes = (&raw mut pipes) as i64
+            g_session_reader_alive.store(1, .Release)
+            pipes.reader = with_thread_spawn(session_read_pipes as *mut u8, g_session_pipes as *mut u8)
+            if pipes.reader >= 0: return true
+    let _cleanup = session_pipes_stop(pipes)
+    false
+
+fn session_pipe_scope(mut pipes: SessionPipes, out_path: &str, err_path: &str, user: bool) -> i32:
+    if not session_flush_pipes(): return -1
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    if pipes.out_path.len() != 0: return -1
+    session_drain(pipes)
+    if pipes.failed: return -1
+    pipes.out_path = out_path.to_owned()
+    pipes.err_path = err_path.to_owned()
+    pipes.user = user
+    if user:
+        pipes.current.remaining = pipes.late.remaining
+        if g_session_presentation != 0:
+            unsafe:
+                let available = (*(g_session_presentation as *const SessionPresentation)).available
+                if available < pipes.current.remaining: pipes.current.remaining = available
+    0
+
+fn session_pipe_finish(mut pipes: SessionPipes) -> i32:
+    let flushed = session_flush_pipes()
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    if pipes.out_path.len() == 0: return -1
+    session_drain(pipes)
+    var rc: i32 = 0
+    if pipes.user and g_session_presentation != 0:
+        unsafe:
+            let p = g_session_presentation as *mut SessionPresentation
+            (*p).available = pipes.current.remaining
+            if pipes.current.refused > 0:
+                (*p).truncated = true
+                (*p).refused_bytes = pipes.current.refused
+            (*p).streams = pipes.take_current()
+            (*p).piped = true
+    else:
+        if with_fs_write_bytes(pipes.out_path, pipes.current.out.as_ptr(), pipes.current.out.len()) != 0: rc = -1
+        if with_fs_write_bytes(pipes.err_path, pipes.current.err.as_ptr(), pipes.current.err.len()) != 0: rc = -1
+        if pipes.current.err.len() > 16777216 or pipes.current.out.len() > 16777216: rc = -1
+        pipes.current = session_empty_streams()
+    pipes.out_path = ""
+    pipes.err_path = ""
+    if not flushed or pipes.failed: -1 else: rc
+
+fn session_late_streams(mut pipes: SessionPipes) -> SessionStreams:
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    session_drain(pipes)
+    pipes.take_late()
+
+// Reserve each MIME bundle or expression atomically with its stream
+// offsets. A reader thread may drain native writes between callbacks.
+fn session_stream_position(reserve: i64 = 0) -> (i64, i64, bool):
+    if g_session_pipes == 0: return (with_libc_lseek(1, 0, 1), with_libc_lseek(2, 0, 1), true)
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    unsafe:
+        let p = g_session_pipes as *mut SessionPipes
+        session_drain(*p)
+        if (*p).failed: return (-1, -1, false)
+        let fits = (*p).current.refused == 0 and reserve <= (*p).current.remaining
+        if fits: (*p).current.remaining -= reserve
+        else if (*p).current.refused == 0: (*p).current.refused = reserve
+        return ((*p).current.out.len(), (*p).current.err.len(), fits)
 // The PE image and the host share the SDK's UCRT. Resolve its descriptors
 // explicitly, since a different CRT loaded by a dependency has its own table.
 fn session_ucrt_symbol(name: &str) -> u64:
@@ -1952,7 +2259,10 @@ fn session_win_restore_fd(saved: i64, dest: i32) -> bool:
         let close_fd: extern "C" fn(i32) -> i32 = *(&close_addr as *const u64 as *const extern "C" fn(i32) -> i32)
         close_fd(saved as i32) == 0 and restored
 
-fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
+fn session_stdio_capture_begin(out_path: &str, err_path: &str, user: bool = false) -> i32:
+    if g_session_pipes != 0:
+        unsafe:
+            return session_pipe_scope(*(g_session_pipes as *mut SessionPipes), out_path, err_path, user)
     if g_su_cap_active != 0: return -1
     if target_spec_resolved_name().starts_with("windows_"):
         if not session_win_flush(): return -1
@@ -1997,16 +2307,19 @@ fn session_stdio_capture_begin(out_path: &str, err_path: &str) -> i32:
             let _c3 = f_close(sout)
             let _c4 = f_close(serr)
             return -1
+        g_session_saved_stderr.store(serr as i64 + 1)
         let _d1 = f_dup2(fd_out, 1)
         let _d2 = f_dup2(fd_err, 2)
         let _c1 = f_close(fd_out)
         let _c2 = f_close(fd_err)
         g_su_cap_saved_out = sout as i64
-        g_su_cap_saved_err = serr as i64
         g_su_cap_active = 1
     0
 
 fn session_stdio_capture_end() -> i32:
+    if g_session_pipes != 0:
+        unsafe:
+            return session_pipe_finish(*(g_session_pipes as *mut SessionPipes))
     if g_su_cap_active == 0: return -1
     if target_spec_resolved_name().starts_with("windows_"):
         let flushed = session_win_flush()
@@ -2030,11 +2343,12 @@ fn session_stdio_capture_end() -> i32:
             if g_su_cap_saved_out >= 0:
                 let _d1 = f_dup2(g_su_cap_saved_out as i32, 1)
                 let _c1 = f_close(g_su_cap_saved_out as i32)
-            if g_su_cap_saved_err >= 0:
-                let _d2 = f_dup2(g_su_cap_saved_err as i32, 2)
-                let _c2 = f_close(g_su_cap_saved_err as i32)
+            let saved = g_session_saved_stderr.load()
+            if saved > 0:
+                let fd = (saved - 1) as i32
+                let _d2 = f_dup2(fd, 2)
+                if g_session_saved_stderr.swap(0) != 0: let _c2 = f_close(fd)
     g_su_cap_saved_out = -1
-    g_su_cap_saved_err = -1
     g_su_cap_active = 0
     0
 
@@ -2256,7 +2570,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_memset: extern "C" fn(*mut u8, i32, i64) -> *mut u8 = with_memset
     let import_with_memcmp: extern "C" fn(*const u8, *const u8, i64) -> i32 = with_memcmp
     let import_with_write: extern "C" fn(&str) -> Unit = with_write
-    let import_with_ewrite: extern "C" fn(&str) -> Unit = with_ewrite
+    let import_with_ewrite: extern "C" fn(&str) -> Unit = session_rt_ewrite
     let import_with_str_clone_ref: extern "C" fn(&str) -> str = with_str_clone_ref
     let os_name: extern "C" fn() -> str = with_sysinfo_os
     let import_with_str_free: extern "C" fn(*mut u8) -> Unit = with_str_free
@@ -2619,7 +2933,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_vec_app_b: extern "C" fn(*mut u8, &str) -> Unit = with_vec_append_bytes
     let f_str_from_vec: extern "C" fn(*const u8) -> str = with_str_from_vec_u8
     let f_print_str: extern "C" fn(&str) -> Unit = with_print_str
-    let f_eprint: extern "C" fn(&str) -> Unit = with_eprint
+    let f_eprint: extern "C" fn(&str) -> Unit = session_rt_eprint
     let f_read_line: extern "C" fn() -> str = session_orc_read_line_stdin_cb
     let f_read_line_b: extern "C" fn(*mut u8) -> i32 = session_orc_read_line_bytes_stdin_out_cb
     let f_fmt_i32: extern "C" fn(i32) -> str = with_fmt_i32
@@ -3065,7 +3379,7 @@ fn session_win_populate_imports(set_addr: u64):
     let f_vec_app_b: extern "C" fn(*mut u8, &str) -> Unit = with_vec_append_bytes
     let f_str_from_vec: extern "C" fn(*const u8) -> str = with_str_from_vec_u8
     let f_print_str: extern "C" fn(&str) -> Unit = with_print_str
-    let f_eprint: extern "C" fn(&str) -> Unit = with_eprint
+    let f_eprint: extern "C" fn(&str) -> Unit = session_rt_eprint
     let f_read_line: extern "C" fn() -> str = session_orc_read_line_stdin_cb
     let f_read_line_b: extern "C" fn(*mut u8) -> i32 = session_orc_read_line_bytes_stdin_out_cb
     let f_fmt_i32: extern "C" fn(i32) -> str = with_fmt_i32
@@ -3642,7 +3956,7 @@ fn session_rt_slot_set_state_cb(slot_id: i64, state: i32, line: i32):
         g_sess_slot_written[slot_id] = g_sess_current_unit_id
         g_sess_access_clock += 1
         g_sess_slot_installed[slot_id] = g_sess_access_clock
-    if state == SESS_SLOT_MOVED: g_sess_slot_lines[slot_id] = g_sess_dbg_caller_line
+    if state == SESS_SLOT_MOVED or state == SESS_SLOT_DROPPED: g_sess_slot_lines[slot_id] = g_sess_dbg_caller_line
     if line > 0:
         g_sess_slot_lines[slot_id] = line
 

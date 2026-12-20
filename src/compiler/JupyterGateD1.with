@@ -10,8 +10,11 @@ use compiler.SessionEngine.*
 use compiler.SessionUnwind.g_session_compiler_size
 use compiler.SessionUnwind.g_session_runtime_size
 use compiler.SessionUnwind.g_session_heap_size
+use compiler.SessionUnwind.{g_session_presentation, session_presentation, session_pipes, session_pipes_start, session_pipes_stop, session_stdio_capture_begin, session_stdio_capture_end, session_rt_display, session_rt_ewrite, session_rt_result, session_late_streams}
 use compiler.Runtime
 use compiler.ProjectConfig.project_config_load_for_source
+use compiler.LlvmBridge.wl_search_symbol
+use TargetSpec.target_spec_os
 use rt.rt_core
 use rt.platform
 
@@ -379,9 +382,82 @@ fn jup_gate_frame_text(self_exe: &str):
     assert(row.contains("(truncated)") and row.split("7, ").len() == 33, row)
     assert(eng.revision == before)
     print("PASS DSP-003: tuple, aligned record fields, active tag and 32-element preview limit")
+    let tree = "let nested = (1, (2, (3, (4567, (9876, 5)))))"
+    let (deeper, added_tree) = session_engine_submit(eng, tree, true)
+    eng = deeper
+    assert(added_tree.ok, added_tree.error_message)
+    let preview = jupyter_inspect(eng, "nested", 3, 0).1
+    assert(preview.contains("4567") and preview.contains("(truncated)") and not preview.contains("9876"), preview)
+    // An address that cannot be read ensures the formatter cannot succeed
+    // by inspecting the pointee. Neither address may appear in the result.
+    for ty in ["*const i64", "*mut u8"]:
+        assert(jup_scalar_preview(ty, 1, 8) == f"<opaque pointer {ty}>")
+        assert(jup_scalar_preview(ty, 0, 8) == f"<opaque pointer {ty}>")
+    print("PASS DSP-003: depth-four scalar, deeper field hidden and inaccessible raw pointers opaque")
     let closed = session_engine_dispose(eng)
     assert(closed.len() == 0, closed)
     print("PASS OWN-001: imported source positions stay outside the Unicode cell frame")
+
+fn jup_d1_chdir(path: &str) -> bool:
+    let address = wl_search_symbol("chdir")
+    if address == 0: return false
+    let change: extern "C" fn(*const u8) -> i32 = unsafe { *(&address as *const u64 as *const extern "C" fn(*const u8) -> i32) }
+    let p = with_cstr_lend(path)
+    defer: with_cstr_release(p)
+    change(p) == 0
+
+fn jup_d1_project_boundary(exe: &str, outer: &str, inner: &str, nested: &str):
+    // The same directory has three possible enclosing manifests over
+    // the course of this test. Only the launch-time context is valid.
+    var (private, private_error) = session_engine_create(exe, nested, 1, true)
+    assert(private_error.len() == 0 and private.project_root == "", private_error)
+    var (standalone, value) = session_engine_submit(private, "6 * 7", false)
+    assert(value.ok and value.exec_result == "42", value.error_message)
+    var (isolated, listed, _, kind, _) = jupyter_exec_command(standalone, jupyter_parse_command("%deps"))
+    assert(not listed and kind == "NoProjectError")
+    assert(session_engine_dispose(isolated) == "")
+    var (ordinary, issue) = session_engine_create(exe, nested, 1)
+    assert(issue == "" and ordinary.project_root == inner, issue)
+    let cwd = runtime_cwd()
+    assert(jup_d1_chdir(outer))
+    var (changed, ok, report, _, _) = jupyter_exec_command(ordinary, jupyter_parse_command("%deps"))
+    assert(jup_d1_chdir(cwd))
+    assert(ok and report.contains("inner-proj") and not report.contains("outer-proj"), report)
+    let manifest = inner ++ "/with.toml"
+    let saved = runtime_read_file(manifest)
+    assert(runtime_remove_file(manifest) == 0)
+    var (unlisted, accepted, _, error, _) = jupyter_exec_command(changed, jupyter_parse_command("%remove c.missing"))
+    var (unavailable, refused) = session_engine_submit(unlisted, "print(999)", true)
+    assert(runtime_write_file(manifest, saved) == 0)
+    assert(not accepted and error == "NoProjectError", error)
+    assert(not refused.ok and refused.error_message.contains(manifest) and refused.output == "", refused.error_message)
+    var (restored, recovered) = session_engine_submit(unavailable, "21 * 2", true)
+    assert(recovered.ok and recovered.exec_result == "42", recovered.error_message)
+    assert(session_engine_dispose(restored) == "")
+    print("PASS RUN-004: embedded discovery boundary, native cwd change, missing manifest refusal and recovery")
+
+fn jup_gate_pipe_quota():
+    var pipes = session_pipes(24)
+    var shown = session_presentation(24)
+    assert(session_pipes_start(pipes))
+    g_session_presentation = (&raw mut shown) as i64
+    assert(session_stdio_capture_begin("captured.out", "captured.err", true) == 0)
+    with_write("12345")
+    session_rt_display("{\"text/plain\":\"x\"}", 1)
+    session_rt_ewrite("123456789")
+    session_rt_result(1, "result")
+    let ended = session_stdio_capture_end()
+    g_session_presentation = 0
+    with_write("abcdefghijklmnopqrst")
+    with_ewrite("abcdefghijklmnopqrst")
+    let late = session_late_streams(pipes)
+    let stopped = session_pipes_stop(pipes)
+    assert(stopped and ended == 0 and shown.piped)
+    let pending = shown.streams.out.len() + shown.streams.err.len() + shown.displays[0].data.len() + shown.value.len()
+    let background = late.out.len() + late.err.len()
+    assert(pending == 24 and shown.truncated and shown.value.len() == 0 and background == 24,
+        f"RUN-010 pending={pending}, late={background}, truncated={shown.truncated}")
+    print("PASS RUN-010: stdout, stderr, MIME, result and late descriptor bounds")
 
 fn jupyter_gate_d1_cli_main() -> bool:
     // ── 1. GATE-D-6: RUN-010 defaults, overrides, zero, duplicate, unknown ───
@@ -478,11 +554,15 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let lim = jupyter_limits_to_zmtp(def_lim)
     let nested = inner_dir ++ "/notebooks"
     assert(runtime_mkdir_p(nested) == 0)
+    if target_spec_os() == "Linux": jup_d1_project_boundary(self_exe, outer_dir, inner_dir, nested)
     let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, nested, 1, lim)
     if not kok:
         with_eprint("FAIL GATE-D-1: kernel start failed: " ++ kerr)
         return false
     var k = k0
+    // The standalone kernel installs its pipes after ORC initialization
+    // has registered the process symbols used by the descriptor bridge.
+    if target_spec_os() == "Linux": jup_gate_pipe_quota()
     let key = with_str_clone_ref(k.cfg.key)
 
     var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d1-cli"), lim, 1000)
@@ -719,6 +799,19 @@ fn jupyter_gate_d1_cli_main() -> bool:
             jupyter_kernel_close(k)
             with_eprint(f"FAIL RUN-010: {option} published {published.len()} bytes, idle={ended}: " ++ jzmtp_str_from_bytes(reply.content_raw))
             return false
+        // The cell result and both expression replies coexist before
+        // publication. Individually they fit. Together they require 61.
+        let thirty = jup_json_quote("\"012345678901234567890123456789\"")
+        let pair = "{\"code\":\"1\",\"user_expressions\":{\"a\":" ++ thirty ++ ",\"b\":" ++ thirty ++ "}}"
+        cli.send_multipart(jup_d1_make_req("sd1", option ++ "-expr", "execute_request", pair, key))
+        jup_d1_step(k, 3)
+        let (received, response, _) = cli.recv_multipart(2000)
+        let (verified, report, _) = jupyter_decode_wire(response, key)
+        let body = jzmtp_str_from_bytes(report.content_raw)
+        assert(received and verified and jup_obj_get_str(report.content, "status").1 == "ok" and
+            body.contains(jupyter_format_resource_limit(option, 31, 30, 51)) and
+            body.split("012345678901234567890123456789").len() == 2, option ++ " expression accounting: " ++ body)
+    print("PASS RUN-010: each execution shares its output and queue limits across expression replies")
     jupyter_kernel_set_limits(k, def_lim)
 
     // GATE-D-7: nested project nearest-manifest %deps targets inner/with.toml (not outer/with.toml)

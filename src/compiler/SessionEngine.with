@@ -48,6 +48,7 @@ use Lexer
 use Parser
 use Ast
 use InternPool
+use Resolve.{ResolveResult, ImportKind, resolve_fetched_packages_in_root, resolve_fetched_package_of_header}
 use Diagnostic
 use Token
 use rt.rt_core
@@ -241,6 +242,7 @@ type SessionSlot {
 
 type SessionCaptureDep {
     slot_name: str,
+    spelling: str,
     slot_id: i64,
     requires_mut: bool,
     decl_submission_id: i64,
@@ -291,6 +293,7 @@ type SessionTypeDecl {
 
 type SessionImportDecl {
     source: str,
+    package: str,
     is_c_import: bool,
     submission_id: i64,
 }
@@ -1086,6 +1089,8 @@ fn session_compiler(eng: &SessionEngine) -> Compilation:
     // and in the compilation that supplies the executable object.
     comp.set_import_root_dir(eng.import_root)
     comp.zcu.session_header = eng.header
+    // Only the translation is cached. Import sites describe this object.
+    comp.zcu.session_header.origins = ""
     comp
 
 fn session_engine_closed(opt: i32) -> SessionEngine:
@@ -1101,12 +1106,18 @@ fn session_engine_closed(opt: i32) -> SessionEngine:
         presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
     }
 
-fn session_project_root(start: &str) -> str:
+fn session_project_root(start: &str, embedded: bool = false) -> str:
     if start.len() == 0: return ""
-    project_config_find_root(project_config_absolutize_path(start))
+    let directory = project_config_absolutize_path(start)
+    if embedded:
+        if runtime_file_exists(directory ++ "/with.toml") == 0: return ""
+        return directory
+    project_config_find_root(directory)
 
-fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> (SessionEngine, str):
+fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, embedded: bool = false) -> (SessionEngine, str):
     let opt = if opt_level >= 2: 2 else: 1 // DEC-13: never -O0
+    if embedded and (not runtime_path_is_absolute(project_root) or runtime_is_dir(project_root) == 0):
+        return (session_engine_closed(opt), "embedded sessions require an absolute private project directory")
     let issue = session_unwind_capability()
     if issue.len() > 0: return (session_engine_closed(opt), issue)
     g_sess_engine_seq = g_sess_engine_seq + 1
@@ -1118,7 +1129,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32) -> 
         return (session_engine_closed(opt), created.1)
     orc = session_register_approved_rt_symbols(orc)
     let sid = (runtime_getpid() as i64) * 1000 + g_sess_engine_seq
-    let root = session_project_root(project_root)
+    let root = session_project_root(project_root, embedded)
     let wdir = if root.len() > 0:
         root ++ f"/.with/sess_{sid}_O{opt}"
     else:
@@ -1549,6 +1560,49 @@ fn session_package_words(s: &str) -> (bool, List[str], str):
         words.push(text ++ s.slice(start, i))
     (true, words, "")
 
+// Bind an import to the fetched package that actually supplied it. A
+// project module or local header may have the very same spelling.
+fn session_publish_import(mut eng: SessionEngine, resolved: &ResolveResult, piece: &SessionSourcePiece, decl: &ParsedTopImport, id: i64):
+    // A package-root group has one resolution edge per module. Keep
+    // them independent so removing one cannot hide its siblings. A
+    // selective import or alias has a single edge and keeps its source.
+    if eng.project_root.len() == 0:
+        eng.imports.push(SessionImportDecl { source: decl.raw_text ++ "", package: "", is_c_import: decl.is_c_import, submission_id: id })
+        return
+    let modules = List[str].new()
+    let origins = List[str].new()
+    let kind = if decl.is_c_import: ImportKind.IK_C_IMPORT else: ImportKind.IK_USE
+    for edge in &resolved.imports:
+        if edge.module_id != 0 or edge.kind != kind or edge.span_start < piece.start or edge.span_start >= piece.end: continue
+        var package = ""
+        if decl.is_c_import:
+            let name = resolve_fetched_package_of_header(eng.import_root, edge.path_text)
+            if name.len() > 0: package = "c." ++ name
+        else if edge.target_module >= 0:
+            let path = resolved.modules[edge.target_module].path
+            for pkg in resolve_fetched_packages_in_root(eng.project_root):
+                if path.starts_with(pkg.dir ++ "/"): package = "c." ++ pkg.name
+        modules.push(edge.path_text ++ "")
+        origins.push(package)
+    if not decl.is_c_import and modules.len() > 1:
+        for (i, name) in modules.enumerate():
+            eng.imports.push(SessionImportDecl { source: "use " ++ name, package: origins[i] ++ "", is_c_import: false, submission_id: id })
+    else:
+        let package = if origins.len() == 0: "" else: origins[0] ++ ""
+        eng.imports.push(SessionImportDecl { source: decl.raw_text ++ "", package, is_c_import: decl.is_c_import, submission_id: id })
+
+// Only future compilation loses the imports. Existing function versions
+// retain their JIT units, archive members and loader references.
+fn session_remove_imports(mut eng: SessionEngine, package: &str):
+    var index = eng.imports.len()
+    let before = index
+    while index > 0:
+        index -= 1
+        if eng.imports[index].package == package: eng.imports.remove(index)
+    if eng.imports.len() != before:
+        eng.header = session_header_empty(true)
+        eng.revision += 1
+
 fn session_package_argv(exe: &str, command: &str, words: &List[str]) -> str:
     var packed = exe ++ "\0" ++ command ++ "\0"
     for word in words: packed ++= word ++ "\0"
@@ -1708,18 +1762,28 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
     // OWN-006 / JIT-011: retire all definitions, clear locals and history,
     // reclaim unpinned JIT units in the same session_id, preserve project_root.
-    // A typed destructor may itself call a still-live function. Close
-    // owners in reverse construction order before retiring any code.
+    // A task can access the frame while its cancellation cleanup runs.
+    // Drain the task owners first, keeping all other storage and code live.
+    // External callback pins have already been checked by reset_blocker.
+    eng.state = SESSION_STATE_EXECUTING
     var pending = eng.slots.len()
     while pending > 0:
         pending -= 1
-        if eng.slots[pending].active: session_rt_release_slot(eng.slots[pending].slot_id)
-    // A task that escaped the destructor walk still owns executable code.
+        if eng.slots[pending].active and eng.slots[pending].is_task:
+            session_rt_release_slot(eng.slots[pending].slot_id)
+    // A task that escaped the drain still owns executable code.
     // Refuse further execution without releasing any of its dependencies.
     for f in &eng.functions:
         if session_rt_frame_active(f.dispatch_id, f.unit_id):
             eng.state = SESSION_STATE_POISONED
-            return (eng, f"cannot reset: unit {f.unit_id} still pinned after dropping slots for {f.name}")
+            return (eng, f"cannot reset: unit {f.unit_id} still pinned after draining tasks for {f.name}")
+    // Typed destructors can call live helpers. Keep dispatch until the
+    // remaining owners have all been released in reverse creation order.
+    pending = eng.slots.len()
+    while pending > 0:
+        pending -= 1
+        if eng.slots[pending].active and not eng.slots[pending].is_task:
+            session_rt_release_slot(eng.slots[pending].slot_id)
     // Locals can retain code even in a unit declaring no function.
     // Teardown has just dropped the last such owner.
     for pin in &eng.slot_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
@@ -1747,6 +1811,7 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     eng.functions = []
     eng.templates = []
     eng.exec_ctx.task_ids = []
+    eng.exec_ctx.parked_debug = []
     eng.types = []
     eng.imports = []
     eng.header = session_header_empty(true)
@@ -1888,6 +1953,10 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: "", stale_callers: [], caught_unwind: false, output: "session reset", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
+    // Rediscovering here would silently select a parent manifest after
+    // removing the original file. Reset remains available for cleanup.
+    if eng.project_root.len() > 0 and runtime_file_exists(eng.project_root ++ "/with.toml") == 0:
+        return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, "session manifest unavailable: " ++ eng.project_root ++ "/with.toml")
     if trimmed == "%get" or trimmed.starts_with("%get ") or trimmed.starts_with("%get\t"):
         let arg = if trimmed.len() > 4: trimmed.slice(4, trimmed.len()).trim() else: ""
         let gr = session_engine_exec_percent_get(eng, arg)
@@ -2032,14 +2101,28 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     let cand_slot_ids = List[i64].new()
     let cand_slot_types = List[str].new()
     var next_sid: i64 = 1
+    // A published helper can survive a failed initializer. Its address
+    // still denotes that binding, even while no value occupies the slot.
+    let reserved = List[i64].new()
+    for f in &eng.functions:
+        for cap in &f.captures:
+            if g_sess_slot_states[cap.slot_id] == SESS_SLOT_UNINIT:
+                reserved.push(cap.slot_id)
     for pl in &parsed.lets:
         let old_si = sess_find_active_slot(eng.slots, pl.name)
         let inferred_ty = facts[cand_slot_types.len()].spelling
-        if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
+        var pending: i64 = 0
+        if reserved.len() > 0:
+            for f in &eng.functions:
+                for cap in &f.captures:
+                    if cap.slot_name == pl.name and reserved.contains(cap.slot_id): pending = cap.slot_id
+        if pending > 0:
+            cand_slot_ids.push(pending)
+        else if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
             // Compatible rebind preserves logical slot_id (OWN-005, GATE-B-11)
             cand_slot_ids.push(eng.slots[old_si].slot_id)
         else:
-            while next_sid < SESS_MAX_SLOTS and g_sess_slot_states[next_sid] != SESS_SLOT_UNINIT: next_sid += 1
+            while next_sid < SESS_MAX_SLOTS and (g_sess_slot_states[next_sid] != SESS_SLOT_UNINIT or reserved.contains(next_sid)): next_sid += 1
             if next_sid >= SESS_MAX_SLOTS: return sess_reject_capacity(eng, sub_id, source, "session slots", SESS_MAX_SLOTS - 1)
             let sid = next_sid
             next_sid = next_sid + 1
@@ -2169,7 +2252,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
 
     var referenced = List[i64].new()
     var access_plan = SessionAccess { writes: [], handles: [], replacements: [], originals: [] }
-    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, referenced, access_plan, diagnostic)
+    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, helper_uses, referenced, access_plan, diagnostic)
     for slot in &eng.slots:
         if slot.active and slot.is_mut and slot.callable and slot.state == SESS_SLOT_LIVE:
             access_plan.originals.push((slot.slot_id, sess_callable_bytes(slot.slot_id)))
@@ -2212,7 +2295,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
 
     // Include active imports (published + new)
-    let declarations = List[SessionSourcePiece].new()
+    var declarations = List[SessionSourcePiece].new()
     for imp in &eng.imports:
         if imp.source.len() > 0:
             unit_src = unit_src ++ imp.source ++ "\n"
@@ -2249,18 +2332,26 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     if binding.pattern and cand_slot_ids[bi] == sid:
                         unit_src ++= f"fn __sess_publish_{sid}(v: {ty}) -> i64:\n    __sess_set_{sid}(v)\n    unsafe {{ __with_sess_slot_addr({sid}) }}\n"
                         break
+                // Retype allocates different storage. Retire the old
+                // owner after evaluating v, while output capture, unwind
+                // and cleanup for the new value are still active.
+                var before = ""
+                let previous = sess_find_active_slot(eng.slots, s.name)
+                if previous >= 0 and s.origin_submission_id == sub_id:
+                    let old = &eng.slots[previous]
+                    if old.slot_id != sid and old.state == SESS_SLOT_LIVE and old.type_str != "str" and (old.needs_drop or old.is_task):
+                        before = sess_emit_retire(old.slot_id)
                 if ty == "str":
-                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe {{ __with_sess_store_text({sid}, &v) }}\n"
+                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe:\n{before}        __with_sess_store_text({sid}, &v)\n"
                     continue
                 var destructor = "0"
-                var before = ""
                 if s.needs_drop or s.is_task:
                     unit_src = unit_src ++ f"fn __sess_destroy_{s.slot_id}(addr: i64):\n    let retired = unsafe {{ *(addr as *mut {ty}) }}\n"
                     // A normal task drop can detach a cancelled fiber. The
                     // session is about to release its code, so settle it
                     // synchronously while the owning unit is still pinned.
                     if s.is_task: unit_src ++= "    retired.join_cleanup()\n"
-                    before = f"        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{s.slot_id}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            __sess_destroy_{s.slot_id}(__with_sess_slot_addr({sid}))\n"
+                    before ++= f"        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n" ++ sess_emit_retire(sid)
                     destructor = "destroy as i64"
                 unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), {destructor}) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
 
@@ -2339,11 +2430,11 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             let is_last_stmt = sti + 1 == parsed.stmts.len()
             unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
             if is_last_stmt and parsed.result_candidate:
-                let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, diagnostic)
+                let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, declarations, diagnostic)
                 uses_presenter = ty.present or ty.columns.len() > 0
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st)
             else:
-                unit_src = unit_src ++ sess_emit_cell_stmt(st, parsed.lets, cand_slot_ids, cand_slot_types, sti, unit_src.len32(), places, parsed.nested_lines)
+                unit_src = unit_src ++ sess_emit_cell_stmt(st, parsed.lets, cand_slot_ids, cand_slot_types, sti, unit_src.len32(), places, parsed.nested_lines, ln, declarations)
                 for (pli, pl) in parsed.lets.enumerate():
                     if pl.stmt_index != sti or pl.pattern or pl.is_view: continue
                     let id = cand_slot_ids[pli]
@@ -2457,11 +2548,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if old >= 0: eng.functions[old].active = false
 
     // Publish imports
-    for pi in &parsed.imports:
-        eng.imports.push(SessionImportDecl {
-            source: with_str_clone_ref(pi.raw_text),
-            is_c_import: pi.is_c_import, submission_id: sub_id,
-        })
+    for (i, pi) in parsed.imports.enumerate():
+        session_publish_import(eng, comp.zcu.last_resolved, declarations[i], pi, sub_id)
 
     // Publish types & mark older dependent functions stale when type redefined (DEF-006)
     for pt in &parsed.types:
@@ -2554,12 +2642,14 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         })
         if pl.is_view: session_rt_slot_set_state_cb(sid, final_state, pl.line)
 
-    // Publish only moves whose take actually ran.
+    // A destructor which raised has already discharged that obligation.
+    // Leave the old name unavailable if its replacement never installed.
     var rtsi: isize = 0
     while rtsi < eng.slots.len():
         if eng.slots[rtsi].active and eng.slots[rtsi].state == SESS_SLOT_LIVE:
-            if session_rt_slot_get_state_cb(eng.slots[rtsi].slot_id) == SESS_SLOT_MOVED:
-                eng.slots[rtsi].state = SESS_SLOT_MOVED
+            let state = session_rt_slot_get_state_cb(eng.slots[rtsi].slot_id)
+            if state == SESS_SLOT_MOVED or state == SESS_SLOT_DROPPED:
+                eng.slots[rtsi].state = state
                 eng.slots[rtsi].moved_submission_id = sub_id
                 eng.slots[rtsi].moved_exec_count = exec_cnt
                 let moved = g_sess_slot_lines[eng.slots[rtsi].slot_id]
@@ -2587,9 +2677,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             stale_callers, caught_unwind: mat.caught != 0, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         })
 
-    session_compact_catalog(eng)
-    let raw_cap_out = runtime_read_file(products ++ "/" ++ cell_name ++ ".stdout.cap")
-    let raw_cap_err = runtime_read_file(products ++ "/" ++ cell_name ++ ".stderr.cap")
+    let raw_cap_out = if presentation.piped: "" else: runtime_read_file(products ++ "/" ++ cell_name ++ ".stdout.cap")
+    let raw_cap_err = if presentation.piped: "" else: runtime_read_file(products ++ "/" ++ cell_name ++ ".stderr.cap")
     let displayed = presentation.value
     presentation.value = ""
 
@@ -2606,6 +2695,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 diagnostic.related_line = fault.line
                 location ++= f" in {f.source_name} (cell [{f.source_count}], line {fault.line})"
                 break
+        // A failed await may have just released the last reference to
+        // this old body. Copy its origin before compacting the catalog.
+        session_compact_catalog(eng)
         let ek = if presentation.issue.len() > 0: "DisplayError"
                  else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
                  else if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
@@ -2630,6 +2722,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
+    session_compact_catalog(eng)
     session_note_submission(eng, SessionSubmission {
         submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
         published_revision: eng.revision, ok: true, error_kind: SESS_ERR_NONE,
@@ -3132,7 +3225,10 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             rewritten_body = rewritten_body ++ intro ++ "\n"
             for slot in slots:
                 rewritten_body = rewritten_body ++ sess_place_decl(slot, base + rewritten_body.len32(), sites)
-            rewritten_body = rewritten_body ++ f"    unsafe {{ __with_sess_dbg_enter({fn_did}, {pf.body_line}) }}\n"
+            // Async entry can happen long after replacement. A negative
+            // entry key encodes the task guard's pin (including token 0).
+            let entry = if pf.is_async: "-1 - (__with_guard.token as i32)" else: f"{fn_did}"
+            rewritten_body = rewritten_body ++ f"    unsafe {{ __with_sess_dbg_enter({entry}, {pf.body_line}) }}\n"
             rewritten_body = rewritten_body ++ "    defer:\n        unsafe { __with_sess_dbg_leave() }\n"
             if resume_points.len() > 0:
                 rewritten_body = rewritten_body ++ f"    var __with_pc = unsafe {{ __with_sess_resume_value({fn_did}, \"\", 0) }}\n"
@@ -3222,8 +3318,12 @@ fn sess_poll_nested(raw: &str, first: i32, sites: &List[i32]) -> str:
         out ++= line
     out
 
-fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64, base: i32, mut sites: SessionPlaces, nested: &List[i32]) -> str:
+fn sess_emit_retire(id: i64) -> str:
+    f"        if __with_sess_slot_get_state({id}) == 1:\n            __with_sess_slot_set_state({id}, 3, 0)\n            __sess_destroy_{id}(__with_sess_slot_addr({id}))\n"
+
+fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64, base: i32, mut sites: SessionPlaces, nested: &List[i32], line: i32, mut pieces: List[SessionSourcePiece]) -> str:
     var body = "    " ++ st.replace("\n", "\n    ") ++ "\n"
+    let end = base + body.len() - 1
     var matched = false
     for (li, pl) in lets.enumerate():
         if pl.stmt_index != stmt_idx: continue
@@ -3244,6 +3344,9 @@ fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List
             return f"    var __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
         let init = sess_poll_nested(pl.init_expr, pl.init_line, nested).replace("\n", "\n    ")
         return f"    let __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]} = {init}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
+    // The result probe checks the whole entry. Its first error can
+    // belong to an earlier statement, including on an empty frame.
+    pieces.push(SessionSourcePiece { start: base + 4, end, line, indent: 4 })
     body
 
 // Only a fully scalar direct call lacks a typed route for a caller
@@ -3414,6 +3517,12 @@ fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandid
     if names.len() == 0: return ""
     orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
 
+fn session_named_archive(paths: &List[str], name: &str) -> str:
+    for dir in paths:
+        let path = dir ++ "/lib" ++ name ++ ".a"
+        if runtime_file_exists(path) != 0: return path
+    ""
+
 fn session_is_library_path(lib: &str) -> bool:
     if lib.starts_with("-") or not lib.contains("/"): return false
     lib.ends_with(".so") or lib.contains(".so.") or lib.ends_with(".dylib")
@@ -3563,7 +3672,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let mf_text = runtime_read_file(mf_path)
     let target = target_spec_resolved_name()
     let digest = bundle_text_sha256(obj_str)
-    let artifact = f"{name}.o ({digest}, {target})"
+    var artifact = f"{name}.o ({digest}, {target})"
     if digest != comp.session_object_digest or bundle_text_sha256(mf_text) != comp.session_manifest_digest:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": producer digest mismatch" }
     let proof = session_parse_proof_manifest(mf_text)
@@ -3582,7 +3691,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": ambiguous entry module" }
         main_sym = prefixes[0] ++ "main"
     // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
-    // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
+    // resolve matched c_import packages before choosing JITLink or embedded lld.
     var shared = OrcNativePaths { paths: [], packages: [] }
     var archives = OrcNativePaths { paths: [], packages: [] }
     var named = OrcNativePaths { paths: [], packages: [] }
@@ -3596,13 +3705,32 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let package = libraries.packages.contains(lib)
         if lib.ends_with(".a"): orc_native_path(archives, lib, package)
         else if posix_loader and session_is_library_path(lib): orc_native_path(shared, lib, package)
-        else: orc_native_path(named, lib, package)
+        else:
+            // A fetched archive can define its API with hidden ELF visibility.
+            // Wrapping it in a DSO loses those definitions at dlsym. Resolve
+            // the same members and imports as for an explicit archive path.
+            let archive = if target.starts_with("linux_") and comp.zcu.project_config.dep_link_libs.contains(lib) and not lib.starts_with("-"):
+                session_named_archive(comp.zcu.project_config.link_search_paths, lib)
+            else: ""
+            if archive.len() > 0: orc_native_path(archives, archive, package)
+            else: orc_native_path(named, lib, package)
     let package_args = List[str].new()
     for arg in &comp.zcu.project_config.dep_link_args:
         if arg.ends_with(".a"): orc_native_path(archives, arg, true)
         else if posix_loader and session_is_library_path(arg): orc_native_path(shared, arg, true)
         else: package_args.push(arg ++ "")
     let has_c_deps = named.paths.len() > 0 or package_args.len() > 0
+    // Keep the producer's foreign edges even when no dynamic library
+    // will be opened. Archive selection can fail before a single member
+    // is available to identify the requested symbol.
+    if has_c_deps or shared.paths.len() > 0 or archives.paths.len() > 0:
+        let requests = List[str].new()
+        for row in mf_text.split("\n"):
+            if not row.starts_with("import\t"): continue
+            let edge = session_split_tabs(row)
+            if edge.len() == 4 and edge[2] == "foreign": requests.push(edge[1] ++ "")
+        if requests.len() > 0: artifact ++= " imports " ++ requests.join(", ")
+        if comp.zcu.session_header.origins.len() > 0: artifact ++= " from c_import " ++ comp.zcu.session_header.origins
     let deferred = List[str].new()
     let fixed = List[str].new()
     if has_c_deps or shared.paths.len() > 0 or archives.paths.len() > 0:
@@ -3660,12 +3788,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 else if dl.starts_with("-"):
                     largs.push(with_str_clone_ref(dl))
                 else:
-                    var found_a = ""
-                    for sp in &comp.zcu.project_config.link_search_paths:
-                        let cand_a = sp ++ "/lib" ++ dl ++ ".a"
-                        if runtime_file_exists(cand_a) != 0:
-                            found_a = cand_a
-                            break
+                    let found_a = session_named_archive(comp.zcu.project_config.link_search_paths, dl)
                     if found_a.len() > 0:
                         largs.push("-force_load")
                         largs.push(found_a)
@@ -3721,8 +3844,9 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let lrc = runtime_exec_argv_capture(packed_lld, lld_out, lld_err, 60000)
         if lrc != 0 or runtime_file_exists(staged) == 0:
             let ldiag = runtime_read_file(lld_err)
-            session.attempt.unresolved_imports.push(f"native link ({lrc}): " ++ ldiag)
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: f"JIT-005 embedded lld failed linking native deps (rc={lrc}): " ++ ldiag }
+            let issue = artifact ++ f": JIT-005 embedded lld failed linking native deps (rc={lrc}): " ++ named.paths.join(", ") ++ " " ++ ldiag
+            session.attempt.unresolved_imports.push(issue ++ "")
+            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: false, err: issue }
         let problem = session_retain_linked_library(session, staged, dep_lib)
         if problem.len() > 0:
             session.attempt.unresolved_imports.push(problem ++ "")
@@ -3858,7 +3982,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     cand.reserved_bytes = orc_page_round(total_bytes)
     let space = orc_check_jit_space(session, cand.reserved_bytes)
     if archive_error.len() > 0 or space.len() > 0:
-        if archive_error.len() > 0: session.attempt.unresolved_imports.push(archive_error ++ "")
+        if archive_error.len() > 0: session.attempt.unresolved_imports.push(artifact ++ ": " ++ archive_error)
         wl_mem_buf_dispose(obj_buf)
         wl_mem_buf_dispose(root_em.0)
         let ab = orc_candidate_abort(session, cand)
@@ -3933,7 +4057,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     session_record_event(g_active_session_ctx, TT_EV_SUBMIT, uid1 as i32)
     let cap_out_p = work_dir ++ "/" ++ name ++ ".stdout.cap"
     let cap_err_p = work_dir ++ "/" ++ name ++ ".stderr.cap"
-    let cap_rc_p = if live_stdio: 0 else: session_stdio_capture_begin(cap_out_p, cap_err_p)
+    let cap_rc_p = if live_stdio: 0 else: session_stdio_capture_begin(cap_out_p, cap_err_p, true)
     if cap_rc_p != 0:
         g_active_session_ctx = prev_ctx
         g_session_root_cookie = prev_cookie
@@ -3963,24 +4087,30 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
 
 type SessionResultInfo {
     spelling: str, present: bool, display: bool, debug: bool,
+    fields_only: bool,
     fields: List[str], columns: List[str],
 }
 
-fn sess_visible_result_fields(sema: &Sema, id: i32, path: &str) -> List[str]:
+fn sess_visible_result_fields(mut sema: Sema, id: i32, path: &str, node: i32, mut issue: str) -> List[str]:
     let fields = List[str].new()
     if sema.type_reflection_struct_base(id) == 0 or sema.type_layout_struct_sub_kind_tid(id) != TypeDeclKind.Struct:
         return fields
     for i in 0..sema.type_reflection_field_count(id):
         let field = sema.type_reflection_field_name(id, i)
         if sema.private_field_origin(id, field, path).len() == 0:
+            let child = sema.type_reflection_field_type(id, i)
+            let effect = sema.implicit_interpolant_issue(child, node)
+            if effect.len() > 0:
+                issue = sema.type_name(id) ++ "." ++ sema.pool_resolve(field) ++ " -> " ++ effect
+                return []
             fields.push(sema.pool_resolve(field) ++ "")
     fields
 
 // Ask Sema in the actual lexical environment of the expression. The
 // declaration identity determines traits and visible fields, including
 // structural shapes and instantiated records, before execution starts.
-fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
-    var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields: [], columns: [] }
+fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut pieces: List[SessionSourcePiece], mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
+    var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields_only: false, fields: [], columns: [] }
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
     let indented = expression.replace("\n", "\n    ")
@@ -4003,8 +4133,8 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         issue = "cannot restore result diagnostics"
         return result
     if not checked:
-        let piece = SessionSourcePiece { start: lead.len(), end: probe.len() - 1, line, indent: 4 }
-        issue = "result check failed: " ++ sess_probe_failure(diagnostic, probe, [piece], comp.zcu.diagnostics, err)
+        pieces.push(SessionSourcePiece { start: lead.len(), end: probe.len() - 1, line, indent: 4 })
+        issue = "result check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, err)
         return result
     var sema = comp.zcu.take_last_sema()
     for i in 1..ast.node_count():
@@ -4019,10 +4149,37 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         result.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
         result.display = sema.type_implements_trait(id, sema.syms.display_trait)
         result.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
-        if sema.std_generic_of(id) == StdGeneric.List:
-            result.columns = sess_visible_result_fields(sema, sema.get_generic_inst_arg(id, 0), path)
-        else if sema.std_generic_of(id) == StdGeneric.None:
-            result.fields = sess_visible_result_fields(sema, id, path)
+        // checked_presentation_json may need the plain fallback too.
+        // Explicit display and method calls are ordinary user code.
+        var effect = if result.present: sema.implicit_renderer_issue(id, "present") else: ""
+        if effect.len() == 0:
+            if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
+            else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
+        // D286 permits the same public-field presentation as a plain
+        // record when its custom formatter would add effects. Prove
+        // each interpolation separately and make the choice visible.
+        // An explicit Present contract cannot be replaced this way.
+        if effect.len() > 0 and not result.present and (result.display or result.debug) and sema.std_generic_of(id) == StdGeneric.None:
+            var field_issue = ""
+            let fields = sess_visible_result_fields(sema, id, path, i as i32, field_issue)
+            if fields.len() > 0 and field_issue.len() == 0:
+                result.fields = fields
+                result.fields_only = true
+                result.display = false
+                result.debug = false
+                return result
+        if effect.len() == 0 and not result.present:
+            if sema.std_generic_of(id) == StdGeneric.List:
+                let element = sema.get_generic_inst_arg(id, 0)
+                result.columns = sess_visible_result_fields(sema, element, path, i as i32, effect)
+            else if not result.display and not result.debug and sema.std_generic_of(id) == StdGeneric.None:
+                result.fields = sess_visible_result_fields(sema, id, path, i as i32, effect)
+            if effect.len() == 0 and not result.display and not result.debug and result.columns.len() == 0 and result.fields.len() == 0:
+                effect = sema.implicit_interpolant_issue(id, i as i32)
+        if effect.len() > 0:
+            diagnostic = sess_diagnostic("sema", line, 1)
+            issue = f"line {line}: cannot implicitly present {result.spelling} through {effect}. Use an explicit display call to authorize the operation."
+            return result
         return result
     issue = "missing checked result type"
     result
@@ -4037,7 +4194,10 @@ fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
         var out = f"    let __json = __with_nb_result.checked_presentation_json({indented})\n"
         out ++= "    unsafe { __with_sess_result(2, __json) }\n"
         return out
-    var out = f"    let __with_cell_val = {indented}\n"
+    // A borrow parameter lets ordinary call lowering distinguish an
+    // existing place from a temporary. Binding a fresh owner here ran
+    // Drop on the contents of a live frame slot just by displaying it.
+    var out = f"    __with_sess_render({indented})\n\nfn __with_sess_render[T](__with_cell_val: &T):\n"
     if info.columns.len() > 0:
         var names = ""
         var cells = ""
@@ -4069,6 +4229,8 @@ fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
             if i > 0: out ++= "    __text ++= \", \"\n"
             out ++= f"    __text ++= \"{name}: \" ++ f\"{{__with_cell_val.{name}}}\"\n"
         out ++= "    __text ++= \" }\"\n"
+        if info.fields_only:
+            out ++= "    __text ++= \" [public fields only, use explicit display to run the formatter]\"\n"
     else:
         out ++= "    let __text = f\"{__with_cell_val}\"\n"
     out ++= "    unsafe { __with_sess_result(1, __text) }\n"
@@ -4215,6 +4377,7 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
             for slot in slots:
                 if slot.name != name: continue
                 caps.push(SessionCaptureDep {
+                    spelling: slot.type_str ++ "",
                     slot_name: name ++ "", slot_id: slot.slot_id, decl_submission_id: sub_id,
                     decl_line: line, requires_mut: sema.script_helper_writes(implementation, sym),
                 })
@@ -4271,7 +4434,7 @@ fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: 
 fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: &str, count: i64, mut diagnostic: SessionDiagnostic) -> str:
     var needed = false
     for s in &eng.slots:
-        if not s.active or (s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_VIEW_ENDED): continue
+        if not s.active or (s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_DROPPED and s.state != SESS_SLOT_VIEW_ENDED): continue
         if source.contains(s.name):
             needed = true
             break
@@ -4310,10 +4473,11 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
                 diagnostic.related_submission = s.origin_submission_id
                 diagnostic.related_line = s.origin_line
                 return f"cell [{count}], line {ln}: view '{s.name}' ended with cell [{s.origin_exec_count}]"
-            if s.state == SESS_SLOT_MOVED:
+            if s.state == SESS_SLOT_MOVED or s.state == SESS_SLOT_DROPPED:
                 diagnostic.related_submission = s.moved_submission_id
                 diagnostic.related_line = s.moved_line
-                return f"cell [{count}], line {ln}: value '{s.name}' moved in cell [{s.moved_exec_count}], line {s.moved_line}"
+                let action = if s.state == SESS_SLOT_MOVED: "moved" else: "dropped"
+                return f"cell [{count}], line {ln}: value '{s.name}' {action} in cell [{s.moved_exec_count}], line {s.moved_line}"
     ""
 
 // Ask Sema about real local places. Only the binding initializers for the
@@ -4329,9 +4493,100 @@ fn sess_dispatch_name(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sem
         if live.active and sema.get_sig(sema.pool_lookup_symbol(live.name)) == signature: return live.name ++ ""
     ""
 
-fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], mut referenced: List[i64], mut plan: SessionAccess, mut diagnostic: SessionDiagnostic) -> str:
+// Follow the checked dispatch graph for this candidate. A replacement
+// overrides the prior body at its dispatch ID, while a signature change
+// leaves edges to the old ID intact. Visit cycles once per use.
+fn sess_require_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], root: i64, statement: isize, mut diagnostic: SessionDiagnostic) -> str:
+    let pending = [root]
+    let paths = [""]
+    var cursor: isize = 0
+    while cursor < pending.len():
+        let did = pending[cursor]
+        let prefix = paths[cursor] ++ ""
+        cursor += 1
+        var proposed: isize = -1
+        var prior: isize = -1
+        for (i, candidate) in dispatches.enumerate():
+            if candidate == did: proposed = i
+        if proposed < 0:
+            for (i, old) in eng.functions.enumerate():
+                if old.dispatch_id == did and old.unit_id == g_sess_dispatch_units[did]: prior = i
+            if prior < 0: return "missing capture information for dispatch " ++ f"{did}"
+        let path = prefix ++ (if proposed >= 0: parsed.fns[proposed].name else: eng.functions[prior].source_name)
+        let captures = if proposed >= 0: &helpers[proposed].captures else: &eng.functions[prior].captures
+        for cap in captures:
+            var ready = false
+            for slot in &eng.slots:
+                if slot.active and slot.slot_id == cap.slot_id and slot.name == cap.slot_name and slot.state == SESS_SLOT_LIVE: ready = true
+            for (i, id) in ids.enumerate():
+                if id == cap.slot_id and parsed.lets[i].stmt_index < statement: ready = true
+            if not ready:
+                let line = if statement >= 0: parsed.stmt_lines[statement] else: cap.decl_line
+                diagnostic = sess_diagnostic("ownership", line, 1)
+                diagnostic.related_submission = cap.decl_submission_id
+                diagnostic.related_line = cap.decl_line
+                return f"line {diagnostic.line}: {path} requires session binding '{cap.slot_name}' before it is initialized (capture at line {cap.decl_line})"
+        let next = if proposed >= 0: &helpers[proposed].dispatch_ids else: &eng.functions[prior].called_dispatch_ids
+        for edge in next:
+            if not pending.contains(edge):
+                pending.push(edge)
+                paths.push(path ++ " -> ")
+    ""
+
+// The entry trampoline installs new bodies before the first statement.
+// A value already held by a caller, a callback or a suspended frame has
+// escaped at that point, even if its name never appears in this cell.
+fn sess_check_retained_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], mut diagnostic: SessionDiagnostic) -> str:
+    if dispatches.len() == 0: return ""
+    for edge in &eng.handles:
+        let issue = sess_require_captures(eng, parsed, ids, dispatches, helpers, edge.dispatch, -1, diagnostic)
+        if issue.len() == 0: continue
+        for slot in &eng.slots:
+            if slot.active and slot.slot_id == edge.slot:
+                return f"binding '{slot.name}' (cell [{slot.origin_exec_count}], line {slot.origin_line}) -> " ++ issue
+        return issue
+    for f in &eng.functions:
+        let callback = sess_callback_owner(eng, f.fn_id)
+        if callback.len() == 0 and not session_rt_frame_active(f.dispatch_id, f.unit_id): continue
+        for edge in &f.called_dispatch_ids:
+            let issue = sess_require_captures(eng, parsed, ids, dispatches, helpers, edge, -1, diagnostic)
+            if issue.len() == 0: continue
+            let reason = if callback.len() == 0: "active frame" else: "callback " ++ callback
+            return f"{reason} {f.source_name} (cell [{f.source_count}], line {f.decl_line}) -> " ++ issue
+    ""
+
+fn sess_check_frame_move(eng: &SessionEngine, parsed: &ParsedSubmission, helpers: &List[SessionHelperUses], local: &FrameLocal, offsets: &List[isize], position: isize, mut diagnostic: SessionDiagnostic) -> str:
+    var issue = sess_check_capture_blockers(eng, local.name, "move", "", false)
+    for (i, helper) in helpers.enumerate():
+        for cap in &helper.captures:
+            if cap.slot_id != local.slot: continue
+            if issue.len() == 0:
+                issue = f"cannot move session binding '{local.name}': captured by "
+            else:
+                issue ++= ", "
+            issue ++= f"{parsed.fns[i].name} (cell [{eng.execution_count}], line {cap.decl_line})"
+    if issue.len() == 0: return ""
+    var index: isize = 0
+    while index + 1 < offsets.len() and position >= offsets[index + 1]: index += 1
+    diagnostic = sess_diagnostic("ownership", parsed.stmt_lines[index], 1)
+    f"line {diagnostic.line}: " ++ issue
+
+fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], mut referenced: List[i64], mut plan: SessionAccess, mut diagnostic: SessionDiagnostic) -> str:
+    let escaped = sess_check_retained_captures(eng, parsed, ids, dispatches, helpers, diagnostic)
+    if escaped.len() > 0: return escaped
     if parsed.stmts.len() == 0: return ""
-    if eng.slots.len() == 0 and facts.len() == 0: return ""
+    if eng.slots.len() == 0 and facts.len() == 0 and eng.functions.len() == 0: return ""
+    for (i, id) in ids.enumerate():
+        if g_sess_slot_states[id] != SESS_SLOT_UNINIT: continue
+        for f in &eng.functions:
+            for cap in &f.captures:
+                if cap.slot_id != id: continue
+                let binding = &parsed.lets[i]
+                if binding.is_view or facts[i].spelling != cap.spelling or (cap.requires_mut and not binding.is_mut):
+                    diagnostic = sess_diagnostic("ownership", binding.line, 1)
+                    diagnostic.related_submission = cap.decl_submission_id
+                    diagnostic.related_line = cap.decl_line
+                    return f"binding '{binding.name}' is captured by {f.source_name} as {cap.spelling}"
     var locals = List[FrameLocal].new()
     var probe = sess_probe_frame(eng, parsed, locals)
     let split = probe.len()
@@ -4390,13 +4645,26 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         let name = sema.pool_resolve(transfer.2)
         for local in &locals:
             if local.offset != ast.get_start(transfer.1 as NodeId) or local.name != name: continue
-            let blocked = sess_check_capture_blockers(eng, name, "move", "", false)
+            let blocked = sess_check_frame_move(eng, parsed, helpers, local, offsets, position, diagnostic)
             if blocked.len() > 0: return blocked
             if not referenced.contains(local.slot): referenced.push(local.slot)
             for (i, binding) in parsed.lets.enumerate():
                 let at = binding.stmt_index
                 if position < offsets[at] or (at + 1 < offsets.len() and position >= offsets[at + 1]): continue
                 if ids[i] != local.slot: transfers.push((local.slot, ids[i]))
+    for use_site in &sema.script_function_values(split, probe.len(), true):
+        let target = sess_dispatch_name(eng, parsed, sema, use_site.1)
+        if target.len() == 0: continue
+        let prior = sess_find_active_fn(eng.functions, target)
+        var did = if prior < 0: -1 else: eng.functions[prior].dispatch_id
+        for (j, proposed) in parsed.fns.enumerate():
+            if proposed.name == target: did = dispatches[j]
+        if did < 0: return "missing invocation target " ++ target
+        let at = ast.get_start(use_site.0 as NodeId)
+        var statement: isize = 0
+        while statement + 1 < offsets.len() and at >= offsets[statement + 1]: statement += 1
+        let issue = sess_require_captures(eng, parsed, ids, dispatches, helpers, did, statement, diagnostic)
+        if issue.len() > 0: return issue
     for value in &sema.script_function_values(split, probe.len()):
         let target = sess_dispatch_name(eng, parsed, sema, value.1)
         if target.len() == 0: continue
@@ -4440,7 +4708,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
             if moved == 0:
                 if not referenced.contains(local.slot): referenced.push(local.slot)
                 break
-            let blocked = sess_check_capture_blockers(eng, name, "move", "", false)
+            let blocked = sess_check_frame_move(eng, parsed, helpers, local, offsets, first, diagnostic)
             if blocked.len() > 0: return blocked
             edits.push(FrameEdit { start: ast.get_start(moved as NodeId), end: last, replacement: f"__sess_take_{local.slot}()" })
             break

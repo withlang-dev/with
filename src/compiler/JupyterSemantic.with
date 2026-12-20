@@ -600,7 +600,13 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
 // Protocol history is a separate, bounded projection of execute requests.
 // It owns no code or source pins. With has no transformed input syntax,
 // so both values of 'raw' return the original submitted cell.
-type JupHistoryEntry { count: i64, source: str, result: str }
+// The public history tuple projects these records to source and text.
+// Keep the classification separately even when a result and an error
+// have identical text. The result holds the error summary on failure.
+type JupHistoryEntry {
+    count: i64, submission_id: i64, source: str, result: str,
+    result_class: str, metadata: str, charge: i64,
+}
 type JupHistory { entries: List[JupHistoryEntry], bytes: i64 }
 
 fn jup_empty_history() -> JupHistory: JupHistory { entries: [], bytes: 0 }
@@ -634,13 +640,13 @@ fn jup_history_matches(pattern: &str, text: &str) -> bool:
     p == pattern.len()
 
 impl JupHistory:
-    mut fn append(count: i64, source: &str, result: &str, lim: &JupyterLimits):
-        let charge = source.len() + result.len()
+    mut fn append(count: i64, source: &str, result: &str, lim: &JupyterLimits, submission_id: i64 = 0, result_class: &str = "", metadata: &str = ""):
+        let charge = source.len() + result.len() + result_class.len() + metadata.len()
         while entries.len() > 0 and (entries.len() >= lim.history_entries or charge > lim.history_bytes - bytes):
             let old = entries.remove(0)
-            bytes -= old.source.len() + old.result.len()
+            bytes -= old.charge
         if charge > lim.history_bytes: return
-        entries.push(JupHistoryEntry { count, source: source.to_owned(), result: result.to_owned() })
+        entries.push(JupHistoryEntry { count, submission_id, source: source.to_owned(), result: result.to_owned(), result_class: result_class.to_owned(), metadata: metadata.to_owned(), charge })
         bytes += charge
 
     fn reply(session_id: i64, query: &JupHistoryInput) -> str:
@@ -691,19 +697,45 @@ fn jupyter_classify_last_expr(source: &str) -> (bool, str):
 // ── Read-only static type inference for %type <expr> (GATE-D-7) ──────────────
 
 fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
+    var site = sess_diagnostic("sema")
+    jup_type_query(eng, expr, site)
+
+fn jup_type_query(eng: &SessionEngine, expr: &str, mut diagnostic: SessionDiagnostic) -> (bool, str, str):
     let (syntax, t) = jup_source_syntax(expr, true)
     if syntax != "complete": return (false, "", "expected one expression")
     // Use the binding checker on the same catalog as a real submission.
     // The check produces no object and has no access to live slot storage.
-    var query = sess_parse_submission("let __with_query_type = (" ++ t ++ ")")
+    let prefix = "let __with_query_type = ("
+    var query = sess_parse_submission(prefix ++ t ++ ")")
     if not query.ok: return (false, "", query.parse_error)
     if query.lets.len() != 1 or query.stmts.len() != 1 or query.fns.len() != 0 or query.types.len() != 0 or query.imports.len() != 0:
         return (false, "", "expected one expression")
-    var diagnostic = sess_diagnostic("sema")
     let (bindings, issue) = sess_resolve_bindings(eng, query, diagnostic)
-    if issue.len() != 0: return (false, "", issue)
+    if issue.len() != 0:
+        let mapped = jup_map_site(diagnostic, issue, "", prefix.len32())
+        return (false, "", mapped)
     if bindings.len() != 1: return (false, "", "expression has no settled type")
     (true, bindings[0].spelling ++ "", "")
+
+// Remap only the primary site. A synthetic binding prefix affects the
+// first line alone. The command can start after blank lines or tabs.
+fn jup_map_site(mut site: SessionDiagnostic, message: &str, before: &str, synthetic: i32 = 0) -> str:
+    if site.line <= 0: return message ++ ""
+    let old = f"line {site.line}, column {site.column}"
+    let prefix = sess_source_position(before, SessionSourcePiece { start: 0, end: before.len(), line: 1, indent: 0 }, before.len())
+    if site.line == 1:
+        site.column += prefix.1 - 1 - synthetic
+        if site.column < 1: site.column = 1
+    site.line += prefix.0 - 1
+    let at = message.find(old)
+    if at < 0: return message ++ ""
+    message.slice(0, at) ++ f"line {site.line}, column {site.column}" ++ message.slice(at + old.len(), message.len())
+
+fn jup_command_prefix(code: &str, cmd: &JupCommand) -> str:
+    let start = code.find(cmd.name) + cmd.name.len()
+    let offset = code.slice(start, code.len()).find(cmd.source_operand)
+    assert(offset >= 0, "command source operand lost its original span")
+    code.slice(0, start + offset)
 
 // ── SEM-003: Command execution dispatcher ────────────────────────────────────
 
@@ -713,17 +745,25 @@ impl JupCommand:
 
 // A timed cell uses the frontend's ordinary submission and output paths.
 // Snapshot the attempt before evaluating user expressions can replace it.
-fn jupyter_submit_source(mut eng: SessionEngine, source: &str, store_history: bool, record: bool, timed: bool) -> (SessionEngine, SessionSubmitResult, str):
+fn jupyter_submit_source(mut eng: SessionEngine, code: &str, store_history: bool, record: bool, cmd: &JupCommand) -> (SessionEngine, SessionSubmitResult, str):
+    let timed = cmd.timed()
+    let source = if timed: cmd.source_operand else: code
     let t0 = if timed: rt_clock_ns() else: 0
-    let (next, res) = session_submit_cell(eng, source, store_history, record)
+    var (next, res) = session_submit_cell(eng, source, store_history, record)
     if not timed: return (next, res, "")
     let t1 = rt_clock_ns()
+    if not res.ok:
+        res.error_message = jup_map_site(res.diagnostic, res.error_message, jup_command_prefix(code, cmd))
     let elapsed = if t1 >= t0: (t1 - t0) / 1000000 else: 0
     let timing = &next.orc.attempt
     let msg = f"compile: {timing.compile_ns / 1000000} ms, materialize: {timing.materialize_ns / 1000000} ms, exec: {timing.execute_ns / 1000000} ms, wall: {elapsed} ms\n"
     (next, res, msg)
 
 fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEngine, bool, str, str, str):
+    var site = sess_diagnostic("session", 1, 1)
+    jupyter_exec_command_at(eng, cmd, site)
+
+fn jupyter_exec_command_at(mut eng: SessionEngine, cmd: &JupCommand, mut site: SessionDiagnostic) -> (SessionEngine, bool, str, str, str):
     if not cmd.ok:
         return (eng, false, "", "UsageError", with_str_clone_ref(cmd.err))
 
@@ -750,14 +790,15 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         return (eng, true, "session reset", "", "")
 
     if cmd.name == "%type":
-        let (tok, ty, terr) = jupyter_type_of_expr(eng, cmd.source_operand)
+        site = sess_diagnostic("sema", 1, 1)
+        let (tok, ty, terr) = jup_type_query(eng, cmd.source_operand, site)
         if not tok:
-            return (eng, false, "", "TypeError", terr)
+            return (eng, false, "", SESS_ERR_COMPILE, terr)
         return (eng, true, ty, "", "")
 
     if cmd.name == "%get" or cmd.name == "%remove" or cmd.name == "%deps":
-        let root = session_project_root(eng.project_root)
-        if root.len() == 0:
+        let root = eng.project_root
+        if root.len() == 0 or runtime_file_exists(root ++ "/with.toml") == 0:
             return (eng, false, "", "NoProjectError", "no with.toml found in project hierarchy; run `with init` before " ++ cmd.name)
         let path = root ++ "/with.toml"
         if cmd.name == "%deps":
@@ -773,6 +814,7 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
         let operation = if cmd.name == "%get": "get" else: "remove"
         let (ok, message) = session_package_exec(eng, root, operation, cmd.args)
         if not ok: return (eng, false, "", "PackageError", message)
+        if cmd.name == "%remove": session_remove_imports(eng, cmd.args[0])
         return (eng, true, f"manifest: {path}\n{message}", "", "")
 
     (eng, false, "", "UsageError", "unhandled command: " ++ cmd.name)

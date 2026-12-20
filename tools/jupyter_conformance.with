@@ -51,7 +51,18 @@ fn agreement(report: &str, baseline: &str) -> bool:
         expected = f"agreement {counts}, {native} reviewed exclusions"
     runnable > 0 and evaluator == expected and outcomes(report, "ORC", runnable) and outcomes(baseline, "evaluator", runnable - native)
 
-fn scenario(report: &str, name: &str) -> bool:
+// The indexed scenarios use one top-level line per step. Indented
+// source, expected output, stdin and comments belong to their step.
+fn scenario_steps(source: &str) -> i64:
+    var steps = 0
+    for line in source.split("\n"):
+        if line.trim().len() == 0 or line.starts_with(" ") or line.starts_with("\t") or line.starts_with("#"): continue
+        if line.starts_with("scenario:") or line.starts_with("requires:") or line.starts_with("platforms:"): continue
+        steps += 1
+    steps
+
+fn scenario(report: &str, name: &str, expected: i64) -> bool:
+    if expected <= 0: return false
     var found = false
     for line in report.split("\n"):
         if not line.starts_with("uat: " ++ name ++ " "): continue
@@ -60,7 +71,7 @@ fn scenario(report: &str, name: &str) -> bool:
         let parts = rest.split(" ")
         if parts.len() != 6 or parts[0].len() == 0 or parts[0].replace(".", "").len() != 0: return false
         if not rest.starts_with(parts[0] ++ " pass  (") or not rest.ends_with("s)"): return false
-        if number(parts[3].slice(1, parts[3].len())) <= 0 or parts[4] != "steps,": return false
+        if parts[3] != f"({expected}" or parts[4] != "steps,": return false
         found = true
     found
 
@@ -76,10 +87,65 @@ fn observed(report: &str, name: &str) -> bool:
 fn optimized(report: &str, name: &str) -> bool:
     observed(report, name.replace("-O?", "-O1")) and observed(report, name.replace("-O?", "-O2"))
 
+fn reading(field: &str, prefix: &str) -> i64:
+    if not field.starts_with(prefix): return -1
+    number(field.slice(prefix.len(), field.len()))
+
+fn source_charge(report: &str, name: &str) -> bool:
+    if not optimized(report, name): return false
+    for level in ["-O1", "-O2"]:
+        let heading = "PASS " ++ name.replace("-O?", level) ++ ": "
+        var found = false
+        for line in report.split("\n"):
+            if not line.starts_with(heading): continue
+            let values = line.slice(heading.len(), line.len()).split(" ")
+            if found or values.len() != 4: return false
+            let size = reading(values[0], "source=")
+            let before = reading(values[1], "before=")
+            let pinned = reading(values[2], "pinned=")
+            let after = reading(values[3], "after=")
+            if size != 65542 or before < 0 or after < 0: return false
+            if pinned - before < size or pinned - after < size: return false
+            found = true
+        if not found: return false
+    true
+
+fn shutdown_deadlines(report: &str) -> bool:
+    var samples = 0
+    for line in report.split("\n"):
+        if not line.starts_with("PASS RUN-010: shutdown-ms="): continue
+        let fields = line.split(" ")
+        if fields.len() != 12 or samples >= 2: return false
+        let target = if samples == 0: 250 else: 1100
+        let elapsed = number(fields[5])
+        if elapsed < target or elapsed >= target + 750: return false
+        if line != f"PASS RUN-010: shutdown-ms={target} exited after {elapsed} ms while blocked in native code": return false
+        samples += 1
+    samples == 2
+
 fn soak(report: &str) -> bool:
     var passed = false
     var peaks = false
+    var catalog = false
+    var start_handles: i64 = -1
+    var start_rss: i64 = -1
     for line in report.split("\n"):
+        if line.starts_with("soak start descriptors="):
+            let fields = line.split(" ")
+            if start_handles >= 0 or fields.len() != 4: return false
+            start_handles = reading(fields[2], "descriptors=")
+            start_rss = reading(fields[3], "rss=")
+            if start_handles < 0 or start_rss <= 0: return false
+        if line.starts_with("soak peak files="):
+            let fields = line.split(" ")
+            if catalog or fields.len() != 7: return false
+            let files = reading(fields[2], "files=")
+            let functions = reading(fields[3], "functions=")
+            let ledger = reading(fields[5], "ledger=")
+            let bytes = reading(fields[6], "bytes=")
+            if files <= 0 or files > 32 or functions <= 0 or functions > 3 or fields[4] != "slots=1": return false
+            if ledger <= 0 or ledger > 1000 or bytes <= 0 or bytes > 67108864: return false
+            catalog = true
         if line.starts_with("soak peak descriptors="):
             let fields = line.split(" ")
             if peaks or fields.len() != 5: return false
@@ -87,18 +153,50 @@ fn soak(report: &str) -> bool:
             let rss = number(fields[3].replace("rss=", ""))
             let latency = number(fields[4].replace("redefinition_compile_ms=", ""))
             if descriptors < 0 or rss <= 0 or latency < 0 or latency > 30000: return false
+            if start_handles < 0 or descriptors < start_handles or descriptors > start_handles + 16: return false
+            if rss < start_rss or rss > start_rss + 1073741824: return false
             if line != f"soak peak descriptors={descriptors} rss={rss} redefinition_compile_ms={latency}": return false
             peaks = true
         if line.starts_with("PASS GATE-F-3, GATE-F-4:"):
             if passed or not line.starts_with("PASS GATE-F-3, GATE-F-4: hermetic soak (submissions=10001, async_runs=2000, soak_n=2001000, wall_ms="): return false
             if not line.ends_with("retained_events=16/16, live_units=2, pinned=0) and clean shutdown verified"): return false
+            let wall = line.split("wall_ms=")
+            if wall.len() != 2 or number(wall[1].split(",")[0]) <= 0: return false
             passed = true
-    passed and peaks
+    passed and peaks and catalog
+
+// Match all subprocess receipts independently of the aggregate gate line.
+// Each action records digits, raises, native depth, logical unwind,
+// cancelled return and failure id. A second call can still exit 134.
+fn cleanup_receipts() -> List[str]:
+    let receipts = List[str].new()
+    for opt in [1, 2]:
+        for (reason, prefix) in [("panic", "11"), ("interrupt", "114")]:
+            receipts.push(f"PASS A4-06 {reason} (-O{opt}): trace='{prefix}2239 1 0 1 0 1' child='{prefix}22 1 0 1 1 1' raises=3 id=1 next=42")
+        for (reason, action) in [("panic", "13 1 1 1 0 1"), ("interrupt", "143 1 1 1 0 1"), ("cancel", "13 0 0 0 1 0"), ("join", "123 1 0 1 0 1")]:
+            let borrower = if reason == "join": "12 1 0 1 1 1" else: ""
+            for origin in ["drop", "defer"]:
+                receipts.push(f"PASS A4-07 {reason}-{origin} (-O{opt}) rc=134 trace='{action}' child='{borrower}'")
+    receipts
+
+fn cleanup_matrix(report: &str) -> bool:
+    if not observed(report, "A4-07-cleanup"): return false
+    let wanted = cleanup_receipts()
+    let seen = List[str].new()
+    for line in report.split("\n"):
+        if line.starts_with("FAIL A4-06") or line.starts_with("FAIL A4-07"): return false
+        if not line.starts_with("PASS A4-06 ") and not line.starts_with("PASS A4-07 "): continue
+        if not wanted.contains(line) or seen.contains(line): return false
+        seen.push(line ++ "")
+    seen.len() == wanted.len()
 
 fn check(lane: &str, report: &str, name: &str, baseline: &str = "") -> bool:
-    if lane == "uat": return scenario(report, name)
+    if lane == "a4" and name == "A4-07-cleanup": return cleanup_matrix(report)
+    if lane == "uat": return scenario(report, name, scenario_steps(fs.read_file("uat/" ++ name ++ ".uat") ?? ""))
     if lane == "orc": return name == "all selectors" and agreement(report, baseline)
     if lane == "watch" and name == "bounded soak": return soak(report)
+    if lane == "process" and name == "shutdown deadlines": return shutdown_deadlines(report)
+    if lane == "debug" and name.starts_with("RUN-010 (-O?): compiler charge"): return source_charge(report, name)
     if name.contains("-O?"): return optimized(report, name)
     if lane == "debug" and name != "TT-015":
         let first = report.find("PASS GATE-D-3/D-4/D-5 (-O1): ")
@@ -132,13 +230,37 @@ fn self_test():
     assert(not observed("PASS example\nPASS example", "example"))
     assert(not optimized("PASS test (-O1)", "test (-O?)"))
     assert(optimized("PASS test (-O1)\nPASS test (-O2)", "test (-O?)"))
+    let charge = "RUN-010 (-O?): compiler charge follows debugger source after public history eviction"
+    let sample_charge = "PASS " ++ charge ++ ": source=65542 before=4096 pinned=70000 after=4100\n"
+    let pair = sample_charge.replace("-O?", "-O1") ++ sample_charge.replace("-O?", "-O2")
+    assert(check("debug", pair, charge))
+    for (good, bad) in [("source=65542", "source=0"), ("before=4096", "before=5000"), ("pinned=70000", "pinned=error"), ("after=4100", "after=70000")]:
+        assert(not check("debug", pair.replace(good, bad), charge), bad)
+    assert(not check("debug", pair ++ pair, charge))
+    assert(not check("debug", pair.replace(": source=65542 before=4096 pinned=70000 after=4100", ""), charge))
+    let cleanup = "PASS A4-07-cleanup: Drop and defer during panic, interrupt, cancellation and suspended join (-O1,-O2)\n"
+    assert(not check("a4", cleanup, "A4-07-cleanup"))
+    let receipts = cleanup_receipts()
+    let verified = cleanup ++ receipts.join("\n") ++ "\n"
+    assert(receipts.len() == 20 and check("a4", verified, "A4-07-cleanup"))
+    for receipt in &receipts:
+        assert(not cleanup_matrix(verified.replace(receipt, "")))
+        assert(not cleanup_matrix(verified ++ receipt))
+    for (good, bad) in [("13 0 0 0 1 0", "133 1 1 1 1 1"), ("123 1 0 1 0 1", "13 1 1 1 0 1"), ("raises=3", "raises=4"), ("rc=134", "rc=1")]:
+        assert(not cleanup_matrix(verified.replace(good, bad)))
     let uat = "uat: jupyter_example ............ pass  (10 steps, 0.5s)\n"
-    assert(scenario(uat, "jupyter_example"))
-    assert(not scenario(uat.replace("10 steps", "0 steps"), "jupyter_example"))
-    assert(not scenario(uat, "jupyter"))
+    assert(scenario_steps("# note\nscenario: t\nrequires: x\nplatforms: linux-x86_64\n\nnew directory\nwrite a:\n    output\nrun: with check a\n") == 3)
+    assert(scenario(uat, "jupyter_example", 10))
+    assert(not scenario(uat.replace("10 steps", "0 steps"), "jupyter_example", 10))
+    assert(not scenario(uat, "jupyter", 10))
+    assert(not scenario(uat, "jupyter_example", 11))
+    assert(not scenario(uat, "jupyter_example", 9))
     for status in ["BLOCKED", "skip", "FAIL", "bypass"]:
-        assert(not scenario(uat.replace("pass", status), "jupyter_example"))
-    assert(not scenario(uat ++ uat, "jupyter_example"))
+        assert(not scenario(uat.replace("pass", status), "jupyter_example", 10))
+    assert(not scenario(uat ++ uat, "jupyter_example", 10))
+    // These older green reports predate the restart and destructor checks.
+    assert(not check("uat", "uat: jupyter_lab_browser ........ pass  (8 steps, 8.7s)\n", "jupyter_lab_browser"))
+    assert(not check("uat", "uat: jupyter_conformance ........ pass  (27 steps, 41.0s)\n", "jupyter_conformance"))
     let o1 = "PASS GATE-D-3/D-4/D-5 (-O1): complete\n"
     let o2 = "PASS GATE-D-3/D-4/D-5 (-O2): complete\n"
     let stop = "PASS DBG-005: stop\n"
@@ -162,11 +284,18 @@ fn self_test():
         let key = item.split("\t")[2]
         assert(missing(cases, "protocol", full.replace(key, "other")).contains(key))
     let summary = "PASS GATE-F-3, GATE-F-4: hermetic soak (submissions=10001, async_runs=2000, soak_n=2001000, wall_ms=4500000, retained_events=16/16, live_units=2, pinned=0) and clean shutdown verified"
-    let sample = "soak peak descriptors=4 rss=147062784 redefinition_compile_ms=450\n" ++ summary
+    let sample = "soak start descriptors=4 rss=140000000\nsoak peak descriptors=4 rss=147062784 redefinition_compile_ms=450\nsoak peak files=16 functions=3 slots=1 ledger=1000 bytes=44200\n" ++ summary
     assert(soak(sample) and not soak(summary))
     assert(not soak(sample.replace("pinned=0", "pinned=2")))
     assert(not soak(sample.replace("ms=450\n", "ms=30001\n")))
     assert(not soak(sample.replace("10001", "1000")))
+    for (good, bad) in [("files=16", "files=33"), ("peak descriptors=4", "peak descriptors=21"), ("rss=147062784", "rss=2000000000"), ("slots=1", "slots=2"), ("functions=3", "functions=4"), ("wall_ms=4500000", "wall_ms=unknown")]:
+        assert(not soak(sample.replace(good, bad)), bad)
+    let timing = "PASS RUN-010: shutdown-ms=250 exited after 261 ms while blocked in native code\nPASS RUN-010: shutdown-ms=1100 exited after 1106 ms while blocked in native code\n"
+    assert(check("process", timing, "shutdown deadlines"))
+    for (good, bad) in [("261 ms", "100 ms"), ("1106 ms", "5010 ms"), ("1100 exited", "250 exited")]:
+        assert(not check("process", timing.replace(good, bad), "shutdown deadlines"))
+    assert(not check("process", timing ++ timing, "shutdown deadlines"))
 
 fn main -> i32:
     self_test()

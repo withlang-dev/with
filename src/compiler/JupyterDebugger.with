@@ -754,7 +754,7 @@ fn jup_dbg_command_target(dbg: &JupyterDebugger, cmd: &JupCommand) -> (i64, str,
         if cursor < 0: return (0, "AmbiguousBranch", "multiple recorded branches; specify %forward <event>")
     (0, "BoundaryError", f"no further retained submission boundary for {cmd.name}")
 
-fn jupyter_interactive_command(mut dbg: JupyterDebugger, mut eng: SessionEngine, cmd: &JupCommand) -> (bool, str, str, str):
+fn jupyter_interactive_command(mut dbg: JupyterDebugger, mut eng: SessionEngine, cmd: &JupCommand, code: &str, mut site: SessionDiagnostic) -> (bool, str, str, str):
     if not cmd.ok: return (false, "", "UsageError", cmd.err ++ "")
     if cmd.name == "%timeline": return (true, jupyter_dbg_timeline_text(dbg), "", "")
     if cmd.name == "%back" or cmd.name == "%forward":
@@ -770,8 +770,10 @@ fn jupyter_interactive_command(mut dbg: JupyterDebugger, mut eng: SessionEngine,
         let (ok, branch, issue) = jupyter_dbg_resume_here(dbg, eng)
         if not ok: return (false, "", "ResumeError", issue)
         return (true, f"Resumed Here on branch #{branch}", "", "")
-    let (next, ok, text, kind, message) = jupyter_exec_command(eng, cmd)
+    let (next, ok, text, kind, message) = jupyter_exec_command_at(eng, cmd, site)
     eng = next
+    if not ok and cmd.name == "%type":
+        return (false, "", kind, jup_map_site(site, message, jup_command_prefix(code, cmd)))
     if ok and cmd.name == "%reset": jupyter_dbg_reset(dbg)
     (ok, text, kind, message)
 
@@ -1218,7 +1220,7 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
         dbg.is_started = true
         let body = "{\"supportsConfigurationDoneRequest\":true,\"supportsStepBack\":true,\"supportsSetVariable\":false,\"supportsEvaluateForHovers\":false,\"supportsTerminateRequest\":false}"
         let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"initialize\",\"body\":" ++ body ++ "}"
-        return (reply, "")
+        return (reply, "{\"type\":\"event\",\"event\":\"initialized\"}")
 
     if command == "attach" or command == "configurationDone":
         dbg.is_started = true

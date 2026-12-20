@@ -45,7 +45,7 @@ fn visible_text(session: &str, selector: &str) -> str:
     let doc = JsonDocument.parse(text).unwrap()
     doc.root().field("value").unwrap().as_str().unwrap().trim().to_owned()
 
-fn run_cell(session: &str, idx: i32) -> str:
+fn run_cell(session: &str, idx: i32, execution: i32) -> str:
     let sel = f".jp-Notebook .jp-CodeCell:nth-of-type({idx})"
     let cell = element(session, sel ++ " .jp-InputArea")
     if cell.len() == 0: return ""
@@ -55,9 +55,41 @@ fn run_cell(session: &str, idx: i32) -> str:
     if not request(button ++ "/click", "POST", "{}").contains("\"value\":null"): return ""
     for _ in 0..30:
         let output = visible_text(session, sel ++ " .jp-OutputArea")
-        if output.len() > 0 and visible_text(session, sel ++ " .jp-InputPrompt").contains(f"[{idx}]"): return output
+        if output.len() > 0 and visible_text(session, sel ++ " .jp-InputPrompt").contains(f"[{execution}]"): return output
         sleep_secs(1)
     ""
+
+fn lab_restart(session: &str, first: &str, second: &str) -> bool:
+    let restart = element(session, ".jp-NotebookPanel [data-command='notebook:restart-kernel']")
+    if restart.len() == 0:
+        eprint("Lab has no restart action on the notebook toolbar")
+        return false
+    if not request(restart ++ "/click", "POST", "{}").contains("\"value\":null"): return false
+    let warning = visible_text(session, ".jp-Dialog")
+    if not warning.contains("lost") or not warning.contains("Restart"):
+        eprint("Expected a restart and state loss warning, saw " ++ warning)
+        return false
+    let confirm = element(session, ".jp-Dialog button.jp-mod-accept")
+    if confirm.len() == 0 or not request(confirm ++ "/click", "POST", "{}").contains("\"value\":null"): return false
+    for _ in 0..30:
+        if not file_exists("/proc/" ++ first ++ "/status"): break
+        sleep_secs(1)
+    if file_exists("/proc/" ++ first ++ "/status"):
+        eprint("Lab did not reap the previous With kernel")
+        return false
+    if visible_text(session, ".jp-Notebook .jp-CodeCell:nth-of-type(1) .jp-OutputArea") != first or
+        visible_text(session, ".jp-Notebook .jp-CodeCell:nth-of-type(2) .jp-OutputArea") != second:
+        eprint("Restart lost earlier cell output")
+        return false
+    let missing = run_cell(session, 2, 1)
+    if not missing.contains("score") or not missing.contains("CompileError") or not missing.contains("line 1, column 1") or missing.contains("result.with") or missing.contains("__with_probe"):
+        eprint("Expected the old binding to be absent after restart, saw " ++ missing)
+        return false
+    let fresh = run_cell(session, 1, 2)
+    let fresh_pid: Option[i32] = fresh.parse()
+    if (fresh_pid ?? 0) <= 0 or fresh == first or run_cell(session, 2, 3) != fresh ++ "\n42": return false
+    print(f"Lab restart warned of lost state, retained outputs, and required explicit execution after PID {first} exited. New PID {fresh} returned 42")
+    true
 
 fn run_lab(server: &str, driver: &str, auth: &str) -> bool:
     if not ready(server ++ "/api/kernelspecs" ++ auth, "\"with\"") or not ready(driver ++ "/status", "\"ready\":true"): return false
@@ -82,15 +114,16 @@ fn run_lab(server: &str, driver: &str, auth: &str) -> bool:
     let kernel = info.root().at(0).unwrap().field("kernel").unwrap()
     let id = kernel.field("id").unwrap().as_str().unwrap()
     if id.len() == 0 or kernel.field("name").unwrap().as_str().unwrap() != "with": return false
-    let first = run_cell(session, 1)
-    let second = run_cell(session, 2)
+    let first = run_cell(session, 1, 1)
+    let second = run_cell(session, 2, 2)
     print(f"Lab kernel {id} cell 1 [{first}] cell 2 [{second}]")
     let kernel_pid: Option[i32] = first.parse()
     if (kernel_pid ?? 0) <= 0 or second != first ++ "\n42":
         write_file("lab-dom.txt", request(session ++ "/source", "GET", "")).unwrap()
         return false
     let after = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
-    after.root().len().unwrap() == 1 and after.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() == id
+    if after.root().len().unwrap() != 1 or after.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() != id: return false
+    lab_restart(session, first, second)
 
 fn server_token(dir: &str) -> str:
     for _ in 0..30:

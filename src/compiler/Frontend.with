@@ -186,6 +186,9 @@ impl Zcu:
             let noted_config = move self.project_config
             project_config = project_config_note_c_import(noted_config, decl_dir, header_spec)
             let resolved_header_spec = project_config_resolve_c_import_header(project_config, decl_dir, header_spec)
+            if session_header.enabled:
+                if session_header.origins.len() > 0: session_header.origins ++= ", "
+                session_header.origins ++= resolved_header_spec
             record_frontend_tracked_input(c_import_absolute_quoted_path(resolved_header_spec))
             let cache_key = c_import_cache_key_frontend(out, decl, resolved_header_spec)
 

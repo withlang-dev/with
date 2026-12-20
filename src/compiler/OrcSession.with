@@ -453,11 +453,15 @@ fn orc_session_empty(opt_level: i32, jit_bytes_limit: i64) -> OrcSession:
         required_bindings: 0,
     }
 
+fn orc_target_issue(target: &str) -> str:
+    if orc_provider_for_target(target).len() > 0 and orc_eh_convention_for_target(target) != "none": return ""
+    "unsupported ORC target: " ++ target ++ ". Use a With compiler with native session support for this OS and ABI."
+
 fn orc_session_create(opt_level: i32, jit_bytes_limit: i64) -> (OrcSession, str):
     var empty = orc_session_empty(opt_level, jit_bytes_limit)
     let provider = empty.provider ++ ""
-    if provider.len() == 0:
-        return (empty, "unsupported ORC target: " ++ empty.target_name)
+    let target_issue = orc_target_issue(empty.target_name)
+    if target_issue.len() > 0: return (empty, target_issue)
     wl_init_native_target()
     wl_init_native_asm_printer()
     let builder = wl_orc_create_lljit_builder()
@@ -1056,6 +1060,22 @@ fn orc_close_native_libraries(mut session: OrcSession, jd: i64) -> (OrcSession, 
             if error.len() == 0: error = "ORC: cannot unload " ++ session.native_libraries[i].path
             continue
         let _closed = session.native_libraries.remove(i)
+        // A successful dlclose balances our reference. DF_1_NODELETE or
+        // another owner can keep the mapping resident. Check without
+        // loading a missing image and balance the observation as well.
+        if target_spec_os() == "Linux" and jd == 0:
+            let open_addr = wl_search_symbol("dlopen")
+            if open_addr == 0:
+                if error.len() == 0: error = "ORC: cannot verify library release for " ++ _closed.path
+                continue
+            let open: extern "C" fn(*const u8, i32) -> i64 = unsafe *(&open_addr as *const u64 as *const extern "C" fn(*const u8, i32) -> i64)
+            let name = with_cstr_lend(_closed.path)
+            let resident = open(name, 6) // RTLD_NOW | RTLD_NOLOAD
+            with_cstr_release(name)
+            if resident != 0:
+                with_eprint("JIT-011: released the session reference but " ++ _closed.path ++ " remains loaded in this process")
+                if close(resident) != 0:
+                    if error.len() == 0: error = "ORC: cannot release loader probe for " ++ _closed.path
     (session, error)
 
 fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):

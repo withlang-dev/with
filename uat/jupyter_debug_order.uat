@@ -1,0 +1,13 @@
+scenario: A signed debugger client checks one adapter sequence across Control replies and IOPub events
+requires: network
+platforms: linux-x86_64
+
+new directory
+run: with init .
+run: with get c.zeromq
+run: with kernel install --prefix ./kprefix
+write src/channels.with from jupyter_libzmq_channels.with
+write src/main.with from jupyter_debug_order.with
+run: with run
+expect exit: 0
+expect stdout contains: 13 ordered debugger responses and events
