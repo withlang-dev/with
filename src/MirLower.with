@@ -595,8 +595,7 @@ impl MirBuilder:
         body.set_bb_cleanup_state(call_bb, lpad_i)
         switch_to(lpad)
         emit_pending_resets_since(0, 0, 0)
-        emit_defers_for_return(false)
-        emit_drops_for_return()
+        emit_unwind_cleanup()
         body.set_terminator(cur_bb, TermKind.TK_RESUME, 0, 0, 0, 0, span)
         var cb = lpad_i
         while cb < body.block_count():
@@ -1745,6 +1744,21 @@ impl MirBuilder:
         terminate(TermKind.TK_CALL, callee, call_id, status_place, after_bb)
         switch_to(after_bb)
 
+    mut fn emit_join_handle(local_id: i32, drop_kind: i32):
+        let place = place_for_local(local_id)
+        let observe = body.new_operand(OperandKind.OK_COPY, place)
+        if drop_kind == DropKind.DK_TASK_EPHEMERAL:
+            emit_handle_call(observe, MirIntrinsic.FIBER_CANCEL, 0)
+            let consume = body.new_operand(OperandKind.OK_MOVE, place)
+            lower_cleanup_await(consume, 0)
+            return
+        let is_async = drop_kind == DropKind.DK_ASYNC_SCOPE
+        let settle = if is_async: MirIntrinsic.SCOPE_AWAIT_ALL else: MirIntrinsic.THREAD_SCOPE_JOIN_ALL
+        let destroy = if is_async: MirIntrinsic.SCOPE_DESTROY else: MirIntrinsic.THREAD_SCOPE_DESTROY
+        emit_handle_call(observe, settle, 0)
+        let consume = body.new_operand(OperandKind.OK_MOVE, place)
+        emit_handle_call(consume, destroy, 0)
+
     mut fn emit_drop_entry(local_id: i32, drop_kind: i32):
         // Stage 6: M7 drop flags are retired. Conditional moves are handled by the
         // niche — reset-on-move blanks the moved branch, and the guarded drop below
@@ -1777,13 +1791,8 @@ impl MirBuilder:
             emit_handle_call(task_op, MirIntrinsic.FIBER_DETACH_CANCEL, 0)
             body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, 0)
             return
-        if drop_kind == DropKind.DK_TASK_EPHEMERAL:
-            let cancel_place = place_for_local(local_id)
-            let cancel_op = body.new_operand(OperandKind.OK_COPY, cancel_place)
-            emit_handle_call(cancel_op, MirIntrinsic.FIBER_CANCEL, 0)
-            let await_place = place_for_local(local_id)
-            let await_op = body.new_operand(OperandKind.OK_MOVE, await_place)
-            lower_cleanup_await(await_op, 0)
+        if drop_kind == DropKind.DK_TASK_EPHEMERAL or drop_kind == DropKind.DK_ASYNC_SCOPE or drop_kind == DropKind.DK_THREAD_SCOPE:
+            emit_join_handle(local_id, drop_kind)
             body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, 0)
             return
         if drop_kind == DropKind.DK_VA_END:
@@ -1791,17 +1800,6 @@ impl MirBuilder:
             // scope of the binding that holds it, on every exit edge.
             let list_op = body.new_operand(OperandKind.OK_COPY, place_for_local(local_id))
             emit_handle_call(list_op, MirIntrinsic.VA_END, 0)
-            body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, 0)
-            return
-        if drop_kind == DropKind.DK_ASYNC_SCOPE or drop_kind == DropKind.DK_THREAD_SCOPE:
-            let scope_place = place_for_local(local_id)
-            let is_async = drop_kind == DropKind.DK_ASYNC_SCOPE
-            let settle = if is_async: MirIntrinsic.SCOPE_AWAIT_ALL else: MirIntrinsic.THREAD_SCOPE_JOIN_ALL
-            let destroy = if is_async: MirIntrinsic.SCOPE_DESTROY else: MirIntrinsic.THREAD_SCOPE_DESTROY
-            let settle_op = body.new_operand(OperandKind.OK_COPY, scope_place)
-            emit_handle_call(settle_op, settle, 0)
-            let destroy_op = body.new_operand(OperandKind.OK_MOVE, scope_place)
-            emit_handle_call(destroy_op, destroy, 0)
             body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, 0)
             return
         let place = body.new_place(local_id)
@@ -1942,6 +1940,31 @@ impl MirBuilder:
         while ran_ids.len() > 0:
             drop_local_ids.push(ran_ids.pop().unwrap())
             drop_kinds.push(ran_kinds.pop().unwrap())
+
+    // ASY-005. A borrower can still be running when its owner fails.
+    // Settle nested scopes and ephemeral tasks from the inside out before
+    // a defer can observe an unfinished child or release its referents.
+    // Disarm each consumed handle on this edge only. The normal path
+    // and every other failure edge still own their cleanup records.
+    mut fn emit_unwind_cleanup():
+        let joined: List[isize] = []
+        let kinds: List[i32] = []
+        var i = drop_local_ids.len()
+        while i > 0:
+            i -= 1
+            let kind = drop_kinds[i]
+            if kind != DropKind.DK_ASYNC_SCOPE and kind != DropKind.DK_TASK_EPHEMERAL: continue
+            let local = drop_local_ids[i]
+            if local_value_moved(local): continue
+            joined.push(i)
+            kinds.push(kind)
+            drop_kinds[i] = DropKind.DK_STORAGE
+            emit_join_handle(local, kind)
+        emit_defers_for_return()
+        emit_drops_for_return()
+        while joined.len() > 0:
+            let index = joined.pop().unwrap()
+            drop_kinds[index] = kinds.pop().unwrap()
 
     mut fn emit_drops_for_return():
         // A return crosses all statement frames. Merge their temporaries into
@@ -11458,8 +11481,11 @@ impl MirBuilder:
         // D17: same early-exit flush as the `?` error path — moves already
         // executed must blank before the cancellation return.
         emit_pending_resets_since(0, 0, 0)
-        emit_defers_for_return()
-        emit_drops_for_return()
+        if session_unwind:
+            emit_unwind_cleanup()
+        else:
+            emit_defers_for_return()
+            emit_drops_for_return()
         if unwritten >= 0: body.note_unwritten_at_return(cur_bb, unwritten)
         terminate_fn_return(GEN_LOOP_CANCEL)
 

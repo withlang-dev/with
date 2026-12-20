@@ -384,12 +384,18 @@ fn session_eh_foreign_rejection_ok() -> bool:
     ok_win and not bad_code and not bad_cookie and not bad_epoch
 
 // Priority-ordered D285 §6.1 panic-entry guard.
+// §14.7 marks the cancelling fiber before its first defer or drop. The
+// scheduler owns this part of the logical unwind state. A mere request is
+// insufficient and a sibling running during the join must not inherit it.
+fn session_unwinding(ctx: &SessionExecContext) -> bool:
+    ctx.unwind_active != 0 or (with_fiber_in_fiber() != 0 and with_fiber_wait_cancelled() != 0)
+
 // Returns the classified transition without terminating only in dry-run unit
 // tests; in live mode (live != 0), double panic and contained panic terminate
 // immediately before any native raise.
 fn session_panic_classify(ctx: &SessionExecContext) -> i32:
     if ctx.poisoned != 0: return SESSION_FAIL_DOUBLE_PANIC
-    if ctx.unwind_active != 0: return SESSION_FAIL_DOUBLE_PANIC
+    if session_unwinding(ctx): return SESSION_FAIL_DOUBLE_PANIC
     if session_is_contained(ctx): return SESSION_FAIL_CONTAINED_PANIC
     SESSION_FAIL_PANIC
 
@@ -505,7 +511,7 @@ fn session_suspending_reenter_native_eh(ctx_addr: i64):
 fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
     if ctx.poisoned != 0: return false
     if ctx.cleanup_depth > 0: return false
-    if ctx.unwind_active != 0: return false
+    if session_unwinding(ctx): return false
     if session_is_contained(ctx): return false
     ctx.interrupt_requested_epoch != 0 and ctx.interrupt_requested_epoch == ctx.epoch
 
@@ -520,7 +526,7 @@ fn session_claim_panic(ctx_addr: i64, transferred: i64 = 0):
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).poisoned != 0: session_os_exit(134)
-        if (*ctx).unwind_active != 0:
+        if session_unwinding(*ctx):
             // Double panic: poison immediately with ZERO additional native raises.
             (*ctx).poisoned = 1
             (*ctx).failure_kind = SESSION_FAIL_DOUBLE_PANIC
@@ -1176,11 +1182,15 @@ fn session_tier_c_call_contained(ctx_addr: i64, fn_addr: u64) -> i32:
 
 // ── Real compiled With cells in ORC JIT (D285 §7.2, #3983, #3985, #3988) ──
 var g_orc_cell_trace: i64 = 0
+var g_orc_cell_trace_observer: i64 = 0
 var g_orc_cell_poll_ticks: i32 = 0
 var g_orc_cell_interrupt_at: i32 = 0
 
 fn session_orc_trace_cb(digit: i64):
     g_orc_cell_trace = g_orc_cell_trace * 10 + digit
+    if g_orc_cell_trace_observer != 0:
+        let observe: extern "C" fn(i64) -> Unit = unsafe *(&g_orc_cell_trace_observer as *const i64 as *const extern "C" fn(i64) -> Unit)
+        observe(digit)
 
 fn session_panic_text(msg: &str, file: &str, line: i32) -> str:
     if file.len() == 0: "panic: " ++ msg else if line > 0: f"panic at {file}:{line}: {msg}" else: f"panic at {file}: {msg}"

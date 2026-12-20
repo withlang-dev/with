@@ -146,7 +146,33 @@ fn soak(report: &str) -> bool:
             passed = true
     passed and peaks and catalog
 
+// Match all subprocess receipts independently of the aggregate gate line.
+// Each action records digits, raises, native depth, logical unwind,
+// cancelled return and failure id. A second call can still exit 134.
+fn cleanup_receipts() -> List[str]:
+    let receipts = List[str].new()
+    for opt in [1, 2]:
+        for (reason, prefix) in [("panic", "11"), ("interrupt", "114")]:
+            receipts.push(f"PASS A4-06 {reason} (-O{opt}): trace='{prefix}2239 1 0 1 0 1' child='{prefix}22 1 0 1 1 1' raises=3 id=1 next=42")
+        for (reason, action) in [("panic", "13 1 1 1 0 1"), ("interrupt", "143 1 1 1 0 1"), ("cancel", "13 0 0 0 1 0"), ("join", "123 1 0 1 0 1")]:
+            let borrower = if reason == "join": "12 1 0 1 1 1" else: ""
+            for origin in ["drop", "defer"]:
+                receipts.push(f"PASS A4-07 {reason}-{origin} (-O{opt}) rc=134 trace='{action}' child='{borrower}'")
+    receipts
+
+fn cleanup_matrix(report: &str) -> bool:
+    if not observed(report, "A4-07-cleanup"): return false
+    let wanted = cleanup_receipts()
+    let seen = List[str].new()
+    for line in report.split("\n"):
+        if line.starts_with("FAIL A4-06") or line.starts_with("FAIL A4-07"): return false
+        if not line.starts_with("PASS A4-06 ") and not line.starts_with("PASS A4-07 "): continue
+        if not wanted.contains(line) or seen.contains(line): return false
+        seen.push(line ++ "")
+    seen.len() == wanted.len()
+
 fn check(lane: &str, report: &str, name: &str, baseline: &str = "") -> bool:
+    if lane == "a4" and name == "A4-07-cleanup": return cleanup_matrix(report)
     if lane == "uat": return scenario(report, name, scenario_steps(fs.read_file("uat/" ++ name ++ ".uat") ?? ""))
     if lane == "orc": return name == "all selectors" and agreement(report, baseline)
     if lane == "watch" and name == "bounded soak": return soak(report)
@@ -184,6 +210,16 @@ fn self_test():
     assert(not observed("PASS example\nPASS example", "example"))
     assert(not optimized("PASS test (-O1)", "test (-O?)"))
     assert(optimized("PASS test (-O1)\nPASS test (-O2)", "test (-O?)"))
+    let cleanup = "PASS A4-07-cleanup: Drop and defer during panic, interrupt, cancellation and suspended join (-O1,-O2)\n"
+    assert(not check("a4", cleanup, "A4-07-cleanup"))
+    let receipts = cleanup_receipts()
+    let verified = cleanup ++ receipts.join("\n") ++ "\n"
+    assert(receipts.len() == 20 and check("a4", verified, "A4-07-cleanup"))
+    for receipt in &receipts:
+        assert(not cleanup_matrix(verified.replace(receipt, "")))
+        assert(not cleanup_matrix(verified ++ receipt))
+    for (good, bad) in [("13 0 0 0 1 0", "133 1 1 1 1 1"), ("123 1 0 1 0 1", "13 1 1 1 0 1"), ("raises=3", "raises=4"), ("rc=134", "rc=1")]:
+        assert(not cleanup_matrix(verified.replace(good, bad)))
     let uat = "uat: jupyter_example ............ pass  (10 steps, 0.5s)\n"
     assert(scenario_steps("# note\nscenario: t\nrequires: x\nplatforms: linux-x86_64\n\nnew directory\nwrite a:\n    output\nrun: with check a\n") == 3)
     assert(scenario(uat, "jupyter_example", 10))

@@ -599,6 +599,106 @@ fn sess_gate_async_dispatch(mut eng: SessionEngine) -> (SessionEngine, str):
             return (eng, "finished task kept an active pin")
     (eng, "")
 
+// A4-06/07. Record each action before it can panic. The process can exit
+// from the panic guard without flushing either of the captured streams.
+fn sess_gate_cleanup_trace(digit: i64):
+    if digit == 4:
+        session_request_active_interrupt()
+        return
+    let ctx = g_active_session_ctx as *const SessionExecContext
+    let receipt = unsafe { f"{g_orc_cell_trace} {(*ctx).native_raise_count} {(*ctx).native_eh_depth} {(*ctx).unwind_active} {with_fiber_wait_cancelled()} {(*ctx).logical_failure_id}" }
+    if runtime_write_file(with_arg_at(4) ++ "/action", receipt) != 0: session_os_exit(2)
+    if digit == 2 and runtime_write_file(with_arg_at(4) ++ "/borrower", receipt) != 0: session_os_exit(2)
+
+fn sess_gate_cleanup_child(mode: &str, opt: i32, dir: &str) -> i32:
+    if runtime_write_file(dir ++ "/with.toml", "[package]\nname = \"cleanup\"\nversion = \"0.1.0\"\n") != 0: return 2
+    var (eng, issue) = session_engine_create(with_self_exe(), dir, opt, true)
+    if issue.len() != 0:
+        with_eprint(issue)
+        return 2
+    let observe: extern "C" fn(i64) -> Unit = sess_gate_cleanup_trace
+    g_orc_cell_trace_observer = observe as i64
+    let guard = "type Last { id: i64 }\nimpl Drop for Last:\n    move fn drop(): unsafe { __with_cell_trace(id) }\ntype Bomb { id: i64 }\nimpl Drop for Bomb:\n    move fn drop():\n        unsafe { __with_cell_trace(id) }\n        panic(\"secondary\")\n"
+    let recover = mode.starts_with("recover-")
+    let cleanup = "    let last = Last { id: 9 }\n" ++ (if recover:
+        "    defer: unsafe { __with_cell_trace(3) }\n"
+    else if mode.ends_with("drop"):
+        "    let bomb = Bomb { id: 3 }\n"
+    else:
+        "    defer:\n        unsafe { __with_cell_trace(3) }\n        panic(\"secondary\")\n")
+    let tick = "async fn tick() -> i32: 1\n"
+    let drive = "    let _ = tick().await\n    let _ = tick().await\n"
+    let start = "    unsafe { __with_cell_trace(1) }\n"
+    let spin = "    while true:\n        let _ = tick().await\n    0\n"
+    var source = guard ++ tick
+    if mode.starts_with("cancel"):
+        source ++= "async fn victim() -> i32:\n" ++ cleanup ++ start ++ spin
+        source ++= "async fn parent() -> i32:\n    let task = victim()\n" ++ drive ++ "    task.cancel()\n    task.join_cleanup()\n    1\n"
+    else if mode.starts_with("join") or recover:
+        source ++= "async fn borrower(value: &Last) -> i32:\n    defer: unsafe { __with_cell_trace(value.id - 7) }\n" ++ start ++ spin
+        source ++= "async fn parent() -> i32:\n" ++ cleanup ++ "    async scope s =>:\n        s.track(borrower(last))\n        let _ = tick().await\n        let _ = tick().await\n"
+        if recover:
+            source ++= "        async scope inner =>:\n            inner.track(borrower(last))\n            let _ = tick().await\n            let _ = tick().await\n"
+            if mode == "recover-interrupt":
+                source ++= "            unsafe { __with_cell_trace(4) }\n            var n = 0\n            while n < 100:\n                n += 1\n            1\n"
+            else:
+                source ++= "            panic(\"original\")\n"
+        else:
+            source ++= "        panic(\"original\")\n"
+    else:
+        source ++= "async fn parent() -> i32:\n" ++ cleanup ++ start
+        if mode.starts_with("interrupt"):
+            source ++= "    unsafe { __with_cell_trace(4) }\n    var n = 0\n    while n < 100:\n        n += 1\n    1\n"
+        else:
+            source ++= "    panic(\"original\")\n"
+    var (next, result) = session_engine_submit(eng, source ++ "let answer = parent().await", true)
+    if recover:
+        let kind = if mode == "recover-interrupt": SESS_ERR_INTERRUPTED else: SESS_ERR_PANIC
+        let ctx = &next.exec_ctx
+        if not result.ok and result.error_kind == kind and ctx.logical_failure_id == 1 and ctx.native_raise_count == 3 and ctx.unwind_active == 0 and ctx.native_eh_depth == 0:
+            var (last, healthy) = session_engine_submit(next, "40 + 2", true)
+            let closed = session_engine_dispose(last)
+            if healthy.ok and healthy.exec_result == "42" and closed.len() == 0: return 0
+            with_eprint(healthy.error_message ++ closed)
+            return 1
+        with_eprint(f"failure={ctx.logical_failure_id} raises={ctx.native_raise_count} active={ctx.unwind_active} depth={ctx.native_eh_depth}")
+    with_eprint(f"unexpected return from {mode}: {result.error_kind} {result.error_message} trace={g_orc_cell_trace}")
+    session_engine_dispose(next)
+    1
+
+fn sess_gate_terminal_cleanup(exe: &str, root: &str) -> bool:
+    var passed = true
+    for opt in [1, 2]:
+        for reason in ["panic", "interrupt"]:
+            let dir = root ++ f"/recover-{reason}-{opt}"
+            if runtime_mkdir_p(dir) != 0: return false
+            let argv = exe ++ "\0__d285-cleanup\0recover-" ++ reason ++ "\0" ++ f"{opt}" ++ "\0" ++ dir
+            let rc = runtime_exec_argv_capture(argv, dir ++ "/out", dir ++ "/err", 60000)
+            let observed = runtime_read_file(dir ++ "/action")
+            let child = runtime_read_file(dir ++ "/borrower")
+            let prefix = if reason == "panic": "11" else: "114"
+            if rc != 0 or observed != prefix ++ "2239 1 0 1 0 1" or child != prefix ++ "22 1 0 1 1 1":
+                with_eprint(f"FAIL A4-06 {reason} (-O{opt}) rc={rc} trace='{observed}' child='{child}' " ++ runtime_read_file(dir ++ "/err"))
+                passed = false
+            else:
+                print(f"PASS A4-06 {reason} (-O{opt}): trace='{observed}' child='{child}' raises=3 id=1 next=42")
+        for reason in ["panic", "interrupt", "cancel", "join"]:
+            for action in ["drop", "defer"]:
+                let mode = reason ++ "-" ++ action
+                let dir = root ++ f"/{mode}-{opt}"
+                if runtime_mkdir_p(dir) != 0: return false
+                let argv = exe ++ "\0__d285-cleanup\0" ++ mode ++ "\0" ++ f"{opt}" ++ "\0" ++ dir
+                let rc = runtime_exec_argv_capture(argv, dir ++ "/out", dir ++ "/err", 60000)
+                let observed = runtime_read_file(dir ++ "/action")
+                let expected = if reason == "cancel": "13 0 0 0 1 0" else if reason == "join": "123 1 0 1 0 1" else if reason == "interrupt": "143 1 1 1 0 1" else: "13 1 1 1 0 1"
+                let child = runtime_read_file(dir ++ "/borrower")
+                if rc != 134 or observed != expected or (reason == "join" and child != "12 1 0 1 1 1"):
+                    with_eprint(f"FAIL A4-07 {mode} (-O{opt}) rc={rc} trace='{observed}' want='{expected}' child='{child}' " ++ runtime_read_file(dir ++ "/err"))
+                    passed = false
+                else:
+                    print(f"PASS A4-07 {mode} (-O{opt}) rc={rc} trace='{observed}' child='{child}'")
+    passed
+
 // Deliver inside the innermost loop after all three defers are armed.
 // Each parent must propagate the same interruption once on its own stack.
 fn sess_gate_async_joins(mut eng: SessionEngine) -> (SessionEngine, str):

@@ -10646,6 +10646,26 @@ impl Codegen:
         mir_finish_intrinsic_call(body, dest_place, next_bb, result)
         true
 
+    // A prior landing pad in this function can leave its alloca in scope
+    // during normal lowering. Only a live cleanup edge owns an exception.
+    // End it once before the first child cancellation and continue in an
+    // ordinary block. TK_RESUME propagates the original logical failure.
+    mut fn mir_end_eh_before_join():
+        if mir_cur_eh_pad_val == 0 or mir_eh_pad_owner_fn != current_function or mir_eh_suspended_in_cleanup or target_spec_os() == "Windows": return
+        let exn_pair = wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot)
+        let exn_ptr = wl_extract_value(builder, exn_pair, 0)
+        var end_fn = wl_get_named_function(llmod, "with_session_suspending_end_eh")
+        var end_p: [1]i64 = [wl_ptr_type(context)]
+        let end_ty = wl_function_type(wl_void_type(context), (&raw mut end_p) as i64, 1, 0)
+        if end_fn == 0:
+            end_fn = wl_add_function(llmod, "with_session_suspending_end_eh", end_ty)
+        var end_args: [1]i64 = [exn_ptr]
+        wl_build_call(builder, end_ty, end_fn, (&raw mut end_args) as i64, 1)
+        let continuation = wl_append_bb(context, current_function, "cleanup.join")
+        wl_build_br(builder, continuation)
+        wl_position_at_end(builder, continuation)
+        mir_eh_suspended_in_cleanup = true
+
     mut fn mir_emit_atomic_fiber_intrinsic_call(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
         let i64_ty = wl_i64_type(context)
         let i32_ty = wl_i32_type(context)
@@ -10858,6 +10878,7 @@ impl Codegen:
             return true
 
         else if intrinsic == MirIntrinsic.FIBER_AWAIT or intrinsic == MirIntrinsic.FIBER_CLEANUP_AWAIT:
+            mir_end_eh_before_join()
             // Await: extract fiber_id and result_buf from Task struct,
             // call with_fiber_await(fiber_id), load result from buffer, free buffer.
             // Cancellation checks are at MIR level (IS_CANCELLED / WAS_CANCELLED_RETURN
@@ -11024,6 +11045,7 @@ impl Codegen:
             return true
 
         else if intrinsic == MirIntrinsic.FIBER_CANCEL:
+            mir_end_eh_before_join()
             // Cancel: extract fiber_id from Task and request cancellation.
             // The caller is responsible for later awaiting/draining the Task and
             // freeing its result buffer once the fiber has actually unwound.
@@ -11709,20 +11731,7 @@ impl Codegen:
             result = wl_build_call(builder, scft2, sc_fn, 0, 0)
 
         else if intrinsic == MirIntrinsic.SCOPE_AWAIT_ALL:
-            // D285 (ASY-005): if we are inside a session EH cleanup landing pad,
-            // end native EH before suspending to join tracked children while
-            // keeping unwind_active = 1 so child joins can park/resume safely.
-            if mir_eh_pad_slot != 0 and mir_eh_pad_owner_fn == current_function and mir_eh_pad_ty != 0 and not mir_eh_suspended_in_cleanup and target_spec_os() != "Windows":
-                let exn_pair = wl_build_load(builder, mir_eh_pad_ty, mir_eh_pad_slot)
-                let exn_ptr = wl_extract_value(builder, exn_pair, 0)
-                var end_fn = wl_get_named_function(llmod, "with_session_suspending_end_eh")
-                var end_p: [1]i64 = [wl_ptr_type(context)]
-                let end_ty = wl_function_type(wl_void_type(context), (&raw mut end_p) as i64, 1, 0)
-                if end_fn == 0:
-                    end_fn = wl_add_function(llmod, "with_session_suspending_end_eh", end_ty)
-                var end_args: [1]i64 = [exn_ptr]
-                wl_build_call(builder, end_ty, end_fn, (&raw mut end_args) as i64, 1)
-                mir_eh_suspended_in_cleanup = true
+            mir_end_eh_before_join()
             // with_scope_await_all(handle: i64)
             let sa_handle = mir_intrinsic_arg(body, args_id, 0)
             var sa_fn = wl_get_named_function(llmod, "with_scope_await_all")
