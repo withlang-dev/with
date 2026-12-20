@@ -346,16 +346,41 @@ fn sess_statement_diagnostic(phase: &str, source: &str, line: i32) -> SessionDia
 // offsets at the splice, including indentation added on subsequent lines.
 type SessionSourcePiece { start: isize, end: isize, line: i32, indent: i32 }
 
+// Only a newline token starts a new line of code. A newline inside
+// a literal belongs to the value, including the bytes that follow it.
+fn sess_continuation_offsets(source: &str) -> List[isize]:
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize()
+    let offsets = List[isize].new()
+    for (i, tag) in tokens.tags.enumerate():
+        if tag == TokenKind.TK_NEWLINE: offsets.push(tokens.get_end(i) as isize)
+    offsets
+
+fn sess_indent_continuations(source: &str) -> str:
+    if not source.contains("\n"): return source ++ ""
+    let parts = List[str].new()
+    var start: isize = 0
+    for end in sess_continuation_offsets(source):
+        parts.push(source.slice(start, end))
+        start = end
+    parts.push(source.slice(start, source.len()))
+    parts.join("    ")
+
 fn sess_source_position(probe: &str, piece: &SessionSourcePiece, offset: isize) -> (i32, i32):
     var row = piece.line
     var col: i32 = 1
+    var line_start = piece.start
     for i in piece.start..offset:
         let b = probe.byte_at(i)
         if b == 10:
             row += 1
-            col = 1 - piece.indent
+            line_start = i + 1
+            col = 1
         else if (b & 192) != 128:
             col += 1
+    if piece.indent > 0 and line_start > piece.start:
+        let offsets = sess_continuation_offsets(probe.slice(piece.start, piece.end))
+        if offsets.contains(line_start - piece.start): col -= piece.indent
     (row, if col < 1: 1 else: col)
 
 fn sess_probe_failure(mut site: SessionDiagnostic, probe: &str, pieces: &List[SessionSourcePiece], diags: &DiagnosticList, path: &str) -> str:
@@ -3323,7 +3348,7 @@ fn sess_emit_retire(id: i64) -> str:
     f"        if __with_sess_slot_get_state({id}) == 1:\n            __with_sess_slot_set_state({id}, 3, 0)\n            __sess_destroy_{id}(__with_sess_slot_addr({id}))\n"
 
 fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64, base: i32, mut sites: SessionPlaces, nested: &List[i32], line: i32, mut pieces: List[SessionSourcePiece]) -> str:
-    var body = "    " ++ st.replace("\n", "\n    ") ++ "\n"
+    var body = "    " ++ sess_indent_continuations(st) ++ "\n"
     let end = base + body.len() - 1
     var matched = false
     for (li, pl) in lets.enumerate():
@@ -3343,7 +3368,7 @@ fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List
         if pl.is_view: continue
         if pl.init_expr.len() == 0:
             return f"    var __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
-        let init = sess_poll_nested(pl.init_expr, pl.init_line, nested).replace("\n", "\n    ")
+        let init = sess_indent_continuations(sess_poll_nested(pl.init_expr, pl.init_line, nested))
         return f"    let __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]} = {init}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
     // The result probe checks the whole entry. Its first error can
     // belong to an earlier statement, including on an empty frame.
@@ -4114,7 +4139,7 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
     var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields_only: false, fields: [], columns: [] }
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
-    let indented = expression.replace("\n", "\n    ")
+    let indented = sess_indent_continuations(expression)
     let lead = prefix ++ "    let __with_probe_result = "
     let probe = lead ++ indented ++ "\n"
     let path = eng.work_dir ++ "/result.with"
@@ -4186,7 +4211,7 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
     result
 
 fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
-    let indented = rw.replace("\n", "\n    ")
+    let indented = sess_indent_continuations(rw)
     let ty = info.spelling
     if ty == "Unit" or ty == "Never": return "    " ++ indented ++ "\n"
     // Render once. The standard library validates the complete bundle,
@@ -4446,7 +4471,7 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
     let offsets = List[isize].new()
     for statement in &parsed.stmts:
         offsets.push(probe.len() + 4)
-        probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
+        probe = probe ++ "    " ++ sess_indent_continuations(statement) ++ "\n"
     var comp = session_compiler(eng)
     comp.set_debug_info(false)
     comp.zcu.record_local_uses = true
@@ -4597,7 +4622,7 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         for (li, binding) in parsed.lets.enumerate():
             if binding.stmt_index == index and not binding.is_view:
                 locals.push(FrameLocal { offset: probe.len() + 4, name: binding.name ++ "", slot: ids[li], spelling: facts[li].spelling ++ "", copy: facts[li].copy })
-        probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
+        probe = probe ++ "    " ++ sess_indent_continuations(statement) ++ "\n"
 
     var comp = session_compiler(eng)
     comp.set_debug_info(false)

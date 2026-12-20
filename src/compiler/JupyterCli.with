@@ -12,6 +12,8 @@ use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
 use compiler.LlvmBridge.wl_search_symbol
+use Lexer
+use Token
 use TargetSpec.target_spec_os
 use compiler.Runtime
 use std.net
@@ -465,18 +467,25 @@ fn jupyter_kernel_cli_main(argc: i32) -> i32:
 // through the shared persistent SessionEngine (no prior-cell replay), supporting `%` commands.
 fn jupyter_notebook_split_cells(text: &str) -> List[str]:
     let cells = List[str].new()
-    let lines = text.split("\n")
-    var cur = ""
-    for ln in &lines:
-        if ln.trim().starts_with("// %%"):
-            if cur.trim().len() > 0:
-                cells.push(with_str_clone_ref(cur))
-            cur = ""
-        else:
-            if cur.len() > 0: cur = cur ++ "\n"
-            cur = cur ++ ln
-    if cur.trim().len() > 0:
-        cells.push(cur)
+    // Only standalone comment tokens delimit cells. Slice the original
+    // source so embedded markers and leading blank lines survive intact.
+    let lexer = Lexer.init(text, 0)
+    let tokens = lexer.tokenize_with_comments()
+    var start: isize = 0
+    for (i, tag) in tokens.tags.enumerate():
+        if tag != TokenKind.TK_COMMENT: continue
+        let pos = tokens.get_start(i)
+        let end = tokens.get_end(i)
+        if not text.slice(pos, end).starts_with("// %%"): continue
+        var line = pos
+        while line > start and text.byte_at(line - 1) != 10: line -= 1
+        if text.slice(line, pos).trim().len() > 0: continue
+        let cell = text.slice(start, line)
+        if cell.trim().len() > 0: cells.push(cell)
+        start = end
+        if start < text.len() and text.byte_at(start) == 10: start += 1
+    let last = text.slice(start, text.len())
+    if last.trim().len() > 0: cells.push(last)
     cells
 
 fn jup_emit_terminal_output(res: &SessionSubmitResult):

@@ -67,3 +67,26 @@ expect exit: 0
 expect stdout contains: i64
 expect stdout contains: materialize:
 expect stdout contains: checked both counts
+write markers.with:
+    let article = """first
+    // %% inside a string
+    東京"""
+    let suffix = "!" // %% inline comment
+    // %% next cell
+    assert(article == "first\n// %% inside a string\n東京")
+    print(article ++ suffix)
+run: with notebook markers.with
+expect exit: 0
+expect stdout contains: // %% inside a string
+expect stdout contains: 東京!
+write positions.with:
+    // %% first
+    let before = 41
+    // %% second
+
+    print(before + 1)
+    print(🌍)
+run (fails): with notebook positions.with
+expect exit: 1
+expect stderr contains: cell [2], line 3, column 7
+expect stderr contains: unexpected character '🌍'
