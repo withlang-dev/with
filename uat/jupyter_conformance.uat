@@ -28,6 +28,8 @@ expect stdout contains: PASS OWN-005 retained caller rechecked before publicatio
 expect stdout contains: PASS OWN-005 retained caller follows safe replacement
 expect stdout contains: PASS DEF-003 silent publication retains Shell notice
 expect stdout contains: PASS DSP-002 rejected implicit call identifies the type and expression
+expect stdout contains: PASS DSP-002 effectful Display uses the checked public fields
+expect stdout contains: PASS D286 explicit output survives automatic presentation
 expect stdout contains: PASS SES-006 fresh session reports all three original statements
 expect stdout contains: PASS DSP-002 observing a place preserves its unique owner
 expect stdout contains: PASS OWN-006 retype drops inside the originating submission

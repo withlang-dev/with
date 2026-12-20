@@ -4019,6 +4019,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
 
 type SessionResultInfo {
     spelling: str, present: bool, display: bool, debug: bool,
+    fields_only: bool,
     fields: List[str], columns: List[str],
 }
 
@@ -4041,7 +4042,7 @@ fn sess_visible_result_fields(mut sema: Sema, id: i32, path: &str, node: i32, mu
 // declaration identity determines traits and visible fields, including
 // structural shapes and instantiated records, before execution starts.
 fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut pieces: List[SessionSourcePiece], mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
-    var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields: [], columns: [] }
+    var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields_only: false, fields: [], columns: [] }
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
     let indented = expression.replace("\n", "\n    ")
@@ -4086,6 +4087,19 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         if effect.len() == 0:
             if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
             else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
+        // D286 permits the same public-field presentation as a plain
+        // record when its custom formatter would add effects. Prove
+        // each interpolation separately and make the choice visible.
+        // An explicit Present contract cannot be replaced this way.
+        if effect.len() > 0 and not result.present and (result.display or result.debug) and sema.std_generic_of(id) == StdGeneric.None:
+            var field_issue = ""
+            let fields = sess_visible_result_fields(sema, id, path, i as i32, field_issue)
+            if fields.len() > 0 and field_issue.len() == 0:
+                result.fields = fields
+                result.fields_only = true
+                result.display = false
+                result.debug = false
+                return result
         if effect.len() == 0 and not result.present:
             if sema.std_generic_of(id) == StdGeneric.List:
                 let element = sema.get_generic_inst_arg(id, 0)
@@ -4147,6 +4161,8 @@ fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
             if i > 0: out ++= "    __text ++= \", \"\n"
             out ++= f"    __text ++= \"{name}: \" ++ f\"{{__with_cell_val.{name}}}\"\n"
         out ++= "    __text ++= \" }\"\n"
+        if info.fields_only:
+            out ++= "    __text ++= \" [public fields only, use explicit display to run the formatter]\"\n"
     else:
         out ++= "    let __text = f\"{__with_cell_val}\"\n"
     out ++= "    unsafe { __with_sess_result(1, __text) }\n"
