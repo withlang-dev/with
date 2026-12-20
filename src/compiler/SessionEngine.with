@@ -442,7 +442,24 @@ type SessionAccess {
     handles: List[SessionHandle],
     replacements: List[i64],
     originals: List[(i64, List[u8])],
+    result_ready: bool,
+    result_info: SessionResultInfo,
+    result_error: str,
+    result_diag: SessionDiagnostic,
 }
+
+fn session_result_info_empty() -> SessionResultInfo:
+    SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields_only: false, fields: [], columns: [] }
+
+fn session_result_info_clone(info: &SessionResultInfo) -> SessionResultInfo:
+    let fields = List[str].new()
+    for f in &info.fields: fields.push(f.to_owned())
+    let columns = List[str].new()
+    for c in &info.columns: columns.push(c.to_owned())
+    SessionResultInfo {
+        spelling: info.spelling.to_owned(), present: info.present, display: info.display,
+        debug: info.debug, fields_only: info.fields_only, fields, columns,
+    }
 
 type SessionCallbackPin {
     id: i64,
@@ -2290,7 +2307,11 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         helper_uses[i].values = values
 
     var referenced = List[i64].new()
-    var access_plan = SessionAccess { writes: [], handles: [], replacements: [], originals: [] }
+    var access_plan = SessionAccess {
+        writes: [], handles: [], replacements: [], originals: [],
+        result_ready: false, result_info: session_result_info_empty(),
+        result_error: "", result_diag: sess_diagnostic("sema"),
+    }
     let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, helper_uses, referenced, access_plan, diagnostic, candidate_header)
     for slot in &eng.slots:
         if slot.active and slot.is_mut and slot.callable and slot.state == SESS_SLOT_LIVE:
@@ -2469,7 +2490,14 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             let is_last_stmt = sti + 1 == parsed.stmts.len()
             unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
             if is_last_stmt and parsed.result_candidate:
-                let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, declarations, diagnostic, candidate_header)
+                var ty = session_result_info_empty()
+                if resumed_loop.len() == 0 and access_plan.result_ready:
+                    ty = session_result_info_clone(access_plan.result_info)
+                    if access_plan.result_error.len() > 0:
+                        result_error = access_plan.result_error.to_owned()
+                        diagnostic = access_plan.result_diag
+                else:
+                    ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, declarations, diagnostic, candidate_header)
                 uses_presenter = ty.present or ty.columns.len() > 0
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st)
             else:
@@ -4148,11 +4176,51 @@ fn sess_visible_result_fields(mut sema: Sema, id: i32, path: &str, node: i32, mu
             fields.push(sema.pool_resolve(field) ++ "")
     fields
 
+fn sess_classify_result_type(mut sema: Sema, tid: i32, path: &str, node: i32, line: i32, mut issue: str, mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
+    var result = session_result_info_empty()
+    let id = sema.resolve_alias(tid as TypeId) as i32
+    result.spelling = sema.type_name(tid)
+    result.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
+    result.display = sema.type_implements_trait(id, sema.syms.display_trait)
+    result.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
+    // checked_presentation_json may need the plain fallback too.
+    // Explicit display and method calls are ordinary user code.
+    var effect = if result.present: sema.implicit_renderer_issue(id, "present") else: ""
+    if effect.len() == 0:
+        if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
+        else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
+    // D286 permits the same public-field presentation as a plain
+    // record when its custom formatter would add effects. Prove
+    // each interpolation separately and make the choice visible.
+    // An explicit Present contract cannot be replaced this way.
+    if effect.len() > 0 and not result.present and (result.display or result.debug) and sema.std_generic_of(id) == StdGeneric.None:
+        var field_issue = ""
+        let fields = sess_visible_result_fields(sema, id, path, node, field_issue)
+        if fields.len() > 0 and field_issue.len() == 0:
+            result.fields = fields
+            result.fields_only = true
+            result.display = false
+            result.debug = false
+            return result
+    if effect.len() == 0 and not result.present:
+        if sema.std_generic_of(id) == StdGeneric.List:
+            let element = sema.get_generic_inst_arg(id, 0)
+            result.columns = sess_visible_result_fields(sema, element, path, node, effect)
+        else if not result.display and not result.debug and sema.std_generic_of(id) == StdGeneric.None:
+            result.fields = sess_visible_result_fields(sema, id, path, node, effect)
+        if effect.len() == 0 and not result.display and not result.debug and result.columns.len() == 0 and result.fields.len() == 0:
+            effect = sema.implicit_interpolant_issue(id, node)
+    if effect.len() > 0:
+        diagnostic = sess_diagnostic("sema", line, 1)
+        issue = f"line {line}: cannot implicitly present {result.spelling} through {effect}. Use an explicit display call to authorize the operation."
+        return result
+    result
+
 // Ask Sema in the actual lexical environment of the expression. The
 // declaration identity determines traits and visible fields, including
 // structural shapes and instantiated records, before execution starts.
 fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut pieces: List[SessionSourcePiece], mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> SessionResultInfo:
-    var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields_only: false, fields: [], columns: [] }
+    var result = session_result_info_empty()
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
     let indented = sess_indent_continuations(expression)
@@ -4188,43 +4256,7 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         if sym == 0 or sema.pool_resolve(sym) != "__with_probe_result": continue
         let tid = sema.typed_binding_types.get(i) ?? 0
         if tid <= 0: break
-        let id = sema.resolve_alias(tid as TypeId) as i32
-        result.spelling = sema.type_name(tid)
-        result.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
-        result.display = sema.type_implements_trait(id, sema.syms.display_trait)
-        result.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
-        // checked_presentation_json may need the plain fallback too.
-        // Explicit display and method calls are ordinary user code.
-        var effect = if result.present: sema.implicit_renderer_issue(id, "present") else: ""
-        if effect.len() == 0:
-            if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
-            else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
-        // D286 permits the same public-field presentation as a plain
-        // record when its custom formatter would add effects. Prove
-        // each interpolation separately and make the choice visible.
-        // An explicit Present contract cannot be replaced this way.
-        if effect.len() > 0 and not result.present and (result.display or result.debug) and sema.std_generic_of(id) == StdGeneric.None:
-            var field_issue = ""
-            let fields = sess_visible_result_fields(sema, id, path, i as i32, field_issue)
-            if fields.len() > 0 and field_issue.len() == 0:
-                result.fields = fields
-                result.fields_only = true
-                result.display = false
-                result.debug = false
-                return result
-        if effect.len() == 0 and not result.present:
-            if sema.std_generic_of(id) == StdGeneric.List:
-                let element = sema.get_generic_inst_arg(id, 0)
-                result.columns = sess_visible_result_fields(sema, element, path, i as i32, effect)
-            else if not result.display and not result.debug and sema.std_generic_of(id) == StdGeneric.None:
-                result.fields = sess_visible_result_fields(sema, id, path, i as i32, effect)
-            if effect.len() == 0 and not result.display and not result.debug and result.columns.len() == 0 and result.fields.len() == 0:
-                effect = sema.implicit_interpolant_issue(id, i as i32)
-        if effect.len() > 0:
-            diagnostic = sess_diagnostic("sema", line, 1)
-            issue = f"line {line}: cannot implicitly present {result.spelling} through {effect}. Use an explicit display call to authorize the operation."
-            return result
-        return result
+        return sess_classify_result_type(sema, tid, path, i as i32, line, issue, diagnostic)
     issue = "missing checked result type"
     result
 
@@ -4667,7 +4699,26 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         return "statement check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors)
     header = session_header_clone(comp.zcu.session_header)
     header.probe = false
-    let sema = comp.zcu.take_last_sema()
+    var sema = comp.zcu.take_last_sema()
+    if parsed.result_candidate and parsed.stmts.len() > 0:
+        for d_idx in 0..ast.decl_count():
+            let d = ast.get_decl(d_idx)
+            if ast.kind(d) != NodeKind.NK_FN_DECL or sema.pool_resolve(ast.get_data0(d)) != "main": continue
+            let body = ast.get_data1(d) as NodeId
+            let block = ast.kind(body) == NodeKind.NK_BLOCK
+            let count = if block: ast.get_data1(body) else: 0
+            let tail = if block: ast.get_data2(body) else: body as i32
+            let last_node = if tail != 0: tail else if count > 0: ast.get_extra(ast.get_data0(body) + count - 1) else: 0
+            if last_node > 0 and ast.file(last_node as NodeId) as i32 == 0 and ast.get_start(last_node as NodeId) >= offsets[offsets.len() - 1]:
+                let kind = ast.kind(last_node as NodeId)
+                if kind != NodeKind.NK_IF_EXPR and kind != NodeKind.NK_MATCH and kind != NodeKind.NK_BLOCK:
+                    let tid = sema.typed_expr_types.get(last_node) ?? 0
+                    if tid > 0:
+                        let sp = sema.type_name(tid)
+                        if sp.len() > 0 and not sp.starts_with("<"):
+                            plan.result_info = sess_classify_result_type(sema, tid, path, last_node, parsed.stmt_lines[parsed.stmts.len() - 1], plan.result_error, plan.result_diag)
+                            plan.result_ready = true
+            break
     let edits = List[FrameEdit].new()
     let transfers = List[(i64, i64)].new()
     let write_ranges = List[(i64, i32, i32)].new()
