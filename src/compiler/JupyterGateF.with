@@ -812,6 +812,28 @@ fn jupyter_gate_c6_cli_main() -> bool:
     if problem.len() > 0:
         with_eprint("FAIL GATE-C-6: " ++ problem ++ " (child logs in " ++ dir ++ ")")
         return false
+    // Prove a crashed or departed peer (JPY_PARENT_PID) cannot strand a kernel,
+    // even while the kernel is blocked waiting for stdin input.
+    var holder = jup_gate_process()
+    var watched = jup_gate_process()
+    var parent_problem = ""
+    if not holder.start(with_self_exe(), dir ++ "/parent-holder"):
+        parent_problem = "parent holder start"
+    else:
+        let old_parent = runtime_getenv("JPY_PARENT_PID")
+        let _set = runtime_setenv("JPY_PARENT_PID", holder.pid_text)
+        let started = watched.start(with_self_exe(), dir ++ "/parent-watched")
+        let _restore = runtime_setenv("JPY_PARENT_PID", old_parent)
+        if not started: parent_problem = "watched kernel start"
+        else if not watched.execute("use std.io\nprint(42)", "ok").0: parent_problem = "watched kernel cell"
+        else if not watched.wait_for_input("let _line = io.read_line().unwrap()"): parent_problem = "watched kernel blocked input"
+        else if not holder.request_control("shutdown") or holder.stop(10000) != 0: parent_problem = "holder shutdown"
+        else if watched.stop(10000) != 0: parent_problem = "watched kernel stayed alive after parent exited"
+    let _hc = holder.stop(50)
+    let _wc = watched.stop(50)
+    if parent_problem.len() > 0:
+        with_eprint("FAIL GATE-C-6 parent-watch: " ++ parent_problem ++ " (child logs in " ++ dir ++ ")")
+        return false
     let _rm = runtime_remove_tree(dir)
     print("PASS GATE-C-6: independent processes, interrupt, crash, replacement, no replay, forced termination, stdin routing and restart during input")
     true

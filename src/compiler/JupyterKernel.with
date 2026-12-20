@@ -11,6 +11,8 @@ use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
 use compiler.Runtime.runtime_temp_dir
 use compiler.Runtime.runtime_remove_tree
+use compiler.Runtime.runtime_sysinfo_os
+use compiler.Runtime.runtime_read_file
 use std.collections
 use std.collections.{Atomic, Order}
 use std.time.DateTime
@@ -313,6 +315,16 @@ fn jup_shutdown_guard(ms: i64) -> i64:
 fn jup_shutdown_finished(guard: i64):
     g_jup_shutdown_start.store(-1, .Release)
     let _stopped = with_thread_join(guard)
+var g_jup_parent_pid: i32 = 0
+
+fn jup_parent_dead(parent_pid: i32) -> bool:
+    if parent_pid <= 0: return false
+    if with_process_alive(parent_pid) == 0: return true
+    if runtime_sysinfo_os() == "Linux":
+        let st = runtime_read_file(f"/proc/{parent_pid}/status")
+        if st.len() == 0 or st.contains("\nState:\tZ"): return true
+    false
+
 var g_jup_exec_publish: Atomic[i32]
 var g_jup_exec_disconnected: Atomic[i32]
 var g_jup_exec_cancelled: Atomic[i32]
@@ -484,8 +496,17 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         if wake: g_jup_dbg_parked.store(0, .Release)
                     jup_live_publish(kaddr, "status", cparent, "{\"execution_state\":\"idle\"}")
 
-            // 3. Enforce execution_ms deadline, tasks ceiling (RUN-010), and interrupt_grace_ms UninterruptibleNativeCall (RUN-007)
+            // 3. Enforce parent-death exit (JPY_PARENT_PID), execution_ms deadline,
+            // tasks ceiling (RUN-010), and interrupt_grace_ms UninterruptibleNativeCall (RUN-007)
             let now_ns = with_clock_nanos()
+            if g_jup_parent_pid > 0 and g_jup_exec_shutdown.load(.Acquire) == 0 and jup_parent_dead(g_jup_parent_pid):
+                g_jup_exec_shutdown.store(1, .Release)
+                g_jup_exec_cancelled.store(1, .Release)
+                session_request_active_interrupt()
+                if g_jup_exec_interrupt_ns == 0: g_jup_exec_interrupt_ns = now_ns
+                g_jup_dbg_pause_req.store(0, .Release)
+                g_jup_dbg_parked.store(0, .Release)
+                jup_shutdown_acknowledged()
             if (*kptr).jlim.tasks > 0 and (with_fiber_live_fibers() as i64) > (*kptr).jlim.tasks:
                 g_jup_exec_cancelled.store(1, .Release)
                 session_request_active_interrupt()

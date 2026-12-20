@@ -424,7 +424,16 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
         with_eprint("error: cannot capture kernel output")
         let _closed = jupyter_kernel_close(k)
         return 1
+    let parent_raw = runtime_getenv("JPY_PARENT_PID").trim()
+    let parent_val: i64 = if parent_raw.len() > 0: parent_raw.parse() ?? 0 else: 0
+    let parent_pid: i32 = if parent_val > 1 and parent_val <= 2147483647 and parent_val as i32 != runtime_getpid(): parent_val as i32 else: 0
+    g_jup_parent_pid = parent_pid
+    defer: g_jup_parent_pid = 0
     while k.running:
+        if jup_parent_dead(parent_pid):
+            k.running = false
+            jup_shutdown_acknowledged()
+            break
         jupyter_kernel_poll_once(k, 25)
         if capture: jup_publish_late(k, session_late_streams(pipes))
     let status = jup_cli_finish_kernel(k)
