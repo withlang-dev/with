@@ -477,6 +477,35 @@ fn lock_ref_version(req: &str) -> str:
         end = at
     req.slice((slash + 1), end)
 
+// Removal deletes every installed version of the requested package. Walk
+// from the remaining direct dependencies, using the same requirements
+// as the lock writer. Stale entries in the lock are not dependency roots.
+fn lock_c_removal_error(root: &str, removing: &str) -> str:
+    // An uninstalled declaration has no native files to take away.
+    // Allow a project with missing metadata to clean up its manifest.
+    if runtime_file_exists(root ++ "/.with/deps/c/" ++ removing) == 0: return ""
+    let config = project_config_read_manifest(root, false)
+    if config.manifest_error.len() > 0: return config.manifest_error ++ ""
+    let pending = []
+    for (i, dep) in config.dep_names.enumerate():
+        if not dep.starts_with("c.") or dep == "c." ++ removing: continue
+        pending.push(dep.slice(2, dep.len()) ++ "/" ++ config.dep_constraints[i])
+    var i: isize = 0
+    while i < pending.len():
+        let name = lock_ref_name(pending[i])
+        let version = lock_ref_version(pending[i])
+        i += 1
+        let meta = runtime_read_file(lock_c_dep_dir(root, name, version) ++ "/metadata.json")
+        if meta.len() == 0: return "cannot check dependencies of c." ++ name ++ " without its installed metadata"
+        for requirement in lock_json_extract_string_array(meta, "requires"):
+            let required = lock_ref_name(requirement)
+            if required == removing: return "c." ++ removing ++ " is required by c." ++ name
+            let pinned = lock_ref_version(requirement)
+            if required.len() == 0 or pinned.len() == 0: return "unsupported locked Conan requirement reference: " ++ requirement
+            let key = required ++ "/" ++ pinned
+            if not pending.contains(key): pending.push(key)
+    ""
+
 fn lock_entry_from_installed_c_dep(project_root: &str, name: &str, version: &str) -> LockEntry:
     let dep_dir = lock_c_dep_dir(project_root, name, version)
     let meta_path = dep_dir ++ "/metadata.json"

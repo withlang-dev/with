@@ -8659,6 +8659,10 @@ fn run_remove_command(argc: i32) -> i32:
     if not removed.ok:
         with_eprint("error: dependency c." ++ pkg_name ++ " is not in with.toml")
         return 1
+    let problem = lock_c_removal_error(root, pkg_name)
+    if problem.len() > 0:
+        with_eprint("error: " ++ problem)
+        return 1
     if with_fs_write_file(manifest_path, removed.text) != 0:
         with_eprint("error: failed to update with.toml")
         return 1

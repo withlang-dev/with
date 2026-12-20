@@ -1,0 +1,21 @@
+scenario: A required native package cannot be removed from a notebook project
+requires: network
+platforms: linux-x86_64
+
+new directory
+run: with init .
+run: with get c.zeromq
+run: with get c.libsodium
+write remove.with:
+    %remove c.libsodium
+run (fails): with notebook remove.with
+expect exit: 1
+expect stderr contains: c.libsodium is required by c.zeromq
+write deps.with:
+    %deps
+run: with notebook deps.with
+expect stdout contains: c.zeromq =
+expect stdout contains: c.libsodium =
+run: with remove c.zeromq
+run: with remove c.libsodium
+expect stderr contains: removed c.libsodium

@@ -1,0 +1,27 @@
+%get c.sqlite3
+// %%
+use std.math.abs64
+use contracts.sqlite3
+use c_import("sqlite3.h")
+fn query_answer() -> i32:
+    let Ok(db) = Database.open(":memory:") else: return 0
+    let Ok(stmt) = db.prepare("select 40 + 2") else: return 0
+    if stmt.step().unwrap() != SQLITE_ROW: return 0
+    stmt.column_int(0)
+print(f"before removal = {query_answer()}")
+// %%
+%remove c.sqlite3
+// %%
+%deps
+// %%
+print(f"after removal = {query_answer()}, other import = {abs64(-7)}")
+// %%
+%get c.sqlite3
+// %%
+use contracts.sqlite3
+use c_import("sqlite3.h")
+fn fresh_database() -> bool:
+    let Ok(db) = Database.open(":memory:") else: return false
+    let Ok(stmt) = db.prepare("select 1") else: return false
+    stmt.step().unwrap() == SQLITE_ROW and stmt.column_int(0) == 1
+print(f"fresh database = {fresh_database()}, pinned query = {query_answer()}")

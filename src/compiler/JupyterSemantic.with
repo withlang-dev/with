@@ -814,6 +814,7 @@ fn jupyter_exec_command_at(mut eng: SessionEngine, cmd: &JupCommand, mut site: S
         let operation = if cmd.name == "%get": "get" else: "remove"
         let (ok, message) = session_package_exec(eng, root, operation, cmd.args)
         if not ok: return (eng, false, "", "PackageError", message)
+        if cmd.name == "%remove": session_remove_imports(eng, cmd.args[0])
         return (eng, true, f"manifest: {path}\n{message}", "", "")
 
     (eng, false, "", "UsageError", "unhandled command: " ++ cmd.name)

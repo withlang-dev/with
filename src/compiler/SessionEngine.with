@@ -48,6 +48,7 @@ use Lexer
 use Parser
 use Ast
 use InternPool
+use Resolve.{ResolveResult, ImportKind, resolve_fetched_packages_in_root, resolve_fetched_package_of_header}
 use Diagnostic
 use Token
 use rt.rt_core
@@ -292,6 +293,7 @@ type SessionTypeDecl {
 
 type SessionImportDecl {
     source: str,
+    package: str,
     is_c_import: bool,
     submission_id: i64,
 }
@@ -1558,6 +1560,49 @@ fn session_package_words(s: &str) -> (bool, List[str], str):
         words.push(text ++ s.slice(start, i))
     (true, words, "")
 
+// Bind an import to the fetched package that actually supplied it. A
+// project module or local header may have the very same spelling.
+fn session_publish_import(mut eng: SessionEngine, resolved: &ResolveResult, piece: &SessionSourcePiece, decl: &ParsedTopImport, id: i64):
+    // A package-root group has one resolution edge per module. Keep
+    // them independent so removing one cannot hide its siblings. A
+    // selective import or alias has a single edge and keeps its source.
+    if eng.project_root.len() == 0:
+        eng.imports.push(SessionImportDecl { source: decl.raw_text ++ "", package: "", is_c_import: decl.is_c_import, submission_id: id })
+        return
+    let modules = List[str].new()
+    let origins = List[str].new()
+    let kind = if decl.is_c_import: ImportKind.IK_C_IMPORT else: ImportKind.IK_USE
+    for edge in &resolved.imports:
+        if edge.module_id != 0 or edge.kind != kind or edge.span_start < piece.start or edge.span_start >= piece.end: continue
+        var package = ""
+        if decl.is_c_import:
+            let name = resolve_fetched_package_of_header(eng.import_root, edge.path_text)
+            if name.len() > 0: package = "c." ++ name
+        else if edge.target_module >= 0:
+            let path = resolved.modules[edge.target_module].path
+            for pkg in resolve_fetched_packages_in_root(eng.project_root):
+                if path.starts_with(pkg.dir ++ "/"): package = "c." ++ pkg.name
+        modules.push(edge.path_text ++ "")
+        origins.push(package)
+    if not decl.is_c_import and modules.len() > 1:
+        for (i, name) in modules.enumerate():
+            eng.imports.push(SessionImportDecl { source: "use " ++ name, package: origins[i] ++ "", is_c_import: false, submission_id: id })
+    else:
+        let package = if origins.len() == 0: "" else: origins[0] ++ ""
+        eng.imports.push(SessionImportDecl { source: decl.raw_text ++ "", package, is_c_import: decl.is_c_import, submission_id: id })
+
+// Only future compilation loses the imports. Existing function versions
+// retain their JIT units, archive members and loader references.
+fn session_remove_imports(mut eng: SessionEngine, package: &str):
+    var index = eng.imports.len()
+    let before = index
+    while index > 0:
+        index -= 1
+        if eng.imports[index].package == package: eng.imports.remove(index)
+    if eng.imports.len() != before:
+        eng.header = session_header_empty(true)
+        eng.revision += 1
+
 fn session_package_argv(exe: &str, command: &str, words: &List[str]) -> str:
     var packed = exe ++ "\0" ++ command ++ "\0"
     for word in words: packed ++= word ++ "\0"
@@ -2503,11 +2548,8 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if old >= 0: eng.functions[old].active = false
 
     // Publish imports
-    for pi in &parsed.imports:
-        eng.imports.push(SessionImportDecl {
-            source: with_str_clone_ref(pi.raw_text),
-            is_c_import: pi.is_c_import, submission_id: sub_id,
-        })
+    for (i, pi) in parsed.imports.enumerate():
+        session_publish_import(eng, comp.zcu.last_resolved, declarations[i], pi, sub_id)
 
     // Publish types & mark older dependent functions stale when type redefined (DEF-006)
     for pt in &parsed.types:
@@ -3475,6 +3517,12 @@ fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandid
     if names.len() == 0: return ""
     orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
 
+fn session_named_archive(paths: &List[str], name: &str) -> str:
+    for dir in paths:
+        let path = dir ++ "/lib" ++ name ++ ".a"
+        if runtime_file_exists(path) != 0: return path
+    ""
+
 fn session_is_library_path(lib: &str) -> bool:
     if lib.starts_with("-") or not lib.contains("/"): return false
     lib.ends_with(".so") or lib.contains(".so.") or lib.ends_with(".dylib")
@@ -3643,7 +3691,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": ambiguous entry module" }
         main_sym = prefixes[0] ++ "main"
     // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
-    // resolve matched c_import packages, link them via embedded lld, and expose to ORC.
+    // resolve matched c_import packages before choosing JITLink or embedded lld.
     var shared = OrcNativePaths { paths: [], packages: [] }
     var archives = OrcNativePaths { paths: [], packages: [] }
     var named = OrcNativePaths { paths: [], packages: [] }
@@ -3657,7 +3705,15 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         let package = libraries.packages.contains(lib)
         if lib.ends_with(".a"): orc_native_path(archives, lib, package)
         else if posix_loader and session_is_library_path(lib): orc_native_path(shared, lib, package)
-        else: orc_native_path(named, lib, package)
+        else:
+            // A fetched archive can define its API with hidden ELF visibility.
+            // Wrapping it in a DSO loses those definitions at dlsym. Resolve
+            // the same members and imports as for an explicit archive path.
+            let archive = if target.starts_with("linux_") and comp.zcu.project_config.dep_link_libs.contains(lib) and not lib.starts_with("-"):
+                session_named_archive(comp.zcu.project_config.link_search_paths, lib)
+            else: ""
+            if archive.len() > 0: orc_native_path(archives, archive, package)
+            else: orc_native_path(named, lib, package)
     let package_args = List[str].new()
     for arg in &comp.zcu.project_config.dep_link_args:
         if arg.ends_with(".a"): orc_native_path(archives, arg, true)
@@ -3732,12 +3788,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 else if dl.starts_with("-"):
                     largs.push(with_str_clone_ref(dl))
                 else:
-                    var found_a = ""
-                    for sp in &comp.zcu.project_config.link_search_paths:
-                        let cand_a = sp ++ "/lib" ++ dl ++ ".a"
-                        if runtime_file_exists(cand_a) != 0:
-                            found_a = cand_a
-                            break
+                    let found_a = session_named_archive(comp.zcu.project_config.link_search_paths, dl)
                     if found_a.len() > 0:
                         largs.push("-force_load")
                         largs.push(found_a)

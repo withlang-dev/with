@@ -119,6 +119,9 @@ uat	JUP-008 JUP-013 SEM-003 GATE-C-4 OPS-004	jupyter_execute_requests
 uat	SEM-003 SES-002 GATE-B-12	jupyter_submission_boundaries
 uat	DBG-001 DBG-002 DBG-003 GATE-D-3 GATE-D-4 GATE-F-2	jupyter_debug_session
 uat	ENG-007 ASY-001 SEM-003 GATE-F-2	jupyter_notebook
+uat	SEM-003 JIT-005 GATE-F-2	jupyter_sqlite_removal
+uat	SEM-003	jupyter_remove_required
+uat	SEM-003 SES-004	jupyter_grouped_imports
 uat	ENG-007 DEF-001 SEM-003 GATE-D-7	jupyter_command_clients
 uat	ENG-007	one_liners
 uat	GATE-C-5 RUN-001	jupyter_gui

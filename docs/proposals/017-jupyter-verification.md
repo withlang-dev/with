@@ -40,6 +40,14 @@ session must have lost the old bindings. The independent libzmq tests fetch thei
 `with get`. The GUI test uses raylib's software memory backend and
 compares the Linux task ID with the kernel PID while its window is open.
 
+Three notebook scenarios check what happens to a fetched dependency.
+`jupyter_sqlite_removal` opens an in-memory database, prepares a query
+and reads 42. The helper repeats the query after removal and again after
+reinstallation, alongside a fresh import. `jupyter_grouped_imports`
+checks that a project module imported in the same group stays visible.
+`jupyter_remove_required` refuses removal of libsodium while ZeroMQ
+requires it, checks both declarations and removes them in dependency order.
+
 The pinned-seed gate records each Jupyter action separately under
 `out/test-graph/jupyter-gates/`. The endurance watchdog checks progress
 in addition to the final resource bounds. The battery also runs UAT and
