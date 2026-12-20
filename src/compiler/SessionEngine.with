@@ -4711,13 +4711,17 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
             let last_node = if tail != 0: tail else if count > 0: ast.get_extra(ast.get_data0(body) + count - 1) else: 0
             if last_node > 0 and ast.file(last_node as NodeId) as i32 == 0 and ast.get_start(last_node as NodeId) >= offsets[offsets.len() - 1]:
                 let kind = ast.kind(last_node as NodeId)
-                if kind != NodeKind.NK_IF_EXPR and kind != NodeKind.NK_MATCH and kind != NodeKind.NK_BLOCK:
-                    let tid = sema.typed_expr_types.get(last_node) ?? 0
-                    if tid > 0:
-                        let sp = sema.type_name(tid)
-                        if sp.len() > 0 and not sp.starts_with("<"):
-                            plan.result_info = sess_classify_result_type(sema, tid, path, last_node, parsed.stmt_lines[parsed.stmts.len() - 1], plan.result_error, plan.result_diag)
-                            plan.result_ready = true
+                let tid = sema.typed_expr_types.get(last_node) ?? 0
+                if tid > 0:
+                    let sp = sema.type_name(tid)
+                    // Statement-context checking in `fn main()` can coerce
+                    // value-producing expressions (if/match/block/grouped/etc.)
+                    // to Unit; only a plain call returning Unit is safe to
+                    // reuse without running a value-position result probe.
+                    let unit_safe = sp != "Unit" or kind == NodeKind.NK_CALL
+                    if sp.len() > 0 and not sp.starts_with("<") and sp != "Never" and unit_safe:
+                        plan.result_info = sess_classify_result_type(sema, tid, path, last_node, parsed.stmt_lines[parsed.stmts.len() - 1], plan.result_error, plan.result_diag)
+                        plan.result_ready = true
             break
     let edits = List[FrameEdit].new()
     let transfers = List[(i64, i64)].new()

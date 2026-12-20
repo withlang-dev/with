@@ -1148,6 +1148,17 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         return (false, "EXE-002 edit recovery " ++ fixed.error_message)
     print(f"PASS EXE-002 edits (-O{opt_level}): UTF-8 boundaries, full interpolation, exact location and retained state")
 
+    let (after_grouped_if, grouped_if_res) = session_engine_submit(eng, "(if true: 42 else: 0)", true)
+    eng = after_grouped_if
+    if not grouped_if_res.ok or grouped_if_res.exec_result != "42":
+        let _d = session_engine_dispose(eng)
+        return (false, f"grouped if trailing result (-O{opt_level}): ok={grouped_if_res.ok} res={grouped_if_res.exec_result} err={grouped_if_res.error_message}")
+    let (after_unit_call, unit_call_res) = session_engine_submit(eng, "print(\"unit\")", true)
+    eng = after_unit_call
+    if not unit_call_res.ok or unit_call_res.exec_result.len() != 0 or unit_call_res.output != "unit\n":
+        let _d = session_engine_dispose(eng)
+        return (false, f"unit call trailing result (-O{opt_level}): ok={unit_call_res.ok} res={unit_call_res.exec_result} out={unit_call_res.output}")
+
     // ── GATE-B-1: Cross-cell move provenance & rebind ────────────────────────
     for transfer in ["let ticket = \"checked payload\"", "let transferred = move ticket", "assert(transferred == \"checked payload\")"]:
         let sent = session_engine_submit(eng, transfer, true)
