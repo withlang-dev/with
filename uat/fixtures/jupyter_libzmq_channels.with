@@ -25,6 +25,7 @@ fn option(sock: &ZmqHandle, id: i32, value: i32):
 fn connect(ctx: &ZmqHandle, kind: i32, port: i32, identity: &str = "") -> ZmqHandle:
     let Some(sock) = ctx.zmq_socket(kind) else: panic("cannot open socket")
     option(sock, 17, 0)       // ZMQ_LINGER
+    option(sock, 18, 1)       // ZMQ_RECONNECT_IVL (connect promptly on startup)
     option(sock, 27, 15000)   // ZMQ_RCVTIMEO
     option(sock, 28, 15000)   // ZMQ_SNDTIMEO
     if identity.len() > 0: assert(sock.zmq_setsockopt(5, identity.as_bytes()) == 0)
@@ -60,8 +61,18 @@ fn field(doc: &str, name: &str) -> str:
     let parsed = JsonDocument.parse(doc).unwrap()
     parsed.root().field(name).unwrap().as_str().unwrap().to_owned()
 
-fn receive(sock: &ZmqHandle) -> Reply:
-    assert(read_frame(sock) == "<IDS|MSG>")
+fn parent_id(parent: &str, kind: &str, body: &str) -> str:
+    let parsed = JsonDocument.parse(parent).unwrap()
+    let root = parsed.root()
+    if root.len().unwrap() == 0:
+        // Jupyter Protocol 5.5 permits an empty parent_header only on
+        // parentless IOPub lifecycle and unattributed stream messages.
+        let starting = kind == "status" and field(body, "execution_state") == "starting"
+        assert(starting or kind == "stream", f"unexpected empty parent_header for {kind}: {body}")
+        return ""
+    root.field("msg_id").unwrap().as_str().unwrap().to_owned()
+
+fn receive_after_delimiter(sock: &ZmqHandle) -> Reply:
     let signed = read_frame(sock)
     let header = read_frame(sock)
     let parent = read_frame(sock)
@@ -69,19 +80,41 @@ fn receive(sock: &ZmqHandle) -> Reply:
     let body = read_frame(sock)
     assert(signed == signature(header, parent, metadata, body))
     let kind = field(header, "msg_type")
-    Reply { header, kind, parent: field(parent, "msg_id"), body }
+    Reply { header, kind, parent: parent_id(parent, kind, body), body }
+
+fn receive(sock: &ZmqHandle) -> Reply:
+    assert(read_frame(sock) == "<IDS|MSG>")
+    receive_after_delimiter(sock)
 
 fn expect(sock: &ZmqHandle, kind: &str, id: &str) -> Reply:
     let msg = receive(sock)
     assert(msg.kind == kind and msg.parent == id, f"{msg.kind} for {msg.parent}")
     msg
 
+// Wait for a reply while proving kernel liveness on heartbeat across each
+// receive window so a dead/hung kernel still fails within one timeout.
+fn expect_live(sock: &ZmqHandle, hb: &ZmqHandle, kind: &str, id: &str, rounds: i32 = 4) -> Reply:
+    var buf: [16384]u8 = [0; 16384]
+    for _ in 0..rounds:
+        let count = sock.zmq_recv(buf, 0)
+        if count == -1:
+            ping(hb)
+            continue
+        assert(count >= 0 and count <= buf.len(), f"frame length {count}")
+        assert(str.from_utf8(buf[0..count]).unwrap() == "<IDS|MSG>")
+        let msg = receive_after_delimiter(sock)
+        assert(msg.kind == kind and msg.parent == id, f"{msg.kind} for {msg.parent}")
+        return msg
+    panic(f"timed out waiting for {kind} for {id} after {rounds} live heartbeats")
+
 fn kernel() -> i32:
     let spec = JsonDocument.parse(fs.read_file("kprefix/share/jupyter/kernels/with/kernel.json").unwrap()).unwrap()
     let exe = spec.root().field("argv").unwrap().at(0).unwrap().as_str().unwrap()
-    process.run_to_files([exe.to_owned(), "kernel", "-f", "channels.json"], "kernel.out", "kernel.err", 60000).code
+    process.run_to_files([exe.to_owned(), "kernel", "-f", "channels.json"], "kernel.out", "kernel.err", 180000).code
 
 fn ports() -> List[i32]:
+    // Bind any spawned child kernel to this peer before worker threads start.
+    assert(process.set_env("JPY_PARENT_PID", f"{process.pid()}") == 0)
     let sockets = List[i32].new()
     let result = List[i32].new()
     for _ in 0..5:

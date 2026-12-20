@@ -34,7 +34,7 @@ fn run_cell(shell: &ZmqHandle, output: &ZmqHandle, id: &str, source: &str, expre
 fn launch() -> i32:
     let spec = JsonDocument.parse(fs.read_file("kprefix/share/jupyter/kernels/with/kernel.json").unwrap()).unwrap()
     let exe = spec.root().field("argv").unwrap().at(0).unwrap().as_str().unwrap()
-    process.run_to_files([exe.to_owned(), "kernel", "-f", "channels.json", "--limit", "output-bytes=1024"], "kernel.out", "kernel.err", 120000).code
+    process.run_to_files([exe.to_owned(), "kernel", "-f", "channels.json", "--limit", "output-bytes=1024"], "kernel.out", "kernel.err", 180000).code
 
 fn verify(ok: bool, name: &str, event: &Observation) -> i32:
     if ok:

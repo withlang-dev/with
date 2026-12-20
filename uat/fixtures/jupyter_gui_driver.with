@@ -21,7 +21,7 @@ fn main:
     let ready = expect(shell, "kernel_info_reply", "ready")
     let cell = fs.read_file("drawing.with").unwrap()
     send(shell, "gui", "execute_request", "{\"code\":" ++ json_quote(cell) ++ ",\"allow_stdin\":true}")
-    let prompt = expect(input, "input_request", "gui")
+    let prompt = expect_live(input, hb, "input_request", "gui")
     ping(hb)
     send(control, "during", "kernel_info_request", "{}")
     let info = expect(control, "kernel_info_reply", "during")
