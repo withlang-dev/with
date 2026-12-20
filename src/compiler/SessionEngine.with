@@ -897,7 +897,7 @@ type ParsedSubmission {
     template_source: str,
     ok: bool,
     parse_error: str,
-    parse_offset: isize,
+    parse_position: (i32, i32),
     imports: List[ParsedTopImport],
     types: List[ParsedTopType],
     fns: List[ParsedTopFn],
@@ -998,13 +998,16 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
     let diags = parser.take_diags()
     if diags.has_errors():
         var err_msg = "parse error"
-        if diags.count() > 0:
-            let d0 = &diags.items[0]
-            let ln = sess_line_of_offset(source, d0.primary.start as isize)
-            err_msg = f"line {ln}: " ++ d0.message
+        var parse_position: (i32, i32) = (1, 1)
+        for d in &diags.items:
+            if d.severity != SEV_ERROR: continue
+            let piece = SessionSourcePiece { start: 0, end: source.len(), line: 1, indent: 0 }
+            parse_position = sess_source_position(source, piece, d.primary.start as isize)
+            err_msg = f"line {parse_position.0}, column {parse_position.1}: " ++ d.message
+            break
         return ParsedSubmission {
             retiring: [],
-            ok: false, parse_error: err_msg, parse_offset: if diags.count() > 0: diags.items[0].primary.start as isize else: 0, result_candidate: false, last_call: "",
+            ok: false, parse_error: err_msg, parse_position, result_candidate: false, last_call: "",
             imports: [], types: [], templates: [], template_source: "", fns: [], lets: [], stmts: [], stmt_lines: [], nested_lines: [], has_top_await: false,
         }
 
@@ -1071,7 +1074,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
     ParsedSubmission {
         retiring: [],
         last_call,
-        ok: true, parse_error: "", parse_offset: 0,
+        ok: true, parse_error: "", parse_position: (0, 0),
         imports, types, templates, template_source: "", fns, lets, stmts, stmt_lines, nested_lines, result_candidate, has_top_await: has_await,
     }
 
@@ -1978,9 +1981,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // 1. Parse with real With Lexer + Parser (EXE-001)
     var parsed = sess_parse_submission(source)
     if not parsed.ok:
-        let piece = SessionSourcePiece { start: 0, end: source.len(), line: 1, indent: 0 }
-        let (row, col) = sess_source_position(source, piece, parsed.parse_offset)
-        diagnostic = sess_diagnostic("parse", row, col)
+        diagnostic = sess_diagnostic("parse", parsed.parse_position.0, parsed.parse_position.1)
         let msg = f"cell [{exec_cnt}], " ++ parsed.parse_error
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),

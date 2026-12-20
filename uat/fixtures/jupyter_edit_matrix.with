@@ -48,7 +48,7 @@ fn main:
         ("let price = 25\nprint(f\"{price × 4}\")", "", partial),
         ("let price = 25\nprint(f\"{price * 4}\")", "100\n", ""),
         ("let caf = 7\nprint(f\"{caf extra}\")", "", partial),
-        ("let caf = 7\nprint(f\"{caf + }\")", "", "line 2: expected expression"),
+        ("let caf = 7\nprint(f\"{caf + }\")", "", "line 2, column 16: expected expression"),
         ("let cafe = 7\nprint(f\"{café}\")", "", partial),
         ("let price = 25\nprint(f\"{price 123}\")", "", partial),
     ]

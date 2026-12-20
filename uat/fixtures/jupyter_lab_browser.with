@@ -59,6 +59,37 @@ fn run_cell(session: &str, idx: i32, execution: i32) -> str:
         sleep_secs(1)
     ""
 
+// Use actual editor events. In particular a pre-populated notebook can
+// execute even when the active editor is submitting stale text.
+fn replace_input(session: &str, source: &str, complete: bool) -> bool:
+    let selector = ".jp-Notebook .jp-CodeCell:nth-of-type(4) .cm-content"
+    let input = element(session, selector)
+    if input.len() == 0 or not request(input ++ "/click", "POST", "{}").contains("\"value\":null"): return false
+    let selected = request(input ++ "/value", "POST", "{\"text\":\"\\ue009a\\ue000\"}")
+    if not selected.contains("\"value\":null"):
+        eprint(selected)
+        return false
+    let paste = "{\"cmd\":\"Input.insertText\",\"params\":{\"text\":" ++ json_quote(source) ++ "}}"
+    let inserted = request(session ++ "/goog/cdp/execute", "POST", paste)
+    if not inserted.contains("\"value\":{}"):
+        eprint(inserted)
+        return false
+    if complete:
+        let tab = "{\"actions\":[{\"type\":\"key\",\"id\":\"keyboard\",\"actions\":[{\"type\":\"keyDown\",\"value\":\"\\ue004\"},{\"type\":\"keyUp\",\"value\":\"\\ue004\"}]}]}"
+        if not request(session ++ "/actions", "POST", tab).contains("\"value\":null"): return false
+    let expected = if complete: source ++ "e" else: source
+    for _ in 0..10:
+        if visible_text(session, selector) == expected: return true
+        let popup = ".jp-Completer .jp-Completer-item.jp-mod-active"
+        if complete and visible_text(session, popup) == "score":
+            let item = element(session, popup)
+            if item.len() == 0 or not request(item ++ "/click", "POST", "{}").contains("\"value\":null"): return false
+        sleep_secs(1)
+    eprint("Completer [" ++ visible_text(session, ".jp-Completer") ++ "]")
+    write_file("lab-dom.txt", request(session ++ "/source", "GET", "")).unwrap()
+    eprint("Expected editor text [" ++ expected ++ "], got [" ++ visible_text(session, selector) ++ "]")
+    false
+
 fn lab_restart(session: &str, first: &str, second: &str) -> bool:
     let restart = element(session, ".jp-NotebookPanel [data-command='notebook:restart-kernel']")
     if restart.len() == 0:
@@ -129,6 +160,18 @@ fn run_lab(server: &str, driver: &str, auth: &str) -> bool:
         eprint(f"Expected two rejected edits and a correction in PID {first}. Saw [{partial}] [{pasted}] [{corrected}]")
         return false
     print("Lab rejected both malformed edits and ran the correction in the original kernel")
+    if not replace_input(session, "score += 100\nprint(“東京”)", false): return false
+    let error = run_cell(session, 4, 6)
+    if not error.contains("CompileError") or not error.contains("line 2, column 7") or not error.contains("“"):
+        eprint("Unexpected pasted diagnostic " ++ error)
+        return false
+    if not replace_input(session, "print(process.pid())\nprint(\"東京\")\nscor", true): return false
+    let fix = run_cell(session, 4, 7)
+    // The last expression has its own result prompt after the stream.
+    if fix != first ++ "\n東京\n[7]:\n42":
+        eprint("Unexpected edited result " ++ fix)
+        return false
+    print("Lab replaced the active cell, diagnosed a pasted smart quote and completed score with Tab")
     let after = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
     if after.root().len().unwrap() != 1 or after.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() != id: return false
     lab_restart(session, first, second)

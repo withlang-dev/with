@@ -1111,7 +1111,8 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         let (after, failure) = session_engine_submit(eng, sample.0, false)
         eng = after
         let d = &failure.diagnostic
-        if failure.ok or failure.error_kind != SESS_ERR_COMPILE or d.phase != sample.1 or d.line != sample.2 or d.column != sample.3 or failure.submission_id != number or eng.revision != stable_revision or failure.error_message.contains(eng.work_dir):
+        let missing_location = d.phase == "parse" and not failure.error_message.contains(f"line {sample.2}, column {sample.3}: ")
+        if failure.ok or failure.error_kind != SESS_ERR_COMPILE or d.phase != sample.1 or d.line != sample.2 or d.column != sample.3 or missing_location or failure.submission_id != number or eng.revision != stable_revision or failure.error_message.contains(eng.work_dir):
             let _d = session_engine_dispose(eng)
             return (false, f"SES-006 (-O{opt_level}) {d.phase} {d.line}:{d.column} {failure.error_kind} {failure.error_message}")
     print(f"PASS SES-006 (-O{opt_level}): immutable submission ID, parse and sema spans in original Unicode source")
