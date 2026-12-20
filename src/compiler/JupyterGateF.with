@@ -463,13 +463,14 @@ type JupGateProcess {
     events: JZmtpConn,
     session: str,
     pid_text: str,
+    last_prompt: str,
     seq: i64,
 }
 
 fn jup_gate_process() -> JupGateProcess:
     let lim = jzmtp_default_limits()
     JupGateProcess {
-        child: -1, key: "", session: "", pid_text: "", seq: 0,
+        child: -1, key: "", session: "", pid_text: "", last_prompt: "{}", seq: 0,
         shell: JZmtpConn.new(-1, "DEALER", [], lim),
         control: JZmtpConn.new(-1, "DEALER", [], lim),
         input: JZmtpConn.new(-1, "DEALER", [], lim),
@@ -567,6 +568,7 @@ impl JupGateProcess:
         if jup_obj_get_str(msg.parent_header, "msg_id").1 != f"frontend-msg-{seq}": return false
         if jzmtp_fd_readable(other_input.fd, 5) or other_input.available() > 0: return false
         let parent = jzmtp_str_from_bytes(msg.header_raw)
+        last_prompt = parent ++ ""
         let wrong = jup_next_header("other", seq, "input_reply")
         if other_input.send_multipart(jupyter_encode_wire([], wrong, parent, "{}", "{\"value\":\"wrong\"}", [], key)).len() != 0: return false
         not jzmtp_fd_readable(shell.fd, 100) and shell.available() == 0
@@ -632,7 +634,33 @@ impl JupGateProcess:
         if not valid or msg.header.session != session or msg.header.msg_type != "stream": return false
         if msg.parent_header.entries.len() != 0 or jup_obj_get_str(msg.content, "name").1 != "stdout": return false
         if jup_obj_get_str(msg.content, "text").1 != "late output\n": return false
-        expect_output("print(thread.join(writer))", "42")
+        if not expect_output("print(thread.join(writer))", "42"): return false
+        // OUT-03: release a background native writer from cell A specifically
+        // WHILE cell B is executing and producing output; cell B must never claim it,
+        // and the uncertain write must arrive unparented.
+        let m2 = marker ++ "-during-b"
+        let done2 = marker ++ "-during-b-done"
+        let src2 = "fn during_b() -> i32:\n    for i in 0..20:\n        if fs.file_exists(" ++ jup_json_quote(m2) ++ "):\n            let _p = unsafe { printf(\"uncertain-bg\\n\") }\n            let _f = unsafe { fflush(null) }\n            let _ = fs.write_file(" ++ jup_json_quote(done2) ++ ", \"1\")\n            return 7\n        time.sleep_secs(1)\n    0\nlet bg_writer = thread.spawn_os(during_b)"
+        if not expect_output(src2, ""): return false
+        let cell_b = "print(\"cell-b-start\")\nlet _ = fs.write_file(" ++ jup_json_quote(m2) ++ ", \"go\")\nfor i in 0..20:\n    if fs.file_exists(" ++ jup_json_quote(done2) ++ "): break\n    time.sleep_secs(1)\nprint(\"cell-b-end\")"
+        if not send_code(cell_b): return false
+        let (b_ok, b_out) = collect(seq, "ok", "", true)
+        if not b_ok or b_out != "cell-b-start\ncell-b-end\n":
+            with_eprint("OUT-03 cell B claimed foreign background output: " ++ b_out)
+            return false
+        var saw_unparented = false
+        for _ in 0..16:
+            let (lok, lframes, _) = events.recv_multipart(2000)
+            if not lok: break
+            let (lvalid, lmsg, _) = jupyter_decode_wire(lframes, key)
+            if lvalid and lmsg.header.msg_type == "stream" and lmsg.parent_header.entries.len() == 0:
+                if jup_obj_get_str(lmsg.content, "text").1.contains("uncertain-bg"):
+                    saw_unparented = true
+                    break
+        if not saw_unparented:
+            with_eprint("OUT-03 missing unparented stream for background writer released during cell B")
+            return false
+        expect_output("print(thread.join(bg_writer))", "7")
 
     mut fn execute(code: &str, status: &str) -> (bool, str):
         if not send_code(code): return (false, "send failed")
@@ -739,12 +767,19 @@ impl JupIsolation:
         let timed = b.collect(timed_request, "error", "Interrupted")
         if not timed.0: return "command interrupt outcome: " ++ timed.1
         if not b.wait_for_input("print(io.read_line().unwrap())"): return "repeat input routing"
+        let stale_prompt = b.last_prompt ++ ""
         let answer = jup_next_header("frontend", b.seq, "input_reply")
+        // ASY-09: a stale input_reply referencing an earlier prompt must be rejected
+        // even when sent by the active frontend identity.
+        let stale_hdr = jup_next_header("frontend", b.seq + 900, "input_reply")
+        let stale_parent = "{\"msg_id\":\"stale-prompt-id\",\"session\":\"s\",\"username\":\"u\",\"date\":\"2026-12-16T00:00:00Z\",\"msg_type\":\"input_request\",\"version\":\"5.5\"}"
+        if b.input.send_multipart(jupyter_encode_wire([], stale_hdr, stale_parent, "{}", "{\"value\":\"stale\"}", [], b.key)).len() != 0: return "send stale input reply"
+        if jzmtp_fd_readable(b.shell.fd, 100) or b.shell.available() > 0: return "kernel accepted stale input_reply"
         var value = "xx"
         for _ in 0..11: value = value ++ value
         value = value.slice(0, 4094) ++ "🌊"
         let reply = "{\"value\":" ++ jup_json_quote(value) ++ "}"
-        if b.input.send_multipart(jupyter_encode_wire([], answer, "{}", "{}", reply, [], b.key)).len() != 0: return "reply to input"
+        if b.input.send_multipart(jupyter_encode_wire([], answer, stale_prompt, "{}", reply, [], b.key)).len() != 0: return "reply to input"
         let (read_ok, read_text) = b.collect(b.seq, "ok")
         if not read_ok or read_text.trim() != value: return "wrong or truncated input"
         if not b.wait_for_input("iso_v", "{\"prompt\":\"io.read_line().unwrap()\"}"): return "user expression input routing"

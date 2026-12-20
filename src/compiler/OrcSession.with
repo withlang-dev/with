@@ -922,8 +922,8 @@ fn orc_engine_runtime_library(target: &str, name: &str) -> str:
         "strerror", "strtof", "strtod", "strtoll", "strtoull", "toupper", "tolower",
         "isalnum", "isalpha", "iscntrl", "isgraph", "isprint", "ispunct", "isspace",
         "isxdigit", "isupper", "islower", "fopen", "fclose", "rewind", "fread", "feof",
-        "fwrite", "ferror", "fgetc", "fprintf", "snprintf", "vprintf", "vsnprintf",
-        "putchar", "remove", "_setjmp", "_longjmp",
+        "fwrite", "fflush", "ferror", "fgetc", "fprintf", "snprintf", "vprintf", "vsnprintf",
+        "putchar", "puts", "remove", "_setjmp", "_longjmp",
     ].contains(name): return ""
     if target.starts_with("darwin_"): return "/usr/lib/libSystem.B.dylib"
     if target.starts_with("linux_"): return if math: "libm.so.6" else: "libc.so.6"

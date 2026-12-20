@@ -597,6 +597,7 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
         let kptr = ctx as *mut JupyterKernel
         // Send input_request to active frontend identity over Stdin channel (JUP-013)
         let seq = g_jup_exec_seq.fetch_add(1)
+        let expected_id = f"{(*kptr).session_uuid}-msg-{seq}"
         let hdr = jup_next_header((*kptr).session_uuid, seq, "input_request")
         let wire = jupyter_encode_wire([], hdr, g_jup_stdin_parent, "{}", "{\"prompt\":\"\",\"password\":false}", [], (*kptr).cfg.key)
         let send_err = (*kptr).stdin.send_to((*kptr).active_stdin_identity, wire)
@@ -616,10 +617,14 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
                 else if not jzmtp_bytes_eq(st_id, (*kptr).active_stdin_identity):
                     (*kptr).rejected_wrong_stdin_count = (*kptr).rejected_wrong_stdin_count + 1
                 else if smsg.header.msg_type == "input_reply":
-                    // The reader has already bounded and validated this
-                    // UTF-8 frame. Append the entire answer to the caller.
-                    with_vec_append_bytes(out_vec, smsg.request.value)
-                    return 0
+                    let (has_pid, reply_pid) = jup_obj_get_str(smsg.parent_header, "msg_id")
+                    if not has_pid or reply_pid != expected_id:
+                        (*kptr).rejected_wrong_stdin_count = (*kptr).rejected_wrong_stdin_count + 1
+                    else:
+                        // The reader has already bounded and validated this
+                        // UTF-8 frame. Append the entire answer to the caller.
+                        with_vec_append_bytes(out_vec, smsg.request.value)
+                        return 0
 
 // The same diagnostic travels on Shell and IOPub. Keep submission
 // identity separate from execution_count, which silent requests reuse.
