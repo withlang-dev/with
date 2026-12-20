@@ -38,6 +38,13 @@ fn edit_recovery(shell: &ZmqHandle, control: &ZmqHandle, hb: &ZmqHandle, hits: i
     if field(alive.body, "status") != "ok": return alive.body
     let history = edit_history(shell, "before-edit")
     if not history.contains("editor_pid"): return history
+    let article = "first\n// %% inside a string\n東京"
+    let paragraph = "let article = \"\"\"" ++ article ++ "\"\"\"\n// %% still the same submission\nassert(article == " ++ json_quote(article) ++ ")"
+    let raw_path = dump_source(control, 3, paragraph)
+    if raw_path.len() == 0 or (fs.read_file(raw_path) ?? "") != paragraph: return "wrong multiline source"
+    request(shell, "paragraph", paragraph, "{}", "\"store_history\":true")
+    let raw_reply = expect(shell, "execute_reply", "paragraph")
+    if field(raw_reply.body, "status") != "ok" or not edit_history(shell, "paragraph-history").contains(json_quote(paragraph)): return "multiline submission " ++ raw_reply.body
     var previous: i64 = 0
     for (i, sample) in [
         ("print(f\"{price 123}\")", 16),
@@ -101,6 +108,24 @@ fn edit_recovery(shell: &ZmqHandle, control: &ZmqHandle, hb: &ZmqHandle, hits: i
     let bad = results.field("bad").unwrap()
     if bad.field("status").unwrap().as_str().unwrap() != "error" or bad.field("ename").unwrap().as_str().unwrap() != "CompileError": return reply.body
     if results.field("good").unwrap().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() != "100": return reply.body
+    for (idx, text) in ["print(price 123)", "print([price 123])", "print(f\"{price 123}\")", "print(f\"{f\"{price 123}\"}\")", "%type price 123"].enumerate():
+        let id = f"trailing-{idx}"
+        request(shell, id, text, "{}", quiet)
+        let bad_reply = expect(shell, "execute_reply", id)
+        if field(bad_reply.body, "status") != "error": return text ++ " " ++ bad_reply.body
+        if text.starts_with("%type"):
+            if field(bad_reply.body, "ename") != "UsageError" or not field(bad_reply.body, "evalue").contains("%type accepts exactly one expression"): return bad_reply.body
+        else if field(bad_reply.body, "ename") != "CompileError": return text ++ " " ++ bad_reply.body
+    request(shell, "formatted", "assert(f\"{if true: 42 else: 7:04x}\" == \"002a\")", "{\"bad\":\"price 123\",\"effect\":\"bump_edit() 123\",\"good\":\"price * 4\"}", quiet)
+    let formatted = expect(shell, "execute_reply", "formatted")
+    if field(formatted.body, "status") != "ok": return formatted.body
+    let response = JsonDocument.parse(formatted.body).unwrap()
+    let values = response.root().field("user_expressions").unwrap()
+    for key in ["bad", "effect"]:
+        let failure = values.field(key).unwrap()
+        if failure.field("status").unwrap().as_str().unwrap() != "error" or failure.field("ename").unwrap().as_str().unwrap() != "CompileError" or
+            not failure.field("evalue").unwrap().as_str().unwrap().contains("expected a newline or semicolon between statements"): return formatted.body
+    if values.field("good").unwrap().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() != "100": return formatted.body
     request(shell, "tx-setup", "fn tx_version() -> i64: 41", "{}", quiet)
     let setup_reply = expect(shell, "execute_reply", "tx-setup")
     if field(setup_reply.body, "status") != "ok": return setup_reply.body
@@ -166,6 +191,7 @@ fn main:
     assert(edit_error.len() == 0, edit_error)
     print("Verified 9 rejected edits, source locations, heartbeat, original PID, prior state and corrected values")
     print("Verified identical dumpCell source across rejection and unchanged history after editor requests")
+    print("Verified multiline source, complete expressions and a formatted conditional through Shell")
     print("Verified replacement and append were rejected before publication and survived runtime panic exactly once")
     for (i, body) in replies.enumerate():
         let reply = JsonDocument.parse(body).unwrap()
