@@ -161,6 +161,41 @@ impl Zcu:
         // §16.1: pass the configured target SDK sysroot (empty resets any prior).
         ci_set_sdk_path(project_config.c_import_sdk_path)
 
+        // Precompute ordered c_import keys for this compilation so a persistent
+        // session can reuse a complete multi-header sequence without mixing a
+        // cached prefix with an uncached suffix.
+        let ci_resolved = frontend_new_list_str()
+        let ci_keys = frontend_new_list_str()
+        for i in 0..base_count:
+            let decl = out.get_decl(i)
+            if out.kind(decl) != NodeKind.NK_C_IMPORT: continue
+            let header_sym = out.get_data0(decl)
+            let header_spec = with_str_clone_ref(self.pool.resolve(header_sym as Symbol))
+            let decl_dir = decl_source_dir_frontend(i)
+            // §18.8: the fetched package this header belongs to is the one linked.
+            let noted_config = move self.project_config
+            project_config = project_config_note_c_import(noted_config, decl_dir, header_spec)
+            let resolved_header_spec = project_config_resolve_c_import_header(project_config, decl_dir, header_spec)
+            if session_header.enabled:
+                if session_header.origins.len() > 0: session_header.origins ++= ", "
+                session_header.origins ++= resolved_header_spec
+            record_frontend_tracked_input(c_import_absolute_quoted_path(resolved_header_spec))
+            let cache_key = c_import_cache_key_frontend(out, decl, resolved_header_spec)
+            ci_resolved.push(resolved_header_spec)
+            ci_keys.push(cache_key)
+
+        var session_all_hit = session_header.enabled and ci_keys.len() > 0 and ci_keys.len() == session_header.entries.len()
+        if session_all_hit:
+            for (k, key) in ci_keys.enumerate():
+                let entry = &session_header.entries[k]
+                if entry.key != key or (not entry.duplicate and not c_import_deps_manifest_entries_valid(entry.dependencies)):
+                    session_all_hit = false
+                    break
+        let session_fresh = List[SessionHeaderEntry].new()
+        var session_record_ok = session_header.enabled and not session_all_hit and with_cimport_available() != 0
+        var session_translated_any = false
+        var ci_pos: isize = 0
+
         for i in 0..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_C_IMPORT:
@@ -181,16 +216,10 @@ impl Zcu:
 
             let header_sym = out.get_data0(decl)
             let header_spec = with_str_clone_ref(self.pool.resolve(header_sym as Symbol))
-            let decl_dir = decl_source_dir_frontend(i)
-            // §18.8: the fetched package this header belongs to is the one linked.
-            let noted_config = move self.project_config
-            project_config = project_config_note_c_import(noted_config, decl_dir, header_spec)
-            let resolved_header_spec = project_config_resolve_c_import_header(project_config, decl_dir, header_spec)
-            if session_header.enabled:
-                if session_header.origins.len() > 0: session_header.origins ++= ", "
-                session_header.origins ++= resolved_header_spec
-            record_frontend_tracked_input(c_import_absolute_quoted_path(resolved_header_spec))
-            let cache_key = c_import_cache_key_frontend(out, decl, resolved_header_spec)
+            let resolved_header_spec = ci_resolved[ci_pos]
+            let cache_key = ci_keys[ci_pos]
+            let ci_index = ci_pos
+            ci_pos += 1
 
             var synthetic = ""
             let cached = c_import_cache_lookup(cache_key)
@@ -198,33 +227,33 @@ impl Zcu:
                 // Already injected in this compilation — skip to avoid duplicate declarations
                 if trace_c_import_cache:
                     runtime_eprint("c_import cache hit (memory) — skipping duplicate")
+                if session_record_ok:
+                    session_fresh.push(SessionHeaderEntry { key: cache_key.to_owned(), translation: "", dependencies: "", warnings: "", duplicate: true })
                 continue
             else:
                 // CImport output is context-sensitive because generation deduplicates
-                // shared declarations across all c_imports in a compilation. A cached
-                // expansion is only reusable when this compilation has exactly one
-                // c_import; otherwise generate in-order so the dedup table is truthful.
+                // shared declarations across all c_imports in a compilation. The fs
+                // cache is only reusable when this compilation has one c_import; a
+                // persistent session reuses an entire matched sequence in order.
                 let standalone = c_import_count == 1
-                let remember = standalone and session_header.enabled
-                let reuse = remember and session_header.key == cache_key and session_header.translation.len() > 0 and
-                    c_import_deps_manifest_entries_valid(session_header.dependencies)
-                let previous = if reuse: session_header.translation else if standalone and not remember: c_import_fs_cache_lookup(cache_key) else: ""
-                if previous.len() > 0:
+                let reuse = session_all_hit
+                let previous = if reuse: session_header.entries[ci_index].translation.to_owned() else if standalone and not session_header.enabled: c_import_fs_cache_lookup(cache_key) else: ""
+                if reuse or previous.len() > 0:
                     if trace_c_import_cache:
                         runtime_eprint(if reuse: "c_import cache hit (session)" else: "c_import cache hit (fs)")
-                    if reuse: session_header.hits += 1
                     // What the translator printed on the miss, printed again:
                     // a header warns on every build, not only the first (#1465).
-                    let warnings = if reuse: session_header.warnings else: c_import_fs_cache_warnings(cache_key)
+                    let warnings = if reuse: session_header.entries[ci_index].warnings.to_owned() else: c_import_fs_cache_warnings(cache_key)
                     if warnings.len() > 0:
                         runtime_eprint(warnings.slice(0, warnings.len() - 1))
                     synthetic = previous
-                    c_import_cache_store(cache_key, synthetic)
-                    // Populate dedup table so subsequent c_imports don't re-emit these names
-                    ci_mark_cached_names(synthetic)
+                    if synthetic.len() > 0:
+                        c_import_cache_store(cache_key, synthetic)
+                        // Populate dedup table so subsequent c_imports don't re-emit these names
+                        ci_mark_cached_names(synthetic)
                     // The cached translation depends on every header in its manifest;
                     // track them so incremental builds re-translate on header changes.
-                    let manifest = if reuse: session_header.dependencies else: c_import_fs_cache_deps_manifest(cache_key)
+                    let manifest = if reuse: session_header.entries[ci_index].dependencies.to_owned() else: c_import_fs_cache_deps_manifest(cache_key)
                     let hit_dep_paths = c_import_deps_manifest_paths(manifest)
                     for hit_dep_path in hit_dep_paths:
                         record_frontend_tracked_input(hit_dep_path)
@@ -259,9 +288,19 @@ impl Zcu:
                         let gen_dep_paths = cimport_deps_sorted_unique_paths(c_import_included_files())
                         for gen_dep_path in gen_dep_paths:
                             record_frontend_tracked_input(gen_dep_path)
+                        if session_record_ok:
+                            session_translated_any = true
+                            session_fresh.push(SessionHeaderEntry {
+                                key: cache_key.to_owned(),
+                                translation: synthetic.to_owned(),
+                                dependencies: c_import_build_deps_manifest(c_import_included_files()),
+                                warnings: c_import_warnings(),
+                                duplicate: false,
+                            })
                     else:
                         let libclang_error = c_import_last_error()
                         if libclang_error.len() > 0:
+                            session_record_ok = false
                             c_import_emit_header_error_detail_frontend(decl, header_spec, libclang_error)
                             continue
                         else if with_cimport_available() != 0:
@@ -270,21 +309,22 @@ impl Zcu:
                             // declare; that is not a failure, and the
                             // hand-written fallback below (for a compiler
                             // without libclang) knows none of it.
+                            if session_record_ok:
+                                session_fresh.push(SessionHeaderEntry {
+                                    key: cache_key.to_owned(),
+                                    translation: "",
+                                    dependencies: c_import_build_deps_manifest(c_import_included_files()),
+                                    warnings: c_import_warnings(),
+                                    duplicate: false,
+                                })
                             continue
                         else:
+                            session_record_ok = false
                             synthetic = c_import_expand_header_spec_frontend(header_spec, out, decl)
                             if diagnostics.has_errors():
                                 continue
                     c_import_cache_store(cache_key, synthetic)
-                    // Another c_import's dedup state may shape the expansion.
-                    // Only retain a standalone translation with its dependencies.
-                    if remember and libclang_result.len() > 0:
-                        session_header.key = cache_key
-                        session_header.translation = synthetic
-                        session_header.dependencies = c_import_build_deps_manifest(c_import_included_files())
-                        session_header.warnings = c_import_warnings()
-                        session_header.loads += 1
-                    else if synthetic.len() > 0 and standalone:
+                    if synthetic.len() > 0 and standalone and not session_header.enabled:
                         c_import_fs_cache_store(cache_key, synthetic, c_import_warnings())
 
             if synthetic.len() == 0:
@@ -381,6 +421,33 @@ impl Zcu:
             // strict: any unacknowledged omission turns the whole import non-zero.
             if c_import_is_strict_frontend(out, decl):
                 c_import_emit_strict_omissions_frontend(out, decl, synthetic)
+
+        if session_all_hit:
+            if not session_header.probe and not session_header.loaded_this_cell:
+                session_header.hits += 1
+        else if session_record_ok and session_translated_any and not diagnostics.has_errors() and session_fresh.len() == ci_keys.len():
+            var joined_key = ""
+            var joined_translation = ""
+            var joined_deps = ""
+            var joined_warnings = ""
+            for (ei, entry) in session_fresh.enumerate():
+                if ei > 0: joined_key ++= "\n"
+                joined_key ++= entry.key
+                if entry.translation.len() > 0:
+                    if joined_translation.len() > 0: joined_translation ++= "\n"
+                    joined_translation ++= entry.translation
+                if entry.dependencies.len() > 0:
+                    if joined_deps.len() > 0: joined_deps ++= "\n"
+                    joined_deps ++= entry.dependencies
+                if entry.warnings.len() > 0:
+                    joined_warnings ++= entry.warnings
+            session_header.key = joined_key
+            session_header.translation = joined_translation
+            session_header.dependencies = joined_deps
+            session_header.warnings = joined_warnings
+            session_header.entries = session_fresh
+            session_header.loaded_this_cell = true
+            session_header.loads += 1
 
         // §16.2a: "User-written `impl` methods always take priority over
         // auto-generated ones." A method c_import generates for a C type

@@ -161,7 +161,23 @@ fn sess_gate_session_headers(self_exe: &str, level: i32, library: &str, header: 
     assert(changed.1.ok and eng.header.loads == 2 and eng.header.hits == 2, changed.1.error_message)
     let clean = session_engine_reset(eng)
     eng = clean.0
-    assert(clean.1.len() == 0 and eng.header.translation.len() == 0 and eng.header.dependencies.len() == 0)
+    assert(clean.1.len() == 0 and eng.header.translation.len() == 0 and eng.header.dependencies.len() == 0 and eng.header.entries.len() == 0)
+    // Multi-header sequence with a binding exercises both binding and frame
+    // probes in one cell; the session must translate the sequence once and
+    // reuse it on the next cell (and reload if either header changes).
+    let extra = header ++ ".extra.h"
+    assert(runtime_write_file(extra, "#ifndef WITH_EXTRA_H\n#define WITH_EXTRA_H\nstatic inline int c_extra_num(void) { return 7; }\n#endif\n") == 0)
+    let multi = f"use c_import(\"{outer}\", link: \"{library}\")\nuse c_import(\"{extra}\")\n" ++ contract_src ++ "let base = add_pair(12)\nassert(base == 142 and c_extra_num() == 7)"
+    let m0 = session_engine_submit(eng, multi, true)
+    eng = m0.0
+    assert(m0.1.ok and eng.header.loads == 1 and eng.header.hits == 0 and eng.header.entries.len() == 2, m0.1.error_message)
+    let m1 = session_engine_submit(eng, "assert(add_pair(13) == 143 and c_extra_num() == 7)", true)
+    eng = m1.0
+    assert(m1.1.ok and eng.header.loads == 1 and eng.header.hits == 1, m1.1.error_message)
+    assert(runtime_write_file(extra, "#ifndef WITH_EXTRA_H\n#define WITH_EXTRA_H\nstatic inline int c_extra_num(void) { return 9; }\n#endif\n") == 0)
+    let m2 = session_engine_submit(eng, "assert(c_extra_num() == 9)", true)
+    eng = m2.0
+    assert(m2.1.ok and eng.header.loads == 2 and eng.header.hits == 1, m2.1.error_message)
     assert(session_engine_dispose(eng).len() == 0)
     print(f"PASS JIT-006 (-O{level}): session header reuse, same-size nested change, rollback, reload and reset")
 
