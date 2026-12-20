@@ -354,8 +354,8 @@ fn jupyter_dbg_has_breakpoint(dbg: &JupyterDebugger, source_path: &str, line: i3
     if source_path.len() == 0: return false
     var dump_alias = ""
     for src in &dbg.sources:
-        if src.mirror_path == source_path and src.source_hash.len() >= 16:
-            dump_alias = dbg.mirror_dir ++ "/dump_" ++ src.source_hash.slice(0, 16) ++ ".with"
+        if src.mirror_path == source_path and src.source_hash.len() > 0:
+            dump_alias = dbg.mirror_dir ++ "/dump_" ++ src.source_hash ++ ".with"
             break
     for bp in &dbg.breakpoints:
         if bp.verified and bp.line == line:

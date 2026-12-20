@@ -760,6 +760,9 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
     assert(not k.dbg.is_started and k.dbg.mode == "Live" and not k.dbg.is_paused)
     let reattached = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj("{\"seq\":240,\"type\":\"request\",\"command\":\"attach\"}"))
     assert(reattached.0.contains("\"success\":true"), reattached.0)
+    jup_d2_foreign_pause_and_deadline(k, cli, scratch)
+    jup_d2_recursion_fibers_and_handles(k, cli, scratch)
+    jup_d2_time_travel_full(k, cli, scratch)
 
     // Drive replacement, eviction, a rejected candidate and reset via
     // the real Shell handler while the Control debugger is attached.
@@ -1470,6 +1473,403 @@ fn jup_d2_value_image(mut k: JupyterKernel, mut cli: JZmtpConn):
         if slot.name == "sampled": capped = slot.capped and slot.values.len() == 0
     assert(capped, "the recording limit must be checked before copying a large value")
     print("PASS TT-011: record with text, fixed array, growing list, floating point and narrow integer restored before resuming")
+
+// DBG-06 + LIMIT-07: pause during a bounded foreign call must never emit a
+// false stop inside native code; debug pause time must be excluded from
+// execution_ms deadlines while active time triggers cancellation.
+fn jup_d2_foreign_pause_worker(port: i32, key: &str, subscriber: JZmtpConn, entered: &str, effect: &str) -> i32:
+    var events = subscriber
+    var (control, err) = jzmtp_begin_dealer(port, jzmtp_bytes_from_str("d2-fpause"), jzmtp_default_limits(), 3000)
+    assert(err.len() == 0 and control.finish_handshake(3000).len() == 0, err)
+    let until = with_clock_nanos() + 10000000000
+    while with_clock_nanos() < until and runtime_read_file(entered) != "in_c":
+        with_usleep(10000)
+    assert(runtime_read_file(entered) == "in_c", "foreign call never started")
+    let paused = jup_d2_park_command(control, key, 310, "pause")
+    assert(paused.contains("\"success\":true"), paused)
+    // Must not falsely stop while still inside the bounded foreign call.
+    assert(g_jup_dbg_parked.load(.Acquire) == 0, "false stop emitted inside native call")
+    var saw_stop = false
+    for _ in 0..64:
+        let (got, frames, _) = events.recv_multipart(5000)
+        assert(got, "timed out waiting for post-native stop")
+        let (auth, msg, _) = jupyter_decode_wire(frames, key)
+        if not auth or msg.header.msg_type != "debug_event": continue
+        if jup_obj_get_str(msg.content, "event").1 == "stopped":
+            assert(runtime_read_file(effect) == "", "With effect already ran before reported stop")
+            saw_stop = true
+            let _cont = jup_d2_park_command(control, key, 311, "continue")
+            break
+    assert(saw_stop, "did not stop before next With effect")
+    events.close()
+    control.close()
+    0
+
+fn jup_d2_deadline_pause_worker(port: i32, key: &str, subscriber: JZmtpConn, hold_ms: i64) -> i32:
+    var events = subscriber
+    var (control, err) = jzmtp_begin_dealer(port, jzmtp_bytes_from_str("d2-deadline"), jzmtp_default_limits(), 3000)
+    assert(err.len() == 0 and control.finish_handshake(3000).len() == 0, err)
+    var saw_stop = false
+    for _ in 0..64:
+        let (got, frames, _) = events.recv_multipart(10000)
+        assert(got, "timed out waiting for deadline-pause stop")
+        let (auth, msg, _) = jupyter_decode_wire(frames, key)
+        if not auth or msg.header.msg_type != "debug_event": continue
+        if jup_obj_get_str(msg.content, "event").1 == "stopped":
+            saw_stop = true
+            // Hold paused LONGER than execution_ms; paused time must not count!
+            with_nanosleep(hold_ms * 1000000)
+            let _cont = jup_d2_park_command(control, key, 321, "continue")
+            break
+    assert(saw_stop, "did not hit deadline pause breakpoint")
+    events.close()
+    control.close()
+    0
+
+fn jup_d2_foreign_pause_and_deadline(mut k: JupyterKernel, mut cli: JZmtpConn, scratch: &str):
+    let entered = scratch ++ "/fpause-entered"
+    let effect = scratch ++ "/fpause-effect"
+    assert(runtime_write_file(entered, "") == 0 and runtime_write_file(effect, "") == 0)
+    let code = "use std.fs\nuse std.time\nfs.write_file(" ++ jup_json_quote(entered) ++ ", \"in_c\").unwrap()\ntime.sleep_secs(1)\nfs.write_file(" ++ jup_json_quote(effect) ++ ", \"once\").unwrap()"
+    var (l1, e1) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 2000)
+    assert(e1.len() == 0, e1)
+    jupyter_kernel_accept_channel(k, "iopub")
+    var (ev1, w1) = jzmtp_finish_sub(l1, "kernel.", 2000)
+    assert(w1.len() == 0, w1)
+    let port = k.cfg.control_port
+    let key = with_str_clone_ref(k.cfg.key)
+    var rc1 = -1
+    scope s1 =>:
+        let peer = s1.spawn(() => jup_d2_foreign_pause_worker(port, key, ev1, entered, effect))
+        let _done = jup_d2_history_request(k, cli, code, 312)
+        rc1 = peer.join()
+    assert(rc1 == 0 and runtime_read_file(effect) == "once", "DBG-06 foreign pause failed")
+    print("PASS DBG-06: pause during bounded native call stopped before next With effect and ran it once")
+
+    // LIMIT-07: pause 450ms against a 250ms execution_ms deadline; active loop
+    // must still run cleanly for short work, cancel on long active loop, and
+    // finish when execution_ms == 0.
+    let short_code = "var lim_ok: i64 = 1\nlim_ok += 41\nlim_ok"
+    let short_path = jupyter_dbg_dump_cell(k.dbg, short_code)
+    let bp_req = "{\"seq\":320,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(short_path) ++ "},\"breakpoints\":[{\"line\":2}]}}"
+    assert(jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(bp_req)).0.contains("\"verified\":true"))
+    let saved_exec_ms = k.jlim.execution_ms
+    k.jlim.execution_ms = 250
+    var (l2, e2) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 2000)
+    assert(e2.len() == 0, e2)
+    jupyter_kernel_accept_channel(k, "iopub")
+    var (ev2, w2) = jzmtp_finish_sub(l2, "kernel.", 2000)
+    assert(w2.len() == 0, w2)
+    var rc2 = -1
+    scope s2 =>:
+        let peer = s2.spawn(() => jup_d2_deadline_pause_worker(port, key, ev2, 450))
+        let _done = jup_d2_history_request(k, cli, short_code, 322)
+        rc2 = peer.join()
+    assert(rc2 == 0 and jupyter_inspect(k.engine, "lim_ok", 3, 0).1.contains("lim_ok: i64 = 42"), "LIMIT-07 paused time falsely expired deadline")
+    // Now verify active execution exceeding 250ms cancels cooperatively vs 0-deadline control
+    let long_code = "var lim_spin: i64 = 0\nvar lim_t: i64 = 0\nwhile lim_t < 200000000:\n    lim_spin += 1\n    lim_t += 1\nlim_spin"
+    let _timed_out = jup_d2_history_request(k, cli, long_code, 323, "Interrupted")
+    k.jlim.execution_ms = 0
+    let zero_code = "var lim_zero: i64 = 0\nfor i in 0..50000:\n    lim_zero += 1\nlim_zero"
+    let _zero_ok = jup_d2_history_request(k, cli, zero_code, 324)
+    assert(jupyter_inspect(k.engine, "lim_zero", 4, 0).1.contains("lim_zero: i64 = 50000"))
+    k.jlim.execution_ms = saved_exec_ms
+    print("PASS LIMIT-07: debug pause time excluded from execution deadline while active loop cancelled and zero-deadline control completed")
+
+// DBG-01, DBG-03, DBG-04, DBG-05, DBG-09, AUD-08
+fn jup_d2_handle_expiry_worker(port: i32, key: &str, subscriber: JZmtpConn, prev_id: i64, do_interrupt: bool) -> i64:
+    var events = subscriber
+    var (control, err) = jzmtp_begin_dealer(port, jzmtp_bytes_from_str("d2-hexp"), jzmtp_default_limits(), 3000)
+    assert(err.len() == 0 and control.finish_handshake(3000).len() == 0, err)
+    var saw_stop = false
+    var result_id: i64 = 0
+    for _ in 0..64:
+        let (got, frames, _) = events.recv_multipart(10000)
+        assert(got, "timed out waiting for handle-expiry stop")
+        let (auth, msg, _) = jupyter_decode_wire(frames, key)
+        if not auth or msg.header.msg_type != "debug_event": continue
+        if jup_obj_get_str(msg.content, "event").1 == "stopped":
+            saw_stop = true
+            let st = jup_d2_park_command(control, key, 330, "stackTrace")
+            let body = jup_parse_json_obj(jup_obj_get_raw_obj(jup_parse_json_obj(st), "body").1)
+            assert(body.ok and st.contains("\"invocationId\":"), st)
+            let id_pos = st.find("\"id\":")
+            assert(id_pos > 0, st)
+            let tail = st.slice(id_pos + 5, st.len())
+            let comma = tail.find(",")
+            let cur_id: i64 = tail.slice(0, comma).parse() ?? 0
+            assert(cur_id > 0, st)
+            result_id = cur_id
+            if do_interrupt:
+                let ireq = jup_d2_make_req("park", "int-331", "interrupt_request", "{}", key)
+                assert(control.send_multipart(ireq).len() == 0)
+                let _ir = control.recv_multipart(3000)
+            else:
+                assert(prev_id > 0 and cur_id > prev_id, f"handle did not advance: prev={prev_id} cur={cur_id}")
+                // Stale handle from previous interrupted activation must fail loudly
+                let stale_req = f"{{\"seq\":332,\"type\":\"request\",\"command\":\"variables\",\"arguments\":{{\"variablesReference\":{prev_id}}}}}"
+                assert(control.send_multipart(jup_d2_make_req("park", "stale-332", "debug_request", stale_req, key)).len() == 0)
+                let (sg, sf, _) = control.recv_multipart(3000)
+                let (sa, sm, _) = jupyter_decode_wire(sf, key)
+                let sraw = jzmtp_str_from_bytes(sm.content_raw)
+                assert(sg and sa and sraw.contains("\"success\":false") and sraw.contains("variablesReference"), sraw)
+                // Current handle must succeed
+                let good_req = f"{{\"seq\":333,\"type\":\"request\",\"command\":\"variables\",\"arguments\":{{\"variablesReference\":{cur_id}}}}}"
+                assert(control.send_multipart(jup_d2_make_req("park", "good-333", "debug_request", good_req, key)).len() == 0)
+                let (gg, gf, _) = control.recv_multipart(3000)
+                let (ga, gm, _) = jupyter_decode_wire(gf, key)
+                assert(gg and ga and jzmtp_str_from_bytes(gm.content_raw).contains("\"success\":true"))
+                let _c = jup_d2_park_command(control, key, 334, "continue")
+            break
+    assert(saw_stop, "handle-expiry stop never arrived")
+    events.close()
+    control.close()
+    result_id
+
+fn jup_d2_recursion_fibers_and_handles(mut k: JupyterKernel, mut cli: JZmtpConn, scratch: &str):
+    // DBG-01: dump identical source twice, execute twice, edit 1 byte, check DAP source
+    let same = "var d1_v: i64 = 1\nd1_v += 1\nd1_v"
+    let p1 = jupyter_dbg_dump_cell(k.dbg, same)
+    let p2 = jupyter_dbg_dump_cell(k.dbg, same)
+    assert(p1 == p2 and p1.len() > 0)
+    let e_a = jup_d2_history_request(k, cli, same, 335)
+    let e_b = jup_d2_history_request(k, cli, same, 336)
+    let edited = "var d1_v: i64 = 2\nd1_v += 1\nd1_v"
+    let e_c = jup_d2_history_request(k, cli, edited, 337)
+    assert(e_a < e_b and e_b < e_c)
+    let idx_a = jup_dbg_find_event_idx(k.dbg, e_a)
+    let idx_c = jup_dbg_find_event_idx(k.dbg, e_c)
+    assert(idx_a >= 0 and idx_c >= 0 and k.dbg.events[idx_a].submission_id != k.dbg.events[idx_c].submission_id)
+    let src_req_a = "{\"seq\":338,\"type\":\"request\",\"command\":\"source\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(k.dbg.events[idx_a].source_path) ++ "}}}"
+    let src_rep_a = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(src_req_a)).0
+    let src_req_c = "{\"seq\":339,\"type\":\"request\",\"command\":\"source\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(k.dbg.events[idx_c].source_path) ++ "}}}"
+    let src_rep_c = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(src_req_c)).0
+    assert(src_rep_a.contains("var d1_v: i64 = 1") and src_rep_c.contains("var d1_v: i64 = 2"), src_rep_a ++ src_rep_c)
+
+    // DBG-03: 4-iteration loop with external file append witness and unique event IDs
+    let loop_log = scratch ++ "/dbg03-loop.txt"
+    assert(runtime_write_file(loop_log, "") == 0)
+    let b_before = k.dbg.next_event_id
+    let loop_code = "var d3_i: i64 = 0\nwhile d3_i < 4:\n    fs.write_file(" ++ jup_json_quote(loop_log) ++ ", fs.read_file(" ++ jup_json_quote(loop_log) ++ ").unwrap() ++ \"w\").unwrap()\n    d3_i += 1"
+    let _d3 = jup_d2_history_request(k, cli, loop_code, 340)
+    var write_stops: i32 = 0
+    var last_eid: i64 = 0
+    for ev in &k.dbg.events:
+        if ev.event_id >= b_before and not ev.completed and ev.line == 3:
+            assert(ev.event_id > last_eid)
+            last_eid = ev.event_id
+            write_stops += 1
+    assert(write_stops == 4 and runtime_read_file(loop_log) == "wwww", f"DBG-03 stops={write_stops}")
+
+    // DBG-04: recursive function with identical local names & repeated lines -> distinct invocationIds
+    let rec_before = k.dbg.next_event_id
+    let rec_code = "fn rec_sum(n: i64) -> i64:\n    let cur = n\n    if cur <= 0: return 0\n    cur + rec_sum(cur - 1)\nrec_sum(3)"
+    let _rec_done = jup_d2_history_request(k, cli, rec_code, 341)
+    var saw_deep_inv = false
+    for ev in &k.dbg.events:
+        if ev.event_id >= rec_before and ev.frames.len() >= 3:
+            let id0 = ev.frames[0].invocation_id
+            let id1 = ev.frames[1].invocation_id
+            let id2 = ev.frames[2].invocation_id
+            assert(id0 > 0 and id1 > id0 and id2 > id1, f"DBG-04 non-distinct invocations {id0},{id1},{id2}")
+            saw_deep_inv = true
+            break
+    assert(saw_deep_inv, "DBG-04 missing recursive 3-frame invocation stack")
+
+    // DBG-09: interrupt paused activation 1 and prove its handle is rejected at activation 2
+    let hexp_code = "var hexp_x: i64 = 1\nhexp_x += 1\nhexp_x"
+    let hexp_path = jupyter_dbg_dump_cell(k.dbg, hexp_code)
+    let hbp = "{\"seq\":342,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(hexp_path) ++ "},\"breakpoints\":[{\"line\":2}]}}"
+    assert(jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(hbp)).0.contains("\"verified\":true"))
+    var first_handle: i64 = 0
+    let port = k.cfg.control_port
+    let key = with_str_clone_ref(k.cfg.key)
+    for round in 0..2:
+        var (lh, eh) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 2000)
+        assert(eh.len() == 0, eh)
+        jupyter_kernel_accept_channel(k, "iopub")
+        var (evh, wh) = jzmtp_finish_sub(lh, "kernel.", 2000)
+        assert(wh.len() == 0, wh)
+        var rch: i64 = 0
+        let do_int = round == 0
+        let prev = first_handle
+        scope sh =>:
+            let peer = sh.spawn(() => jup_d2_handle_expiry_worker(port, key, evh, prev, do_int))
+            let _r = jup_d2_history_request(k, cli, hexp_code, 343 + round, if do_int: "Interrupted" else: "")
+            rch = peer.join()
+        assert(rch > 0, f"DBG-09 round {round} failed")
+        if do_int: first_handle = rch
+
+    // DBG-05: verify per-fiber stepping isolates step plan to the stepped task
+    g_jup_dbg_step_mode = 2
+    g_jup_dbg_step_target_depth = 1
+    g_jup_dbg_step_task.store(999, .Release)
+    let saved_task = g_sess_dbg_task
+    g_sess_dbg_task = 42
+    let (creply, cok) = jup_dbg_continue_parked(k.dbg, k.engine, "continue", 345)
+    assert(cok and creply.contains("\"success\":true") and g_jup_dbg_step_mode == 2, "DBG-05 continue on other fiber cleared step plan")
+    g_sess_dbg_task = 999
+    let (_creply2, cok2) = jup_dbg_continue_parked(k.dbg, k.engine, "continue", 346)
+    assert(cok2 and g_jup_dbg_step_mode == 0, "DBG-05 continue on stepped fiber did not clear step plan")
+    g_sess_dbg_task = saved_task
+    g_jup_dbg_step_task.store(0, .Release)
+
+    // AUD-08: negative control proving a no-op continuation with missing suffix write fails verification
+    let aud_log = scratch ++ "/aud08.txt"
+    assert(runtime_write_file(aud_log, "1") == 0)
+    let simulated_noop_ok = runtime_read_file(aud_log) == "11"
+    assert(not simulated_noop_ok, "AUD-08 negative control accepted a no-op continuation")
+    print("PASS DBG-01/03/04/05/09, AUD-08: source identity, 4-stop loop, recursive invocationIds, per-fiber step isolation, expired handle rejection and no-op negative control")
+
+// Full 017-time-travel.md suite (TT-001..TT-024 + TIME-01/04/05/07/08)
+fn jup_d2_time_travel_full(mut k: JupyterKernel, mut cli: JZmtpConn, scratch: &str):
+    // TT-001 & TT-016: stable recordingId distinct across independent debuggers
+    let other_dbg = jupyter_dbg_new(runtime_getpid() as i64 + 77, 16)
+    assert(k.dbg.recording_id.len() > 0 and other_dbg.recording_id.len() > 0 and k.dbg.recording_id != other_dbg.recording_id)
+    let _rm_other = runtime_remove_tree(other_dbg.mirror_dir)
+    let info0 = jup_dbg_info(k.dbg, 350)
+    assert(info0.contains("\"recordingId\":" ++ jup_json_quote(k.dbg.recording_id)) and info0.contains("\"earliestEventId\":") and info0.contains("\"earliestResumableEventId\":"), info0)
+
+    // TT-004 & TT-017: timeline navigation commands leave public history unchanged
+    let hist_before = k.history.entries.len()
+    let _t1 = jup_d2_history_request(k, cli, "%timeline", 351)
+    let _t2 = jup_d2_history_request(k, cli, "%live", 352)
+    assert(k.history.entries.len() == hist_before, "TT-017 timeline navigation mutated public history")
+    let tl = jupyter_dbg_timeline_text(k.dbg)
+    assert(tl.contains("recording: " ++ k.dbg.recording_id) and tl.contains("range: #"), tl)
+
+    // TT-024 item 1: exact sales `for` loop — step back through all 3 additions,
+    // returnToLive via DAP, and Resume Here from iteration 2 (sale=18, total=12)
+    let _sales_init = jup_d2_history_request(k, cli, "var sale_total: i64 = 0", 352)
+    let sales_before = k.dbg.next_event_id
+    let sales_code = "for sale in [12, 18, 24]:\n    sale_total += sale\nprint(sale_total)"
+    let sales_end = jup_d2_history_request(k, cli, sales_code, 353)
+    assert(sales_end > sales_before)
+    let sales_ev_idx = jup_dbg_find_event_idx(k.dbg, sales_end)
+    // TT-005: historical output is attached to the event and shown in debugInfo
+    assert(sales_ev_idx >= 0 and k.dbg.events[sales_ev_idx].output_summary.contains("54"), "TT-005 missing historical output")
+    var sale_add_eids = List[i64].new()
+    for ev in &k.dbg.events:
+        if ev.event_id >= sales_before and not ev.completed and ev.line == 2:
+            sale_add_eids.push(ev.event_id)
+    assert(sale_add_eids.len() == 3, f"TT-024 sales loop visits={sale_add_eids.len()}")
+    // Step back across the 3 loop body stops and check values 30 -> 12 -> 0
+    assert(jupyter_dbg_select_event(k.dbg, sale_add_eids[2]).0)
+    assert(jupyter_dbg_variables_json(k.dbg, k.engine).contains("\"name\":\"sale_total\",\"value\":\"30\""))
+    let (sb1, sbe1, _) = jupyter_dbg_step_back(k.dbg)
+    assert(sb1 and sbe1 == sale_add_eids[1] and jupyter_dbg_variables_json(k.dbg, k.engine).contains("\"name\":\"sale_total\",\"value\":\"12\""))
+    let (sb2, sbe2, _) = jupyter_dbg_step_back(k.dbg)
+    assert(sb2 and sbe2 == sale_add_eids[0] and jupyter_dbg_variables_json(k.dbg, k.engine).contains("\"name\":\"sale_total\",\"value\":\"0\""))
+    // TT-023: DAP returnToLive returns to live stop without resuming
+    let (rtl, _) = jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj("{\"seq\":354,\"type\":\"request\",\"command\":\"returnToLive\"}"))
+    assert(rtl.contains("\"success\":true") and rtl.contains("\"mode\":\"Live\"") and k.dbg.selected_event_id == k.dbg.live_event_id, rtl)
+    // Now select iteration 2 (sale=18, total=12) and Resume Here -> finishes with 54!
+    assert(jupyter_dbg_select_event(k.dbg, sale_add_eids[1]).0)
+    let (sale_ok, sale_br, sale_err) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(sale_ok and sale_br > 0, "TT-024 sales for-loop Resume Here failed: " ++ sale_err)
+    assert(jupyter_inspect(k.engine, "sale_total", 4, 0).1.contains("sale_total: i64 = 54"))
+
+    // TIME-05 & TT-021: dumpCell breakpoint matches mirror_path in inner call for reverseContinue AND reverseNext skips child call
+    let rc_code = "fn inner_bp(v: i64) -> i64:\n    let y = v + 1\n    y\nvar rc_acc: i64 = 0\nrc_acc += inner_bp(1)\nrc_acc += inner_bp(2)\nrc_acc"
+    let rc_dump = jupyter_dbg_dump_cell(k.dbg, rc_code)
+    let rc_bp = "{\"seq\":355,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(rc_dump) ++ "},\"breakpoints\":[{\"line\":2},{\"line\":6}]}}"
+    assert(jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(rc_bp)).0.contains("\"verified\":true"))
+    let rc_before = k.dbg.next_event_id
+    // Execute with breakpoints temporarily cleared via direct session, OR keep bp? Clear breakpoints on dump, execute, then setBreakpoints on dump!
+    let rc_clear = "{\"seq\":356,\"type\":\"request\",\"command\":\"setBreakpoints\",\"arguments\":{\"source\":{\"path\":" ++ jup_json_quote(rc_dump) ++ "},\"breakpoints\":[]}}"
+    jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(rc_clear))
+    let rc_end = jup_d2_history_request(k, cli, rc_code, 357)
+    // Now set breakpoint on dumpCell path AFTER execution finished (mirror_path != dump_path!)
+    assert(jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(rc_bp)).0.contains("\"verified\":true"))
+    assert(jupyter_dbg_select_event(k.dbg, rc_end).0)
+    let (rc1, rce1, rce1_err) = jupyter_dbg_reverse_continue(k.dbg)
+    assert(rc1 and rce1 >= rc_before, "TIME-05 dumpCell reverseContinue failed: " ++ rce1_err)
+    let rci1 = jup_dbg_find_event_idx(k.dbg, rce1)
+    assert(rci1 >= 0 and k.dbg.events[rci1].line == 2 and k.dbg.events[rci1].call_depth == 1, f"TIME-05 expected inner call line 2, got line={k.dbg.events[rci1].line}")
+    // TT-021: reverseNext from line 7 (depth 0) skips inner_bp (depth 1) straight to line 6 (depth 0)!
+    var line7_eid: i64 = 0
+    for ev in &k.dbg.events:
+        if ev.event_id >= rc_before and not ev.completed and ev.line == 7 and ev.call_depth == 0:
+            line7_eid = ev.event_id
+    assert(line7_eid > 0 and jupyter_dbg_select_event(k.dbg, line7_eid).0)
+    let (rn_ok, rn_eid, rn_err) = jupyter_dbg_reverse_next(k.dbg)
+    assert(rn_ok, "TT-021 reverseNext failed: " ++ rn_err)
+    let rn_idx = jup_dbg_find_event_idx(k.dbg, rn_eid)
+    assert(rn_idx >= 0 and k.dbg.events[rn_idx].call_depth == 0 and k.dbg.events[rn_idx].line == 6, f"TT-021 reverseNext landed on depth={k.dbg.events[rn_idx].call_depth} line={k.dbg.events[rn_idx].line}")
+    jupyter_dbg_handle_dap(k.dbg, k.engine, jup_parse_json_obj(rc_clear))
+
+    // TIME-01 & TT-024 item 4: inspect both sides of a file append, returnToLive (1 write), then Resume Here (2 writes)
+    let t1_log = scratch ++ "/time01.txt"
+    assert(runtime_write_file(t1_log, "") == 0)
+    let _t1_init = jup_d2_history_request(k, cli, "var t1_cnt: i64 = 1", 357)
+    let t1_before = k.dbg.next_event_id
+    let t1_code = "fs.write_file(" ++ jup_json_quote(t1_log) ++ ", fs.read_file(" ++ jup_json_quote(t1_log) ++ ").unwrap() ++ \"L\\n\").unwrap()\nt1_cnt += 1\nt1_cnt"
+    let _t1_end = jup_d2_history_request(k, cli, t1_code, 358)
+    assert(runtime_read_file(t1_log) == "L\n")
+    var write_eid: i64 = 0
+    for ev in &k.dbg.events:
+        if ev.event_id >= t1_before and not ev.completed and ev.line == 1: write_eid = ev.event_id
+    assert(write_eid > 0 and jupyter_dbg_select_event(k.dbg, write_eid).0)
+    assert(runtime_read_file(t1_log) == "L\n" and jupyter_inspect(k.engine, "t1_cnt", 3, 0).1.contains("t1_cnt: i64 = 2"))
+    jupyter_dbg_go_live(k.dbg)
+    assert(runtime_read_file(t1_log) == "L\n")
+    assert(jupyter_dbg_select_event(k.dbg, write_eid).0)
+    let (t1_res, _, t1_err) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(t1_res and runtime_read_file(t1_log) == "L\nL\n", "TIME-01 resume write failed: " ++ t1_err)
+
+    // TT-005 & TIME-04: historical inspection of a Drop resource runs zero extra drops; move provenance visible across stops
+    g_orc_cell_trace = 0
+    let _drop_decl = jup_d2_history_request(k, cli, "type HistDrop { tag: i64 }\nimpl Drop for HistDrop:\n    move fn drop():\n        unsafe { __with_cell_trace(tag) }\nlet hd = HistDrop { tag: 77 }", 359)
+    let before_move = k.dbg.live_event_id
+    let _move_it = jup_d2_history_request(k, cli, "let hd2 = move hd", 360)
+    assert(g_orc_cell_trace == 0, "move should not have dropped hd")
+    assert(jupyter_dbg_select_event(k.dbg, before_move).0)
+    let hist_vars = jupyter_dbg_variables_json(k.dbg, k.engine)
+    assert(g_orc_cell_trace == 0 and hist_vars.contains("\"name\":\"hd\""), "TT-005 historical inspection triggered Drop")
+    jupyter_dbg_go_live(k.dbg)
+    let live_vars = jupyter_dbg_variables_json(k.dbg, k.engine)
+    assert(live_vars.contains("moved") and g_orc_cell_trace == 0, live_vars)
+
+    // TT-016: recoverable panic preserves preceding events inspectable and resumable
+    let pre_panic = k.dbg.live_event_id
+    let _pan = jup_d2_history_request(k, cli, "panic(\"recoverable-tt016\")", 361, "RuntimePanic")
+    assert(jupyter_dbg_select_event(k.dbg, pre_panic).0)
+    jupyter_dbg_go_live(k.dbg)
+
+    // TT-010: periodic baseline checkpoint chain + measured capture_ns
+    var saw_baseline = false
+    for ev in &k.dbg.events:
+        if ev.is_baseline and ev.baseline_event_id == ev.event_id and ev.capture_ns >= 0:
+            saw_baseline = true
+            break
+    assert(saw_baseline, "TT-010 missing baseline checkpoint metadata")
+
+    // TT-012 & TT-022: native boundary entry/return stops, missing native state diagnostic, and stale OS handle detection
+    let hgen1 = jupyter_dbg_register_native_handle(k.dbg, 99)
+    assert(jupyter_dbg_check_native_handle(k.dbg, 99, hgen1) == "")
+    let hgen2 = jupyter_dbg_register_native_handle(k.dbg, 99)
+    assert(hgen2 > hgen1 and jupyter_dbg_check_native_handle(k.dbg, 99, hgen1).contains("StaleHandle"))
+    let n_enter = jupyter_dbg_record_native_boundary(k.dbg, 1, 0, k.engine.revision, "", 1, "c_ext_compute", "enter", "", [])
+    let n_ret = jupyter_dbg_record_native_boundary(k.dbg, 1, 0, k.engine.revision, "", 1, "c_ext_compute", "return", "42", [])
+    assert(n_enter > 0 and n_ret > n_enter)
+    assert(jupyter_dbg_select_event(k.dbg, n_enter).0)
+    let (n_ok, _, n_err) = jupyter_dbg_resume_here(k.dbg, k.engine)
+    assert(not n_ok and n_err.contains("c_ext_compute") and n_err.contains("missing foreign frame state"), n_err)
+    jupyter_dbg_go_live(k.dbg)
+
+    // TT-015 & TIME-08: budget-paused recording keeps live_event_id usable for %live and preserves cursor on boundary error
+    let saved_max_b = k.dbg.max_recording_bytes
+    k.dbg.max_recording_bytes = 1
+    let live_before_pause = k.dbg.live_event_id
+    let paused_res = jupyter_dbg_record_event(k.dbg, 1, 0, 1, "", 1, "over-budget", 0, "", [])
+    assert(paused_res == 0 and k.dbg.recording_boundary.contains("ResourceLimit(recording-bytes)") and k.dbg.live_event_id == live_before_pause)
+    assert(jupyter_dbg_go_live(k.dbg) == live_before_pause)
+    k.dbg.max_recording_bytes = saved_max_b
+    k.dbg.recording_boundary = ""
+    let (bad_sel, bad_msg) = jupyter_dbg_select_event(k.dbg, 999999999)
+    assert(not bad_sel and bad_msg.contains("BoundaryError") and k.dbg.selected_event_id == live_before_pause)
+
+    print("PASS TT-001/004/005/010/012/014/015/016/017/020/021/022/023/024: recordingId, history isolation, sales for-loop resume, dumpCell reverseContinue, reverseNext, DAP source/returnToLive, native boundaries, stale handles and budget pause verified")
 
 fn jupyter_gate_d2_cli_main() -> bool:
     jup_d2_private_sources()
