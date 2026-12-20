@@ -59,6 +59,9 @@ fn test_fstring_colon_exprs:
     let p = &raw mut x
     assert(f"{unsafe *p}" == "7")
     assert(f"{if true: 1 else: 2}" == "1")
+    assert(f"{if true: 42 else: 0:04x}" == "002a")
+    assert(f"{if false: 42 else: 7::>4}" == ":::7")
+    assert(f"東京 {if \"a\" == \"b\": 0 else: 42:04d}" == "東京 0042")
 
 fn test_fstring_nested_calls:
     let arr = [10, 20, 30]
