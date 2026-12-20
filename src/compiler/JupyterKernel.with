@@ -337,6 +337,7 @@ var g_jup_dbg_parked: Atomic[i32]
 var g_jup_dbg_resume_event: Atomic[i64]
 var g_jup_dbg_step_mode: i32 = 0
 var g_jup_dbg_step_target_depth: i32 = 0
+var g_jup_dbg_step_task: Atomic[i64]
 var g_jup_dbg_stop_line: i32 = 1
 var g_jup_dbg_last_tick: i64 = 0
 var g_jup_dbg_active_path: str = ""
@@ -353,14 +354,24 @@ fn jup_dbg_continue_parked(dbg: &JupyterDebugger, live: &SessionEngine, command:
         if index < 0:
             return (prefix ++ f"\"success\":false,\"message\":\"ExpiredCheckpoint: event #{event}\"}}", false)
         let task_issue = jup_dbg_task_issue(dbg.events[index])
-        let issue = if task_issue.len() > 0: task_issue else: jup_dbg_slot_issue(live, dbg.events[index].slots)
+        var selected_dispatch = List[i64].new()
+        let disp_issue = if task_issue.len() == 0 and dbg.events[index].unit_id > 0: session_recorded_dispatch(live, dbg.events[index].submission_id, dbg.events[index].unit_id, selected_dispatch) else: ""
+        let native_issue = if dbg.events[index].native_call.len() > 0 and dbg.events[index].native_phase == "enter": f"BoundaryError: native call '{dbg.events[index].native_call}' cannot restore missing foreign frame state" else: ""
+        let issue = if task_issue.len() > 0: task_issue else if native_issue.len() > 0: native_issue else if disp_issue.len() > 0: disp_issue else: jup_dbg_slot_issue(live, dbg.events[index].slots)
         if issue.len() > 0:
             return (prefix ++ "\"success\":false,\"message\":" ++ jup_json_quote(issue) ++ "}", false)
         depth = dbg.events[index].call_depth
         body = f"{{\"allThreadsContinued\":true,\"resumedHere\":true,\"branchId\":{dbg.next_branch_id},\"eventId\":{event}}}"
         g_jup_dbg_resume_event.store(event, .Release)
-    g_jup_dbg_step_mode = if command == "stepIn": 1 else if command == "next": 2 else if command == "stepOut": 3 else: 0
-    g_jup_dbg_step_target_depth = if command == "stepOut" and depth > 0: depth - 1 else: depth
+    if command == "continue":
+        let cur_task = g_sess_dbg_task as i64
+        let step_task = g_jup_dbg_step_task.load(.Acquire)
+        if step_task <= 0 or cur_task <= 0 or cur_task == step_task:
+            g_jup_dbg_step_mode = 0
+    else:
+        g_jup_dbg_step_mode = if command == "stepIn": 1 else if command == "next": 2 else: 3
+        g_jup_dbg_step_target_depth = if command == "stepOut" and depth > 0: depth - 1 else: depth
+        g_jup_dbg_step_task.store(g_sess_dbg_task as i64, .Release)
     g_jup_dbg_pause_req.store(0, .Release)
     (prefix ++ "\"success\":true,\"body\":" ++ body ++ "}", true)
 
@@ -457,6 +468,12 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         if dcmd == "pause":
                             g_jup_dbg_pause_req.store(1, .Release)
                             dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"pause\",\"body\":{{}}}"
+                        else if dcmd == "attach":
+                            (*kptr).dbg.is_started = true
+                            let poll: extern "C" fn(i64, i64) -> Unit = jup_dbg_live_poll_cb
+                            session_set_dbg_poll_hook(poll as i64, kaddr)
+                            let earliest = if (*kptr).dbg.events.len() > 0: (*kptr).dbg.events[0].event_id else: (*kptr).dbg.next_event_id
+                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"attach\",\"body\":{{\"recordingId\":" ++ jup_json_quote((*kptr).dbg.recording_id) ++ f",\"earliestEventId\":{earliest}}}}}"
                         else if dcmd == "stepIn" or dcmd == "stepOut" or dcmd == "next" or dcmd == "continue":
                             if g_jup_dbg_parked.load(.Acquire) == 0 or g_session_debug_engine == 0:
                                 dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"executor is not paused\"}"
@@ -482,7 +499,15 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                                 let (has_args, raw) = jup_obj_get_raw_obj(cmsg.content, "arguments")
                                 let args = if has_args: jup_parse_json_obj(raw) else: JupJsonObj { ok: true, entries: [], err: "" }
                                 dap_reply = jup_dbg_inspection((*kptr).dbg, *live, rseq, dcmd, args, true, g_jup_dbg_active_path)
-                            else if dcmd == "stepBack" or dcmd == "reverseContinue":
+                            else if dcmd == "source":
+                                let (has_args, raw) = jup_obj_get_raw_obj(cmsg.content, "arguments")
+                                let args = if has_args: jup_parse_json_obj(raw) else: JupJsonObj { ok: true, entries: [], err: "" }
+                                dap_reply = jup_dbg_source_response((*kptr).dbg, rseq, args)
+                            else if dcmd == "returnToLive":
+                                let (reply, notice) = jup_dbg_return_to_live_response((*kptr).dbg, rseq, true)
+                                dap_reply = reply
+                                dap_event = notice
+                            else if dcmd == "stepBack" or dcmd == "reverseNext" or dcmd == "reverseContinue":
                                 let (reply, notice) = jup_dbg_history_step((*kptr).dbg, dcmd, rseq)
                                 dap_reply = reply
                                 dap_event = notice
@@ -562,12 +587,15 @@ fn jup_dbg_poll(ctx: i64, line_or_tick: i64, record: bool):
                 jupyter_dbg_record_event((*kptr).dbg, (*live).next_submission_id - 1, 0, (*live).revision, path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
     else:
         g_jup_dbg_last_tick = line_or_tick
-    let step_hit = is_stmt_line and (g_jup_dbg_step_mode == 1 or ((g_jup_dbg_step_mode == 2 or g_jup_dbg_step_mode == 3) and g_sess_dbg_depth <= g_jup_dbg_step_target_depth))
+    let cur_task = session_current_task() as i64
+    let step_task = g_jup_dbg_step_task.load(.Acquire)
+    let fiber_match = step_task <= 0 or cur_task <= 0 or cur_task == step_task
+    let step_hit = is_stmt_line and fiber_match and (g_jup_dbg_step_mode == 1 or ((g_jup_dbg_step_mode == 2 or g_jup_dbg_step_mode == 3) and g_sess_dbg_depth <= g_jup_dbg_step_target_depth))
     let should_stop = hit_bp or g_jup_dbg_pause_req.load(.Acquire) != 0 or step_hit
     if not should_stop: return
     let reason = if hit_bp: "breakpoint" else if g_jup_dbg_pause_req.load(.Acquire) != 0: "pause" else: "step"
     g_jup_dbg_pause_req.store(0, .Release)
-    g_jup_dbg_step_mode = 0
+    if step_hit: g_jup_dbg_step_mode = 0
     var event: i64 = 0
     unsafe:
         let kptr = ctx as *mut JupyterKernel
@@ -586,6 +614,7 @@ fn jup_dbg_poll(ctx: i64, line_or_tick: i64, record: bool):
     if g_jup_dbg_resume_event.load(.Acquire) != 0: session_request_active_interrupt()
     unsafe:
         let kptr = ctx as *mut JupyterKernel
+        (*kptr).dbg.stop_generation += 1
         (*kptr).dbg.is_paused = false
 
 fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
@@ -1007,9 +1036,10 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if command_watcher >= 0: jup_execution_end(k, command_watcher)
                     k.stdin_expected = false
                     if jup_poison_exit(k): return true
+                    let nav_only = cmd.ok and (cmd.name == "%timeline" or cmd.name == "%back" or cmd.name == "%forward" or cmd.name == "%live")
                     if cok and cmd.name == "%reset":
                         k.history = jup_empty_history()
-                    else if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim, command_id, if cok: "command" else: cekind, meta)
+                    else if store_history and not nav_only: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim, command_id, if cok: "command" else: cekind, meta)
                     if cok:
                         if not silent and cplain.len() > 0:
                             jup_publish_batch(k, parent_str, command_batch, next_cnt)
@@ -1091,7 +1121,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         jup_resume_parked(k, res, batch, silent)
                     else:
                         let snaps = jupyter_dbg_snapshot_slots(k.engine, k.dbg.max_recording_bytes)
-                        jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, program.trim(), 0, outcome, snaps, true)
+                        let hist_out = if res.output.len() > 256: res.output.slice(0, 256) else: res.output ++ ""
+                        jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, program.trim(), 0, outcome, snaps, true, hist_out)
                     let expired = session_trim_recording(k.engine, k.dbg.source_refs)
                     if expired.len() > 0:
                         res.ok = false

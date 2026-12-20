@@ -296,7 +296,7 @@ fn session_record_event(ctx_addr: i64, kind: i32, code: i32):
 
 fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
     SessionExecContext {
-        fault_caller: 0, fault_site: SessionFrameSite { dispatch: 0, unit: 0, line: 0 },
+        fault_caller: 0, fault_site: SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 },
         interactive: false, task_ids: [], parked_debug: [],
         guest_argv0: "",
         panic_payload: "",
@@ -1574,10 +1574,12 @@ fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
 
 var g_sess_dbg_depth: i32 = 0
 var g_sess_dbg_caller_line: i32 = 0
+var g_sess_dbg_next_inv_id: Atomic[i64]
 type SessionFrameSite {
     dispatch: i32,
     unit: i64,
     line: i32,
+    invocation_id: i64,
 }
 
 type SessionDebugLocal {
@@ -1687,7 +1689,8 @@ fn session_rt_dbg_enter_cb(key: i32, line: i32):
         unit = g_sess_pin_unit[pin]
     else if (key as i64) < SESS_MAX_DISPATCH:
         unit = g_sess_dispatch_units[key]
-    g_sess_dbg_sites.push(SessionFrameSite { dispatch: fn_id, unit, line })
+    let inv = g_sess_dbg_next_inv_id.fetch_add(1) + 1
+    g_sess_dbg_sites.push(SessionFrameSite { dispatch: fn_id, unit, line, invocation_id: inv })
     g_sess_dbg_depth += 1
 
 fn session_clear_call_results(depth: i32):

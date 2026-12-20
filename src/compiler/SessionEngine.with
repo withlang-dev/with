@@ -2540,7 +2540,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     eng.exec_ctx.interactive = true
     eng.exec_ctx.submission_id = sub_id
     eng.exec_ctx.fault_caller = 0
-    eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0 }
+    eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 }
     eng.exec_ctx.last_msg = ""
     eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
 
@@ -2973,7 +2973,7 @@ type SessionResumePoint {
     terminal: bool,
 }
 
-fn sess_resume_block(pool: &AstPool, intern: &InternPool, block: NodeId, src: &str, base: i32, nested: bool) -> List[SessionResumePoint]:
+fn sess_resume_block(pool: &AstPool, intern: &InternPool, block: NodeId, src: &str, base: i32, nested: bool, allow_for: bool = false) -> List[SessionResumePoint]:
     let out = List[SessionResumePoint].new()
     // parse_indented_block returns the expression itself for a one-line
     // body. Visit it as the result of a block with no preceding statements.
@@ -2991,11 +2991,19 @@ fn sess_resume_block(pool: &AstPool, intern: &InternPool, block: NodeId, src: &s
         let k = pool.kind(stmt)
         let terminal = not nested and (index == count or (index + 1 == count and result == 0 and k == NodeKind.NK_RETURN))
         if k == NodeKind.NK_WHILE:
-            let body = sess_resume_block(pool, intern, pool.get_data1(stmt) as NodeId, src, base, true)
+            let body = sess_resume_block(pool, intern, pool.get_data1(stmt) as NodeId, src, base, true, allow_for)
             if body.len() == 0: return []
             let end_line = body[body.len() - 1].end_line
             let cond = pool.get_data0(stmt) as NodeId
             out.push(SessionResumePoint { call: sess_resume_call(pool, src, stmt), line, end_line, kind: k, local: "", ty: "", fields: [], value_start: pool.get_start(cond), value_end: pool.get_end(cond), terminal })
+            for child in body: out.push(child)
+            continue
+        if allow_for and k == NodeKind.NK_FOR:
+            let body = sess_resume_block(pool, intern, pool.get_data2(stmt) as NodeId, src, base, true, allow_for)
+            if body.len() == 0: return []
+            let end_line = body[body.len() - 1].end_line
+            let iter = pool.get_data1(stmt) as NodeId
+            out.push(SessionResumePoint { call: sess_resume_call(pool, src, stmt), line, end_line, kind: k, local: "", ty: "", fields: [], value_start: pool.get_start(iter), value_end: pool.get_end(iter), terminal })
             for child in body: out.push(child)
             continue
         if k == NodeKind.NK_LET_BINDING:
@@ -3128,7 +3136,7 @@ fn sess_resume_append(tail: &str, stmt: &str, line: i32) -> str:
 // the body of a loop selects an edge, not a request to replay the loop.
 // Once we reach it, subsequent iterations take the ordinary condition
 // and evaluate arguments again. No locals may be guessed on the way in.
-fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[SessionResumeCall]) -> str:
+fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[SessionResumeCall], for_skip: i64 = 0) -> str:
     let lexer = Lexer.init(stmt, 0)
     let tokens = lexer.tokenize()
     let intern = InternPool.init()
@@ -3138,10 +3146,12 @@ fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[Session
     if pool.decl_count() != 1: return ""
     let decl = pool.get_decl(0)
     if pool.kind(decl) != NodeKind.NK_FN_DECL: return ""
-    let points = sess_resume_block(pool, intern, pool.get_data1(decl) as NodeId, stmt, first, true)
-    if points.len() < 2 or points[0].kind != NodeKind.NK_WHILE or points[0].end_line < line: return ""
+    let points = sess_resume_block(pool, intern, pool.get_data1(decl) as NodeId, stmt, first, true, true)
+    if points.len() < 2 or (points[0].kind != NodeKind.NK_WHILE and points[0].kind != NodeKind.NK_FOR) or points[0].end_line < line: return ""
     let lines = stmt.split("\n")
     var body = f"    var __with_pc: i32 = {line}\n"
+    if points[0].kind == NodeKind.NK_FOR:
+        body ++= f"    var __with_for_skip: i64 = {for_skip}\n"
     var found = false
     for point in &points:
         let number = point.line
@@ -3159,6 +3169,12 @@ fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[Session
             if number == line and chain.len() > 0: return ""
             let cond = stmt.slice(point.value_start, point.value_end)
             body ++= indent ++ sess_resume_while(number, point.end_line, cond)
+        else if point.kind == NodeKind.NK_FOR:
+            if number == line and chain.len() > 0: return ""
+            body ++= indent ++ raw.slice(offset, raw.len()) ++ "\n"
+            body ++= indent ++ "    if __with_for_skip > 0:\n"
+            body ++= indent ++ "        __with_for_skip -= 1\n"
+            body ++= indent ++ "        continue\n"
         else:
             let text = raw.slice(offset, raw.len())
             if number == line and chain.len() > 0:
@@ -3173,22 +3189,22 @@ fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[Session
 fn sess_resume_while(number: i32, last: i32, condition: &str) -> str:
     f"while (__with_pc > {number} and __with_pc <= {last}) or (__with_pc == 0 and ({condition})):\n"
 
-fn sess_resume_nested(parsed: &ParsedSubmission, line: i32, mut resumed_loop: str, chain: &List[SessionResumeCall]) -> str:
+fn sess_resume_nested(parsed: &ParsedSubmission, line: i32, mut resumed_loop: str, chain: &List[SessionResumeCall], for_skip: i64 = 0) -> str:
     var tail = ""
     for (i, statement) in parsed.stmts.enumerate():
         let first = parsed.stmt_lines[i]
         if tail.len() == 0:
             if first >= line: return ""
             if first + sess_line_of_offset(statement, statement.len()) <= line: continue
-            resumed_loop = sess_resume_cell_loop(statement, first, line, chain)
+            resumed_loop = sess_resume_cell_loop(statement, first, line, chain, for_skip)
             if resumed_loop.len() == 0: return ""
         tail = sess_resume_append(tail, statement, first)
     tail
 
-fn sess_resume_statements(source: &str, line: i32, mut resumed_loop: str) -> str:
+fn sess_resume_statements(source: &str, line: i32, mut resumed_loop: str, for_skip: i64 = 0) -> str:
     let parsed = sess_parse_submission(source)
     if not parsed.ok: return ""
-    if parsed.nested_lines.contains(line): return sess_resume_nested(parsed, line, resumed_loop, [])
+    if parsed.nested_lines.contains(line): return sess_resume_nested(parsed, line, resumed_loop, [], for_skip)
     var tail = ""
     var found = false
     for (i, stmt) in parsed.stmts.enumerate():
