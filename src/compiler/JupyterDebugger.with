@@ -1220,7 +1220,7 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
         dbg.is_started = true
         let body = "{\"supportsConfigurationDoneRequest\":true,\"supportsStepBack\":true,\"supportsSetVariable\":false,\"supportsEvaluateForHovers\":false,\"supportsTerminateRequest\":false}"
         let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"initialize\",\"body\":" ++ body ++ "}"
-        return (reply, "")
+        return (reply, "{\"type\":\"event\",\"event\":\"initialized\"}")
 
     if command == "attach" or command == "configurationDone":
         dbg.is_started = true

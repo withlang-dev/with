@@ -32,6 +32,10 @@ type JupyterKernel {
     // independently of the compiler's ascending source IDs.
     next_command_id: i64,
     msg_seq: i64,
+    // The adapter emits replies and events on different channels. Its
+    // sequence belongs to this kernel, independently of Jupyter headers
+    // and the client's request_seq, including while the executor is live.
+    dap_seq: Atomic[i64],
     running: bool,
     poisoned: bool,
     restart_requested: bool,
@@ -79,7 +83,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
             with_eprint("cannot clean up failed debugger startup")
         let close_err = session_engine_dispose(eng)
         let k = JupyterKernel {
-            cfg, limits, jlim: jupyter_default_limits(), session_uuid: "", next_command_id: 0, msg_seq: 0, running: false, poisoned: false, restart_requested: false,
+            cfg, limits, jlim: jupyter_default_limits(), session_uuid: "", next_command_id: 0, msg_seq: 0, dap_seq: Atomic.new(1), running: false, poisoned: false, restart_requested: false,
             shell, iopub, stdin, control, hb, engine: session_engine_closed(opt_level),
             history: jup_empty_history(), dbg: dbg_state, debugger_enabled: false,
             stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
@@ -97,7 +101,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
 
     let suuid = f"with-sess-{eng.session_id}"
     var k = JupyterKernel {
-        cfg: resolved_cfg, limits, jlim: jupyter_default_limits(), session_uuid: suuid, next_command_id: 9007199254740991, msg_seq: 1,
+        cfg: resolved_cfg, limits, jlim: jupyter_default_limits(), session_uuid: suuid, next_command_id: 9007199254740991, msg_seq: 1, dap_seq: Atomic.new(1),
         running: true, poisoned: false, restart_requested: false,
         shell, iopub, stdin, control, hb, engine: eng,
         history: jup_empty_history(), dbg: dbg_state, debugger_enabled: true,
@@ -118,6 +122,12 @@ fn jup_next_header(session_uuid: &str, seq: i64, msg_type: &str) -> str:
         version: JUPYTER_PROTOCOL_VERSION,
     }
     jupyter_header_to_json_str(h)
+
+fn jup_dap_message(sequence: i64, payload: &str) -> str:
+    // Only the adapter's own response/event objects enter this path.
+    // The complete object still goes through the normal wire encoder.
+    assert(payload.starts_with("{") and payload.ends_with("}"))
+    payload.slice(0, payload.len() - 1) ++ f",\"seq\":{sequence}}}"
 
 fn jup_pub_iopub(mut k: JupyterKernel, topic: &str, msg_type: &str, parent_raw: &str, content_json: &str):
     let seq = k.msg_seq
@@ -353,7 +363,9 @@ fn jup_live_publish(addr: i64, kind: &str, parent: &str, content: &str):
         let seq = g_jup_exec_seq.fetch_add(1)
         let hdr = jup_next_header((*k).session_uuid, seq, kind)
         let topic = "kernel." ++ (*k).session_uuid ++ "." ++ kind
-        let wire = jupyter_encode_wire([jzmtp_bytes_from_str(topic)], hdr, parent, "{}", content, [], (*k).cfg.key)
+        let wire = if kind == "debug_event":
+            jupyter_encode_wire([jzmtp_bytes_from_str(topic)], hdr, parent, "{}", jup_dap_message((*k).dap_seq.fetch_add(1), content), [], (*k).cfg.key)
+        else: jupyter_encode_wire([jzmtp_bytes_from_str(topic)], hdr, parent, "{}", content, [], (*k).cfg.key)
         (*k).iopub.publish(wire)
 
 fn jup_live_reply(addr: i64, route: &List[u8], kind: &str, parent: &str, content: &str):
@@ -361,7 +373,9 @@ fn jup_live_reply(addr: i64, route: &List[u8], kind: &str, parent: &str, content
         let k = addr as *mut JupyterKernel
         let seq = g_jup_exec_seq.fetch_add(1)
         let hdr = jup_next_header((*k).session_uuid, seq, kind)
-        let wire = jupyter_encode_wire([], hdr, parent, "{}", content, [], (*k).cfg.key)
+        let wire = if kind == "debug_reply":
+            jupyter_encode_wire([], hdr, parent, "{}", jup_dap_message((*k).dap_seq.fetch_add(1), content), [], (*k).cfg.key)
+        else: jupyter_encode_wire([], hdr, parent, "{}", content, [], (*k).cfg.key)
         (*k).control.send_to(route, wire)
 
 // A Control handler must never post work back to the executor and
@@ -840,12 +854,14 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
             else if msg.header.msg_type == "debug_request":
                 let (dap_reply, dap_ev) = jupyter_dbg_handle_dap(k.dbg, k.engine, msg.content)
                 if jup_poison_exit(k): return true
-                if dap_ev.len() > 0:
-                    let de_topic = "kernel." ++ k.session_uuid ++ ".debug_event"
-                    jup_pub_iopub(k, de_topic, "debug_event", parent_str, dap_ev)
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "debug_reply", parent_str, "{}", dap_reply)
+                let reply = jup_dap_message(k.dap_seq.fetch_add(1), dap_reply)
+                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "debug_reply", parent_str, "{}", reply)
+                if dap_ev.len() > 0:
+                    let de_topic = "kernel." ++ k.session_uuid ++ ".debug_event"
+                    let event = jup_dap_message(k.dap_seq.fetch_add(1), dap_ev)
+                    jup_pub_iopub(k, de_topic, "debug_event", parent_str, event)
             jup_pub_status(k, parent_str, "idle")
 
     if not k.running: return handled

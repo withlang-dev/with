@@ -57,6 +57,15 @@ during a cell could wait for the very executor servicing that cell.
 The kernel rejects it with `UnsupportedFeature`. An ordinary editor
 document has no implicit execution rights in a running session.
 
+The [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/specification)
+uses a separate sequence for each sender. The adapter starts at 1 and
+counts both Control replies and IOPub events. A response echoes the
+client's number in `request_seq`. The `initialized` event follows the
+initialization reply. `jupyter_debug_order` checks a sequence of 13
+messages, including a failed request while the executor is paused.
+The process gate checks both output files for private data after a
+double panic terminates a separate kernel.
+
 When an incompatible replacement leaves old callers bound to an
 earlier signature, the Shell reply carries their descriptions in
 `with_stale_callers`. A non-silent request also produces a stderr

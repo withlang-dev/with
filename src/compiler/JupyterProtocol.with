@@ -174,7 +174,7 @@ fn jup_validate_input(kind: &str, obj: &JupJsonObj) -> str:
         if jup_field_kind(obj, "value") != 1: return "value"
     else if kind == "debug_request":
         let (ok, seq) = jup_obj_get_i64(obj, "seq")
-        if not ok or seq < 0 or seq > 2147483647: return "seq"
+        if not ok or seq < 1 or seq > 2147483647: return "seq"
         if jup_obj_get_str(obj, "type").1 != "request": return "type"
         if jup_obj_get_str(obj, "command").1.len() == 0: return "command"
         let args_kind = jup_field_kind(obj, "arguments")

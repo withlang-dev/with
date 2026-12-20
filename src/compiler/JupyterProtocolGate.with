@@ -144,6 +144,7 @@ fn jup_gate_request_fields() -> str:
         ("shutdown_request", "{\"restart\":\"false\"}", "restart"),
         ("input_reply", "{\"value\":1}", "value"),
         ("debug_request", "{\"seq\":1.0,\"type\":\"request\",\"command\":\"initialize\"}", "seq"),
+        ("debug_request", "{\"seq\":0,\"type\":\"request\",\"command\":\"initialize\"}", "seq"),
         ("debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"\"}", "command")]:
         let rejected = jup_gate_request(kind, input)
         if rejected.0 or not rejected.2.contains("content/" ++ field):

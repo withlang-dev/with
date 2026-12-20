@@ -91,6 +91,25 @@ fn reading(field: &str, prefix: &str) -> i64:
     if not field.starts_with(prefix): return -1
     number(field.slice(prefix.len(), field.len()))
 
+fn source_charge(report: &str, name: &str) -> bool:
+    if not optimized(report, name): return false
+    for level in ["-O1", "-O2"]:
+        let heading = "PASS " ++ name.replace("-O?", level) ++ ": "
+        var found = false
+        for line in report.split("\n"):
+            if not line.starts_with(heading): continue
+            let values = line.slice(heading.len(), line.len()).split(" ")
+            if found or values.len() != 4: return false
+            let size = reading(values[0], "source=")
+            let before = reading(values[1], "before=")
+            let pinned = reading(values[2], "pinned=")
+            let after = reading(values[3], "after=")
+            if size != 65542 or before < 0 or after < 0: return false
+            if pinned - before < size or pinned - after < size: return false
+            found = true
+        if not found: return false
+    true
+
 fn shutdown_deadlines(report: &str) -> bool:
     var samples = 0
     for line in report.split("\n"):
@@ -177,6 +196,7 @@ fn check(lane: &str, report: &str, name: &str, baseline: &str = "") -> bool:
     if lane == "orc": return name == "all selectors" and agreement(report, baseline)
     if lane == "watch" and name == "bounded soak": return soak(report)
     if lane == "process" and name == "shutdown deadlines": return shutdown_deadlines(report)
+    if lane == "debug" and name.starts_with("RUN-010 (-O?): compiler charge"): return source_charge(report, name)
     if name.contains("-O?"): return optimized(report, name)
     if lane == "debug" and name != "TT-015":
         let first = report.find("PASS GATE-D-3/D-4/D-5 (-O1): ")
@@ -210,6 +230,14 @@ fn self_test():
     assert(not observed("PASS example\nPASS example", "example"))
     assert(not optimized("PASS test (-O1)", "test (-O?)"))
     assert(optimized("PASS test (-O1)\nPASS test (-O2)", "test (-O?)"))
+    let charge = "RUN-010 (-O?): compiler charge follows debugger source after public history eviction"
+    let sample_charge = "PASS " ++ charge ++ ": source=65542 before=4096 pinned=70000 after=4100\n"
+    let pair = sample_charge.replace("-O?", "-O1") ++ sample_charge.replace("-O?", "-O2")
+    assert(check("debug", pair, charge))
+    for (good, bad) in [("source=65542", "source=0"), ("before=4096", "before=5000"), ("pinned=70000", "pinned=error"), ("after=4100", "after=70000")]:
+        assert(not check("debug", pair.replace(good, bad), charge), bad)
+    assert(not check("debug", pair ++ pair, charge))
+    assert(not check("debug", pair.replace(": source=65542 before=4096 pinned=70000 after=4100", ""), charge))
     let cleanup = "PASS A4-07-cleanup: Drop and defer during panic, interrupt, cancellation and suspended join (-O1,-O2)\n"
     assert(not check("a4", cleanup, "A4-07-cleanup"))
     let receipts = cleanup_receipts()

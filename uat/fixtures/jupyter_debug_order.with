@@ -1,0 +1,68 @@
+use channels.*
+use contracts.zeromq
+use std.fs
+use std.json
+use std.thread
+
+fn command(control: &ZmqHandle, request: i64, operation: &str, args: &str, sequence: i64, ok: bool = true) -> str:
+    let id = f"request-{request}"
+    let body = f"{{\"type\":\"request\",\"seq\":{request},\"command\":\"{operation}\",\"arguments\":{args}}}"
+    send(control, id, "debug_request", body)
+    let reply = expect(control, "debug_reply", id)
+    let doc = JsonDocument.parse(reply.body).unwrap()
+    assert(field(reply.body, "type") == "response" and field(reply.body, "command") == operation, reply.body)
+    assert(doc.root().field("request_seq").unwrap().as_i64().unwrap() == request, reply.body)
+    assert(doc.root().field("success").unwrap().as_bool().unwrap() == ok, reply.body)
+    assert(reply.body.contains("\"seq\":"), "missing adapter sequence in " ++ reply.body)
+    assert(doc.root().field("seq").unwrap().as_i64().unwrap() == sequence, reply.body)
+    reply.body
+
+fn next_event(output: &ZmqHandle, operation: &str, sequence: i64):
+    for _ in 0..64:
+        assert(read_frame(output).starts_with("kernel."))
+        let msg = receive(output)
+        if msg.kind != "debug_event": continue
+        let doc = JsonDocument.parse(msg.body).unwrap()
+        assert(field(msg.body, "type") == "event" and field(msg.body, "event") == operation, msg.body)
+        assert(doc.root().field("seq").unwrap().as_i64().unwrap() == sequence, msg.body)
+        return
+    panic("missing event " ++ operation)
+
+fn main:
+    let p = ports()
+    let cfg = f"{{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":{p[0]},\"iopub_port\":{p[1]},\"stdin_port\":{p[2]},\"control_port\":{p[3]},\"hb_port\":{p[4]},\"signature_scheme\":\"hmac-sha256\",\"key\":\"{key}\"}}"
+    fs.write_file("channels.json", cfg).unwrap()
+    fs.chmod("channels.json", 0o600).unwrap()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let input = connect(ctx, dealer, p[2], route)
+    let output = connect(ctx, subscriber, p[1])
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let init = command(control, 1, "initialize", "{}", 1)
+    assert(init.contains("\"supportsConfigurationDoneRequest\":true") and init.contains("\"supportsStepBack\":true"))
+    next_event(output, "initialized", 2)
+    command(control, 2, "attach", "{}", 3)
+    let code = "var counter = 41\ncounter += 1\ncounter"
+    let dump = JsonDocument.parse(command(control, 3, "dumpCell", "{\"code\":" ++ json_quote(code) ++ "}", 4)).unwrap()
+    let path = dump.root().field("body").unwrap().field("sourcePath").unwrap().as_str().unwrap()
+    let points = command(control, 4, "setBreakpoints", "{\"source\":{\"path\":" ++ json_quote(path) ++ "},\"breakpoints\":[{\"line\":2}]}", 5)
+    assert(points.contains("\"verified\":true"))
+    command(control, 5, "configurationDone", "{}", 6)
+    send(shell, "run", "execute_request", "{\"code\":" ++ json_quote(code) ++ "}")
+    next_event(output, "stopped", 7)
+    let trace = command(control, 6, "stackTrace", "{\"threadId\":1}", 8)
+    assert(trace.contains("\"line\":2") and trace.contains(path), trace)
+    command(control, 7, "setVariable", "{}", 9, false)
+    command(control, 8, "continue", "{\"threadId\":1}", 10)
+    next_event(output, "continued", 11)
+    assert(field(expect(shell, "execute_reply", "run").body, "status") == "ok")
+    let info = command(control, 9, "debugInfo", "{}", 12)
+    assert(info.contains(path) and info.contains("\"stoppedThreads\":[]"), info)
+    command(control, 10, "disconnect", "{}", 13)
+    send(control, "shutdown", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "shutdown").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    print("13 ordered debugger responses and events")

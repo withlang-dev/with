@@ -691,9 +691,19 @@ impl JupIsolation:
         let (interrupted, detail) = a.collect(loop_request, "error", "Interrupted")
         if not interrupted: return "interrupt outcome: " ++ detail
         if not a.expect_output("print(iso_v)", "11"): return "post-interrupt state"
+        // Mark a private request without printing its marker. Use a real
+        // fatal shutdown and check both files before starting a replacement.
+        let marker = f"private-request-{with_clock_nanos()}"
+        if not a.expect_output("print(iso_v)\n// " ++ marker, "11"): return "private request before crash"
         if not a.send_code("fn fatal():\n    defer: panic(\"cleanup failure\")\n    panic(\"original failure\")\nfatal()"): return "crash request"
         let crash = a.stop(30000)
         if crash != 134: return f"double panic exit {crash}"
+        for log in ["/a.out", "/a.err"]:
+            if runtime_file_exists(dir ++ log) == 0: return "missing process log " ++ log
+            let report = runtime_read_file(dir ++ log)
+            if report.contains(a.key) or report.contains(marker) or report.contains("fn fatal()"):
+                return "private kernel data in process log " ++ log
+        print("PASS JUP-003: key and private request absent from both crash logs after exit 134")
         if not b.expect_output("print(iso_v + 2)", "24"): return "peer after crash"
         if not a.start(exe, dir ++ "/replacement"): return "replacement startup"
         if a.session == original or a.session == b.session or a.pid_text == first_pid or a.pid_text == b.pid_text: return "replacement reused identity"
