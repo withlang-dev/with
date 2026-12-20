@@ -1,0 +1,3 @@
+//! expect-check-fail: expected a newline or semicolon between statements
+//! expect-check-fail: err_script_adjacent_calls.with:3:11
+print(42) print(43)

@@ -1197,6 +1197,13 @@ impl Parser:
         if implicit_main_mode != 0 and top_level_starts_decl() == false:
             let stmt = parse_expr()
             if stmt != 0:
+                // §29.15 scripts and cells share these boundaries. Some
+                // block expressions consume the newline after their body.
+                let next = peek()
+                if next != TokenKind.TK_EOF and next != TokenKind.TK_NEWLINE and next != TokenKind.TK_SEMICOLON and next != TokenKind.TK_INVALID and pos > 0:
+                    let prev = tokens.get_tag(pos - 1)
+                    if prev != TokenKind.TK_NEWLINE and prev != TokenKind.TK_SEMICOLON and prev != TokenKind.TK_DEDENT:
+                        emit_error("expected a newline or semicolon between statements")
                 // D184 (§29.15): a script's named `let`/`var` is a local of the
                 // implicit main that a helper fn may capture.
                 if pool.kind(stmt) == NodeKind.NK_LET_BINDING and pool.get_data0(stmt) != 0:
