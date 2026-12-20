@@ -7,7 +7,7 @@ fn main:
     // The parser and diagnostics slice token text even for invalid tokens.
     for scalar in ["é", "π", "́", "東", "😀", "×", "“", "…", " ", "​", "﻿"]:
         for prefix in ["", "a", "123", ")", ".", "🍎"]:
-            for suffix in ["", "a", "(", "\n", "🌍"]:
+            for suffix in ["", "a", "(", "\n", "🌍", "🌍,", "🌍\"", "🌍\n"]:
                 let source = prefix ++ scalar ++ suffix
                 var lexer = Lexer.init(source, 0)
                 let tokens = lexer.tokenize()
@@ -16,6 +16,9 @@ fn main:
                 assert(tokens.get_start(index) == prefix.len())
                 assert(tokens.get_end(index) == prefix.len() + scalar.len())
                 assert(source.slice(tokens.get_start(index), tokens.get_end(index)) == scalar)
+                if suffix.starts_with("🌍"):
+                    assert(tokens.get_tag(index + 1) == TokenKind.TK_INVALID)
+                    assert(source.slice(tokens.get_start(index + 1), tokens.get_end(index + 1)) == "🌍")
                 assert(tokens.get_tag(tokens.len() - 1) == TokenKind.TK_EOF)
 
     var lexer1 = Lexer.init("$", 0)
