@@ -81,6 +81,14 @@ On Linux the standalone process drains stdout and stderr throughout
 the kernel lifetime. The kernel keeps partial UTF-8 bytes across display
 events and reports malformed or truncated sequences with byte positions.
 After a request has ended, unattributed output has an empty parent.
+The reader charges both descriptors to a shared allowance. Display
+bundles and results reserve their bytes while the reader holds the same
+lock used to measure stream positions. Bytes beyond the limit are
+drained and discarded. The publisher reserves a truncation notice.
+While the main result awaits publication, each user expression can
+use only the remaining space. The D1 checks measure the retained bytes
+and separately verify signed replies under each limit.
+
 JupyterGateF checks late output and interrupt expiry. A blocked native
 call triggers a Control message addressed to the interrupting client
 and an IOPub error for the execution. Shutdown has a deadline even if

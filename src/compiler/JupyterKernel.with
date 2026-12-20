@@ -149,8 +149,11 @@ type JupOutputBatch {
     truncated: bool,
 }
 
+fn jup_output_capacity(lim: &JupyterLimits) -> i64:
+    if lim.queue_bytes < lim.output_bytes: lim.queue_bytes else: lim.output_bytes
+
 fn jup_output_batch(lim: &JupyterLimits) -> JupOutputBatch:
-    let capacity = if lim.queue_bytes < lim.output_bytes: lim.queue_bytes else: lim.output_bytes
+    let capacity = jup_output_capacity(lim)
     JupOutputBatch { parts: [], diagnostic: "", used: 0, capacity, truncated: false }
 
 impl JupOutputBatch:
@@ -230,10 +233,11 @@ fn jup_decode_capture(mut decoder: Utf8StreamDecoder, bytes: &List[u8], raw: &st
     decoder.push_bytes(chunk).join("")
 
 fn jup_publish_late(mut k: JupyterKernel, streams: &SessionStreams):
-    if streams.out.len() == 0 and streams.err.len() == 0: return
+    if streams.out.len() == 0 and streams.err.len() == 0 and streams.refused == 0: return
     var batch = jup_output_batch(k.jlim)
     batch.stdout(k.stdout_dec.push_bytes(streams.out).join(""))
     batch.add("stderr", k.stderr_dec.push_bytes(streams.err).join(""))
+    if streams.refused > 0 and not batch.truncated: batch.overflow("stdout", "")
     jup_publish_batch(k, "{}", batch, 0)
 
 // Both execute_result and user_expressions carry the checked MIME object
@@ -725,7 +729,12 @@ fn jup_execution_limit(k: &JupyterKernel) -> str:
 
 // JUP-008. The request owns one watcher and one history entry. Keep
 // Control, Stdin and the deadline live through the last expression.
-fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest) -> str:
+fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest, queued: i64) -> str:
+    // The cell output remains pending until all expressions finish.
+    // Charge each successful value to the same request exactly once.
+    let bound = jup_output_capacity(k.jlim)
+    let budget = if k.jlim.queue_bytes < k.jlim.output_bytes: "queue-bytes" else: "output-bytes"
+    var used = queued
     var out = "{"
     var interrupted = false
     for (key, expr) in &req.expressions:
@@ -738,14 +747,16 @@ fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest) -> str:
         if limit.len() > 0:
             out ++= "{\"status\":\"error\",\"ename\":\"ResourceLimit\",\"evalue\":" ++ jup_json_quote(limit) ++ ",\"traceback\":[]}"
             continue
+        k.engine.presentation_limit = bound - used
         let (next, result) = session_engine_submit(k.engine, expr, false)
         k.engine = next
+        k.engine.presentation_limit = bound
         interrupted = result.error_kind == SESS_ERR_INTERRUPTED
         if result.ok and result.presentation.truncated:
-            let bound = k.engine.presentation_limit
-            let detail = jupyter_format_resource_limit("output-bytes", bound - result.presentation.available, result.presentation.refused_bytes, bound)
+            let detail = jupyter_format_resource_limit(budget, bound - result.presentation.available, result.presentation.refused_bytes, bound)
             out ++= "{\"status\":\"error\",\"ename\":\"ResourceLimit\",\"evalue\":" ++ jup_json_quote(detail) ++ ",\"traceback\":[]}"
         else if result.ok:
+            used += result.exec_result.len()
             let data = if result.presentation.kind == 0: "{}"
                 else: jup_result_data(result.exec_result, result.presentation.kind == 2)
             out ++= "{\"status\":\"ok\",\"data\":" ++ data ++ ",\"metadata\":{}}"
@@ -918,7 +929,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 k.stdin_expected = allow_stdin
                 k.engine.submission_limit = k.jlim.history_entries
                 k.engine.submission_bytes_limit = k.jlim.history_bytes
-                k.engine.presentation_limit = k.jlim.output_bytes
+                k.engine.presentation_limit = jup_output_capacity(k.jlim)
 
                 // SEM-002 / SEM-003: interactive %command dispatch
                 let cmd = jupyter_parse_command(code)
@@ -948,7 +959,9 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         cplain = pl_c
                         cekind = ek_c
                         cemsg = em_c
-                    let results = if cok: jup_user_expressions(k, msg.request) else: "{}"
+                    var command_batch = jup_output_batch(k.jlim)
+                    if cok and not silent: command_batch.stdout(cplain)
+                    let results = if cok: jup_user_expressions(k, msg.request, command_batch.used) else: "{}"
                     if command_watcher >= 0: jup_execution_end(k, command_watcher)
                     k.stdin_expected = false
                     if jup_poison_exit(k): return true
@@ -957,8 +970,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     else if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim, command_id, if cok: "command" else: cekind, meta)
                     if cok:
                         if not silent and cplain.len() > 0:
-                            var command_batch = jup_output_batch(k.jlim)
-                            command_batch.stdout(cplain)
                             jup_publish_batch(k, parent_str, command_batch, next_cnt)
                         let reply_c = jup_execute_success(next_cnt, results)
                         let seq = k.msg_seq
@@ -1052,7 +1063,12 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         else: res.exec_result
                     let category = if not res.ok: res.error_kind else if res.presentation.kind != 0: "execute_result" else: "success"
                     k.history.append(res.exec_count, code, answer, k.jlim, res.submission_id, category, meta)
-                let uexpr_json = if res.ok: jup_user_expressions(k, msg.request) else: "{}"
+                if not silent and k.engine.state != SESSION_STATE_POISONED:
+                    for caller in &res.stale_callers:
+                        batch.add("stderr", caller ++ "\n")
+                    batch.capture(k, res)
+                    if timing.len() > 0: batch.stdout(timing)
+                let uexpr_json = if res.ok: jup_user_expressions(k, msg.request, batch.used) else: "{}"
 
                 // User expressions have the same Control, Stdin, and deadline
                 // as the cell. Join before moving the kernel to any publisher.
@@ -1061,10 +1077,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 if jup_poison_exit(k): return true
 
                 if not silent:
-                    for caller in &res.stale_callers:
-                        batch.add("stderr", caller ++ "\n")
-                    batch.capture(k, res)
-                    if timing.len() > 0: batch.stdout(timing)
                     jup_publish_batch(k, parent_str, batch, res.exec_count)
 
                 // Publication survives execution failure. The requesting

@@ -83,6 +83,8 @@ process	RUN-008 JUP-007 GATE-C-5	RUN-008: independent writer released after idle
 process	GATE-C-5 DSP-006 RUN-008	GATE-C-5
 process	ENG-003 DEC-07 SES-001 SES-007 RUN-003 RUN-005 RUN-006 RUN-007 RUN-009 EXE-005 JUP-012 JUP-013 GATE-C-6 GATE-B-10	GATE-C-6
 display	SEM-002 RUN-010 GATE-D-6	GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified
+display	RUN-008 RUN-010 GATE-C-7	RUN-010: stdout, stderr, MIME, result and late descriptor bounds
+display	RUN-010 GATE-D-6	RUN-010: each execution shares its output and queue limits across expression replies
 display	DEC-06 RUN-002 SEM-001 JUP-011 GATE-D-1	GATE-D-1
 display	DEC-10 RUN-004 SEM-003 GATE-D-7	RUN-004/SEM-003
 display	RUN-004 SEM-003 GATE-D-7	RUN-004: embedded discovery boundary, native cwd change, missing manifest refusal and recovery

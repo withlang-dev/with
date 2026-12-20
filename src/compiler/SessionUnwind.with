@@ -1904,7 +1904,7 @@ fn session_stderr(text: &str, newline: bool):
     if newline: with_eprint(text)
     else: with_ewrite(text)
     if g_session_presentation == 0: return
-    let (out, err) = session_stream_position()
+    let (out, err, _) = session_stream_position()
     unsafe:
         let p = g_session_presentation as *mut SessionPresentation
         if out < 0 or err < 0:
@@ -1939,14 +1939,14 @@ fn session_rt_display(json: &str, valid: i32):
         return
     while g_session_present_lock.swap(1, .Acquire) != 0: {}
     defer: g_session_present_lock.store(0, .Release)
-    let (out, err) = session_stream_position()
+    let (out, err, fits) = session_stream_position(json.len())
     unsafe:
         let p = g_session_presentation as *mut SessionPresentation
         if out < 0 or err < 0:
             (*p).issue = "cannot measure output at display"
             return
         if (*p).truncated: return
-        if json.len() > (*p).available:
+        if not fits or json.len() > (*p).available:
             (*p).refused_bytes = json.len()
             (*p).truncated = true
             return
@@ -1955,13 +1955,16 @@ fn session_rt_display(json: &str, valid: i32):
 
 fn session_rt_result(kind: i32, value: &str):
     assert(g_session_presentation != 0, "no active submission for expression result")
+    while g_session_present_lock.swap(1, .Acquire) != 0: {}
+    defer: g_session_present_lock.store(0, .Release)
     unsafe:
         let p = g_session_presentation as *mut SessionPresentation
         if (*p).kind != 0 or (kind != 1 and kind != 2):
             (*p).issue = "invalid expression result"
             return
         if (*p).truncated: return
-        if value.len() > (*p).available:
+        let (_, _, fits) = session_stream_position(value.len())
+        if not fits or value.len() > (*p).available:
             (*p).refused_bytes = value.len()
             (*p).truncated = true
             return
@@ -1980,6 +1983,7 @@ var g_su_cap_saved_err: i64 = -1
 // belong to the kernel and must never acquire the next request's parent.
 type SessionStreams {
     out: List[u8], err: List[u8],
+    remaining: i64, refused: i64,
 }
 
 type SessionPipes {
@@ -1988,8 +1992,8 @@ type SessionPipes {
     out_path: str, err_path: str, user: bool, failed: bool,
 }
 
-fn session_empty_streams() -> SessionStreams:
-    SessionStreams { out: [], err: [] }
+fn session_empty_streams(remaining: i64 = 0) -> SessionStreams:
+    SessionStreams { out: [], err: [], remaining, refused: 0 }
 
 impl SessionPipes:
     mut fn take_current() -> SessionStreams:
@@ -1999,11 +2003,11 @@ impl SessionPipes:
 
     mut fn take_late() -> SessionStreams:
         let data = move self.late
-        late = session_empty_streams()
+        late = session_empty_streams(limit)
         data
 
 fn session_pipes(limit: i64) -> SessionPipes:
-    SessionPipes { out_fd: -1, err_fd: -1, reader: -1, limit, current: session_empty_streams(), late: session_empty_streams(), out_path: "", err_path: "", user: false, failed: false }
+    SessionPipes { out_fd: -1, err_fd: -1, reader: -1, limit, current: session_empty_streams(), late: session_empty_streams(limit), out_path: "", err_path: "", user: false, failed: false }
 
 var g_session_pipes: i64 = 0
 var g_session_drain_lock: Atomic[i32]
@@ -2012,26 +2016,34 @@ var g_session_reader_alive: Atomic[i32]
 fn session_lock_drain():
     while g_session_drain_lock.swap(1, .Acquire) != 0: with_usleep(50)
 
-fn session_pipe_read(fd: i32, mut bytes: List[u8], limit: i64) -> i64:
+fn session_pipe_read(fd: i32, mut streams: SessionStreams, stderr: bool, diagnostic: bool) -> i64:
     var data: [8192]u8 = [0; 8192]
     // rt_read retries EINTR and preserves -errno, unlike libc read.
     let n = rt_read(fd, (&raw mut data) as *mut u8, 8192)
     if n == -11: return 0 // Linux EAGAIN
     if n <= 0: return -1
-    // One extra byte makes overflow observable to the output budget.
-    for i in 0..n:
-        if bytes.len() > limit: break
-        bytes.push(data[i])
+    // Drain even after overflow. The two descriptors share one allowance
+    // with the presentation callbacks. Compiler diagnostics have their
+    // own file limits and never consume a user's pending output budget.
+    let size = if stderr: streams.err.len() else: streams.out.len()
+    let room = if diagnostic: 16777217 - (size as i64) else if streams.refused > 0: 0 else: streams.remaining
+    let keep = if n < room: n else: room
+    if stderr:
+        for i in 0..keep: streams.err.push(data[i])
+    else:
+        for i in 0..keep: streams.out.push(data[i])
+    if not diagnostic:
+        streams.remaining -= keep
+        if keep < n and streams.refused == 0: streams.refused = n - keep
     n
 
 fn session_drain(mut pipes: SessionPipes):
     // Bound each pass even when a native producer never yields. Alternate
     // the two reads so a saturated stdout cannot starve stderr.
     let scoped = pipes.out_path.len() != 0
-    let budget = if scoped and not pipes.user: 16777216 else: pipes.limit
     for _ in 0..128:
-        let a = if scoped: session_pipe_read(pipes.out_fd, pipes.current.out, budget) else: session_pipe_read(pipes.out_fd, pipes.late.out, budget)
-        let b = if scoped: session_pipe_read(pipes.err_fd, pipes.current.err, budget) else: session_pipe_read(pipes.err_fd, pipes.late.err, budget)
+        let a = if scoped: session_pipe_read(pipes.out_fd, pipes.current, false, not pipes.user) else: session_pipe_read(pipes.out_fd, pipes.late, false, false)
+        let b = if scoped: session_pipe_read(pipes.err_fd, pipes.current, true, not pipes.user) else: session_pipe_read(pipes.err_fd, pipes.late, true, false)
         if a < 0 or b < 0:
             pipes.failed = true
             return
@@ -2107,6 +2119,12 @@ fn session_pipe_scope(mut pipes: SessionPipes, out_path: &str, err_path: &str, u
     pipes.out_path = out_path.to_owned()
     pipes.err_path = err_path.to_owned()
     pipes.user = user
+    if user:
+        pipes.current.remaining = pipes.late.remaining
+        if g_session_presentation != 0:
+            unsafe:
+                let available = (*(g_session_presentation as *const SessionPresentation)).available
+                if available < pipes.current.remaining: pipes.current.remaining = available
     0
 
 fn session_pipe_finish(mut pipes: SessionPipes) -> i32:
@@ -2119,6 +2137,10 @@ fn session_pipe_finish(mut pipes: SessionPipes) -> i32:
     if pipes.user and g_session_presentation != 0:
         unsafe:
             let p = g_session_presentation as *mut SessionPresentation
+            (*p).available = pipes.current.remaining
+            if pipes.current.refused > 0:
+                (*p).truncated = true
+                (*p).refused_bytes = pipes.current.refused
             (*p).streams = pipes.take_current()
             (*p).piped = true
     else:
@@ -2136,15 +2158,20 @@ fn session_late_streams(mut pipes: SessionPipes) -> SessionStreams:
     session_drain(pipes)
     pipes.take_late()
 
-fn session_stream_position() -> (i64, i64):
-    if g_session_pipes == 0: return (with_libc_lseek(1, 0, 1), with_libc_lseek(2, 0, 1))
+// Reserve each MIME bundle or expression atomically with its stream
+// offsets. A reader thread may drain native writes between callbacks.
+fn session_stream_position(reserve: i64 = 0) -> (i64, i64, bool):
+    if g_session_pipes == 0: return (with_libc_lseek(1, 0, 1), with_libc_lseek(2, 0, 1), true)
     session_lock_drain()
     defer: g_session_drain_lock.store(0, .Release)
     unsafe:
         let p = g_session_pipes as *mut SessionPipes
         session_drain(*p)
-        if (*p).failed: return (-1, -1)
-        return ((*p).current.out.len(), (*p).current.err.len())
+        if (*p).failed: return (-1, -1, false)
+        let fits = (*p).current.refused == 0 and reserve <= (*p).current.remaining
+        if fits: (*p).current.remaining -= reserve
+        else if (*p).current.refused == 0: (*p).current.refused = reserve
+        return ((*p).current.out.len(), (*p).current.err.len(), fits)
 // The PE image and the host share the SDK's UCRT. Resolve its descriptors
 // explicitly, since a different CRT loaded by a dependency has its own table.
 fn session_ucrt_symbol(name: &str) -> u64:

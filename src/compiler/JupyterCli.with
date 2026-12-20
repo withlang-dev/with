@@ -416,7 +416,7 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
         let _closed = jupyter_kernel_close(k)
         return 1
     defer: jup_shutdown_finished(guard)
-    var pipes = session_pipes(jlim.output_bytes)
+    var pipes = session_pipes(jup_output_capacity(jlim))
     let capture = target_spec_os() == "Linux"
     if capture and not session_pipes_start(pipes):
         with_eprint("error: cannot capture kernel output")
