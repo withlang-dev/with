@@ -1766,6 +1766,7 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     eng.functions = []
     eng.templates = []
     eng.exec_ctx.task_ids = []
+    eng.exec_ctx.parked_debug = []
     eng.types = []
     eng.imports = []
     eng.header = session_header_empty(true)
@@ -2634,7 +2635,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             stale_callers, caught_unwind: mat.caught != 0, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         })
 
-    session_compact_catalog(eng)
     let raw_cap_out = if presentation.piped: "" else: runtime_read_file(products ++ "/" ++ cell_name ++ ".stdout.cap")
     let raw_cap_err = if presentation.piped: "" else: runtime_read_file(products ++ "/" ++ cell_name ++ ".stderr.cap")
     let displayed = presentation.value
@@ -2653,6 +2653,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 diagnostic.related_line = fault.line
                 location ++= f" in {f.source_name} (cell [{f.source_count}], line {fault.line})"
                 break
+        // A failed await may have just released the last reference to
+        // this old body. Copy its origin before compacting the catalog.
+        session_compact_catalog(eng)
         let ek = if presentation.issue.len() > 0: "DisplayError"
                  else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
                  else if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
@@ -2677,6 +2680,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
+    session_compact_catalog(eng)
     session_note_submission(eng, SessionSubmission {
         submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
         published_revision: eng.revision, ok: true, error_kind: SESS_ERR_NONE,
@@ -3179,7 +3183,10 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             rewritten_body = rewritten_body ++ intro ++ "\n"
             for slot in slots:
                 rewritten_body = rewritten_body ++ sess_place_decl(slot, base + rewritten_body.len32(), sites)
-            rewritten_body = rewritten_body ++ f"    unsafe {{ __with_sess_dbg_enter({fn_did}, {pf.body_line}) }}\n"
+            // Async entry can happen long after replacement. A negative
+            // entry key encodes the task guard's pin (including token 0).
+            let entry = if pf.is_async: "-1 - (__with_guard.token as i32)" else: f"{fn_did}"
+            rewritten_body = rewritten_body ++ f"    unsafe {{ __with_sess_dbg_enter({entry}, {pf.body_line}) }}\n"
             rewritten_body = rewritten_body ++ "    defer:\n        unsafe { __with_sess_dbg_leave() }\n"
             if resume_points.len() > 0:
                 rewritten_body = rewritten_body ++ f"    var __with_pc = unsafe {{ __with_sess_resume_value({fn_did}, \"\", 0) }}\n"

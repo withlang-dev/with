@@ -18,6 +18,7 @@ session	JIT-013 RUN-011 AGT-005	JIT-013
 session	GATE-A-4 JIT-013 DEF-002	GATE-A-4 (-O?)
 session	SES-006 SEM-004 EXE-002	SES-006 (-O?): immutable submission ID, parse and sema spans in original Unicode source
 session	SES-006 EXE-004	SES-006 runtime (-O?)
+session	SES-006 DEF-001 DEF-002 ASY-002 DBG-004	SES-006 task (-O?)
 session	OWN-001 SES-004 GATE-B-1	GATE-B-1 (-O?)
 session	OWN-001 OWN-002	OWN-001/002 (-O?)
 session	OWN-004 GATE-B-2 GATE-B-12	GATE-B-2 (-O?)
