@@ -25,9 +25,23 @@ fn outcomes(report: &str, peer: &str, eligible: i64) -> bool:
         found = true
     found
 
+fn selector_manifest(report: &str) -> str:
+    let prefix = "agreement selectors sha256="
+    var found = ""
+    for line in report.split("\n"):
+        if not line.starts_with(prefix): continue
+        if found.len() > 0 or line.len() != prefix.len() + 64: return ""
+        for i in prefix.len()..line.len():
+            let c = line[i]
+            if not is_digit(c) and (c < 'a' or c > 'f'): return ""
+        found = line.to_owned()
+    found
+
 // The independent evaluator inventory is the cross-check on selection,
 // including cases it excludes. Files can have multiple runnable selectors.
 fn agreement(report: &str, baseline: &str) -> bool:
+    let manifest = selector_manifest(report)
+    if manifest.len() == 0 or manifest != selector_manifest(baseline): return false
     var runnable = -1
     var native = -1
     var evaluator = ""
@@ -78,7 +92,9 @@ fn scenario(report: &str, name: &str, expected: i64) -> bool:
 fn observed(report: &str, name: &str) -> bool:
     var matches = 0
     let expected = "PASS " ++ name
+    let failure = "FAIL " ++ name
     for line in report.split("\n"):
+        if line == failure or line.starts_with(failure ++ ":") or line.starts_with(failure ++ " "): return false
         if name == "native locations":
             if line.starts_with("JIT-010: native frame, unwind, inline, lines and locations "): matches += 1
         else if line == expected or line.starts_with(expected ++ ": "): matches += 1
@@ -205,12 +221,34 @@ fn check(lane: &str, report: &str, name: &str, baseline: &str = "") -> bool:
         return observed(report.slice(0, first), name) and observed(report.slice(first, second), name)
     observed(report, name)
 
-fn missing(table: &str, lane: &str, report: &str, baseline: &str = "") -> str:
+fn finished(file: &str, report: &str, receipt: &str) -> bool:
+    report.len() > 0 and receipt == file ++ "\t0\t" ++ evidence_digest(report) ++ "\n"
+
+fn uat_finished(report: &str) -> bool:
+    var count = 0
+    var closed = false
+    for line in report.split("\n"):
+        if not line.starts_with("uat: "): continue
+        if closed: return false
+        if line.contains(" scenarios: ") or line.contains(" scenario: "):
+            let noun = if count == 1: "scenario" else: "scenarios"
+            if count <= 0 or line != f"uat: {count} {noun}: {count} pass": return false
+            closed = true
+        else:
+            if not line.contains(" pass  ("): return false
+            count += 1
+    closed
+
+fn missing(table: &str, lane: &str, report: &str, baseline: &str = "", completed: bool = true, emit_rows: bool = false) -> str:
     var problems = ""
     for row in table.split("\n"):
         if not row.starts_with(lane ++ "\t"): continue
         let fields = row.split("\t")
-        if not check(lane, report, fields[2], baseline):
+        let verified = completed and check(lane, report, fields[2], baseline)
+        if emit_rows:
+            let state = if verified: "observed" else: "unverified"
+            print(state ++ "\t" ++ row)
+        if not verified:
             problems ++= fields[1] ++ " missing or invalid " ++ lane ++ " evidence for " ++ fields[2] ++ "\n"
     problems
 
@@ -227,6 +265,10 @@ fn self_test():
     assert(inventory(ids, row.replace("EXE-001", "EXE-099")).contains("no evidence specified for EXE-001"))
     assert(inventory(headings("**JUP-008**\n**JUP-008**"), row).contains("duplicate requirement"))
     assert(not observed("FAIL example\nPASS example-related\n", "example"))
+    assert(not observed("PASS example: first\nFAIL example: later\n", "example"))
+    assert(not observed("FAIL example\nPASS example: retry\n", "example"))
+    assert(not observed("PASS example\nFAIL example crashed during cleanup\n", "example"))
+    assert(observed("PASS example\nFAIL example-related\n", "example"))
     assert(not observed("PASS example\nPASS example", "example"))
     assert(not optimized("PASS test (-O1)", "test (-O?)"))
     assert(optimized("PASS test (-O1)\nPASS test (-O2)", "test (-O?)"))
@@ -249,6 +291,26 @@ fn self_test():
     for (good, bad) in [("13 0 0 0 1 0", "133 1 1 1 1 1"), ("123 1 0 1 0 1", "13 1 1 1 0 1"), ("raises=3", "raises=4"), ("rc=134", "rc=1")]:
         assert(not cleanup_matrix(verified.replace(good, bad)))
     let uat = "uat: jupyter_example ............ pass  (10 steps, 0.5s)\n"
+    let totals = "uat: 1 scenario: 1 pass\n"
+    assert(uat_finished(uat ++ totals))
+    assert(not uat_finished(uat))
+    assert(not uat_finished(uat ++ totals ++ uat))
+    assert(not uat_finished(uat ++ uat ++ totals))
+    assert(not uat_finished(uat.replace(" pass ", " FAIL ") ++ totals))
+    assert(uat_finished(uat ++ uat.replace("example", "other") ++ "uat: 2 scenarios: 2 pass\n"))
+    let payload = "PASS check\n"
+    let receipt = "session.stdout\t0\t" ++ evidence_digest(payload) ++ "\n"
+    assert(finished("session.stdout", payload, receipt))
+    for bad in ["", receipt ++ receipt, receipt.replace("\t0\t", "\t134\t"), receipt.replace("\t0\t", "\t124\t"), receipt.replace("session", "debug")]:
+        assert(not finished("session.stdout", payload, bad))
+    assert(not finished("session.stdout", payload ++ "extra", receipt))
+    assert(missing(row, "protocol", payload, "", false).contains("check"))
+    let edit = "session\tEXE-002 SES-006\tEXE-002 edits (-O?)\n"
+    let mirror = "PASS DBG-003: source bytes\n"
+    let edited = "PASS EXE-002 edits (-O1)\nPASS EXE-002 edits (-O2)\n"
+    assert(missing(edit, "session", mirror).contains("EXE-002 edits"))
+    assert(missing(edit, "session", mirror ++ edited) == "")
+    assert(missing(edit, "session", edited ++ "FAIL EXE-002 edits (-O2)\n").contains("EXE-002 edits"))
     assert(scenario_steps("# note\nscenario: t\nrequires: x\nplatforms: linux-x86_64\n\nnew directory\nwrite a:\n    output\nrun: with check a\n") == 3)
     assert(scenario(uat, "jupyter_example", 10))
     assert(not scenario(uat.replace("10 steps", "0 steps"), "jupyter_example", 10))
@@ -266,9 +328,15 @@ fn self_test():
     let stop = "PASS DBG-005: stop\n"
     assert(check("debug", stop ++ o1 ++ stop ++ o2, "DBG-005"))
     assert(not check("debug", stop ++ stop ++ o1 ++ o2, "DBG-005"))
-    let evaluator = "agreement Linux-x86_64: 8 files, 1 compiler-only, 1 restricted, 10 runnable, 4 reviewed exclusions\nnative/evaluator: 6 eligible, 6 fresh, 0 reused, 0 failed cases\n"
-    let orc = "orc-agreement Linux-x86_64: 8 files, 1 compiler-only, 1 restricted, 10 runnable (4 native-capability cases included)\nnative/ORC: 10 eligible, 8 fresh, 2 reused, 0 failed cases"
+    let selected = "a.with\tleft\tshared\na.with\tright\tnative"
+    let marker = "agreement selectors sha256=" ++ evidence_digest(selected) ++ "\n"
+    let evaluator = "agreement Linux-x86_64: 8 files, 1 compiler-only, 1 restricted, 10 runnable, 4 reviewed exclusions\nnative/evaluator: 6 eligible, 6 fresh, 0 reused, 0 failed cases\n" ++ marker
+    let orc = "orc-agreement Linux-x86_64: 8 files, 1 compiler-only, 1 restricted, 10 runnable (4 native-capability cases included)\nnative/ORC: 10 eligible, 8 fresh, 2 reused, 0 failed cases\n" ++ marker
     assert(agreement(orc, evaluator))
+    assert(not agreement(orc.replace(marker, ""), evaluator.replace(marker, "")))
+    assert(not agreement(orc ++ marker, evaluator))
+    for change in [selected.replace("right", "left"), selected.replace("native", "shared"), selected.replace("a.with", "b.with")]:
+        assert(not agreement(orc.replace(evidence_digest(selected), evidence_digest(change)), evaluator))
     assert(not agreement(evaluator ++ orc, ""))
     assert(not agreement(orc, evaluator.replace("6 eligible", "5 eligible")))
     for (actual, invalid) in [("8 files", "6 files"), ("10 eligible", "9 eligible"), ("10 runnable", "9 runnable"), ("4 native-capability", "0 native-capability"), ("0 failed", "1 failed"), ("8 fresh", "4 fresh")]:
@@ -324,6 +392,7 @@ fn main -> i32:
             if pair.0 == lane: known = true
         if not known: issues ++= "unknown evidence lane " ++ lane ++ "\n"
         witnesses += 1
+    print("status\tproducer\tproposal_ids\tobservation")
     for (lane, command) in &lanes:
         let ext = if lane == "orc": ".stderr" else: ".stdout"
         let path = if lane == "uat": root ++ "/battery-uat/uat.stdout"
@@ -331,9 +400,12 @@ fn main -> i32:
         let report = fs.read_file(path) ?? ""
         let baseline = if lane == "orc": fs.read_file(root ++ "/evaluator-agreement/stderr") ?? "" else: ""
         if report.len() == 0: issues ++= "missing or empty report " ++ path ++ "\n"
-        issues ++= missing(table, lane, report, baseline)
+        let completed = if lane == "uat": uat_finished(report)
+            else: finished(command ++ ext, report, fs.read_file(root ++ "/test-graph/jupyter-gates/" ++ command ++ ".exit") ?? "")
+        if not completed: issues ++= "missing, failed or mismatched completion for " ++ path ++ "\n"
+        issues ++= missing(table, lane, report, baseline, completed, true)
     if issues.len() > 0:
         eprint(issues)
         return 1
-    print(f"Jupyter Linux evidence verified for {index.requirements} requirement IDs including {index.gates} gates across {witnesses} named checks")
+    print(f"Jupyter Linux verified {witnesses} named checks mapped to {index.requirements} requirement IDs including {index.gates} gates")
     0

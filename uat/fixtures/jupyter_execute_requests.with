@@ -3,15 +3,160 @@ use contracts.zeromq
 use std.fs
 use std.json
 use std.thread
+use std.process
 
 fn request(shell: &ZmqHandle, id: &str, code: &str, expressions: &str, flags: &str):
     send(shell, id, "execute_request", "{\"code\":" ++ json_quote(code) ++ ",\"user_expressions\":" ++ expressions ++ "," ++ flags ++ "}")
 
-fn main:
+fn dump_source(control: &ZmqHandle, seq: i64, code: &str) -> str:
+    let id = f"edit-source-{seq}"
+    send(control, id, "debug_request", f"{{\"type\":\"request\",\"seq\":{seq},\"command\":\"dumpCell\",\"arguments\":{{\"code\":" ++ json_quote(code) ++ "}}")
+    let reply = expect(control, "debug_reply", id)
+    let doc = JsonDocument.parse(reply.body).unwrap()
+    if not doc.root().field("success").unwrap().as_bool().unwrap() or doc.root().field("request_seq").unwrap().as_i64().unwrap() != seq: return ""
+    doc.root().field("body").unwrap().field("sourcePath").unwrap().as_str().unwrap().to_owned()
+
+fn edit_history(shell: &ZmqHandle, id: &str) -> str:
+    send(shell, id, "history_request", "{\"hist_access_type\":\"tail\",\"n\":2}")
+    expect(shell, "history_reply", id).body
+
+// Exercise the actual Shell paths in one child. Save failures until the
+// owner has shut it down, so a wrong answer does not strand a kernel.
+fn edit_recovery(shell: &ZmqHandle, control: &ZmqHandle, hb: &ZmqHandle, hits: isize, quiet: &str) -> str:
+    let setup = "use std.process\nuse std.fs\nlet editor_pid = process.pid()\nlet price = 25\nlet caf = 7\nfn bump_edit() -> i64:\n    hits += 1\n    42"
+    request(shell, "edit-start", setup, "{}", quiet)
+    let started = expect(shell, "execute_reply", "edit-start")
+    if field(started.body, "status") != "ok": return started.body
+    let mirrored = "let café = 42\n"
+    let path = dump_source(control, 1, mirrored)
+    if path.len() == 0 or (fs.read_file(path) ?? "") != mirrored: return "wrong bytes in first dumpCell"
+    request(shell, "mirror-bad", mirrored, "{}", quiet)
+    let failed = expect(shell, "execute_reply", "mirror-bad")
+    if field(failed.body, "status") != "error" or field(failed.body, "ename") != "CompileError": return failed.body
+    if (fs.read_file(path) ?? "") != mirrored or dump_source(control, 2, mirrored) != path or (fs.read_file(path) ?? "") != mirrored: return "source changed after rejection"
+    request(shell, "mirror-live", "assert(editor_pid == process.pid() and caf == 7)", "{}", "\"store_history\":true")
+    let alive = expect(shell, "execute_reply", "mirror-live")
+    if field(alive.body, "status") != "ok": return alive.body
+    let history = edit_history(shell, "before-edit")
+    if not history.contains("editor_pid"): return history
+    let article = "first\n// %% inside a string\n東京"
+    let paragraph = "let article = \"\"\"" ++ article ++ "\"\"\"\n// %% still the same submission\nassert(article == " ++ json_quote(article) ++ ")"
+    let raw_path = dump_source(control, 3, paragraph)
+    if raw_path.len() == 0 or (fs.read_file(raw_path) ?? "") != paragraph: return "wrong multiline source"
+    request(shell, "paragraph", paragraph, "{}", "\"store_history\":true")
+    let raw_reply = expect(shell, "execute_reply", "paragraph")
+    if field(raw_reply.body, "status") != "ok" or not edit_history(shell, "paragraph-history").contains(json_quote(paragraph)): return "multiline submission " ++ raw_reply.body
+    var previous: i64 = 0
+    for (i, sample) in [
+        ("print(f\"{price 123}\")", 16),
+        ("print(f\"{price × 4}\")", 16),
+        ("print(f\"{price ＊ 4}\")", 16),
+        ("print(f\"{caf extra:04d}\")", 14),
+        ("print(f\"{café}\")", 13),
+        ("print(f\"{price + }\")", 18),
+        ("print(“hello”)", 7),
+        ("print(🌍)", 7),
+        ("let café = 42", 8),
+    ].enumerate():
+        let id = f"edit-{i}"
+        let code = "hits += 100\n" ++ sample.0
+        let content = "{\"code\":" ++ json_quote(code) ++ "}"
+        let before = edit_history(shell, id ++ "-before")
+        send(shell, id ++ "-syntax", "is_complete_request", content)
+        let syntax = expect(shell, "is_complete_reply", id ++ "-syntax")
+        if field(syntax.body, "status") != "invalid": return id ++ " " ++ syntax.body
+        if edit_history(shell, id ++ "-syntax-history") != before: return id ++ " syntax changed history"
+        let cursor = "{\"cursor_pos\":2,\"detail_level\":0,\"code\":" ++ json_quote(code) ++ "}"
+        send(shell, id ++ "-complete", "complete_request", cursor)
+        let completion = expect(shell, "complete_reply", id ++ "-complete")
+        if field(completion.body, "status") != "ok" or not completion.body.contains("\"hits\""): return id ++ " " ++ completion.body
+        if edit_history(shell, id ++ "-complete-history") != before: return id ++ " completion changed history"
+        send(shell, id ++ "-inspect", "inspect_request", cursor)
+        let info = expect(shell, "inspect_reply", id ++ "-inspect")
+        if field(info.body, "status") != "ok" or not info.body.contains("\"found\":true"): return id ++ " " ++ info.body
+        if edit_history(shell, id ++ "-inspect-history") != before: return id ++ " inspection changed history"
+        request(shell, id, code, "{\"forbidden\":\"hits += 100\"}", quiet)
+        let reply = expect(shell, "execute_reply", id)
+        if field(reply.body, "status") != "error" or field(reply.body, "ename") != "CompileError": return id ++ " " ++ reply.body
+        let doc = JsonDocument.parse(reply.body).unwrap()
+        let d = doc.root().field("with_diagnostic").unwrap()
+        let submission = d.field("submission_id").unwrap().as_i64().unwrap()
+        if submission <= previous or d.field("phase").unwrap().as_str().unwrap() != "parse" or
+            d.field("line").unwrap().as_i64().unwrap() != 2 or d.field("column").unwrap().as_i64().unwrap() != sample.1:
+            return id ++ " " ++ reply.body
+        previous = submission
+        ping(hb)
+        let check = f"assert(process.pid() == editor_pid and hits == {hits})\n" ++ "assert(f\"東京 {price * 4}\" == \"東京 100\")"
+        request(shell, id ++ "-corrected", check, "{}", quiet)
+        let fixed = expect(shell, "execute_reply", id ++ "-corrected")
+        if field(fixed.body, "status") != "ok": return id ++ " " ++ fixed.body
+    let effect = "fs.write_file(\"edit-effect\", \"called\").unwrap()\nprint(f\"{bump_edit() 123}\")"
+    for (i, bad_code) in [effect, "%time " ++ effect, "%type f\"{bump_edit() 123}\""].enumerate():
+        let key = f"edit-effect-{i}"
+        request(shell, key, bad_code, "{}", quiet)
+        let stopped = expect(shell, "execute_reply", key)
+        if field(stopped.body, "status") != "error" or fs.file_exists("edit-effect"): return key ++ " " ++ stopped.body
+    request(shell, "edit-type", "%type bump_edit()", "{}", quiet)
+    let typed = expect(shell, "execute_reply", "edit-type")
+    if field(typed.body, "status") != "ok": return typed.body
+    let verify = f"assert(hits == {hits})\n" ++ "fs.write_file(\"edit-effect\", \"corrected\").unwrap()"
+    request(shell, "edit-expressions", verify, "{\"bad\":\"f\\\"{price 123}\\\"\",\"good\":\"price * 4\"}", quiet)
+    let reply = expect(shell, "execute_reply", "edit-expressions")
+    if field(reply.body, "status") != "ok": return reply.body
+    if (fs.read_file("edit-effect") ?? "") != "corrected": return "missing edit-effect control"
+    let doc = JsonDocument.parse(reply.body).unwrap()
+    let results = doc.root().field("user_expressions").unwrap()
+    let bad = results.field("bad").unwrap()
+    if bad.field("status").unwrap().as_str().unwrap() != "error" or bad.field("ename").unwrap().as_str().unwrap() != "CompileError": return reply.body
+    if results.field("good").unwrap().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() != "100": return reply.body
+    for (idx, text) in ["print(price 123)", "print([price 123])", "print(f\"{price 123}\")", "print(f\"{f\"{price 123}\"}\")", "%type price 123"].enumerate():
+        let id = f"trailing-{idx}"
+        request(shell, id, text, "{}", quiet)
+        let bad_reply = expect(shell, "execute_reply", id)
+        if field(bad_reply.body, "status") != "error": return text ++ " " ++ bad_reply.body
+        if text.starts_with("%type"):
+            if field(bad_reply.body, "ename") != "UsageError" or not field(bad_reply.body, "evalue").contains("%type accepts exactly one expression"): return bad_reply.body
+        else if field(bad_reply.body, "ename") != "CompileError": return text ++ " " ++ bad_reply.body
+    request(shell, "formatted", "assert(f\"{if true: 42 else: 7:04x}\" == \"002a\")", "{\"bad\":\"price 123\",\"effect\":\"bump_edit() 123\",\"good\":\"price * 4\"}", quiet)
+    let formatted = expect(shell, "execute_reply", "formatted")
+    if field(formatted.body, "status") != "ok": return formatted.body
+    let response = JsonDocument.parse(formatted.body).unwrap()
+    let values = response.root().field("user_expressions").unwrap()
+    for key in ["bad", "effect"]:
+        let failure = values.field(key).unwrap()
+        if failure.field("status").unwrap().as_str().unwrap() != "error" or failure.field("ename").unwrap().as_str().unwrap() != "CompileError" or
+            not failure.field("evalue").unwrap().as_str().unwrap().contains("expected a newline or semicolon between statements"): return formatted.body
+    if values.field("good").unwrap().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() != "100": return formatted.body
+    request(shell, "tx-setup", "fn tx_version() -> i64: 41", "{}", quiet)
+    let setup_reply = expect(shell, "execute_reply", "tx-setup")
+    if field(setup_reply.body, "status") != "ok": return setup_reply.body
+    let candidate = "fn tx_version() -> i64: 42\nfs.write_file(\"edit-effect\", fs.read_file(\"edit-effect\").unwrap() ++ \"A\").unwrap()\n"
+    for (n, suffix) in ["print(f\"{bump_edit() 123}\")", "missing_edit_binding"].enumerate():
+        let id = f"tx-reject-{n}"
+        request(shell, id, candidate ++ suffix, "{}", quiet)
+        let rejected = expect(shell, "execute_reply", id)
+        if field(rejected.body, "status") != "error" or field(rejected.body, "ename") != "CompileError" or (fs.read_file("edit-effect") ?? "") != "corrected": return id ++ " " ++ rejected.body
+        request(shell, id ++ "-check", f"assert(tx_version() == 41 and hits == {hits})", "{}", quiet)
+        let prior = expect(shell, "execute_reply", id ++ "-check")
+        if field(prior.body, "status") != "ok": return prior.body
+    let stop = "let tx_list = [1, 2]\nlet _ = tx_list[99]\nfs.write_file(\"edit-effect\", fs.read_file(\"edit-effect\").unwrap() ++ \"B\").unwrap()"
+    request(shell, "tx-panic", candidate ++ stop, "{}", quiet)
+    let raised = expect(shell, "execute_reply", "tx-panic")
+    if field(raised.body, "status") != "error" or field(raised.body, "ename") != "RuntimePanic" or (fs.read_file("edit-effect") ?? "") != "correctedA": return raised.body
+    request(shell, "tx-committed", "assert(tx_version() == 42 and editor_pid == process.pid())\nassert(fs.read_file(\"edit-effect\").unwrap() == \"correctedA\")", "{}", quiet)
+    let final_reply = expect(shell, "execute_reply", "tx-committed")
+    if field(final_reply.body, "status") != "ok": return final_reply.body
+    ""
+
+fn configure():
     let p = ports()
     let cfg = f"{{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":{p[0]},\"iopub_port\":{p[1]},\"stdin_port\":{p[2]},\"control_port\":{p[3]},\"hb_port\":{p[4]},\"signature_scheme\":\"hmac-sha256\",\"key\":\"{key}\"}}"
     fs.write_file("channels.json", cfg).unwrap()
     fs.chmod("channels.json", 0o600).unwrap()
+    p
+
+fn expression_requests():
+    let p = configure()
     let child = thread.spawn_os(kernel)
     let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
     let input = connect(ctx, dealer, p[2], route)
@@ -65,3 +210,134 @@ fn main:
     assert(result.field("status").unwrap().as_str().unwrap() == "ok", answered)
     assert(result.field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() == "interactive", answered)
     print("Verified expression results, failures, input and effects across cells and commands")
+
+fn edit_recovery_requests():
+    let p = configure()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let quiet = "\"silent\":true,\"store_history\":true,\"stop_on_error\":false"
+    request(shell, "define-hits", "var hits = 8", "{}", "\"store_history\":true")
+    assert(field(expect(shell, "execute_reply", "define-hits").body, "status") == "ok")
+    let edit_error = edit_recovery(shell, control, hb, 8, quiet)
+    send(control, "close", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "close").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    assert(edit_error.len() == 0, edit_error)
+    print("Verified 9 rejected edits, source locations, heartbeat, original PID, prior state and corrected values")
+    print("Verified identical dumpCell source across rejection and unchanged history after editor requests")
+    print("Verified multiline source, complete expressions and a formatted conditional through Shell")
+    print("Verified replacement and append were rejected before publication and survived runtime panic exactly once")
+
+fn run_one(shell: &ZmqHandle, id: &str, source: &str, problem: &str = "", detail: &str = "") -> bool:
+    request(shell, id, source, "{}", "\"silent\":true,\"stop_on_error\":false")
+    let msg = expect(shell, "execute_reply", id)
+    let ok = if problem == "": field(msg.body, "status") == "ok" else: field(msg.body, "status") == "error" and field(msg.body, "ename") == problem and field(msg.body, "evalue").contains(detail)
+    if not ok: eprint(id ++ " " ++ msg.body)
+    ok
+
+fn probe_whitespace(shell: &ZmqHandle, control: &ZmqHandle) -> str:
+    let setup = "use std.process\nlet before_pid = process.pid()\nfn evaluate() -> i64: 41"
+    if not run_one(shell, "ws-setup", setup): return "ws-setup"
+    let read = "assert(evaluate() == 41 and process.pid() == before_pid)"
+    for (i, src) in ["﻿print(42)", "print(1)\n﻿print(2)", "assert(\"﻿ok\".len() == 5)"].enumerate():
+        let id = f"bom-{i}"
+        let path = dump_source(control, i+1, src)
+        if (read_file(path) ?? "") != src: return id ++ " initial bytes"
+        let valid = if i == 2: run_one(shell, id, src) else: run_one(shell, id, src, "CompileError", f"line {i+1}, column 1")
+        if not valid or (read_file(path) ?? "") != src or dump_source(control, i+4, src) != path or (read_file(path) ?? "") != src: return id
+        if not run_one(shell, id ++ "-read", read): return id ++ " state"
+    print("Verified three exact source dumps before and after execution, including literal BOM")
+    for (i, gap) in [" ", " ", "​", "\t"].enumerate():
+        let src = "var result = 0\nif true:\n" ++ gap ++ "result = 1\nassert(result == 1)"
+        let sep = "let" ++ gap ++ "value = 1\nassert(value == 1)"
+        for (n, code) in [src, sep].enumerate():
+            let id = f"space-{i}-{n}"
+            if i == 3:
+                if not run_one(shell, id, code): return id
+            else if not run_one(shell, id, code, "CompileError"): return id
+            if not run_one(shell, id ++ "-read", read): return id ++ " state"
+    print("Verified four whitespace boundaries at both token and indentation positions")
+    ""
+
+fn whitespace_requests():
+    let p = configure()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let issue = probe_whitespace(shell, control)
+    send(control, "ws-shutdown", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "ws-shutdown").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    assert(issue == "", issue)
+
+fn probe(shell: &ZmqHandle, hb: &ZmqHandle) -> str:
+    let setup = "use std.fs\nuse std.process\nlet before_pid = process.pid()\nfn evaluate() -> i64: 41\nlet tkn = 123\nlet sent = move tkn"
+    if not run_one(shell, "setup", setup): return "setup"
+    let read = "assert(evaluate() == 41 and process.pid() == before_pid)"
+    let old_pair = "fn first(n: i64) -> i64:\n    if n > 0: second(n-1) else: 10\nfn second(n: i64) -> i64:\n    if n > 0: first(n-1) else: 20"
+    if not run_one(shell, "old-pair", old_pair): return "old pair"
+    let pair_test = "assert(first(1) == 20 and second(1) == 10 and first(2) == 10 and second(2) == 20)"
+    if not run_one(shell, "test-pair", pair_test): return "test pair"
+    let header = current_dir() ++ "/arithmetic.h"
+    let missing = current_dir() ++ "/missing.a"
+    let native = f"use c_import(\"{header}\", link: \"{missing}\")\ncontract arithmetic:\n    fn tested_sum\n        rename add_pair\n        param right fixed 30\n"
+    let work = "fn evaluate() -> i64: 42\nasync fn task_body() -> i64:\n    fs.write_file(\"task-effect\", \"ran\").unwrap()\n    42\nlet pending_task = task_body()\nfs.write_file(\"append\", fs.read_file(\"append\").unwrap() ++ \"A\").unwrap()\n"
+    write_file("append", "base").unwrap()
+    if file_exists("task-effect"): return "unrelated task effect"
+    let large = "let large_blob = \"" ++ "x".repeat(1100000) ++ "\""
+    let unbound = f"use c_import(\"{header}\")\ncontract arithmetic:\n    fn tested_sum\n        rename add_pair\n        param right fixed 30\n"
+    let candidate = "fn first(n: i64) -> i64:\n    if n > 0: second(n-1) else: 11\nfn second(n: i64) -> i64:\n    if n > 0: first(n-1) else: add_pair(12)\n"
+    let working = "fn first(n: i64) -> i64:\n    if n > 0: second(n-1) else: 11\nfn second(n: i64) -> i64:\n    if n > 0: first(n-1) else: 42\n"
+    for (i, row) in [
+        (work ++ "print(f\"{sent 123}\")", "CompileError", "unexpected token"),
+        (work ++ "print(tkn)", "OwnershipError", "moved in cell"),
+        (native ++ work ++ "assert(add_pair(12) == 42)", "LinkError", "missing.a"),
+        (unbound ++ candidate ++ work ++ "assert(first(1) == 42)", "LinkError", "ORC lookup failed"),
+        (work ++ large, "ResourceLimit", "ResourceLimit(jit-bytes)"),
+        (work ++ large, "ResourceLimit", "ResourceLimit(jit-bytes)"),
+    ].enumerate():
+        let id = f"stage-{i}"
+        if not run_one(shell, id, row.0, row.1, row.2): return id
+        if not run_one(shell, id ++ "-live", read ++ "\n" ++ pair_test): return id ++ " replaced"
+        if not run_one(shell, id ++ "-slot", "pending_task", "CompileError", "pending_task"): return id ++ " leaked task"
+        if not run_one(shell, id ++ "-fn", "task_body()", "CompileError", "task_body"): return id ++ " leaked function"
+        if (read_file("append") ?? "") != "base" or file_exists("task-effect"): return id ++ " effect"
+        ping(hb)
+    if not run_one(shell, "commit", working ++ work ++ "assert(pending_task.await == 42)"): return "commit"
+    if not run_one(shell, "read", "assert(evaluate() == 42 and process.pid() == before_pid)\nassert(first(1) == 42 and second(1) == 11 and first(2) == 11 and second(2) == 42)"): return "retry state"
+    if read_file("append").unwrap() != "baseA" or read_file("task-effect").unwrap() != "ran": return "retry did not execute"
+    print("Verified zero effects on candidate rejection and both witnesses after retry")
+    ""
+
+fn transaction_requests():
+    let exe = kernel_executable()
+    let generated = run_to_files([exe, "emit-c-header", "exports.with"], "arithmetic.h", "exports.err", 15000)
+    assert(generated.code == 0 and not generated.timed_out, read_file("exports.err").unwrap())
+    assert(read_file("arithmetic.h").unwrap().contains("int64_t tested_sum(int64_t left, int64_t right);"))
+    let p = configure()
+    let child = spawn_os(move () => run_to_files([exe, "kernel", "-f", "channels.json", "--limit", "jit-bytes=1048576"], "limited.out", "limited.err", 60000).code)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let issue = probe(shell, hb)
+    send(control, "shutdown", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "shutdown").body, "status") == "ok")
+    assert(join(child) == 0, read_file("limited.err").unwrap())
+    assert(issue == "", issue)
+    print("Joined independent kernel")
+
+
+fn main:
+    expression_requests()
+    edit_recovery_requests()
+    whitespace_requests()
+    transaction_requests()

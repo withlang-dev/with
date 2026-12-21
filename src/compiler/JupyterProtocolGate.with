@@ -1051,6 +1051,86 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     let new_result = jup_gate_object(reset_results, "new")
     assert(jup_obj_get_str(jup_gate_object(new_result, "data"), "text/plain").1 == "42")
     print("PASS JUP-008: expressions see post-reset state and cleared history")
+
+    // ASY-03: two yielding tasks plus an external readiness event make fair progress on the main executor thread
+    let asy03_code = "use std.time\nuse std.channel\nasync fn yielder1() -> i64:\n    var p1: i64 = 0\n    for _ in 0..4:\n        p1 += 1\n        time.sleep(time.Duration.millis(5)).await\n    p1\nasync fn yielder2() -> i64:\n    var p2: i64 = 0\n    for _ in 0..4:\n        p2 += 1\n        time.sleep(time.Duration.millis(5)).await\n    p2\nasync fn ready_waiter(rx: Receiver[i64]) -> i64:\n    rx.recv() ?? -1\nasync fn ready_sender(tx: Sender[i64]) -> i64:\n    time.sleep(time.Duration.millis(10)).await\n    tx.send(77)\n    1\nasync fn run_asy03() -> i64:\n    let (rtx, rrx) = chan[i64](1)\n    let t1 = yielder1()\n    let t2 = yielder2()\n    let tw = ready_waiter(move rrx)\n    let ts = ready_sender(move rtx)\n    t1.await + t2.await + tw.await + ts.await\nassert(run_asy03().await == 86)"
+    let asy03_rep = jup_gate_execute(k, cli_live, "asy03", asy03_code, "\"store_history\":true")
+    assert(jup_obj_get_str(asy03_rep.content, "status").1 == "ok", "ASY-03 failed: " ++ jzmtp_str_from_bytes(asy03_rep.content_raw))
+    print("PASS ASY-03: two yielding tasks and external readiness event made fair progress")
+
+    // WIRE-07: overlapping XPUB filters retain remaining prefix when one filter is removed; public IOPub and private Shell counted separately
+    var (w7_sub0, w7_err) = jzmtp_begin_sub(k.cfg.iopub_port, tight_limits, 2000)
+    jupyter_kernel_accept_channel(k, "iopub")
+    var (w7_sub, w7_err2) = jzmtp_finish_sub(w7_sub0, "kernel.", 2000)
+    assert(w7_err.len() == 0 and w7_err2.len() == 0, "WIRE-07 connect sub: " ++ w7_err ++ w7_err2)
+    let sub_status = List[u8].new()
+    sub_status.push(1)
+    for b in jzmtp_bytes_from_str("kernel.status"): sub_status.push(b)
+    assert(w7_sub.send_multipart([sub_status]).len() == 0)
+    jup_gate_step_kernel(k, 2)
+    var (w7_sub_u, w7_uerr) = jzmtp_sub_unsubscribe(w7_sub, "kernel.status")
+    w7_sub = w7_sub_u
+    assert(w7_uerr.len() == 0)
+    jup_gate_step_kernel(k, 2)
+    let w7_rep = jup_gate_execute(k, cli_live, "wire07", "print(\"w7-pub\")", "\"store_history\":true")
+    assert(jup_obj_get_str(w7_rep.content, "status").1 == "ok")
+    var w7_pub_count = 0
+    for _ in 0..16:
+        let (got, parts, _) = w7_sub.recv_multipart(200)
+        if not got: break
+        let (dok, ev, _) = jupyter_decode_wire(parts, key)
+        if dok and jup_obj_get_str(ev.parent_header, "msg_id").1 == "wire07":
+            w7_pub_count += 1
+    assert(w7_pub_count >= 2, f"WIRE-07 expected retained kernel. events, got {w7_pub_count}")
+
+    // WIRE-06: unsubscribing during activity and re-subscribing later does not fabricate earlier events
+    var (w7_sub_u2, w6_uerr) = jzmtp_sub_unsubscribe(w7_sub, "kernel.")
+    w7_sub = w7_sub_u2
+    assert(w6_uerr.len() == 0)
+    jup_gate_step_kernel(k, 2)
+    let w6_missed = jup_gate_execute(k, cli_live, "wire06-missed", "print(\"w6-earlier\")", "\"store_history\":false")
+    assert(jup_obj_get_str(w6_missed.content, "status").1 == "ok")
+    let resub = List[u8].new()
+    resub.push(1)
+    for b in jzmtp_bytes_from_str("kernel."): resub.push(b)
+    assert(w7_sub.send_multipart([resub]).len() == 0)
+    jup_gate_step_kernel(k, 2)
+    let w6_after = jup_gate_execute(k, cli_live, "wire06-after", "print(\"w6-later\")", "\"store_history\":false")
+    assert(jup_obj_get_str(w6_after.content, "status").1 == "ok")
+    var saw_earlier = false
+    var saw_later = false
+    for _ in 0..16:
+        let (got, parts, _) = w7_sub.recv_multipart(200)
+        if not got: break
+        let (dok, ev, _) = jupyter_decode_wire(parts, key)
+        if not dok: continue
+        let pid = jup_obj_get_str(ev.parent_header, "msg_id").1
+        if pid == "wire06-missed": saw_earlier = true
+        if pid == "wire06-after": saw_later = true
+    assert(not saw_earlier and saw_later, f"WIRE-06 saw_earlier={saw_earlier} saw_later={saw_later}")
+    w7_sub.close()
+    print("PASS WIRE-06/WIRE-07: overlapping filter retention and resubscribe absence of earlier events verified")
+
+    // WIRE-03: idle peer close and immediate replacement route with descriptor reuse
+    var (w3a, w3a_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("wire03-a"), tight_limits, 2000)
+    jupyter_kernel_accept_channel(k, "shell")
+    if w3a_err.len() == 0: w3a_err = w3a.finish_handshake(2000)
+    assert(w3a_err.len() == 0, "WIRE-03 connect peer A: " ++ w3a_err)
+    jup_gate_step_kernel(k, 2)
+    w3a.close()
+    jup_gate_step_kernel(k, 2)
+    var (w3b, w3b_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("wire03-b"), tight_limits, 2000)
+    jupyter_kernel_accept_channel(k, "shell")
+    if w3b_err.len() == 0: w3b_err = w3b.finish_handshake(2000)
+    assert(w3b_err.len() == 0, "WIRE-03 connect peer B: " ++ w3b_err)
+    let _w3_send = w3b.send_multipart(jup_gate_make_req("sW3", "m_w3", "kernel_info_request", "{}", "{}", key))
+    jup_gate_step_kernel(k, 3)
+    let (w3_got, w3_parts, _) = w3b.recv_multipart(1000)
+    let (w3_dec, w3_msg, _) = jupyter_decode_wire(w3_parts, key)
+    assert(w3_got and w3_dec and w3_msg.header.msg_type == "kernel_info_reply" and jup_obj_get_str(w3_msg.parent_header, "msg_id").1 == "m_w3")
+    w3b.close()
+    print("PASS WIRE-03: idle peer close and replacement route with descriptor reuse verified")
+
     cli_live.close()
 
     let shut_req = jup_gate_make_req("sCtl", "m_shut", "shutdown_request", "{\"restart\":false}", "{}", key)

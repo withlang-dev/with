@@ -6,6 +6,104 @@ use std.net
 use std.os
 use std.time
 use std.json
+use contracts.zeromq
+use channels
+
+fn compare_edits(kernel_id: &str) -> bool:
+    let path = env("JUPYTER_RUNTIME_DIR") ++ "/kernel-" ++ kernel_id ++ ".json"
+    if not file_exists(path):
+        eprint("This Lab test did not publish a connection file")
+        return false
+    let config = JsonDocument.parse(read_file(path).unwrap()).unwrap()
+    let c = config.root()
+    if c.field("ip").unwrap().as_str().unwrap() != "127.0.0.1": return false
+    let port = c.field("shell_port").unwrap().as_i64().unwrap()
+    let key = c.field("key").unwrap().as_str().unwrap()
+    if port < 1 or port > 65535 or key.len() == 0: return false
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: return false
+    let shell = channels.connect(ctx, channels.dealer, port as i32, "browser-history-check")
+    let id = "editor-bytes"
+    channels.send_signed(shell, key, id, "history_request", "{\"hist_access_type\":\"tail\",\"n\":8,\"raw\":true}")
+    let reply = channels.receive_signed(shell, key)
+    if reply.parent != id or reply.kind != "history_reply": return false
+    let result = JsonDocument.parse(reply.body).unwrap()
+    let rows = result.root().field("history").unwrap()
+    if rows.len().unwrap() != 7: return false
+    let want = ["use std.process\nvar score: i64 = 17\nprint(process.pid())", "score += 25\nprint(process.pid())\nprint(score)", "score += 100\nprint(f\"{score × 2}\")", "score += 100\nprint(“hello”)", "print(process.pid())\nprint(f\"東京 {score * 2}\")", "score += 100\nprint(“東京”)", "print(process.pid())\nprint(\"東京\")\nscore"]
+    for (i, expected) in want.enumerate():
+        let row = rows.at(i).unwrap()
+        let actual = row.at(2).unwrap().as_str().unwrap()
+        if row.at(1).unwrap().as_i64().unwrap() != i+1 or actual != expected:
+            eprint("Wrong submission " ++ json_quote(actual))
+            return false
+        print(f"History [{i+1}] exact match " ++ json_quote(actual))
+    true
+
+fn verify_prefix(prefix: &str):
+    let exe = channels.kernel_executable()
+    let kernels = prefix ++ "/share/jupyter/kernels/"
+    let other = kernels ++ "other/kernel.json"
+    let ours = kernels ++ "with/kernel.json"
+    let image = kernels ++ "with/logo-svg.svg"
+    let sentinel = "{\"display_name\":\"Keep me\"}\n"
+    mkdir_p(kernels ++ "other").unwrap()
+    write_file(other, sentinel).unwrap()
+    var spec = ""
+    var logo = ""
+    for step in 0..4:
+        let launch = [exe ++ "", "kernel", "install", "--prefix", prefix ++ ""]
+        if step == 3: launch.push("--check")
+        let result = run_to_files(launch, f"install-{step}.out", f"install-{step}.err", 20000)
+        assert(result.code == 0 and not result.timed_out)
+        if step == 0:
+            spec = read_file(ours).unwrap()
+            logo = read_file(image).unwrap()
+            let doc = JsonDocument.parse(spec).unwrap()
+            let argv = doc.root().field("argv").unwrap()
+            assert(argv.len().unwrap() == 4 and exe.starts_with("/"))
+            for (i, v) in [exe ++ "", "kernel", "-f", "{connection_file}"].enumerate():
+                assert(argv.at(i).unwrap().as_str().unwrap() == v)
+            assert(logo.starts_with("<svg ") and logo.ends_with("</svg>\n") and logo.contains(">W</text>"))
+        assert(read_file(other).unwrap() == sentinel and read_file(ours).unwrap() == spec and read_file(image).unwrap() == logo)
+        print(f"install/check {step} verified exact argv, {logo.len()} SVG bytes and independent sibling")
+    for (i, extra) in [["--sys-prefix"], ["--prefix", prefix ++ "/bad"]].enumerate():
+        let cmd = [exe ++ "", "kernel", "install", "--prefix", prefix ++ ""]
+        for a in &extra: cmd.push(a ++ "")
+        let result = run_to_files(cmd, f"conflict-{i}.out", f"conflict-{i}.err", 20000)
+        let err = read_file(f"conflict-{i}.err").unwrap()
+        assert(result.code == 2 and not result.timed_out and err.contains(if i == 0: "mutually exclusive" else: "repeated --prefix"))
+        assert(read_file(other).unwrap() == sentinel and read_file(ours).unwrap() == spec and read_file(image).unwrap() == logo)
+        assert(not file_exists(prefix ++ "/bad"))
+        print(f"prefix conflict {i} rejected without changing either kernel")
+    print("Verified Unicode prefix, argv, SVG, reinstalls, conflicts and sibling")
+
+fn verify_conflicting_roots():
+    // LAB-02: conflicting discovery roots with a stale first entry
+    let exe = channels.kernel_executable()
+    let stale_root = current_dir() ++ "/stale-root"
+    let fresh_root = current_dir() ++ "/fresh-root"
+    let stale_dir = stale_root ++ "/share/jupyter/kernels/with"
+    let stale_json = stale_dir ++ "/kernel.json"
+    mkdir_p(stale_dir).unwrap()
+    let stale_content = "{\"argv\":[\"/nonexistent/stale-with-binary\",\"kernel\",\"-f\",\"{connection_file}\"],\"display_name\":\"With (Stale)\",\"language\":\"with\",\"interrupt_mode\":\"message\"}\n"
+    write_file(stale_json, stale_content).unwrap()
+    let inst = run_to_files([exe ++ "", "kernel", "install", "--prefix", fresh_root ++ ""], "lab02-inst.out", "lab02-inst.err", 20000)
+    assert(inst.code == 0 and not inst.timed_out)
+    let fresh_json = fresh_root ++ "/share/jupyter/kernels/with/kernel.json"
+    let fresh_content = read_file(fresh_json).unwrap()
+    // 1. --check on stale root fails honestly
+    let chk_stale = run_to_files([exe ++ "", "kernel", "install", "--check", "--prefix", stale_root ++ ""], "lab02-stale.out", "lab02-stale.err", 20000)
+    assert(chk_stale.code != 0 and not chk_stale.timed_out)
+    // 2. --check on fresh root succeeds
+    let chk_fresh = run_to_files([exe ++ "", "kernel", "install", "--check", "--prefix", fresh_root ++ ""], "lab02-fresh.out", "lab02-fresh.err", 20000)
+    assert(chk_fresh.code == 0 and not chk_fresh.timed_out and (read_file("lab02-fresh.out") ?? "").contains("valid With kernelspec"))
+    // 3. status with conflicting JUPYTER_PATH (stale first, fresh second) preserves both files and reports stale entry
+    assert(set_env("JUPYTER_PATH", stale_root ++ "/share/jupyter:" ++ fresh_root ++ "/share/jupyter") == 0)
+    let status = run_to_files([exe ++ "", "kernel", "status"], "lab02-status.out", "lab02-status.err", 25000)
+    let st_out = (read_file("lab02-status.out") ?? "") ++ (read_file("lab02-status.err") ?? "")
+    assert(not status.timed_out and st_out.contains("stale-root"), st_out)
+    assert(read_file(stale_json).unwrap() == stale_content and read_file(fresh_json).unwrap() == fresh_content)
+    print("Verified LAB-02 conflicting discovery roots with stale first entry")
 
 fn request(url: &str, verb: &str, data: &str) -> str:
     let cmd = ["curl", "--silent", "--show-error", "--noproxy", "*", "--max-time", "15", "-X", verb, "-H", "Content-Type: application/json", url]
@@ -58,6 +156,37 @@ fn run_cell(session: &str, idx: i32, execution: i32) -> str:
         if output.len() > 0 and visible_text(session, sel ++ " .jp-InputPrompt").contains(f"[{execution}]"): return output
         sleep_secs(1)
     ""
+
+// Use actual editor events. In particular a pre-populated notebook can
+// execute even when the active editor is submitting stale text.
+fn replace_input(session: &str, source: &str, complete: bool) -> bool:
+    let selector = ".jp-Notebook .jp-CodeCell:nth-of-type(4) .cm-content"
+    let input = element(session, selector)
+    if input.len() == 0 or not request(input ++ "/click", "POST", "{}").contains("\"value\":null"): return false
+    let selected = request(input ++ "/value", "POST", "{\"text\":\"\\ue009a\\ue000\"}")
+    if not selected.contains("\"value\":null"):
+        eprint(selected)
+        return false
+    let paste = "{\"cmd\":\"Input.insertText\",\"params\":{\"text\":" ++ json_quote(source) ++ "}}"
+    let inserted = request(session ++ "/goog/cdp/execute", "POST", paste)
+    if not inserted.contains("\"value\":{}"):
+        eprint(inserted)
+        return false
+    if complete:
+        let tab = "{\"actions\":[{\"type\":\"key\",\"id\":\"keyboard\",\"actions\":[{\"type\":\"keyDown\",\"value\":\"\\ue004\"},{\"type\":\"keyUp\",\"value\":\"\\ue004\"}]}]}"
+        if not request(session ++ "/actions", "POST", tab).contains("\"value\":null"): return false
+    let expected = if complete: source ++ "e" else: source
+    for _ in 0..10:
+        if visible_text(session, selector) == expected: return true
+        let popup = ".jp-Completer .jp-Completer-item.jp-mod-active"
+        if complete and visible_text(session, popup) == "score":
+            let item = element(session, popup)
+            if item.len() == 0 or not request(item ++ "/click", "POST", "{}").contains("\"value\":null"): return false
+        sleep_secs(1)
+    eprint("Completer [" ++ visible_text(session, ".jp-Completer") ++ "]")
+    write_file("lab-dom.txt", request(session ++ "/source", "GET", "")).unwrap()
+    eprint("Expected editor text [" ++ expected ++ "], got [" ++ visible_text(session, selector) ++ "]")
+    false
 
 fn lab_restart(session: &str, first: &str, second: &str) -> bool:
     let restart = element(session, ".jp-NotebookPanel [data-command='notebook:restart-kernel']")
@@ -121,8 +250,106 @@ fn run_lab(server: &str, driver: &str, auth: &str) -> bool:
     if (kernel_pid ?? 0) <= 0 or second != first ++ "\n42":
         write_file("lab-dom.txt", request(session ++ "/source", "GET", "")).unwrap()
         return false
+    let partial = run_cell(session, 3, 3)
+    let pasted = run_cell(session, 4, 4)
+    let corrected = run_cell(session, 5, 5)
+    if not partial.contains("CompileError") or not partial.contains("line 2") or
+        not pasted.contains("CompileError") or not pasted.contains("line 2") or corrected != first ++ "\n東京 84":
+        eprint(f"Expected two rejected edits and a correction in PID {first}. Saw [{partial}] [{pasted}] [{corrected}]")
+        return false
+    print("Lab rejected both malformed edits and ran the correction in the original kernel")
+    if not replace_input(session, "score += 100\nprint(“東京”)", false): return false
+    let error = run_cell(session, 4, 6)
+    if not error.contains("CompileError") or not error.contains("line 2, column 7") or not error.contains("“"):
+        eprint("Unexpected pasted diagnostic " ++ error)
+        return false
+    if not replace_input(session, "print(process.pid())\nprint(\"東京\")\nscor", true): return false
+    let fix = run_cell(session, 4, 7)
+    // The last expression has its own result prompt after the stream.
+    if fix != first ++ "\n東京\n[7]:\n42":
+        eprint("Unexpected edited result " ++ fix)
+        return false
+    print("Lab replaced the active cell, diagnosed a pasted smart quote and completed score with Tab")
     let after = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
     if after.root().len().unwrap() != 1 or after.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() != id: return false
+    if not compare_edits(id): return false
+    print("Verified seven signed history rows against the Lab editor")
+
+    // LAB-07: second browser view on the same kernel, reconnect, and execute out of page order
+    let created2 = request(driver ++ "/session", "POST", caps)
+    if not created2.contains("\"sessionId\""): return false
+    let sid2 = JsonDocument.parse(created2).unwrap().root().field("value").unwrap().field("sessionId").unwrap().as_str().unwrap().to_owned()
+    let session2 = driver ++ "/session/" ++ sid2
+    let nav2 = request(session2 ++ "/url", "POST", "{\"url\":" ++ json_quote(page) ++ "}")
+    if not nav2.contains("\"value\":null"):
+        request(session2, "DELETE", "")
+        return false
+    sleep_secs(2)
+    let shared_info = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
+    if shared_info.root().len().unwrap() != 1 or shared_info.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() != id:
+        request(session2, "DELETE", "")
+        return false
+    // Disconnect and reconnect second browser view
+    request(session2, "DELETE", "")
+    let created3 = request(driver ++ "/session", "POST", caps)
+    if not created3.contains("\"sessionId\""): return false
+    let sid3 = JsonDocument.parse(created3).unwrap().root().field("value").unwrap().field("sessionId").unwrap().as_str().unwrap().to_owned()
+    let session3 = driver ++ "/session/" ++ sid3
+    defer: request(session3, "DELETE", "")
+    if not request(session3 ++ "/url", "POST", "{\"url\":" ++ json_quote(page) ++ "}").contains("\"value\":null"): return false
+    if not ready(sessions, "state.ipynb"): return false
+    sleep_secs(2)
+    // Execute cell 5 out of page order from reconnected view on the same kernel
+    let ooo = run_cell(session3, 5, 8)
+    if ooo != first ++ "\n東京 84":
+        eprint("LAB-07 out-of-order execution saw [" ++ ooo ++ "]")
+        return false
+    print("Verified LAB-07 two browser views, reconnect and out-of-order execution on one kernel")
+
+    // LAB-10: save and reopen mixed-output notebook while verifying silent mutation counter is unchanged
+    let save_btn = element(session, ".jp-NotebookPanel [data-command='docmanager:save']")
+    if save_btn.len() == 0 or not request(save_btn ++ "/click", "POST", "{}").contains("\"value\":null"): return false
+    var saved_ok = false
+    for _ in 0..15:
+        let disk = read_file("state.ipynb") ?? ""
+        if disk.contains("東京 84") and disk.contains("CompileError"):
+            saved_ok = true
+            break
+        sleep_secs(1)
+    if not saved_ok:
+        eprint("LAB-10 state.ipynb did not persist mixed outputs")
+        return false
+    let created4 = request(driver ++ "/session", "POST", caps)
+    if not created4.contains("\"sessionId\""): return false
+    let sid4 = JsonDocument.parse(created4).unwrap().root().field("value").unwrap().field("sessionId").unwrap().as_str().unwrap().to_owned()
+    let session4 = driver ++ "/session/" ++ sid4
+    defer: request(session4, "DELETE", "")
+    if not request(session4 ++ "/url", "POST", "{\"url\":" ++ json_quote(page) ++ "}").contains("\"value\":null"): return false
+    var reopened = false
+    for _ in 0..15:
+        let out3 = visible_text(session4, ".jp-Notebook .jp-CodeCell:nth-of-type(3) .jp-OutputArea")
+        let out5 = visible_text(session4, ".jp-Notebook .jp-CodeCell:nth-of-type(5) .jp-OutputArea")
+        if out3.contains("CompileError") and out5.contains("東京 84"):
+            reopened = true
+            break
+        sleep_secs(1)
+    if not reopened:
+        eprint("LAB-10 reopened notebook did not display saved mixed outputs")
+        return false
+    // Silent check on the live kernel confirms score was not silently mutated on save/reopen
+    let kpath = env("JUPYTER_RUNTIME_DIR") ++ "/kernel-" ++ id ++ ".json"
+    let kdoc = JsonDocument.parse(read_file(kpath).unwrap()).unwrap()
+    let kcfg = kdoc.root()
+    let Some(zctx) = ZmqHandle.zmq_ctx_new() else: return false
+    let zshell = channels.connect(zctx, channels.dealer, kcfg.field("shell_port").unwrap().as_i64().unwrap() as i32, "lab10-check")
+    let zkey = kcfg.field("key").unwrap().as_str().unwrap()
+    channels.send_signed(zshell, zkey, "lab10-silent", "execute_request", "{\"code\":\"assert(score == 42)\",\"silent\":true,\"store_history\":false}")
+    let zrep = channels.receive_signed(zshell, zkey)
+    if zrep.parent != "lab10-silent" or channels.field(zrep.body, "status") != "ok":
+        eprint("LAB-10 silent state check failed: " ++ zrep.body)
+        return false
+    print("Verified LAB-10 save and reopen mixed-output notebook without silent mutation")
+
     lab_restart(session, first, second)
 
 fn server_token(dir: &str) -> str:
@@ -144,11 +371,21 @@ fn main:
     let driver = f"http://127.0.0.1:{port}"
     let runtime = current_dir() ++ f"/run-{pid()}"
     assert(set_env("JUPYTER_RUNTIME_DIR", runtime) == 0)
-    assert(set_env("JUPYTER_PATH", current_dir() ++ "/jp/share/jupyter") == 0)
+    let prefix = current_dir() ++ "/Lab 東京 017"
+    verify_prefix(prefix)
+    verify_conflicting_roots()
+    assert(set_env("JUPYTER_PATH", prefix ++ "/share/jupyter") == 0)
     let snap = "/snap/bin/chromium.chromedriver"
-    let exe = if env("CHROMEDRIVER").len() > 0: env("CHROMEDRIVER") else if file_exists(snap): snap else: "chromedriver"
+    let custom = env("CHROMEDRIVER")
+    let exe = if custom.len() > 0: custom else if file_exists(snap): snap else: "chromedriver"
+    // Raise only ChromeDriver's soft RLIMIT_AS when launched directly under
+    // `with build`'s 64 GiB cap so Chromium's Oilpan heap reservation succeeds
+    // while the build, Lab server and With kernel keep their original limits.
+    let driver_cmd = if custom.len() == 0 and file_exists("/usr/bin/prlimit"):
+        ["/usr/bin/prlimit", "--as=unlimited:", exe, f"--port={port}"]
+    else: [exe, f"--port={port}"]
     let a = spawn_os(move () => run_to_files(["uv", "run", "--with", "jupyterlab", "--with", "jupyter_client", "jupyter-lab", "--no-browser", "--ip=127.0.0.1", f"--port={lab}", "--ServerApp.port_retries=0"], "lab.out", "lab.err", 150000).code)
-    let b = spawn_os(move () => run_to_files([exe, f"--port={port}"], "driver.out", "driver.err", 150000).code)
+    let b = spawn_os(move () => run_to_files(driver_cmd, "driver.out", "driver.err", 150000).code)
     let token = server_token(runtime)
     let auth = "?token=" ++ token
     let ok = token.len() > 0 and run_lab(server, driver, auth)

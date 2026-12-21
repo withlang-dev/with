@@ -87,10 +87,22 @@ type JupRecordedEvent {
     call_depth: i32,
     is_bp_hit: bool,
     effect_summary: str,
+    output_summary: str,
+    native_call: str,
+    native_phase: str,
+    native_result: str,
+    is_baseline: bool,
+    baseline_event_id: i64,
+    capture_ns: i64,
     slots: List[JupSlotSnap],
 }
 
 type JupyterDebugger {
+    recording_id: str,
+    stop_generation: i64,
+    baseline_interval: i32,
+    last_baseline_event_id: i64,
+    native_handle_gens: HashMap[i64, i64],
     branch_result: str,
     mirror_dir: str,
     is_started: bool,
@@ -151,6 +163,11 @@ fn jup_dbg_write_source(dir: &str, file: &str, source: &str) -> str:
 fn jupyter_dbg_new(session_id: i64, max_events: i64) -> JupyterDebugger:
     let mdir = jup_dbg_directory(session_id)
     JupyterDebugger {
+        recording_id: f"rec-{session_id}-{with_clock_nanos()}",
+        stop_generation: 0,
+        baseline_interval: 1024,
+        last_baseline_event_id: 0,
+        native_handle_gens: [:],
         branch_result: "",
         mirror_dir: mdir,
         is_started: false,
@@ -335,9 +352,15 @@ fn jup_dbg_line_is_executable(sites: &JupStatementMap, line_1based: i32) -> (boo
 
 fn jupyter_dbg_has_breakpoint(dbg: &JupyterDebugger, source_path: &str, line: i32) -> bool:
     if source_path.len() == 0: return false
+    var dump_alias = ""
+    for src in &dbg.sources:
+        if src.mirror_path == source_path and src.source_hash.len() > 0:
+            dump_alias = dbg.mirror_dir ++ "/dump_" ++ src.source_hash ++ ".with"
+            break
     for bp in &dbg.breakpoints:
-        if bp.verified and bp.line == line and bp.source_path == source_path:
-            return true
+        if bp.verified and bp.line == line:
+            if bp.source_path == source_path or (dump_alias.len() > 0 and bp.source_path == dump_alias):
+                return true
     false
 
 type JupRequestedBreakpoint { line: i64 }
@@ -383,13 +406,41 @@ fn jup_dbg_stopped(reason: &str, line: i32, event: i64, mode: &str) -> str:
 
 fn jup_dbg_history_step(mut dbg: JupyterDebugger, command: &str, seq: i64) -> (str, str):
     let back = command == "stepBack"
-    let (ok, event, error) = if back: jupyter_dbg_step_back(dbg) else: jupyter_dbg_reverse_continue(dbg)
+    let rnext = command == "reverseNext"
+    let (ok, event, error) = if back: jupyter_dbg_step_back(dbg) else if rnext: jupyter_dbg_reverse_next(dbg) else: jupyter_dbg_reverse_continue(dbg)
     let prefix = f"{{\"type\":\"response\",\"request_seq\":{seq},\"command\":" ++ jup_json_quote(command)
     if not ok:
         return (prefix ++ ",\"success\":false,\"message\":" ++ jup_json_quote(error) ++ "}", "")
     let index = jup_dbg_find_event_idx(dbg, event)
     let reply = prefix ++ f",\"success\":true,\"body\":{{\"eventId\":{event},\"mode\":\"History\"" ++ "}}"
-    (reply, jup_dbg_stopped(if back: "step" else: "breakpoint", dbg.events[index].line, event, "History"))
+    (reply, jup_dbg_stopped(if back or rnext: "step" else: "breakpoint", dbg.events[index].line, event, "History"))
+
+fn jup_dbg_source_response(dbg: &JupyterDebugger, req_seq: i64, args: &JupJsonObj) -> str:
+    var src_path = ""
+    let (has_src, src_raw) = jup_obj_get_raw_obj(args, "source")
+    if has_src:
+        let sobj = jup_parse_json_obj(src_raw)
+        let (_okp, sp) = jup_obj_get_str(sobj, "path")
+        src_path = sp
+    let prefix = f"{{\"type\":\"response\",\"request_seq\":{req_seq},\"command\":\"source\","
+    if src_path.len() == 0:
+        return prefix ++ "\"success\":false,\"message\":\"missing source path\"}"
+    for s in &dbg.sources:
+        if s.mirror_path == src_path or s.virtual_path == src_path:
+            return prefix ++ "\"success\":true,\"body\":{\"content\":" ++ jup_json_quote(s.source_text) ++ ",\"mimeType\":\"text/x-with\"}}"
+    if dbg.dumped_paths.contains(src_path) and runtime_file_exists(src_path) != 0:
+        return prefix ++ "\"success\":true,\"body\":{\"content\":" ++ jup_json_quote(runtime_read_file(src_path)) ++ ",\"mimeType\":\"text/x-with\"}}"
+    prefix ++ "\"success\":false,\"message\":\"unknown debugger source path\"}"
+
+fn jup_dbg_return_to_live_response(mut dbg: JupyterDebugger, req_seq: i64, parked: bool) -> (str, str):
+    let id = dbg.live_event_id
+    dbg.selected_event_id = id
+    dbg.mode = "Live"
+    dbg.is_paused = parked
+    let reply = f"{{\"type\":\"response\",\"request_seq\":{req_seq},\"success\":true,\"command\":\"returnToLive\",\"body\":{{\"eventId\":{id},\"mode\":\"Live\"}}}}"
+    let line = if id > 0 and jup_dbg_find_event_idx(dbg, id) >= 0: dbg.events[jup_dbg_find_event_idx(dbg, id)].line else: 1
+    let ev = if parked: jup_dbg_stopped("returnToLive", line, id, "Live") else: ""
+    (reply, ev)
 
 fn jupyter_dbg_frame_path(dbg: &JupyterDebugger, depth: i32, fallback: &str) -> str:
     if depth > 0 and depth <= g_sess_dbg_sites.len():
@@ -536,16 +587,17 @@ fn jup_dbg_clone_snaps(snaps: &List[JupSlotSnap]) -> List[JupSlotSnap]:
         })
     out
 
-fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_id: i64, code_version: i64, source_path: &str, line: i32, stmt_text: &str, call_depth: i32, effect_summary: &str, slots: List[JupSlotSnap], completed: bool = false) -> i64:
+fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_id: i64, code_version: i64, source_path: &str, line: i32, stmt_text: &str, call_depth: i32, effect_summary: &str, slots: List[JupSlotSnap], completed: bool = false, output_summary: &str = "", native_call: &str = "", native_phase: &str = "", native_result: &str = "") -> i64:
+    let cap_start = with_clock_nanos()
     let eid = dbg.next_event_id
     dbg.next_event_id = dbg.next_event_id + 1
     let parent = dbg.live_event_id
     let bp_hit = jupyter_dbg_has_breakpoint(dbg, source_path, line)
-    let now = with_clock_nanos() / 1000000
+    let now = cap_start / 1000000
     // Before publication a statement has its dump path. Reserve enough
     // room for the final cell name (two i64s and a SHA-256 digest).
     let path_bytes = if source_path.len() > dbg.mirror_dir.len() + 128: source_path.len() else: dbg.mirror_dir.len() + 128
-    var charge = sizeof[JupRecordedEvent]() as i64 + path_bytes + stmt_text.len() + effect_summary.len()
+    var charge = sizeof[JupRecordedEvent]() as i64 + path_bytes + stmt_text.len() + effect_summary.len() + output_summary.len() + native_call.len() + native_result.len()
     for sn in &slots:
         charge += sizeof[JupSlotSnap]() as i64 + sn.name.len() + sn.type_str.len() + sn.str_val.len()
         for value in &sn.values:
@@ -563,6 +615,9 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
         for d in 0..call_depth:
             frames.push(g_sess_dbg_sites[d])
             charge += sizeof[SessionFrameSite]() as i64
+    let interval = if dbg.baseline_interval > 0: dbg.baseline_interval as i64 else: 1024i64
+    let is_baseline = dbg.last_baseline_event_id == 0 or completed or (eid - dbg.last_baseline_event_id) >= interval
+    let baseline_id = if is_baseline: eid else: dbg.last_baseline_event_id
     let ev = JupRecordedEvent {
         task: session_current_task(), worker: with_fiber_current_worker_index(),
         operands,
@@ -584,6 +639,13 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
         call_depth,
         is_bp_hit: bp_hit,
         effect_summary: with_str_clone_ref(effect_summary),
+        output_summary: with_str_clone_ref(output_summary),
+        native_call: with_str_clone_ref(native_call),
+        native_phase: with_str_clone_ref(native_phase),
+        native_result: with_str_clone_ref(native_result),
+        is_baseline,
+        baseline_event_id: baseline_id,
+        capture_ns: with_clock_nanos() - cap_start,
         slots,
     }
     // Each event currently contains a complete inert snapshot. An event
@@ -598,8 +660,9 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     else if index >= 0 and now - dbg.events[index].recorded_ms >= dbg.max_recording_ms: limit = "recording-ms"
     if limit.len() > 0:
         dbg.recording_boundary = f"ResourceLimit({limit}): recording paused before #{eid}, retained {dbg.events.len()} events, {dbg.recording_bytes} bytes"
-        dbg.live_event_id = 0
-        if selected == 0: dbg.selected_event_id = 0
+        if selected == 0 and dbg.events.len() == 0:
+            dbg.live_event_id = 0
+            dbg.selected_event_id = 0
         return 0
     dbg.recording_boundary = ""
     while dbg.events.len() > 0:
@@ -615,6 +678,7 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
             jup_dbg_expire_front(dbg)
     jup_dbg_source_ref(dbg, submission_id, 1)
     for site in &ev.frames: jup_dbg_source_ref(dbg, -site.unit, 1)
+    if is_baseline: dbg.last_baseline_event_id = eid
     dbg.events.push_back(ev)
     dbg.recording_bytes += charge
     dbg.live_event_id = eid
@@ -624,6 +688,24 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     if unit_id == 0 and call_depth == 0 and dbg.sources.len() > dbg.events.len():
         jup_dbg_prune_sources(dbg)
     eid
+
+fn jupyter_dbg_record_native_boundary(mut dbg: JupyterDebugger, submission_id: i64, unit_id: i64, code_version: i64, source_path: &str, line: i32, call_name: &str, phase: &str, result_summary: &str, slots: List[JupSlotSnap]) -> i64:
+    let stmt = f"native {phase}: {call_name}"
+    let eff = if result_summary.len() > 0: f"native:{call_name}={result_summary}" else: f"native:{call_name}({phase})"
+    jupyter_dbg_record_event(dbg, submission_id, unit_id, code_version, source_path, line, stmt, g_sess_dbg_depth, eff, slots, false, "", call_name, phase, result_summary)
+
+fn jupyter_dbg_register_native_handle(mut dbg: JupyterDebugger, handle_id: i64) -> i64:
+    let next = (dbg.native_handle_gens.get(handle_id) ?? 0) + 1
+    dbg.native_handle_gens.insert(handle_id, next)
+    next
+
+fn jupyter_dbg_check_native_handle(dbg: &JupyterDebugger, handle_id: i64, recorded_gen: i64) -> str:
+    let current = dbg.native_handle_gens.get(handle_id) ?? 0
+    if current == 0:
+        return f"StaleHandle: external handle {handle_id} (generation {recorded_gen}) was closed and is no longer live"
+    if current != recorded_gen:
+        return f"StaleHandle: external handle {handle_id} was reused (recorded generation {recorded_gen}, current {current}); re-acquire or resume before acquisition"
+    ""
 
 fn jup_dbg_expire_front(mut dbg: JupyterDebugger):
     let old = dbg.events.pop_front().unwrap()
@@ -672,16 +754,43 @@ fn jupyter_dbg_step_back(mut dbg: JupyterDebugger) -> (bool, i64, str):
     let cur_idx = jup_dbg_find_event_idx(dbg, dbg.selected_event_id)
     if cur_idx < 0:
         return (false, 0, f"ExpiredCheckpoint: event #{dbg.selected_event_id} was evicted")
-    let parent_id = dbg.events[cur_idx].parent_event_id
-    if parent_id <= 0:
-        return (false, 0, "BoundaryError: already at earliest recorded event")
-    let pidx = jup_dbg_find_event_idx(dbg, parent_id)
-    if pidx < 0:
-        return (false, 0, f"ExpiredCheckpoint: event #{parent_id} is no longer retained")
-    dbg.selected_event_id = parent_id
-    dbg.mode = "History"
-    dbg.is_paused = true
-    (true, parent_id, "")
+    let cur_task = dbg.events[cur_idx].task
+    let earliest = dbg.events[0].event_id
+    var scan_id = dbg.events[cur_idx].parent_event_id
+    while scan_id > 0:
+        let pidx = jup_dbg_find_event_idx(dbg, scan_id)
+        if pidx < 0:
+            return (false, 0, f"ExpiredCheckpoint: event #{scan_id} is no longer retained (oldest available #{earliest})")
+        if cur_task <= 0 or dbg.events[pidx].task <= 0 or dbg.events[pidx].task == cur_task:
+            dbg.selected_event_id = scan_id
+            dbg.mode = "History"
+            dbg.is_paused = true
+            return (true, scan_id, "")
+        scan_id = dbg.events[pidx].parent_event_id
+    (false, 0, f"BoundaryError: already at earliest recorded event (#{earliest})")
+
+fn jupyter_dbg_reverse_next(mut dbg: JupyterDebugger) -> (bool, i64, str):
+    if dbg.events.len() == 0 or dbg.selected_event_id == 0:
+        return (false, 0, "BoundaryError: no recorded events available for reverseNext")
+    let cur_idx = jup_dbg_find_event_idx(dbg, dbg.selected_event_id)
+    if cur_idx < 0:
+        return (false, 0, f"ExpiredCheckpoint: event #{dbg.selected_event_id} was evicted")
+    let cur_depth = dbg.events[cur_idx].call_depth
+    let cur_task = dbg.events[cur_idx].task
+    let earliest = dbg.events[0].event_id
+    var scan_id = dbg.events[cur_idx].parent_event_id
+    while scan_id > 0:
+        let pidx = jup_dbg_find_event_idx(dbg, scan_id)
+        if pidx < 0:
+            return (false, 0, f"ExpiredCheckpoint: event #{scan_id} is no longer retained (oldest available #{earliest})")
+        let same_fiber = cur_task <= 0 or dbg.events[pidx].task <= 0 or dbg.events[pidx].task == cur_task
+        if same_fiber and dbg.events[pidx].call_depth <= cur_depth:
+            dbg.selected_event_id = scan_id
+            dbg.mode = "History"
+            dbg.is_paused = true
+            return (true, scan_id, "")
+        scan_id = dbg.events[pidx].parent_event_id
+    (false, 0, f"BoundaryError: already at earliest recorded event (#{earliest})")
 
 fn jupyter_dbg_select_event(mut dbg: JupyterDebugger, target_eid: i64) -> (bool, str):
     if target_eid <= 0:
@@ -916,6 +1025,8 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
         return (false, 0, f"ExpiredCheckpoint: event #{dbg.selected_event_id} is no longer retained")
     let task_issue = jup_dbg_task_issue(dbg.events[idx])
     if task_issue.len() > 0: return (false, 0, task_issue)
+    if dbg.events[idx].native_call.len() > 0 and dbg.events[idx].native_phase == "enter":
+        return (false, 0, f"BoundaryError: native call '{dbg.events[idx].native_call}' cannot restore missing foreign frame state; inspect both sides or resume at a With statement")
     let snap_slots = jup_dbg_clone_snaps(dbg.events[idx].slots)
     let complete = dbg.events[idx].completed
     let resume_stmt = with_str_clone_ref(dbg.events[idx].stmt_text)
@@ -979,9 +1090,18 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
                 return (false, 0, f"BoundaryError: no retained continuation for unit {site.unit}, dispatch {dispatch}, line {line}, caller {resume_unit}")
             stack.frames.push(frame)
     else if not complete:
+        var for_skip: i64 = 0
+        var scan_prev = dbg.events[idx].parent_event_id
+        while scan_prev > 0:
+            let p = jup_dbg_find_event_idx(dbg, scan_prev)
+            if p < 0: break
+            if dbg.events[p].submission_id != resume_sub or dbg.events[p].unit_id != resume_unit or dbg.events[p].code_version != resume_ver: break
+            if not dbg.events[p].completed and dbg.events[p].call_depth == 0 and dbg.events[p].line == resume_line:
+                for_skip += 1
+            scan_prev = dbg.events[p].parent_event_id
         for s in &dbg.sources:
             if s.submission_id != resume_sub or s.unit_id != resume_unit or s.code_version != resume_ver: continue
-            exec_src = sess_resume_statements(s.source_text, resume_line, resumed_loop)
+            exec_src = sess_resume_statements(s.source_text, resume_line, resumed_loop, for_skip)
             break
     if not complete and exec_src.trim().len() == 0:
         return (false, 0, "BoundaryError: checkpoint has no executable continuation")
@@ -1129,16 +1249,18 @@ fn jup_dbg_inspection(dbg: &JupyterDebugger, eng: &SessionEngine, req: i64, comm
     let total = depth + 1
     if recorded and dbg.events[idx].call_depth != depth:
         return err ++ "\"BoundaryError: incomplete stack at the selected event\"}"
+    let base: i64 = if parked: dbg.stop_generation * 65536 else: 0
     if command == "variables" or command == "scopes":
         let key = if command == "variables": "variablesReference" else: "frameId"
-        let (valid, id) = jup_obj_get_i64(args, key)
+        let (valid, raw_id) = jup_obj_get_i64(args, key)
+        let id = raw_id - base
         if not valid or id < 1 or id > total:
-            return err ++ jup_json_quote("unknown " ++ key) ++ "}"
+            return err ++ jup_json_quote("expired or unknown " ++ key) ++ "}"
         if command == "variables":
             let values = jupyter_dbg_variables_json(dbg, eng, (total - id) as i32)
             return ok ++ "{\"variables\":" ++ values ++ "}}"
-        var scopes = f"{{\"name\":\"Locals\",\"variablesReference\":{id},\"expensive\":false}}"
-        if id < total: scopes ++= f",{{\"name\":\"Session\",\"variablesReference\":{total},\"expensive\":false}}"
+        var scopes = f"{{\"name\":\"Locals\",\"variablesReference\":{base + id},\"expensive\":false}}"
+        if id < total: scopes ++= f",{{\"name\":\"Session\",\"variablesReference\":{base + total},\"expensive\":false}}"
         return ok ++ "{\"scopes\":[" ++ scopes ++ "]}}"
     var line = g_sess_dbg_caller_line
     var path = active_path ++ ""
@@ -1167,22 +1289,25 @@ fn jup_dbg_inspection(dbg: &JupyterDebugger, eng: &SessionEngine, req: i64, comm
             if found: location = mapped
         else:
             location = jupyter_dbg_frame_path(dbg, (cursor + 1) as i32, active_path)
-        frames.push(jup_dbg_frame_json(depth - cursor, label, location, site.line))
-    frames.push(jup_dbg_frame_json(total, name, path, if line > 0: line else: 1))
+        frames.push(jup_dbg_frame_json(base + (depth - cursor), label, location, site.line, site.invocation_id))
+    frames.push(jup_dbg_frame_json(base + total, name, path, if line > 0: line else: 1, 0))
     return ok ++ "{\"stackFrames\":[" ++ frames.join(",") ++ f"],\"totalFrames\":{total}}}}}"
 
-fn jup_dbg_frame_json(id: i64, name: &str, path: &str, line: i32) -> str:
-    f"{{\"id\":{id},\"name\":" ++ jup_json_quote(name) ++ ",\"source\":{\"path\":" ++ jup_json_quote(path) ++ f"}},\"line\":{line},\"column\":1}}"
+fn jup_dbg_frame_json(id: i64, name: &str, path: &str, line: i32, invocation_id: i64 = 0) -> str:
+    f"{{\"id\":{id},\"invocationId\":{invocation_id},\"name\":" ++ jup_json_quote(name) ++ ",\"source\":{\"path\":" ++ jup_json_quote(path) ++ f"}},\"line\":{line},\"column\":1}}"
 
 fn jupyter_dbg_timeline_text(dbg: &JupyterDebugger) -> str:
-    var out = f"mode: {dbg.mode}, branch: {dbg.active_branch_id}, selected: #{dbg.selected_event_id}, live: #{dbg.live_event_id}, retained: {dbg.events.len()}\n"
+    let earliest = if dbg.events.len() > 0: dbg.events[0].event_id else: 0
+    let latest = if dbg.events.len() > 0: dbg.events[dbg.events.len() - 1].event_id else: 0
+    var out = f"recording: {dbg.recording_id}, mode: {dbg.mode}, branch: {dbg.active_branch_id}, selected: #{dbg.selected_event_id}, live: #{dbg.live_event_id}, range: #{earliest}..#{latest}, retained: {dbg.events.len()}\n"
     if dbg.recording_boundary.len() > 0: out ++= dbg.recording_boundary ++ "\n"
     for e in &dbg.events:
         let mark = if e.event_id == dbg.selected_event_id: "*" else: " "
         let bp = if e.is_bp_hit: " [BP]" else: ""
         let outcome = if e.effect_summary.len() > 0: " [" ++ e.effect_summary ++ "]" else: ""
+        let hist_out = if e.output_summary.len() > 0: " [output=" ++ jup_json_quote(e.output_summary) ++ "]" else: ""
         let context = if e.task < 0: "task unavailable" else: f"task={e.task}, worker={e.worker}"
-        out = out ++ f"{mark} #{e.event_id} (parent=#{e.parent_event_id}, branch={e.branch_id}, sub=#{e.submission_id}, line={e.line}, {context}){bp}{outcome}: {e.stmt_text}\n"
+        out = out ++ f"{mark} #{e.event_id} (parent=#{e.parent_event_id}, branch={e.branch_id}, sub=#{e.submission_id}, line={e.line}, {context}){bp}{outcome}{hist_out}: {e.stmt_text}\n"
     out
 
 // The ordinary Control handler and the watcher at a parked statement
@@ -1204,7 +1329,18 @@ fn jup_dbg_info(dbg: &JupyterDebugger, req_seq: i64) -> str:
     groups ++= "]"
     let stopped = if dbg.is_paused: "[1]" else: "[]"
     let started = if dbg.is_started: "true" else: "false"
-    let body = "{\"isStarted\":" ++ started ++ ",\"hashMethod\":\"SHA256\",\"hashSeed\":\"\",\"tmpFilePrefix\":" ++ jup_json_quote(dbg.mirror_dir ++ "/") ++ ",\"tmpFileSuffix\":\".with\",\"breakpoints\":" ++ groups ++ ",\"stoppedThreads\":" ++ stopped ++ ",\"richRendering\":false,\"exceptionPaths\":[],\"selectedEvent\":" ++ f"{dbg.selected_event_id}" ++ ",\"mode\":" ++ jup_json_quote(dbg.mode) ++ "}"
+    let earliest = if dbg.events.len() > 0: dbg.events[0].event_id else: 0
+    let latest = if dbg.events.len() > 0: dbg.events[dbg.events.len() - 1].event_id else: 0
+    var earliest_resumable: i64 = 0
+    for e in &dbg.events:
+        if e.task <= 0 and (e.native_call.len() == 0 or e.native_phase != "enter"):
+            earliest_resumable = e.event_id
+            break
+    let sel_idx = jup_dbg_find_event_idx(dbg, dbg.selected_event_id)
+    let can_inspect = if sel_idx >= 0: "true" else: "false"
+    let can_resume = if sel_idx >= 0 and dbg.events[sel_idx].task <= 0 and (dbg.events[sel_idx].native_call.len() == 0 or dbg.events[sel_idx].native_phase != "enter"): "true" else: "false"
+    let hist_output = if sel_idx >= 0: dbg.events[sel_idx].output_summary else: ""
+    let body = "{\"isStarted\":" ++ started ++ ",\"recordingId\":" ++ jup_json_quote(dbg.recording_id) ++ ",\"hashMethod\":\"SHA256\",\"hashSeed\":\"\",\"tmpFilePrefix\":" ++ jup_json_quote(dbg.mirror_dir ++ "/") ++ ",\"tmpFileSuffix\":\".with\",\"breakpoints\":" ++ groups ++ ",\"stoppedThreads\":" ++ stopped ++ ",\"richRendering\":false,\"exceptionPaths\":[],\"selectedEvent\":" ++ f"{dbg.selected_event_id}" ++ ",\"earliestEventId\":" ++ f"{earliest}" ++ ",\"latestEventId\":" ++ f"{latest}" ++ ",\"earliestResumableEventId\":" ++ f"{earliest_resumable}" ++ ",\"canInspect\":" ++ can_inspect ++ ",\"canRestore\":" ++ can_resume ++ ",\"canResume\":" ++ can_resume ++ ",\"historicalOutput\":" ++ jup_json_quote(hist_output) ++ ",\"mode\":" ++ jup_json_quote(dbg.mode) ++ "}"
     "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"debugInfo\",\"body\":" ++ body ++ "}"
 
 // ── Jupyter Control-Channel DAP Request Handler (DBG-002, DEC-13, GATE-D-4) ──
@@ -1295,7 +1431,13 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
     if command == "stackTrace" or command == "scopes" or command == "variables":
         return (jup_dbg_inspection(dbg, eng, req_seq, command, args, false, ""), "")
 
-    if command == "stepBack" or command == "reverseContinue":
+    if command == "source":
+        return (jup_dbg_source_response(dbg, req_seq, args), "")
+
+    if command == "returnToLive":
+        return jup_dbg_return_to_live_response(dbg, req_seq, false)
+
+    if command == "stepBack" or command == "reverseNext" or command == "reverseContinue":
         return jup_dbg_history_step(dbg, command, req_seq)
 
     if command == "continue" or command == "next" or command == "stepIn" or command == "stepOut":

@@ -1,0 +1,11 @@
+# EXE-002, SES-006, ENG-007. Compare process exit, diagnostics and actual effects.
+scenario: With notebook handles Unicode edits and rejects partial expressions before executing the cell
+platforms: linux-x86_64
+
+new directory
+run: with kernel install --prefix kprefix
+write edits.with from jupyter_edit_matrix.with
+run: with run edits.with
+expect exit: 0
+expect stdout contains: 68 notebook edits verified including prior-cell effects and corrected values
+expect stdout contains: Verified EXPR-08 imported module failure, repair and distinct caller failure

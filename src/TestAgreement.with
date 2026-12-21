@@ -6,6 +6,21 @@ type TestRunResult {
     stderr: str,
 }
 
+// A mislocated diagnostic can quote the expectation itself as source.
+// Ignore numbered directive excerpts, keeping ordinary source and messages.
+fn test_diagnostic_contains(actual: &str, expected: &str) -> bool:
+    if expected.len() == 0: return true
+    for line in actual.split("\n"):
+        if not line.contains(expected): continue
+        let bar = line.find(" | ")
+        if bar > 0 and line.slice(bar + 3, line.len()).trim().starts_with("//! expect-"):
+            var numbered = true
+            for i in 0..bar:
+                if line[i] < '0' or line[i] > '9': numbered = false
+            if numbered: continue
+        return true
+    false
+
 // Match the command-line spelling CreateProcessW receives from
 // win_build_command_line. Supply the same argument to every engine.
 fn test_program_argv0(path: &str, host: &str) -> str:

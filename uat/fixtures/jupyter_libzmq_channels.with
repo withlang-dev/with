@@ -25,6 +25,7 @@ fn option(sock: &ZmqHandle, id: i32, value: i32):
 fn connect(ctx: &ZmqHandle, kind: i32, port: i32, identity: &str = "") -> ZmqHandle:
     let Some(sock) = ctx.zmq_socket(kind) else: panic("cannot open socket")
     option(sock, 17, 0)       // ZMQ_LINGER
+    option(sock, 18, 1)       // ZMQ_RECONNECT_IVL (connect promptly on startup)
     option(sock, 27, 15000)   // ZMQ_RCVTIMEO
     option(sock, 28, 15000)   // ZMQ_SNDTIMEO
     if identity.len() > 0: assert(sock.zmq_setsockopt(5, identity.as_bytes()) == 0)
@@ -41,14 +42,17 @@ fn read_frame(sock: &ZmqHandle) -> str:
     assert(count >= 0 and count <= buf.len(), f"frame length {count}")
     str.from_utf8(buf[0..count]).unwrap()
 
-fn signature(header: &str, parent: &str, metadata: &str, content: &str) -> str:
-    hmac_sha256_frames_hex(key.as_bytes(), [bytes(header), bytes(parent), bytes(metadata), bytes(content)])
+fn signature(signing_key: &str, header: &str, parent: &str, metadata: &str, content: &str):
+    hmac_sha256_frames_hex(signing_key.as_bytes(), [bytes(header), bytes(parent), bytes(metadata), bytes(content)])
 
 fn send(sock: &ZmqHandle, id: &str, kind: &str, body: &str, parent: &str = "{}"):
+    send_signed(sock, key, id, kind, body, parent)
+
+fn send_signed(sock: &ZmqHandle, signing_key: &str, id: &str, kind: &str, body: &str, parent: &str = "{}"):
     let header = f"{{\"msg_id\":\"{id}\",\"session\":\"lab\",\"username\":\"user\",\"date\":\"2026-12-16T12:00:00Z\",\"msg_type\":\"{kind}\",\"version\":\"5.5\"}}"
     let meta = "{ \"number\" : 9007199254740993 }"
     frame(sock, "<IDS|MSG>", true)
-    frame(sock, signature(header, parent, meta, body), true)
+    frame(sock, signature(signing_key, header, parent, meta, body), true)
     frame(sock, header, true)
     frame(sock, parent, true)
     frame(sock, meta, true)
@@ -60,28 +64,45 @@ fn field(doc: &str, name: &str) -> str:
     let parsed = JsonDocument.parse(doc).unwrap()
     parsed.root().field(name).unwrap().as_str().unwrap().to_owned()
 
-fn receive(sock: &ZmqHandle) -> Reply:
+fn parent_id(parent: &str, kind: &str, body: &str) -> str:
+    let parsed = JsonDocument.parse(parent).unwrap()
+    let root = parsed.root()
+    if root.len().unwrap() == 0:
+        // Jupyter Protocol 5.5 permits an empty parent_header only on
+        // parentless IOPub lifecycle and unattributed stream messages.
+        let starting = kind == "status" and field(body, "execution_state") == "starting"
+        assert(starting or kind == "stream", f"unexpected empty parent_header for {kind}: {body}")
+        return ""
+    root.field("msg_id").unwrap().as_str().unwrap().to_owned()
+
+fn receive_signed(sock: &ZmqHandle, signing_key: &str) -> Reply:
     assert(read_frame(sock) == "<IDS|MSG>")
     let signed = read_frame(sock)
     let header = read_frame(sock)
     let parent = read_frame(sock)
     let metadata = read_frame(sock)
     let body = read_frame(sock)
-    assert(signed == signature(header, parent, metadata, body))
+    assert(signed == signature(signing_key, header, parent, metadata, body))
     let kind = field(header, "msg_type")
-    Reply { header, kind, parent: field(parent, "msg_id"), body }
+    Reply { header, kind, parent: parent_id(parent, kind, body), body }
+
+fn receive(sock: &ZmqHandle): receive_signed(sock, key)
 
 fn expect(sock: &ZmqHandle, kind: &str, id: &str) -> Reply:
     let msg = receive(sock)
     assert(msg.kind == kind and msg.parent == id, f"{msg.kind} for {msg.parent}")
     msg
 
-fn kernel() -> i32:
+fn kernel_executable():
     let spec = JsonDocument.parse(fs.read_file("kprefix/share/jupyter/kernels/with/kernel.json").unwrap()).unwrap()
-    let exe = spec.root().field("argv").unwrap().at(0).unwrap().as_str().unwrap()
-    process.run_to_files([exe.to_owned(), "kernel", "-f", "channels.json"], "kernel.out", "kernel.err", 60000).code
+    spec.root().field("argv").unwrap().at(0).unwrap().as_str().unwrap().to_owned()
+
+fn kernel() -> i32:
+    process.run_to_files([kernel_executable(), "kernel", "-f", "channels.json"], "kernel.out", "kernel.err", 60000).code
 
 fn ports() -> List[i32]:
+    // Bind any spawned child kernel to this peer before worker threads start.
+    assert(process.set_env("JPY_PARENT_PID", f"{process.pid()}") == 0)
     let sockets = List[i32].new()
     let result = List[i32].new()
     for _ in 0..5:
@@ -114,6 +135,13 @@ fn main:
     send(shell, "ready", "kernel_info_request", "{}")
     let ready = expect(shell, "kernel_info_reply", "ready")
     assert(field(ready.body, "protocol_version") == "5.5")
+    // MSG-09: second client queries history on both sides of an active prompt
+    let peer2 = connect(ctx, dealer, p[0], "history-observer")
+    send(shell, "seed-hist", "execute_request", "{\"code\":\"let pre_prompt = 10\",\"store_history\":true}")
+    assert(field(expect(shell, "execute_reply", "seed-hist").body, "status") == "ok")
+    send(peer2, "hist-before", "history_request", "{\"hist_access_type\":\"tail\",\"n\":5}")
+    let hist_before = expect(peer2, "history_reply", "hist-before")
+    assert(field(hist_before.body, "status") == "ok" and hist_before.body.contains("pre_prompt") and not hist_before.body.contains("read_line"), hist_before.body)
     let code = "{\"code\":\"use std.io\\nlet answer = io.read_line().unwrap()\\nprint(answer)\",\"allow_stdin\":true}"
     send(shell, "read", "execute_request", code)
     let prompt = expect(input, "input_request", "read")
@@ -124,6 +152,10 @@ fn main:
     assert(field(info.header, "session") == field(ready.header, "session"))
     send(input, "value", "input_reply", "{\"value\":\"five-channel ✓\"}", prompt.header)
     assert(field(expect(shell, "execute_reply", "read").body, "status") == "ok")
+    send(peer2, "hist-after", "history_request", "{\"hist_access_type\":\"tail\",\"n\":5}")
+    let hist_after = expect(peer2, "history_reply", "hist-after")
+    assert(field(hist_after.body, "status") == "ok" and hist_after.body.contains("pre_prompt") and hist_after.body.contains("read_line"), hist_after.body)
+    drop(peer2)
     var busy = false
     var idle = false
     var text = ""

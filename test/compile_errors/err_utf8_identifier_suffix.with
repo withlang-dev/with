@@ -1,0 +1,4 @@
+//! expect-check-fail: unexpected character 'é'
+fn main:
+    let café = 42
+    print(café)

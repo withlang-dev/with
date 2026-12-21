@@ -1,0 +1,4 @@
+//! expect-check-fail: unexpected token after expression in interpolation
+fn main:
+    let price = 25
+    print(f"{price extra:04d}")

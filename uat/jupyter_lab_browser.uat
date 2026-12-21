@@ -5,11 +5,22 @@ requires: network
 platforms: linux-x86_64
 
 new directory
-run: with kernel install --prefix jp
+run: with init .
+run: with get c.zeromq
+expect stderr contains: facade zeromq:
+run: with kernel install --prefix kprefix
 expect exit: 0
 write state.ipynb from jupyter_lab_browser.ipynb
-write browser.with from jupyter_lab_browser.with
-run: with run browser.with
+write src/channels.with from jupyter_libzmq_channels.with
+write src/main.with from jupyter_lab_browser.with
+run: with run
 expect exit: 0
+expect stdout contains: Verified Unicode prefix, argv, SVG, reinstalls, conflicts and sibling
+expect stdout contains: Verified LAB-02 conflicting discovery roots with stale first entry
+expect stdout contains: Verified seven signed history rows against the Lab editor
+expect stdout contains: Verified LAB-07 two browser views, reconnect and out-of-order execution on one kernel
+expect stdout contains: Verified LAB-10 save and reopen mixed-output notebook without silent mutation
 expect stdout contains: JupyterLab executed both cells in one With kernel
+expect stdout contains: Lab rejected both malformed edits and ran the correction in the original kernel
+expect stdout contains: Lab replaced the active cell, diagnosed a pasted smart quote and completed score with Tab
 expect stdout contains: Lab restart warned of lost state, retained outputs, and required explicit execution

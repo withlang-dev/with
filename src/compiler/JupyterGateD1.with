@@ -964,6 +964,58 @@ fn jupyter_gate_d1_cli_main() -> bool:
         jupyter_kernel_close(k)
         return false
 
+    // ENTRY-09: offline locked package and path containing spaces with direct, quoted and broken arguments
+    let space_dir = base_dir ++ "/space dir/pkg proj"
+    let _mks = runtime_mkdir_p(space_dir)
+    let space_toml = space_dir ++ "/with.toml"
+    let space_manifest = "[package]\nname = \"space-proj\"\n[deps]\nc.demo = \"1.0.0\"\n"
+    assert(runtime_write_file(space_toml, space_manifest) == 0)
+    let saved_root = k.engine.project_root ++ ""
+    k.engine.project_root = space_dir ++ ""
+    let cmd_sq = jupyter_parse_command("%get --offline 'path with spaces'")
+    let cmd_dq = jupyter_parse_command("%get --offline \"path with spaces\"")
+    let cmd_bs = jupyter_parse_command("%get --offline path\\ with\\ spaces")
+    assert(cmd_sq.ok and cmd_dq.ok and cmd_bs.ok, "ENTRY-09 valid quoted space args")
+    let expected_argv = "with\0get\0--offline\0path with spaces\0"
+    assert(session_package_argv("with", "get", cmd_sq.args) == expected_argv)
+    assert(session_package_argv("with", "get", cmd_dq.args) == expected_argv)
+    assert(session_package_argv("with", "get", cmd_bs.args) == expected_argv)
+    for broken in ["%get --offline \"unterminated space", "%get --offline 'unterminated space", "%get --offline trailing\\"]:
+        let bad_cmd = jupyter_parse_command(broken)
+        assert(not bad_cmd.ok and bad_cmd.err.len() > 0, "ENTRY-09 broken arg: " ++ broken)
+    let (e_deps_sp, ok_deps_sp, plain_deps_sp, _, _) = jupyter_exec_command(k.engine, jupyter_parse_command("%deps"))
+    k.engine = e_deps_sp
+    assert(ok_deps_sp and plain_deps_sp.contains("space-proj") and plain_deps_sp.contains("c.demo = 1.0.0"), "ENTRY-09 space-path %deps: " ++ plain_deps_sp)
+    assert(runtime_read_file(space_toml) == space_manifest, "ENTRY-09 manifest untouched after broken args and %deps")
+    k.engine.project_root = saved_root
+    print("PASS ENTRY-09: offline locked package and space-containing path verified across direct, quoted and broken arguments")
+
+    // ENTRY-03: second frontend inspects published snapshot without seeing unpublished candidate state
+    var (cli2, e_c2) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d1-peer-2"), jzmtp_default_limits(), 2000)
+    jupyter_kernel_accept_channel(k, "shell")
+    if e_c2.len() == 0: e_c2 = cli2.finish_handshake(2000)
+    assert(e_c2.len() == 0, "ENTRY-03 connect peer 2: " ++ e_c2)
+    let (pre_found, pre_plain, _) = jupyter_inspect(k.engine, "barrier_secret", 14, 0)
+    assert(not pre_found and pre_plain == "", "ENTRY-03 unpublished symbol must not be visible before publication")
+    let _s_c2_pre = cli2.send_multipart(jup_d1_make_req("sd1-peer2", "insp-pre", "inspect_request", "{\"code\":\"counter\",\"cursor_pos\":7,\"detail_level\":0}", key))
+    jup_d1_step(k, 3)
+    let (ok_r2a, f_r2a, _) = cli2.recv_multipart(2000)
+    let _s_c1_pub = cli.send_multipart(jup_d1_make_req("sd1", "pub-barrier", "execute_request", "{\"code\":\"let barrier_secret: i64 = 777\"}", key))
+    jup_d1_step(k, 4)
+    let (ok_r1, f_r1, _) = cli.recv_multipart(2000)
+    let _s_c2_post = cli2.send_multipart(jup_d1_make_req("sd1-peer2", "insp-post", "inspect_request", "{\"code\":\"barrier_secret\",\"cursor_pos\":14,\"detail_level\":0}", key))
+    jup_d1_step(k, 3)
+    let (ok_r2b, f_r2b, _) = cli2.recv_multipart(2000)
+    assert(ok_r1 and ok_r2a and ok_r2b, "ENTRY-03 replies")
+    let (d_r1, m_r1, _) = jupyter_decode_wire(f_r1, key)
+    let (d_r2a, m_r2a, _) = jupyter_decode_wire(f_r2a, key)
+    let (d_r2b, m_r2b, _) = jupyter_decode_wire(f_r2b, key)
+    assert(d_r1 and jup_obj_get_str(m_r1.content, "status").1 == "ok")
+    assert(d_r2a and jup_obj_get_str(m_r2a.content, "status").1 == "ok" and jzmtp_str_from_bytes(m_r2a.content_raw).contains("counter: i64 = 12"))
+    assert(d_r2b and jup_obj_get_str(m_r2b.content, "status").1 == "ok" and jzmtp_str_from_bytes(m_r2b.content_raw).contains("barrier_secret: i64 = 777"))
+    cli2.close()
+    print("PASS ENTRY-03: second frontend inspection observed coherent pre- and post-publication snapshots")
+
     cli.close()
     sub_io.close()
     let _disp = jupyter_kernel_close(k)

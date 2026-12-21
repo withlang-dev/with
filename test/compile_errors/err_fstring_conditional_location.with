@@ -1,0 +1,5 @@
+//! expect-check-fail: expected expression
+//! expect-check-fail: err_fstring_conditional_location.with:5:35
+fn main:
+    let value = 42
+    print(f"{if true: value else: :04x}")

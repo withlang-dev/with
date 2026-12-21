@@ -5265,14 +5265,18 @@ fn run_test_directive_command(target: &str, directives: &TestDirectives, quiet: 
         if result.rc == 0:
             emit_test_stage_error("expected check failure", target, "check", "")
             return 1
+        if result.rc != 1:
+            emit_test_stage_error(test_check_failure_message(result.rc), target, "check", "")
+            emit_test_child_stderr(result.stderr)
+            return 1
         for expected_err in directives.expect_check_fail:
-            if not test_output_contains_expected(result.stderr, expected_err):
+            if not test_diagnostic_contains(result.stderr, expected_err):
                 emit_test_stage_error("missing expected check error: " ++ expected_err, target, "check", "")
                 emit_test_child_stderr(result.stderr)
                 return 1
         for i in 0..directives.expect_check_fail_not.len():
             let forbidden = directives.expect_check_fail_not[i]
-            if forbidden.len() > 0 and test_output_contains_expected(result.stderr, forbidden):
+            if forbidden.len() > 0 and test_diagnostic_contains(result.stderr, forbidden):
                 emit_test_stage_error("unexpected check error: " ++ forbidden, target, "check", "")
                 emit_test_child_stderr(result.stderr)
                 return 1
@@ -6072,6 +6076,7 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     var compiler_only = 0
     var excluded = 0
     var runnable = 0
+    let manifest = List[str].new()
     for path in files:
         let d = parse_test_directives_for_target(path, true)
         if d.directive_error.len() > 0 or (d.skip and d.skip_reason.len() == 0):
@@ -6103,6 +6108,8 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
             restricted = restricted + keys.len()
             continue
         runnable = runnable + keys.len()
+        for key in &keys:
+            manifest.push(key ++ (if file_excluded > 0: "\tnative" else: "\tshared"))
         if file_excluded == keys.len():
             excluded = excluded + file_excluded
             continue
@@ -6130,7 +6137,15 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     lane.args = ["--agreement"]
     let compiler = test_running_compiler_path()
     test_pool_prewarm_caches(root, lane, compiler, eligible)
-    build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+    let rc = build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+    if rc == 0: test_report_selector_manifest(manifest)
+    rc
+
+// The two lanes independently select their cases. Commit the identities,
+// platform predicates and capability partition only after the pool has
+// checked each child's ordered verdicts (or its keyed cache entry).
+fn test_report_selector_manifest(manifest: &List[str]):
+    with_eprint("agreement selectors sha256=" ++ build_cache_sha256_text(manifest.join("\n")))
 
 // GATE-A-5: Full TestAgreement harness ORC path across test/behavior/*.with,
 // including native-capability cases (.wo bundle bodies, C FFI, fibers,
@@ -6159,6 +6174,7 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
     var compiler_only = 0
     var native_cap = 0
     var runnable = 0
+    let manifest = List[str].new()
     for path in files:
         let d = parse_test_directives_for_target(path, true)
         if d.directive_error.len() > 0 or (d.skip and d.skip_reason.len() == 0):
@@ -6172,9 +6188,12 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
             restricted = restricted + keys.len()
             continue
         runnable = runnable + keys.len()
-        for key in keys:
+        for key in &keys:
             if d.evaluator_exclusion.len() > 0 or eval_excluded.contains(key):
                 native_cap = native_cap + 1
+                manifest.push(key ++ "\tnative")
+            else:
+                manifest.push(key ++ "\tshared")
         eligible.push(build_cache_project_relative(root, path))
         var names = ""
         for key in keys:
@@ -6188,7 +6207,9 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
     lane.args = test_command_pass_through_args(with_arg_count())
     let compiler = test_running_compiler_path()
     test_pool_prewarm_caches(root, lane, compiler, eligible)
-    build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+    let rc = build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
+    if rc == 0: test_report_selector_manifest(manifest)
+    rc
 
 // A PID is an observable program input. POSIX execve lets two fresh images
 // see the same real PID. Save the environment before arbitrary guest code
@@ -7317,6 +7338,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
     with_write("With REPL\n")
     print_repl_help()
     var pending_line = ""
+    var exit_status = 0
     while true:
         var line = ""
         if pending_line.len() > 0:
@@ -7329,14 +7351,14 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                 with_write("\n")
                 jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
-                return 0
+                return exit_status
         let trimmed = line.trim()
         if trimmed.len() == 0:
             continue
         if trimmed == ":quit" or trimmed == ":exit":
             jupyter_dbg_close(dbg)
             let _d = session_engine_dispose(eng)
-            return 0
+            return exit_status
         if trimmed == ":help":
             print_repl_help()
             continue
@@ -7347,6 +7369,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                 with_eprint(reset.1)
                 continue
             jupyter_dbg_reset(dbg)
+            exit_status = 0
             with_write("session reset\n")
             continue
         if trimmed.starts_with(":"):
@@ -7381,6 +7404,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             var site = sess_diagnostic("session", 1, 1)
             let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd, entry, site)
             if ok_c:
+                exit_status = 0
                 if pl_c.len() > 0:
                     with_write(pl_c)
                     if not pl_c.ends_with("\n"): with_write("\n")
@@ -7392,6 +7416,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         let (next_engine, res, timing) = jupyter_submit_source(eng, entry, true, true, cmd)
         eng = next_engine
         if res.ok:
+            exit_status = 0
             let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, program)
             if mp.len() == 0:
                 with_eprint("entry executed but could not save private source mirror")
@@ -7411,17 +7436,17 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         if not res.ok:
             if res.error_message.len() > 0:
                 with_eprint(res.error_message)
-            if res.error_kind == SESS_ERR_POISONED:
+            if res.error_kind == SESS_ERR_POISONED or eng.state != SESSION_STATE_READY:
                 jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
                 return 1
+            // Rejection before execution leaves a ready engine without an
+            // unwind. Let the next entry correct it, but report it at EOF.
             if not res.caught_unwind:
-                jupyter_dbg_close(dbg)
-                let _d = session_engine_dispose(eng)
-                return 1
+                exit_status = 1
     jupyter_dbg_close(dbg)
     let _d = session_engine_dispose(eng)
-    0
+    exit_status
 
 fn run_fmt_command(argc: i32) -> i32:
     let write_mode = cli_has_flag(argc, "-w")

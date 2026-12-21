@@ -49,22 +49,54 @@ fn zcu_debug_pool_flow_enabled() -> bool:
         return false
     true
 
-// A session can lend its previous standalone Clang translation to a fresh
+// A session can lend its previous ordered Clang translations to a fresh
 // compilation. This is separate from the per-invocation duplicate guard:
 // a hit still needs to inject declarations into the new AST.
+type SessionHeaderEntry {
+    key: str,
+    translation: str,
+    dependencies: str,
+    warnings: str,
+    duplicate: bool,
+}
+
 type SessionHeader {
     enabled: bool,
+    probe: bool,
+    loaded_this_cell: bool,
     origins: str,
     key: str,
     translation: str,
     dependencies: str,
     warnings: str,
+    entries: List[SessionHeaderEntry],
     hits: i64,
     loads: i64,
 }
 
 fn session_header_empty(enabled: bool) -> SessionHeader:
-    SessionHeader { enabled, origins: "", key: "", translation: "", dependencies: "", warnings: "", hits: 0, loads: 0 }
+    SessionHeader {
+        enabled, probe: false, loaded_this_cell: false,
+        origins: "", key: "", translation: "", dependencies: "", warnings: "",
+        entries: [], hits: 0, loads: 0,
+    }
+
+fn session_header_clone(h: &SessionHeader) -> SessionHeader:
+    let copied = List[SessionHeaderEntry].new()
+    for e in &h.entries:
+        copied.push(SessionHeaderEntry {
+            key: e.key.to_owned(),
+            translation: e.translation.to_owned(),
+            dependencies: e.dependencies.to_owned(),
+            warnings: e.warnings.to_owned(),
+            duplicate: e.duplicate,
+        })
+    SessionHeader {
+        enabled: h.enabled, probe: h.probe, loaded_this_cell: h.loaded_this_cell,
+        origins: h.origins.to_owned(), key: h.key.to_owned(), translation: h.translation.to_owned(),
+        dependencies: h.dependencies.to_owned(), warnings: h.warnings.to_owned(),
+        entries: copied, hits: h.hits, loads: h.loads,
+    }
 
 // Zig Compilation Unit (ZCU) state for the With compiler.
 //

@@ -296,7 +296,7 @@ fn session_record_event(ctx_addr: i64, kind: i32, code: i32):
 
 fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
     SessionExecContext {
-        fault_caller: 0, fault_site: SessionFrameSite { dispatch: 0, unit: 0, line: 0 },
+        fault_caller: 0, fault_site: SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 },
         interactive: false, task_ids: [], parked_debug: [],
         guest_argv0: "",
         panic_payload: "",
@@ -1574,10 +1574,12 @@ fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
 
 var g_sess_dbg_depth: i32 = 0
 var g_sess_dbg_caller_line: i32 = 0
+var g_sess_dbg_next_inv_id: Atomic[i64]
 type SessionFrameSite {
     dispatch: i32,
     unit: i64,
     line: i32,
+    invocation_id: i64,
 }
 
 type SessionDebugLocal {
@@ -1687,7 +1689,8 @@ fn session_rt_dbg_enter_cb(key: i32, line: i32):
         unit = g_sess_pin_unit[pin]
     else if (key as i64) < SESS_MAX_DISPATCH:
         unit = g_sess_dispatch_units[key]
-    g_sess_dbg_sites.push(SessionFrameSite { dispatch: fn_id, unit, line })
+    let inv = g_sess_dbg_next_inv_id.fetch_add(1) + 1
+    g_sess_dbg_sites.push(SessionFrameSite { dispatch: fn_id, unit, line, invocation_id: inv })
     g_sess_dbg_depth += 1
 
 fn session_clear_call_results(depth: i32):
@@ -1897,15 +1900,138 @@ fn session_presentation(bytes: i64 = 0) -> SessionPresentation:
 
 var g_session_presentation: i64 = 0
 var g_session_present_lock: Atomic[i32]
+var g_session_pipe_exec_thread: Atomic[i64]
+var g_session_user_os_threads: Atomic[i64]
+var g_session_prior_os_threads: Atomic[i64]
+
+fn session_pipe_append(mut streams: SessionStreams, stderr: bool, ptr: *const u8, len: i64):
+    if ptr as i64 == 0 or len <= 0: return
+    let room = if streams.refused > 0: 0 else: streams.remaining
+    let keep = if len < room: len else: room
+    unsafe:
+        var idx: i64 = 0
+        while idx < keep:
+            let b = *((ptr as i64 + idx) as *const u8)
+            if stderr: streams.err.push(b)
+            else: streams.out.push(b)
+            idx += 1
+    streams.remaining -= keep
+    if keep < len and streams.refused == 0: streams.refused = len - keep
+
+fn session_pipe_append_str(mut streams: SessionStreams, stderr: bool, text: &str, newline: bool):
+    var total: i64 = text.len()
+    if newline: total += 1
+    if total <= 0: return
+    let room = if streams.refused > 0: 0 else: streams.remaining
+    let keep = if total < room: total else: room
+    var kept: i64 = 0
+    for b in text.bytes():
+        if kept >= keep: break
+        if stderr: streams.err.push(b)
+        else: streams.out.push(b)
+        kept += 1
+    if newline and kept < keep:
+        if stderr: streams.err.push(10)
+        else: streams.out.push(10)
+        kept += 1
+    streams.remaining -= kept
+    if kept < total and streams.refused == 0: streams.refused = total - kept
+
+fn session_pipe_write_str(stderr: bool, text: &str, newline: bool) -> bool:
+    if g_session_pipes == 0: return false
+    let on_exec = rt_thread_id() == g_session_pipe_exec_thread.load(.Acquire)
+    if on_exec and g_session_prior_os_threads.load(.Acquire) == 0:
+        let _flushed = session_flush_pipes()
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    unsafe:
+        let p = g_session_pipes as *mut SessionPipes
+        if (*p).out_path.len() == 0 or not (*p).user: return false
+        if on_exec:
+            if g_session_prior_os_threads.load(.Acquire) == 0: session_drain(*p)
+            session_pipe_append_str((*p).current, stderr, text, newline)
+        else:
+            session_pipe_append_str((*p).late, stderr, text, newline)
+        return true
+
+fn session_pipe_write_direct(stderr: bool, ptr: *const u8, len: i64, newline: bool) -> bool:
+    if g_session_pipes == 0: return false
+    let on_exec = rt_thread_id() == g_session_pipe_exec_thread.load(.Acquire)
+    if on_exec and g_session_prior_os_threads.load(.Acquire) == 0:
+        let _flushed = session_flush_pipes()
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    unsafe:
+        let p = g_session_pipes as *mut SessionPipes
+        if (*p).out_path.len() == 0 or not (*p).user: return false
+        if on_exec:
+            if g_session_prior_os_threads.load(.Acquire) == 0: session_drain(*p)
+            session_pipe_append((*p).current, stderr, ptr, len)
+            if newline:
+                let nl: u8 = 10
+                session_pipe_append((*p).current, stderr, &nl as *const u8, 1)
+        else:
+            session_pipe_append((*p).late, stderr, ptr, len)
+            if newline:
+                let nl: u8 = 10
+                session_pipe_append((*p).late, stderr, &nl as *const u8, 1)
+        return true
+
+fn session_rt_print_str(s: &str):
+    if not session_pipe_write_str(false, s, false):
+        with_print_str(s)
+
+fn session_rt_println_str(s: &str):
+    if not session_pipe_write_str(false, s, true):
+        with_println_str(s)
+
+fn session_rt_println_i32(n: i32):
+    let s = f"{n}"
+    if not session_pipe_write_str(false, s, true):
+        with_println_i32(n)
+
+fn session_rt_println_i64(n: i64):
+    let s = f"{n}"
+    if not session_pipe_write_str(false, s, true):
+        with_println_i64(n)
+
+fn session_rt_println_bool(b: bool):
+    let s = if b: "true" else: "false"
+    if not session_pipe_write_str(false, s, true):
+        with_println_bool(b)
+
+fn session_rt_write(s: &str):
+    if not session_pipe_write_str(false, s, false):
+        with_write(s)
+
+fn session_rt_write_stdout_bytes(ptr: *const u8, len: i64):
+    if not session_pipe_write_direct(false, ptr, len, false):
+        with_write_stdout_bytes(ptr, len)
+
+fn session_rt_thread_spawn(fn_ptr: *mut u8, ctx: *mut u8) -> i64:
+    let h = with_thread_spawn(fn_ptr, ctx)
+    if h >= 0: g_session_user_os_threads.fetch_add(1)
+    h
+
+fn session_rt_thread_join(handle: i64) -> i32:
+    let rc = with_thread_join(handle)
+    if g_session_user_os_threads.load(.Acquire) > 0:
+        let prev = g_session_user_os_threads.fetch_sub(1)
+        if prev <= 1: g_session_prior_os_threads.store(0, .Release)
+    rc
 
 // The consumer drains stdout then stderr up to each pair of offsets.
 // Close a run at every stderr write so a subsequent stdout write cannot
 // overtake it. Consecutive writes on the same descriptor need one pair.
 fn session_stderr(text: &str, newline: bool):
+    let bg = g_session_pipes != 0 and rt_thread_id() != g_session_pipe_exec_thread.load(.Acquire)
+    if bg and session_pipe_write_str(true, text, newline):
+        return
     while g_session_present_lock.swap(1, .Acquire) != 0: {}
     defer: g_session_present_lock.store(0, .Release)
-    if newline: with_eprint(text)
-    else: with_ewrite(text)
+    if not session_pipe_write_str(true, text, newline):
+        if newline: with_eprint(text)
+        else: with_ewrite(text)
     if g_session_presentation == 0: return
     let (out, err, _) = session_stream_position()
     unsafe:
@@ -2046,7 +2172,9 @@ fn session_pipe_read(fd: i32, mut streams: SessionStreams, stderr: bool, diagnos
 fn session_drain(mut pipes: SessionPipes):
     // Bound each pass even when a native producer never yields. Alternate
     // the two reads so a saturated stdout cannot starve stderr.
-    let scoped = pipes.out_path.len() != 0
+    // When an unjoined OS thread from an earlier cell is still alive, raw
+    // fd 1/2 bytes have no provable parent and route to unparented late output.
+    let scoped = pipes.out_path.len() != 0 and (not pipes.user or g_session_prior_os_threads.load(.Acquire) == 0)
     for _ in 0..128:
         let a = if scoped: session_pipe_read(pipes.out_fd, pipes.current, false, not pipes.user) else: session_pipe_read(pipes.out_fd, pipes.late, false, false)
         let b = if scoped: session_pipe_read(pipes.err_fd, pipes.current, true, not pipes.user) else: session_pipe_read(pipes.err_fd, pipes.late, true, false)
@@ -2127,6 +2255,7 @@ fn session_pipe_scope(mut pipes: SessionPipes, out_path: &str, err_path: &str, u
     pipes.err_path = err_path.to_owned()
     pipes.user = user
     if user:
+        g_session_pipe_exec_thread.store(rt_thread_id(), .Release)
         pipes.current.remaining = pipes.late.remaining
         if g_session_presentation != 0:
             unsafe:
@@ -2157,6 +2286,9 @@ fn session_pipe_finish(mut pipes: SessionPipes) -> i32:
         pipes.current = session_empty_streams()
     pipes.out_path = ""
     pipes.err_path = ""
+    if pipes.user:
+        g_session_pipe_exec_thread.store(0, .Release)
+        g_session_prior_os_threads.store(g_session_user_os_threads.load(.Acquire), .Release)
     if not flushed or pipes.failed: -1 else: rc
 
 fn session_late_streams(mut pipes: SessionPipes) -> SessionStreams:
@@ -2465,10 +2597,10 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_net_udp_bind: extern "C" fn(i32) -> i32 = with_net_udp_bind
     let import_with_exec_argv_capture_input: extern "C" fn(&str, &str, &str, i32, &str) -> i32 = with_exec_argv_capture_input
     let import_with_alloc_committed_bytes: extern "C" fn() -> i64 = with_alloc_committed_bytes
-    let import_with_thread_spawn: extern "C" fn(*mut u8, *mut u8) -> i64 = with_thread_spawn
-    let import_with_thread_join: extern "C" fn(i64) -> i32 = with_thread_join
-    let import_with_println_i32: extern "C" fn(i32) -> Unit = with_println_i32
-    let import_with_println_bool: extern "C" fn(bool) -> Unit = with_println_bool
+    let import_with_thread_spawn: extern "C" fn(*mut u8, *mut u8) -> i64 = session_rt_thread_spawn
+    let import_with_thread_join: extern "C" fn(i64) -> i32 = session_rt_thread_join
+    let import_with_println_i32: extern "C" fn(i32) -> Unit = session_rt_println_i32
+    let import_with_println_bool: extern "C" fn(bool) -> Unit = session_rt_println_bool
     let import_with_fmt_buf_write_i64_spec: extern "C" fn(*mut u8, i64, i32, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_i64_spec
     let import_with_fmt_int_spec: extern "C" fn(i64, i32, i64, i32, i32, i32) -> str = with_fmt_int_spec
     let import_with_fmt_int128: extern "C" fn(u64, u64, i32) -> str = with_fmt_int128
@@ -2569,7 +2701,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let import_with_memmove: extern "C" fn(*mut u8, *const u8, i64) -> *mut u8 = with_memmove
     let import_with_memset: extern "C" fn(*mut u8, i32, i64) -> *mut u8 = with_memset
     let import_with_memcmp: extern "C" fn(*const u8, *const u8, i64) -> i32 = with_memcmp
-    let import_with_write: extern "C" fn(&str) -> Unit = with_write
+    let import_with_write: extern "C" fn(&str) -> Unit = session_rt_write
     let import_with_ewrite: extern "C" fn(&str) -> Unit = session_rt_ewrite
     let import_with_str_clone_ref: extern "C" fn(&str) -> str = with_str_clone_ref
     let os_name: extern "C" fn() -> str = with_sysinfo_os
@@ -2615,7 +2747,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let put_text: extern "C" fn(i64, &str) -> Unit = session_rt_store_text
     let read_some: extern "C" fn(i32, *mut u8) -> i32 = session_orc_read_bytes
     let read_rest: extern "C" fn(*mut u8) -> i32 = session_orc_read_all_bytes
-    let write_bytes: extern "C" fn(*const u8, i64) -> Unit = with_write_stdout_bytes
+    let write_bytes: extern "C" fn(*const u8, i64) -> Unit = session_rt_write_stdout_bytes
     let flush: extern "C" fn() -> Unit = with_flush_stdout
     let bindings = [
         SessionRuntimeBinding { name: "with_read_bytes_stdin_out", addr: read_some as i64, ret: i, params: [i, p] },
@@ -2922,8 +3054,8 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_vec_free_do: extern "C" fn(*mut u8, i64, i64, i64, *const u8, i64) -> Unit = with_vec_free_buffer_drop_origin_at
     let f_vec_rel: extern "C" fn(*mut u8, i64) -> i64 = with_vec_release_last
     let f_str_free_do: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_str_free_drop_origin
-    let f_println_str: extern "C" fn(&str) -> Unit = with_println_str
-    let f_println_i64: extern "C" fn(i64) -> Unit = with_println_i64
+    let f_println_str: extern "C" fn(&str) -> Unit = session_rt_println_str
+    let f_println_i64: extern "C" fn(i64) -> Unit = session_rt_println_i64
     let f_str_eq: extern "C" fn(&str, &str) -> i32 = with_str_eq_ref
     let f_scope_new: extern "C" fn() -> i64 = with_scope_create
     let f_scope_trk: extern "C" fn(i64, i32, *mut u8) -> Unit = with_scope_track
@@ -2932,7 +3064,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     let f_fs_write: extern "C" fn(&str, &str) -> i32 = with_fs_write_file
     let f_vec_app_b: extern "C" fn(*mut u8, &str) -> Unit = with_vec_append_bytes
     let f_str_from_vec: extern "C" fn(*const u8) -> str = with_str_from_vec_u8
-    let f_print_str: extern "C" fn(&str) -> Unit = with_print_str
+    let f_print_str: extern "C" fn(&str) -> Unit = session_rt_print_str
     let f_eprint: extern "C" fn(&str) -> Unit = session_rt_eprint
     let f_read_line: extern "C" fn() -> str = session_orc_read_line_stdin_cb
     let f_read_line_b: extern "C" fn(*mut u8) -> i32 = session_orc_read_line_bytes_stdin_out_cb
@@ -3071,7 +3203,7 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
         "malloc", "calloc", "realloc", "free", "malloc_size", "memchr",
         "getcwd", "getenv", "environ", "localeconv", "atoi", "strtol",
         "strcmp", "strlen", "strchr", "strdup", "strndup", "strerror",
-        "printf", "snprintf", "fopen", "fdopen", "fileno", "fgets", "fwrite", "fclose",
+        "printf", "puts", "fflush", "snprintf", "fopen", "fdopen", "fileno", "fgets", "fwrite", "fclose",
         "tmpfile", "rewind", "rename", "remove", "unlink", "dup", "close",
         "opendir", "closedir", "dirfd", "readdir", "rewinddir", "telldir",
         "cabs", "cabsf", "carg", "cargf", "cexp", "cexpf", "clog", "clogf",
@@ -3378,7 +3510,7 @@ fn session_win_populate_imports(set_addr: u64):
     let f_fs_write: extern "C" fn(&str, &str) -> i32 = with_fs_write_file
     let f_vec_app_b: extern "C" fn(*mut u8, &str) -> Unit = with_vec_append_bytes
     let f_str_from_vec: extern "C" fn(*const u8) -> str = with_str_from_vec_u8
-    let f_print_str: extern "C" fn(&str) -> Unit = with_print_str
+    let f_print_str: extern "C" fn(&str) -> Unit = session_rt_print_str
     let f_eprint: extern "C" fn(&str) -> Unit = session_rt_eprint
     let f_read_line: extern "C" fn() -> str = session_orc_read_line_stdin_cb
     let f_read_line_b: extern "C" fn(*mut u8) -> i32 = session_orc_read_line_bytes_stdin_out_cb

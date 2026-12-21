@@ -31,10 +31,21 @@ The full native comparison runs `test --orc-agreement test/behavior`.
 Compare the runnable selector count with the fresh ORC count, including
 native-capability cases. The independent evaluator comparison runs
 `test --agreement test/behavior` and has its own exclusion inventory.
+Both successful comparisons print a digest covering the applicable paths,
+selector names, platform predicates and native capability assignments.
+The audit checks that the digests match. Each test pool checks the
+ordered case verdicts before recording a fresh file pass.
 
 The browser test uses Chromium and WebDriver with an installed kernel.
-The first two cells must use the same Linux process. Restart through Lab,
-check the loss warning and the retained outputs, and verify that the old
+The first two cells must use the same Linux process. The next two try
+to mutate the score before a malformed interpolation and a pasted smart
+quote. Both must fail on line 2. The correction must display the original
+PID and `東京 84`, proving both failed submissions left the score at 42.
+Then replace the active cell in the browser. Check that the editor contains
+the pasted text and that execution points to the smart quote at line 2,
+column 7. Replace the text again, complete `scor` with Tab and check the
+PID, the printed text and the value 42 under the new result prompt.
+Restart through Lab, check the warning and retained outputs, and verify that the old
 process exited. A new PID must appear on explicit execution. The new
 session must have lost the old bindings. The independent libzmq tests fetch their dependency with
 `with get`. The GUI test uses raylib's software memory backend and
@@ -53,6 +64,49 @@ The pinned-seed gate records each Jupyter action separately under
 in addition to the final resource bounds. The battery also runs UAT and
 the remaining compiler checks. Use `tools/verdict.with` and the battery
 status file to determine the outcome.
+
+## Checking edit recovery and the audit
+
+`jupyter_edit_matrix` runs 65 inputs in separate notebook processes and
+compares exit status, complete stdout and the expected diagnostic. It
+includes two-, three- and four-byte characters inside and outside string
+literals, names with a valid prefix, multiple cells and incomplete holes.
+A compilation failure must preserve earlier cells' output while preventing
+effects from earlier statements of the rejected cell.
+
+`jupyter_command_clients` checks correction in a running REPL and a
+nonzero exit for uncorrected input. The notebook cases distinguish a real
+cell separator from an inline comment or a line in a multiline literal.
+Leading blank lines count toward the reported error location.
+
+`jupyter_debug_session` uses an independent client to resume inside the
+second of two calls. It checks the file contents `48` before the fork,
+`488` after resuming and `4888` after a second fork from the same event.
+Each new branch must name the selected parent. Choosing among the three
+children must produce no new write. A separate sequence in the same
+kernel checks cursor ranges and every complete Unicode prefix of an edit,
+including a buffer ending immediately after an escape introducer.
+
+`jupyter_execute_requests` sends malformed input to completeness,
+completion, inspection and execution in one live kernel. Editor requests
+must preserve the history. The debugger must return the same source
+bytes before and after an execution error. Each rejection
+must give the original position. A heartbeat and a corrected cell check
+that the original process and bindings survive. A file and a counter
+detect execution of a prefix inside an invalid interpolation. The checks
+also cover commands and independent expression results. The client checks
+the same function replacement and file append on both sides of publication.
+Compile errors preserve the previous function and file. A runtime panic
+leaves the new function callable and exactly the first append visible.
+
+Run `with run tools/jupyter_conformance.with out` after the battery.
+Read each tab-separated result as evidence for the named observation.
+The requirement IDs describe where that observation applies. A single
+row cannot establish every clause of a requirement. The gate writes a
+`.exit` file after each child finishes, containing the report name, exit
+code and report digest. A missing or inconsistent receipt, contradictory
+result, incomplete UAT run or missing observation fails the audit.
+Preserve these records with the corresponding reports.
 
 ## Checking cleanup evidence
 

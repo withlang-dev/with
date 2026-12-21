@@ -1,0 +1,199 @@
+// Independent Shell, IOPub and Control client. Read the effect log
+// outside the kernel so a selected historical value cannot fake a write.
+use channels.*
+use contracts.zeromq
+use std.fs
+use std.json
+use std.net.{socket_close, tcp_listen_loopback}
+use std.thread
+
+fn submit(shell: &ZmqHandle, output: &ZmqHandle, id: &str, code: &str, success: bool = true) -> str:
+    send(shell, id, "execute_request", "{\"code\":" ++ json_quote(code) ++ ",\"allow_stdin\":false,\"stop_on_error\":false}")
+    let answer = expect(shell, "execute_reply", id)
+    let target = if success: "ok" else: "error"
+    var text = ""
+    var idle = false
+    for _ in 0..48:
+        assert(read_frame(output).starts_with("kernel."))
+        let msg = receive(output)
+        if msg.parent != id: continue
+        if msg.kind == "status" and field(msg.body, "execution_state") == "idle":
+            idle = true
+            break
+        if msg.kind == "stream": text ++= field(msg.body, "text")
+        if msg.kind == "execute_result":
+            let payload = JsonDocument.parse(msg.body).unwrap()
+            text ++= payload.root().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap()
+    if not idle or field(answer.body, "status") != target:
+        eprint(id ++ " " ++ answer.body)
+        return "FAIL " ++ id
+    if not success:
+        if text.len() > 0: return "unexpected output in " ++ id ++ " " ++ text
+        return field(answer.body, "ename")
+    text
+
+fn resume_writes(shell: &ZmqHandle, output: &ZmqHandle, hb: &ZmqHandle) -> str:
+    let setup = "use std.fs\nvar reads = 0\nfn put(n: i64) -> i64:\n    fs.write_file(\"branch.txt\", fs.read_file(\"branch.txt\").unwrap() ++ f\"{n}\").unwrap()\n    n + 6"
+    fs.write_file("branch.txt", "").unwrap()
+    if submit(shell, output, "define", setup) != "": return "define"
+    let value = submit(shell, output, "compute", "put(4) + put(8)")
+    let before = fs.read_file("branch.txt").unwrap()
+    if value != "24" or before != "48": return "first value or writes"
+    let timeline = submit(shell, output, "inspect", "%timeline")
+    var target = ""
+    var visits = 0
+    for line in timeline.split("\n"):
+        if line.contains(", sub=#2, line=4,") and line.ends_with(": line 4"):
+            visits += 1
+            target = line.split("#")[1].split(" ")[0].to_owned()
+    if visits != 2 or target.len() == 0: return "no second call"
+    let select_stop = submit(shell, output, "back", "%back " ++ target)
+    if not select_stop.contains("selected event #" ++ target): return "selection"
+    if fs.read_file("branch.txt").unwrap() != "48": return "inspection effects"
+    let fork = submit(shell, output, "fork", "%resume")
+    if not fork.starts_with("Resumed Here on branch #"): return "resume"
+    let branch = fork.split("#")[1].trim()
+    let after = fs.read_file("branch.txt").unwrap()
+    let latest = submit(shell, output, "after", "%timeline")
+    if branch == "1" or after != "488" or not latest.contains("(parent=#" ++ target ++ ", branch=" ++ branch ++ ","): return "wrong parent, branch or side effects"
+    ping(hb)
+    print(f"Resumed the second call with writes {before} -> {after}, parent {target}, branch {branch}")
+    if not submit(shell, output, "again", "%back " ++ target).contains("selected event #" ++ target): return "select fork again"
+    let fork_again = submit(shell, output, "fork-again", "%resume")
+    if not fork_again.starts_with("Resumed Here on branch #") or fork_again == fork: return "second fork"
+    let second = fork_again.split("#")[1].trim()
+    let recorded = submit(shell, output, "all", "%timeline")
+    if fs.read_file("branch.txt").unwrap() != "4888": return "second fork replay"
+    let children = List[str].new()
+    for b in ["1", branch, second]:
+        for line in recorded.split("\n"):
+            if line.contains("(parent=#" ++ target ++ ", branch=" ++ b ++ ", sub=#2,"):
+                children.push(line.split("#")[1].split(" ")[0].to_owned())
+    if children.len() != 3: return "branches"
+    if not submit(shell, output, "parent", "%back " ++ target).contains("selected event #" ++ target): return "branch point"
+    if submit(shell, output, "ambiguous", "%forward", false) != "AmbiguousBranch": return "implicit branch"
+    for child in &children:
+        if not submit(shell, output, "choose-" ++ child, "%forward " ++ child).contains("selected event #" ++ child): return "failed choice"
+        let snapshot = submit(shell, output, "timeline-" ++ child, "%timeline")
+        if not snapshot.contains("* #" ++ child ++ " (parent=#" ++ target ++ ","): return "selection moved"
+        if not submit(shell, output, "return-" ++ child, "%back " ++ target).contains("selected event #" ++ target): return "return"
+    if fs.read_file("branch.txt").unwrap() != "4888": return "navigation ran a write"
+    if not submit(shell, output, "live", "%live").starts_with("returned to Live"): return "live"
+    print("Rejected ambiguity and selected three distinct children without new writes")
+    ""
+
+// Check each read-only request's own status pair before issuing the next
+// request. Otherwise a long prefix sweep leaves hundreds of stale events.
+fn query(shell: &ZmqHandle, output: &ZmqHandle, id: &str, op: &str, content: &str) -> str:
+    send(shell, id, op ++ "_request", content)
+    let reply = expect(shell, op ++ "_reply", id)
+    for state in ["busy", "idle"]:
+        assert(read_frame(output).starts_with("kernel."))
+        let status = expect(output, "status", id)
+        assert(field(status.body, "execution_state") == state, id ++ " " ++ status.body)
+    reply.body
+
+fn history(shell: &ZmqHandle, output: &ZmqHandle, id: &str) -> str:
+    query(shell, output, id, "history", "{\"hist_access_type\":\"tail\",\"n\":3}")
+
+fn editor(shell: &ZmqHandle, output: &ZmqHandle, hb: &ZmqHandle) -> str:
+    let setup = "use std.process\nlet witness = process.pid()\nfn touch() -> i64:\n    reads += 1\n    42"
+    if submit(shell, output, "setup", setup) != "": return "setup"
+    let sentinel = "assert(process.pid() == witness)\nreads"
+    let broken = "reads += 100\nprint(“東京”)"
+    for op in ["is_complete", "complete", "inspect"]:
+        let old = history(shell, output, op ++ "-before")
+        let reply = query(shell, output, op, op, "{\"cursor_pos\":3,\"detail_level\":0,\"code\":" ++ json_quote(broken) ++ "}")
+        let wanted = if op == "is_complete": "invalid" else: "ok"
+        if field(reply, "status") != wanted or history(shell, output, op ++ "-after") != old: return op ++ reply
+        if op == "complete" and not reply.contains("\"reads\""): return reply
+        if op == "inspect" and not reply.contains("\"found\":true"): return reply
+        if submit(shell, output, op ++ "-read", sentinel) != "0": return "mutated by " ++ op
+    if submit(shell, output, "bad", broken, false) != "CompileError" or submit(shell, output, "live-read", sentinel) != "0": return "failed editor"
+    print("Verified history and sentinel after each editor service")
+    let input = "\"🌍é\" + reads"
+    let offsets = [0, 1, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    if input.len() != offsets[13]: return "incorrect offset fixture"
+    for idx in 0..14:
+        let id = f"offset-{idx}"
+        let body = query(shell, output, id, "complete", f"{{\"cursor_pos\":{idx},\"code\":" ++ json_quote(input) ++ "}")
+        let doc = JsonDocument.parse(body).unwrap()
+        let a = doc.root().field("cursor_start").unwrap().as_i64().unwrap()
+        let b = doc.root().field("cursor_end").unwrap().as_i64().unwrap()
+        let start = if idx > 8: 8 else if idx == 3: 2 else: idx
+        if a != start or b != idx or field(body, "status") != "ok": return id ++ " " ++ body
+        if idx > 8:
+            if not body.contains("\"reads\""): return id ++ " no match"
+            let changed = input.slice(0, offsets[a]) ++ "reads" ++ input.slice(offsets[b], input.len())
+            if changed != "\"🌍é\" + reads" ++ input.slice(offsets[idx], input.len()): return id ++ " " ++ changed
+    print("Verified all 14 cursor offsets including both ends")
+    if submit(shell, output, "type", "%type touch()").trim() != "i64": return "type"
+    if submit(shell, output, "badtype", "%type touch() 123", false) != "UsageError": return "type failure"
+    if submit(shell, output, "typecheck", sentinel) != "0": return "type effect"
+    print("Verified type and malformed type are both read-only")
+    let missing = "let unpublished = 1\nprint(f\"{touch()} {spelling_long}\")"
+    for i in 0..2:
+        if i == 1 and submit(shell, output, "prefix", "let spelling = 17") != "": return "prefix setup"
+        if submit(shell, output, f"missing-{i}", missing, false) != "CompileError": return "accepted missing second hole"
+        if submit(shell, output, f"absent-{i}", "unpublished", false) != "CompileError": return "published before error"
+        if submit(shell, output, f"effect-{i}", sentinel) != "0": return "first hole ran"
+    print("Verified rejection of the second hole before calls, output or publication")
+    // Stop after every complete scalar, including a final escape without a
+    // following byte. Leave the request buffer exactly as the editor sent it.
+    let source = "print([\"abc\\\"🌍\", \"\"\"東京\nline\"\"\"][0]) // ])}\nreads += 100"
+    let old = history(shell, output, "pre-prefix")
+    var checked = 0
+    for pos in 0..source.len() + 1:
+        if pos < source.len() and (source.byte_at(pos) & 192) == 128: continue
+        let code = source.slice(0, pos)
+        let body = "{\"code\":" ++ json_quote(code) ++ "}"
+        let id = f"prefix-{pos}"
+        let first = query(shell, output, id, "is_complete", body)
+        let control = query(shell, output, id ++ "-full", "is_complete", "{\"code\":" ++ json_quote(source) ++ "}")
+        if field(control, "status") != "complete": return "control " ++ id
+        let again = query(shell, output, id ++ "-again", "is_complete", body)
+        if first != again or not ["complete", "incomplete", "invalid", "unknown"].contains(field(first, "status")): return id ++ " " ++ first ++ " " ++ again
+        checked += 1
+    if history(shell, output, "post-prefix") != old or submit(shell, output, "prefix-read", sentinel) != "0": return "prefix effects"
+    ping(hb)
+    for (i, start) in ["\"", "f\"", "c\""].enumerate():
+        let broken_string = "reads += 100\nprint(" ++ start ++ "abc\\"
+        if submit(shell, output, f"unfinished-{i}", broken_string, false) != "CompileError": return broken_string
+        if submit(shell, output, f"recover-{i}", sentinel) != "0": return "unfinished literal effects"
+    print(f"Verified {checked} Unicode prefixes and survived all three unfinished escapes")
+    ""
+
+fn main:
+    let p = ports()
+    let cfg = f"{{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":{p[0]},\"iopub_port\":{p[1]},\"stdin_port\":{p[2]},\"control_port\":{p[3]},\"hb_port\":{p[4]},\"signature_scheme\":\"hmac-sha256\",\"key\":\"{key}\"}}"
+    fs.write_file("channels.json", cfg).unwrap()
+    fs.chmod("channels.json", 0o600).unwrap()
+    // Reserve each channel in turn. Every failed child must exit, name
+    // the unavailable port and leave all five ports reusable for retry.
+    for port in &p:
+        let held = tcp_listen_loopback(port)
+        assert(held >= 0)
+        let rc = kernel()
+        assert(socket_close(held) == 0)
+        let message = fs.read_file("kernel.err").unwrap()
+        assert(rc == 1 and message.contains(f"port {port} failed"), f"exit {rc} {message}")
+    print("Verified failed startup and retry on all five occupied ports")
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let output = connect(ctx, subscriber, p[1])
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    send(shell, "ready", "kernel_info_request", "{}")
+    expect(shell, "kernel_info_reply", "ready")
+    send(control, "start", "debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"initialize\",\"arguments\":{}}")
+    let init = expect(control, "debug_reply", "start")
+    assert(init.body.contains("\"supportsStepBack\":true"), init.body)
+    var error = resume_writes(shell, output, hb)
+    if error.len() == 0: error = editor(shell, output, hb)
+    send(control, "close", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "close").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    assert(error.len() == 0, error)
+    print("Verified child shutdown")

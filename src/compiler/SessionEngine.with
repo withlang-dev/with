@@ -39,7 +39,7 @@ use compiler.Link.link_stage_embedded_obj_slice
 use compiler.EmbeddedBundles.*
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use compiler.Compilation.*
-use compiler.Zcu.{SessionHeader, session_header_empty}
+use compiler.Zcu.{SessionHeader, session_header_empty, session_header_clone}
 use compiler.ProjectConfig.{project_config_link_matched, project_config_find_root, project_config_absolutize_path}
 use FnAbi.{fn_abi_module_link_prefix, fn_abi_definition_convention}
 use TargetSpec.*
@@ -346,16 +346,41 @@ fn sess_statement_diagnostic(phase: &str, source: &str, line: i32) -> SessionDia
 // offsets at the splice, including indentation added on subsequent lines.
 type SessionSourcePiece { start: isize, end: isize, line: i32, indent: i32 }
 
+// Only a newline token starts a new line of code. A newline inside
+// a literal belongs to the value, including the bytes that follow it.
+fn sess_continuation_offsets(source: &str) -> List[isize]:
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize()
+    let offsets = List[isize].new()
+    for (i, tag) in tokens.tags.enumerate():
+        if tag == TokenKind.TK_NEWLINE: offsets.push(tokens.get_end(i) as isize)
+    offsets
+
+fn sess_indent_continuations(source: &str) -> str:
+    if not source.contains("\n"): return source ++ ""
+    let parts = List[str].new()
+    var start: isize = 0
+    for end in sess_continuation_offsets(source):
+        parts.push(source.slice(start, end))
+        start = end
+    parts.push(source.slice(start, source.len()))
+    parts.join("    ")
+
 fn sess_source_position(probe: &str, piece: &SessionSourcePiece, offset: isize) -> (i32, i32):
     var row = piece.line
     var col: i32 = 1
+    var line_start = piece.start
     for i in piece.start..offset:
         let b = probe.byte_at(i)
         if b == 10:
             row += 1
-            col = 1 - piece.indent
+            line_start = i + 1
+            col = 1
         else if (b & 192) != 128:
             col += 1
+    if piece.indent > 0 and line_start > piece.start:
+        let offsets = sess_continuation_offsets(probe.slice(piece.start, piece.end))
+        if offsets.contains(line_start - piece.start): col -= piece.indent
     (row, if col < 1: 1 else: col)
 
 fn sess_probe_failure(mut site: SessionDiagnostic, probe: &str, pieces: &List[SessionSourcePiece], diags: &DiagnosticList, path: &str) -> str:
@@ -417,7 +442,24 @@ type SessionAccess {
     handles: List[SessionHandle],
     replacements: List[i64],
     originals: List[(i64, List[u8])],
+    result_ready: bool,
+    result_info: SessionResultInfo,
+    result_error: str,
+    result_diag: SessionDiagnostic,
 }
+
+fn session_result_info_empty() -> SessionResultInfo:
+    SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields_only: false, fields: [], columns: [] }
+
+fn session_result_info_clone(info: &SessionResultInfo) -> SessionResultInfo:
+    let fields = List[str].new()
+    for f in &info.fields: fields.push(f.to_owned())
+    let columns = List[str].new()
+    for c in &info.columns: columns.push(c.to_owned())
+    SessionResultInfo {
+        spelling: info.spelling.to_owned(), present: info.present, display: info.display,
+        debug: info.debug, fields_only: info.fields_only, fields, columns,
+    }
 
 type SessionCallbackPin {
     id: i64,
@@ -785,7 +827,7 @@ fn sess_specialization_name(parsed: &ParsedSubmission, sema: &Sema, i: isize) ->
             if entry.predicate == predicate: return entry.name ++ ""
     ""
 
-fn sess_specialize(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic) -> str:
+fn sess_specialize(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> str:
     if parsed.templates.len() == 0 and eng.templates.len() == 0: return ""
     let fresh = parsed.templates.len()
     let retiring = List[str].new()
@@ -834,7 +876,7 @@ fn sess_specialize(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagno
         for pl in &parsed.lets:
             if pl.stmt_index == i and not pl.is_view: storage.push(probe.len32())
         probe ++= stmt ++ "\n"
-    var comp = session_compiler(eng)
+    var comp = session_compiler_with_header(eng, header, true)
     comp.set_debug_info(false)
     comp.set_statements_entry(true)
     comp.zcu.session_prior_end = first
@@ -846,6 +888,8 @@ fn sess_specialize(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagno
     let checked = not comp.has_errors() and comp.zcu.frontend_sema_completed != 0
     if session_stdio_capture_end() != 0: return "cannot restore specialization diagnostic streams"
     if not checked: return "specialization check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors)
+    header = session_header_clone(comp.zcu.session_header)
+    header.probe = false
     var sema = comp.zcu.take_last_sema()
     for (fi, family) in parsed.templates.enumerate():
         let template = sema.generic_fn_nodes.get(sema.pool_lookup_symbol(family.name)) ?? 0
@@ -897,7 +941,7 @@ type ParsedSubmission {
     template_source: str,
     ok: bool,
     parse_error: str,
-    parse_offset: isize,
+    parse_position: (i32, i32),
     imports: List[ParsedTopImport],
     types: List[ParsedTopType],
     fns: List[ParsedTopFn],
@@ -998,13 +1042,16 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
     let diags = parser.take_diags()
     if diags.has_errors():
         var err_msg = "parse error"
-        if diags.count() > 0:
-            let d0 = &diags.items[0]
-            let ln = sess_line_of_offset(source, d0.primary.start as isize)
-            err_msg = f"line {ln}: " ++ d0.message
+        var parse_position: (i32, i32) = (1, 1)
+        for d in &diags.items:
+            if d.severity != SEV_ERROR: continue
+            let piece = SessionSourcePiece { start: 0, end: source.len(), line: 1, indent: 0 }
+            parse_position = sess_source_position(source, piece, d.primary.start as isize)
+            err_msg = f"line {parse_position.0}, column {parse_position.1}: " ++ d.message
+            break
         return ParsedSubmission {
             retiring: [],
-            ok: false, parse_error: err_msg, parse_offset: if diags.count() > 0: diags.items[0].primary.start as isize else: 0, result_candidate: false, last_call: "",
+            ok: false, parse_error: err_msg, parse_position, result_candidate: false, last_call: "",
             imports: [], types: [], templates: [], template_source: "", fns: [], lets: [], stmts: [], stmt_lines: [], nested_lines: [], has_top_await: false,
         }
 
@@ -1071,7 +1118,7 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
     ParsedSubmission {
         retiring: [],
         last_call,
-        ok: true, parse_error: "", parse_offset: 0,
+        ok: true, parse_error: "", parse_position: (0, 0),
         imports, types, templates, template_source: "", fns, lets, stmts, stmt_lines, nested_lines, result_candidate, has_top_await: has_await,
     }
 
@@ -1081,17 +1128,21 @@ var g_sess_engine_seq: i64 = 0
 
 // Semantic queries and materialization see the same committed header.
 // A rejected candidate and a read-only query can change only their copy.
-fn session_compiler(eng: &SessionEngine) -> Compilation:
+fn session_compiler_with_header(eng: &SessionEngine, header: &SessionHeader, probe: bool = false) -> Compilation:
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
     // RUN-004. Candidate artifacts live in a disposable subdirectory.
     // Resolve imports from the same fixed source root in every probe
     // and in the compilation that supplies the executable object.
     comp.set_import_root_dir(eng.import_root)
-    comp.zcu.session_header = eng.header
+    comp.zcu.session_header = session_header_clone(header)
+    comp.zcu.session_header.probe = probe
     // Only the translation is cached. Import sites describe this object.
     comp.zcu.session_header.origins = ""
     comp
+
+fn session_compiler(eng: &SessionEngine) -> Compilation:
+    session_compiler_with_header(eng, eng.header, false)
 
 fn session_engine_closed(opt: i32) -> SessionEngine:
     SessionEngine {
@@ -1978,9 +2029,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // 1. Parse with real With Lexer + Parser (EXE-001)
     var parsed = sess_parse_submission(source)
     if not parsed.ok:
-        let piece = SessionSourcePiece { start: 0, end: source.len(), line: 1, indent: 0 }
-        let (row, col) = sess_source_position(source, piece, parsed.parse_offset)
-        diagnostic = sess_diagnostic("parse", row, col)
+        diagnostic = sess_diagnostic("parse", parsed.parse_position.0, parsed.parse_position.1)
         let msg = f"cell [{exec_cnt}], " ++ parsed.parse_error
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
@@ -1995,11 +2044,18 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
+    // Thread one candidate header cache across this submission's probes and
+    // materialization so multi-header c_imports parse once instead of per probe.
+    // Rejected submissions discard candidate_header without mutating eng.header.
+    var candidate_header = session_header_clone(eng.header)
+    candidate_header.probe = false
+    candidate_header.loaded_this_cell = false
+
     // The ordinary checker applies §29.8 to the proposed bindings below,
     // including the consuming-rebind rule for two names in one cell.
     // 3. Cross-cell moved / view-ended provenance check (OWN-001, OWN-004, SES-006, GATE-B-1, GATE-B-2)
     diagnostic = sess_diagnostic("ownership")
-    let provenance = sess_unavailable_use(eng, parsed, source, exec_cnt, diagnostic)
+    let provenance = sess_unavailable_use(eng, parsed, source, exec_cnt, diagnostic, candidate_header)
     if provenance.len() > 0:
         session_note_submission(eng, SessionSubmission {
             submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
@@ -2014,7 +2070,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
-    let (facts, issue) = sess_resolve_bindings(eng, parsed, diagnostic)
+    let (facts, issue) = sess_resolve_bindings_with_header(eng, parsed, diagnostic, candidate_header)
     if issue.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ issue
         session_note_submission(eng, SessionSubmission {
@@ -2161,7 +2217,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             })
 
     var helper_uses = List[SessionHelperUses].new()
-    let helper_error = sess_helper_uses(eng, parsed, sub_id, fn_slots, helper_uses, diagnostic)
+    let helper_error = sess_helper_uses(eng, parsed, sub_id, fn_slots, helper_uses, diagnostic, candidate_header)
     if helper_error.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ helper_error
         session_note_submission(eng, SessionSubmission {
@@ -2251,8 +2307,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         helper_uses[i].values = values
 
     var referenced = List[i64].new()
-    var access_plan = SessionAccess { writes: [], handles: [], replacements: [], originals: [] }
-    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, helper_uses, referenced, access_plan, diagnostic)
+    var access_plan = SessionAccess {
+        writes: [], handles: [], replacements: [], originals: [],
+        result_ready: false, result_info: session_result_info_empty(),
+        result_error: "", result_diag: sess_diagnostic("sema"),
+    }
+    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, helper_uses, referenced, access_plan, diagnostic, candidate_header)
     for slot in &eng.slots:
         if slot.active and slot.is_mut and slot.callable and slot.state == SESS_SLOT_LIVE:
             access_plan.originals.push((slot.slot_id, sess_callable_bytes(slot.slot_id)))
@@ -2333,8 +2393,11 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                         unit_src ++= f"fn __sess_publish_{sid}(v: {ty}) -> i64:\n    __sess_set_{sid}(v)\n    unsafe {{ __with_sess_slot_addr({sid}) }}\n"
                         break
                 // Retype allocates different storage. Retire the old
-                // owner after evaluating v, while output capture, unwind
-                // and cleanup for the new value are still active.
+                // owner before publishing the new slot so a panicking
+                // retype Drop disarms the old owner without publishing
+                // the new slot (EXE-005). Same-type rebind updates the
+                // live slot first and drops the displaced owner after
+                // publication (OWN-002 / OWN-02).
                 var before = ""
                 let previous = sess_find_active_slot(eng.slots, s.name)
                 if previous >= 0 and s.origin_submission_id == sub_id:
@@ -2344,16 +2407,16 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 if ty == "str":
                     unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe:\n{before}        __with_sess_store_text({sid}, &v)\n"
                     continue
-                var destructor = "0"
                 if s.needs_drop or s.is_task:
                     unit_src = unit_src ++ f"fn __sess_destroy_{s.slot_id}(addr: i64):\n    let retired = unsafe {{ *(addr as *mut {ty}) }}\n"
                     // A normal task drop can detach a cancelled fiber. The
                     // session is about to release its code, so settle it
                     // synchronously while the owning unit is still pinned.
                     if s.is_task: unit_src ++= "    retired.join_cleanup()\n"
-                    before ++= f"        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n" ++ sess_emit_retire(sid)
-                    destructor = "destroy as i64"
-                unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), {destructor}) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
+                    let cleanup = if s.is_task: "retired.join_cleanup()" else: "()"
+                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    var displaced: Option[{ty}] = None\n    unsafe:\n{before}        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            displaced = Some(*(__with_sess_slot_addr({sid}) as *const {ty}))\n        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), destroy as i64) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n    match move displaced:\n        Some(retired) => {cleanup}\n        None => ()\n"
+                else:
+                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), 0) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
 
     // Emit stable versioned dispatch trampolines for all active functions (DEF-001, DEF-002, DEC-04)
     // Uses __with_sess_dispatch_load(G) + __with_sess_unit_pin_enter/exit so -O1/-O2 NEVER devirtualizes!
@@ -2430,7 +2493,14 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             let is_last_stmt = sti + 1 == parsed.stmts.len()
             unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
             if is_last_stmt and parsed.result_candidate:
-                let ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, declarations, diagnostic)
+                var ty = session_result_info_empty()
+                if resumed_loop.len() == 0 and access_plan.result_ready:
+                    ty = session_result_info_clone(access_plan.result_info)
+                    if access_plan.result_error.len() > 0:
+                        result_error = access_plan.result_error.to_owned()
+                        diagnostic = access_plan.result_diag
+                else:
+                    ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, declarations, diagnostic, candidate_header)
                 uses_presenter = ty.present or ty.columns.len() > 0
                 unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st)
             else:
@@ -2473,7 +2543,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     eng.exec_ctx.interactive = true
     eng.exec_ctx.submission_id = sub_id
     eng.exec_ctx.fault_caller = 0
-    eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0 }
+    eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 }
     eng.exec_ctx.last_msg = ""
     eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
 
@@ -2483,7 +2553,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     // We handle that by emitting a direct call or binding dispatch on publish;
     // to support calling same-cell functions through the trampoline, we publish
     // their addresses in a two-step materialize-then-run when parsed.fns.len() > 0!
-    var comp = session_compiler(eng)
+    var comp = session_compiler_with_header(eng, candidate_header, false)
     comp.zcu.session_prior_end = prior_end
     comp.zcu.session_storage_sites = places.offsets
     comp.zcu.session_take_sites = places.takes
@@ -2513,7 +2583,10 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     g_session_debug_engine = previous_engine
     g_session_presentation = previous_output
     eng.orc = mat.session
-    if mat.ok: eng.header = comp.zcu.session_header
+    if mat.ok:
+        eng.header = session_header_clone(comp.zcu.session_header)
+        eng.header.probe = false
+        eng.header.loaded_this_cell = false
     eng.state = SESSION_STATE_READY
 
     // Compile/link failure -> zero user-visible publication! (EXE-002, GATE-B-3)
@@ -2903,7 +2976,7 @@ type SessionResumePoint {
     terminal: bool,
 }
 
-fn sess_resume_block(pool: &AstPool, intern: &InternPool, block: NodeId, src: &str, base: i32, nested: bool) -> List[SessionResumePoint]:
+fn sess_resume_block(pool: &AstPool, intern: &InternPool, block: NodeId, src: &str, base: i32, nested: bool, allow_for: bool = false) -> List[SessionResumePoint]:
     let out = List[SessionResumePoint].new()
     // parse_indented_block returns the expression itself for a one-line
     // body. Visit it as the result of a block with no preceding statements.
@@ -2921,11 +2994,19 @@ fn sess_resume_block(pool: &AstPool, intern: &InternPool, block: NodeId, src: &s
         let k = pool.kind(stmt)
         let terminal = not nested and (index == count or (index + 1 == count and result == 0 and k == NodeKind.NK_RETURN))
         if k == NodeKind.NK_WHILE:
-            let body = sess_resume_block(pool, intern, pool.get_data1(stmt) as NodeId, src, base, true)
+            let body = sess_resume_block(pool, intern, pool.get_data1(stmt) as NodeId, src, base, true, allow_for)
             if body.len() == 0: return []
             let end_line = body[body.len() - 1].end_line
             let cond = pool.get_data0(stmt) as NodeId
             out.push(SessionResumePoint { call: sess_resume_call(pool, src, stmt), line, end_line, kind: k, local: "", ty: "", fields: [], value_start: pool.get_start(cond), value_end: pool.get_end(cond), terminal })
+            for child in body: out.push(child)
+            continue
+        if allow_for and k == NodeKind.NK_FOR:
+            let body = sess_resume_block(pool, intern, pool.get_data2(stmt) as NodeId, src, base, true, allow_for)
+            if body.len() == 0: return []
+            let end_line = body[body.len() - 1].end_line
+            let iter = pool.get_data1(stmt) as NodeId
+            out.push(SessionResumePoint { call: sess_resume_call(pool, src, stmt), line, end_line, kind: k, local: "", ty: "", fields: [], value_start: pool.get_start(iter), value_end: pool.get_end(iter), terminal })
             for child in body: out.push(child)
             continue
         if k == NodeKind.NK_LET_BINDING:
@@ -3058,7 +3139,7 @@ fn sess_resume_append(tail: &str, stmt: &str, line: i32) -> str:
 // the body of a loop selects an edge, not a request to replay the loop.
 // Once we reach it, subsequent iterations take the ordinary condition
 // and evaluate arguments again. No locals may be guessed on the way in.
-fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[SessionResumeCall]) -> str:
+fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[SessionResumeCall], for_skip: i64 = 0) -> str:
     let lexer = Lexer.init(stmt, 0)
     let tokens = lexer.tokenize()
     let intern = InternPool.init()
@@ -3068,10 +3149,12 @@ fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[Session
     if pool.decl_count() != 1: return ""
     let decl = pool.get_decl(0)
     if pool.kind(decl) != NodeKind.NK_FN_DECL: return ""
-    let points = sess_resume_block(pool, intern, pool.get_data1(decl) as NodeId, stmt, first, true)
-    if points.len() < 2 or points[0].kind != NodeKind.NK_WHILE or points[0].end_line < line: return ""
+    let points = sess_resume_block(pool, intern, pool.get_data1(decl) as NodeId, stmt, first, true, true)
+    if points.len() < 2 or (points[0].kind != NodeKind.NK_WHILE and points[0].kind != NodeKind.NK_FOR) or points[0].end_line < line: return ""
     let lines = stmt.split("\n")
     var body = f"    var __with_pc: i32 = {line}\n"
+    if points[0].kind == NodeKind.NK_FOR:
+        body ++= f"    var __with_for_skip: i64 = {for_skip}\n"
     var found = false
     for point in &points:
         let number = point.line
@@ -3089,6 +3172,12 @@ fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[Session
             if number == line and chain.len() > 0: return ""
             let cond = stmt.slice(point.value_start, point.value_end)
             body ++= indent ++ sess_resume_while(number, point.end_line, cond)
+        else if point.kind == NodeKind.NK_FOR:
+            if number == line and chain.len() > 0: return ""
+            body ++= indent ++ raw.slice(offset, raw.len()) ++ "\n"
+            body ++= indent ++ "    if __with_for_skip > 0:\n"
+            body ++= indent ++ "        __with_for_skip -= 1\n"
+            body ++= indent ++ "        continue\n"
         else:
             let text = raw.slice(offset, raw.len())
             if number == line and chain.len() > 0:
@@ -3103,22 +3192,22 @@ fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[Session
 fn sess_resume_while(number: i32, last: i32, condition: &str) -> str:
     f"while (__with_pc > {number} and __with_pc <= {last}) or (__with_pc == 0 and ({condition})):\n"
 
-fn sess_resume_nested(parsed: &ParsedSubmission, line: i32, mut resumed_loop: str, chain: &List[SessionResumeCall]) -> str:
+fn sess_resume_nested(parsed: &ParsedSubmission, line: i32, mut resumed_loop: str, chain: &List[SessionResumeCall], for_skip: i64 = 0) -> str:
     var tail = ""
     for (i, statement) in parsed.stmts.enumerate():
         let first = parsed.stmt_lines[i]
         if tail.len() == 0:
             if first >= line: return ""
             if first + sess_line_of_offset(statement, statement.len()) <= line: continue
-            resumed_loop = sess_resume_cell_loop(statement, first, line, chain)
+            resumed_loop = sess_resume_cell_loop(statement, first, line, chain, for_skip)
             if resumed_loop.len() == 0: return ""
         tail = sess_resume_append(tail, statement, first)
     tail
 
-fn sess_resume_statements(source: &str, line: i32, mut resumed_loop: str) -> str:
+fn sess_resume_statements(source: &str, line: i32, mut resumed_loop: str, for_skip: i64 = 0) -> str:
     let parsed = sess_parse_submission(source)
     if not parsed.ok: return ""
-    if parsed.nested_lines.contains(line): return sess_resume_nested(parsed, line, resumed_loop, [])
+    if parsed.nested_lines.contains(line): return sess_resume_nested(parsed, line, resumed_loop, [], for_skip)
     var tail = ""
     var found = false
     for (i, stmt) in parsed.stmts.enumerate():
@@ -3185,6 +3274,11 @@ fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut res
         if found: tail = sess_resume_append(tail, statement, parsed.stmt_lines[index])
     tail
 
+// The dispatch table stores extern "C" pointers. Use the same ABI for the
+// entry definition so FnAbi agrees on aggregate arguments and results.
+fn sess_dispatch_signature(pf: &ParsedTopFn, impl_sym: &str, result: &str) -> str:
+    f"@[callconv(\"c\")]\nfn {impl_sym}({pf.params_sig}) -> {result}"
+
 // The dispatch ABI is the callable's settled type, including Task[T].
 // Select a version when the task is created. Its owning argument keeps
 // the chosen unit alive from enqueue through completion or cancellation,
@@ -3194,15 +3288,14 @@ fn sess_async_signature(pf: &ParsedTopFn, impl_sym: &str, fn_did: i32, result: &
     let params = if pf.param_names.len() == 0: "" else: ", " ++ pf.params_sig
     var args = ""
     for name in &pf.param_names: args ++= ", " ++ name
-    let token = f"{guard} {{ token: unsafe {{ __with_sess_unit_pin_enter(-{fn_did}) }} }}"
     f"type {guard} {{ token: i64 }}\nimpl Drop for {guard}:\n    move fn drop():\n        unsafe {{ __with_sess_unit_pin_exit(token) }}\n" ++
-    f"fn {impl_sym}({pf.params_sig}) -> {pf.ret_type}:\n    {impl_sym}_body({token}{args})\n" ++
+    sess_dispatch_signature(pf, impl_sym, pf.ret_type) ++ f":\n    let __with_pin_token = unsafe {{ __with_sess_unit_pin_enter(-{fn_did}) }}\n    var __with_pin_handed = false\n    defer:\n        if not __with_pin_handed:\n            unsafe {{ __with_sess_unit_pin_exit(__with_pin_token) }}\n    let __with_task = {impl_sym}_body({guard} {{ token: __with_pin_token }}{args})\n    __with_pin_handed = true\n    __with_task\n" ++
     f"async fn {impl_sym}_body(__with_guard: {guard}{params}) -> {result}"
 
 fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32, resume_points: &List[SessionResumePoint], locals: &List[SessionLocalFact], offset: i32, mut sites: SessionPlaces, async_result: &str) -> str:
     let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
     let body_lines = pf.body_source.split("\n")
-    let signature = if pf.is_async: sess_async_signature(pf, impl_sym, fn_did, async_result) else: f"fn {impl_sym}({pf.params_sig}) -> {rt}"
+    let signature = if pf.is_async: sess_async_signature(pf, impl_sym, fn_did, async_result) else: sess_dispatch_signature(pf, impl_sym, rt)
     let base = offset + signature.len32()
     // Track scalar/bool parameters and local bindings for DBG-006/DBG-007 inspection
     let dbg_loc_names = List[str].new()
@@ -3322,7 +3415,7 @@ fn sess_emit_retire(id: i64) -> str:
     f"        if __with_sess_slot_get_state({id}) == 1:\n            __with_sess_slot_set_state({id}, 3, 0)\n            __sess_destroy_{id}(__with_sess_slot_addr({id}))\n"
 
 fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List[i64], cand_slot_types: &List[str], stmt_idx: i64, base: i32, mut sites: SessionPlaces, nested: &List[i32], line: i32, mut pieces: List[SessionSourcePiece]) -> str:
-    var body = "    " ++ st.replace("\n", "\n    ") ++ "\n"
+    var body = "    " ++ sess_indent_continuations(st) ++ "\n"
     let end = base + body.len() - 1
     var matched = false
     for (li, pl) in lets.enumerate():
@@ -3342,7 +3435,7 @@ fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List
         if pl.is_view: continue
         if pl.init_expr.len() == 0:
             return f"    var __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
-        let init = sess_poll_nested(pl.init_expr, pl.init_line, nested).replace("\n", "\n    ")
+        let init = sess_indent_continuations(sess_poll_nested(pl.init_expr, pl.init_line, nested))
         return f"    let __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]} = {init}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
     // The result probe checks the whole entry. Its first error can
     // belong to an earlier statement, including on an empty frame.
@@ -3560,10 +3653,16 @@ fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: 
             packages.push(paths.packages.contains(path))
     let imports = link_stage_undefined_symbols_for_object(object)
     if imports == "<probe-failed>": return ([], "cannot read undefined symbols of " ++ object)
-    let needed = imports.split("\n")
+    let needed = List[str].new()
+    let requirers = List[str].new()
+    for imp in imports.split("\n"):
+        if imp.len() > 0 and not needed.contains(imp):
+            needed.push(imp ++ "")
+            requirers.push(object ++ "")
     var cursor: isize = 0
     while cursor < needed.len():
         let symbol = needed[cursor] ++ ""
+        let requirer = requirers[cursor] ++ ""
         cursor += 1
         if symbol.len() == 0: continue
         var provider: isize = -1
@@ -3579,7 +3678,18 @@ fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: 
                 let (addr, _, problem) = orc_native_provider(session, jd, shared, name, false)
                 if problem.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ problem)
                 if addr != 0: break
-        if provider < 0 or selected[provider]: continue
+        if provider < 0:
+            if requirer != object and not session.approved_names.contains(name) and not runtime_names.contains(name) and
+                not name.starts_with("__with_") and not name.starts_with("llvm.") and not name.starts_with("_GLOBAL_OFFSET_TABLE_") and not name.starts_with("."):
+                let (sa, _, se) = orc_native_provider(session, jd, shared, name, false)
+                if se.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ se)
+                if sa == 0:
+                    let (sb, _, se2) = orc_native_provider(session, jd, shared, name, true)
+                    if se2.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ se2)
+                    if sb == 0:
+                        return ([], f"{object} -> {symbol} on {target}: unresolved transitive prerequisite required by {requirer}")
+            continue
+        if selected[provider]: continue
         let member = &all[provider]
         for definition in &member.definitions:
             let normalized = if target.starts_with("darwin_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
@@ -3595,7 +3705,9 @@ fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: 
                     return ([], f"{object} -> {definition} on {target}: ambiguous archive {member.name} and {origin}")
         selected[provider] = true
         for dep in member.imports.split("\n"):
-            if dep.len() > 0 and not needed.contains(dep): needed.push(dep)
+            if dep.len() > 0 and not needed.contains(dep):
+                needed.push(dep ++ "")
+                requirers.push(member.name ++ "")
     let out = List[LinkArchiveMember].new()
     var index: isize = 0
     for member in all:
@@ -4106,19 +4218,59 @@ fn sess_visible_result_fields(mut sema: Sema, id: i32, path: &str, node: i32, mu
             fields.push(sema.pool_resolve(field) ++ "")
     fields
 
+fn sess_classify_result_type(mut sema: Sema, tid: i32, path: &str, node: i32, line: i32, mut issue: str, mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
+    var result = session_result_info_empty()
+    let id = sema.resolve_alias(tid as TypeId) as i32
+    result.spelling = sema.type_name(tid)
+    result.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
+    result.display = sema.type_implements_trait(id, sema.syms.display_trait)
+    result.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
+    // checked_presentation_json may need the plain fallback too.
+    // Explicit display and method calls are ordinary user code.
+    var effect = if result.present: sema.implicit_renderer_issue(id, "present") else: ""
+    if effect.len() == 0:
+        if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
+        else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
+    // D286 permits the same public-field presentation as a plain
+    // record when its custom formatter would add effects. Prove
+    // each interpolation separately and make the choice visible.
+    // An explicit Present contract cannot be replaced this way.
+    if effect.len() > 0 and not result.present and (result.display or result.debug) and sema.std_generic_of(id) == StdGeneric.None:
+        var field_issue = ""
+        let fields = sess_visible_result_fields(sema, id, path, node, field_issue)
+        if fields.len() > 0 and field_issue.len() == 0:
+            result.fields = fields
+            result.fields_only = true
+            result.display = false
+            result.debug = false
+            return result
+    if effect.len() == 0 and not result.present:
+        if sema.std_generic_of(id) == StdGeneric.List:
+            let element = sema.get_generic_inst_arg(id, 0)
+            result.columns = sess_visible_result_fields(sema, element, path, node, effect)
+        else if not result.display and not result.debug and sema.std_generic_of(id) == StdGeneric.None:
+            result.fields = sess_visible_result_fields(sema, id, path, node, effect)
+        if effect.len() == 0 and not result.display and not result.debug and result.columns.len() == 0 and result.fields.len() == 0:
+            effect = sema.implicit_interpolant_issue(id, node)
+    if effect.len() > 0:
+        diagnostic = sess_diagnostic("sema", line, 1)
+        issue = f"line {line}: cannot implicitly present {result.spelling} through {effect}. Use an explicit display call to authorize the operation."
+        return result
+    result
+
 // Ask Sema in the actual lexical environment of the expression. The
 // declaration identity determines traits and visible fields, including
 // structural shapes and instantiated records, before execution starts.
-fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut pieces: List[SessionSourcePiece], mut diagnostic: SessionDiagnostic) -> SessionResultInfo:
-    var result = SessionResultInfo { spelling: "", present: false, display: false, debug: false, fields_only: false, fields: [], columns: [] }
+fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut pieces: List[SessionSourcePiece], mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> SessionResultInfo:
+    var result = session_result_info_empty()
     // Both the query and the submitted expression live one block
     // inside main. Preserve significant newlines and relative indentation.
-    let indented = expression.replace("\n", "\n    ")
+    let indented = sess_indent_continuations(expression)
     let lead = prefix ++ "    let __with_probe_result = "
     let probe = lead ++ indented ++ "\n"
     let path = eng.work_dir ++ "/result.with"
     let err = eng.work_dir ++ "/result.err"
-    var comp = session_compiler(eng)
+    var comp = session_compiler_with_header(eng, header, true)
     comp.set_debug_info(false)
     comp.zcu.session_prior_end = prior_end
     comp.zcu.bind_session_places = true
@@ -4136,6 +4288,8 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         pieces.push(SessionSourcePiece { start: lead.len(), end: probe.len() - 1, line, indent: 4 })
         issue = "result check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, err)
         return result
+    header = session_header_clone(comp.zcu.session_header)
+    header.probe = false
     var sema = comp.zcu.take_last_sema()
     for i in 1..ast.node_count():
         if ast.kind(i as NodeId) != NodeKind.NK_LET_BINDING: continue
@@ -4144,48 +4298,12 @@ fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_e
         if sym == 0 or sema.pool_resolve(sym) != "__with_probe_result": continue
         let tid = sema.typed_binding_types.get(i) ?? 0
         if tid <= 0: break
-        let id = sema.resolve_alias(tid as TypeId) as i32
-        result.spelling = sema.type_name(tid)
-        result.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
-        result.display = sema.type_implements_trait(id, sema.syms.display_trait)
-        result.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
-        // checked_presentation_json may need the plain fallback too.
-        // Explicit display and method calls are ordinary user code.
-        var effect = if result.present: sema.implicit_renderer_issue(id, "present") else: ""
-        if effect.len() == 0:
-            if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
-            else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
-        // D286 permits the same public-field presentation as a plain
-        // record when its custom formatter would add effects. Prove
-        // each interpolation separately and make the choice visible.
-        // An explicit Present contract cannot be replaced this way.
-        if effect.len() > 0 and not result.present and (result.display or result.debug) and sema.std_generic_of(id) == StdGeneric.None:
-            var field_issue = ""
-            let fields = sess_visible_result_fields(sema, id, path, i as i32, field_issue)
-            if fields.len() > 0 and field_issue.len() == 0:
-                result.fields = fields
-                result.fields_only = true
-                result.display = false
-                result.debug = false
-                return result
-        if effect.len() == 0 and not result.present:
-            if sema.std_generic_of(id) == StdGeneric.List:
-                let element = sema.get_generic_inst_arg(id, 0)
-                result.columns = sess_visible_result_fields(sema, element, path, i as i32, effect)
-            else if not result.display and not result.debug and sema.std_generic_of(id) == StdGeneric.None:
-                result.fields = sess_visible_result_fields(sema, id, path, i as i32, effect)
-            if effect.len() == 0 and not result.display and not result.debug and result.columns.len() == 0 and result.fields.len() == 0:
-                effect = sema.implicit_interpolant_issue(id, i as i32)
-        if effect.len() > 0:
-            diagnostic = sess_diagnostic("sema", line, 1)
-            issue = f"line {line}: cannot implicitly present {result.spelling} through {effect}. Use an explicit display call to authorize the operation."
-            return result
-        return result
+        return sess_classify_result_type(sema, tid, path, i as i32, line, issue, diagnostic)
     issue = "missing checked result type"
     result
 
 fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
-    let indented = rw.replace("\n", "\n    ")
+    let indented = sess_indent_continuations(rw)
     let ty = info.spelling
     if ty == "Unit" or ty == "Never": return "    " ++ indented ++ "\n"
     // Render once. The standard library validates the complete bundle,
@@ -4305,7 +4423,7 @@ fn sess_abi_key(mut sema: Sema, sig: i32, spelling: &str, nominal: &List[Session
     for dep in nominal: key ++= f"|#{dep.type_id}"
     key
 
-fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64, slots: &List[SessionSlot], mut result: List[SessionHelperUses], mut diagnostic: SessionDiagnostic) -> str:
+fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64, slots: &List[SessionSlot], mut result: List[SessionHelperUses], mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> str:
     if parsed.fns.len() == 0: return ""
     var probe = sess_probe_declarations(eng, parsed, true).0
     let stored = List[i32].new()
@@ -4320,7 +4438,7 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
     for helper in &parsed.fns:
         starts.push(probe.len())
         probe = probe ++ helper.raw_text ++ "\n"
-    var comp = session_compiler(eng)
+    var comp = session_compiler_with_header(eng, header, true)
     comp.set_debug_info(false)
     comp.set_statements_entry(true)
     comp.zcu.session_prior_end = starts[0] as i32
@@ -4337,6 +4455,8 @@ fn sess_helper_uses(eng: &SessionEngine, parsed: &ParsedSubmission, sub_id: i64,
         for (i, f) in parsed.fns.enumerate():
             pieces.push(SessionSourcePiece { start: starts[i], end: starts[i] + f.raw_text.len(), line: f.line, indent: 0 })
         return "helper check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors)
+    header = session_header_clone(comp.zcu.session_header)
+    header.probe = false
     var sema = comp.zcu.take_last_sema()
     for (index, helper) in parsed.fns.enumerate():
         let body = sema.get_sig(sema.pool_lookup_symbol(helper.name))
@@ -4431,7 +4551,7 @@ fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: 
 // A departed binding supplies provenance only for an unresolved use. The
 // lexical prefilter avoids an extra probe when no such name occurs. Sema
 // decides which uses refer to new declarations and which are field names.
-fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: &str, count: i64, mut diagnostic: SessionDiagnostic) -> str:
+fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: &str, count: i64, mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> str:
     var needed = false
     for s in &eng.slots:
         if not s.active or (s.state != SESS_SLOT_MOVED and s.state != SESS_SLOT_DROPPED and s.state != SESS_SLOT_VIEW_ENDED): continue
@@ -4445,8 +4565,8 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
     let offsets = List[isize].new()
     for statement in &parsed.stmts:
         offsets.push(probe.len() + 4)
-        probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
-    var comp = session_compiler(eng)
+        probe = probe ++ "    " ++ sess_indent_continuations(statement) ++ "\n"
+    var comp = session_compiler_with_header(eng, header, true)
     comp.set_debug_info(false)
     comp.zcu.record_local_uses = true
     comp.zcu.session_prior_end = split
@@ -4456,6 +4576,9 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
         return "cannot capture provenance diagnostics"
     let _ast = comp.compile_entry_source_text(path ++ ".with", probe)
     if session_stdio_capture_end() != 0: return "cannot restore provenance diagnostic streams"
+    if comp.zcu.session_header.entries.len() > 0:
+        header = session_header_clone(comp.zcu.session_header)
+        header.probe = false
     let sema = comp.zcu.take_last_sema()
     for use_id in &sema.unresolved_local_uses:
         let node = use_id as NodeId
@@ -4571,7 +4694,7 @@ fn sess_check_frame_move(eng: &SessionEngine, parsed: &ParsedSubmission, helpers
     diagnostic = sess_diagnostic("ownership", parsed.stmt_lines[index], 1)
     f"line {diagnostic.line}: " ++ issue
 
-fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], mut referenced: List[i64], mut plan: SessionAccess, mut diagnostic: SessionDiagnostic) -> str:
+fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, facts: &List[SessionBindingFact], ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], mut referenced: List[i64], mut plan: SessionAccess, mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> str:
     let escaped = sess_check_retained_captures(eng, parsed, ids, dispatches, helpers, diagnostic)
     if escaped.len() > 0: return escaped
     if parsed.stmts.len() == 0: return ""
@@ -4596,9 +4719,9 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         for (li, binding) in parsed.lets.enumerate():
             if binding.stmt_index == index and not binding.is_view:
                 locals.push(FrameLocal { offset: probe.len() + 4, name: binding.name ++ "", slot: ids[li], spelling: facts[li].spelling ++ "", copy: facts[li].copy })
-        probe = probe ++ "    " ++ statement.replace("\n", "\n    ") ++ "\n"
+        probe = probe ++ "    " ++ sess_indent_continuations(statement) ++ "\n"
 
-    var comp = session_compiler(eng)
+    var comp = session_compiler_with_header(eng, header, true)
     comp.set_debug_info(false)
     comp.zcu.record_local_uses = true
     comp.zcu.session_prior_end = split as i32
@@ -4616,7 +4739,32 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
             let end = if i + 1 < offsets.len(): offsets[i + 1] - 5 else: probe.len() - 1
             pieces.push(SessionSourcePiece { start, end, line: parsed.stmt_lines[i], indent: 4 })
         return "statement check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors)
-    let sema = comp.zcu.take_last_sema()
+    header = session_header_clone(comp.zcu.session_header)
+    header.probe = false
+    var sema = comp.zcu.take_last_sema()
+    if parsed.result_candidate and parsed.stmts.len() > 0:
+        for d_idx in 0..ast.decl_count():
+            let d = ast.get_decl(d_idx)
+            if ast.kind(d) != NodeKind.NK_FN_DECL or sema.pool_resolve(ast.get_data0(d)) != "main": continue
+            let body = ast.get_data1(d) as NodeId
+            let block = ast.kind(body) == NodeKind.NK_BLOCK
+            let count = if block: ast.get_data1(body) else: 0
+            let tail = if block: ast.get_data2(body) else: body as i32
+            let last_node = if tail != 0: tail else if count > 0: ast.get_extra(ast.get_data0(body) + count - 1) else: 0
+            if last_node > 0 and ast.file(last_node as NodeId) as i32 == 0 and ast.get_start(last_node as NodeId) >= offsets[offsets.len() - 1]:
+                let kind = ast.kind(last_node as NodeId)
+                let tid = sema.typed_expr_types.get(last_node) ?? 0
+                if tid > 0:
+                    let sp = sema.type_name(tid)
+                    // Statement-context checking in `fn main()` can coerce
+                    // value-producing expressions (if/match/block/grouped/etc.)
+                    // to Unit; only a plain call returning Unit is safe to
+                    // reuse without running a value-position result probe.
+                    let unit_safe = sp != "Unit" or kind == NodeKind.NK_CALL
+                    if sp.len() > 0 and not sp.starts_with("<") and sp != "Never" and unit_safe:
+                        plan.result_info = sess_classify_result_type(sema, tid, path, last_node, parsed.stmt_lines[parsed.stmts.len() - 1], plan.result_error, plan.result_diag)
+                        plan.result_ready = true
+            break
     let edits = List[FrameEdit].new()
     let transfers = List[(i64, i64)].new()
     let write_ranges = List[(i64, i32, i32)].new()
@@ -4744,7 +4892,11 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
     ""
 
 fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic) -> (List[SessionBindingFact], str):
-    let issue = sess_specialize(eng, parsed, diagnostic)
+    var header = session_header_clone(eng.header)
+    sess_resolve_bindings_with_header(eng, parsed, diagnostic, header)
+
+fn sess_resolve_bindings_with_header(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> (List[SessionBindingFact], str):
+    let issue = sess_specialize(eng, parsed, diagnostic, header)
     if issue.len() > 0: return ([], issue)
     if parsed.lets.len() == 0: return ([], "")
     var locals = List[FrameLocal].new()
@@ -4762,7 +4914,7 @@ fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission, mut 
     for f in &parsed.fns:
         pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + f.raw_text.len(), line: f.line, indent: 0 })
         probe = probe ++ f.raw_text ++ "\n"
-    var comp = session_compiler(eng)
+    var comp = session_compiler_with_header(eng, header, true)
     comp.set_debug_info(false)
     comp.set_statements_entry(true)
     comp.zcu.session_prior_end = first_binding as i32
@@ -4775,6 +4927,8 @@ fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission, mut 
     let checked = comp.check_pool(ast, path)
     if session_stdio_capture_end() != 0: return ([], "cannot restore binding diagnostic streams")
     if not checked: return ([], "binding check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors))
+    header = session_header_clone(comp.zcu.session_header)
+    header.probe = false
     var sema = comp.zcu.take_last_sema()
     let facts = List[SessionBindingFact].new()
     let expanded = List[ParsedTopLet].new()
