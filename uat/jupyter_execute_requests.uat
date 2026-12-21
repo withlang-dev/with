@@ -12,6 +12,7 @@ run: with kernel install --prefix ./kprefix
 run: with kernel install --check --prefix ./kprefix
 expect stdout contains: valid With kernelspec
 write src/channels.with from jupyter_libzmq_channels.with
+write exports.with from jupyter_transaction_exports.with
 write src/main.with from jupyter_execute_requests.with
 run: with run
 expect exit: 0
@@ -20,3 +21,7 @@ expect stdout contains: Verified 9 rejected edits, source locations, heartbeat, 
 expect stdout contains: Verified identical dumpCell source across rejection and unchanged history after editor requests
 expect stdout contains: Verified multiline source, complete expressions and a formatted conditional through Shell
 expect stdout contains: Verified replacement and append were rejected before publication and survived runtime panic exactly once
+expect stdout contains: Verified three exact source dumps before and after execution, including literal BOM
+expect stdout contains: Verified four whitespace boundaries at both token and indentation positions
+expect stdout contains: Verified zero effects on candidate rejection and both witnesses after retry
+expect stdout contains: Joined independent kernel

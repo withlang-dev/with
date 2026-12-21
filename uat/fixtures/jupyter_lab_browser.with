@@ -6,6 +6,76 @@ use std.net
 use std.os
 use std.time
 use std.json
+use contracts.zeromq
+use channels
+
+fn compare_edits(kernel_id: &str) -> bool:
+    let path = env("JUPYTER_RUNTIME_DIR") ++ "/kernel-" ++ kernel_id ++ ".json"
+    if not file_exists(path):
+        eprint("This Lab test did not publish a connection file")
+        return false
+    let config = JsonDocument.parse(read_file(path).unwrap()).unwrap()
+    let c = config.root()
+    if c.field("ip").unwrap().as_str().unwrap() != "127.0.0.1": return false
+    let port = c.field("shell_port").unwrap().as_i64().unwrap()
+    let key = c.field("key").unwrap().as_str().unwrap()
+    if port < 1 or port > 65535 or key.len() == 0: return false
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: return false
+    let shell = channels.connect(ctx, channels.dealer, port as i32, "browser-history-check")
+    let id = "editor-bytes"
+    channels.send_signed(shell, key, id, "history_request", "{\"hist_access_type\":\"tail\",\"n\":8,\"raw\":true}")
+    let reply = channels.receive_signed(shell, key)
+    if reply.parent != id or reply.kind != "history_reply": return false
+    let result = JsonDocument.parse(reply.body).unwrap()
+    let rows = result.root().field("history").unwrap()
+    if rows.len().unwrap() != 7: return false
+    let want = ["use std.process\nvar score: i64 = 17\nprint(process.pid())", "score += 25\nprint(process.pid())\nprint(score)", "score += 100\nprint(f\"{score × 2}\")", "score += 100\nprint(“hello”)", "print(process.pid())\nprint(f\"東京 {score * 2}\")", "score += 100\nprint(“東京”)", "print(process.pid())\nprint(\"東京\")\nscore"]
+    for (i, expected) in want.enumerate():
+        let row = rows.at(i).unwrap()
+        let actual = row.at(2).unwrap().as_str().unwrap()
+        if row.at(1).unwrap().as_i64().unwrap() != i+1 or actual != expected:
+            eprint("Wrong submission " ++ json_quote(actual))
+            return false
+        print(f"History [{i+1}] exact match " ++ json_quote(actual))
+    true
+
+fn verify_prefix(prefix: &str):
+    let exe = channels.kernel_executable()
+    let kernels = prefix ++ "/share/jupyter/kernels/"
+    let other = kernels ++ "other/kernel.json"
+    let ours = kernels ++ "with/kernel.json"
+    let image = kernels ++ "with/logo-svg.svg"
+    let sentinel = "{\"display_name\":\"Keep me\"}\n"
+    mkdir_p(kernels ++ "other").unwrap()
+    write_file(other, sentinel).unwrap()
+    var spec = ""
+    var logo = ""
+    for step in 0..4:
+        let launch = [exe ++ "", "kernel", "install", "--prefix", prefix ++ ""]
+        if step == 3: launch.push("--check")
+        let result = run_to_files(launch, f"install-{step}.out", f"install-{step}.err", 20000)
+        assert(result.code == 0 and not result.timed_out)
+        if step == 0:
+            spec = read_file(ours).unwrap()
+            logo = read_file(image).unwrap()
+            let doc = JsonDocument.parse(spec).unwrap()
+            let argv = doc.root().field("argv").unwrap()
+            assert(argv.len().unwrap() == 4 and exe.starts_with("/"))
+            for (i, v) in [exe ++ "", "kernel", "-f", "{connection_file}"].enumerate():
+                assert(argv.at(i).unwrap().as_str().unwrap() == v)
+            assert(logo.starts_with("<svg ") and logo.ends_with("</svg>\n") and logo.contains(">W</text>"))
+        assert(read_file(other).unwrap() == sentinel and read_file(ours).unwrap() == spec and read_file(image).unwrap() == logo)
+        print(f"install/check {step} verified exact argv, {logo.len()} SVG bytes and independent sibling")
+    for (i, extra) in [["--sys-prefix"], ["--prefix", prefix ++ "/bad"]].enumerate():
+        let cmd = [exe ++ "", "kernel", "install", "--prefix", prefix ++ ""]
+        for a in &extra: cmd.push(a ++ "")
+        let result = run_to_files(cmd, f"conflict-{i}.out", f"conflict-{i}.err", 20000)
+        let err = read_file(f"conflict-{i}.err").unwrap()
+        assert(result.code == 2 and not result.timed_out and err.contains(if i == 0: "mutually exclusive" else: "repeated --prefix"))
+        assert(read_file(other).unwrap() == sentinel and read_file(ours).unwrap() == spec and read_file(image).unwrap() == logo)
+        assert(not file_exists(prefix ++ "/bad"))
+        print(f"prefix conflict {i} rejected without changing either kernel")
+    print("Verified Unicode prefix, argv, SVG, reinstalls, conflicts and sibling")
 
 fn request(url: &str, verb: &str, data: &str) -> str:
     let cmd = ["curl", "--silent", "--show-error", "--noproxy", "*", "--max-time", "15", "-X", verb, "-H", "Content-Type: application/json", url]
@@ -174,6 +244,8 @@ fn run_lab(server: &str, driver: &str, auth: &str) -> bool:
     print("Lab replaced the active cell, diagnosed a pasted smart quote and completed score with Tab")
     let after = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
     if after.root().len().unwrap() != 1 or after.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() != id: return false
+    if not compare_edits(id): return false
+    print("Verified seven signed history rows against the Lab editor")
     lab_restart(session, first, second)
 
 fn server_token(dir: &str) -> str:
@@ -195,7 +267,9 @@ fn main:
     let driver = f"http://127.0.0.1:{port}"
     let runtime = current_dir() ++ f"/run-{pid()}"
     assert(set_env("JUPYTER_RUNTIME_DIR", runtime) == 0)
-    assert(set_env("JUPYTER_PATH", current_dir() ++ "/jp/share/jupyter") == 0)
+    let prefix = current_dir() ++ "/Lab 東京 017"
+    verify_prefix(prefix)
+    assert(set_env("JUPYTER_PATH", prefix ++ "/share/jupyter") == 0)
     let snap = "/snap/bin/chromium.chromedriver"
     let custom = env("CHROMEDRIVER")
     let exe = if custom.len() > 0: custom else if file_exists(snap): snap else: "chromedriver"

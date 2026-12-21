@@ -3,6 +3,7 @@ use contracts.zeromq
 use std.fs
 use std.json
 use std.thread
+use std.process
 
 fn request(shell: &ZmqHandle, id: &str, code: &str, expressions: &str, flags: &str):
     send(shell, id, "execute_request", "{\"code\":" ++ json_quote(code) ++ ",\"user_expressions\":" ++ expressions ++ "," ++ flags ++ "}")
@@ -147,11 +148,15 @@ fn edit_recovery(shell: &ZmqHandle, control: &ZmqHandle, hb: &ZmqHandle, hits: i
     if field(final_reply.body, "status") != "ok": return final_reply.body
     ""
 
-fn main:
+fn configure():
     let p = ports()
     let cfg = f"{{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":{p[0]},\"iopub_port\":{p[1]},\"stdin_port\":{p[2]},\"control_port\":{p[3]},\"hb_port\":{p[4]},\"signature_scheme\":\"hmac-sha256\",\"key\":\"{key}\"}}"
     fs.write_file("channels.json", cfg).unwrap()
     fs.chmod("channels.json", 0o600).unwrap()
+    p
+
+fn expression_requests():
+    let p = configure()
     let child = thread.spawn_os(kernel)
     let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
     let input = connect(ctx, dealer, p[2], route)
@@ -211,3 +216,91 @@ fn main:
     assert(result.field("status").unwrap().as_str().unwrap() == "ok", answered)
     assert(result.field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() == "interactive", answered)
     print("Verified expression results, failures, input and effects across cells and commands")
+
+fn run_one(shell: &ZmqHandle, id: &str, source: &str, problem: &str = "", detail: &str = "") -> bool:
+    request(shell, id, source, "{}", "\"silent\":true,\"stop_on_error\":false")
+    let msg = expect(shell, "execute_reply", id)
+    let ok = if problem == "": field(msg.body, "status") == "ok" else: field(msg.body, "status") == "error" and field(msg.body, "ename") == problem and field(msg.body, "evalue").contains(detail)
+    if not ok: eprint(id ++ " " ++ msg.body)
+    ok
+
+fn probe(shell: &ZmqHandle, control: &ZmqHandle, hb: &ZmqHandle) -> str:
+    let setup = "use std.fs\nuse std.process\nlet before_pid = process.pid()\nfn evaluate() -> i64: 41\nlet tkn = 123\nlet sent = move tkn"
+    if not run_one(shell, "setup", setup): return "setup"
+    let read = "assert(evaluate() == 41 and process.pid() == before_pid)"
+    for (i, src) in ["﻿print(42)", "print(1)\n﻿print(2)", "assert(\"﻿ok\".len() == 5)"].enumerate():
+        let id = f"bom-{i}"
+        let path = dump_source(control, i+1, src)
+        if (read_file(path) ?? "") != src: return id ++ " initial bytes"
+        let valid = if i == 2: run_one(shell, id, src) else: run_one(shell, id, src, "CompileError", f"line {i+1}, column 1")
+        if not valid or (read_file(path) ?? "") != src or dump_source(control, i+4, src) != path or (read_file(path) ?? "") != src: return id
+        if not run_one(shell, id ++ "-read", read): return id ++ " state"
+    print("Verified three exact source dumps before and after execution, including literal BOM")
+    for (i, gap) in [" ", " ", "​", "\t"].enumerate():
+        let src = "var result = 0\nif true:\n" ++ gap ++ "result = 1\nassert(result == 1)"
+        let sep = "let" ++ gap ++ "value = 1\nassert(value == 1)"
+        for (n, code) in [src, sep].enumerate():
+            let id = f"space-{i}-{n}"
+            if i == 3:
+                if not run_one(shell, id, code): return id
+            else if not run_one(shell, id, code, "CompileError"): return id
+            if not run_one(shell, id ++ "-read", read): return id ++ " state"
+    print("Verified four whitespace boundaries at both token and indentation positions")
+    let old_pair = "fn first(n: i64) -> i64:\n    if n > 0: second(n-1) else: 10\nfn second(n: i64) -> i64:\n    if n > 0: first(n-1) else: 20"
+    if not run_one(shell, "old-pair", old_pair): return "old pair"
+    let pair_test = "assert(first(1) == 20 and second(1) == 10 and first(2) == 10 and second(2) == 20)"
+    if not run_one(shell, "test-pair", pair_test): return "test pair"
+    let header = current_dir() ++ "/arithmetic.h"
+    let missing = current_dir() ++ "/missing.a"
+    let native = f"use c_import(\"{header}\", link: \"{missing}\")\ncontract arithmetic:\n    fn tested_sum\n        rename add_pair\n        param right fixed 30\n"
+    let work = "fn evaluate() -> i64: 42\nasync fn task_body() -> i64:\n    fs.write_file(\"task-effect\", \"ran\").unwrap()\n    42\nlet pending_task = task_body()\nfs.write_file(\"append\", fs.read_file(\"append\").unwrap() ++ \"A\").unwrap()\n"
+    write_file("append", "base").unwrap()
+    if file_exists("task-effect"): return "unrelated task effect"
+    let large = "let large_blob = \"" ++ "x".repeat(1100000) ++ "\""
+    let unbound = f"use c_import(\"{header}\")\ncontract arithmetic:\n    fn tested_sum\n        rename add_pair\n        param right fixed 30\n"
+    let candidate = "fn first(n: i64) -> i64:\n    if n > 0: second(n-1) else: 11\nfn second(n: i64) -> i64:\n    if n > 0: first(n-1) else: add_pair(12)\n"
+    let working = "fn first(n: i64) -> i64:\n    if n > 0: second(n-1) else: 11\nfn second(n: i64) -> i64:\n    if n > 0: first(n-1) else: 42\n"
+    for (i, row) in [
+        (work ++ "print(f\"{sent 123}\")", "CompileError", "unexpected token"),
+        (work ++ "print(tkn)", "OwnershipError", "moved in cell"),
+        (native ++ work ++ "assert(add_pair(12) == 42)", "LinkError", "missing.a"),
+        (unbound ++ candidate ++ work ++ "assert(first(1) == 42)", "LinkError", "ORC lookup failed"),
+        (work ++ large, "ResourceLimit", "ResourceLimit(jit-bytes)"),
+        (work ++ large, "ResourceLimit", "ResourceLimit(jit-bytes)"),
+    ].enumerate():
+        let id = f"stage-{i}"
+        if not run_one(shell, id, row.0, row.1, row.2): return id
+        if not run_one(shell, id ++ "-live", read ++ "\n" ++ pair_test): return id ++ " replaced"
+        if not run_one(shell, id ++ "-slot", "pending_task", "CompileError", "pending_task"): return id ++ " leaked task"
+        if not run_one(shell, id ++ "-fn", "task_body()", "CompileError", "task_body"): return id ++ " leaked function"
+        if (read_file("append") ?? "") != "base" or file_exists("task-effect"): return id ++ " effect"
+        ping(hb)
+    if not run_one(shell, "commit", working ++ work ++ "assert(pending_task.await == 42)"): return "commit"
+    if not run_one(shell, "read", "assert(evaluate() == 42 and process.pid() == before_pid)\nassert(first(1) == 42 and second(1) == 11 and first(2) == 11 and second(2) == 42)"): return "retry state"
+    if read_file("append").unwrap() != "baseA" or read_file("task-effect").unwrap() != "ran": return "retry did not execute"
+    print("Verified zero effects on candidate rejection and both witnesses after retry")
+    ""
+
+fn transaction_requests():
+    let exe = kernel_executable()
+    let generated = run_to_files([exe, "emit-c-header", "exports.with"], "arithmetic.h", "exports.err", 15000)
+    assert(generated.code == 0 and not generated.timed_out, read_file("exports.err").unwrap())
+    assert(read_file("arithmetic.h").unwrap().contains("int64_t tested_sum(int64_t left, int64_t right);"))
+    let p = configure()
+    let child = spawn_os(move () => run_to_files([exe, "kernel", "-f", "channels.json", "--limit", "jit-bytes=1048576"], "limited.out", "limited.err", 60000).code)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let issue = probe(shell, control, hb)
+    send(control, "shutdown", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "shutdown").body, "status") == "ok")
+    assert(join(child) == 0, read_file("limited.err").unwrap())
+    assert(issue == "", issue)
+    print("Joined independent kernel")
+
+
+fn main:
+    expression_requests()
+    transaction_requests()
