@@ -189,15 +189,9 @@ fn expression_requests():
         ping(hb)
         send(input, "answer", "input_reply", "{\"value\":\"interactive\"}", prompt.header)
         answered = expect(shell, "execute_reply", "ask").body
-    let edit_error = edit_recovery(shell, control, hb, cases.len(), quiet)
     send(control, "close", "shutdown_request", "{\"restart\":false}")
     assert(field(expect(control, "shutdown_reply", "close").body, "status") == "ok")
     assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
-    assert(edit_error.len() == 0, edit_error)
-    print("Verified 9 rejected edits, source locations, heartbeat, original PID, prior state and corrected values")
-    print("Verified identical dumpCell source across rejection and unchanged history after editor requests")
-    print("Verified multiline source, complete expressions and a formatted conditional through Shell")
-    print("Verified replacement and append were rejected before publication and survived runtime panic exactly once")
     for (i, body) in replies.enumerate():
         let reply = JsonDocument.parse(body).unwrap()
         let detail = cases[i] ++ " returned " ++ body
@@ -216,6 +210,27 @@ fn expression_requests():
     assert(result.field("status").unwrap().as_str().unwrap() == "ok", answered)
     assert(result.field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() == "interactive", answered)
     print("Verified expression results, failures, input and effects across cells and commands")
+
+fn edit_recovery_requests():
+    let p = configure()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let quiet = "\"silent\":true,\"store_history\":true,\"stop_on_error\":false"
+    request(shell, "define-hits", "var hits = 8", "{}", "\"store_history\":true")
+    assert(field(expect(shell, "execute_reply", "define-hits").body, "status") == "ok")
+    let edit_error = edit_recovery(shell, control, hb, 8, quiet)
+    send(control, "close", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "close").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    assert(edit_error.len() == 0, edit_error)
+    print("Verified 9 rejected edits, source locations, heartbeat, original PID, prior state and corrected values")
+    print("Verified identical dumpCell source across rejection and unchanged history after editor requests")
+    print("Verified multiline source, complete expressions and a formatted conditional through Shell")
+    print("Verified replacement and append were rejected before publication and survived runtime panic exactly once")
 
 fn run_one(shell: &ZmqHandle, id: &str, source: &str, problem: &str = "", detail: &str = "") -> bool:
     request(shell, id, source, "{}", "\"silent\":true,\"stop_on_error\":false")
@@ -303,4 +318,5 @@ fn transaction_requests():
 
 fn main:
     expression_requests()
+    edit_recovery_requests()
     transaction_requests()

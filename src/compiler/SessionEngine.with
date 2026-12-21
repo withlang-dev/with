@@ -2392,18 +2392,20 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     if binding.pattern and cand_slot_ids[bi] == sid:
                         unit_src ++= f"fn __sess_publish_{sid}(v: {ty}) -> i64:\n    __sess_set_{sid}(v)\n    unsafe {{ __with_sess_slot_addr({sid}) }}\n"
                         break
-                // Retype allocates different storage. Publish the new owner
-                // first, then retire the displaced owner while output capture
-                // and unwind cleanup are active so a panicking displaced Drop
-                // leaves the newly published slot live (OWN-002 / OWN-02).
-                var after = ""
+                // Retype allocates different storage. Retire the old
+                // owner before publishing the new slot so a panicking
+                // retype Drop disarms the old owner without publishing
+                // the new slot (EXE-005). Same-type rebind updates the
+                // live slot first and drops the displaced owner after
+                // publication (OWN-002 / OWN-02).
+                var before = ""
                 let previous = sess_find_active_slot(eng.slots, s.name)
                 if previous >= 0 and s.origin_submission_id == sub_id:
                     let old = &eng.slots[previous]
                     if old.slot_id != sid and old.state == SESS_SLOT_LIVE and old.type_str != "str" and (old.needs_drop or old.is_task):
-                        after = sess_emit_retire(old.slot_id)
+                        before = sess_emit_retire(old.slot_id)
                 if ty == "str":
-                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe:\n        __with_sess_store_text({sid}, &v)\n{after}"
+                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe:\n{before}        __with_sess_store_text({sid}, &v)\n"
                     continue
                 if s.needs_drop or s.is_task:
                     unit_src = unit_src ++ f"fn __sess_destroy_{s.slot_id}(addr: i64):\n    let retired = unsafe {{ *(addr as *mut {ty}) }}\n"
@@ -2412,11 +2414,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     // synchronously while the owning unit is still pinned.
                     if s.is_task: unit_src ++= "    retired.join_cleanup()\n"
                     let cleanup = if s.is_task: "retired.join_cleanup()" else: "()"
-                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    var displaced: Option[{ty}] = None\n    unsafe:\n        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            displaced = Some(*(__with_sess_slot_addr({sid}) as *const {ty}))\n        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), destroy as i64) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n    match move displaced:\n        Some(retired) => {cleanup}\n        None => ()\n"
-                    if after.len() > 0:
-                        unit_src = unit_src ++ f"    unsafe:\n{after}"
+                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    var displaced: Option[{ty}] = None\n    unsafe:\n{before}        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            displaced = Some(*(__with_sess_slot_addr({sid}) as *const {ty}))\n        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), destroy as i64) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n    match move displaced:\n        Some(retired) => {cleanup}\n        None => ()\n"
                 else:
-                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), 0) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n{after}"
+                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), 0) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
 
     // Emit stable versioned dispatch trampolines for all active functions (DEF-001, DEF-002, DEC-04)
     // Uses __with_sess_dispatch_load(G) + __with_sess_unit_pin_enter/exit so -O1/-O2 NEVER devirtualizes!
