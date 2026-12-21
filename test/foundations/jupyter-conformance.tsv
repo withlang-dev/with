@@ -9,6 +9,8 @@ session	ENG-001 ENG-002 SES-001 SES-002 JIT-001 GATE-A-1 GATE-E-1 TT-030 AGT-004
 session	ENG-004 AGT-005	ENG-004
 session	JIT-005 JIT-004 GATE-A-2	JIT-005 (-O?): missing shared, named and archive inputs identify symbol, object, target and import
 session	SES-006 GATE-A-1 EXE-002	SES-006 (-O?): undefined name, user span and no candidate publication
+session	EXE-001 EXE-002 JIT-002 JIT-012 RUN-010 GATE-B-3	TX-01, TX-04, LIMIT-01 (-O?): rejected candidates balanced tracker creation, removal and release and preserved executable mappings
+session	JIT-003 RUN-010 GATE-E-3	LIMIT-02 (-O?): identical candidate and limit after final pin release
 session	GATE-A-2 ENG-006 JIT-004 JIT-005 JIT-006 EXE-002	GATE-A-2 (-O?)
 session	JIT-004 JIT-005 JIT-007	JIT-004 (-O?)
 session	JIT-003 JIT-004 JIT-007 GATE-E-3	JIT-003/004/007 (-O?)

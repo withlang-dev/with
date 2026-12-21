@@ -76,6 +76,9 @@ fn main:
         ("print(\"\"\"first\n// %% literal\n東京\"\"\")", "first\n// %% literal\n東京\n", ""),
         ("let text = \"\"\"first\n東京\"\"\" ++ absent", "", "line 2, column 10"),
         ("let p = 7\nprint(f\"{p} {unknown_binding}\")", "", "undefined variable 'unknown_binding'"),
+        ("fn count(v: List[i64]) -> i64: v.len() as i64\nprint(count([10, 20]))", "2\n", ""),
+        ("async fn count(v: List[i64]) -> i64: v.len() as i64\nlet pending = count([10, 20])\n// %%\nprint(pending.await)", "2\n", ""),
+        ("fn values() -> List[i64]: [10, 20]\nfn first() -> i64: values()[0]\nprint(first())\n// %%\nfn values() -> List[i64]: [42]\nprint(first())", "10\n42\n", ""),
     ]
     var failures = 0
     for (i, sample) in cases.enumerate():

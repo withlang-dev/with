@@ -2392,28 +2392,31 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     if binding.pattern and cand_slot_ids[bi] == sid:
                         unit_src ++= f"fn __sess_publish_{sid}(v: {ty}) -> i64:\n    __sess_set_{sid}(v)\n    unsafe {{ __with_sess_slot_addr({sid}) }}\n"
                         break
-                // Retype allocates different storage. Retire the old
-                // owner after evaluating v, while output capture, unwind
-                // and cleanup for the new value are still active.
-                var before = ""
+                // Retype allocates different storage. Publish the new owner
+                // first, then retire the displaced owner while output capture
+                // and unwind cleanup are active so a panicking displaced Drop
+                // leaves the newly published slot live (OWN-002 / OWN-02).
+                var after = ""
                 let previous = sess_find_active_slot(eng.slots, s.name)
                 if previous >= 0 and s.origin_submission_id == sub_id:
                     let old = &eng.slots[previous]
                     if old.slot_id != sid and old.state == SESS_SLOT_LIVE and old.type_str != "str" and (old.needs_drop or old.is_task):
-                        before = sess_emit_retire(old.slot_id)
+                        after = sess_emit_retire(old.slot_id)
                 if ty == "str":
-                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe:\n{before}        __with_sess_store_text({sid}, &v)\n"
+                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe:\n        __with_sess_store_text({sid}, &v)\n{after}"
                     continue
-                var destructor = "0"
                 if s.needs_drop or s.is_task:
                     unit_src = unit_src ++ f"fn __sess_destroy_{s.slot_id}(addr: i64):\n    let retired = unsafe {{ *(addr as *mut {ty}) }}\n"
                     // A normal task drop can detach a cancelled fiber. The
                     // session is about to release its code, so settle it
                     // synchronously while the owning unit is still pinned.
                     if s.is_task: unit_src ++= "    retired.join_cleanup()\n"
-                    before ++= f"        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n" ++ sess_emit_retire(sid)
-                    destructor = "destroy as i64"
-                unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), {destructor}) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
+                    let cleanup = if s.is_task: "retired.join_cleanup()" else: "()"
+                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    var displaced: Option[{ty}] = None\n    unsafe:\n        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            displaced = Some(*(__with_sess_slot_addr({sid}) as *const {ty}))\n        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), destroy as i64) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n    match move displaced:\n        Some(retired) => {cleanup}\n        None => ()\n"
+                    if after.len() > 0:
+                        unit_src = unit_src ++ f"    unsafe:\n{after}"
+                else:
+                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), 0) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n{after}"
 
     // Emit stable versioned dispatch trampolines for all active functions (DEF-001, DEF-002, DEC-04)
     // Uses __with_sess_dispatch_load(G) + __with_sess_unit_pin_enter/exit so -O1/-O2 NEVER devirtualizes!
@@ -3271,6 +3274,11 @@ fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut res
         if found: tail = sess_resume_append(tail, statement, parsed.stmt_lines[index])
     tail
 
+// The dispatch table stores extern "C" pointers. Use the same ABI for the
+// entry definition so FnAbi agrees on aggregate arguments and results.
+fn sess_dispatch_signature(pf: &ParsedTopFn, impl_sym: &str, result: &str) -> str:
+    f"@[callconv(\"c\")]\nfn {impl_sym}({pf.params_sig}) -> {result}"
+
 // The dispatch ABI is the callable's settled type, including Task[T].
 // Select a version when the task is created. Its owning argument keeps
 // the chosen unit alive from enqueue through completion or cancellation,
@@ -3280,15 +3288,14 @@ fn sess_async_signature(pf: &ParsedTopFn, impl_sym: &str, fn_did: i32, result: &
     let params = if pf.param_names.len() == 0: "" else: ", " ++ pf.params_sig
     var args = ""
     for name in &pf.param_names: args ++= ", " ++ name
-    let token = f"{guard} {{ token: unsafe {{ __with_sess_unit_pin_enter(-{fn_did}) }} }}"
     f"type {guard} {{ token: i64 }}\nimpl Drop for {guard}:\n    move fn drop():\n        unsafe {{ __with_sess_unit_pin_exit(token) }}\n" ++
-    f"fn {impl_sym}({pf.params_sig}) -> {pf.ret_type}:\n    {impl_sym}_body({token}{args})\n" ++
+    sess_dispatch_signature(pf, impl_sym, pf.ret_type) ++ f":\n    let __with_pin_token = unsafe {{ __with_sess_unit_pin_enter(-{fn_did}) }}\n    var __with_pin_handed = false\n    defer:\n        if not __with_pin_handed:\n            unsafe {{ __with_sess_unit_pin_exit(__with_pin_token) }}\n    let __with_task = {impl_sym}_body({guard} {{ token: __with_pin_token }}{args})\n    __with_pin_handed = true\n    __with_task\n" ++
     f"async fn {impl_sym}_body(__with_guard: {guard}{params}) -> {result}"
 
 fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot], fn_did: i32, resume_points: &List[SessionResumePoint], locals: &List[SessionLocalFact], offset: i32, mut sites: SessionPlaces, async_result: &str) -> str:
     let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
     let body_lines = pf.body_source.split("\n")
-    let signature = if pf.is_async: sess_async_signature(pf, impl_sym, fn_did, async_result) else: f"fn {impl_sym}({pf.params_sig}) -> {rt}"
+    let signature = if pf.is_async: sess_async_signature(pf, impl_sym, fn_did, async_result) else: sess_dispatch_signature(pf, impl_sym, rt)
     let base = offset + signature.len32()
     // Track scalar/bool parameters and local bindings for DBG-006/DBG-007 inspection
     let dbg_loc_names = List[str].new()
@@ -3646,10 +3653,16 @@ fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: 
             packages.push(paths.packages.contains(path))
     let imports = link_stage_undefined_symbols_for_object(object)
     if imports == "<probe-failed>": return ([], "cannot read undefined symbols of " ++ object)
-    let needed = imports.split("\n")
+    let needed = List[str].new()
+    let requirers = List[str].new()
+    for imp in imports.split("\n"):
+        if imp.len() > 0 and not needed.contains(imp):
+            needed.push(imp ++ "")
+            requirers.push(object ++ "")
     var cursor: isize = 0
     while cursor < needed.len():
         let symbol = needed[cursor] ++ ""
+        let requirer = requirers[cursor] ++ ""
         cursor += 1
         if symbol.len() == 0: continue
         var provider: isize = -1
@@ -3665,7 +3678,18 @@ fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: 
                 let (addr, _, problem) = orc_native_provider(session, jd, shared, name, false)
                 if problem.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ problem)
                 if addr != 0: break
-        if provider < 0 or selected[provider]: continue
+        if provider < 0:
+            if requirer != object and not session.approved_names.contains(name) and not runtime_names.contains(name) and
+                not name.starts_with("__with_") and not name.starts_with("llvm.") and not name.starts_with("_GLOBAL_OFFSET_TABLE_") and not name.starts_with("."):
+                let (sa, _, se) = orc_native_provider(session, jd, shared, name, false)
+                if se.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ se)
+                if sa == 0:
+                    let (sb, _, se2) = orc_native_provider(session, jd, shared, name, true)
+                    if se2.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ se2)
+                    if sb == 0:
+                        return ([], f"{object} -> {symbol} on {target}: unresolved transitive prerequisite required by {requirer}")
+            continue
+        if selected[provider]: continue
         let member = &all[provider]
         for definition in &member.definitions:
             let normalized = if target.starts_with("darwin_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
@@ -3681,7 +3705,9 @@ fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: 
                     return ([], f"{object} -> {definition} on {target}: ambiguous archive {member.name} and {origin}")
         selected[provider] = true
         for dep in member.imports.split("\n"):
-            if dep.len() > 0 and not needed.contains(dep): needed.push(dep)
+            if dep.len() > 0 and not needed.contains(dep):
+                needed.push(dep ++ "")
+                requirers.push(member.name ++ "")
     let out = List[LinkArchiveMember].new()
     var index: isize = 0
     for member in all:

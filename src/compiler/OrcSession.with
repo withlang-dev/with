@@ -175,6 +175,11 @@ type OrcSession {
     jit_bytes_limit: i64,
     jit_bytes_resident: i64,
     jit_bytes_denied: i64,
+    // Track the LLVM handles from acquisition, including failures before
+    // the first export becomes ready and there is an OrcUnit to inspect.
+    trackers_created: i64,
+    trackers_removed: i64,
+    trackers_released: i64,
     units: List[OrcUnit],
     reclaimed_count: i32,
     idle_dylibs: List[i64],
@@ -444,6 +449,9 @@ fn orc_session_empty(opt_level: i32, jit_bytes_limit: i64) -> OrcSession:
         jit_bytes_limit: limit,
         jit_bytes_resident: 0,
         jit_bytes_denied: 0,
+        trackers_created: 0,
+        trackers_removed: 0,
+        trackers_released: 0,
         units: [],
         reclaimed_count: 0,
         idle_dylibs: [],
@@ -811,6 +819,20 @@ fn orc_win_pe_materialize_objects(mut session: OrcSession, mut cand: OrcCandidat
     session.jit_bytes_resident = session.jit_bytes_resident + mapped
     (session, cand, uid, "")
 
+impl OrcSession:
+    mut fn create_tracker(dylib: i64) -> i64:
+        let rt = wl_orc_dylib_create_rt(dylib)
+        if rt != 0: trackers_created += 1
+        rt
+
+    mut fn remove_tracker(rt: i64, retain_on_error: bool = false) -> str:
+        let problem = wl_orc_rt_remove(rt)
+        if problem.len() == 0: trackers_removed += 1
+        else if retain_on_error: return problem
+        wl_orc_release_rt(rt)
+        trackers_released += 1
+        problem
+
 fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str]) -> (OrcSession, OrcCandidate, i64, str):
     if session.provider == "win-pe":
         return orc_win_pe_materialize_object(session, cand, obj_buf, demanded_exports)
@@ -827,7 +849,7 @@ fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidat
         for buf in members: wl_mem_buf_dispose(buf)
         wl_mem_buf_dispose(obj_buf)
         return (session, cand, 0, space)
-    let rt = wl_orc_dylib_create_rt(cand.dylib_handle)
+    let rt = session.create_tracker(cand.dylib_handle)
     if rt == 0:
         for buf in members: wl_mem_buf_dispose(buf)
         wl_mem_buf_dispose(obj_buf)
@@ -837,14 +859,12 @@ fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidat
         if error.len() > 0:
             for rest in (index + 1)..members.len(): wl_mem_buf_dispose(members[rest])
             wl_mem_buf_dispose(obj_buf)
-            let removed = wl_orc_rt_remove(rt)
-            wl_orc_release_rt(rt)
+            let removed = session.remove_tracker(rt)
             return (session, cand, 0, f"ORC member {index} materialization failed: " ++ error ++ removed)
     let add_err = wl_orc_lljit_add_object_file_with_rt(session.lljit, rt, obj_buf)
     if add_err.len() > 0:
-        wl_orc_rt_remove(rt)
-        wl_orc_release_rt(rt)
-        return (session, cand, 0, "ORC materialize failed: " ++ add_err)
+        let removed = session.remove_tracker(rt)
+        return (session, cand, 0, "ORC materialize failed: " ++ add_err ++ removed)
     // A root's .eh_frame can share the cell's DW.ref personality via
     // COMDAT. Its Delta32 edges need the same placement as the body.
     // Keep each reservation scoped to synchronous JITLink lookups.
@@ -853,9 +873,8 @@ fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidat
     let low = cand.small_code_model
     let setter = if low: wl_search_symbol("with_session_set_low_maps") else: 0 as u64
     if low and setter == 0:
-        wl_orc_rt_remove(rt)
-        wl_orc_release_rt(rt)
-        return (session, cand, 0, "ORC: compiler runtime lacks ELF small code model allocation")
+        let removed = session.remove_tracker(rt)
+        return (session, cand, 0, "ORC: compiler runtime lacks ELF small code model allocation" ++ removed)
     let reserve: extern "C" fn(i32) -> Unit = unsafe { *(&setter as *const u64 as *const extern "C" fn(i32) -> Unit) }
     if low: reserve(1)
     defer:
@@ -868,9 +887,8 @@ fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidat
         wl_orc_release_sym(mangled)
         if lerr.len() > 0 or addr == 0:
             session.attempt.unresolved_imports.push(name ++ ": " ++ lerr)
-            wl_orc_rt_remove(rt)
-            wl_orc_release_rt(rt)
-            return (session, cand, 0, "ORC lookup failed for '" ++ name ++ "': " ++ lerr)
+            let removed = session.remove_tracker(rt)
+            return (session, cand, 0, "ORC lookup failed for '" ++ name ++ "': " ++ lerr ++ removed)
         export_names.push(with_str_clone_ref(name))
         export_addrs.push(addr)
     let uid = session.next_unit_id
@@ -1087,9 +1105,8 @@ fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcS
         let idx = cand.unit_indices[ui]
         let rt = session.units[idx].rt_handle
         if rt != 0:
-            let rerr = wl_orc_rt_remove(rt)
+            let rerr = session.remove_tracker(rt)
             if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
-            wl_orc_release_rt(rt)
             session.units[idx].rt_handle = 0
         if session.units[idx].pe_module_handle != 0:
             orc_win_pe_unload_unit(session.units[idx].pe_module_handle, session.units[idx].pe_image_path)
@@ -1168,6 +1185,20 @@ fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
         ui = ui + 1
     session
 
+fn orc_live_tracker_count(session: &OrcSession) -> i64:
+    var count: i64 = 0
+    for u in &session.units:
+        if u.state != ORC_UNIT_RECLAIMED and (u.rt_handle != 0 or u.pe_module_handle != 0):
+            count += 1
+    count
+
+fn orc_live_mapping_bytes(session: &OrcSession) -> i64:
+    var total: i64 = 0
+    for u in &session.units:
+        if u.state != ORC_UNIT_RECLAIMED:
+            total += u.mapped_bytes
+    total
+
 fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
     var reclaimed: i32 = 0
     var first_err = ""
@@ -1177,13 +1208,12 @@ fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
         if session.units[ui].state == ORC_UNIT_RETIRED and session.units[ui].pin_count == 0:
             let rt = session.units[ui].rt_handle
             if rt != 0:
-                let rerr = wl_orc_rt_remove(rt)
+                let rerr = session.remove_tracker(rt, true)
                 if rerr.len() > 0:
                     // An unsuccessful removal did not free this allocation.
                     if first_err.len() == 0: first_err = rerr
                     ui += 1
                     continue
-                wl_orc_release_rt(rt)
                 session.units[ui].rt_handle = 0
             if session.units[ui].pe_module_handle != 0:
                 orc_win_pe_unload_unit(session.units[ui].pe_module_handle, session.units[ui].pe_image_path)
@@ -1266,9 +1296,8 @@ fn orc_session_dispose(mut session: OrcSession) -> str:
     while ui < session.units.len():
         let rt = session.units[ui].rt_handle
         if rt != 0:
-            let rerr = wl_orc_rt_remove(rt)
+            let rerr = session.remove_tracker(rt)
             if first_err.len() == 0 and rerr.len() > 0: first_err = rerr
-            wl_orc_release_rt(rt)
             session.units[ui].rt_handle = 0
         if session.units[ui].pe_module_handle != 0:
             orc_win_pe_unload_unit(session.units[ui].pe_module_handle, session.units[ui].pe_image_path)

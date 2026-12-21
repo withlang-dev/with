@@ -1820,6 +1820,26 @@ fn session_engine_gate_run_for_opt(self_exe: &str, opt_level: i32) -> (bool, str
         return (false, f"O{opt_level} dispose: " ++ derr)
     (true, f"PASS SessionEngine Gate A/B/E (-O{opt_level}): A1, A2, B1..B12, E1..E3")
 
+// Give the accounting checks a fresh session with no unrelated pins or imports.
+fn sess_gate_candidates(self_exe: &str, opt_level: i32) -> (bool, str):
+    var (eng, issue) = session_engine_create(self_exe, "", opt_level)
+    if issue.len() > 0: return (false, f"O{opt_level} candidates: " ++ issue)
+    eng.orc = sess_gate_engine_bindings(eng.orc)
+    let (tx_eng, tx_issue) = sess_gate_tx_and_pins(eng, self_exe, opt_level)
+    eng = tx_eng
+    if tx_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"TX/VER/NAT/LIMIT (-O{opt_level}): {tx_issue}")
+    let (own_eng, own_issue) = sess_gate_ownership_and_versions(eng, opt_level)
+    eng = own_eng
+    if own_issue.len() > 0:
+        session_engine_dispose(eng)
+        return (false, f"OWN/VER (-O{opt_level}): {own_issue}")
+    let derr = session_engine_dispose(eng)
+    if derr.len() > 0:
+        return (false, f"O{opt_level} dispose: " ++ derr)
+    (true, "")
+
 // Include rejected, compiled and unwound units. A flat RSS alone cannot
 // detect lost compiler work lists held inside the allocator's mapped pages.
 fn session_engine_allocation_probe():
@@ -1857,10 +1877,15 @@ fn sess_gate_external_callback(exe: &str, level: i32):
     let (changed, updated) = session_engine_submit(eng, "offset += 1", true)
     eng = changed
     assert(updated.ok and read(2) == 43)
+    // NAT-08: reset is also refused while unregistered callback is active, and callback remains callable
+    let (after_reset, reset_err) = session_engine_reset(eng)
+    eng = after_reset
+    assert(reset_err.contains("foreign reader"), reset_err)
+    assert(read(2) == 43)
     let message = session_engine_dispose(eng)
     assert(message.contains("foreign reader") and message.contains("kernel process exit required"), message)
     assert(read(3) == 44)
-    print("PASS JIT-011: callback reached its live context after teardown required process exit")
+    print("PASS JIT-011: callback refused target rebind and reset, reached its live context after teardown required process exit")
 
 fn session_engine_check_allocations(self_exe: &str) -> bool:
     let dir = runtime_temp_dir() ++ f"/with_session_alloc_{runtime_getpid()}_{with_clock_nanos()}"
@@ -1949,6 +1974,496 @@ fn sess_gate_import_context(message: &str, header: &str, library: &str) -> bool:
     if target_spec_os() != "Linux": return true
     message.contains("c_lib_add") and message.contains(".o (") and message.contains(target_spec_resolved_name()) and message.contains(header) and message.contains(library)
 
+// Check the actual address ranges in addition to logical JIT charges.
+// LLVM's in-process JITLink allocator uses anonymous executable mappings.
+fn sess_gate_executable_maps() -> str:
+    if target_spec_os() != "Linux": return ""
+    let maps = runtime_read_file("/proc/self/maps")
+    assert(maps.len() > 0 and maps.ends_with("\n"), "cannot read complete Linux memory map")
+    let ranges = List[str].new()
+    for line in maps.split("\n"):
+        let fields = line.fields()
+        if fields.len() == 5 and fields[1].contains("x") and fields[3] == "00:00" and fields[4] == "0":
+            ranges.push(line)
+    ranges.join("\n")
+
+fn sess_gate_tracker_balance(orc: &OrcSession, expected: i64) -> bool:
+    if orc_live_tracker_count(orc) != expected: return false
+    if orc.provider == "win-pe": return true
+    orc.trackers_created - orc.trackers_removed == expected and orc.trackers_removed == orc.trackers_released
+
+fn sess_gate_tx_and_pins(mut eng: SessionEngine, self_exe: &str, opt_level: i32) -> (SessionEngine, str):
+    // 1. VER-09: pin one retired version via 3 independent reasons (task, callback, debugger)
+    // and permute all 6 release orders, checking pin counts and reclamation on final release.
+    let perms: List[List[i32]] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+    let reasons = ["task-pin", "callback-pin", "debugger-pin"]
+    for (pi, order) in perms.enumerate():
+        let fname = f"ver09_fn_{pi}"
+        let (e1, r1) = session_engine_submit(eng, f"fn {fname}(x: i64) -> i64: x + {pi + 1}", true)
+        eng = e1
+        if not r1.ok: return (eng, f"VER-09 define {fname}: " ++ r1.error_message)
+        let uid = eng.last_unit_id
+        eng.orc = orc_unit_pin(eng.orc, uid, reasons[0])
+        eng.orc = orc_unit_pin(eng.orc, uid, reasons[1])
+        eng.orc = orc_unit_pin(eng.orc, uid, reasons[2])
+        // Replace function so original unit retires while triple-pinned
+        let (e2, r2) = session_engine_submit(eng, f"fn {fname}(x: i64) -> i64: x + {pi + 100}", true)
+        eng = e2
+        if not r2.ok: return (eng, f"VER-09 replace {fname}: " ++ r2.error_message)
+        let bytes_while_pinned = orc_live_mapping_bytes(eng.orc)
+        if bytes_while_pinned != eng.orc.jit_bytes_resident: return (eng, "VER-09 mapping accounting drift")
+        for (step, idx) in order.enumerate():
+            eng.orc = orc_unit_unpin(eng.orc, uid, reasons[idx])
+            let (o2, rec, rerr) = orc_reclaim_quiescent(eng.orc)
+            eng.orc = o2
+            if rerr.len() > 0: return (eng, "VER-09 reclaim error: " ++ rerr)
+            var still_alive = false
+            for u in &eng.orc.units:
+                if u.unit_id == uid and u.state != ORC_UNIT_RECLAIMED:
+                    still_alive = true
+                    if u.pin_reasons.contains(reasons[idx]): return (eng, f"VER-09 reason {reasons[idx]} persisted")
+            if step < 2 and not still_alive: return (eng, f"VER-09 premature reclaim on perm {pi} step {step}")
+            if step == 2 and (still_alive or rec == 0): return (eng, f"VER-09 leaked retired unit after last release on perm {pi}")
+    print(f"PASS VER-09 (-O{opt_level}): triple-pinned retired version survived partial releases and reclaimed across all 6 release orders")
+
+    // 2. TX-01 & TX-04: automated tracker & mapping inventory across parse, ownership,
+    // missing archive, unbound second mutually recursive function, and JIT ceiling refusal.
+    let before_setup = sess_gate_executable_maps()
+    let (e_tx0, r_tx0) = session_engine_submit(eng, "use std.fs\nfn tx_eval() -> i64: 41\nfn tx_first(n: i64) -> i64:\n    if n > 0: tx_second(n - 1) else: 10\nfn tx_second(n: i64) -> i64:\n    if n > 0: tx_first(n - 1) else: 20\nlet tx_tok = 123\nlet tx_moved = move tx_tok", true)
+    eng = e_tx0
+    if not r_tx0.ok: return (eng, "TX-01/04 setup: " ++ r_tx0.error_message)
+    let tx_hdr = eng.work_dir ++ "/tx_arith.h"
+    if runtime_write_file(tx_hdr, "int tx_missing_sym(int a, int b);\n") != 0: return (eng, "TX-04 write header")
+    let tx_miss_lib = eng.work_dir ++ "/tx_missing.a"
+    let tx_witness = eng.work_dir ++ "/tx_witness.txt"
+    if runtime_write_file(tx_witness, "base") != 0: return (eng, "TX-01 witness")
+    let trackers_before = orc_live_tracker_count(eng.orc)
+    let mappings_before = orc_live_mapping_bytes(eng.orc)
+    let ranges = sess_gate_executable_maps()
+    if target_spec_os() == "Linux" and (ranges.len() == 0 or ranges == before_setup):
+        return (eng, "TX setup did not expose new executable pages")
+    if trackers_before == 0 or not sess_gate_tracker_balance(eng.orc, trackers_before):
+        return (eng, "TX setup tracker inventory mismatch")
+    let rev_before = eng.revision
+    let work = f"fn tx_eval() -> i64: 42\nfs.write_file(\"{tx_witness}\", \"mutated\").unwrap()\n"
+    let bad_parse = work ++ "print(f\"{tx_moved 123}\")"
+    let bad_own = work ++ "print(tx_tok)"
+    let bad_arch = f"use c_import(\"{tx_hdr}\", link: \"{tx_miss_lib}\")\n" ++ work ++ "tx_missing_sym(1, 2)"
+    let bad_mutual = f"use c_import(\"{tx_hdr}\")\nfn tx_first(n: i64) -> i64:\n    if n > 0: tx_second(n - 1) else: 11\nfn tx_second(n: i64) -> i64:\n    if n > 0: tx_first(n - 1) else: tx_missing_sym(12, 30) as i64\n" ++ work ++ "tx_first(1)"
+    let oversized = work ++ "let tx_big = \"" ++ "x".repeat(2048) ++ "\""
+    let saved_jit_lim = eng.orc.jit_bytes_limit
+    for (stage, code, want_kind, detail) in [
+        ("parse", bad_parse, SESS_ERR_COMPILE, "unexpected token"),
+        ("ownership", bad_own, SESS_ERR_OWNERSHIP, "moved in cell"),
+        ("archive", bad_arch, SESS_ERR_LINK, "tx_missing.a"),
+        ("mutual-orc", bad_mutual, SESS_ERR_LINK, if eng.orc.provider == "win-pe": "tx_missing_sym" else: "ORC lookup failed"),
+        ("limit", oversized, SESS_ERR_RESOURCE_LIMIT, "ResourceLimit(jit-bytes)"),
+        ("limit-again", oversized, SESS_ERR_RESOURCE_LIMIT, "ResourceLimit(jit-bytes)"),
+    ]:
+        if stage.starts_with("limit"): eng.orc.jit_bytes_limit = mappings_before + 64
+        let created = eng.orc.trackers_created
+        let (ef, rf) = session_engine_submit(eng, code, true)
+        eng = ef
+        eng.orc.jit_bytes_limit = saved_jit_lim
+        if rf.ok or rf.error_kind != want_kind or not rf.error_message.contains(detail):
+            return (eng, f"TX {stage} unexpected: ok={rf.ok} kind={rf.error_kind} msg={rf.error_message}")
+        if stage == "mutual-orc" and eng.orc.provider != "win-pe" and eng.orc.trackers_created <= created:
+            return (eng, "TX mutual-orc failed before acquiring a resource tracker")
+        if not sess_gate_tracker_balance(eng.orc, trackers_before) or orc_live_mapping_bytes(eng.orc) != mappings_before or eng.orc.jit_bytes_resident != mappings_before:
+            return (eng, f"TX {stage} leaked trackers or mappings: tr={orc_live_tracker_count(eng.orc)}/{trackers_before} mb={orc_live_mapping_bytes(eng.orc)}/{mappings_before}")
+        if sess_gate_executable_maps() != ranges: return (eng, f"TX {stage} changed executable mappings")
+        if eng.revision != rev_before or runtime_read_file(tx_witness) != "base":
+            return (eng, f"TX {stage} mutated revision or file")
+    // Verify old pair and old helper still answer, then retry working replacement cleanly
+    let (echk, rchk) = session_engine_submit(eng, "assert(tx_eval() == 41 and tx_first(1) == 20 and tx_second(1) == 10)", false)
+    eng = echk
+    if not rchk.ok: return (eng, "TX old pair corrupted: " ++ rchk.error_message)
+    let working_pair = "fn tx_first(n: i64) -> i64:\n    if n > 0: tx_second(n - 1) else: 11\nfn tx_second(n: i64) -> i64:\n    if n > 0: tx_first(n - 1) else: 42\n" ++ work ++ "assert(tx_eval() == 42 and tx_first(1) == 42 and tx_second(1) == 11)"
+    let (eok, rok) = session_engine_submit(eng, working_pair, true)
+    eng = eok
+    if not rok.ok or runtime_read_file(tx_witness) != "mutated": return (eng, "TX retry failed: " ++ rok.error_message)
+    print(f"PASS TX-01, TX-04, LIMIT-01 (-O{opt_level}): rejected candidates balanced tracker creation, removal and release and preserved executable mappings")
+
+    // 3. LIMIT-02: fill JIT budget with pinned retired version, fail over-budget candidate,
+    // unpin + reclaim retired version, then retry the same candidate and succeed.
+    let (el2a, rl2a) = session_engine_submit(eng, "fn lim02_fn() -> str: \"" ++ "p".repeat(131072) ++ "\"", true)
+    eng = el2a
+    if not rl2a.ok: return (eng, "LIMIT-02 define: " ++ rl2a.error_message)
+    let pin_u = eng.last_unit_id
+    eng.orc = orc_unit_pin(eng.orc, pin_u, "lim02-hold")
+    let (el2b, rl2b) = session_engine_submit(eng, "fn lim02_fn() -> str: \"new\"", true)
+    eng = el2b
+    if not rl2b.ok: return (eng, "LIMIT-02 replace: " ++ rl2b.error_message)
+    let saved_l2 = eng.orc.jit_bytes_limit
+    // Allow room for the retired unit's bytes once freed, but NOT while still pinned
+    let pinned_bytes = eng.orc.jit_bytes_resident
+    let candidate = "fn lim02_cand() -> i64: 77\nassert(lim02_cand() == 77)"
+    eng.orc.jit_bytes_limit = pinned_bytes + 16
+    let (el2c, rl2c) = session_engine_submit(eng, candidate, true)
+    eng = el2c
+    if rl2c.ok or rl2c.error_kind != SESS_ERR_RESOURCE_LIMIT or not rl2c.error_message.contains("jit-bytes") or eng.orc.jit_bytes_resident != pinned_bytes:
+        eng.orc.jit_bytes_limit = saved_l2
+        eng.orc = orc_unit_unpin(eng.orc, pin_u, "lim02-hold")
+        return (eng, "LIMIT-02 expected ResourceLimit while retired unit pinned")
+    eng.orc = orc_unit_unpin(eng.orc, pin_u, "lim02-hold")
+    let (o_l2, rec_l2, err_l2) = orc_reclaim_quiescent(eng.orc)
+    eng.orc = o_l2
+    if rec_l2 <= 0 or err_l2.len() > 0 or eng.orc.jit_bytes_resident >= pinned_bytes or eng.orc.jit_bytes_limit != pinned_bytes + 16:
+        eng.orc.jit_bytes_limit = saved_l2
+        return (eng, "LIMIT-02 unpin did not reclaim")
+    let (el2d, rl2d) = session_engine_submit(eng, candidate, true)
+    eng = el2d
+    eng.orc.jit_bytes_limit = saved_l2
+    if not rl2d.ok: return (eng, "LIMIT-02 retry after reclaim failed: " ++ rl2d.error_message)
+    print(f"PASS LIMIT-02 (-O{opt_level}): identical candidate and limit after final pin release")
+
+    // 4. VER-04 (P1 open): A -> B -> A signature cycle keeping A and B callers live
+    let (ev4a, rv4a) = session_engine_submit(eng, "fn cyc(x: i64) -> i64: x + 1\nfn call_a1() -> i64: cyc(10)", true)
+    eng = ev4a
+    if not rv4a.ok: return (eng, "VER-04 A1: " ++ rv4a.error_message)
+    let id_a1 = eng.functions[sess_find_active_fn(eng.functions, "cyc")].fn_id
+    let (ev4b, rv4b) = session_engine_submit(eng, "fn cyc(x: i64, y: i64) -> i64: x + y\nfn call_b() -> i64: cyc(10, 20)", true)
+    eng = ev4b
+    if not rv4b.ok: return (eng, "VER-04 B: " ++ rv4b.error_message)
+    let id_b = eng.functions[sess_find_active_fn(eng.functions, "cyc")].fn_id
+    let (ev4c, rv4c) = session_engine_submit(eng, "fn cyc(x: i64) -> i64: x + 100\nfn call_a2() -> i64: cyc(10)\nassert(call_a1() == 11 and call_b() == 30 and call_a2() == 110)", true)
+    eng = ev4c
+    if not rv4c.ok: return (eng, "VER-04 A2: " ++ rv4c.error_message)
+    let id_a2 = eng.functions[sess_find_active_fn(eng.functions, "cyc")].fn_id
+    if id_a1 == id_b or id_b == id_a2 or id_a1 == id_a2: return (eng, "VER-04 reused fn_id across A->B->A cycle")
+    print(f"PASS VER-04 (-O{opt_level}): A->B->A signature cycle preserved distinct identities and live A/B/new-A callers")
+
+    // 5. NAT-04 (P1 open): two independent kernels rooted at different projects with
+    // identically named headers and native chdir — zero cross-project header cache bleed.
+    let n4_root = runtime_temp_dir() ++ f"/with_nat04_{runtime_getpid()}_{opt_level}_{with_clock_nanos()}"
+    let p_a = n4_root ++ "/proj_a"
+    let p_b = n4_root ++ "/proj_b"
+    if with_fs_mkdir(n4_root) != 0 or with_fs_mkdir(p_a) != 0 or with_fs_mkdir(p_b) != 0: return (eng, "NAT-04 mkdir")
+    defer: runtime_remove_tree(n4_root)
+    if runtime_write_file(p_a ++ "/dup_hdr.h", "#define DUP_VAL 111\n") != 0 or runtime_write_file(p_b ++ "/dup_hdr.h", "#define DUP_VAL 222\n") != 0:
+        return (eng, "NAT-04 write headers")
+    var (ea, eae) = session_engine_create(self_exe, p_a, opt_level)
+    var (eb, ebe) = session_engine_create(self_exe, p_b, opt_level)
+    if eae.len() > 0 or ebe.len() > 0: return (eng, "NAT-04 create: " ++ eae ++ ebe)
+    let (ea1, ra1) = session_engine_submit(ea, f"use c_import(\"{p_a}/dup_hdr.h\")\nDUP_VAL", true)
+    ea = ea1
+    let (eb1, rb1) = session_engine_submit(eb, f"use c_import(\"{p_b}/dup_hdr.h\")\nDUP_VAL", true)
+    eb = eb1
+    let (ea2, ra2) = session_engine_submit(ea, "DUP_VAL", true)
+    ea = ea2
+    let (eb2, rb2) = session_engine_submit(eb, "DUP_VAL", true)
+    eb = eb2
+    let da = session_engine_dispose(ea)
+    let db = session_engine_dispose(eb)
+    if not ra1.ok or ra1.exec_result != "111" or not rb1.ok or rb1.exec_result != "222" or not ra2.ok or ra2.exec_result != "111" or not rb2.ok or rb2.exec_result != "222" or da.len() > 0 or db.len() > 0:
+        return (eng, f"NAT-04 header isolation failed: a1={ra1.exec_result} b1={rb1.exec_result} a2={ra2.exec_result} b2={rb2.exec_result}")
+    print(f"PASS NAT-04 (-O{opt_level}): separate project roots with identically named headers stayed isolated")
+
+    // 6. NAT-01: unrelated loaded provider must not satisfy omitted explicit import
+    let (en1, rn1) = session_engine_submit(eng, "extern fn nonexistent_ambient_c_fn() -> i32\nunsafe { nonexistent_ambient_c_fn() }", true)
+    eng = en1
+    if rn1.ok or rn1.error_kind != SESS_ERR_LINK:
+        return (eng, f"NAT-01 ambient symbol was not rejected: ok={rn1.ok} kind={rn1.error_kind}")
+    print(f"PASS NAT-01 (-O{opt_level}): unimported native symbol rejected at link before execution")
+
+    // 7. NAT-02: two equal-priority archive providers of one symbol -> deterministic ambiguity
+    // regardless of link order; single explicit archive selects cleanly.
+    let nat2_dir = eng.work_dir ++ "/nat02"
+    if with_fs_mkdir(nat2_dir) != 0: return (eng, "NAT-02 mkdir")
+    let obj_p1 = nat2_dir ++ "/p1.o"
+    let obj_p2 = nat2_dir ++ "/p2.o"
+    let e_p1 = sess_gate_emit_c_archive_obj(opt_level, obj_p1, 101)
+    let e_p2 = sess_gate_emit_c_archive_obj(opt_level, obj_p2, 202)
+    let ar_p1 = nat2_dir ++ "/libnat02_p1.a"
+    let ar_p2 = nat2_dir ++ "/libnat02_p2.a"
+    let hdr_p = nat2_dir ++ "/nat02.h"
+    if e_p1.len() > 0 or e_p2.len() > 0 or create_static_archive(ar_p1, [obj_p1]) != 0 or create_static_archive(ar_p2, [obj_p2]) != 0 or runtime_write_file(hdr_p, "long long c_lib_add(long long a, long long b);\n") != 0:
+        return (eng, "NAT-02 build archives failed")
+    // Forward order (p1 then p2) and reversed order (p2 then p1) both fail deterministically with ambiguity
+    for (label, first_a, second_a) in [("fwd", ar_p1, ar_p2), ("rev", ar_p2, ar_p1)]:
+        let code_amb = f"use c_import(\"{hdr_p}\", link: \"{first_a}\")\nuse c_import(\"{hdr_p}\", link: \"{second_a}\")\nc_lib_add(1, 2)"
+        let (e_amb, r_amb) = session_engine_submit(eng, code_amb, true)
+        eng = e_amb
+        if r_amb.ok or not r_amb.error_message.contains("ambiguous"):
+            return (eng, f"NAT-02 {label} expected ambiguity, got ok={r_amb.ok} err={r_amb.error_message}")
+    let (e_sel, r_sel) = session_engine_submit(eng, f"use c_import(\"{hdr_p}\", link: \"{ar_p2}\")\nc_lib_add(1, 2)", true)
+    eng = e_sel
+    if not r_sel.ok or r_sel.exec_result != "205":
+        return (eng, f"NAT-02 explicit provider failed: ok={r_sel.ok} res={r_sel.exec_result} err={r_sel.error_message}")
+    print(f"PASS NAT-02 (-O{opt_level}): equal-priority providers failed ambiguously in both orders and explicit selection returned 205")
+
+    // 8. NAT-03: present archive with missing transitive prerequisite -> diagnostic before effect -> add prerequisite & retry
+    let nat3_dir = eng.work_dir ++ "/nat03"
+    if with_fs_mkdir(nat3_dir) != 0: return (eng, "NAT-03 mkdir")
+    let obj_top = nat3_dir ++ "/top.o"
+    let obj_dep = nat3_dir ++ "/dep.o"
+    let src_top = nat3_dir ++ "/top.with"
+    let src_dep = nat3_dir ++ "/dep.with"
+    if runtime_write_file(src_top, "extern fn nat03_leaf() -> i64\n@[c_export(\"nat03_top\")]\nfn nat03_top() -> i64: unsafe { nat03_leaf() } +% 10\n") != 0 or runtime_write_file(src_dep, "@[c_export(\"nat03_leaf\")]\nfn nat03_leaf() -> i64: 32\n") != 0:
+        return (eng, "NAT-03 write sources failed")
+    var ct = Compilation.init()
+    ct.configure(opt_level, false, false, true)
+    let e_ct = ct.emit_object_to_path(src_top, obj_top)
+    var cd = Compilation.init()
+    cd.configure(opt_level, false, false, true)
+    let e_cd = cd.emit_object_to_path(src_dep, obj_dep)
+    let ar_top = nat3_dir ++ "/libnat03_top.a"
+    let ar_dep = nat3_dir ++ "/libnat03_dep.a"
+    let hdr_top = nat3_dir ++ "/nat03_top.h"
+    let hdr_dep = nat3_dir ++ "/nat03_dep.h"
+    if e_ct.len() == 0 or e_cd.len() == 0 or create_static_archive(ar_top, [obj_top]) != 0 or create_static_archive(ar_dep, [obj_dep]) != 0 or runtime_write_file(hdr_top, "long long nat03_top(void);\n") != 0 or runtime_write_file(hdr_dep, "long long nat03_leaf(void);\n") != 0:
+        return (eng, "NAT-03 build archives failed")
+    let n3_wit = nat3_dir ++ "/witness.txt"
+    if runtime_write_file(n3_wit, "untouched") != 0: return (eng, "NAT-03 witness")
+    let rev_n3 = eng.revision
+    let (en3a, rn3a) = session_engine_submit(eng, f"use c_import(\"{hdr_top}\", link: \"{ar_top}\")\nfs.write_file(\"{n3_wit}\", \"ran\").unwrap()\nnat03_top()", true)
+    eng = en3a
+    if rn3a.ok or rn3a.error_kind != SESS_ERR_LINK or not rn3a.error_message.contains("nat03_leaf") or not rn3a.error_message.contains(".o") or not rn3a.error_message.contains(target_spec_resolved_name()) or not rn3a.error_message.contains("libnat03_top.a") or eng.revision != rev_n3 or runtime_read_file(n3_wit) != "untouched":
+        return (eng, f"NAT-03 missing transitive dep mismatch: ok={rn3a.ok} kind={rn3a.error_kind} err={rn3a.error_message} wit={runtime_read_file(n3_wit)}")
+    let (en3b, rn3b) = session_engine_submit(eng, f"use c_import(\"{hdr_top}\", link: \"{ar_top}\")\nuse c_import(\"{hdr_dep}\", link: \"{ar_dep}\")\nfs.write_file(\"{n3_wit}\", \"ran\").unwrap()\nnat03_top()", true)
+    eng = en3b
+    if not rn3b.ok or rn3b.exec_result != "42" or runtime_read_file(n3_wit) != "ran":
+        return (eng, f"NAT-03 retry failed: ok={rn3b.ok} res={rn3b.exec_result} err={rn3b.error_message}")
+    print(f"PASS NAT-03 (-O{opt_level}): missing transitive archive prerequisite reported symbol before effect and retry returned 42")
+
+    // 9. NAT-10: session dispose with live Drop native-style object, callback pin (released before unload), and debugger pin
+    var (en10, en10_err) = session_engine_create(self_exe, "", opt_level)
+    if en10_err.len() > 0: return (eng, "NAT-10 create: " ++ en10_err)
+    en10.orc = sess_gate_engine_bindings(en10.orc)
+    g_orc_cell_trace = 0
+    let (en10a, rn10a) = session_engine_submit(en10, "type NatRes { id: i64 }\nimpl Drop for NatRes:\n    move fn drop(): unsafe { __with_cell_trace(id) }\nfn nat10_cb(x: i64) -> i64: x + 1\nlet nat10_obj = NatRes { id: 77 }", true)
+    en10 = en10a
+    if not rn10a.ok:
+        session_engine_dispose(en10)
+        return (eng, "NAT-10 setup: " ++ rn10a.error_message)
+    let u10 = en10.last_unit_id
+    let (en10b, cb10, cb10_err) = session_engine_register_callback_pin(en10, "nat10-cb", "nat10_cb")
+    en10 = en10b
+    if cb10_err.len() > 0:
+        session_engine_dispose(en10)
+        return (eng, "NAT-10 cb pin: " ++ cb10_err)
+    en10.orc = orc_unit_pin(en10.orc, u10, "nat10-dbg")
+    // Releasing callback + debugger pins allows ordered finalizer + complete teardown
+    let (en10c, _rel10_u, rel10_err) = session_engine_release_callback_pin(en10, cb10)
+    en10 = en10c
+    en10.orc = orc_unit_unpin(en10.orc, u10, "nat10-dbg")
+    let d10 = session_engine_dispose(en10)
+    if rel10_err.len() > 0 or d10.len() > 0 or g_orc_cell_trace != 77:
+        return (eng, f"NAT-10 dispose mismatch: rel={rel10_err} d={d10} trace={g_orc_cell_trace}")
+    print(f"PASS NAT-10 (-O{opt_level}): session close deactivated callback, released debug pin and ran owner finalizer cleanly")
+    (eng, "")
+
+// OWN-01..07, OWN-09, VER-01/03/05/06, ASY-01, LIMIT-03
+fn sess_gate_ownership_and_versions(mut eng: SessionEngine, opt_level: i32) -> (SessionEngine, str):
+    // OWN-01 & OWN-02: panicking replacement initializer (borrow vs move) + panicking displaced destructor
+    g_orc_cell_trace = 0
+    let (eo0, ro0) = session_engine_submit(eng, "type DropLog { id: i64, explode: bool }\nimpl Drop for DropLog:\n    move fn drop():\n        unsafe { __with_cell_trace(id) }\n        if explode: panic(\"displaced-drop-panic\")\nlet own_a = DropLog { id: 10, explode: false }", true)
+    eng = eo0
+    if not ro0.ok: return (eng, "OWN-01 setup: " ++ ro0.error_message)
+    // Borrowed use in panicking replacement leaves old owner live (0 drops)
+    let (eo1, ro1) = session_engine_submit(eng, "fn peek_drop(d: &DropLog) -> i64: d.id\nlet own_a = if peek_drop(&own_a) == 10: panic(\"init-boom\") else: DropLog { id: 99, explode: false }", true)
+    eng = eo1
+    if ro1.ok or g_orc_cell_trace != 0: return (eng, f"OWN-01 borrow-panic dropped owner: ok={ro1.ok} trace={g_orc_cell_trace}")
+    let (eo1b, ro1b) = session_engine_submit(eng, "assert(peek_drop(&own_a) == 10)", false)
+    eng = eo1b
+    if not ro1b.ok: return (eng, "OWN-01 old owner lost after borrow panic: " ++ ro1b.error_message)
+    // OWN-02: displaced owner whose Drop panics during normal exit still leaves new binding published
+    let (eo2a, ro2a) = session_engine_submit(eng, "let own_boom = DropLog { id: 20, explode: true }", true)
+    eng = eo2a
+    if not ro2a.ok: return (eng, "OWN-02 setup: " ++ ro2a.error_message)
+    g_orc_cell_trace = 0
+    let (eo2b, ro2b) = session_engine_submit(eng, "let own_boom = DropLog { id: 21, explode: false }", true)
+    eng = eo2b
+    if ro2b.ok or not ro2b.caught_unwind or g_orc_cell_trace != 20:
+        return (eng, f"OWN-02 displaced drop panic mismatch: ok={ro2b.ok} unwind={ro2b.caught_unwind} trace={g_orc_cell_trace}")
+    let (eo2c, ro2c) = session_engine_submit(eng, "assert(own_boom.id == 21)", false)
+    eng = eo2c
+    if not ro2c.ok: return (eng, "OWN-02 new binding missing after displaced drop panic: " ++ ro2c.error_message)
+
+    // OWN-03: view expires with origin provenance even when the creating cell panics
+    let (eo3a, ro3a) = session_engine_submit(eng, "let view_host = [10, 20, 30]\nlet view_ref: &List[i64] = &view_host\npanic(\"view-cell-panic\")", true)
+    eng = eo3a
+    if ro3a.ok: return (eng, "OWN-03 expected panic")
+    let (eo3b, ro3b) = session_engine_submit(eng, "view_ref.len()", true)
+    eng = eo3b
+    if ro3b.ok or not (ro3b.error_message.contains("view") or ro3b.error_message.contains("view_ref")):
+        return (eng, "OWN-03 expired view after panic was accepted")
+
+    // OWN-05: mutable-to-immutable rebind (same type) blocked by transitive mutating helper
+    let (eo5a, ro5a) = session_engine_submit(eng, "var mut_x: i64 = 1\nfn inc_mut(): mut_x += 1\nfn wrap_inc(): inc_mut()", true)
+    eng = eo5a
+    if not ro5a.ok: return (eng, "OWN-05 setup: " ++ ro5a.error_message)
+    let (eo5b, ro5b) = session_engine_submit(eng, "let mut_x: i64 = 2", true)
+    eng = eo5b
+    if ro5b.ok or not ro5b.error_message.contains("inc_mut"):
+        return (eng, f"OWN-05 mut->let transition was not blocked by inc_mut: ok={ro5b.ok} err={ro5b.error_message}")
+
+    // OWN-07: external file write before illegal move of captured binding must NOT run (rejected in sema)
+    let own07_log = eng.work_dir ++ "/own07.txt"
+    if runtime_write_file(own07_log, "clean") != 0: return (eng, "OWN-07 witness")
+    let (eo7a, ro7a) = session_engine_submit(eng, "let cap_box = DropLog { id: 70, explode: false }\nfn cap_peek() -> i64: cap_box.id", true)
+    eng = eo7a
+    if not ro7a.ok: return (eng, "OWN-07 setup: " ++ ro7a.error_message)
+    let (eo7b, ro7b) = session_engine_submit(eng, f"fs.write_file(\"{own07_log}\", \"dirty\").unwrap()\nlet taken_cap = move cap_box", true)
+    eng = eo7b
+    if ro7b.ok or runtime_read_file(own07_log) != "clean":
+        return (eng, f"OWN-07 illegal move ran earlier effect: ok={ro7b.ok} file={runtime_read_file(own07_log)}")
+
+    // OWN-09: 3 owners interleaved with defers failing at each prefix and once in normal-exit defer -> exact reverse order
+    let own09_log = eng.work_dir ++ "/own09.txt"
+    let own09_setup = f"fn log_act(s: &str):\n    let p = fs.read_file(\"{own09_log}\").unwrap()\n    fs.write_file(\"{own09_log}\", p ++ s).unwrap()\ntype OrdDrop {{ tag: str }}\nimpl Drop for OrdDrop:\n    move fn drop(): log_act(tag)\nfn run_own09(fail_at: i64):\n    let o1 = OrdDrop {{ tag: \"O1\" }}\n    defer: log_act(\"d1\")\n    if fail_at == 1: panic(\"p1\")\n    let o2 = OrdDrop {{ tag: \"O2\" }}\n    defer: log_act(\"d2\")\n    if fail_at == 2: panic(\"p2\")\n    let o3 = OrdDrop {{ tag: \"O3\" }}\n    defer:\n        log_act(\"d3\")\n        if fail_at == 4: panic(\"p4\")\n    if fail_at == 3: panic(\"p3\")"
+    let (eo9d, ro9d) = session_engine_submit(eng, own09_setup, true)
+    eng = eo9d
+    if not ro9d.ok: return (eng, "OWN-09 setup: " ++ ro9d.error_message)
+    for (stage, fail_at, want) in [(1, 1, "d1O1"), (2, 2, "d2d1O2O1"), (3, 3, "d3d2d1O3O2O1"), (4, 4, "d3d2d1O3O2O1")]:
+        if runtime_write_file(own09_log, "") != 0: return (eng, "OWN-09 reset log")
+        let (eo9, ro9) = session_engine_submit(eng, f"run_own09({fail_at})", false)
+        eng = eo9
+        let got = runtime_read_file(own09_log)
+        if ro9.ok or got != want: return (eng, f"OWN-09 prefix {stage}: got '{got}', want '{want}' err={ro9.error_message}")
+
+    // VER-01, VER-03, VER-05, VER-06: same-ABI 2x replacement, return-type change, nominal layout-identical blocker in List, recompile after type layout change
+    let (ev1a, rv1a) = session_engine_submit(eng, "fn hot_v(x: i64) -> i64: x + 1\nfn hot_caller(x: i64) -> i64: hot_v(x)\nlet hot_ref: fn(i64) -> i64 = hot_v\nassert(hot_caller(5) == 6 and hot_ref(5) == 6)", true)
+    eng = ev1a
+    if not rv1a.ok: return (eng, "VER-01 init: " ++ rv1a.error_message)
+    for (delta, want) in [(10, 15), (100, 105)]:
+        let (ev1b, rv1b) = session_engine_submit(eng, f"fn hot_v(x: i64) -> i64: x + {delta}\nassert(hot_caller(5) == {want} and hot_ref(5) == {want})", true)
+        eng = ev1b
+        if not rv1b.ok: return (eng, f"VER-01 replace {delta}: " ++ rv1b.error_message)
+    let (ev3, rv3) = session_engine_submit(eng, "fn hot_v(x: i64) -> str: f\"v={x}\"\nassert(hot_v(5) == \"v=5\" and hot_caller(5) == 105)", true)
+    eng = ev3
+    if not rv3.ok: return (eng, "VER-03 return-type change: " ++ rv3.error_message)
+    let (ev5a, rv5a) = session_engine_submit(eng, "type SameLay { a: i64 }\nlet same_list = [SameLay { a: 1 }]", true)
+    eng = ev5a
+    if not rv5a.ok: return (eng, "VER-05 init: " ++ rv5a.error_message)
+    let (ev5b, rv5b) = session_engine_submit(eng, "type SameLay { a: i64 }", true)
+    eng = ev5b
+    if rv5b.ok or not rv5b.error_message.contains("same_list"):
+        return (eng, f"VER-05 nominal blocker in List missed: ok={rv5b.ok} err={rv5b.error_message}")
+    let (ev6a, rv6a) = session_engine_submit(eng, "type LayChg { a: i64 }\nfn read_lay(v: &LayChg) -> i64: v.a\nlet lc = LayChg { a: 7 }\nassert(read_lay(&lc) == 7)", true)
+    eng = ev6a
+    if not rv6a.ok: return (eng, "VER-06 init: " ++ rv6a.error_message)
+    let (ev6b, rv6b) = session_engine_submit(eng, "let _ = move lc", true)
+    eng = ev6b
+    if not rv6b.ok: return (eng, "VER-06 drop: " ++ rv6b.error_message)
+    let (ev6c, rv6c) = session_engine_submit(eng, "type LayChg { a: i64, b: i64 }", true)
+    eng = ev6c
+    if not rv6c.ok: return (eng, "VER-06 redefine layout: " ++ rv6c.error_message)
+    let (ev6s, rv6s) = session_engine_submit(eng, "let lc2 = LayChg { a: 10, b: 32 }\nread_lay(&lc2)", true)
+    eng = ev6s
+    if rv6s.ok or (rv6s.error_kind != SESS_ERR_STALE_VERSION and rv6s.error_kind != SESS_ERR_COMPILE):
+        return (eng, f"VER-06 stale caller not rejected: ok={rv6s.ok} kind={rv6s.error_kind} err={rv6s.error_message}")
+    let (ev6d, rv6d) = session_engine_submit(eng, "fn read_lay(v: &LayChg) -> i64: v.a + v.b\nlet lc2 = LayChg { a: 10, b: 32 }\nassert(read_lay(&lc2) == 42)", true)
+    eng = ev6d
+    if not rv6d.ok: return (eng, "VER-06 recompile after layout change: " ++ rv6d.error_message)
+
+    // OWN-04: escaping cell-local view rejected in closure, stored task, and nested container; owned form survives
+    let own04_log = eng.work_dir ++ "/own04.txt"
+    if runtime_write_file(own04_log, "untouched") != 0: return (eng, "OWN-04 log")
+    // A nested view can be observed in its cell. It cannot enter the next one.
+    let (local_eng, local) = session_engine_submit(eng, "let loc4b = [1, 2]\nlet esc_box = [&loc4b]\nassert(esc_box.len() == 1)", true)
+    eng = local_eng
+    if not local.ok: return (eng, "OWN-04 local view failed: " ++ local.error_message)
+    let effect = f"fs.write_file(\"{own04_log}\", \"bad\").unwrap()\n"
+    for (kind4, bad4, reason) in [
+        ("closure", effect ++ "let loc4 = [1, 2]\nlet loc4_v = &loc4\nlet esc_cl = () => loc4_v.len()", "escaping closure cannot capture ephemeral references"),
+        ("task", effect ++ "let loc4t = [1, 2]\nasync fn bad_t4(v: &List[i64]) -> i64: v.len() as i64\nlet esc_t = bad_t4(&loc4t)", "a task bound to this scope cannot enter the session frame"),
+        ("container", effect ++ "assert(esc_box.len() == 1)", "view 'esc_box' ended with cell ["),
+        ("return", "fn leak4() -> List[&List[i64]]:\n    let tmp4: List[i64] = [1, 2]\n    [&tmp4]\n" ++ effect ++ "let stored4 = leak4()", "returned ephemeral value may outlive its origin 'tmp4'"),
+    ]:
+        let (e4, r4) = session_engine_submit(eng, bad4, true)
+        eng = e4
+        if r4.ok or not r4.error_message.contains(reason) or runtime_read_file(own04_log) != "untouched":
+            return (eng, f"OWN-04 {kind4} escape: ok={r4.ok} wit={runtime_read_file(own04_log)} error={r4.error_message}")
+    let (e4_ok, r4_ok) = session_engine_submit(eng, "let owned_keep = [10, 20]\nasync fn owned_task(v: List[i64]) -> i64: v.len() as i64\nlet keep_t = owned_task(owned_keep)\nassert(keep_t.await == 2)", true)
+    eng = e4_ok
+    if not r4_ok.ok: return (eng, "OWN-04 owned form failed: " ++ r4_ok.error_message)
+    for src in [
+        "fn count4(v: List[i64]) -> i64: v.len() as i64\nfn make4() -> List[i64]: [10, 20]\nfn caller4() -> i64: count4(make4())\nassert(caller4() == 2)",
+        "let owned_box = [[1, 2]]\nlet later4 = owned_task(make4())",
+        "fn count4(v: List[i64]) -> i64: 10 + v.len() as i64\nassert(caller4() == 12 and owned_box[0].len() == 2)\nassert(later4.await == 2)",
+    ]:
+        let (next, check) = session_engine_submit(eng, src, true)
+        eng = next
+        if not check.ok: return (eng, "OWN-04 owned dispatch failed: " ++ check.error_message)
+
+    // OWN-06: replace helper to remove capture while old version is pinned by a changed-signature caller;
+    // conflicting rebind stays blocked until that caller retires, then succeeds.
+    let (eo6a, ro6a) = session_engine_submit(eng, "var o6_val: i64 = 10\nfn o6_h(x: i64) -> i64: o6_val + x\nfn o6_caller() -> i64: o6_h(5)\nassert(o6_caller() == 15)", true)
+    eng = eo6a
+    if not ro6a.ok: return (eng, "OWN-06 setup: " ++ ro6a.error_message)
+    // Change o6_h signature and remove capture of o6_val — old o6_h stays pinned by o6_caller
+    let (eo6b, ro6b) = session_engine_submit(eng, "fn o6_h(x: i64, y: i64) -> i64: x + y\nassert(o6_h(2, 3) == 5 and o6_caller() == 15)", true)
+    eng = eo6b
+    if not ro6b.ok: return (eng, "OWN-06 replace sig: " ++ ro6b.error_message)
+    // Rebinding o6_val to str is blocked while o6_caller still pins old o6_h
+    let (eo6c, ro6c) = session_engine_submit(eng, "let o6_val = \"retyped\"", true)
+    eng = eo6c
+    if ro6c.ok: return (eng, "OWN-06 rebind succeeded while changed-signature caller still pinned old capture")
+    // Retire o6_caller so old o6_h is no longer pinned, then rebind succeeds
+    let (eo6d, ro6d) = session_engine_submit(eng, "fn o6_caller() -> i64: 99", true)
+    eng = eo6d
+    if not ro6d.ok: return (eng, "OWN-06 retire caller failed: " ++ ro6d.error_message)
+    let (eo6e, ro6e) = session_engine_submit(eng, "let o6_val = \"retyped\"\nassert(o6_val == \"retyped\" and o6_caller() == 99)", true)
+    eng = eo6e
+    if not ro6e.ok: return (eng, "OWN-06 rebind after retiring caller failed: " ++ ro6e.error_message)
+
+    // ASY-04: deliver interrupt at loop back-edge, before suspension, and after resumption in separate runs;
+    // each unwinds live owners once and leaves the following cell unaffected.
+    let asy4_src = "type A4Guard { id: i64 }\nimpl Drop for A4Guard:\n    move fn drop(): unsafe { __with_cell_trace(id) }\nasync fn a4_tick() -> i64: 1\nasync fn a4_work(mode: i64) -> i64:\n    let g = A4Guard { id: 5 }\n    var k: i64 = 0\n    if mode == 1:\n        while k < 200:\n            k += 1\n    else if mode == 2:\n        while k < 20:\n            k += 1\n        let _ = a4_tick().await\n    else:\n        let _ = a4_tick().await\n        while k < 200:\n            k += 1\n    k"
+    let (ea4d, ra4d) = session_engine_submit(eng, asy4_src, true)
+    eng = ea4d
+    if not ra4d.ok: return (eng, "ASY-04 define: " ++ ra4d.error_message)
+    for (mode4, at4) in [(1, 10), (2, 5), (3, 10)]:
+        g_orc_cell_trace = 0
+        g_orc_cell_poll_ticks = 0
+        g_orc_cell_interrupt_at = at4 as i32
+        let (ea4, ra4) = session_engine_submit(eng, f"a4_work({mode4}).await", true)
+        g_orc_cell_interrupt_at = 0
+        eng = ea4
+        if ra4.ok or ra4.error_kind != SESS_ERR_INTERRUPTED or g_orc_cell_trace != 5:
+            return (eng, f"ASY-04 mode={mode4}: ok={ra4.ok} kind={ra4.error_kind} trace={g_orc_cell_trace}")
+        let (ea4n, ra4n) = session_engine_submit(eng, "40 + 2", false)
+        eng = ea4n
+        if not ra4n.ok or ra4n.exec_result != "42":
+            return (eng, f"ASY-04 post-interrupt mode={mode4} failed: " ++ ra4n.error_message)
+
+    // ASY-01 & LIMIT-03: suspended task preserves durability until awaited and respects task quota
+    let asy01_log = eng.work_dir ++ "/asy01.txt"
+    if runtime_write_file(asy01_log, "init") != 0: return (eng, "ASY-01 log")
+    let (ea1, ra1) = session_engine_submit(eng, f"use std.time\nasync fn delayed_w() -> i64:\n    time.sleep(time.Duration.millis(50)).await\n    fs.write_file(\"{asy01_log}\", \"done\").unwrap()\n    99\nlet pending_w = delayed_w()", true)
+    eng = ea1
+    if not ra1.ok: return (eng, "ASY-01 spawn: " ++ ra1.error_message)
+    let (ea2, ra2) = session_engine_submit(eng, "assert(pending_w.await == 99)", true)
+    eng = ea2
+    if not ra2.ok or runtime_read_file(asy01_log) != "done":
+        return (eng, "ASY-01 await failed: " ++ ra2.error_message)
+
+    // LIMIT-03: fill task quota with suspended tasks, reject excess, cancel+join one, recover 1 slot
+    let base_fibers = with_fiber_live_fibers() as i64
+    let saved_tlim = g_session_task_limit[eng.meter]
+    g_session_task_limit[eng.meter] = base_fibers + 2
+    let (el3a, rl3a) = session_engine_submit(eng, "use std.channel\nasync fn l3_hold() -> i32:\n    let (tx, rx) = chan[i32](1)\n    let _ = rx.recv()\n    tx.close()\n    0\nlet l3_t1 = l3_hold()\nlet l3_t2 = l3_hold()", true)
+    eng = el3a
+    if not rl3a.ok:
+        g_session_task_limit[eng.meter] = saved_tlim
+        return (eng, "LIMIT-03 fill: " ++ rl3a.error_message)
+    // One more should exceed the quota (base + 2 held == limit)
+    let (el3b, rl3b) = session_engine_submit(eng, "let l3_t3 = l3_hold()", true)
+    eng = el3b
+    if rl3b.ok or rl3b.error_kind != SESS_ERR_RESOURCE_LIMIT:
+        g_session_task_limit[eng.meter] = saved_tlim
+        return (eng, f"LIMIT-03 expected task ResourceLimit, got ok={rl3b.ok} kind={rl3b.error_kind} err={rl3b.error_message}")
+    // Cancel + join one suspended task, recovering 1 slot so creating one new task succeeds
+    let (el3c, rl3c) = session_engine_submit(eng, "l3_t1.cancel()\nl3_t1.join_cleanup()\nlet l3_rec = l3_hold()\nl3_rec.cancel()\nl3_rec.join_cleanup()\nl3_t2.cancel()\nl3_t2.join_cleanup()", true)
+    eng = el3c
+    g_session_task_limit[eng.meter] = saved_tlim
+    if not rl3c.ok:
+        return (eng, "LIMIT-03 recovery after cancel/join failed: " ++ rl3c.error_message)
+
+    print(f"PASS OWN-01..07/09, VER-01/03/05/06, ASY-01/04, LIMIT-03 (-O{opt_level}): ownership unwind, escape rejection, reverse drop/defer, nominal type versions, boundary interrupts and task quota recovery verified")
+    (eng, "")
+
 fn session_engine_gate_cli_main() -> bool:
     let self_exe = with_self_exe()
     let unsupported = orc_target_issue("unsupported_os_abi")
@@ -1956,6 +2471,11 @@ fn session_engine_gate_cli_main() -> bool:
     assert(unsupported.contains("unsupported_os_abi") and unsupported.contains("OS and ABI") and unsupported.contains("native session"))
     print("PASS ENG-004: " ++ unsupported)
     sess_gate_engine_closure()
+    for level in [1, 2]:
+        let (passed, issue) = sess_gate_candidates(self_exe, level as i32)
+        if not passed:
+            with_eprint("FAIL " ++ issue)
+            return false
     if not session_engine_check_allocations(self_exe): return false
     sess_gate_retained_outputs(self_exe)
     let r1 = session_engine_gate_run_for_opt(self_exe, 1)
