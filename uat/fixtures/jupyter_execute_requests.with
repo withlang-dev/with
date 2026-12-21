@@ -239,9 +239,9 @@ fn run_one(shell: &ZmqHandle, id: &str, source: &str, problem: &str = "", detail
     if not ok: eprint(id ++ " " ++ msg.body)
     ok
 
-fn probe(shell: &ZmqHandle, control: &ZmqHandle, hb: &ZmqHandle) -> str:
-    let setup = "use std.fs\nuse std.process\nlet before_pid = process.pid()\nfn evaluate() -> i64: 41\nlet tkn = 123\nlet sent = move tkn"
-    if not run_one(shell, "setup", setup): return "setup"
+fn probe_whitespace(shell: &ZmqHandle, control: &ZmqHandle) -> str:
+    let setup = "use std.process\nlet before_pid = process.pid()\nfn evaluate() -> i64: 41"
+    if not run_one(shell, "ws-setup", setup): return "ws-setup"
     let read = "assert(evaluate() == 41 and process.pid() == before_pid)"
     for (i, src) in ["﻿print(42)", "print(1)\n﻿print(2)", "assert(\"﻿ok\".len() == 5)"].enumerate():
         let id = f"bom-{i}"
@@ -261,6 +261,26 @@ fn probe(shell: &ZmqHandle, control: &ZmqHandle, hb: &ZmqHandle) -> str:
             else if not run_one(shell, id, code, "CompileError"): return id
             if not run_one(shell, id ++ "-read", read): return id ++ " state"
     print("Verified four whitespace boundaries at both token and indentation positions")
+    ""
+
+fn whitespace_requests():
+    let p = configure()
+    let child = thread.spawn_os(kernel)
+    let Some(ctx) = ZmqHandle.zmq_ctx_new() else: panic("cannot start libzmq")
+    let control = connect(ctx, dealer, p[3], route)
+    let shell = connect(ctx, dealer, p[0], route)
+    let hb = connect(ctx, requester, p[4])
+    ping(hb)
+    let issue = probe_whitespace(shell, control)
+    send(control, "ws-shutdown", "shutdown_request", "{\"restart\":false}")
+    assert(field(expect(control, "shutdown_reply", "ws-shutdown").body, "status") == "ok")
+    assert(thread.join(child) == 0, fs.read_file("kernel.err").unwrap())
+    assert(issue == "", issue)
+
+fn probe(shell: &ZmqHandle, hb: &ZmqHandle) -> str:
+    let setup = "use std.fs\nuse std.process\nlet before_pid = process.pid()\nfn evaluate() -> i64: 41\nlet tkn = 123\nlet sent = move tkn"
+    if not run_one(shell, "setup", setup): return "setup"
+    let read = "assert(evaluate() == 41 and process.pid() == before_pid)"
     let old_pair = "fn first(n: i64) -> i64:\n    if n > 0: second(n-1) else: 10\nfn second(n: i64) -> i64:\n    if n > 0: first(n-1) else: 20"
     if not run_one(shell, "old-pair", old_pair): return "old pair"
     let pair_test = "assert(first(1) == 20 and second(1) == 10 and first(2) == 10 and second(2) == 20)"
@@ -308,7 +328,7 @@ fn transaction_requests():
     let shell = connect(ctx, dealer, p[0], route)
     let hb = connect(ctx, requester, p[4])
     ping(hb)
-    let issue = probe(shell, control, hb)
+    let issue = probe(shell, hb)
     send(control, "shutdown", "shutdown_request", "{\"restart\":false}")
     assert(field(expect(control, "shutdown_reply", "shutdown").body, "status") == "ok")
     assert(join(child) == 0, read_file("limited.err").unwrap())
@@ -319,4 +339,5 @@ fn transaction_requests():
 fn main:
     expression_requests()
     edit_recovery_requests()
+    whitespace_requests()
     transaction_requests()
