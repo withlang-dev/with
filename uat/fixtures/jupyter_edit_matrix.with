@@ -94,3 +94,24 @@ fn main:
             eprint(f"{file} returned {result.code}, stdout=[{out}], stderr=[{err}]")
     assert(failures == 0, f"{failures} notebook edits failed")
     print(f"{cases.len()} notebook edits verified including prior-cell effects and corrected values")
+
+    // EXPR-08: imported module compile failure -> repair module -> distinct caller failure
+    write_file("expr08_mod.with", "pub fn expr08_val() -> i64: missing_in_mod\n").unwrap()
+    write_file("expr08_call.with", "use expr08_mod.expr08_val\nprint(expr08_val())\n").unwrap()
+    let r_mod_err = run_to_files([exe.to_owned(), "notebook", "expr08_call.with"], "expr08_1.out", "expr08_1.err", 10000)
+    let mod_out = read_file("expr08_1.out").unwrap()
+    let mod_err = read_file("expr08_1.err").unwrap()
+    assert(not r_mod_err.timed_out and r_mod_err.code == 1 and mod_out == "" and mod_err.contains("missing_in_mod"), f"EXPR-08 broken module: rc={r_mod_err.code} out=[{mod_out}] err=[{mod_err}]")
+
+    write_file("expr08_mod.with", "pub fn expr08_val() -> i64: 42\n").unwrap()
+    let r_mod_ok = run_to_files([exe.to_owned(), "notebook", "expr08_call.with"], "expr08_2.out", "expr08_2.err", 10000)
+    let ok_out = read_file("expr08_2.out").unwrap()
+    let ok_err = read_file("expr08_2.err").unwrap()
+    assert(not r_mod_ok.timed_out and r_mod_ok.code == 0 and ok_out == "42\n" and ok_err == "", f"EXPR-08 repaired module: rc={r_mod_ok.code} out=[{ok_out}] err=[{ok_err}]")
+
+    write_file("expr08_bad_caller.with", "use expr08_mod.expr08_val\nprint(expr08_val() + missing_in_caller)\n").unwrap()
+    let r_call_err = run_to_files([exe.to_owned(), "notebook", "expr08_bad_caller.with"], "expr08_3.out", "expr08_3.err", 10000)
+    let call_out = read_file("expr08_3.out").unwrap()
+    let call_err = read_file("expr08_3.err").unwrap()
+    assert(not r_call_err.timed_out and r_call_err.code == 1 and call_out == "" and call_err.contains("missing_in_caller") and not call_err.contains("missing_in_mod"), f"EXPR-08 caller error: rc={r_call_err.code} out=[{call_out}] err=[{call_err}]")
+    print("Verified EXPR-08 imported module failure, repair and distinct caller failure")

@@ -77,6 +77,34 @@ fn verify_prefix(prefix: &str):
         print(f"prefix conflict {i} rejected without changing either kernel")
     print("Verified Unicode prefix, argv, SVG, reinstalls, conflicts and sibling")
 
+fn verify_conflicting_roots():
+    // LAB-02: conflicting discovery roots with a stale first entry
+    let exe = channels.kernel_executable()
+    let stale_root = current_dir() ++ "/stale-root"
+    let fresh_root = current_dir() ++ "/fresh-root"
+    let stale_dir = stale_root ++ "/share/jupyter/kernels/with"
+    let stale_json = stale_dir ++ "/kernel.json"
+    mkdir_p(stale_dir).unwrap()
+    let stale_content = "{\"argv\":[\"/nonexistent/stale-with-binary\",\"kernel\",\"-f\",\"{connection_file}\"],\"display_name\":\"With (Stale)\",\"language\":\"with\",\"interrupt_mode\":\"message\"}\n"
+    write_file(stale_json, stale_content).unwrap()
+    let inst = run_to_files([exe ++ "", "kernel", "install", "--prefix", fresh_root ++ ""], "lab02-inst.out", "lab02-inst.err", 20000)
+    assert(inst.code == 0 and not inst.timed_out)
+    let fresh_json = fresh_root ++ "/share/jupyter/kernels/with/kernel.json"
+    let fresh_content = read_file(fresh_json).unwrap()
+    // 1. --check on stale root fails honestly
+    let chk_stale = run_to_files([exe ++ "", "kernel", "install", "--check", "--prefix", stale_root ++ ""], "lab02-stale.out", "lab02-stale.err", 20000)
+    assert(chk_stale.code != 0 and not chk_stale.timed_out)
+    // 2. --check on fresh root succeeds
+    let chk_fresh = run_to_files([exe ++ "", "kernel", "install", "--check", "--prefix", fresh_root ++ ""], "lab02-fresh.out", "lab02-fresh.err", 20000)
+    assert(chk_fresh.code == 0 and not chk_fresh.timed_out and (read_file("lab02-fresh.out") ?? "").contains("valid With kernelspec"))
+    // 3. status with conflicting JUPYTER_PATH (stale first, fresh second) preserves both files and reports stale entry
+    assert(set_env("JUPYTER_PATH", stale_root ++ "/share/jupyter:" ++ fresh_root ++ "/share/jupyter") == 0)
+    let status = run_to_files([exe ++ "", "kernel", "status"], "lab02-status.out", "lab02-status.err", 25000)
+    let st_out = (read_file("lab02-status.out") ?? "") ++ (read_file("lab02-status.err") ?? "")
+    assert(not status.timed_out and st_out.contains("stale-root"), st_out)
+    assert(read_file(stale_json).unwrap() == stale_content and read_file(fresh_json).unwrap() == fresh_content)
+    print("Verified LAB-02 conflicting discovery roots with stale first entry")
+
 fn request(url: &str, verb: &str, data: &str) -> str:
     let cmd = ["curl", "--silent", "--show-error", "--noproxy", "*", "--max-time", "15", "-X", verb, "-H", "Content-Type: application/json", url]
     if data.len() > 0:
@@ -246,6 +274,82 @@ fn run_lab(server: &str, driver: &str, auth: &str) -> bool:
     if after.root().len().unwrap() != 1 or after.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() != id: return false
     if not compare_edits(id): return false
     print("Verified seven signed history rows against the Lab editor")
+
+    // LAB-07: second browser view on the same kernel, reconnect, and execute out of page order
+    let created2 = request(driver ++ "/session", "POST", caps)
+    if not created2.contains("\"sessionId\""): return false
+    let sid2 = JsonDocument.parse(created2).unwrap().root().field("value").unwrap().field("sessionId").unwrap().as_str().unwrap().to_owned()
+    let session2 = driver ++ "/session/" ++ sid2
+    let nav2 = request(session2 ++ "/url", "POST", "{\"url\":" ++ json_quote(page) ++ "}")
+    if not nav2.contains("\"value\":null"):
+        request(session2, "DELETE", "")
+        return false
+    sleep_secs(2)
+    let shared_info = JsonDocument.parse(request(sessions, "GET", "")).unwrap()
+    if shared_info.root().len().unwrap() != 1 or shared_info.root().at(0).unwrap().field("kernel").unwrap().field("id").unwrap().as_str().unwrap() != id:
+        request(session2, "DELETE", "")
+        return false
+    // Disconnect and reconnect second browser view
+    request(session2, "DELETE", "")
+    let created3 = request(driver ++ "/session", "POST", caps)
+    if not created3.contains("\"sessionId\""): return false
+    let sid3 = JsonDocument.parse(created3).unwrap().root().field("value").unwrap().field("sessionId").unwrap().as_str().unwrap().to_owned()
+    let session3 = driver ++ "/session/" ++ sid3
+    defer: request(session3, "DELETE", "")
+    if not request(session3 ++ "/url", "POST", "{\"url\":" ++ json_quote(page) ++ "}").contains("\"value\":null"): return false
+    if not ready(sessions, "state.ipynb"): return false
+    sleep_secs(2)
+    // Execute cell 5 out of page order from reconnected view on the same kernel
+    let ooo = run_cell(session3, 5, 8)
+    if ooo != first ++ "\n東京 84":
+        eprint("LAB-07 out-of-order execution saw [" ++ ooo ++ "]")
+        return false
+    print("Verified LAB-07 two browser views, reconnect and out-of-order execution on one kernel")
+
+    // LAB-10: save and reopen mixed-output notebook while verifying silent mutation counter is unchanged
+    let save_btn = element(session, ".jp-NotebookPanel [data-command='docmanager:save']")
+    if save_btn.len() == 0 or not request(save_btn ++ "/click", "POST", "{}").contains("\"value\":null"): return false
+    var saved_ok = false
+    for _ in 0..15:
+        let disk = read_file("state.ipynb") ?? ""
+        if disk.contains("東京 84") and disk.contains("CompileError"):
+            saved_ok = true
+            break
+        sleep_secs(1)
+    if not saved_ok:
+        eprint("LAB-10 state.ipynb did not persist mixed outputs")
+        return false
+    let created4 = request(driver ++ "/session", "POST", caps)
+    if not created4.contains("\"sessionId\""): return false
+    let sid4 = JsonDocument.parse(created4).unwrap().root().field("value").unwrap().field("sessionId").unwrap().as_str().unwrap().to_owned()
+    let session4 = driver ++ "/session/" ++ sid4
+    defer: request(session4, "DELETE", "")
+    if not request(session4 ++ "/url", "POST", "{\"url\":" ++ json_quote(page) ++ "}").contains("\"value\":null"): return false
+    var reopened = false
+    for _ in 0..15:
+        let out3 = visible_text(session4, ".jp-Notebook .jp-CodeCell:nth-of-type(3) .jp-OutputArea")
+        let out5 = visible_text(session4, ".jp-Notebook .jp-CodeCell:nth-of-type(5) .jp-OutputArea")
+        if out3.contains("CompileError") and out5.contains("東京 84"):
+            reopened = true
+            break
+        sleep_secs(1)
+    if not reopened:
+        eprint("LAB-10 reopened notebook did not display saved mixed outputs")
+        return false
+    // Silent check on the live kernel confirms score was not silently mutated on save/reopen
+    let kpath = env("JUPYTER_RUNTIME_DIR") ++ "/kernel-" ++ id ++ ".json"
+    let kdoc = JsonDocument.parse(read_file(kpath).unwrap()).unwrap()
+    let kcfg = kdoc.root()
+    let Some(zctx) = ZmqHandle.zmq_ctx_new() else: return false
+    let zshell = channels.connect(zctx, channels.dealer, kcfg.field("shell_port").unwrap().as_i64().unwrap() as i32, "lab10-check")
+    let zkey = kcfg.field("key").unwrap().as_str().unwrap()
+    channels.send_signed(zshell, zkey, "lab10-silent", "execute_request", "{\"code\":\"assert(score == 42)\",\"silent\":true,\"store_history\":false}")
+    let zrep = channels.receive_signed(zshell, zkey)
+    if zrep.parent != "lab10-silent" or channels.field(zrep.body, "status") != "ok":
+        eprint("LAB-10 silent state check failed: " ++ zrep.body)
+        return false
+    print("Verified LAB-10 save and reopen mixed-output notebook without silent mutation")
+
     lab_restart(session, first, second)
 
 fn server_token(dir: &str) -> str:
@@ -269,6 +373,7 @@ fn main:
     assert(set_env("JUPYTER_RUNTIME_DIR", runtime) == 0)
     let prefix = current_dir() ++ "/Lab 東京 017"
     verify_prefix(prefix)
+    verify_conflicting_roots()
     assert(set_env("JUPYTER_PATH", prefix ++ "/share/jupyter") == 0)
     let snap = "/snap/bin/chromium.chromedriver"
     let custom = env("CHROMEDRIVER")

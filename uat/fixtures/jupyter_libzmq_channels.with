@@ -135,6 +135,13 @@ fn main:
     send(shell, "ready", "kernel_info_request", "{}")
     let ready = expect(shell, "kernel_info_reply", "ready")
     assert(field(ready.body, "protocol_version") == "5.5")
+    // MSG-09: second client queries history on both sides of an active prompt
+    let peer2 = connect(ctx, dealer, p[0], "history-observer")
+    send(shell, "seed-hist", "execute_request", "{\"code\":\"let pre_prompt = 10\",\"store_history\":true}")
+    assert(field(expect(shell, "execute_reply", "seed-hist").body, "status") == "ok")
+    send(peer2, "hist-before", "history_request", "{\"hist_access_type\":\"tail\",\"n\":5}")
+    let hist_before = expect(peer2, "history_reply", "hist-before")
+    assert(field(hist_before.body, "status") == "ok" and hist_before.body.contains("pre_prompt") and not hist_before.body.contains("read_line"), hist_before.body)
     let code = "{\"code\":\"use std.io\\nlet answer = io.read_line().unwrap()\\nprint(answer)\",\"allow_stdin\":true}"
     send(shell, "read", "execute_request", code)
     let prompt = expect(input, "input_request", "read")
@@ -145,6 +152,10 @@ fn main:
     assert(field(info.header, "session") == field(ready.header, "session"))
     send(input, "value", "input_reply", "{\"value\":\"five-channel ✓\"}", prompt.header)
     assert(field(expect(shell, "execute_reply", "read").body, "status") == "ok")
+    send(peer2, "hist-after", "history_request", "{\"hist_access_type\":\"tail\",\"n\":5}")
+    let hist_after = expect(peer2, "history_reply", "hist-after")
+    assert(field(hist_after.body, "status") == "ok" and hist_after.body.contains("pre_prompt") and hist_after.body.contains("read_line"), hist_after.body)
+    drop(peer2)
     var busy = false
     var idle = false
     var text = ""
