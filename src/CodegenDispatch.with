@@ -13543,9 +13543,11 @@ impl Codegen:
                     args.push(ftmp)
                     continue
                 // PM_INDIRECT is a copy, not a borrowed place. On targets
-                // without LLVM's byval attribute we must create that copy
-                // here even when the operand already has an address.
-                let place = if fn_abi_byval(call_abi): mir_try_place_ptr_for_ref(body, operand_id) else: 0
+                // without LLVM's byval attribute — or when the operand carries
+                // a D111 hold (take must blank the source; retain must run
+                // copy glue) — evaluate the operand so the hold runs and spill
+                // the result into a temporary copy.
+                let place = if fn_abi_byval(call_abi) and body.operand_hold(operand_id) == 0: mir_try_place_ptr_for_ref(body, operand_id) else: 0
                 let val = if place == 0: mir_eval_operand(body, operand_id, 0) else: 0
                 let arg_ptr = push_call_arg(call_abi, ai, val, place)
                 let byval_strategy = analysis_last_marshal_strategy

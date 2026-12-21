@@ -1,0 +1,34 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 2
+//! expect-stdout: 5
+//! expect-stdout: hello
+
+type LargeStr { a: i64, b: i64, text: str }
+
+@[callconv("c")]
+fn impl_count(v: List[i64]) -> i64:
+    v.len() as i64
+
+@[callconv("c")]
+fn impl_text_len(h: LargeStr) -> i64:
+    h.text.len() as i64
+
+fn count(v: List[i64]) -> i64:
+    let fp = impl_count as u64
+    unsafe:
+        let f: extern "C" fn(List[i64]) -> i64 = *(&fp as *const u64 as *const extern "C" fn(List[i64]) -> i64)
+        f(v)
+
+fn text_len(h: LargeStr) -> i64:
+    let fp = impl_text_len as u64
+    unsafe:
+        let f: extern "C" fn(LargeStr) -> i64 = *(&fp as *const u64 as *const extern "C" fn(LargeStr) -> i64)
+        let n = f(h)
+        print(n)
+        n
+
+fn main:
+    print(count([10, 20]))
+    let h = LargeStr { a: 1, b: 2, text: "hel" ++ "lo" }
+    let _ = text_len(h)
+    print(h.text)
