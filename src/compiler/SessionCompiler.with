@@ -1,0 +1,63 @@
+use Sema
+use Ast
+use Lexer
+use Parser
+use Diagnostic
+use InternPool
+use compiler.SemaFork
+use compiler.Compilation
+use compiler.Zcu.package_ids_by_file
+use compiler.foundation.Ids.FileId
+
+const SESSION_FIRST_FILE: i32 = 1048576
+
+type SessionCompiler {
+    committed: Sema,
+    path: str,
+    cells: i32,
+}
+
+type SessionCellReport {
+    first_decl: i32,
+    ok: bool,
+    diagnostics: List[Diagnostic],
+}
+
+fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler, bool):
+    let pool = comp.compile_entry_source_text(path, "fn main:\n    return\n")
+    let opened = pool.decl_count() > 0 and comp.zcu.frontend_sema_completed != 0
+    (SessionCompiler { committed: comp.zcu.take_last_sema(), path: path ++ "", cells: 0 }, opened)
+
+fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPool) -> (AstPool, DiagnosticList):
+    var lexer = Lexer.init(text, file)
+    var parser = Parser.init_with_pool(lexer.tokenize(), text, file, names, DiagnosticList.init(), tree)
+    let grown = parser.parse_module()
+    (grown, parser.take_diags())
+
+impl SessionCompiler:
+    mut fn check(text: &str) -> (Sema, SessionCellReport):
+        let first = committed.ast.decl_count()
+        let file = FileId(SESSION_FIRST_FILE + cells)
+        cells += 1
+        let (grown, parsed) = session_parse_cell(text, file, committed.pool, committed.ast.fork())
+        var sema = sema_fork(committed, grown)
+        if parsed.has_errors():
+            return (sema, SessionCellReport { first_decl: first, ok: false, diagnostics: parsed.items })
+        for _ in first..sema.ast.decl_count():
+            sema.decl_source_paths.push(path ++ "")
+            sema.decl_source_file_ids.push(file)
+            sema.decl_is_c_import.push(0)
+        sema.source_text_file_ids.push(file)
+        sema.source_text_names.push(path ++ "")
+        sema.source_texts.push(text ++ "")
+        sema.ast.inherit_trait_impl_receivers(sema.pool)
+        sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
+        let reported = sema.diags.items.len()
+        sema.check_appended(first)
+        let diagnostics = []
+        for i in reported..sema.diags.items.len(): diagnostics.push(sema.diags.items[i])
+        let ok = not sema.diags.has_errors()
+        (sema, SessionCellReport { first_decl: first, ok, diagnostics })
+
+    mut fn commit(checked: Sema):
+        committed = checked

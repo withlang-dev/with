@@ -699,6 +699,14 @@ impl AstPool:
         st.holders = st.holders + 1
         AstPool { state: state }
 
+    fn fork() -> AstPool:
+        let forked = AstPool.new()
+        unsafe:
+            *forked.state = *state
+            (*forked.state).holders = 1
+            (*forked.state).frozen = 0
+        forked
+
     fn holders() -> i64:
         state.holders
 

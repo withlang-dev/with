@@ -10322,12 +10322,21 @@ impl Sema:
         if fn_clause_body_dispatch.contains(sym): true else: false
 
     mut fn check_module():
-        let profile = sema_profile_enabled()
-        var t = with_clock_nanos()
         prepare_for_comptime_transform()
+        check_prepared()
+
+    mut fn check_appended(first: i32):
+        let count = ast.decl_count()
+        compute_method_origins_range(first, count)
+        collect_declarations_range(first, count)
+        collect_declarations_finalize()
+        validate_collected()
+        check_prepared()
+
+    mut fn check_prepared():
+        let profile = sema_profile_enabled()
         validate_no_std_requirements()
-        if profile:
-            t = with_clock_nanos()
+        var t = with_clock_nanos()
         prepare_body_order(ast.decl_count())
         check_top_level_let_values()
         if profile:
@@ -10377,14 +10386,17 @@ impl Sema:
         if profile:
             sema_profile_report("collect_declarations", t)
             t = with_clock_nanos()
+        validate_collected()
+        if profile:
+            sema_profile_report("ci_scoping_copy_hooks_generics", t)
+
+    mut fn validate_collected():
         build_ci_scoping()
         validate_copy_derives()
         validate_compiler_hooks()
         validate_generic_type_decls()
         validate_trait_impl_coherence()
         validate_impl_assoc_type_bounds()
-        if profile:
-            sema_profile_report("ci_scoping_copy_hooks_generics", t)
 
 fn sema_rendering_reaches(name: &str): name == "Atomic"
 

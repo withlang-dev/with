@@ -257,6 +257,20 @@ fn Zcu.init -> Zcu:
         cli_diag_source_texts: zcu_new_list_str(),
     }
 
+fn package_ids_by_file(paths: &List[str], files: &List[FileId]) -> HashMap[i32, i32, Minted]:
+    let out: HashMap[i32, i32, Minted] = [:]
+    let ids: HashMap[str, i32] = HashMap.new()
+    var next_id = 0
+    for (di, path) in paths.enumerate():
+        let file_id = files[di] as i32
+        if out.contains(file_id): continue
+        let key = zcu_package_key(path)
+        if not ids.contains(key):
+            next_id += 1
+            ids.insert(key, next_id)
+        out.insert(file_id, ids.get(key).unwrap())
+    out
+
 impl Zcu:
     mut fn add_link_bundle_prefixes(prefixes: &List[str]):
         for prefixe in prefixes:
@@ -320,19 +334,7 @@ impl Zcu:
             if not out.contains(path): out.insert(path, zcu_package_key(path))
         out
 
-    fn file_package_ids() -> HashMap[i32, i32, Minted]:
-        let out: HashMap[i32, i32, Minted] = [:]
-        let ids: HashMap[str, i32] = HashMap.new()
-        var next_id = 0
-        for (di, path) in decl_source_paths.enumerate():
-            let file_id = decl_source_file_ids[di] as i32
-            if out.contains(file_id): continue
-            let key = zcu_package_key(path)
-            if not ids.contains(key):
-                next_id += 1
-                ids.insert(key, next_id)
-            out.insert(file_id, ids.get(key).unwrap())
-        out
+    fn file_package_ids() -> HashMap[i32, i32, Minted]: package_ids_by_file(decl_source_paths, decl_source_file_ids)
 
     mut fn append_decl_source_paths(count: i32, path: &str, file_id: FileId):
         for _ in 0..count:
