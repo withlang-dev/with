@@ -267,7 +267,10 @@ fn format_source_styled_tokens(input: &str, style: i32):
     let lexer = Lexer.init(source, 0)
     let tokens = lexer.tokenize_with_comments()
     let count = tokens.len()
-    var out = ""
+    // A `#!` first line is the operating system's (lexer_shebang_len): no
+    // token holds it, so it is written here.
+    let shebang = lexer_shebang_len(source)
+    var out = if shebang > 0: source.slice(0, shebang).trim_end() ++ "\n" else: ""
     var at_line_start = true
     var blank_lines = 0
     var prev_tag: i32 = 0
